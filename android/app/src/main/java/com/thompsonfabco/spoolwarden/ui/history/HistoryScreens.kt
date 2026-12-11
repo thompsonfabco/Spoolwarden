@@ -300,8 +300,8 @@ internal fun HistoryListScreen(
                             if (filtered.isEmpty()) {
                                 SwEmptyState(
                                     icon = R.drawable.sw_ic_clock,
-                                    title = stringResource(R.string.recent_empty_title),
-                                    text = stringResource(R.string.recent_empty_text),
+                                    title = stringResource(recentEmptyTitle(h.records.isNotEmpty())),
+                                    text = recentEmptyText(h.records.isNotEmpty())?.let { stringResource(it) }.orEmpty(),
                                 )
                             } else {
                                 val openOrToggle: (HistorySummary) -> Unit = { r ->
@@ -477,3 +477,9 @@ private fun Thumb(vm: HistoryListViewModel, r: HistorySummary, side: Dp = Spoolw
         )
     }
 }
+
+/** The title of an empty Recent list: a filter or search that matches nothing in a list that has records, else "Nothing added yet". */
+internal fun recentEmptyTitle(anyRecords: Boolean): Int = if (anyRecords) R.string.activity_empty_filtered else R.string.recent_empty_title
+
+/** The sentence under it: only the never-added case explains where additions appear (null: none). */
+internal fun recentEmptyText(anyRecords: Boolean): Int? = if (anyRecords) null else R.string.recent_empty_text
