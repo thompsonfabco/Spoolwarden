@@ -17,6 +17,7 @@
   "prod_all": "Alle Verbindungen",
   "prod_empty": "Keine passenden Drucker.",
   "prod_denied": "Sie haben keinen Zugriff auf diese Flotte.",
+  "prod_not_on": "Die Produktion ist für diesen Hub nicht eingeschaltet.",
   "prod_not_found": "Drucker nicht verfügbar.",
   "prod_unavailable": "Flottenbeobachtungen sind nicht verfügbar.",
   "prod_online": "Online",

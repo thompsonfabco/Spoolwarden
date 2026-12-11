@@ -18,6 +18,7 @@ window.SW_TEXT = Object.freeze({
   "prod_all": "All connections",
   "prod_empty": "No printers match.",
   "prod_denied": "You do not have access to this fleet.",
+  "prod_not_on": "Production is not turned on for this Hub.",
   "prod_not_found": "Printer unavailable.",
   "prod_unavailable": "Fleet observations are unavailable.",
   "prod_online": "Online",

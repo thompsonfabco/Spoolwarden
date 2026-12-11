@@ -19,6 +19,7 @@
     <string name="prod_all">All connections</string>
     <string name="prod_empty">No printers match.</string>
     <string name="prod_denied">You do not have access to this fleet.</string>
+    <string name="prod_not_on">Production is not turned on for this Hub.</string>
     <string name="prod_not_found">Printer unavailable.</string>
     <string name="prod_unavailable">Fleet observations are unavailable.</string>
     <string name="prod_online">Online</string>

@@ -128,7 +128,8 @@ function detail(data, offset, filter) {
 export function productionTab() {
   const root = h("section", { class: "card", "data-production": "" });
   if (!productionVisible()) {
-    root.append(h("p", { role: "status" }, SW.t("prod_denied")));
+    const on = !!S?.modules?.some(m => m.name === "print_management" && m.on === true);     // a Hub without the module has no fleet to be denied
+    root.append(h("p", { role: "status" }, SW.t(on ? "prod_denied" : "prod_not_on")));
     return root;
   }
   const query = new URLSearchParams(location.hash.split("?")[1] || "");
