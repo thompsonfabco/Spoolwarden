@@ -16,9 +16,9 @@ from sw_sync import client, store
 
 from tls_helper import TlsServer, make_cert
 
-DEVICE_TOKEN = "fk_dev_" + "d" * 32  # pairing token fixture
-USER_TOKEN = "fk_usr_" + "r" * 32  # session token fixture the Hub hands out
-INFO = {"name": "fk-hub", "api": 1,
+DEVICE_TOKEN = "sw_dev_" + "d" * 32  # pairing token fixture
+USER_TOKEN = "sw_usr_" + "r" * 32  # session token fixture the Hub hands out
+INFO = {"name": "sw-hub", "api": 1,
         "enterprise": {"enabled": True, "login_required": True, "methods": ["local"]}}  # /api/info of an Enterprise Hub
 BASE = {"token": USER_TOKEN, "user": {"id": "usr_x", "username": "w25mf"}, "role": "tenant",
         "permissions": ["spools.inventory"], "client": "spoolwarden-sync"}  # a complete session answer
