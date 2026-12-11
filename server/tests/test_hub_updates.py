@@ -7,6 +7,7 @@ from spoolwarden import updates
 
 from test_hub_page_audit import UPDATES, hub_app  # noqa: F401
 from test_hub_presets_ui import _drive, hub  # noqa: F401
+from test_setup_page import CODE
 
 SCRIPT = """const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(look, what) { for (let i = 0; i < 100; i++) { const v = look(); if (v) return v; await sleep(100); } throw new Error("waited for " + what); }
@@ -29,6 +30,19 @@ def test_check_now_and_update_are_the_section_header_buttons_and_features_is_an_
     link = page["link"]
     assert link and link["classes"] == "" and link["inline"] == "inline"      # a link, not a button, and in the text line
     assert link["inText"]                                                     # in the same run of text, not an item of its own
+
+
+def _update_job_is_posted_with_the_unlock_code(jobs) -> bool:
+    """One Label Reader update job, carrying the code the page was unlocked with (CODE), not whatever was sent."""
+    return jobs == [{"name": "local_intake_install", "code": CODE}]
+
+
+def test_the_update_job_check_rejects_a_wrong_or_empty_code():
+    """The check compared the posted code with itself, so any code passed."""
+    assert _update_job_is_posted_with_the_unlock_code([{"name": "local_intake_install", "code": CODE}])
+    assert not _update_job_is_posted_with_the_unlock_code([{"name": "local_intake_install", "code": "WRONG-CODE"}])
+    assert not _update_job_is_posted_with_the_unlock_code([{"name": "local_intake_install", "code": ""}])
+    assert not _update_job_is_posted_with_the_unlock_code([])
 
 
 def test_label_reader_updates_card_shows_installed_and_newer_and_starts_update(hub, monkeypatch, tmp_path):
@@ -69,4 +83,4 @@ return { rows, btns, jobs };
     assert ["Installed", "0.1.0"] in page["rows"], page
     assert ["Latest release", "0.2.0 is available."] in page["rows"], page
     assert page["btns"] == ["Check Label Reader", "Update Label Reader to 0.2.0"], page
-    assert page["jobs"] == [{"name": "local_intake_install", "code": "__CODE__".replace("__CODE__", page["jobs"][0]["code"])}], page
+    assert _update_job_is_posted_with_the_unlock_code(page["jobs"]), page
