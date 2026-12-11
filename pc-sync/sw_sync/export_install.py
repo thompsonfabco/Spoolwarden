@@ -102,6 +102,10 @@ def stage(dirs, target, files, row):
     return dest
 
 
+class NativeFolderMissing(ValueError):
+    """The slicer has not created its preset folder yet (never started on this PC)."""
+
+
 @dataclass(frozen=True)
 class NativeAdapter:
     key: str
@@ -144,6 +148,11 @@ def _receipt(adapter, state_dir):
             or type(adapter.schema_version) is not int or not 1 <= adapter.schema_version <= 1000):
         raise ValueError("invalid native adapter")
     dest = Path(adapter.destination())
+    if dest.is_absolute() and not dest.exists():
+        # RTA-X0237: name the folder so the user knows to start the slicer once.
+        raise NativeFolderMissing(
+            f"The slicer's preset folder {dest} does not exist yet. "
+            "Start the slicer once so it creates the folder, then run this again.")
     if not dest.is_absolute() or dest.resolve() != dest or not dest.is_dir():
         raise ValueError("native directory is not a trusted existing folder")
     state_dir = Path(state_dir).absolute()

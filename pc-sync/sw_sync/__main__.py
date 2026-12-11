@@ -827,7 +827,7 @@ def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = Fals
 
 def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=False, status=False) -> int:
     """List negotiated export targets, or stage one for explicit native import."""
-    from sw_sync.export_install import install, local_status, negotiate, stage
+    from sw_sync.export_install import NativeFolderMissing, install, local_status, negotiate, stage
     from sw_sync.sync_slicers import native_adapters
 
     dirs.ensure()
@@ -872,6 +872,9 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
             destination = stage(dirs, target, files, row)
             _out(f"Validated export staged at {destination}. No live slicer presets were changed.")
             return 0
+    except NativeFolderMissing as exc:
+        _out(str(exc))
+        return 1
     except (OSError, ValueError, client.Offline, client.CertChanged, client.ApiError, store.AlreadyRunning):
         _out("Could not prepare slicer export. Check pairing, Hub availability and the export format.")
         return 1
