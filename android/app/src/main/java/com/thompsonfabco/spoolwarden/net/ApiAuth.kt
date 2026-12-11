@@ -20,6 +20,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
+import java.io.IOException
 
 internal suspend fun info(api: Api): ServerInfo = with(api) {
     val raw = call(request(ApiEndpoints.INFO, auth = false).get())
@@ -81,7 +82,8 @@ internal suspend fun downloadApk(api: Api, to: File, onProgress: (Long, Long) ->
         try {
             withContext(Dispatchers.IO) {
                 execute(request(ApiEndpoints.APP_APK, auth = false).get().build(), ApiEndpoints.DOWNLOAD_S).use { resp ->
-                    if (!resp.isSuccessful) throw errorFor(resp.code, resp.body.string())
+                    // an error body that cannot be read still has its status: the answer is that status, not a raw IOException
+                    if (!resp.isSuccessful) throw errorFor(resp.code, try { resp.body.string() } catch (_: IOException) { "" })
                     val total = resp.body.contentLength()
                     resp.body.byteStream().use { src ->
                         copyToDisk(src, part, check = { ensureActive() }) { done -> onProgress(done, total) }
