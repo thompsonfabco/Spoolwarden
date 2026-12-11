@@ -1,13 +1,11 @@
-"""RTA-X0139: the Weigh Station's listener answers a non-ASCII digit in a photo number with 404 and keeps a 0.0 g
-last weight in /state.
+"""RTA-X0139: the Weigh Station's listener answers a non-ASCII digit in a photo number with 404.
 
 http.py checked a photo number with str.isdigit(), which also passes "²" (superscript two), then int() raised:
-the handler died and the caller got no answer at all. And `if s["last"]` dropped a last weight of 0.0 g from
-/state. A real listener on loopback with the real handler; the caller is on the allow-list (the Hub)."""
+the handler died and the caller got no answer at all. (The row's other half, 0.0 g left out of /state, is the
+design: tests/test_station.py pins "0.0 g is no weight".) A real listener on loopback with the real handler; the caller is on the allow-list (the Hub)."""
 from __future__ import annotations
 
 import http.client
-import json
 import socket
 import threading
 from http.server import ThreadingHTTPServer
@@ -18,7 +16,7 @@ from spoolwarden.station import http as station_http
 
 
 def view():
-    return {"tag": None, "tag_at": None, "scale": None, "scale_at": None, "last": 0.0, "last_at": None, "held": None,
+    return {"tag": None, "tag_at": None, "scale": None, "scale_at": None, "last": None, "last_at": None, "held": None,
             "held_at": None, "air": None, "air_at": 0, "photo": b"\xff\xd8one", "photos": [b"\xff\xd8one", b"\xff\xd8two"],
             "photo_at": None, "panel": None, "panel_version": None, "panel_nfc": None,
             "flow": {"step": "idle", "message": "", "spool": None, "filament": None}}
@@ -61,8 +59,3 @@ def test_ascii_photo_numbers_still_work(station):
     assert _get(station, "/photo?idx=0") == (200, b"\xff\xd8one")
     assert _get(station, "/photo/2")[0] == 404
 
-
-def test_a_zero_last_weight_is_kept(station):
-    status, body = _get(station, "/state")
-    assert status == 200
-    assert json.loads(body)["last_weight"] == {"grams": 0.0, "age_seconds": None, "held": False}

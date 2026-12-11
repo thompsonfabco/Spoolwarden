@@ -132,8 +132,7 @@ def make_handler(state_view: Callable[[], dict], allow: set[str], access=None, s
                 sc = s["scale"]
                 air = s["air"] if s["air"] and time.time() - s["air_at"] < 60 else None  # panel gone: no stale reading
                 last = ({"grams": s["held"], "age_seconds": age(s["held_at"]), "held": True} if held else
-                        {"grams": s["last"], "age_seconds": age(s["last_at"]), "held": False}
-                        if s["last"] is not None else None)  # 0.0 g is a weight too
+                        {"grams": s["last"], "age_seconds": age(s["last_at"]), "held": False} if s["last"] else None)
                 photos = s.get("photos")
                 photo_count = len(photos) if photos is not None else (1 if s.get("photo") else 0)
                 return self._send(200, {
