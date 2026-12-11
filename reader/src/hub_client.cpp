@@ -374,6 +374,14 @@ void sendUnload(ReaderState& st) {
   }
 }
 
+namespace {
+// Clears the Hub's ota_now before the restart of a flashed image (otaCheck's beforeRestart hook).
+void ackOtaCommand(ReaderState& st) {
+  String ackResp;
+  apiRequest(st, st.urls.configAck, R"({"cmd":"ota"})", ackResp, true);
+}
+}  // namespace
+
 void syncRemoteConfig(ReaderState& st) {
   st.rcfgSyncAt = millis();
   if (WiFi.status() != WL_CONNECTED) return;
@@ -397,8 +405,10 @@ void syncRemoteConfig(ReaderState& st) {
     if (st.g_rcfg.rebootNow) {      // before the update: a successful update restarts on its own
       rebootAck = apiRequest(st, st.urls.configAck, R"({"cmd":"reboot"})", ackResp, true);
     }
-    otaCheck(st);
-    // The ota ack follows the attempt: a restart inside otaCheck leaves it queued, and the next sync's check (up to date) acks it
+    // One ack per attempt, sent after the outcome: right before the restart of a flashed image,
+    // otherwise when otaCheck returns (failed or up to date). An ack that waits for the next boot
+    // would never come after a rollback or an older build, and the reader would flash on every sync.
+    otaCheck(st, ackOtaCommand);
     apiRequest(st, st.urls.configAck, R"({"cmd":"ota"})", ackResp, true);
     if (st.updateReady) {
       uint32_t nextTry = millis() + OTA_AUTO_BACKOFF_MS;

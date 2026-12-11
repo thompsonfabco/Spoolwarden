@@ -102,7 +102,7 @@ void checkForUpdate(ReaderState& st) {
   }
 }
 
-void otaCheck(ReaderState& st) {
+void otaCheck(ReaderState& st, void (*beforeRestart)(ReaderState&)) {
   if (st.cfg.otaKey.empty()) { otaFail(st, "no OTA key"); return; }
   if (WiFi.status() != WL_CONNECTED) { otaFail(st, "no WiFi"); return; }
   showProgress(st, "Firmware update", "checking...", -1);
@@ -177,6 +177,7 @@ void otaCheck(ReaderState& st) {
 
   showProgress(st, "Firmware update", "installed\nrestarting...", 100);
   buzzPlay(st, BuzzPattern::OK);
+  if (beforeRestart) beforeRestart(st);
   // Reboot only now, with no I2C transfer in flight, so the PN532 isn't left
   // holding SCL (it has no reset line we can drive).
   delay(500);
