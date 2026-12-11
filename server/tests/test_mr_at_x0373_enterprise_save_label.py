@@ -7,9 +7,9 @@ import json
 import re
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-CATALOGUE = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))
-STATIC = ROOT / "server" / "spoolwarden" / "setup_static"
+ROOT = Path(__file__).resolve().parents[2]    # the repository root (strings/ and server/ are under it)
+CATALOGUE = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))    # the English catalogue
+STATIC = ROOT / "server" / "spoolwarden" / "setup_static"    # the setup page scripts
 ASKS = re.compile(r'\b(?:SW\.t|t)\(\s*"([a-z][a-z0-9_]*[a-z0-9])"')    # a literal key; one ending in "_" is the start of a built key
 
 

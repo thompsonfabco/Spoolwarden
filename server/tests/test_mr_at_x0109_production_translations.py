@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[2]    # the repository root (strings/ and server/ are under it)
 SAME_IN = {                      # language -> keys whose text is right as it stands
     "de": {"prod_pool", "prod_online", "prod_offline"},         # German uses Pool, Online and Offline as they are
     "ru": set(),
