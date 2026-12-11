@@ -1,6 +1,6 @@
 # Known limitations
 
-Applies to [Spoolwarden 0.8.0](../release-notes/v0.8.0.md).
+Applies to [Spoolwarden 0.8.0](../release-notes/v0.8.0.md) and the [0.8.1](../release-notes/v0.8.1.md) reader update.
 
 ## Software limitations
 
