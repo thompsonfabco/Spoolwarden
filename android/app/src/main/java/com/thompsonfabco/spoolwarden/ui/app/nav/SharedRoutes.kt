@@ -6,7 +6,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.thompsonfabco.spoolwarden.R
@@ -148,6 +152,36 @@ internal class NavGraphEnv(
     val onSummary: (Tab, String) -> Unit,
 )
 
+/**
+ * The Alerts list with its refresh wired: pull-to-refresh and "Try again" read the last [AlertsUi.LIST_DAYS] days again
+ * through [refresh] on [scope]; [online] false shows the offline notice.
+ */
+@Composable
+internal fun AlertsRouteContent(
+    ui: AlertsUi,
+    online: Boolean,
+    scope: CoroutineScope,
+    onAction: (AlertTarget) -> Unit,
+    refresh: suspend (days: Int) -> Unit,
+) {
+    var loading by remember { mutableStateOf(false) }
+    AlertsScreen(
+        ui, System.currentTimeMillis(), onAction, loading = loading, offline = !online,
+        onRefresh = {
+            if (!loading) {
+                loading = true
+                scope.launch {
+                    try {
+                        refresh(AlertsUi.LIST_DAYS)
+                    } finally {
+                        loading = false
+                    }
+                }
+            }
+        },
+    )
+}
+
 internal fun NavGraphBuilder.sharedRoutes(env: NavGraphEnv) {
     hubSharedRoutes(env)
     spoolDetailRoutes(env)
@@ -162,7 +196,7 @@ private fun NavGraphBuilder.hubSharedRoutes(env: NavGraphEnv) {
             HubNoticePage(env.pushPairing)
             return@composable
         }
-        AlertsScreen(env.alertsUi, System.currentTimeMillis(), onAction = env.openAlertTarget)
+        AlertsRouteContent(env.alertsUi, env.online, env.pairScope, env.openAlertTarget) { env.app.alerts.refresh(it) }
     }
 
     composable<HubGlanceRoute> {
