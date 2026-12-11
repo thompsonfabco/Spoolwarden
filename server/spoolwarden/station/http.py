@@ -49,6 +49,12 @@ def tls_context(cert, key) -> ssl.SSLContext:
 DRAIN_SECONDS = 2    # the most a refusal spends, in all, on the rest of the caller's body before it closes (the handler's `timeout` is 30)
 
 
+def _index(raw: str) -> int:
+    """A photo number from the path or query: ASCII digits only (str.isdigit() also passes "\u00b2", which int()
+    refuses); anything else is past every list (-> 404)."""
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 6 else 1 << 30
+
+
 def make_handler(state_view: Callable[[], dict], allow: set[str], access=None, store=None,
                  wrong_tickets=None, *, page_ranges: str | None = None,
                  page_from: str = "home") -> type[BaseHTTPRequestHandler]:
@@ -126,7 +132,8 @@ def make_handler(state_view: Callable[[], dict], allow: set[str], access=None, s
                 sc = s["scale"]
                 air = s["air"] if s["air"] and time.time() - s["air_at"] < 60 else None  # panel gone: no stale reading
                 last = ({"grams": s["held"], "age_seconds": age(s["held_at"]), "held": True} if held else
-                        {"grams": s["last"], "age_seconds": age(s["last_at"]), "held": False} if s["last"] else None)
+                        {"grams": s["last"], "age_seconds": age(s["last_at"]), "held": False}
+                        if s["last"] is not None else None)  # 0.0 g is a weight too
                 photos = s.get("photos")
                 photo_count = len(photos) if photos is not None else (1 if s.get("photo") else 0)
                 return self._send(200, {
@@ -146,14 +153,14 @@ def make_handler(state_view: Callable[[], dict], allow: set[str], access=None, s
                 img = None
                 if path.startswith("/photo/"):
                     raw_idx = path[len("/photo/"):]
-                    if raw_idx.isdigit() and int(raw_idx) < len(photos):
-                        img = photos[int(raw_idx)]
+                    if _index(raw_idx) < len(photos):
+                        img = photos[_index(raw_idx)]
                 else:
                     qs = parse_qs(query)
                     if "idx" in qs:
                         raw_idx = qs["idx"][0]
-                        if raw_idx.isdigit() and int(raw_idx) < len(photos):
-                            img = photos[int(raw_idx)]
+                        if _index(raw_idx) < len(photos):
+                            img = photos[_index(raw_idx)]
                     elif s.get("photo"):
                         img = s["photo"]
                 if img:
