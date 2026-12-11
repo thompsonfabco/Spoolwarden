@@ -6,6 +6,7 @@ const FLASH_BAUD = 460800;
 const ESPRESSIF_VID = 0x303a;
 const nap = (ms) => new Promise((res) => setTimeout(res, ms));
 const quietTerminal = { clean() {}, writeLine() {}, write() {} };
+const PROGRAM_ADDRESS = 0x10000;   // where the program starts in a merged ESP32-C3 image (station/panel_flash.py)
 
 export const FLASH_DEVICES = {
   "printer-station": { place: "tag-reader", name: "common_reader_tag_reader", steps: ["connecting", "writing", "restarting", "sending", "report"] },
@@ -147,17 +148,52 @@ function provisionText(r, ssid, base) {
   return SW.t(key, { reason: r.reason, wifi: ssid, address: base });
 }
 
-async function writeFirmwareToPort(port, data, runStep, runPercent, stopCheck, onHalf) {
+// [start, end) of the NVS data partition in a merged image's partition table (0x8000), or null.
+function nvsRange(image) {
+  const u32 = (o) => (image[o] | (image[o + 1] << 8) | (image[o + 2] << 16) | (image[o + 3] << 24)) >>> 0;
+  for (let off = 0x8000; off + 32 <= 0x9000 && off + 32 <= image.length; off += 32) {
+    if (image[off] !== 0xaa || image[off + 1] !== 0x50) break;
+    if (image[off + 2] === 1 && image[off + 3] === 2) {
+      const start = u32(off + 4), end = start + u32(off + 8);
+      return end <= PROGRAM_ADDRESS ? [start, end] : null;
+    }
+  }
+  return null;
+}
+
+// What to write of a merged image: the program alone at 0x10000 when the board's first 64 KiB (head) already hold this
+// image's bootloader, partition table and boot data, so the NVS partition (the panel's Wi-Fi set-up) is all that would
+// change, and stays; else the whole image at 0 (a blank board, another layout, older boot data, or head unread). The
+// same outcome as station/panel_flash.py, decided from the bytes because the page cannot ask the panel its version.
+export function flashPlan(image, head) {
+  const whole = { data: image, address: 0, keepsSettings: false };
+  const nvs = nvsRange(image);
+  if (!nvs || !head || head.length < PROGRAM_ADDRESS || image.length <= PROGRAM_ADDRESS) return whole;
+  for (let i = 0; i < PROGRAM_ADDRESS; i++) {
+    if (i === nvs[0]) { i = nvs[1] - 1; continue; }
+    if (image[i] !== head[i]) return whole;
+  }
+  return { data: image.subarray(PROGRAM_ADDRESS), address: PROGRAM_ADDRESS, keepsSettings: true };
+}
+
+async function writeFirmwareToPort(port, data, runStep, runPercent, stopCheck, onHalf, keepSettings = false) {
   const { ESPLoader, Transport } = await import("/setup/esptool.bundle.js");
   const transport = new Transport(port, false);
   try {
     const loader = new ESPLoader({ transport, baudrate: FLASH_BAUD, terminal: quietTerminal });
     await loader.main();
+    let plan = flashPlan(data, null);
+    if (keepSettings) {
+      let head = null;
+      try { head = await loader.readFlash(0, PROGRAM_ADDRESS); } catch { head = null; }   // unread: the whole image, as before
+      stopCheck();
+      plan = flashPlan(data, head);
+    }
     runStep("writing");
     runPercent(0);
     onHalf(true);
     await loader.writeFlash({
-      fileArray: [{ data, address: 0 }], flashMode: "keep", flashFreq: "keep", flashSize: "keep",
+      fileArray: [{ data: plan.data, address: plan.address }], flashMode: "keep", flashFreq: "keep", flashSize: "keep",
       eraseAll: false, compress: true,
       reportProgress: (_i, written, total) => { stopCheck(); runPercent(Math.floor((written * 100) / total)); },
     });
@@ -187,7 +223,7 @@ export async function flashHere(dev, a, sent, ctx) {
     const r = await fetch(`/setup/api/firmware/${dev.id}.bin`, { credentials: "same-origin" });
     if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { writing: true });
     const data = new Uint8Array(await r.arrayBuffer());
-    await writeFirmwareToPort(port, data, runStep, runPercent, stopCheck, (v) => { half = v; });
+    await writeFirmwareToPort(port, data, runStep, runPercent, stopCheck, (v) => { half = v; }, dev.id === "intake-panel");
     if (!tag) { markDone(); return { ok: true, text: SW.t("flash_done_display", { version: dev.version }) }; }
     const settings = { ssid: a.ssid, pass: a.pass, base: tok.base, token: tok.token, buzzer_low: a.buzzer === "older",
       root_ca: tok.root_ca, hub_ip: tok.hub_ip, printer: tok.printer, ...(tok.ota_key ? { ota_key: tok.ota_key } : {}) };
