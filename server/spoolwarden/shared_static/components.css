@@ -390,6 +390,18 @@ dialog .detail__close{display:inline-flex;margin-left:auto}
   .dialog,.sheet--detail{width:100%;height:auto;max-height:92%;margin:auto 0 0;padding-bottom:env(safe-area-inset-bottom);border-width:var(--hairline) 0 0;border-radius:var(--r-l) var(--r-l) 0 0}
   .dialog__foot>.btn{flex:1}
 }
+/* a tablet keeps the top bar on one row in every look, the light/dark switch on it */
+@media (min-width:601px) and (max-width:1024px){
+  .topbar{flex-wrap:nowrap}
+  .topbar__brand{flex:0 1 auto;min-width:0;overflow:hidden}
+  .topbar__tools{flex:none;flex-wrap:nowrap}
+  .topbar .chip__hint{display:none}
+  .topbar .appearance.segmented{flex-wrap:nowrap}
+}
+/* a short viewport (a phone on its side, a 400 % zoom): the top bar scrolls away instead of covering the content */
+@media (max-height:480px){
+  .topbar{position:static}
+}
 /* profile: nav=rail */
 .shell{grid-template-columns:var(--rail) minmax(0,1fr);grid-template-areas:"top top" "nav main"}
 .shell__main{grid-area:main}
@@ -523,11 +535,7 @@ dialog>.detail .detail__body{grid-template-columns:minmax(0,1fr)}
   :root[data-look="palette"] .shell .nav__item[aria-current="page"]::before{content:none}
 }
 @media (min-width:601px) and (max-width:1024px){
-  :root[data-look="palette"] .topbar{flex-wrap:nowrap}
-  :root[data-look="palette"] .topbar__brand{flex:0 1 auto;min-width:0;overflow:hidden}
-  :root[data-look="palette"] .topbar__tools{flex:none;flex-wrap:nowrap}
-  :root[data-look="palette"] .topbar .chip__hint{display:none}
-  :root[data-look="palette"] .topbar .appearance.segmented{flex-wrap:nowrap}
+  :root[data-look="palette"] .shell>.nav{position:static}
 }
 /* profile: collection=tiles */
 :root[data-look="palette"] .coll{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,14rem),1fr));gap:var(--s4);border:0;background:none}
@@ -596,14 +604,6 @@ dialog>.detail .detail__body{grid-template-columns:minmax(0,1fr)}
   :root[data-look="panes"] .shell[data-drill="page"] .topbar__back{display:inline-flex}
   :root[data-look="panes"] .shell__main{padding-bottom:var(--s7)}
   :root[data-look="panes"] body[data-ai] .shell .nav__more{display:grid;grid-template-columns:auto minmax(0,1fr);width:100%;margin-top:var(--s4);border:var(--hairline) solid var(--border);border-radius:var(--r);background:var(--surface)}
-}
-/* a tablet keeps the light/dark switch on the top bar's one row */
-@media (min-width:601px) and (max-width:1024px){
-  :root[data-look="panes"] .topbar{flex-wrap:nowrap}
-  :root[data-look="panes"] .topbar__brand{flex:0 1 auto;min-width:0;overflow:hidden}
-  :root[data-look="panes"] .topbar__tools{flex:none;flex-wrap:nowrap}
-  :root[data-look="panes"] .topbar .chip__hint{display:none}
-  :root[data-look="panes"] .topbar .appearance.segmented{flex-wrap:nowrap}
 }
 /* profile: collection=rows */
 :root[data-look="panes"] .coll{display:block;border:var(--hairline) solid var(--border);border-radius:var(--r);background:var(--surface)}

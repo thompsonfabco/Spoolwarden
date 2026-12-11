@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // Also: --scheme light|dark (the emulated colour scheme), --shot <file.png> (a screenshot of the page as the script left it),
-// --init <file.js> (run in every new document before its own scripts).
+// --init <file.js> (run in every new document before its own scripts), --height <px> (the viewport height, 800 by default).
 process.exitCode = 2;      // anything that ends the run early is a failed run, never a pass
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) =>
@@ -128,7 +128,7 @@ async function main() {
     if (args.scheme) await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: args.scheme }] });
     if (args.init) await send("Page.addScriptToEvaluateOnNewDocument", { source: readFileSync(args.init, "utf8") });
     const width = Number(args.width || 1280);
-    await send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: width <= 600 });
+    await send("Emulation.setDeviceMetricsOverride", { width, height: Number(args.height || 800), deviceScaleFactor: 1, mobile: width <= 600 });
     const fonts = args["font-dir"] || process.env.AUT5_FONT_DIR;
     if (fonts) await send("Page.addScriptToEvaluateOnNewDocument", { source: dejavuScript(fonts) });
     const navigation = await send("Page.navigate", { url: args.url });

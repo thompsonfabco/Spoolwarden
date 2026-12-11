@@ -52,6 +52,16 @@
 @media (max-width: 1024px) {
   .coll--spools { grid-template-columns: auto auto auto max-content minmax(0, 2fr) minmax(0, 1fr) minmax(calc(var(--s7) * 2), max-content) minmax(0, 1.4fr); }
 }
+/* the Console table where its own width is narrow (a tablet at 601 to about 700 px, or beside a pane): the Material column goes into the expansion (the
+   detail lists it) and the cells use less padding, so the table fits and the spool's name keeps room. The width is the list's, not the screen's. */
+.spools-listbox { container-type: inline-size; }
+@media (min-width: 601px) {
+  @container (max-width: 38rem) {
+    :root[data-look="console"] .coll--spools { grid-template-columns: auto auto auto max-content minmax(calc(var(--s7) * 2), 2fr) minmax(calc(var(--s7) * 1.5), max-content) minmax(0, 1.4fr); }
+    :root[data-look="console"] .coll--spools .coll__cell[data-col="material"] { display: none; }
+    :root[data-look="console"] .coll--spools .coll__cell { padding-inline: var(--s2); }
+  }
+}
 @media (max-width: 600px) {
   .spools-expand__label { display: inline; margin-left: var(--s1); }
   .coll--spools .coll__item .coll__cell[data-col="expand"] { order: 1; width: 100%; }
@@ -61,6 +71,10 @@
   .spools-selbar { position: fixed; right: max(var(--s4), env(safe-area-inset-right)); bottom: calc(var(--tab) + env(safe-area-inset-bottom) + var(--s2)); left: max(var(--s4), env(safe-area-inset-left)); z-index: 24; margin: 0; background: var(--surface); box-shadow: var(--e2); }
   .spools-chips { width: 100%; }
   .spools-act__row > .btn { flex: 1 1 100%; }
+}
+/* a short viewport (a phone on its side, a 400 % zoom): the selection bar sits in the page instead of covering the list */
+@media (max-width: 600px) and (max-height: 480px) {
+  .spools-selbar { position: static; }
 }
 /* the Settings > Inventory screens: a long name without a space wraps instead of widening the card */
 .inventory__name { min-width: 0; overflow-wrap: anywhere; }
