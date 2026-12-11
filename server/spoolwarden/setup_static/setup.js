@@ -167,6 +167,7 @@ function refresh(at, sent) {
       await Promise.all(drawn);
     }
     if (shellView) shellView.paint(false);
+    document.dispatchEvent(new CustomEvent("sw:state-ready"));
     if (nextState.apply.running) followApply();
   })();
   activeRefresh = run;

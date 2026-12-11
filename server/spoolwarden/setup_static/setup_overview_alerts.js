@@ -1,5 +1,5 @@
 // The Overview's two alert places: Running low card/dialog and Storage use panel.
-import { h, api, hubText } from "./setup_core.js";
+import { h, api, S, hubText } from "./setup_core.js";
 import { later } from "./setup_regions.js";
 import { axt, axSize } from "./setup_alertbar.js";
 
@@ -118,7 +118,7 @@ export function axDialog(place, title, fillFn, opener, asSheet) {
   const open = (d, op) => { axDlg = d; SW.openModal(d, op); };
   const done = () => {
     if (axShown === place) { axShown = null; axDlg = null; }
-    if (location.hash === "#overview/" + place) history.replaceState(null, "", "#overview");
+    if (location.hash.split("?")[0] === "#overview/" + place) history.replaceState(null, "", "#overview");
   };
   if (asSheet) open(SW.sheet({ title, body: region, onClose: done }), opener);
   else SW.ask({ kind: "info", wide: true, title, body: region, opener, open }).then(done);
@@ -131,11 +131,11 @@ export function openPlace(place, opener) {
 }
 
 function alertsPlace() {
-  const [section, place] = location.hash.slice(1).split("/");
+  const [section, place] = location.hash.slice(1).split(/[/?]/);
   const here = section === "overview" && AX_PLACES[place] ? place : null;
   if (axShown && axShown !== here && axDlg) axDlg.close();
-  if (here) AX_PLACES[here]();
+  if (here && S && !(S.enterprise && S.enterprise.login_required)) AX_PLACES[here]();      // not before the state is read and the person is signed in
 }
 
 globalThis.addEventListener("hashchange", alertsPlace);
-document.addEventListener("DOMContentLoaded", () => setTimeout(alertsPlace, 0));
+document.addEventListener("sw:state-ready", alertsPlace);
