@@ -66,7 +66,10 @@ def _write_request(action: str, target_version: str | None = None) -> None:
         ) from e
 
 
-def _default_update_runner(target_version: str | None) -> None:
+QUEUED = "queued"      # what a default runner answers when it only left a request file for a root helper
+
+
+def _default_update_runner(target_version: str | None) -> str | None:
     from .. import config, updates
     fn = getattr(updates, "apply_update", None)
     if callable(fn):
@@ -77,7 +80,7 @@ def _default_update_runner(target_version: str | None) -> None:
         raise RuntimeError(f"target_version pinning is not supported: {target_version}")
     if _is_unprivileged():
         _write_request("update", target_version)
-        return
+        return QUEUED
     rc = updates.update(config.load())
     if rc != 0:
         raise RuntimeError(f"update exited with code {rc}")
@@ -115,8 +118,9 @@ def trigger_update(target_version: str | None = None, runner=None) -> tuple[int,
         try:
             if runner is not None:
                 _invoke_runner(runner, ver)
+                result = None
             else:
-                _default_update_runner(ver)
+                result = _default_update_runner(ver)
         except Exception as e:  # noqa: BLE001
             log.exception("station ota update failed")
             with _lock:
@@ -126,10 +130,11 @@ def trigger_update(target_version: str | None = None, runner=None) -> tuple[int,
                 _status["last_result"] = "error"
         else:
             with _lock:
-                _status["state"] = "idle"
+                # a request file only waits for the root helper: it is not an update that happened
+                _status["state"] = QUEUED if result == QUEUED else "idle"
                 _status["finished_at"] = time.time()
                 _status["error"] = None
-                _status["last_result"] = "ok"
+                _status["last_result"] = QUEUED if result == QUEUED else "ok"
 
     threading.Thread(target=_run, name="station-ota-update", daemon=True).start()
     return 200, {"ok": True, **snapshot}
@@ -143,6 +148,14 @@ def trigger_restart(runner=None) -> tuple[int, dict]:
                 "error": "ota_in_progress",
                 "message": "An update is already running.",
             }
+
+    if runner is None and _is_unprivileged():     # only a request file for the root helper: answer what is true, and say a failure to write it
+        try:
+            _write_request("restart")
+        except RuntimeError as e:
+            log.exception("station restart request failed")
+            return 503, {"error": "restart_not_possible", "message": str(e)}
+        return 202, {"ok": True, "queued": True, "restarting": False}
 
     def _run() -> None:
         try:

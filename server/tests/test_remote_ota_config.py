@@ -231,7 +231,9 @@ def test_station_http_ota_routes_proof_and_guard(tmp_path, reset_ota, monkeypatc
         while ota.status()["state"] == "updating" and time.time() < deadline:
             time.sleep(0.01)
 
-        # Valid restart proof succeeds; wrong purpose fails
+        # Valid restart proof succeeds; wrong purpose fails (the restart itself is stubbed: whoever runs the tests, nothing restarts)
+        monkeypatch.setattr(ota, "_is_unprivileged", lambda: False)
+        monkeypatch.setattr(ota, "_default_restart_runner", lambda: None)
         rraw = b"{}"
         code, _ = _http_call(f"{base}/restart", "POST", rraw, {
             "Content-Type": "application/json",
