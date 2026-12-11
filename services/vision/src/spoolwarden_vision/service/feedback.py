@@ -436,6 +436,25 @@ class FeedbackQueue:
                 self._save_root(root)
             return removed
 
+    def acknowledge(self, entry_ids: set[str]) -> int:
+        """Remove only the entries the server accepted (the ones packaged into the sent bundle); an entry queued while
+        the upload was in flight stays queued for the next send. Returns how many were removed."""
+        removed = 0
+        with self._lock:
+            if not entry_ids or not self.xml_path.is_file():
+                return 0
+            root = self._load_root()
+            for entry_el in list(root.findall("entry")):
+                if entry_el.attrib.get("id", "") in entry_ids:
+                    self._remove_entry_files(entry_el)
+                    root.remove(entry_el)
+                    removed += 1
+            if root.findall("entry"):
+                self._save_root(root)
+            else:
+                self.xml_path.unlink(missing_ok=True)
+        return removed
+
     def clear(self) -> None:
         with self._lock:
             if self.xml_path.is_file():
@@ -480,10 +499,11 @@ class FeedbackQueue:
         self,
         pow_difficulty: int | None = None,
         phase_cb: Any = None,
-    ) -> tuple[bytes, int, int, str, str]:
+    ) -> tuple[bytes, int, int, str, str, set[str]]:
         with self._lock:
             st = self.status()
             zip_bytes = self.build_bundle_zip()
+            sent_ids = {e["id"] for e in st["entries"]}      # what this bundle carries: the only entries a success may remove
         pkg_sha256 = hashlib.sha256(zip_bytes).hexdigest()
         sig_b64, pub_b64 = sign_package_sha256(pkg_sha256, self.state_dir)
         difficulty = _configured_pow_difficulty(pow_difficulty)
@@ -504,7 +524,7 @@ class FeedbackQueue:
                 "pow_difficulty": difficulty,
             }
         ).encode("utf-8")
-        return payload, st["count"], len(zip_bytes), pkg_sha256, pub_b64
+        return payload, st["count"], len(zip_bytes), pkg_sha256, pub_b64, sent_ids
 
     def _post_payload(self, url: str, payload: bytes, timeout: float) -> dict[str, Any]:
         req = urllib.request.Request(
@@ -543,11 +563,11 @@ class FeedbackQueue:
         pow_difficulty: int | None = None,
     ) -> dict[str, Any]:
         url = self._validate_endpoint(endpoint_url)
-        payload, submitted_count, bundle_bytes, pkg_sha256, pub_b64 = self._build_signed_payload(
+        payload, submitted_count, bundle_bytes, pkg_sha256, pub_b64, sent_ids = self._build_signed_payload(
             pow_difficulty=pow_difficulty
         )
         parsed = self._post_payload(url, payload, timeout=timeout)
-        self.clear()
+        self.acknowledge(sent_ids)
         return {
             "ok": True,
             "submitted_count": submitted_count,
@@ -592,13 +612,13 @@ class FeedbackQueue:
 
         def _worker() -> None:
             try:
-                payload, submitted_count, bundle_bytes, pkg_sha256, pub_b64 = self._build_signed_payload(
+                payload, submitted_count, bundle_bytes, pkg_sha256, pub_b64, sent_ids = self._build_signed_payload(
                     pow_difficulty=pow_difficulty,
                     phase_cb=_set_phase,
                 )
                 _set_phase("uploading")
                 parsed = self._post_payload(url, payload, timeout=timeout)
-                self.clear()
+                self.acknowledge(sent_ids)
                 with self._submit_lock:
                     self._submit_state.update(
                         {
