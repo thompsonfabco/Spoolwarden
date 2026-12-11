@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-JS = Path(__file__).resolve().parents[1] / "spoolwarden" / "setup_static" / "setup_corrections.js"
+JS = Path(__file__).resolve().parents[1] / "spoolwarden" / "setup_static" / "setup_corrections.js"  # the page module under test
 
 
 def test_a_refusal_without_reader_state_paints_no_answer():

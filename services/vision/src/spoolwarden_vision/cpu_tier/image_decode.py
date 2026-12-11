@@ -10,7 +10,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)  # this module's logger (a missing pillow-heif is said once)
 
 _heif_lock = threading.Lock()  # guards the one-time registration below
 _heif_ready: list[bool] = []  # holds True once pillow-heif's opener is registered with Pillow (or False if it is missing)
