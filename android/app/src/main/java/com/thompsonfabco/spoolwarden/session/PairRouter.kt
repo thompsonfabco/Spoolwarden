@@ -63,7 +63,10 @@ class PairRouter {
     val pairAgainRequests: StateFlow<Int> = _pairAgainRequests.asStateFlow()
 
     private val _loginRequests = MutableStateFlow(0)
-    /** Increases by one when an Enterprise session expires (401 `session_expired`), routing to EnterpriseLoginScreen. */
+    /**
+     * Increases by one when an Enterprise session expires (401 `session_expired`) or the Hub refuses the device token
+     * in multi-user mode (403 `legacy_tokens_disabled`), routing to EnterpriseLoginScreen.
+     */
     val loginRequests: StateFlow<Int> = _loginRequests.asStateFlow()
 
     @Volatile private var lastMismatch: FingerprintMismatch? = null
@@ -73,7 +76,7 @@ class PairRouter {
         when {
             e is FingerprintMismatch -> if (!stale(e)) route(PairNotice.CertChanged(e.expected, e.actual))
             // Enterprise multi-user mode refuses the device token: ask for a user sign-in, keep the pairing and the token.
-            e is ApiError && e.status == 403 && e.code == "legacy_tokens_disabled" -> _loginRequests.update { it + 1 }
+            e is ApiError && e.status == 403 && e.code == "legacy_tokens_disabled" -> legacyTokensDisabled(e.sentToken)
             e is ApiError && e.status == 403 -> Unit // permission error: keep token, screen shows refusal
             e is ApiError && e.code == "session_expired" && !stale(e.sentToken) -> {
                 val tok = e.sentToken ?: (_notice.value as? PairNotice.SessionExpired)?.token
@@ -99,6 +102,15 @@ class PairRouter {
             route(PairNotice.SessionExpired(sentToken.ifBlank { null }))
             _loginRequests.update { it + 1 }
         }
+    }
+
+    /**
+     * The Hub answered 403 `legacy_tokens_disabled` to a request sent with [sentToken] (Enterprise multi-user mode
+     * refuses device tokens): ask for a user sign-in; the pairing and the token stay. Each later refused call asks
+     * again, so a dismissed sign-in comes back with the next call. A stale token says nothing about now.
+     */
+    fun legacyTokensDisabled(sentToken: String?) {
+        if (!stale(sentToken)) _loginRequests.update { it + 1 }
     }
 
     /** [sent] is a token other than the current one (a re-pair replaced it, or it was already revoked). */
@@ -137,7 +149,8 @@ class PairRouter {
 }
 
 /**
- * Sits outermost on the API client: a 401 on a request that carried a bearer token routes to pairing; a connection
+ * Sits outermost on the API client: a 401 on a request that carried a bearer token routes to pairing, a 403
+ * `legacy_tokens_disabled` on one asks for an Enterprise sign-in; a connection
  * failure calls [onOffline] (the session re-resolves the server's address); a certificate change is remembered.
  */
 class SessionWatcher(
@@ -159,6 +172,10 @@ class SessionWatcher(
         }
         onAnswer()
         val auth = request.header("Authorization")
+        if (response.code == 403 && auth != null) {
+            val bodyPeek = runCatching { response.peekBody(4096).string() }.getOrNull().orEmpty()
+            if ("\"legacy_tokens_disabled\"" in bodyPeek) router.legacyTokensDisabled(auth.removePrefix("Bearer ").trim())
+        }
         if (response.code == 401 && auth != null) {
             val sent = auth.removePrefix("Bearer ").trim()
             val bodyPeek = runCatching { response.peekBody(4096).string() }.getOrNull().orEmpty()

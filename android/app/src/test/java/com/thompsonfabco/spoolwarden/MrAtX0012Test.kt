@@ -35,13 +35,15 @@ class MrAtX0012Test {
         server.close()
     }
 
-    private fun answer403(error: String): ApiError {
+    /** A screen call (search) through the app's interceptor; the Hub answers 403 with [error]. */
+    private fun screenCall403(router: PairRouter, error: String, token: String = "device-tok"): ApiError {
         server.enqueue(MockResponse(code = 403, body = """{"error":"$error"}"""))
-        val router = PairRouter()
         val client = OkHttpClient.Builder().addInterceptor(SessionWatcher(router, onOffline = {})).build()
-        val api = Api(client, { server.ipUrl("/").toString().trimEnd('/') }, { "device-tok" })
+        val api = Api(client, { server.ipUrl("/").toString().trimEnd('/') }, { token })
         return assertThrows(ApiError::class.java) { runBlocking { api.search("pla", false) } }
     }
+
+    private fun answer403(error: String): ApiError = screenCall403(PairRouter(), error)
 
     private fun sessionWith(router: PairRouter, configs: MutableStateFlow<ServerConfig?>) = ServerSession(
         scope = sessionScope,
@@ -78,5 +80,38 @@ class MrAtX0012Test {
         assertEquals(0, router.loginRequests.value)
         assertEquals(0, router.requests.value)
         assertNull(router.notice.value)
+    }
+
+    @Test fun anyScreenCallRefusedForTheDeviceTokenOpensSignIn() {
+        val router = PairRouter()
+        router.currentToken = { "device-tok" }
+        val err = screenCall403(router, "legacy_tokens_disabled") // no screen reports it: the interceptor alone routes
+        assertEquals("legacy_tokens_disabled", err.code)
+        assertEquals(1, router.loginRequests.value) // the navigation host opens EnterpriseLogin by this
+        assertEquals(0, router.requests.value) // not a reason to pair
+        assertEquals(0, router.pairAgainRequests.value)
+        assertNull(router.notice.value)
+    }
+
+    @Test fun aLaterRefusedCallAsksAgainAfterTheSignInWasClosed() {
+        val router = PairRouter()
+        screenCall403(router, "legacy_tokens_disabled")
+        screenCall403(router, "legacy_tokens_disabled") // e.g. the Spools list after the user closed the sign-in
+        assertEquals(2, router.loginRequests.value) // above the host's handled count: the sign-in opens again
+    }
+
+    @Test fun plainForbiddenThroughTheInterceptorDoesNotOpenSignIn() {
+        val router = PairRouter()
+        screenCall403(router, "forbidden")
+        assertEquals(0, router.loginRequests.value)
+        assertEquals(0, router.requests.value)
+        assertNull(router.notice.value)
+    }
+
+    @Test fun aRefusalForAnOldTokenIsIgnored() {
+        val router = PairRouter()
+        router.currentToken = { "new-tok" } // re-paired since the request was sent
+        screenCall403(router, "legacy_tokens_disabled", token = "device-tok")
+        assertEquals(0, router.loginRequests.value)
     }
 }
