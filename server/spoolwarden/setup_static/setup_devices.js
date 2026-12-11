@@ -86,7 +86,11 @@ export function pairCard() {
   const read = () => {
     const L = SW.loading(body, { thing: SW.t("devices_paired_title"), items: 3, onTry: devRetry(() => read()), title: SW.t("devices_paired_title") });
     return api("devices").then((r) => { L.done(); const list = devMerge(r.devices); fill(body, devPairedTable(list)); devByAddress(list); },
-      (e) => { L.done(); if (e.locked) throw e; fill(body, devPairedTable(devMerge(null))); });
+      (e) => {
+        L.done();
+        if (e.locked) throw e;
+        fill(body, SW.errorState({ title: SW.t("devices_paired_error", { reason: "" }).trim(), text: hubText(e.message), level: 3, onTry: devRetry(() => read()) }), devPairedTable(devMerge(null)));
+      });
   };
   later(read());
   return card(SW.t("devices_paired_title"), box, body);

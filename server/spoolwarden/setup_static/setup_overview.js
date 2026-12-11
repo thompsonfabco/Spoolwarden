@@ -132,7 +132,7 @@ function devicesTile() {
   later(api("devices").then((r) => {
     const count = r.devices.filter((d) => d.out_of_date).length;
     if (count) list.querySelector("a").append(SW.status("needs_look", { small: true, text: SW.t("overview_tile_devices_outdated", { count }) }));
-  }, () => {}));
+  }, () => list.querySelector("a").append(SW.status("needs_look", { small: true, text: SW.t("overview_tile_devices_unread") }))));
   return list;
 }
 // the Label Reader tile's last line, "<n> corrections waiting to be shared": only while Share corrections is on and any wait; the only

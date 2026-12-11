@@ -92,10 +92,11 @@ function stuseFill(region) {
   const go = async () => {
     const L = region._loaded ? null : SW.loading(region, { thing: axt("storage_use_title"), items: 3, onTry: go, title: axt("storage_use_unreadable", { reason: "" }).trim() });
     try {
-      const [d, general] = await Promise.all([api("storage-use"), api("settings/general").catch(() => null)]);
+      let photosUnread = false;
+      const [d, general] = await Promise.all([api("storage-use"), api("settings/general").catch(() => { photosUnread = true; return null; })]);
       if (L) L.done();
       region._loaded = true;
-      region.replaceChildren(stuseBody(d, general));
+      region.replaceChildren(stuseBody(d, general), ...(photosUnread ? [h("p", { class: "muted", role: "status", textContent: axt("storage_use_photos_unread") })] : []));
     } catch (e) {
       if (L) L.done();
       region._loaded = false;
