@@ -1,1 +1,1 @@
-server/spoolwarden/setup_static/setup_flash_serial.js | intake | 1 | identifier, not shown
+server/spoolwarden/setup_static/setup_flash_serial.js | intake | 2 | identifier, not shown
