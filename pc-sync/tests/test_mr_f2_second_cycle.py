@@ -75,3 +75,11 @@ def test_without_one_agreed_variant_list_nothing_is_fitted(tmp_path, others):
     build, record = _hub_build(["265"], ["40"])
     stop = _run(tmp_path, build, record, others)
     assert len(stop) == 1 and "nozzle_temperature, filament_max_volumetric_speed" in stop[0]
+
+
+def test_a_second_edited_preset_of_the_printer_does_not_hide_the_fit(tmp_path):
+    # rework 2 (review B2): another carried preset of the printer holds the owner's 6-name list too; the printer's
+    # list is still the one other-preset list as long as the built value
+    build, record = _hub_build(["265"], ["40"])
+    others = [_preset(OTHER, [STD], ["210"], ["15"]), _preset("Brand PETG @Printer 0.6", list(SIX), ["245"], ["14"])]
+    assert _run(tmp_path, build, record, others) == []
