@@ -389,13 +389,15 @@ class ServerApi:
                 c.close()
         return 0, {"error": "unreachable", "message": str(last), "display": list(UNREACHABLE)}
 
-    def send_air(self, epoch: str):
-        """Report one existing local panel observation only when explicitly enrolled by the paired Hub."""
+    def send_air(self, epoch: str) -> tuple[int, dict] | None:
+        """Report one existing local panel observation only when explicitly enrolled by the paired Hub. Returns the
+        Hub's answer (status, body) so a refusal is seen by the caller, or None when there was no fresh reading."""
         from .air import observation
         sample = observation(epoch)
-        if sample is not None:
-            self._call("POST", "/api/station/telemetry",
-                       json.dumps({"environment_observation": sample}, allow_nan=False).encode(), "application/json")
+        if sample is None:
+            return None
+        return self._call("POST", "/api/station/telemetry",
+                          json.dumps({"environment_observation": sample}, allow_nan=False).encode(), "application/json")
 
     def hello(self, values: dict | None = None) -> tuple[int, dict]:
         """One authenticated call: `station pair` makes it so the token is claimed at once (an unclaimed one lapses 10
@@ -498,9 +500,12 @@ def checkin(api_of, fp: str | None, port: int, every: float = CHECKIN_SECONDS, s
             enrollment = body.get("environment")
             if isinstance(enrollment, dict) and isinstance(enrollment.get("epoch"), str):
                 try:
-                    api.send_air(enrollment["epoch"])
+                    sent = api.send_air(enrollment["epoch"])
                 except (OSError, ValueError):
                     log.warning("environmental observation unavailable")
+                else:
+                    if sent is not None and sent[0] != 200:       # the Hub refused it (a 400 after a station update, a 401, no answer): say so
+                        log.warning("environmental observation refused by the Hub: %s %s", sent[0], sent[1].get("error") or "")
             taken += 1
         else:
             log.info("check-in with the Hub: %s %s", status, body.get("error") or "")
