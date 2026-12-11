@@ -184,27 +184,29 @@ export function renderAnalyticsView(root) {
       cls: "btn--primary",
       action: "export-csv",
       run: async () => {
-        const ownerId = S?.enterprise?.user?.id || "unknown";
-        const res = await api("production/exports", {
-          format: "json",
-          owner_id: ownerId,
-          project_key: "",
-          report_kind: "production_summary",
-          filters: {},
-        });
-        const csvText = typeof res === "string"
-          ? res
-          : (typeof res?.csv === "string" ? res.csv : formatExportCsv(Array.isArray(res?.data?.rows) ? res.data.rows : []));
-        const blob = new Blob([csvText], { type: "text/csv;charset=utf-8" });
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        anchor.href = url;
-        anchor.download = "production_summary.csv";
-        document.body.append(anchor);
-        anchor.click();
-        anchor.remove();
-        URL.revokeObjectURL(url);
-        SW.toast(SW.t("prod_analytics_export_done"), "ok");
+        try {
+          const ownerId = S?.enterprise?.user?.id || "unknown";
+          const res = await api("production/exports", {
+            format: "json",
+            owner_id: ownerId,
+            project_key: "",
+            report_kind: "production_summary",
+            filters: {},
+          });
+          const csvText = typeof res === "string"
+            ? res
+            : (typeof res?.csv === "string" ? res.csv : formatExportCsv(Array.isArray(res?.data?.rows) ? res.data.rows : []));
+          const blob = new Blob([csvText], { type: "text/csv;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const anchor = document.createElement("a");
+          anchor.href = url;
+          anchor.download = "production_summary.csv";
+          document.body.append(anchor);
+          anchor.click();
+          anchor.remove();
+          URL.revokeObjectURL(url);
+          SW.toast(SW.t("prod_analytics_export_done"), "ok");
+        } catch (e) { SW.toast(hubText(e.message), "bad"); }     // a refused or failed export is said, not left as an unhandled rejection
       },
     })
     : permNote("production.analytics.export");

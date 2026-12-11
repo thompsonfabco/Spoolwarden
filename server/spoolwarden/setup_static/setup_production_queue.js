@@ -540,7 +540,10 @@ function renderJobActions(job, reload) {
     jobActions.append(
       SW.btn(SW.t("prod_action_validate"), {
         action: "validate",
-        run: async () => { await api(`production/jobs/${encodeURIComponent(jobId)}/validate`, { revision: Number(job.revision || 1) }); await reload(); },
+        run: async () => {
+          try { await api(`production/jobs/${encodeURIComponent(jobId)}/validate`, { revision: Number(job.revision || 1) }); await reload(); }
+          catch (e) { SW.toast(hubText(e.message), "bad"); }     // a refused validation is said, not left as an unhandled rejection
+        },
       }),
       SW.btn(SW.t("prod_action_hold"), {
         action: "hold",
