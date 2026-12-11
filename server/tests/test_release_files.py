@@ -174,7 +174,7 @@ def test_task_runs_every_ten_minutes():
 
 
 def test_server_and_pc_sync_versions_match():
-    assert _version("server/spoolwarden/__init__.py") == _version("pc-sync/sw_sync/__init__.py") == "0.8.0"
+    assert _version("server/spoolwarden/__init__.py") == _version("pc-sync/sw_sync/__init__.py") == "0.8.1"
     # both wheels read __version__: one number, typed once
     pc_sync = _read("pc-sync/pyproject.toml")
     assert not re.search(r'^version = ', pc_sync.split("[project.optional-dependencies]")[0], re.M)
@@ -1391,3 +1391,31 @@ def test_android_workflow_checks_nonzero_test_count_and_uploads_results():
     assert "total <= 0" in wf
     assert "uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02" in wf
     assert "path: android/app/build/test-results/" in wf
+
+
+READER_IMAGE = "reader/firmware/printer-station.bin"  # the Tag Reader image a release bundles (reader/build.sh writes it)
+READER_SOURCES = ("reader/src", "reader/lib", "reader/platformio.ini")  # what the image is built from
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_the_bundled_reader_image_is_built_from_the_current_source():
+    """0.8.0 shipped an image built before six later source changes. Every commit that last touched a reader source
+    file must already be in the history of the commit that last wrote the image: rebuild with reader/build.sh and
+    commit the image after any change under reader/src, reader/lib or reader/platformio.ini."""
+    try:
+        if _git("rev-parse", "--is-shallow-repository") == "true":
+            pytest.skip("shallow clone: the history needed to compare the image with its source is not here")
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("not a git checkout")
+    image = _git("log", "-1", "--format=%H", "--", READER_IMAGE)
+    assert image, f"{READER_IMAGE} has no commit"
+    stale = []
+    for path in READER_SOURCES:
+        src = _git("log", "-1", "--format=%H", "--", path)
+        if src and subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", src, image]).returncode != 0:
+            stale.append(f"{path} (last changed in {src[:9]})")
+    assert not stale, (f"{READER_IMAGE} (last written in {image[:9]}) predates a change to " + ", ".join(stale)
+                       + ": run reader/build.sh and commit the image")
