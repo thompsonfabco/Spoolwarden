@@ -21,7 +21,7 @@ function lineCard(f, load) {
   const nm = SW.field({ label: SW.t("presets_line_name"), hint: SW.t("presets_line_name_help"), value: [f.vendor, f.name.split(" ").slice(0, -1).join(" ") || f.name].join(" ") });
   const orca = SW.field({ type: "select", label: SW.t("presets_col_orca_parent"), options: [] });
   const bs = SW.field({ type: "select", label: SW.t("presets_bs_template"), options: [] });
-  const fillSel = (field, list, want) => field._control.replaceChildren(...list.map((n) => h("option", { value: n, textContent: n, selected: n === want })));
+  const fillSel = (field, list, want) => field._control.replaceChildren(...list.map((n) => h("option", { value: n, textContent: n || SW.t("presets_orca_unset"), selected: n === want })));
   const create = needsHub(SW.btn(SW.t("presets_create"), { cls: add ? "" : "btn--primary", action: "create-line", run: (e) => {
     if (!nm._control.value.trim()) { SW.fieldError(nm, SW.t("presets_line_name_needed")); nm._control.focus(); return; }
     SW.fieldError(nm, null);
@@ -34,12 +34,14 @@ function lineCard(f, load) {
   async function parents(text) {
     try {
       const p = await api(`parents?q=${encodeURIComponent(text)}`), want = SW.t("presets_orca_default", { material });
-      fillSel(orca, p.orca_parents, want); fillSel(bs, p.bs_templates, want);
-      if (p.note && (!p.orca_parents.length || !p.bs_templates.length)) { put(newRes, "warn", p.note); disabled(create, p.note, () => q._control); }
+      fillSel(orca, p.orca_parents.includes(want) ? p.orca_parents : ["", ...p.orca_parents], want); fillSel(bs, p.bs_templates, want);     // no parent matching the wanted one: the Hub chooses, not the first of the list
+      const why = !p.bs_templates.length ? p.note || SW.t("presets_parent_no_match") : p.note && !p.orca_parents.length ? p.note : "";     // the Hub refuses a line with no Bambu Studio template
+      if (why) { put(newRes, "warn", why); disabled(create, why, () => q._control); }
       else { clear(newRes); disabled(create, null); }
     } catch (e) { failed(newRes, e, () => parents(text)); }
   }
   const q = SW.field({ type: "search", label: SW.t("presets_parent"), hint: SW.t("presets_parent_help"), value: material, onSearch: parents });
+  disabled(create, SW.t("presets_parent_loading"), () => q._control);     // until the template list is in, a Create would send none
   const details = h("details", { class: "disclosure" }, h("summary", {}, h("span", { textContent: SW.t(lines.length ? "presets_new_line_with_lines" : "presets_new_line_none") }),
     SW.icon("chevron", "icon--s disclosure__chevron")), h("div", { class: "disclosure__body" }, nm, q, orca, bs, h("div", {}, create), newRes));
   details.addEventListener("toggle", () => {
