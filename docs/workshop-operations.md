@@ -42,7 +42,7 @@ Create a service schedule with the maintenance task, interval and model guidance
 
 ## Slicer presets
 
-In **Slicer Presets**, select a slicer in the build card, choose **Preset field sources**, then select the preset. Read the build ID, field sources and installation state. Older builds can lack field history. On the paired PC, the Slicer Sync subcommands `exports --status --target prusa` and `exports --status --target superslicer` show local receipts. When recovering a previous managed file, close its slicer and review the recovery preview before applying it. A successful Hub build alone leaves the local installation unconfirmed. The native slicers loaded a Hub-exported filament preset and saved the same type, colour, diameter, density, nozzle temperature and bed temperature on Windows (PrusaSlicer 2.9.7 and SuperSlicer 2.5.59.13) and Linux (PrusaSlicer 2.8.1 and SuperSlicer 2.5.59.13). The Linux PrusaSlicer check used the official AppImage executable with its required runtime libraries supplied separately. Use the receipt on the intended workstation to check its installation. [Slicer export and recovery instructions](architecture/EXTENSIBILITY_FRAMEWORKS.md)
+In **Slicer Presets**, select a slicer in the build card, choose **Preset field sources**, then select the preset. Review its build ID, field sources and installation state. Older builds can lack field history. Check the local Slicer Sync receipt before assuming a successful Hub build has been installed. For PrusaSlicer and SuperSlicer, follow the [installation and recovery instructions](user-guide.md#prusaslicer-and-superslicer).
 
 ## Storage environment
 
@@ -56,7 +56,7 @@ With Enterprise enabled, sign in and open **Analytics → Enterprise workshop**.
 
 After an upgrade to Enterprise schema 9, review historical allocations in this report before using them for chargebacks. The 90-day window uses the recorded time of consumption. A usage record appears in that window only when its occurrence time is known. A delayed entry can belong to an earlier checkout even if someone else now holds the spool. The report assigns usage to an employee only when the retained history identifies a single applicable checkout for that inventory, spool and registration. Ambiguous ownership stays unattributed. Historical department and project come from the checkout record when available. Selecting a center today leaves earlier allocations unchanged.
 
-Create a shift handoff for the recipient’s user ID and add a note. The recipient can review the recorded issues and maintenance items still visible to them and acknowledge receipt. Current permissions also govern access to older handoffs. Job priority labels and material reservations depend on the separate Print Management runtime and are unavailable in this implementation. [Enterprise administration](enterprise.md)
+Create a shift handoff for the recipient’s user ID and add a note. The recipient can review the recorded issues and maintenance items still visible to them and acknowledge receipt. Current permissions also govern access to older handoffs. Job priority and material reservation controls depend on the active [Print Management profile](print-management-release-runbook.md) and authorization. [Enterprise administration](enterprise.md)
 
 ## Health and diagnostics
 

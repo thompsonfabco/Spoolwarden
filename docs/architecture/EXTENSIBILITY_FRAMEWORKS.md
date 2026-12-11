@@ -83,7 +83,7 @@ HardwareReader contributions bind a trusted polling callback to a metric owned b
 
 The operational snapshots use private state-owned files and reject oversized input. Rule intents bind the complete rule definition; changes to conditions or triggers invalidate old pending claims. Disabled rules advance an existing journal without planning new intents. Extension factories are not initialized during demo startup; contributed hardware/printer implementations must explicitly handle transitions into and out of demo and must not connect until their lifecycle allows it. Restart the Hub after leaving demo if an extension was not started. Inventory transport factories initialize lazily after the real request gate.
 
-Full validation requires sufficient free disk space and inodes on every self-hosted Linux test runner (including the shared test cache and temp filesystem). Inspect df -h, df -i and the test cache on the runner; retain active runs and existing test evidence. Do not delete arbitrary runner files. The previous run failed with ENOSPC in the pytest outcomes writer, so it cannot establish branch test correctness. Run the normal server workflow and PC Sync suite after storage is recovered; do not waive tests or merge on an infrastructure failure.
+Full validation requires sufficient free disk space and inodes on every self-hosted Linux test runner (including the shared test cache and temp filesystem). Inspect df -h, df -i and the test cache on the runner; retain active runs and existing test evidence. Do not delete arbitrary runner files. An ENOSPC failure is an infrastructure failure, not evidence of test correctness. Restore runner capacity and rerun the normal server workflow and PC Sync suite.
 
 ## CI storage preflight
 
@@ -143,15 +143,7 @@ An extension provider may explicitly declare per-printer controls(pid) from the 
 
 ## Prusa CORE One L
 
-Enable the Hub printers feature. On the printer, open Settings → Network → PrusaLink and enable local access. Reserve its LAN IPv4 address. For the Hub service, set `SPOOLWARDEN_PRUSA_HOST` to that address and `SPOOLWARDEN_PRUSA_USER` and `SPOOLWARDEN_PRUSA_PASSWORD` to the printer's local login. A root-owned mode-0600 systemd EnvironmentFile referenced by a drop-in for `filament-kit.service` keeps the login outside Hub configuration and printer registry exports. Reload systemd and restart the Hub after changing the drop-in.
-
-For multiple CORE One L printers, put the complete list in the same protected EnvironmentFile. When present, this list takes precedence over the single-printer variables. Supply a distinct reserved address and the local login for each printer. The username defaults to `maker`.
-
-```ini
-SPOOLWARDEN_PRUSA_PRINTERS='[{"host":"192.168.1.21","user":"maker","password":"replace-first-password"},{"host":"192.168.1.22","user":"maker","password":"replace-second-password"}]'
-```
-
-On the Hub Printers page, discover the **prusa** family and select the row matching the serial of the printer to add. The serial appears beside the model and in the accessible button name. Offline printers can be added when they come back online. If two addresses report the same serial, discovery omits that serial until the conflict is resolved. Discovery checks the model identifier and onboarding checks the serial again. The live view reports print state, progress, remaining minutes and nozzle and bed temperatures. A running job offers pause and stop. A paused job offers resume and stop. Commands use the current job ID. Automated fixtures cover the local protocol. Physical CORE One L qualification is pending. [Prusa network setup](https://help.prusa3d.com/article/network-connection-core-one-l-core-one-mk4s-mk3-9s_736892) · [PrusaLink API](https://github.com/prusa3d/Prusa-Link-Web/blob/master/spec/openapi.yaml)
+See [printer configuration and validation limits](../user-guide.md#prusa-core-one-l).
 
 ## Contributed filament inputs
 
@@ -181,13 +173,13 @@ In the Hub, open Settings → Alerts and select **Inspect rule queue** with the 
 
 ## PrusaSlicer installation
 
-In PC Sync, run `exports --target prusa --plan` to preview the managed changes. Close PrusaSlicer and use `exports --target prusa --install` to apply them. PC Sync locates the existing filament directory on the local computer and validates the settings in each downloaded preset before installation. Local edits and locally deleted presets appear as conflicts in the plan. Download-only staging is still available with `exports --target prusa`.
+See [PrusaSlicer and SuperSlicer](../user-guide.md#prusaslicer-and-superslicer) for operator instructions.
 
-Native installation and offline recovery resolve the target through the local PC Sync slicer registry. A reviewed slicer descriptor can supply a native adapter with a matching target key and preset format, a schema version, local folder discovery, process detection and preset validation. Registering a download on the Hub alone only enables staging. PrusaSlicer and SuperSlicer have native installation targets.
+Native installation and offline recovery resolve the target through the PC Sync slicer registry. A native adapter supplies a target key, preset format, schema version, folder discovery, process detection and preset validation. Registering a Hub download alone only enables staging.
 
 ### SuperSlicer
 
-Set the local PC Sync environment variable `SPOOLWARDEN_SUPERSLICER_DATADIR` to the absolute configuration directory shown by SuperSlicer. Its `filament` folder must already exist. Run `exports --target superslicer --plan`, close the slicer, then run `exports --target superslicer --install`. Use `recover --target superslicer` with the same data directory for offline recovery. The export includes filament type, colour, diameter, density, nozzle temperature and bed temperature when available.
+See the same [installation and recovery guide](../user-guide.md#prusaslicer-and-superslicer).
 
 ### Native filament export qualification
 

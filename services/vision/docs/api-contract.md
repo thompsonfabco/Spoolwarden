@@ -1,8 +1,6 @@
-# spoolwarden-vision HTTP API contract, v1 (DRAFT)
+# Spoolwarden Vision HTTP API, v1
 
-Status: draft specification. Implementation details and release compatibility require verification.
-Maintained with the Vision reader source. The Hub pins a compatible range; the module never changes v1 in a
-breaking way.
+This is the integration reference for the Vision source in this repository (API 1.1). Some detailed behaviours below describe the intended contract rather than verified release guarantees. Check `GET /v1/health` on your installed reader for its reported API version, capabilities and limits.
 
 ## Principles
 
@@ -13,14 +11,14 @@ breaking way.
   `match` or order fields.
 - **JSON only.** Request and response bodies are `application/json; charset=utf-8`. (The daemon's older XML body,
   `?format=` switch and `image_paths` are not part of the contract; the Hub never uses them. `image_paths` lets a
-  caller make the daemon open a local file by path and is removed from the network API: see "Module changes".)
+  caller make the daemon open a local file by path and is not part of the network API.)
 - **Unknown fields are ignored** by both sides. Additions never break the other side.
 - **Default bind is `127.0.0.1:7915`.** The Hub's `local_intake.url` may point elsewhere (another machine with a
   GPU). Protecting that link is the user's choice: an optional bearer token, off by default.
 
 ## Versioning
 
-- `api_version` is `"MAJOR.MINOR"`, currently `"1.0"`.
+- `api_version` is `"MAJOR.MINOR"`, currently `"1.1"` in this source.
 - MINOR bumps add optional request fields, response fields, error codes or tiers. MAJOR bumps change or remove
   something; the path prefix becomes `/v2/` and the module serves `/v1/` alongside it for at least one module
   release.
@@ -89,7 +87,7 @@ Request:
 | `tier` | no | `auto` (default: CPU first, GPU when unsure and usable), `cpu`, or `gpu`. Absent = the module's configured default tier. |
 | `images_b64` | yes | 1 to `limits.max_photos` photos, standard base64, in the order the user took them. Photo index `i` in an item's `photos` refers to this list. |
 | `hint` | no | Free text from the user (intake note, or the intake-history revise note). The GPU tier puts it in its prompt; the CPU tier MAY use it only to break ties between catalog candidates. Never echoed back. |
-| `filaments`, `vendors` | no | The Hub's current Spoolman lists, used only to propose `existing_filament_id` and canonical vendor names. The module does not store them. |
+| `filaments`, `vendors` | no | The Hub's current inventory lists in Spoolman-compatible format, used only to propose `existing_filament_id` and canonical vendor names. The module does not store them. |
 
 Fields the Hub must NOT send (the Hub handles them itself): `tag`, `scale`, `orders`, `station_state`. If sent they
 are ignored.
@@ -214,23 +212,25 @@ Hub maps transport failures (connection refused, timeout) to its existing `ReadE
 
 ## Timing
 
-- CPU tier: typically under 1 s per photo on a small server. GPU tier: first read after idle loads the model
-  (up to ~60 s); later reads a few seconds.
+- Recognition time depends on hardware, model loading, the selected tier and the number of photos. See the [reported evaluation results](../README.md#training-data--held-out-accuracy) for measured examples, not latency guarantees.
 - Hub timeout for `/v1/read`: 120 s (setting). `/v1/health`: 3 s.
 - Concurrency: the module serialises GPU reads; CPU reads may run in parallel. It answers `503 busy` rather than
   queueing beyond 4 waiting reads.
 
 ## Privacy
 
-- The module stores no photos, hints or Spoolman data from requests. Logs carry request id, tier, latency, item
-  count and error code only.
-- No telemetry, no outbound network from the daemon. (Model downloads happen only in the installer.)
+- Ordinary recognition does not require cloud processing. The recognition API does not persist photos or inventory lists as training feedback by default.
+- Opt-in feedback is separate: it stores sanitized images and corrections locally and sends them to the configured endpoint only on explicit submission. See the feedback endpoints below.
 
 ## Contract tests
 
-The module ships `tests/contract/` (planned) runnable against any running instance:
-`python -m pytest tests/contract --base-url http://127.0.0.1:7915 [--token-file PATH]`, using bundled synthetic
-images only (no private or web-sourced photos). The Hub's suite uses its own fake reader that satisfies the same tests.
+From `services/vision/`, using the [development environment](../README.md#local-development--cli), run the existing daemon and feedback tests:
+
+```bash
+python -m pytest tests/test_pipeline_and_daemon.py tests/test_feedback_and_text_parser.py
+```
+
+These tests do not certify every deployment or installed release.
 
 ## Opt-in Training Feedback Endpoints (`api_version: "1.1"`, additive)
 
@@ -242,14 +242,3 @@ Disabled by default (`feedback_opt_in = false` in `service_config.xml`). When di
 - `GET /v1/feedback/bundle.zip` — Download the sanitized `.zip` archive locally for inspection or manual sharing.
 - `POST /v1/feedback/submit` — Package the queue into a `.zip` (`<= 25 MB`), POST it to the configured write-only Google Apps Script endpoint (`feedback_endpoint`), and clear the local queue upon `{"ok": true}`.
 
-## Draft implementation requirements (status unverified)
-
-1. `/v1/health`: add `api_version`, `module_version`, `tiers`, `status: degraded`, `auth_required`, `limits`,
-   `last_read_at`; keep the old `tier`/`gpu_available` keys for one release.
-2. `/v1/read`: JSON-only path for the Hub; drop `image_paths` and the XML `photo path=` form from the network
-   handler (keep them in the CLI only); stop echoing `tag`/`scale`.
-3. Items: rename `_confidence` to `confidence`; move `_color_name`, `_color_family`, `_source_type` under
-   `reader_extra` or drop; add `field_confidence` where available.
-4. Explicit `tier: gpu` without a usable GPU: return `503 tier_unavailable` instead of silently using the CPU.
-5. Error codes and limits as above; optional bearer token; `busy` with `Retry-After`.
-6. `LocalIntakeClient`'s silent in-process fallback is module-internal and not used by the Hub.

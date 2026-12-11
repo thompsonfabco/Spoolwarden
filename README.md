@@ -9,37 +9,29 @@ filament it uses comes off that spool. It also builds Slicer presets for every f
 
 One command installs Spoolwarden. The Features menu lets you choose features and shows their dependencies.
 AI is optional. Bambu Lab printers are supported as listed below; Klipper printers connect through Moonraker, and
-Prusa support is planned. Printer specifications are stored in editable data files. Automatic updates are optional. The whole of Spoolwarden is free software (GPL-3.0).
+Prusa CORE One L has an experimental local PrusaLink integration; physical validation is pending. Printer specifications are stored in editable data files. Automatic updates are optional. The whole of Spoolwarden is free software (GPL-3.0).
 
 ## Designed so you can be lazy
 
-Spoolwarden has all the automation you could want: A fully-realized installation with all the optional features enabled can read your spool with a camera and use local and/or cloud AI to figure out what it is. After it's identified and you confirm, the manufacturer's suggested temperatures are pulled from the local filament catalog and used to automatically build a filament preset. This preset can then be automatically synced to your slicer via a small client program, and all you're left to do manually is select it from the list. 
+Add a spool by hand or use the optional local or cloud Label Reader to identify it from a photo. Confirm the result, build a slicer preset from the Filament Catalog and let Slicer Sync install it on your PC. Load a spool from the app or tap its NFC tag at a configured printer. Spoolwarden records its location and deducts filament usage from the inventory when the printer reports it.
 
-Ready to load a spool into your printer? Simply scan it on the Tag Reader attached to your printer and stick it in an AMS slot - the software will figure out which one and automatically configure it just like a Bambu spool, but with a full inventory system behind it. Plus: Support to take that same spool over to your Klipper-based printer, tap it against a simple USB RFID reader, and get all the same benefits as on your Bambu printer.
-
-![Spoolwarden architecture showing the Hub, App on Android, Web app, Hub page, Slicer Sync, Home Assistant, Label Reader, Weigh Station, Tag Reader, and Bambu Lab and Klipper printers](docs/images/spoolwarden-architecture.svg)
+![Spoolwarden architecture showing the Hub, apps, Slicer Sync, Home Assistant, Label Reader, Weigh Station, Tag Reader, and Bambu Lab and Klipper printers](docs/images/spoolwarden-architecture.svg)
 
 ## Track everything
 
-Use the hub as your one-stop information clearinghouse. You can see camera feeds from your printers all on the same page, regardless of brand. You can see what filaments are currently loaded in each of your printers. The analytics page lets you capture all sorts of interesting information, such as how much filament you've used in the past month, and your spend for that filament. Core operation stays on your network, with no mandatory cloud account or telemetry. Cloud AI, Web Push, explicit correction sharing and external integrations are optional; leave them disabled for local operation. Free, forever.
+See supported printer status and camera feeds, loaded spools, usage and costs in one place. Core operation stays on your network without a mandatory cloud account or telemetry. Cloud AI, Web Push, explicit correction sharing and external integrations are optional.
 
+<a id="business-use-a-ok"></a>
 ## Security-minded, without being obnoxious
 
-I've worked a 20-year career in IT and understand that security - even for something like your printer filament inventory - is important for even a home user, and paramount for business. The system has been designed with network security and privacy in mind: From two-way pairing confirmation for devices to HTTPS as the default for all communications, this system is built to help protect your data by default. That said, perhaps you're a home user and aren't worried about others getting on your network. No problem: Many of Spoolwarden's security features are toggleable right from the Hub settings. Turn some off and make your life easier. 
-
-## Business use A-OK
-
-Spoolwarden is always free. Use it in your business - I don't mind.
-
-Plus: Are you a print farm owner and you're worried about having several employees access the system? Install the optional Enterprise feature to add in multi-user login support and role-based security. (Available as an opt-in feature since v0.7.0; see [Enterprise documentation](docs/enterprise.md).)
+HTTPS, device pairing and configurable security controls protect the Hub on your network. For business use, the optional [Enterprise feature](docs/enterprise.md) adds user accounts, roles, authentication policies and audit logging. Spoolwarden is free for home and business use.
 
 ## What you need
 
 - A computer running **Ubuntu 24.04 or newer** on your home network that stays on (an old laptop or a mini PC).
-- An **Android phone** (Android 10 or newer), or an **iPhone** for the web app.
-- One or more **Bambu Lab printers** on the same network. Spoolwarden works without a printer too, as a spool list.
-- Optional: a Windows PC with Bambu Studio (for Slicer presets), an Anthropic API key (for the Label Reader's Cloud
-  engine), a USB scale and a tag reader (for the Weigh Station).
+- Optional: an Android phone (Android 10 or newer), or a phone or computer with a browser for the web app.
+- Optional: supported Bambu Lab or Klipper/Moonraker printers on your network, or a Prusa CORE One L for experimental PrusaLink support. Inventory works without printers.
+- Optional: a Windows or Linux PC for Slicer Sync, an Anthropic API key for cloud label recognition, and compatible scale and tag reader hardware for the Weigh Station.
 
 ## Install
 
@@ -93,7 +85,7 @@ access) is in the **[user guide](docs/user-guide.md)**.
   spools, after a one-time slot mapping.
 - **Build Slicer presets**: a Bambu Studio (and, if you like, OrcaSlicer) preset for every filament line you own
   (a line is a brand's product, without the colour);
-  Slicer Sync installs them on your Windows PC.
+  Slicer Sync installs supported Slicer presets on your Windows or Linux PC. [PrusaSlicer and SuperSlicer](docs/user-guide.md#prusaslicer-and-superslicer) have separate installation and recovery workflows.
 - **Weigh a spool and read its tag** at a Weigh Station (USB scale and tag reader), **back up** every night, and
   **update** from signed releases (by hand, or daily with the Automatic updates Feature).
 
@@ -109,8 +101,8 @@ remote access, orders, the Filament Catalog and automatic updates are off until 
 |---|---|---|
 | `server` | Hub service: pairing, inventory, API, Hub page, avahi announcement | nothing |
 | `ai_intake` | **Optional AI**: Label Reader: Cloud (Claude) reads spool labels from photos | `server`, an Anthropic API key |
-| `printers` | Bambu Lab printers: discovery, usage, slot mapping, camera | `server` |
-| `presets` | Slicer presets: builds for Bambu Studio and OrcaSlicer, and Slicer Sync | `server`, a Windows PC with Bambu Studio |
+| `printers` | Bambu Lab printer integration; experimental Prusa CORE One L status and job controls | `server` |
+| `presets` | Slicer presets and Slicer Sync | `server`; Windows or Linux PC for the desktop client |
 | `library` | Filament Catalog: downloaded on request, then a daily update | nothing |
 | `backup` | Nightly backup of the inventory database, settings and state | nothing |
 | `station` | Weigh Station: USB scale and PN532 reader, read-only HTTP | a DYMO M10 USB scale and a PN532 tag reader |
@@ -122,7 +114,7 @@ remote access, orders, the Filament Catalog and automatic updates are off until 
 | `local_intake` | **Optional AI**: Label Reader: On this Hub, a label reader on your own network reads spool photos, no cloud | `server`, the local reader service (local_intake.url) |
 | `enterprise` | Multi-user logins, custom roles, LDAP/LDAPS, SAML and OIDC SSO, SCIM provisioning, local-account MFA, user activity tracking with SIEM forwarding, ACME certificates, an optional client-certificate (mTLS) requirement on the Hub port, and an outbound firewall ([docs/enterprise.md](docs/enterprise.md)) | `server` |
 | `environment_monitoring` | Optional storage observations, material policies and manual drying history | `server` |
-| `print_management` | Opt-in Enterprise print management: job submission, print queues, fleet planning, work orders, native gateways, and analytics | `server`, `enterprise` |
+| `print_management` | Opt-in Enterprise print management; available controls depend on the selected capabilities and printer qualification | `server`, `enterprise`, reachable Enterprise PostgreSQL store |
 
 ## The phone app
 
@@ -162,7 +154,7 @@ Every Bambu Lab printer the hardware data file describes: H2D, H2D Pro, H2S, H2C
 P1P, P1S, A1 mini, A1 and A2L, with any number of AMS, AMS 2 Pro, AMS HT and AMS Lite units and the external
 spool holders. Slots are labelled by unit and position: A1 ... Z4, then AA1 ..., HT-A ... for AMS HT units, and
 Ext (or Ext-L / Ext-R) for the external holders. Slot mapping has been physically validated on the H2D, X2D and P2S; on the other models it is
-not yet confirmed on a printer. Klipper printers that run Moonraker work too (v0.4.0): [Klipper printers](docs/klipper.md). Prusa printers are planned.
+not yet confirmed on a printer. Klipper printers that run Moonraker work too (v0.4.0): [Klipper printers](docs/klipper.md). Prusa CORE One L has experimental PrusaLink discovery, progress and pause/resume/stop support. Physical printer validation is pending; other Prusa models are not claimed. [Configure a Prusa CORE One L](docs/user-guide.md#prusa-core-one-l).
 
 The facts about each model and unit live in a data file (`bambu_hardware.xml`), not in the program, and updates
 bring new versions of it. To correct or add something yourself, see
@@ -179,7 +171,7 @@ it runs a firewall). Add one by hand with `sudo spoolwarden printer add`. See
   Your spools, settings and paired phones stay, and the version it replaced is kept. It does nothing while a
   printer is mapping slots or loading a spool. When the release carries a newer app (Android), paired phones
   offer it on their home screen.
-- `sudo spoolwarden update --rollback`: goes back to that version.
+- `sudo spoolwarden update --rollback`: goes back to the retained version for ordinary updates. It cannot reverse the 0.8.0 migration from Spoolman; follow the [migration recovery guide](docs/going-back-to-spoolman.md).
 - `sudo spoolwarden features on updates`: checks every day and installs on its own. Details:
   [Update](docs/user-guide.md#update).
 
@@ -206,7 +198,8 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
 `sudo spoolwarden uninstall` removes the programs and keeps your spools, settings and backups;
 `--purge` deletes those too (it asks you to type `purge`). What stays behind, and what to do if there is no kept copy of the release: [Install the Hub, Uninstall](docs/install-server.md#uninstall).
 
-## More
+<a id="more"></a>
+## Documentation
 
 - [docs/install-server.md](docs/install-server.md), [docs/install-android-app.md](docs/install-android-app.md), [docs/android-app.md](docs/android-app.md),
   [docs/install-iphone-web-app.md](docs/install-iphone-web-app.md): the how-tos.
@@ -216,7 +209,11 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
 - [docs/compatible-inventory-api.md](docs/compatible-inventory-api.md): the compatible inventory API for your other tools, and who may use it.
 - [Hub manual](docs/hub-manual.md): browser-based Hub operation and administration.
 - [Workshop operations guide](docs/workshop-operations.md) covers spool history, stock planning, reports, maintenance, storage monitoring, alert delivery, backups and update checks.
-- [Known limitations](docs/known-gaps.md): limitations and outstanding validation.
+- [Security settings](docs/security-settings.md) and [Enterprise administration](docs/enterprise.md): access, security and recovery.
+- [Print Management configuration and safe shutdown](docs/print-management-release-runbook.md).
+- [Known limitations](docs/known-gaps.md): current restrictions and hardware validation.
+
+Contributor and integrator references: [architecture diagrams](docs/diagrams/index.html), [extensibility contracts](docs/architecture/EXTENSIBILITY_FRAMEWORKS.md), [maintainability standards](docs/architecture/MAINTAINABILITY_STANDARDS.md).
 - [The Filament Catalog](#the-filament-catalog): the Hub's own library is the catalogue; SpoolmanDB is not used.
 
 Spoolwarden is GPL-3.0 (see [LICENSE](LICENSE)). What else a release contains or installs, and under what

@@ -8,7 +8,7 @@ https://<hostname>.local/setup
 
 New installations use HTTPS port 443 when available. Existing installations retain their configured port; include it in the address when it is not 443. Hub access is restricted to your local area network (LAN). Every page shares a consistent layout:
 
-- Top bar: Displays the Hub name and installed version (for example, `Spoolwarden / Workshop hub 0.7.2`), the **Setup Code / Unlock** badge (`Unlocked · Changes allowed` when a browser session is authorized), and the **Theme mode switcher** (`Light`, `Dark`, or `System`).
+- Top bar: Displays the Hub name and installed version (for example, `Spoolwarden / Workshop hub 0.8.0`), the **Setup Code / Unlock** badge (`Unlocked · Changes allowed` when a browser session is authorized), and the **Theme mode switcher** (`Light`, `Dark`, or `System`).
 - Unlocking changes: Read-only browsing is available immediately, while configuration changes, device pairing, and system actions require unlocking the browser with your **Setup Code** (or signing in with an Enterprise account when the Enterprise module is enabled). Once unlocked, the header displays `Unlocked · Changes allowed` and a confirmation banner (`Unlocked. Changes are allowed in this browser.`).
 - Left-hand navigation: Organized into two main groups:
   - **Everyday** (`01`–`07`): *Overview*, *Printers*, *Spools*, *Analytics*, *Recently added*, *Devices*, and *Slicer presets*.
@@ -234,12 +234,9 @@ The **Logs** page provides both workshop activity and Hub service diagnostics.
 
 ### 13. Enterprise
 
-![Spoolwarden Hub — Enterprise](images/hub/13-enterprise.png)
-
 The **Enterprise** page appears in the System navigation when the Enterprise module is enabled. Use it to configure users, external identity providers, TLS certificates, and PostgreSQL-backed audit logging.
 
-> [!NOTE]
-> If the Enterprise PostgreSQL database is not yet initialized or is unreachable (as shown above with `enterprise_error: Ent_db_unavailable`), use **Try again** after starting or provisioning the database, or expand **Details** to inspect the connection error.
+If Enterprise reports that its database is unavailable, expand **Details** to inspect the connection error. Check the Hub's status with `sudo spoolwarden status`, restore the Enterprise database connection using the [Enterprise guide](enterprise.md), then select **Try again**.
 
 The Enterprise console is organized into five sub-tabs:
 

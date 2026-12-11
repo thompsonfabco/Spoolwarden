@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 
-from spoolwarden import config, helper as setup_helper, storage
+from spoolwarden import config, helper as setup_helper, hubport, storage
 
 from test_hub_page_audit import _run, hub_app, hub_change  # noqa: F401
 from test_hub_presets_ui import _drive, T, hub  # noqa: F401
@@ -374,6 +374,10 @@ return out;
 
 
 def test_network_shows_hub_port_and_change_port_dialog_submits_to_helper(hub, monkeypatch, tmp_path):
+    # The job is simulated, so control only the OS socket observations for the two test ports.
+    # test_hubport.py separately checks real IPv4 and IPv6 listeners; the route still runs its actual validator.
+    monkeypatch.setattr(hubport, "listening", lambda port: port == 8442)
+    monkeypatch.setattr(hubport, "_probe", lambda family, port: "ok")
     calls: list[dict] = []
     monkeypatch.setitem(setup_helper.OPS, "port_change", lambda req: calls.append(dict(req)) or {"name": "port_change"})
     page = _drive(hub, tmp_path, PRELUDE + """
@@ -400,6 +404,12 @@ const dlg = await until(() => $("dialog[open]"), "change port dialog");
 const input = $('[name="port"]', dlg);
 out.initialTitle = text($(".dialog__title", dlg));
 out.mono = input.classList.contains("mono") || !!input.closest(".mono");
+// A taken port must be refused by the real route without starting a change job.
+input.value = "8442";
+input.dispatchEvent(new Event("input", { bubbles: true }));
+$('[data-action="confirm"]', dlg).click();
+out.portError = await until(() => { const error = $(".field__error", dlg); return error && !error.hidden && text(error); }, "occupied-port refusal");
+out.stillOpen = dlg.open;
 input.value = "8443";
 input.dispatchEvent(new Event("input", { bubbles: true }));
 out.updatedTitle = text($(".dialog__title", dlg));
@@ -414,10 +424,11 @@ return out;
 """)
     assert page["port"] == "8710" and page["hasBtn"] and page["mono"]
     assert "8710" in page["initialTitle"] and "8443" in page["updatedTitle"]
+    assert page["stillOpen"] and "8442" in page["portError"] and "already in use" in page["portError"]
     assert "8443" in page["status"]
     assert page["next"] == "8443" and page["sameOrigin"]
     assert T("job_lost_touch") in page["lost"] and T("common_open_hub_page") in page["lost"]
-    assert calls and calls[0]["port"] == 8443
+    assert [call["port"] for call in calls] == [8443]
 
 
 def test_port_move_navigates_on_disconnect_only_after_the_job_has_started():

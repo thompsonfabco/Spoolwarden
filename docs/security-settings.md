@@ -64,7 +64,7 @@ Shown when **Web access** or **Remote access** is on in **Features**.
 ### When the Hub has Enterprise
 
 With the Enterprise feature on, **Security** ends with one line: sign-in, roles, two-step sign-in, certificates and the
-activity log are set in the **Enterprise** tab, with an **Open Enterprise** link to it. Availability of an Enterprise-to-Security link and read-only Enterprise-managed settings remains unconfirmed.
+activity log are set in the **Enterprise** tab, with an **Open Enterprise** link to it.
 
 ## In the app (Android)
 
@@ -118,21 +118,6 @@ These safeguards cannot be disabled through the Security settings.
   out of phone backups.
 - **Uninstalling keeps your data.** Removing the data as well asks you to type `purge`.
 
-## Unverified roadmap items
+## Current Enterprise authentication controls
 
-Availability of the following items has not been confirmed for v0.7.2. See [Enterprise](enterprise.md#passkeys-webauthn) for passkey controls.
-
-- **Ask for the setup code before changes**, as a switch. Switching it off will ask for the code once; while it is off,
-  changes in **Security** need no code either. Switching it back on will offer a new setup code.
-- **Pause after wrong setup codes**: how many wrong codes before that device waits. The earlier default was 5 in 10 minutes.
-- **How long trusted computers stay trusted.** The earlier default was 90 days after the last use.
-- **Make a new setup code** on the Hub page. The earlier default was made at the Terminal.
-- **Forget paired devices not seen for** a number of days. Earlier versions retained a pairing until explicitly revoked.
-- **Ask for the web passphrase when connecting a connector**, **Pause after wrong passphrases** and **Connector
-  sign-in lasts** (earlier default: 60 days).
-- **Allow changes from the public address** for alert rules and Weigh Station voice as well as printers.
-- **Alerts to phones through push services** (Web Push) and **How often automatic updates look**. Previously both were set in
-  the Hub's settings file.
-- **Answer only private network addresses** and **Announce the Hub on the network**. Earlier versions kept both enabled.
-- A read-only **Security** group in the web app, the **Security** settings in `sudo spoolwarden config`, and a
-  **Security** page of its own in the app (Android).
+For configurable passkeys, multi-factor authentication, sign-in policy and recovery, see [Enterprise](enterprise.md#passkeys-webauthn).

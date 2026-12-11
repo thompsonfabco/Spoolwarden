@@ -391,7 +391,6 @@ OLD_NAME_DOCS = PLAIN_NAME_DOCS + ("THIRD-PARTY.md", "release-notes/next.md")
 OLD_NAME_JOINED = re.compile(r"[/\_]|filament-kit-|filament-kit\.(?:apk|service|timer)\b|filament-kit\[|-filament-kit")
 OLD_NAME_LINES = [
     ("docs/user-guide.md", "Spoolwarden was called filament-kit", "the one sentence about the old name"),
-    ("release-notes/next.md", "`filament-kit` still works for a time", "the note about the old command"),
     ("docs/install-server.md", "OK   service filament-kit active", "a line the status check prints: the unit's name"),
     ("docs/user-guide.md", "group `filament-kit`", "the system group's name on the Hub"),
 ]

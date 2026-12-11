@@ -1,31 +1,26 @@
-# Known limitations and validation status
+# Known limitations
 
-Applies to [v0.7.2](../release-notes/v0.7.2.md). Some hardware and compatibility checks remain unverified.
+Applies to [Spoolwarden 0.8.0](../release-notes/v0.8.0.md).
 
-## Confirmed limitations
+## Software limitations
 
-- **Demo mode:** The current [demo implementation](../server/spoolwarden/demo/__init__.py) has `MOUNTABLE = False` pending completion of isolation checks.
-- **Klipper usage reversal:** Moonraker deducts filament directly; the Hub records usage but cannot undo those entries. Correct the spool in the inventory. See [Klipper](klipper.md) and the [usage implementation](../server/spoolwarden/bridge/klipper/usage.py).
-- **No undo of the move from Spoolman (0.8.x):** after a Hub has been moved from Spoolman to the built-in inventory, the way back to Spoolman is manual and costs everything changed since the pre-update backup. See [Going back to Spoolman after a migration](going-back-to-spoolman.md).
-- **Other Spoolman tools:** port 7912 serves what stock Moonraker and the Mainsail and Fluidd spool picker read, not the whole Spoolman API. Other Spoolman tools work only for what is served, and only if you list them as clients. See [Klipper](klipper.md).
-- **Translations:** English, German and Russian packs are present; German and Russian are marked as not human-reviewed in the [language manifest](../strings/languages.xml).
-- **Printer support:** Consult the [printer support documentation](../README.md#supported-printers) for model-specific verification and planned support rather than assuming every supported model has been bench-tested.
+- **Sample data:** The first-run screen offers sample data, but demo mode is disabled in this release. Add a spool manually or [import an existing inventory](update-from-spoolman.md).
+- **Klipper usage:** Moonraker's recorded deductions cannot be undone in the Hub. Correct the remaining weight in the inventory. See [Klipper printers](klipper.md).
+- **Spoolman migration:** Normal update rollback cannot reverse the migration. Going back requires 0.7.7 and the pre-update backup; changes made since that backup are lost. See [Going back to Spoolman](going-back-to-spoolman.md).
+- **Spoolman-compatible API:** Port 7912 implements a subset of the Spoolman API. Only registered printers and explicitly allowed clients can use it. See [supported API calls and permissions](compatible-inventory-api.md).
+- **Translations:** English is reviewed. German and Russian are provided but have not been human-reviewed.
 
-## Setup requirements (not missing features)
+<a id="outstanding-validation"></a>
 
-- Android installation is documented in [Install the app](install-android-app.md); consult that guide for the current distribution and certificate procedure.
-- Local HTTPS and custom names have certificate and network requirements. See [iPhone web app](install-iphone-web-app.md) and the [user guide](user-guide.md).
-- Remote access needs port 443. If the Hub occupies it, move the Hub using Settings > Network and addresses > Hub port before enabling remote access. See [0.6.8 notes](../release-notes/v0.6.8.md). Firewall and router rules are administrator-controlled.
-- Notification delivery depends on connectivity and the notification method. See [Alerts](user-guide.md#alerts).
-- Device metadata may depend on the device reporting to the Hub.
+## Hardware and deployment
 
-## Outstanding validation
+- **Bambu Lab:** Slot mapping has been physically validated on H2D, X2D and P2S. Other listed models have not yet had the same confirmation. See [supported printers](../README.md#supported-printers).
+- **Prusa CORE One L:** Experimental local PrusaLink integration; physical validation is pending.
+- **Klipper:** Printer-specific behavior depends on the printer's Moonraker configuration and installed components. Follow the [Klipper guide](klipper.md).
+- **Weigh Station panel:** Firmware 14 supports Wi-Fi; host tests do not establish physical-panel link stability during speech. USB remains an alternative. See [panel setup](../station/PANEL.md).
+- **Print Management:** Available actions depend on the selected capabilities, permissions and printer qualification. Software or simulated tests are not physical-printer qualification. See [Print Management](print-management-release-runbook.md).
+- Physical-device qualification of every phone pairing and certificate-installation combination has not been established. Follow the [Android](install-android-app.md) or [iPhone](install-iphone-web-app.md) guide.
 
-- Panel firmware 14 Wi-Fi support is implemented; its [bench plan](../station/panel/BENCH-14.md) records host testing and outstanding physical tests. USB remains an alternative.
-- Physical-device validation of phone pairing, APK installation and iPhone home-screen certificate behavior remains unconfirmed.
+## Getting help
 
-## Items requiring follow-up
-
-The 95% storage-full threshold, legacy rollback unit-file behavior and model-specific Klipper compatibility require further verification.
-
-Report reproducible problems in [GitHub Issues](https://github.com/thompsonfabco/Spoolwarden/issues). Include the version, affected component and reproduction steps.
+Report reproducible problems in [GitHub Issues](https://github.com/thompsonfabco/Spoolwarden/issues). Include the software version, affected component, steps to reproduce, expected and actual results, and a redacted diagnostic report if available.

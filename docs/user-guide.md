@@ -12,9 +12,8 @@ lives.
 - A computer running **Ubuntu 24.04 or newer**, on your home network, that stays on.
 - Optional: an **Anthropic API key** (starts with `sk-ant-`), only for the Label Reader's Cloud engine. Manual entry and local recognition do not require a cloud API key. To enable the cloud reader later, set the key with `sudo spoolwarden config`, then run
   `sudo spoolwarden features on label-reader`.
-- An Android phone (Android 10 or newer) for the Spoolwarden app, or an iPhone (or any phone) for the
-  web app.
-- Optional: a Windows PC with Bambu Studio (and, if you like, Orca Slicer), for Slicer presets.
+- Optional: an Android phone (Android 10 or newer) for the app, or a browser for the web app.
+- Optional: a Windows or Linux PC running a supported slicer, for Slicer presets.
 - Optional: a **Weigh Station**: a DYMO M10 USB scale and a PN532 tag reader on the same computer or on a second
   one (see [Weigh Station](#intake-station)).
 
@@ -30,7 +29,7 @@ curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/downloa
 Options go after `get.sh` (or after `./install.sh` from an unpacked release): `--mode hub|weigh-station|hub-with-weigh-station`,
 `--hub <address>` for a Weigh Station, `--modules a,b` with `--set key=value` for the settings a Feature needs
 (for example `--modules server,web --set web.public_url=https://filament.example.com/filament`), and
-`--version 0.3.0`. Without a terminal it asks nothing and installs the Hub Setup unless told otherwise.
+`--version 0.8.0` to install a specific release. Without a terminal it asks nothing and installs the Hub Setup unless told otherwise.
 
 A first install at a Terminal asks first whether to finish setting up in your browser (**Guided Setup**): yes installs the Hub
 with the usual choices and asks nothing more, and the install ends with the Hub's address and the setup code. A new Hub
@@ -39,7 +38,7 @@ asks for another port (8710 is offered). A Hub that was installed earlier keeps 
 the name for it. Both are in [Install the Hub](install-server.md#the-questions).
 
 You can run the installer again; it never deletes your spools or settings.
-Running it again later (an update) asks no questions, keeps the Setup you have and does not change the Hub's port.
+Running it again for an ordinary update keeps the Setup and Hub port. If the Hub still uses Spoolman, follow the [dedicated migration procedure](update-from-spoolman.md) instead.
 
 <a id="install-modes"></a>
 ## Setups
@@ -454,7 +453,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `port [<number>]` | Show the Hub's port, or move the Hub to another | Settings > Network and addresses, Hub port |
 | `certificate` | Make the Hub's certificate if missing; print its fingerprint | (none) |
 | `certificate --renew` | Make a new certificate for this Hub: every paired phone, PC and Weigh Station must trust it again or be paired again (root; asks) | (none) |
-| `spoolman fields` | Make Spoolwarden's extra fields in Spoolman | Overview, Make the fields |
+| `spoolman fields` | Ensure Spoolwarden's extra fields exist in the built-in inventory (legacy command name) | Overview, Make the fields |
 | `spoolman address [<url>]` | Say that the inventory is built into the Hub: it has no address to set (an address is refused) | (none) |
 | `update [--check \| --rollback] [--scheduled]` | Updates | Updates |
 | `uninstall [--purge]` | Remove Spoolwarden (asks) | Updates, footer line |
@@ -1109,6 +1108,55 @@ your file if the new release already has what you added. A file with mistakes is
 data stays in use), and status names it.
 
 <a id="presets-in-bambu-studio"></a>
+## Prusa CORE One L
+
+The experimental local PrusaLink integration reports job state, progress, remaining time and temperatures and can pause, resume or stop the current job. It has automated protocol tests but is not physically qualified. Other Prusa models, automatic inventory deductions and filament-slot control are not claimed here.
+
+1. Enable **Printers** in the Hub's **Features** menu. On the printer, enable local PrusaLink access under **Settings → Network → PrusaLink**. Reserve its private LAN IPv4 address and obtain its local PrusaLink login.
+2. On the Hub, create a protected environment file without overwriting any existing contents:
+
+   ```bash
+   sudo touch /etc/filament-kit/prusa.env
+   sudo chown root:root /etc/filament-kit/prusa.env
+   sudo chmod 0600 /etc/filament-kit/prusa.env
+   sudoedit /etc/filament-kit/prusa.env
+   ```
+
+   For one printer, enter the following, replacing the example address and login:
+
+   ```ini
+   SPOOLWARDEN_PRUSA_HOST=192.168.1.21
+   SPOOLWARDEN_PRUSA_USER=maker
+   SPOOLWARDEN_PRUSA_PASSWORD=replace-with-local-login
+   ```
+
+   For multiple printers, use this line instead; it takes precedence over the single-printer settings. Use distinct reserved addresses and each printer's own credentials.
+
+   ```ini
+   SPOOLWARDEN_PRUSA_PRINTERS='[{"host":"192.168.1.21","user":"maker","password":"replace-first-password"},{"host":"192.168.1.22","user":"maker","password":"replace-second-password"}]'
+   ```
+
+   Keep this file private; it contains printer credentials.
+3. Run `sudo systemctl edit filament-kit.service` and add the following to the editable drop-in:
+
+   ```ini
+   [Service]
+   EnvironmentFile=/etc/filament-kit/prusa.env
+   ```
+
+   When all printers are idle, apply the change:
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl restart filament-kit.service
+   sudo spoolwarden status
+   ```
+
+4. On the Hub's **Printers** page, discover the **prusa** family. Select the row matching the printer's serial number. If it is offline, try again when it is reachable. If two addresses report the same serial, correct the duplicate before discovering again.
+5. Verify the model, serial number, live temperatures and job state against the physical printer before relying on the controls. The available actions depend on the observed state: pause or stop when printing; resume or stop when paused.
+
+If discovery fails, check the printer's LAN address, local PrusaLink login, service status and environment file. Do not expose PrusaLink to the internet. See [Prusa network setup](https://help.prusa3d.com/article/network-connection-core-one-l-core-one-mk4s-mk3-9s_736892).
+
 ## Slicer presets in Bambu Studio
 
 The Hub builds one Bambu Studio filament preset for each filament line you own (a line is a brand's product,
@@ -1172,6 +1220,49 @@ Then run `sudo spoolwarden presets build` (or wait for the next sync).
   Slicer, never on disk.
 - `sudo spoolwarden presets status` shows the last build (its count is the Bambu Studio ones) and the
   problems of both slicers, for example a line whose Orca parent is not in your Orca Slicer.
+
+## PrusaSlicer and SuperSlicer
+
+Pair the Windows or Linux PC using [Slicer Sync](#pair-your-pc). Build the corresponding preset on the Hub. Native installation is explicit, not automatic. Check the preview for local edits, deleted Slicer presets and conflicts before applying changes.
+
+For PrusaSlicer, on the paired PC:
+
+```bash
+spoolwarden-sync exports --target prusa --plan
+```
+
+Close PrusaSlicer, then install and inspect the result:
+
+```bash
+spoolwarden-sync exports --target prusa --install
+spoolwarden-sync exports --status --target prusa
+```
+
+For SuperSlicer, first set the environment variable `SPOOLWARDEN_SUPERSLICER_DATADIR` to the absolute configuration directory shown by SuperSlicer. Its `filament` directory must already exist. Preview, close SuperSlicer, then install:
+
+```bash
+spoolwarden-sync exports --target superslicer --plan
+spoolwarden-sync exports --target superslicer --install
+spoolwarden-sync exports --status --target superslicer
+```
+
+For download-only staging, omit `--plan` and `--install`.
+
+To recover an interrupted installation, close the slicer and inspect the receipt:
+
+```bash
+spoolwarden-sync recover --target prusa --reconcile
+```
+
+To restore a previous managed preset, preview the recovery first (replace `PRESET` with its name):
+
+```bash
+spoolwarden-sync recover --target prusa --restore "PRESET"
+```
+
+If the preview is correct, repeat the chosen command with `--apply`. For SuperSlicer, use `--target superslicer` and the same configured data directory used for installation.
+
+The export includes filament type, colour, diameter, density, nozzle and bed temperatures when available. Verify the installed preset in the slicer; a successful Hub build is not proof of local installation.
 
 <a id="spec-library-updates"></a>
 ## Filament Catalog updates
@@ -1264,7 +1355,7 @@ the `station` Feature, on the Hub computer (Hub with Weigh Station) or on a seco
   until you turn it on: plug the panel into the Weigh Station's computer by USB once and run
   `sudo spoolwarden weigh-station panel-wifi` (it asks for the Wi-Fi name and password); the panel then only needs
   power. `sudo spoolwarden weigh-station panel-wifi --off` goes back to the cable. What it needs, what the panel shows
-  and how the link is secured: [The panel over Wi-Fi](../station/PANEL.md#the-panel-over-wi-fi). Physical panel testing remains unconfirmed ([Known limitations](known-gaps.md#outstanding-validation)).
+  and how the link is secured: [The panel over Wi-Fi](../station/PANEL.md#the-panel-over-wi-fi). Physical panel testing remains unconfirmed ([Known limitations](known-gaps.md#hardware-and-deployment)).
 - Optional: a speaker (USB or the computer's headphone socket) for the scan beep when there is no panel.
 - Optional, with the panel: a **BME280** sensor for room temperature and humidity, a small speaker on the panel
   (it says things like "1042 grams. Hold yellow to save.") and a **USB webcam** that takes a picture of the spool when you press
@@ -1787,67 +1878,13 @@ new release on its own; it never reinstalls a version you rolled back from. For 
 `"updates": {"schedule": "weekly"}` in `/etc/filament-kit/config.json`. For a private repository, put a GitHub
 token in a file only root can read and set `"updates": {"token_file": "/etc/filament-kit/github_token"}`.
 
-**Updating from v0.3.0 to v0.4.0 with Slicer Sync (in this order).**
-1. Update the Hub: `sudo spoolwarden update`.
-2. Update Slicer Sync: run the new `spoolwarden-sync-setup-<version>.exe` (Windows) or the new Linux `install.sh`.
-3. Close Bambu Studio, so Slicer Sync can run.
-4. On the Hub, see what the updates would change: `sudo spoolwarden presets updates --all`, then
-   accept the ones you want: `sudo spoolwarden presets accept-updates --all`. These go to the primary Bambu Studio folder;
-   for the other folders use `spoolwarden-sync apply-updates --folder ...` on the PC (see
-   [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040)).
+### Updating Slicer Sync
 
-The Hub must be updated first: a Slicer Sync that is newer than its Hub logs a warning.
+Update the Hub first, then install the matching Slicer Sync release on each paired PC. Close the slicer before applying preset updates. See [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040) for handling differing Slicer presets and previewing changes.
 
-**Existing users: the other Bambu Studio folder.** A record the Hub made before v0.4.0 cannot prove that a preset in the
-other folder is its own. So after the upgrade, that folder's accepted updates are listed as "differing" and are **not**
-written on their own. To take them, with Bambu Studio closed, run on the PC (use the folder name `status` shows):
+To update manually, download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
 
-```
-spoolwarden-sync apply-updates --folder BambuStudioBeta-1234567890 --all
-```
-
-Use `--dry-run` first to see what would be written. New Slicer presets still arrive in that folder by themselves.
-
-By hand: download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
-
-**Going back from v0.4.1 to v0.4.0.** `sudo spoolwarden update --rollback` goes back to the release it replaced. The
-Spoolman allow-list (`/etc/systemd/system/spoolman.service.d/kit.conf`) stays in place after the rollback, and v0.4.0
-cannot change it: edit it by hand if a range needs adding, then restart `spoolman.service`. (This note is about Hubs on 0.4.x, which still ran Spoolman.)
-
-**Going back from v0.4.0 to v0.3.0.** `sudo spoolwarden update --rollback` goes back to the release it replaced.
-
-- **Klipper first.** v0.3.0 has no `klipper` Feature and stops at a config that names it. If it is on, run
-  `sudo spoolwarden features off klipper` before the rollback: the rollback refuses until you do. If it is off, the
-  rollback takes the `"klipper"` entry out of `modules` in `/etc/filament-kit/config.json` for you. Your Klipper
-  printers stay in `printers.xml` for when you upgrade again.
-- **What comes back.** The web app's Claude connector sign-ins, push subscriptions and its pairing come back as they
-  were when you upgraded. v0.4.0 copies them into its new folder (`/var/lib/filament-kit-web`) and leaves the originals
-  in place. Anything you changed in them while on v0.4.0 stays behind in the new folder.
-- **The daily Claude read count.** Going back within a day restarts the day's count of label reads once.
-- **Printers.** v0.4.0 also keeps the old-format `printers.json` beside `printers.xml`, so Bambu printers survive the
-  rollback.
-- **What stays behind.** v0.3.0 works with these left in place, and has no Hub page: the Hub page's service files,
-  the `filament-kit-web` user and its folder, and the setup code. To remove them, run as root:
-
-  ```bash
-  systemctl disable --now filament-kit-setup.socket
-  rm -f /etc/systemd/system/filament-kit-setup.socket /etc/systemd/system/filament-kit-setup@.service \
-        /etc/systemd/system/filament-kit-setup-apply.service /etc/systemd/system/filament-kit-setup-job@.service \
-        /etc/tmpfiles.d/filament-kit-setup.conf
-  rm -rf /run/filament-kit-setup && systemctl daemon-reload
-  setfacl -R -x u:filament-kit-web /etc/filament-kit /var/lib/filament-kit
-  find /var/lib/filament-kit -type d -exec setfacl -d -x u:filament-kit-web {} +
-  rm -rf /var/lib/filament-kit-web && userdel filament-kit-web
-  rm -f /etc/filament-kit/setup_code /etc/filament-kit/setup_code.plain /etc/filament-kit/setup_lockout.xml
-  ```
-
-  Remove the user's file permissions (the two `setfacl` lines) before the user itself. If you upgrade to v0.4.0 again
-  later, removing `/var/lib/filament-kit-web` first makes the upgrade copy the web app's current files again.
-
-**Upgrading a Weigh Station from v0.2.0 to v0.3.0:** the Weigh Station's button flow now needs pairing once. On the Hub run
-`sudo spoolwarden pair --weigh-station`, then within 10 minutes run `sudo spoolwarden weigh-station pair` on the Weigh Station
-computer (on a Hub with Weigh Station, both on the same machine) and paste the link. `sudo spoolwarden status` and the install
-say so until it is done.
+For upgrades or rollbacks involving v0.2.x–v0.4.x, consult the [historical upgrade instructions](https://github.com/thompsonfabco/Spoolwarden/blob/2392e97508aa3bb8c55630b1b69e729e003bd3cd/docs/user-guide.md#update). Those procedures are not instructions for a current installation.
 
 ## Uninstall
 
