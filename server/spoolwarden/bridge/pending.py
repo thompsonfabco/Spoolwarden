@@ -289,8 +289,9 @@ def unload(manager, sm, serial: str, label: str, dry: bool, *, store: Store | No
         raise ValueError("'auto' is a reserved slot label")
     store = store or STORE
     lab = loading._label(serial, label)
-    r = loading.unload(manager, sm, serial, label, dry, **kw)
-    ended = _end_for(serial, lab, dry, "the slot was unloaded", store)
+    with store.slot_lock(serial, lab):                     # a new assignment of the slot waits until this one has ended
+        r = loading.unload(manager, sm, serial, label, dry, **kw)
+        ended = _end_for(serial, lab, dry, "the slot was unloaded", store)
     return {**r, "waiting_ended": ended}
 
 
@@ -302,8 +303,9 @@ def clear_slot(manager, sm, serial: str, label: str, dry: bool, *, store: Store 
         raise ValueError("'auto' is a reserved slot label")
     store = store or STORE
     lab = loading._label(serial, label)
-    r = loading.clear(manager, sm, serial, label, dry, **kw)
-    ended = _end_for(serial, lab, dry, "the slot was cleared", store)
+    with store.slot_lock(serial, lab):                     # a new assignment of the slot waits until this one has ended
+        r = loading.clear(manager, sm, serial, label, dry, **kw)
+        ended = _end_for(serial, lab, dry, "the slot was cleared", store)
     return loading.clear_view(r, ended)
 
 
