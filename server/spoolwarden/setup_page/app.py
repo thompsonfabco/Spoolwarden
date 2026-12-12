@@ -1347,9 +1347,23 @@ class SetupPage:
 
     async def module(self, request: Request, body: dict):
         name, on = body.get("name"), body.get("on")
-        # the SIEM notice of an Enterprise switch-off is given by config.save inside the helper, after the helper has
-        # authorised and checked the change and before it writes: one notice, never for a refused change
+        # the helper has no network: the SIEM notice of an Enterprise switch-off is given here, once the helper has
+        # accepted and saved the change, to the target set before it
+        before = None
+        if name == "enterprise" and on is False:
+            def state():
+                from ..enterprise import siem
+                try:
+                    return siem.audit_state()
+                except Exception:  # noqa: BLE001 - no readable policy: nothing can be forwarding
+                    return None
+            before = await anyio.to_thread.run_sync(state)
         r = await self._helper({"op": "module", "code": body.get("code", ""), "name": name, "on": on, "settings": body.get("settings")})
+        if before is not None and r.get("changed"):
+            def notice():
+                from ..enterprise import siem
+                siem.notice_module_switched_off(before)
+            await anyio.to_thread.run_sync(notice)
         if r.get("changed"):
             self.audit(request, f"module {name} switched {'on' if on else 'off'}")
         return {"ok": True, "changed": bool(r.get("changed")), "notes": r.get("notes") or []}

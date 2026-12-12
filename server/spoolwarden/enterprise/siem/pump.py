@@ -497,6 +497,19 @@ def notice_module_change(old_cfg: dict | None, new_cfg: dict) -> dict | None:
                   timeout=3.0 if _config._is_root() else FLUSH_TIMEOUT_S)  # the root helper has no network: do not wait long
 
 
+def notice_module_switched_off(before: dict) -> dict | None:
+    """After the setup helper switched the Enterprise module off (it has no network and nothing forwards afterwards):
+    when forwarding was on in `before` (`audit_state()` taken before), a security event records the change and goes
+    to the target that was set before it, over the route set before it."""
+    try:
+        if not _forwards(before) or audit_state()["module"]:
+            return None
+        return notice("enterprise_module", "disabling", "modules.enterprise: true -> false",
+                      to=dict(before["policy"].get("siem") or {}), via=egress.proxy_from_policy(before["policy"]))
+    except Exception:  # noqa: BLE001 - a switch-off never fails because the notice could not be given
+        return None
+
+
 def notice_restore(before: dict) -> dict | None:
     """After a restore put another state in place (before its services start): when it stops forwarding, turns the
     module off or moves delivery (any field of DELIVERY_POLICY_FIELDS: the target, the egress proxy, ...), a security

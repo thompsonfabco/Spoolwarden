@@ -1,6 +1,7 @@
 """Server configuration: paths, defaults, load/save of config.xml (and config.json, kept in both forms for one release)."""
 from __future__ import annotations
 
+import contextvars
 import copy
 import hashlib
 import json
@@ -407,10 +408,17 @@ def _save_lock(etc_dir: Path):
         return lock
 
 
+# set by the setup helper while it saves an Enterprise switch-off: the page gives the SIEM notice afterwards, because
+# the helper has no network
+MODULE_NOTICE_BY_PAGE: contextvars.ContextVar[bool] = contextvars.ContextVar("module_notice_by_page", default=False)
+
+
 def _audit_module_off(cfg: dict) -> None:
     """Switching the Enterprise module off while SIEM forwarding is on: the notice goes to the SIEM before the
     configuration is saved (afterwards nothing forwards). Every path that changes the modules saves through here.
     Settings that cannot be read give no notice: the save goes on, and sets the damaged file aside."""
+    if MODULE_NOTICE_BY_PAGE.get():
+        return
     try:
         before = load()
     except (ValueError, OSError):

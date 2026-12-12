@@ -93,6 +93,10 @@ def notice_module_change(old_cfg: dict | None, new_cfg: dict) -> dict | None:
     return _pump_mod.notice_module_change(old_cfg, new_cfg)
 
 
+def notice_module_switched_off(before: dict) -> dict | None:
+    return _pump_mod.notice_module_switched_off(before)
+
+
 def notice_restore(before: dict) -> dict | None:
     return _pump_mod.notice_restore(before)
 

@@ -147,10 +147,13 @@ def _module(req: dict) -> dict:
         err = _plan_error(cfg)
     if err:
         raise Refused(400, err)
+    mark = config.MODULE_NOTICE_BY_PAGE.set(name == "enterprise" and not want)   # the page gives the SIEM notice
     try:
         config.save(cfg)
     except modules.ModuleError as exc:
         raise Refused(409, str(exc)) from None
+    finally:
+        config.MODULE_NOTICE_BY_PAGE.reset(mark)
     _emit_settings_changed(group="modules", feature=name, on="true" if want else "false",
                            names=",".join(sorted(answers)) if answers else None)
     _jobs._start_apply(checked=True)

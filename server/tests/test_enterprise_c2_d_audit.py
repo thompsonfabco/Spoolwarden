@@ -680,7 +680,8 @@ def test_f065_r2_every_announce_site_uses_the_one_classification():
     import spoolwarden
     root = Path(spoolwarden.__file__).parent
     own = {"notice_module_change": "modules.enterprise", "notice_secret_change": "DELIVERY_SECRETS",
-           "notice": "the notice itself", "notice_delivery_change": "the one entry"}
+           "notice": "the notice itself", "notice_delivery_change": "the one entry",
+           "notice_module_switched_off": "modules.enterprise"}
     sites, private = {}, []
     for path in root.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -701,6 +702,31 @@ def test_f065_r2_every_announce_site_uses_the_one_classification():
     assert {"pump.py:notice_restore", "routes_audit_siem.py:_before_audit_change",
             "enterprise_ops.py:_enterprise_egress"} <= set(sites)
     assert len(private) == 1 and private[0].startswith("config.py:"), f"a private list of delivery fields: {private}"
+
+
+def test_x0022_a_module_switch_off_reaches_the_forwarders_input_once(monkeypatch):
+    """The setup helper saves the switch-off without a notice (it has no network); the page's notice records one event
+    and hands it to the forwarder's delivery, addressed to the target set before the change."""
+    _forwarding_on()
+    before = siem.audit_state()
+    mark = config.MODULE_NOTICE_BY_PAGE.set(True)    # as the helper's module op does
+    try:
+        config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
+    finally:
+        config.MODULE_NOTICE_BY_PAGE.reset(mark)
+    assert [e for e in _kinds_stored("enterprise.policy_changed")
+            if e["data"].get("setting") == "enterprise_module"] == [], "the helper's save gave a notice"
+    sent = []   # (event, target) as the forwarder's delivery receives them
+    monkeypatch.setattr(siem_transport, "_deliver_event", lambda ev, cfg: sent.append((ev, dict(cfg))))
+    ev = siem.notice_module_switched_off(before)
+    assert ev is not None and len(sent) == 1
+    delivered, target = sent[0]
+    assert delivered["id"] == ev["id"] and delivered["data"]["setting"] == "enterprise_module"
+    assert delivered["data"]["changes"] == "modules.enterprise: true -> false"
+    assert target["syslog_host"] == "203.0.113.20"
+    assert len([e for e in _kinds_stored("enterprise.policy_changed")
+                if e["data"].get("setting") == "enterprise_module"]) == 1
+    assert siem.notice_module_switched_off(siem.audit_state()) is None      # forwarding was off in `before`
 
 
 @pytest.mark.parametrize("n", [2, 7])
