@@ -176,6 +176,10 @@ def _format_session_outcome(outcome, *, client_type: str, exchange_shape: bool) 
         }
         if mfa_enroll:
             out["mfa_enroll_required"] = True
+        if "enrol_phr" in restrictions:
+            out["phr_enroll_required"] = True
+        if restrictions:
+            out["restrictions"] = list(restrictions)
         return JSONResponse(out, headers={"Cache-Control": "no-store"})
     out = {
         "token": outcome.session_token,
