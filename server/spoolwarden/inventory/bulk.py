@@ -115,6 +115,10 @@ def perform(body, apply=False, cfg=None):
             or any(not isinstance(i, dict) or type(i.get("id")) is not int or i["id"] < 1 for i in items)
             or len({i["id"] for i in items}) != len(items) or op == "tag" and len(items) != 1):
         raise Refused(400, "Review up to 100 distinct spools or scan one tag at a time.")
+    if op == "move":        # a place that is no storage location is the caller's mistake: say so, not "unavailable" per spool
+        places = storage.current().choosable()
+        if any(i.get("location") not in places for i in items):
+            raise Refused(400, "Choose one of the Hub's storage locations for each spool.")
     client = configured_client(initial)
     results = []
     for item in items:
