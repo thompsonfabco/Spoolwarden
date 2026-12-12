@@ -438,7 +438,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 raise SpoolmanError("unknown inventory operation", 404)
             if len(operation) == 1:
                 if method == "POST":
-                    clean_client_body(kind, body, creating=False)       # a value of the wrong kind is refused (422), not stored
+                    clean_client_body(kind, body, creating=True)        # a wrong kind or a missing key is refused (422), not stored
                     return getattr(inventory, "create_" + kind)(body)
                 if method == "GET":
                     try:

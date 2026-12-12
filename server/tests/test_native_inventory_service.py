@@ -19,7 +19,7 @@ def test_native_http_inventory_lifecycle(tmp_path):
     with TestClient(create_app(path), base_url="http://localhost") as client:
         base = "/api/v1/"
         vid = client.post(base + "vendor", json={"name": "Workshop"}).json()["id"]
-        fid = client.post(base + "filament", json={"vendor_id": vid, "weight": 900}).json()["id"]
+        fid = client.post(base + "filament", json={"vendor_id": vid, "weight": 900, "density": 1.24, "diameter": 1.75}).json()["id"]
         spool = client.post(base + "spool", json={"filament_id": fid}).json()
         resource = base + f"spool/{spool['id']}"
         assert client.put(resource + "/use", json={"use_weight": 8}).json()["remaining_weight"] == 892
@@ -181,7 +181,7 @@ def test_internal_routes_update_vendor_delete_unused_and_archive_spools(tmp_path
         assert client.delete("/api/v1/spool/1").json()["archived"] is True
         assert [s["id"] for s in client.get("/api/v1/spool").json()] == [2]
         assert client.get("/api/v1/spool/1").json()["archived"] is True       # archived, never deleted
-        spare = client.post("/api/v1/filament", json={"name": "Spare"}).json()["id"]
+        spare = client.post("/api/v1/filament", json={"name": "Spare", "density": 1.24, "diameter": 1.75}).json()["id"]
         assert client.delete(f"/api/v1/filament/{spare}").status_code == 204
         assert client.get(f"/api/v1/filament/{spare}").status_code == 404
         lonely = client.post("/api/v1/vendor", json={"name": "Lonely"}).json()["id"]

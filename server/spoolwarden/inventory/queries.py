@@ -285,7 +285,7 @@ def filaments(sm: Spoolman | InventoryProvider, q: str = "") -> list[dict]:
     out = []
     for f in inventory_provider(sm).list_filaments():
         v = f.get("vendor") or {}
-        vendor = v.get("name") or ""
+        vendor = str(v.get("name") or "")
         if any(w not in f"{vendor} {f.get('name') or ''} {f.get('material') or ''}".lower() for w in words):
             continue
         tare = f.get("spool_weight")
@@ -294,7 +294,7 @@ def filaments(sm: Spoolman | InventoryProvider, q: str = "") -> list[dict]:
                     "tare": tare if tare is not None else v.get("empty_spool_weight"),
                     "color_hex": f.get("color_hex"), "nozzle": f.get("settings_extruder_temp"),
                     "bed": f.get("settings_bed_temp"), "spools": counts.get(f["id"], 0)})
-    return sorted(out, key=lambda f: (f["vendor"].lower(), (f["name"] or "").lower()))
+    return sorted(out, key=lambda f: (f["vendor"].lower(), str(f["name"] or "").lower()))
 
 
 def vendors(sm: Spoolman | InventoryProvider) -> list[dict]:
