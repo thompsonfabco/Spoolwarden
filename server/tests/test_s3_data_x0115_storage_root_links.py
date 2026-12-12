@@ -9,7 +9,8 @@ from spoolwarden import storage
 from spoolwarden.storage import StorageError
 from test_storage import etc, full_list, state  # noqa: F401  (fixtures and the sample list)
 
-pytestmark = pytest.mark.skipif(os.name == "nt" or not hasattr(os, "fchown"), reason="POSIX root writer")
+pytestmark = pytest.mark.skipif(os.name == "nt" or not hasattr(os, "fchown"),   # the root writer is POSIX only
+                                reason="POSIX root writer")
 
 
 @pytest.fixture()
