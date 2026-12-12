@@ -29,6 +29,11 @@ CREATECLUSTER_CONF = Path("/etc/postgresql-common/createcluster.d/50-spoolwarden
 CREATECLUSTER_TEXT = "create_main_cluster = false\n"
 CONF_DROPIN_NAME = "50-spoolwarden.conf"
 MARKER_NAME = ".fk-installed"
+START_CONF_NAME = "start.conf"  # postgresql-common's per-cluster boot switch: `auto` starts with postgresql.service
+# start.conf as root writes it: `auto` while Enterprise is on, `manual` (systemctl still starts it) while it is off
+START_CONF_TEXT = ("# Automatic startup configuration, set by Spoolwarden: auto while Enterprise is on,\n"
+                   "# manual while it is off (postgresql@<major>-spoolwarden.service still starts it).\n"
+                   "# See pg_createcluster(1).\n\n{mode}\n")
 BOOTSTRAP_SQL = Path(__file__).with_name("bootstrap.sql")
 
 SUPPORTED_MAJORS: tuple[int, ...] = (16, 17, 18)
@@ -574,10 +579,11 @@ def _pg_conf_dir_fd(folder: Path, *, create: bool = False) -> int:
     return safe_fs.open_dir(base, *below, create=create, allowed=safe_fs.owners("postgres"))
 
 
-def _write_pg_file_at(dir_fd: int, name: str, data: bytes, mode: int, gid: int | None, *, where: Path) -> None:
+def _write_pg_file_at(dir_fd: int, name: str, data: bytes, mode: int, gid: int | None, *, where: Path,
+                      uid: int = 0) -> None:
     """`data` as `name` in the folder `dir_fd`: a new file under a random name (O_CREAT | O_EXCL | O_NOFOLLOW, so
-    nothing already there is opened), its owner and mode set on its own descriptor (fchown, fchmod), then renamed over
-    `name` within the folder. A link at `name` is replaced, never followed."""
+    nothing already there is opened), its owner (`uid`:`gid`) and mode set on its own descriptor (fchown, fchmod), then
+    renamed over `name` within the folder. A link at `name` is replaced, never followed."""
     tmp_name = f".{name}.{secrets.token_hex(8)}.tmp"
     fd = safe_fs.open_file(dir_fd, tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, where=where.with_name(tmp_name))
     try:
@@ -585,7 +591,7 @@ def _write_pg_file_at(dir_fd: int, name: str, data: bytes, mode: int, gid: int |
             fh.write(data)
             fh.flush()
             if gid is not None:
-                os.fchown(fh.fileno(), 0, gid)
+                os.fchown(fh.fileno(), uid, gid)
             os.fchmod(fh.fileno(), mode)
             os.fsync(fh.fileno())
         if safe_fs.race_hook is not None:
@@ -801,6 +807,57 @@ def stop_cluster(*, major: int | None = None, root: Path = Path("/"), run: Calla
     _call_run(run, ["systemctl", "stop", cluster_unit(major)], check=True)
 
 
+def _start_mode(data: bytes) -> str:
+    """The first word start.conf gives (`auto`, `manual`, `disabled`), or "" when it gives none."""
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        word = line.split("#", 1)[0].strip()
+        if word:
+            return word
+    return ""
+
+
+def set_start_conf(major: int, mode: str, *, root: Path = Path("/")) -> bool:
+    """Set the `spoolwarden` cluster's start.conf to `mode` (`auto` or `manual`); True when it changed.
+
+    postgresql-common's generator starts every `auto` cluster with postgresql.service at boot, so disabling
+    postgresql@<major>-spoolwarden.service alone does not keep it down; only this cluster's own file is changed. The
+    folder is postgres's: the file is read and replaced through the folder's descriptor (a link is replaced, never
+    followed), keeping the owner of a plain file that was there (else postgres). A cluster without its folder is left
+    alone; the next daemon-reload or boot runs the generator."""
+    if mode not in ("auto", "manual"):
+        raise ValueError(f"start.conf mode {mode!r}")
+    path = cluster_etc_dir(major, root=root) / START_CONF_NAME
+    data = START_CONF_TEXT.format(mode=mode).encode("utf-8")
+    if not safe_fs.supported():                 # a dev machine (Windows): no service user to race
+        if not path.parent.is_dir() or (path.is_file() and _start_mode(path.read_bytes()) == mode):
+            return False
+        path.write_bytes(data)
+        return True
+    try:
+        dfd = _pg_conf_dir_fd(path.parent)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    try:
+        seen = None
+        try:
+            fd = safe_fs.open_file(dfd, START_CONF_NAME, os.O_RDONLY, where=path)
+        except (FileNotFoundError, safe_fs.Refused):    # missing, or a link or hard link: written anew
+            fd = None
+        if fd is not None:
+            with os.fdopen(fd, "rb") as fh:
+                seen = (fh.read(), os.fstat(fh.fileno()))
+            if _start_mode(seen[0]) == mode:
+                return False
+        uid = gid = None
+        if getattr(os, "geteuid", lambda: -1)() == 0:
+            uid = seen[1].st_uid if seen else config.uid_of("postgres")
+            gid = seen[1].st_gid if seen else _postgres_gid()
+        _write_pg_file_at(dfd, START_CONF_NAME, data, 0o644, gid, where=path, uid=uid or 0)
+    finally:
+        os.close(dfd)
+    return True
+
+
 def ensure_running(*, major: int | None = None, root: Path = Path("/"), run: Callable[..., Any] | None = None) -> None:
     """Start the local `spoolwarden` cluster if it is not already running."""
     info = cluster_info(root=root, run=run)
@@ -967,6 +1024,8 @@ def provision_local_cluster(
     )
     changed = changed or cfg_changed
 
+    # Enterprise off set it to `manual`; on starts it at boot again (the plan's daemon-reload reruns the generator)
+    set_start_conf(major, "auto", root=root)
     unit = cluster_unit(major)
     _call_run(run, ["systemctl", "enable", unit], check=True)
     if initial or cfg_changed:

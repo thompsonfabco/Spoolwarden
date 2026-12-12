@@ -535,7 +535,8 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
     on = state == "on" or state is True
     if ex.dry:
         print("would set up the Enterprise PostgreSQL database and drop-ins" if on
-              else "would stop the Enterprise PostgreSQL cluster, carry event IDs and remove DB/key drop-ins")
+              else "would stop the Enterprise PostgreSQL cluster (not at boot either), carry event IDs and remove "
+                   "DB/key drop-ins")
         return
 
     if not on:
@@ -550,6 +551,9 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             ex.ok(["systemctl", "disable", "--now", cluster.cluster_unit(info.major)])
         _write_enterprise_key_dropins(ex, False)
         _write_enterprise_db_dropins(ex, on=False)
+        if info is not None:
+            # an `auto` cluster starts with postgresql.service at boot; `manual` keeps the kept cluster down
+            cluster.set_start_conf(info.major, "manual", root=ex.root)
         return
 
     print("\n==> Enterprise database")
