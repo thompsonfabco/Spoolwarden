@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .. import address_cli, apply, config, demo, modules, output
+from ..backup import policy as backup_policy
 from ..inventory_backends import NATIVE_UNIT
 from ..moonraker_takeover import UNIT as MOONRAKER_UNIT
 from . import context
@@ -84,7 +85,7 @@ def _features_report(cfg: dict, before, explicit, notes=(), *, plan_shown: bool 
     plan, short = _feature_plan(before, after, explicit)
     if short and not plan_shown:
         output.out(plan)
-    rc = context._save_and_apply(cfg, notes)
+    rc = context._save_and_apply(cfg, [*notes, *backup_policy.enterprise_backup_note(before, after)])
     if rc == 0:
         step = address_cli.reader_next(before, after)
         output.emit(

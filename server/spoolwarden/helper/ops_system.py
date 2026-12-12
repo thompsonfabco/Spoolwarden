@@ -13,6 +13,7 @@ import subprocess
 import time
 
 from spoolwarden import config, hostlayout, modules, trusted
+from spoolwarden.backup import policy as backup_policy
 from spoolwarden.core.plugins import AccessRule, OpSpec
 
 from .access import TRUST_OFF, _CODE_GRANT_TTL_S, _code_grant_admin_level
@@ -157,6 +158,7 @@ def _module(req: dict) -> dict:
     _emit_settings_changed(group="modules", feature=name, on="true" if want else "false",
                            names=",".join(sorted(answers)) if answers else None)
     _jobs._start_apply(checked=True)
+    notes = notes + backup_policy.enterprise_backup_note(on, chosen)
     return {"changed": True, "notes": notes, "modules": sorted(modules.enabled(cfg))}
 
 

@@ -133,6 +133,15 @@ def password_set() -> bool:
     return read_password() is not None
 
 
+def enterprise_backup_note(before, after) -> list[str]:
+    """The note for a change that turns Enterprise on while no backup password is set: a backup is refused while
+    Enterprise is on without one (archive.create, the nightly unit), so the page and the command line say it then."""
+    if "enterprise" in before or "enterprise" not in after or password_set():
+        return []
+    return ["Enterprise is on, so backups stop until a backup password is set: use the Backups page, or "
+            "sudo spoolwarden backup password."]
+
+
 def read_password() -> str | None:
     try:
         text = bio.read_bytes(password_path(), 64 * 1024).decode("utf-8").rstrip("\r\n")
