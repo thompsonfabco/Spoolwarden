@@ -43,7 +43,8 @@ class _Page:
 
 def _call(handler, body):
     ctx = SimpleNamespace(page=_Page(), emit=lambda *a, **k: None)
-    request = SimpleNamespace(state=SimpleNamespace(enterprise_user=None))
+    request = SimpleNamespace(state=SimpleNamespace(enterprise_user=None),
+                              url=SimpleNamespace(scheme="https", netloc="hub.example"))
     try:
         return asyncio.run(handler(ctx, request, body)), ctx
     except Refused as exc:
@@ -83,8 +84,9 @@ def test_x0253_malformed_group_rules_are_refused_without_a_write(handler_name, b
     ("saml_save", {"idp_entity_id": "https://idp.example/meta"}, "saml"),
     ("oidc_save", {"issuer_url": "https://idp.example"}, "oidc"),
 ])
-def test_x0253_valid_and_explicit_empty_group_rules_reach_the_helper(handler_name, body_extra, section):
+def test_x0253_valid_and_explicit_empty_group_rules_reach_the_helper(handler_name, body_extra, section, monkeypatch):
     """A list of {group, role} strings is stored as given; an explicit [] is the authorised clear."""
+    monkeypatch.setattr(routes_sso.policy, "load_policy", lambda: copy.deepcopy(policy.DEFAULTS))   # the stored settings
     for rules in (STORED_RULES, []):
         res, ctx = _call(getattr(routes_sso, handler_name), {**body_extra, "group_rules": rules})
         assert isinstance(res, dict) and res["ok"] is True, res

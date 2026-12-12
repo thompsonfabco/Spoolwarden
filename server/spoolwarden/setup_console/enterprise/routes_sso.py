@@ -328,6 +328,15 @@ async def ldap_sync(ctx: EnterpriseRouteCtx, request: Request, body: dict):
     return {"ok": True, **res}
 
 
+async def _hub_origin_default(request: Request, section: str, key: str, suffix: str) -> str | None:
+    """The Hub's own address (plus `suffix`) for an SSO setting the form does not send and the policy does not hold, so
+    a first save from the Hub page leaves a working configuration; None when the setting is already stored."""
+    stored = (await anyio.to_thread.run_sync(policy.load_policy)).get(section) or {}
+    if str(stored.get(key) or "").strip():
+        return None
+    return f"{request.url.scheme}://{request.url.netloc}{suffix}"
+
+
 async def saml_save(ctx: EnterpriseRouteCtx, request: Request, body: dict):
     from ...setup_page import Refused
     demo.stop()
@@ -369,6 +378,8 @@ async def saml_save(ctx: EnterpriseRouteCtx, request: Request, body: dict):
                 saml_auth._require_https_url(url_val, url_field)
             except saml_auth.SamlError as e:
                 raise Refused(400, str(e), field=url_field) from e
+    if sp_base_url is None:
+        sp_base_url = await _hub_origin_default(request, "saml", "sp_base_url", "")
     saml_patch: dict = {}
     for k, v in (
         ("sp_base_url", sp_base_url), ("idp_entity_id", idp_entity_id),
@@ -460,6 +471,8 @@ async def oidc_save(ctx: EnterpriseRouteCtx, request: Request, body: dict):
     await _check_sso_roles_subset(request, default_role, group_map, body.get("group_rules"))
     if enabled is True and not issuer_url:
         raise Refused(400, "issuer_url is required when OIDC is enabled", field="issuer_url")
+    if redirect_uri is None:
+        redirect_uri = await _hub_origin_default(request, "oidc", "redirect_uri", "/auth/oidc/callback")
     oidc_patch: dict = {}
     for k, v in (
         ("issuer_url", issuer_url),
