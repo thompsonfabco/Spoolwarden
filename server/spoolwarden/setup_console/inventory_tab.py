@@ -258,6 +258,8 @@ def routes(page) -> list[tuple]:
         vid = request.path_params["id"]
         allowed = ("name", "comment", "empty_spool_weight", "external_id", "extra")
         send = {k: body[k] for k in allowed if k in body}
+        if "name" in send and (not isinstance(send["name"], str) or not send["name"].strip()):
+            raise Refused(400, "name is required", code="bad_field", field="name")
         out = await anyio.to_thread.run_sync(run, lambda: _client().patch(f"vendor/{vid}", send))
         page.audit(request, f"vendor {vid} changed")
         return out
