@@ -25,6 +25,23 @@ EXTRA_FIELDS: list[tuple[str, str, str]] = [      # (entity, key, type) of the e
 ]
 
 
+def names_as_text(value: Any) -> Any:
+    """`value` with every number found as a `name` turned into text, in place and returned: a filament or vendor
+    that an older Hub stored with a number for its name reads as text, so no consumer calls a text method on a number.
+    The stored row is not changed."""
+    if isinstance(value, dict):
+        name = value.get("name")
+        if type(name) in (int, float):
+            value["name"] = str(name)
+        for inner in value.values():
+            if isinstance(inner, (dict, list)):
+                names_as_text(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            names_as_text(inner)
+    return value
+
+
 def _object(text: str) -> dict:
     """The JSON object in a refusal's text, or {} when it is not one."""
     try:
@@ -49,7 +66,7 @@ class InventoryClient:
     def _request(self, method: str, path: str, body: Any = None) -> Any:
         from . import demo      # here: the demo imports this module
         if demo.is_on():        # the demo's own inventory answers; the real Spoolman is never reached
-            return self._demo(method, path, body)
+            return names_as_text(self._demo(method, path, body))
         url = f"{self.base_url}/api/v1/{path.lstrip('/')}"
         data = None
         headers = {"Accept": "application/json"}
@@ -73,7 +90,7 @@ class InventoryClient:
         if not raw:
             return None
         try:
-            return json.loads(raw)
+            return names_as_text(json.loads(raw))
         except ValueError as e:
             raise InventoryError(f"bad response from spoolman {method} {path}: not JSON", status=status) from e
 

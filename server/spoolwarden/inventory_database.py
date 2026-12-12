@@ -12,7 +12,7 @@ from itertools import zip_longest
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from .inventory_client import InventoryError
+from .inventory_client import InventoryError, names_as_text
 from .spoolman import SpoolmanError
 
 
@@ -393,13 +393,13 @@ class NativeInventory:
         return self._rows({"spools": "spool", "filaments": "filament"}[kind])
 
     def list_spools(self, *, archived=False):
-        return self._list("spool", "" if archived else "WHERE COALESCE(json_extract(doc,'$.archived'),0)=0")
+        return names_as_text(self._list("spool", "" if archived else "WHERE COALESCE(json_extract(doc,'$.archived'),0)=0"))
 
     def list_filaments(self):
-        return self._list("filament")
+        return names_as_text(self._list("filament"))
 
     def list_vendors(self):
-        return self._list("vendor")
+        return names_as_text(self._list("vendor"))
 
     def page(self, kind, *, allow_archived=False, limit=None, offset=0, sort="id:asc", filters=None):
         """One page of documents and the total before paging (spools nested as get_spool). `filters` (the compatible
@@ -470,13 +470,13 @@ class NativeInventory:
         return {"id": spool, "filament": {"id": filament}}
 
     def get_spool(self, spool_id):
-        return self._get("spool", spool_id)
+        return names_as_text(self._get("spool", spool_id))
 
     def get_filament(self, filament_id):
-        return self._get("filament", filament_id)
+        return names_as_text(self._get("filament", filament_id))
 
     def get_vendor(self, vendor_id):
-        return self._get("vendor", vendor_id)
+        return names_as_text(self._get("vendor", vendor_id))
 
     @contextmanager
     def _write(self):
