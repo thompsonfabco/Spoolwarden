@@ -76,6 +76,10 @@ def capture(origin, destination, *, with_fields=False, with_settings=False):
                         out.write(",")
                     json.dump(row, out, allow_nan=False, separators=(",", ":"))
                 out.write("]")
+            for key, wanted, read in (("fields", with_fields, definitions), ("settings", with_settings, settings)):
+                if wanted:
+                    out.write(f',"{key}":')
+                    json.dump(read(origin), out, allow_nan=False, separators=(",", ":"))
             out.write("}\n")
         os.link(staged, destination)
 
