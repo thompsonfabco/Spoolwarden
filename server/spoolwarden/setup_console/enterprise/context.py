@@ -412,6 +412,11 @@ def _serialize_credential(cred) -> dict:
     }
 
 
+def _group_rules_out(cfg: dict) -> list[dict]:
+    """The stored group-to-role rules of one SSO section, so the form posts them back instead of an empty list."""
+    return [dict(r) for r in (cfg.get("group_rules") or []) if isinstance(r, dict)]
+
+
 def _redacted_sso(
     pol: dict | None = None,
     *,
@@ -437,6 +442,7 @@ def _redacted_sso(
             "user_filter": str(ldap_cfg.get("user_filter") or ""),
             "group_attr": str(ldap_cfg.get("group_attr") or ""),
             "group_map": dict(ldap_cfg.get("group_map") or {}),
+            "group_rules": _group_rules_out(ldap_cfg),
             "default_role": str(ldap_cfg.get("default_role") or "viewer"),
             "jit_provision": bool(ldap_cfg.get("jit_provision", True)),
             "verify_tls": bool(ldap_cfg.get("verify_tls", True)),
@@ -452,6 +458,7 @@ def _redacted_sso(
             "sp_key_set": bool(users.get_secret("saml_sp_key")) if include_secrets else False,
             "role_attr": str(saml_cfg.get("role_attr") or "groups"),
             "group_map": dict(saml_cfg.get("group_map") or {}),
+            "group_rules": _group_rules_out(saml_cfg),
             "default_role": str(saml_cfg.get("default_role") or "viewer"),
             "jit_provision": bool(saml_cfg.get("jit_provision", True)),
         },
@@ -464,6 +471,7 @@ def _redacted_sso(
             "scopes": str(oidc_cfg.get("scopes") or "openid profile email groups"),
             "groups_claim": str(oidc_cfg.get("groups_claim") or "groups"),
             "group_map": dict(oidc_cfg.get("group_map") or {}),
+            "group_rules": _group_rules_out(oidc_cfg),
             "default_role": str(oidc_cfg.get("default_role") or "viewer"),
             "jit_provision": bool(oidc_cfg.get("jit_provision", True)),
         },

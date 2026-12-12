@@ -65,6 +65,19 @@ def _reauth_aal(value: object) -> int:
     return min(max(aal, 0), 2)
 
 
+def _checked_group_rules(body: dict) -> None:
+    """A group_rules value that is present must be a list of {group, role} string pairs: anything else is a typed 400
+    on `group_rules` (an omitted key keeps the stored rules, an explicit [] clears them)."""
+    from ...setup_page import Refused
+    rules = body.get("group_rules")
+    if rules is None:
+        return
+    if not isinstance(rules, list) or not all(
+        isinstance(r, dict) and isinstance(r.get("group"), str) and isinstance(r.get("role"), str) for r in rules
+    ):
+        raise Refused(400, "group_rules must be a list of {group, role} string pairs", field="group_rules")
+
+
 async def _check_sso_roles_subset(request: Request, default_role: str | None, group_map: dict | None, group_rules) -> None:
     from ...setup_page import Refused
     caller = getattr(request.state, "enterprise_user", None)
@@ -136,6 +149,7 @@ async def ldap_save(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         or not all(isinstance(k, str) and isinstance(v, str) for k, v in group_map.items())
     ):
         raise Refused(400, "group_map must map group names to role ids", field="group_map")
+    _checked_group_rules(body)
     await _check_sso_roles_subset(request, default_role, group_map, body.get("group_rules"))
     if enabled is True and not url:
         raise Refused(400, "url is required when LDAP is enabled", field="url")
@@ -343,6 +357,7 @@ async def saml_save(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         or not all(isinstance(k, str) and isinstance(v, str) for k, v in group_map.items())
     ):
         raise Refused(400, "group_map must map group names to role ids", field="group_map")
+    _checked_group_rules(body)
     await _check_sso_roles_subset(request, default_role, group_map, body.get("group_rules"))
     if enabled is True and not idp_sso_url:
         raise Refused(400, "idp_sso_url is required when SAML is enabled", field="idp_sso_url")
@@ -441,6 +456,7 @@ async def oidc_save(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         or not all(isinstance(k, str) and isinstance(v, str) for k, v in group_map.items())
     ):
         raise Refused(400, "group_map must map group names to role ids", field="group_map")
+    _checked_group_rules(body)
     await _check_sso_roles_subset(request, default_role, group_map, body.get("group_rules"))
     if enabled is True and not issuer_url:
         raise Refused(400, "issuer_url is required when OIDC is enabled", field="issuer_url")
