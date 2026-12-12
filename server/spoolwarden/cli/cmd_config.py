@@ -266,7 +266,7 @@ def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, 
         from ..helper import ops_storage
         from ..helper.protocol import Refused
         try:
-            ops_storage._rewrite_listener_policy(new)
+            ops_storage._rewrite_listener_policy(new, session.cfg.get(item.key), bool(value))
         except Refused as e:
             output.error(str(e))
             return output.FAILED

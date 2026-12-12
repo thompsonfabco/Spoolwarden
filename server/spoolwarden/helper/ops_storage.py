@@ -170,12 +170,13 @@ def _policy_differs(cfg: dict) -> bool:
     return takeover.read_printer_edits(takeover.POLICY) != takeover.printer_edits(cfg)
 
 
-def _rewrite_listener_policy(cfg: dict) -> None:
-    """After the D7 switch is saved on the command line (root): run the action that rewrites the listener's policy file;
-    nothing when the file already says what the settings say or the native listener is not set up. The page's helper
-    cannot write that file (it is outside its unit's writable folders): it starts the apply job instead."""
+def _rewrite_listener_policy(cfg: dict, before, now: bool) -> None:
+    """After the D7 switch changes on the command line (root), run the action that rewrites the listener's policy file;
+    nothing when the effective value did not change or the native listener is not set up. The page's helper cannot
+    write that file (it is outside its unit's writable folders): it starts the apply job instead (`_policy_differs`)."""
     from spoolwarden import apply, moonraker_takeover as takeover
-    if not _policy_differs(cfg):
+    was = takeover.printer_edits({} if before is None else {PRINTER_EDITS_KEY: before})
+    if was == takeover.printer_edits({PRINTER_EDITS_KEY: now}):
         return
     action = takeover.printer_edits_action(cfg)
     if action is None:
