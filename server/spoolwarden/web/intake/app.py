@@ -19,7 +19,6 @@ from ..mcp_tools import Tools
 from .routes import IntakeRoutesMixin
 from .state import (
     HEADERS,
-    ACCEPT_BODY_CAP,
     JSON_BODY_CAP,
     STATIC,
     IntakeStateMixin,
