@@ -59,6 +59,7 @@ _API_TOTP_ROUTES = frozenset(
     }
 )
 
+# kind-agnostic factor enrolment routes of the kit API
 _API_ENROL_ROUTES = frozenset(
     {
         ("GET", "/api/auth/factors"),
@@ -83,6 +84,7 @@ _HUB_TOTP_ROUTES = frozenset(
     }
 )
 
+# kind-agnostic factor enrolment routes of the Hub page
 _HUB_ENROL_ROUTES = frozenset(
     {
         ("GET", "/auth/factors"),
@@ -114,6 +116,7 @@ _WEB_INTAKE_TOTP_ROUTES = frozenset(
     }
 )
 
+# kind-agnostic factor enrolment routes of the web intake
 _WEB_INTAKE_ENROL_ROUTES = frozenset(
     {
         ("GET", "/auth/factors"),

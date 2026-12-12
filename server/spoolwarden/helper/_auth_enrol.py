@@ -101,6 +101,8 @@ def _enterprise_factor_enrol_begin(req: dict) -> dict:
     roles = frozenset(getattr(prov, "roles", ()) or ())
     if getattr(prov, "credential_type", None) is None or "second" not in roles:
         raise Refused(400, f"provider {provider!r} does not support enrolment", code="factor_not_applicable", field="provider")
+    if "enrol_phr" in (getattr(row, "restrictions", ()) or ()) and not getattr(prov, "phishing_resistant", False):
+        raise Refused(403, "a phishing-resistant factor must be enrolled first", code="phr_enroll_required")
     name = str(req.get("name") or "").strip()[:64]
     with _store().read.helper() as rtx:
         user = _repos().users.get_by_id(rtx, uid)
@@ -221,6 +223,8 @@ def _enterprise_factor_enrol_confirm(req: dict) -> dict:
     roles = frozenset(getattr(prov, "roles", ()) or ())
     if getattr(prov, "credential_type", None) is None or "second" not in roles:
         raise Refused(400, f"provider {provider!r} does not support enrolment", code="factor_not_applicable", field="provider")
+    if "enrol_phr" in (getattr(row, "restrictions", ()) or ()) and not getattr(prov, "phishing_resistant", False):
+        raise Refused(403, "a phishing-resistant factor must be enrolled first", code="phr_enroll_required")
     proof = req.get("proof")
     if not isinstance(proof, dict):
         raise Refused(400, "proof must be an object", field="proof")

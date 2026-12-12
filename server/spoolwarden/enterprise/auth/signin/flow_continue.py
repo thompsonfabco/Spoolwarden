@@ -925,6 +925,12 @@ def enrol_begin(
             code="factor_not_applicable",
             http_status=400,
         )
+    if RESTRICTION_ENROL_PHR in principal.restrictions and not provider.phishing_resistant:
+        raise FactorError(
+            "a phishing-resistant factor must be enrolled first",
+            code="phr_enroll_required",
+            http_status=403,
+        )
 
     pol = _fd._load_policy()
     st = _fd._store()
@@ -987,6 +993,12 @@ def enrol_finish(
             "provider does not support enrolment",
             code="factor_not_applicable",
             http_status=400,
+        )
+    if RESTRICTION_ENROL_PHR in principal.restrictions and not provider.phishing_resistant:
+        raise FactorError(
+            "a phishing-resistant factor must be enrolled first",
+            code="phr_enroll_required",
+            http_status=403,
         )
 
     pol = _fd._load_policy()
