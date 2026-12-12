@@ -289,8 +289,22 @@ def _enterprise_user_op(req: dict) -> dict:
         return _user_set_password(req, target, pol)
     except Refused:
         raise
-    except (store_errors.ConstraintViolation, ValueError, KeyError) as e:
+    except store_errors.ConstraintViolation as e:
+        if action == "create" and e.sqlstate == "23505":
+            raise _account_exists(req, e.constraint) from e
         raise Refused(400, str(e)) from e
+    except (ValueError, KeyError) as e:
+        raise Refused(400, str(e)) from e
+
+
+def _account_exists(req: dict, constraint: str) -> Refused:
+    """The typed conflict for a new account that is already there (no database text): the username taken, or the
+    directory identity already holding an account."""
+    local = (req.get("source") or "local") == "local"
+    if constraint == "app_user_username_key_uq" or (local and constraint != "app_user_federated_uq"):
+        return Refused(409, f"a user named {str(req.get('username') or '')!r} already exists", field="username",
+                       code="username_taken")
+    return Refused(409, "an account for this identity already exists", code="account_exists")
 
 
 def _enterprise_mfa_reset(req: dict) -> dict:
