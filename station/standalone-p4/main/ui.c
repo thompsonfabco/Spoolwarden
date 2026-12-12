@@ -317,6 +317,7 @@ void ui_refresh(void) {
     show(left,page!=DETAIL); show(right,page!=DETAIL); show(details_box,page==DETAIL);
     if (v.pending) {
         WORDS("Checking save","Waiting for the Hub to confirm the last save. You can check again without sending a second save.");
+        if (*v.pending_action) snprintf(desc,sizeof desc,"Waiting for the Hub to confirm the last save.\nAction: %s",v.pending_action);
         BUTTON(0,WIFI,"Repair Wi-Fi",!v.busy);
         BUTTON(3,ACT_RETRY,"Check again",v.online);
     } else if (v.code[0]) {

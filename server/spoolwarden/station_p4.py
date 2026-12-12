@@ -142,6 +142,64 @@ def proof(body, minimum):
     return body["gross_g"]
 
 
+def receipt_authority(client):
+    from . import config, demo, inventory_backends, inventory_identity
+
+    cfg = config.load()
+    if (demo.is_on() or getattr(client, "inventory_backend_key", None) != "native"
+            or getattr(client, "base_url", None) != inventory_backends.NATIVE_URL or cfg.get("inventory_backend") != "native"
+            or cfg.get("inventory_url") != inventory_backends.NATIVE_URL):
+        return None
+    try:
+        return inventory_identity.client_authority(client)
+    except (OSError, ValueError):
+        raise Refused(503, "Inventory generation unavailable") from None
+
+
+
+def checked_receipt(result, action_id):
+    if (not isinstance(result, dict) or result.get("action_id") != action_id
+            or result.get("durable") is not True
+            or result.get("outcome") not in ("effects_pending", "committed", "partial", "rejected")):
+        raise Refused(503, "Invalid authoritative receipt")
+    outcome, spool_id = result["outcome"], result.get("spool_id")
+    if (outcome == "rejected" and spool_id is not None) or (outcome != "rejected" and
+            (type(spool_id) is not int or not 1 <= spool_id <= 2**31 - 1)):
+        raise Refused(503, "Invalid authoritative receipt")
+    answer = {"action_id": action_id, "durable": True, "outcome": outcome}
+    if spool_id is not None:
+        answer["spool_id"] = spool_id
+    if isinstance(result.get("message"), str):
+        answer["message"] = short(result["message"], 255)
+    return answer
+
+
+
+def fence_missing_action(client, device, action_id):
+    """Local operator operation: preserve an existing receipt or atomically fence a missing one."""
+    from . import inventory
+    from .inventory_client import InventoryError
+
+    if not identifier(action_id) or not isinstance(device, str) or not re.fullmatch(r"[a-f0-9]{12}", device):
+        raise Refused(422, "Invalid station action identity")
+    with inventory._LOCK:
+        authority = receipt_authority(client)
+        if not isinstance(authority, str) or not DIGEST.fullmatch(authority):
+            raise Refused(503, "Native inventory generation unavailable")
+        try:
+            capability = client.get("station-actions")
+            if (not isinstance(capability, dict) or capability.get("version") != 2
+                    or not isinstance(capability.get("store"), str) or not DIGEST.fullmatch(capability["store"])):
+                raise Refused(503, "Native station receipt service unavailable")
+            result = client.post(f"station-actions/{device}/{action_id}/fence",
+                                 {"authority": authority, "store": capability["store"]})
+        except InventoryError as exc:
+            raise Refused(409 if exc.status == 409 else 503, "Station reconciliation could not be confirmed") from None
+        if receipt_authority(client) != authority:
+            raise Refused(409, "Inventory generation changed during reconciliation")
+        return checked_receipt(result, action_id)
+
+
 @dataclass(frozen=True)
 class WeightTarget:
     authority: str

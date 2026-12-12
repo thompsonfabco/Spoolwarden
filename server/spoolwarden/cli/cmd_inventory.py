@@ -250,6 +250,37 @@ def cmd_delete(kind: str, record_id: int, yes: bool) -> int:
     return 0
 
 
+def cmd_station_reconcile(device: str, action_id: str, yes: bool) -> int:
+    """After checking the physical spool and current inventory, close an unresolved station action."""
+    import re
+    from .. import pairing
+    from ..station_p4 import Refused, fence_missing_action, identifier
+
+    if not context._require_root():
+        return output.NEEDS_SUDO
+    if demo.is_on() or not re.fullmatch(r"[a-f0-9]{12}", device) or not identifier(action_id):
+        output.error("Give a paired station ID and the exact action ID shown on its screen, outside demo mode.")
+        return output.USAGE
+    if not any(row["id"] == device and row.get("type") == "station" for row in pairing.devices()):
+        output.error("No paired station has that ID.")
+        return output.FAILED
+    if (rc := output.confirm(
+            "Have you checked the physical spool and the Hub's inventory? A missing action will be permanently "
+            "closed against future submission. An existing receipt is preserved. Type fence to continue:",
+            yes=yes, doing="reconciling the station action", word="fence",
+            rerun=f"sudo spoolwarden inventory reconcile-station {device} {action_id} --yes")) is not None:
+        return rc
+    try:
+        receipt = fence_missing_action(_client(), device, action_id)
+    except (Refused, ValueError, OSError) as exc:
+        output.error(str(exc))
+        return output.FAILED
+    context._hub_audit(f"station action reconciled: {device}/{action_id}, {receipt['outcome']}")
+    output.emit(receipt)
+    output.result(receipt.get("message") or f"Station receipt: {receipt['outcome']}.")
+    return 0
+
+
 def cmd_demo_start() -> int:
     """Start the demo on an empty Hub: the sample data to look around in (root)."""
     if not context._require_root():
@@ -283,6 +314,10 @@ COMMANDS: tuple[CommandSpec, ...] = (   # the inventory commands this module reg
     CommandSpec(path=("inventory", "old-data", "remove"), help="archive, then delete the old data (root)", args=(YES,),
                 requires_root=True, handler=lambda a, **_kw: cmd_old_data_remove(a.yes)),
     CommandSpec(path=("inventory", "report"), help="the newest import report", handler=lambda _a, **_kw: cmd_report()),
+    CommandSpec(path=("inventory", "reconcile-station"), help="close a missing station action after checking inventory (root)",
+                args=(ArgSpec(("device",), {"help": "paired station ID"}),
+                      ArgSpec(("action_id",), {"help": "exact action ID shown by the station"}), YES),
+                requires_root=True, handler=lambda a, **_kw: cmd_station_reconcile(a.device, a.action_id, a.yes)),
     CommandSpec(path=("inventory", "fields"), help="field definitions: list, set"),
     CommandSpec(path=("inventory", "fields", "list"), help="the field definitions of spool, filament or vendor",
                 args=(ArgSpec(("entity",), {"help": "spool, filament or vendor"}),),

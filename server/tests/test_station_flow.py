@@ -886,3 +886,45 @@ def test_p4_native_intake_and_return_actions(sm, monkeypatch, tmp_path, mode):
             else:
                 assert bool(spool.get("first_used")) is not sealed
                 assert (inventory.SEALED_COMMENT in spool.get("comment", "")) is sealed
+
+def test_station_operator_reconciliation_recovers_missing_action_without_active_session(sm, monkeypatch, tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from spoolwarden.cli import cmd_inventory
+    from spoolwarden.inventory_backends import NATIVE_URL
+    from spoolwarden.inventory_database import import_inventory, upgrade_station_receipts
+    from spoolwarden.native_inventory_service import create_app as native_app
+
+    c = client(sm)
+    config.save({**config.load(), "inventory_backend": "native", "inventory_url": NATIVE_URL})
+    token = pairing.redeem_code(pairing.issue("P4 operator recovery", scope="station").code)
+    owner = pairing.authorize(token)[0]
+    headers = {"Authorization": "Bearer " + token}
+    db_path = tmp_path / "reconcile.db"
+    with closing(sqlite3.connect(db_path)) as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+        upgrade_station_receipts(db)
+    with TestClient(native_app(db_path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        transport = InventoryClient(NATIVE_URL)
+        transport.inventory_backend_key = "native"
+        def request(method, path, body=None):
+            response = local.request(method, NATIVE_API + path, json=body)
+            if not response.is_success:
+                raise InventoryError("native refusal", status=response.status_code)
+            return response.json()
+        monkeypatch.setattr(transport, "_request", request)
+        c.app.state.ctx.sm = transport
+        monkeypatch.setattr(cmd_inventory, "_client", lambda: transport)
+        audit = []
+        monkeypatch.setattr(cmd_inventory.context, "_hub_audit", audit.append)
+        endpoint = "/api/station/p4/v1/actions/not-sent"
+        assert c.get(endpoint, headers=headers).status_code == 404
+        monkeypatch.setattr(cmd_inventory.context, "_require_root", lambda: False)
+        assert cmd_inventory.cmd_station_reconcile(owner, "not-sent", True) != 0
+        assert c.get(endpoint, headers=headers).status_code == 404
+        monkeypatch.setattr(cmd_inventory.context, "_require_root", lambda: True)
+        assert cmd_inventory.cmd_station_reconcile(owner, "not-sent", True) == 0
+        result = c.get(endpoint, headers=headers).json()
+        assert result["outcome"] == "rejected" and result["durable"] is True
+        assert len(audit) == 1 and "reconciled" in audit[0]
+        assert local.get(NATIVE_API + "spool").json() == []

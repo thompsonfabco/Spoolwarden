@@ -19,7 +19,7 @@ typedef struct {
 } command_t;
 typedef struct {
     projection_t p;
-    char notice[160], code[7], uid[WS_UID_LEN], next[WS_UID_LEN];
+    char notice[160], code[7], uid[WS_UID_LEN], next[WS_UID_LEN], pending_action[WS_ID];
     bool busy, paired, online, active, pending, legacy, capturing, audio, configured;
     uint32_t generation, image;
     unsigned mode, volume;

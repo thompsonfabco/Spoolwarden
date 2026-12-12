@@ -15,10 +15,9 @@ from starlette.responses import JSONResponse, Response
 from .. import config, demo, http_body, inventory, inventory_identity, station_flow, storage, voice_state
 from ..inventory.mutations import station_add_plan, station_return_plan
 from ..inventory_database import station_snapshot_digest
-from .. import inventory_backends
 from ..inventory_client import InventoryError
 from ..station import speech, voice
-from ..station_p4 import MAX_JSON, MAX_PHOTO, MAX_PCM, DIGEST, Refused, PreparedReview, WeightTarget, identifier, parse, short, validate_photo
+from ..station_p4 import MAX_JSON, MAX_PHOTO, MAX_PCM, DIGEST, Refused, PreparedReview, WeightTarget, identifier, parse, short, validate_photo, receipt_authority, checked_receipt
 from .context import get_ctx
 from .middleware import _err
 from .router import route
@@ -114,12 +113,12 @@ def prepare_review(client, uid, target, item, gross):
             if rules.rename_pending:
                 raise Refused(409, "Storage rename in progress. Try again.")
             rules_digest = hashlib.sha256(storage.to_xml(rules).encode()).hexdigest()
-            if target.record is None:
-                plan = station_add_plan(snapshot["catalog"], station_flow.prepare_new_item(item, gross), rules)
-                kind = "create"
-            else:
-                plan = station_return_plan(snapshot["catalog"], target.record, rules, gross)
-                kind = "return"
+        if target.record is None:
+            plan = station_add_plan(snapshot["catalog"], station_flow.prepare_new_item(item, gross), rules)
+            kind = "create"
+        else:
+            plan = station_return_plan(snapshot["catalog"], target.record, rules, gross)
+            kind = "return"
     except Refused:
         raise
     except (ValueError, station_flow.FlowError):
@@ -291,18 +290,6 @@ async def action(request, device):
         ctx.p4_sessions.finish_weight_action(device, job.action_id, answer)
 
 
-def receipt_authority(client):
-    cfg = config.load()
-    if (demo.is_on() or getattr(client, "inventory_backend_key", None) != "native"
-            or getattr(client, "base_url", None) != inventory_backends.NATIVE_URL or cfg.get("inventory_backend") != "native"
-            or cfg.get("inventory_url") != inventory_backends.NATIVE_URL):
-        return None
-    try:
-        return inventory_identity.client_authority(client)
-    except (OSError, ValueError):
-        raise Refused(503, "Inventory generation unavailable") from None
-
-
 def recover_receipt(client, device, action_id):
     if not identifier(action_id) or not isinstance(device, str) or not re.fullmatch(r"[a-f0-9]{12}", device):
         raise Refused(422, "Invalid station action identity")
@@ -320,23 +307,6 @@ def recover_receipt(client, device, action_id):
     if receipt_authority(client) != authority:
         raise Refused(409, "Inventory generation changed during recovery")
     return checked_receipt(result, action_id)
-
-
-def checked_receipt(result, action_id):
-    if (not isinstance(result, dict) or result.get("action_id") != action_id
-            or result.get("durable") is not True
-            or result.get("outcome") not in ("effects_pending", "committed", "partial", "rejected")):
-        raise Refused(503, "Invalid authoritative receipt")
-    outcome, spool_id = result["outcome"], result.get("spool_id")
-    if (outcome == "rejected" and spool_id is not None) or (outcome != "rejected" and
-            (type(spool_id) is not int or not 1 <= spool_id <= 2**31 - 1)):
-        raise Refused(503, "Invalid authoritative receipt")
-    answer = {"action_id": action_id, "durable": True, "outcome": outcome}
-    if spool_id is not None:
-        answer["spool_id"] = spool_id
-    if isinstance(result.get("message"), str):
-        answer["message"] = short(result["message"], 255)
-    return answer
 
 
 @station_only

@@ -816,14 +816,43 @@ class NativeInventory:
                 if row[0] != fingerprint:
                     raise InventoryError("station action payload changed", status=409)
                 return _receipt_view(action_id, row[1:])
-            # Never evict receipts to make room: a device can still be recovering one.
-            if self.db.execute("SELECT COUNT(*) FROM station_action_receipt").fetchone()[0] >= _RECEIPT_LIMIT:
-                raise InventoryError("station receipt capacity exhausted", status=503)
+            self._receipt_capacity()
             outcome, sid, message = apply()
-            self.db.execute(
-                "INSERT INTO station_action_receipt VALUES (?,?,?,?,?,?,?)",
-                (*key, authority, fingerprint, outcome, sid, message))
-            return _receipt_view(action_id, (outcome, sid, message))
+            return self._insert_station_receipt(key, authority, fingerprint, outcome, sid, message)
+
+    def _receipt_capacity(self):
+        # Never evict receipts to make room: a device can still be recovering one.
+        if self.db.execute("SELECT COUNT(*) FROM station_action_receipt").fetchone()[0] >= _RECEIPT_LIMIT:
+            raise InventoryError("station receipt capacity exhausted", status=503)
+
+    def _insert_station_receipt(self, key, authority, fingerprint, outcome, sid, message):
+        self.db.execute(
+            "INSERT INTO station_action_receipt VALUES (?,?,?,?,?,?,?)",
+            (*key, authority, fingerprint, outcome, sid, message))
+        return _receipt_view(key[1], (outcome, sid, message))
+
+    def station_fence_receipt(self, device, action_id, authority):
+        """Close a missing action after operator reconciliation, without an inventory mutation.
+
+        The same primary key and BEGIN IMMEDIATE used by all station mutations
+        make the fence race-safe. Never replace a committed or old-generation
+        receipt. A late submission must fail its fingerprint comparison.
+        """
+        key = _receipt_key(device, action_id)
+        _receipt_digest(authority)
+        with self._write():
+            self._require_receipts()
+            row = self.db.execute(
+                "SELECT authority,outcome,spool_id,message FROM station_action_receipt WHERE device=? AND action_id=?",
+                key).fetchone()
+            if row is not None:
+                if row[0] != authority:
+                    raise InventoryError("station action belongs to another inventory generation", status=409)
+                return _receipt_view(action_id, row[1:])
+            self._receipt_capacity()
+            fingerprint = station_snapshot_digest(["operator-fence", authority, device, action_id])
+            return self._insert_station_receipt(key, authority, fingerprint, "rejected", None,
+                                                "Action closed by operator; no further write allowed.")
 
     def station_return_receipt(self, device, action_id, authority, *, uid, spool_id, expected_digest,
                                catalog_digest, plan, intent_digest):

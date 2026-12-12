@@ -440,7 +440,7 @@
    " | $"
   ]
  },
- "inventory/mutations.py::_write_items": {
+ "inventory/mutations.py::_spool_values": {
   "reason": "Spoolman comment separator",
   "values": [
    " | "

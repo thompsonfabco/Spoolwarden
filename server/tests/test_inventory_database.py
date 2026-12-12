@@ -638,3 +638,63 @@ def test_station_return_rolls_back_when_receipt_cannot_commit(tmp_path):
         db.set_authorizer(None)
         assert inv.get_spool(9) == before and inventory.checked_out(inv.get_spool(9))
         assert inv.station_receipt("station-a", "return-1", "a"*64) is None
+
+def test_station_operator_fence_preserves_outcomes_and_blocks_delayed_writes(tmp_path):
+    from contextlib import closing
+    from spoolwarden.inventory_database import station_snapshot_digest
+    from spoolwarden.inventory_client import InventoryError
+    with closing(sqlite3.connect(tmp_path / "fence.db")) as db:
+        inv = _station_store(db)
+        args = {"uid": "a:b:c:d", "spool_id": 9, "expected_digest": station_snapshot_digest(inv.get_spool(9)),
+                "remaining_g": 600, "intent_digest": "b"*64}
+        fenced = inv.station_fence_receipt("station-a", "missing", "a"*64)
+        assert fenced["durable"] is True and fenced["outcome"] == "rejected"
+        assert inv.station_fence_receipt("station-a", "missing", "a"*64) == fenced
+        with pytest.raises(InventoryError) as exc:
+            inv.station_weight_receipt("station-a", "missing", "a"*64, **args)
+        assert exc.value.status == 409 and inv.get_spool(9)["remaining_weight"] == 745
+        assert inv.station_receipt("station-a", "missing", "a"*64) == fenced
+        assert inv.station_receipt("station-b", "missing", "a"*64) is None
+        with pytest.raises(InventoryError):
+            inv.station_fence_receipt("station-a", "missing", "c"*64)
+        committed = inv.station_weight_receipt("station-a", "committed", "a"*64, **args)
+        assert committed["outcome"] == "effects_pending"
+        assert inv.station_fence_receipt("station-a", "committed", "a"*64) == committed
+        assert inv.get_spool(9)["remaining_weight"] == 600
+
+
+def test_station_fence_and_submission_race_has_one_authoritative_outcome(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from threading import Barrier
+    from spoolwarden.inventory_database import station_snapshot_digest
+    from spoolwarden.inventory_client import InventoryError
+    path = tmp_path / "race.db"
+    with closing(sqlite3.connect(path)) as db:
+        inv = _station_store(db)
+        args = {"uid": "a:b:c:d", "spool_id": 9, "expected_digest": station_snapshot_digest(inv.get_spool(9)),
+                "remaining_g": 600, "intent_digest": "b"*64}
+    ready = Barrier(2)
+    def submit():
+        with closing(sqlite3.connect(path, timeout=10)) as db:
+            ready.wait(timeout=10)
+            try:
+                return NativeInventory(db).station_weight_receipt("station-a", "race", "a"*64, **args)
+            except InventoryError as exc:
+                assert exc.status == 409
+                return None
+    def fence():
+        with closing(sqlite3.connect(path, timeout=10)) as db:
+            ready.wait(timeout=10)
+            return NativeInventory(db).station_fence_receipt("station-a", "race", "a"*64)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        submitted, fenced = workers.submit(submit), workers.submit(fence)
+        first, result = submitted.result(timeout=15), fenced.result(timeout=15)
+    with closing(sqlite3.connect(path)) as db:
+        inv = NativeInventory(db)
+        assert inv.station_receipt("station-a", "race", "a"*64) == result
+        assert db.execute("SELECT COUNT(*) FROM station_action_receipt").fetchone() == (1,)
+        if result["outcome"] == "rejected":
+            assert first is None and inv.get_spool(9)["remaining_weight"] == 745
+        else:
+            assert first == result and inv.get_spool(9)["remaining_weight"] == 600

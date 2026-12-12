@@ -424,6 +424,13 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             from .inventory_database import station_snapshot_digest
             return JSONResponse({"store": store, "catalog": catalog, "digest": station_snapshot_digest(catalog)},
                                 headers={"Cache-Control": "no-store"})
+        if method == "POST" and len(operation) == 4 and operation[3] == "fence":
+            if set(body) != {"authority", "store"}:
+                raise InventoryError("invalid station reconciliation body", status=422)
+            if body["store"] != _store_identity(database):
+                raise InventoryError("inventory store changed", status=409)
+            result = inventory.station_fence_receipt(operation[1], operation[2], body["authority"])
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
         if method != "POST" or len(operation) != 3:
             raise InventoryError("unsupported station action operation", status=405)
         if set(body) == {"authority", "store", "uid", "expected_digest", "plan", "intent_digest"}:

@@ -46,6 +46,7 @@ uint64_t app_now(void) { return esp_timer_get_time()/1000; }
 static void notice(const char *s) { snprintf(v.notice,sizeof v.notice,"%s",s); }
 static void publish(void) {
     v.pending=pending_id[0] || !journal_ok;
+    snprintf(v.pending_action,sizeof v.pending_action,"%s",pending_id);
     v.paired=network_started && net_paired();
     v.configured=network_started && net_configured();
     v.online=network_started && net_online();

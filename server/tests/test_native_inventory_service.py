@@ -475,3 +475,25 @@ def test_native_station_catalog_and_create_are_private_and_atomic(tmp_path):
     with TestClient(create_app(path), base_url="http://localhost", client=("192.0.2.1", 4000)) as remote:
         assert remote.get(endpoint + "/catalog").status_code == 403
         assert remote.post(route, json=args).status_code == 403
+
+def test_station_fence_route_restricts_peers_and_preserves_rejected_receipt(tmp_path):
+    from spoolwarden.inventory_database import upgrade_station_receipts
+    path = tmp_path / "inventory.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+        upgrade_station_receipts(db)
+    endpoint = NATIVE_API + "station-actions"
+    route = endpoint + "/station-a/unknown/fence"
+    with TestClient(create_app(path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        store = local.get(endpoint).json()["store"]
+        body = {"authority": "a"*64, "store": store}
+        assert local.post(route, json={**body, "store": "0"*64}).status_code == 409
+        assert local.post(route, json=body, headers={"Origin": "https://other.example"}).status_code == 415
+        found = local.post(route, json=body)
+        assert found.status_code == 200 and found.json()["outcome"] == "rejected"
+        assert local.post(route, json=body).json() == found.json()
+        assert local.get(NATIVE_API + "station-receipts/station-a/unknown?authority=" + "a"*64).json() == found.json()
+    with TestClient(create_app(path), base_url="http://localhost", client=("192.0.2.1", 4000)) as remote:
+        assert remote.post(route, json=body).status_code == 403
+    with TestClient(create_app(path, moonraker_only=True), base_url="http://localhost") as printer:
+        assert printer.post(route, json=body).status_code == 404
