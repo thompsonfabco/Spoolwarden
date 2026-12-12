@@ -5,10 +5,10 @@ import pytest
 from spoolwarden.intake_history import _filament_patch
 
 
-@pytest.mark.parametrize("field, spoolman", [("density", "density"), ("net", "weight")])
-def test_a_cleared_value_is_not_written_as_null(field, spoolman):
+@pytest.mark.parametrize("field, store_key", [("density", "density"), ("net", "weight")])
+def test_a_cleared_value_is_not_written_as_null(field, store_key):
     body = _filament_patch({field: None, "material": "ABS"}, [field, "material"])
-    assert spoolman not in body
+    assert store_key not in body
     assert body["material"] == "ABS"
 
 
