@@ -282,9 +282,13 @@ def _list_spool_files(directory: Path) -> list[str]:
 def _in_chain_order(directory: Path, files: list[str], start: str) -> list[str]:
     """`files` in the order the chain was linked, from the entry whose `prev-hash` is `start`. A file name carries the
     event's own time, taken before the lock, so two writers can link in the other order than their names sort; the drain
-    must follow the links. Files the walk does not reach (a gap, a corrupt file) follow in name order."""
+    must follow the links. Files the walk does not reach (after a gap) follow piece by piece: each piece starts at a file
+    whose `prev-hash` no other such file has, in name order, and goes on by its links, so a real gap is reported once and
+    not again for every file whose name sorts out of link order. What is still left (a corrupt file, a loop) ends the
+    list in name order."""
     by_prev: dict[str, str] = {}
     hash_of: dict[str, str] = {}
+    prev_of: dict[str, str] = {}
     for name in files:
         try:
             parsed = _parse_spool_xml(_read_file_bytes(directory / name))
@@ -294,14 +298,25 @@ def _in_chain_order(directory: Path, files: list[str], start: str) -> list[str]:
         if prev not in by_prev:                 # two entries after one: the first by name wins, the other is a gap
             by_prev[prev] = name
         hash_of[name] = parsed["hash"]
+        prev_of[name] = prev
     ordered: list[str] = []
     seen: set[str] = set()
-    link = start
-    while link in by_prev and by_prev[link] not in seen:
-        name = by_prev[link]
+
+    def walk(link: str) -> None:
+        while link in by_prev and by_prev[link] not in seen:
+            name = by_prev[link]
+            ordered.append(name)
+            seen.add(name)
+            link = hash_of[name]
+
+    walk(start)
+    left = {hash_of[n] for n in files if n not in seen and n in hash_of}
+    for name in files:
+        if name in seen or name not in prev_of or prev_of[name] in left:
+            continue
         ordered.append(name)
         seen.add(name)
-        link = hash_of[name]
+        walk(hash_of[name])
     return ordered + [n for n in files if n not in seen]
 
 
