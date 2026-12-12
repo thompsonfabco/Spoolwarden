@@ -50,7 +50,7 @@ def recipe(tmp_path, recipe_venv):
         "    assert os.environ.get('TESTENV_SAMPLE_FAIL') != '1', 'EVIDENCE_SENTINEL'\n",
         encoding="utf-8",
     )
-    local, explicit, ram, inherited = (tmp_path / n for n in ("local", "explicit root", "ram", "inherited"))
+    local, explicit, ram, inherited = (tmp_path / n for n in ("harness-local", "explicit root", "ram", "inherited"))
     for path in (local, explicit, ram, inherited):
         path.mkdir()
     env = {k: v for k, v in os.environ.items()
