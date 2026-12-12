@@ -1,0 +1,17 @@
+menu "Spoolwarden CrowPanel"
+config WS_USB_BENCH
+    bool "Enable USB host on electrically qualified bench hardware"
+    default n
+    help
+        The stock V1.0 J16 has sink CC terminations and no outbound
+        VBUS source on its schematic. Enable only with an independently
+        verified host role, power path and protected self-powered hub.
+endmenu
+
+config WS_OTA_PUBLIC_KEY
+    string "CrowPanel unstable OTA verification key (lowercase P-256 SEC1 hex)"
+    default ""
+    depends on BOOTLOADER_APP_ROLLBACK_ENABLE && !BOOTLOADER_APP_ANTI_ROLLBACK
+    help
+        Set the uncompressed 65-byte public point in hexadecimal (04 + X + Y).
+        An empty value disables remote installation. Use a separate test key.

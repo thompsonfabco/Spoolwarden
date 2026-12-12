@@ -1,0 +1,91 @@
+name: CrowPanel P4 unstable
+
+on:
+  push:
+    branches: [unstable-crowpanel-p4]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/unstable-crowpanel-p4'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: station/standalone-p4
+    env:
+      IDF_PATH: ${{ github.workspace }}/.deps/esp-idf
+      ESP_USB_PATH: ${{ github.workspace }}/station/standalone-p4/.deps/esp-usb
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Check out ESP-IDF with its submodules
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          repository: espressif/esp-idf
+          ref: f055aa2808c74600d73215977dc53365f2b4010d
+          path: .deps/esp-idf
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check out the ESP-USB host components
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          repository: espressif/esp-usb
+          ref: ffbf600fed48d03f80132e8ab3fe38c74ca72fe8
+          path: station/standalone-p4/.deps/esp-usb
+          persist-credentials: false
+
+      - name: Install ESP32-P4 tools and host test dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build flex bison gperf libusb-1.0-0 \
+            libffi-dev libssl-dev libcjson-dev python3-venv python3-cryptography python3-pil
+          bash "$IDF_PATH/install.sh" esp32p4
+
+      - name: Build standard and supervised USB bench profiles
+        run: |
+          source "$IDF_PATH/export.sh"
+          idf.py -B build build
+          grep -Fx '# CONFIG_WS_USB_BENCH is not set' sdkconfig
+          idf.py -B build-bench -DSDKCONFIG=sdkconfig.usb \
+            -DSDKCONFIG_DEFAULTS='sdkconfig.defaults;sdkconfig.radio;sdkconfig.bench' build
+          grep -Fx 'CONFIG_WS_USB_BENCH=y' sdkconfig.usb
+
+      - name: Run host tests
+        run: bash tests/run.sh
+
+      - name: Collect only the flash instructions and referenced binaries
+        run: |
+          collect() (
+            cd "$1"
+            mkdir "$RUNNER_TEMP/$2"
+            cp --parents flash_args flasher_args.json bootloader/bootloader.bin \
+              partition_table/partition-table.bin ota_data_initial.bin spoolwarden_cp5.bin \
+              "$RUNNER_TEMP/$2/"
+          )
+          collect build standard
+          collect build-bench usb-bench
+
+      - name: Save standard CI artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: crowpanel-p4-unstable-standard
+          path: ${{ runner.temp }}/standard/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Save supervised USB bench CI artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: crowpanel-p4-unstable-usb-bench
+          path: ${{ runner.temp }}/usb-bench/
+          if-no-files-found: error
+          retention-days: 7

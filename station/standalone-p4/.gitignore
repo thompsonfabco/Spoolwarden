@@ -1,0 +1,9 @@
+/build*/
+/sdkconfig
+/sdkconfig.old
+/sdkconfig.usb*
+/managed_components/
+*.pyc
+__pycache__/
+.cache/
+/.deps/
