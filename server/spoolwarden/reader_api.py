@@ -552,7 +552,7 @@ class Reader:
                     for s in reader_slots(slots.status_slots(st), pid)]
             if pv.get("auto_possible") or st.get("auto_possible"):
                 rows = [{"label": "auto", "say": say_tokens(_say("reader_auto_say")), "kind": "auto",
-                         "present": None, "type": "", "spool": None},
+                         "present": None, "type": "", "spool": None, "can_unload": False},      # /reader/unload refuses it
                         *(r for r in rows if slots.label_key(r["label"]) != "AUTO")]
             return cap_slots(rows, pid)
         return JSONResponse(await run_in_threadpool(build))
