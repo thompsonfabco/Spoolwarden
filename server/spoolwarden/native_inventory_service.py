@@ -57,6 +57,11 @@ CLIENT_FIELDS = {
               "initial_weight": _NUMBER, "spool_weight": _NUMBER, "remaining_weight": _NUMBER, "used_weight": _NUMBER,
               "location": _TEXT, "lot_nr": _TEXT, "comment": _TEXT, "archived": _FLAG, "extra": _MAP},
 }
+CLIENT_NOT_NEGATIVE = {    # the amounts a client may not send below 0 (a price, a weight)
+    "vendor": ("empty_spool_weight",),
+    "filament": ("price", "weight", "spool_weight"),
+    "spool": ("price", "initial_weight", "spool_weight", "remaining_weight", "used_weight"),
+}
 CLIENT_REQUIRED = {"vendor": ("name",), "filament": ("density", "diameter"), "spool": ("filament_id",)}    # what a new record needs
 
 
@@ -203,6 +208,9 @@ def clean_client_body(kind, body, *, creating):
     for key, value in clean.items():
         if value is not None and not _kind_ok(value, allowed[key]):
             raise InventoryError(f"{key} must be a {allowed[key]}", 422)
+    for key in CLIENT_NOT_NEGATIVE.get(kind, ()):
+        if clean.get(key) is not None and clean[key] < 0:
+            raise InventoryError(f"{key} must not be below 0", 422)
     if creating:
         for key in CLIENT_REQUIRED[kind]:
             if clean.get(key) is None:
