@@ -131,6 +131,7 @@ class Job:
     applied: bool = False             # the printer shows the preset; the job keeps watching for a later wipe
     wipes: int = 0                    # times the slot was wiped after it was applied
     pend: int | None = None           # spool the kit already had waiting for the slot when this tap was made (older)
+    tid: str = ""                     # the reader that made the tap: its kit calls carry that reader's role (E14)
 
 
 class LoadQueue:
@@ -146,9 +147,9 @@ class LoadQueue:
         self._thread: threading.Thread | None = None
 
     def add(self, printer: str, label: str, spool_id: int, preset: dict | None = None,
-            pend: int | None = None) -> None:
+            pend: int | None = None, tid: str = "") -> None:
         with self._lock:
-            self._jobs[(printer, label)] = Job(int(spool_id), self.clock(), preset=preset, pend=pend)
+            self._jobs[(printer, label)] = Job(int(spool_id), self.clock(), preset=preset, pend=pend, tid=tid)
         self._ensure_thread()
 
     def _send_lock(self, printer: str) -> threading.Lock:
@@ -253,6 +254,9 @@ class LoadQueue:
         if job.waiting and now - job.tried < WAIT_POLL:
             return                             # a refused send: back off (no kit call every POLL seconds)
         kit = self.kit_fn()
+        for_reader = getattr(kit, "for_reader", None)
+        if job.tid and for_reader is not None:
+            kit = for_reader(job.tid)          # a queued tap is held to the reader role of the reader that tapped it
         st = self._slot(kit, printer, label)
         if st is None:
             return
@@ -631,7 +635,8 @@ class Reader:
             if dry:
                 return reply(200, "queued", msg, dry_run=True, **extra)
             with self._printer_lock(printer):
-                self.queue.add(printer, label, int(sp["id"]), preset or None, (cur.get("pending") or {}).get("spool_id"))
+                self.queue.add(printer, label, int(sp["id"]), preset or None, (cur.get("pending") or {}).get("spool_id"),
+                               tid=tid)
             log.info("pending %s %s spool %s: waiting for the filament to load", _safe(printer), label, sp["id"])
             return reply(200, "queued", msg, **extra)
         if dry:
