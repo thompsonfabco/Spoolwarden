@@ -561,7 +561,7 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (    # path prefix -> the
     ("/api/voice", "devices.stations"),
     ("/intake/api/alerts", "devices.alerts"),
     ("/intake/api/voice", "devices.stations"),
-    ("/intake/api/read", "recent.intake"),   # a label photo read is intake, like the kit API's /api/intake/read
+    ("/intake/api/read", "recent.intake"),   # a label photo read is intake, as at /api/intake/read
     ("/intake/api/add", "recent.intake"),
     ("/intake/api/tag", "spools.inventory"),
     ("/intake/api/find", "spools.inventory"),
