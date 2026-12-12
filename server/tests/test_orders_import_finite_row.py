@@ -19,7 +19,7 @@ def state_env(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("field,value", [
     ("weight_kg", "nan"), ("weight_kg", "inf"), ("weight_g", "nan"), ("weight_g", "inf"), ("weight_g", "1e999"),
-    ("price", "nan"), ("price", "inf"), ("price", "$inf"), ("price", "$nan"), ("qty", "inf"), ("qty", "-inf"), ("qty", "nan"),
+    ("price", "nan"), ("price", "inf"), ("price", "$inf"), ("weight_kg", "1e306"), ("weight_g", "1e13"), ("price", "1e13"), ("qty", "1e300"), ("qty", "1000001"), ("price", "$nan"), ("qty", "inf"), ("qty", "-inf"), ("qty", "nan"),
 ])
 def test_x0266_non_finite_numbers_are_refused_as_an_invalid_row(state_env, field, value):
     row = {"order_id": "A1", "weight_g": "1000", "price": "10", "qty": "1", field: value}
@@ -43,5 +43,13 @@ def test_x0266_a_stored_non_finite_price_does_not_poison_the_summary(state_env):
         {"id": "a", "price": float("nan"), "currency": "USD", "qty": 1},
         {"id": "b", "price": float("inf"), "currency": "USD", "qty": 1},
         {"id": "c", "price": 5.0, "currency": "USD", "qty": 2},
+    ])
+    assert summary["by_currency"] == {"USD": 10.0}
+
+
+def test_x0266_a_stored_total_that_overflows_is_left_out_of_the_summary(state_env):
+    summary = orders_import.summarize_orders([
+        {"id": "a", "price": 1e300, "currency": "USD", "qty": 10**300},
+        {"id": "b", "price": 5.0, "currency": "USD", "qty": 2},
     ])
     assert summary["by_currency"] == {"USD": 10.0}

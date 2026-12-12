@@ -87,9 +87,13 @@ def _parse_date(raw: Any) -> str:
     return s
 
 
+_MAX_VALUE = 1e12  # Largest weight in grams or price accepted in one order row.
+_MAX_QTY = 1_000_000  # Largest quantity accepted in one order row.
+
+
 def _finite(val: float, what: str, idx: int) -> float:
-    """Return `val` or refuse the row when it is NaN or infinite (those cannot be stored as JSON)."""
-    if not math.isfinite(val):
+    """Return `val` or refuse the row when it is NaN, infinite or out of range (those cannot be stored or summed)."""
+    if not math.isfinite(val) or abs(val) > _MAX_VALUE:
         raise OrderImportError(f"Row {idx}: invalid {what}", code="invalid_row")
     return val
 
@@ -103,7 +107,7 @@ def _parse_weight_g(row: dict[str, Any], idx: int) -> float | None:
             raise OrderImportError(f"Row {idx}: invalid weight_kg {raw_kg!r}", code="invalid_row") from e
         if not _finite(val, "weight_kg", idx) > 0:
             raise OrderImportError(f"Row {idx}: weight_kg must be positive", code="invalid_row")
-        return round(val * 1000.0, 2)
+        return _finite(round(val * 1000.0, 2), "weight_kg", idx)
 
     raw_g = _pick(row, "weight_g")
     if raw_g is None:
@@ -168,6 +172,8 @@ def _parse_qty(raw: Any, idx: int) -> int:
             raise OrderImportError(f"Row {idx}: invalid qty {raw!r}", code="invalid_row") from e
     if qty < 1:
         raise OrderImportError(f"Row {idx}: qty must be at least 1", code="invalid_row")
+    if qty > _MAX_QTY:
+        raise OrderImportError(f"Row {idx}: qty is too large", code="invalid_row")
     return qty
 
 
@@ -390,7 +396,9 @@ def summarize_orders(orders: list[dict[str, Any]] | None = None) -> dict[str, An
         if isinstance(price, (int, float)) and not isinstance(price, bool) and math.isfinite(price) and price > 0:
             curr = str(o.get("currency") or "USD").strip() or "USD"
             qty = int(o.get("qty") or 1)
-            by_currency[curr] = round(by_currency.get(curr, 0.0) + float(price) * qty, 2)
+            total = by_currency.get(curr, 0.0) + float(price) * qty
+            if math.isfinite(total):
+                by_currency[curr] = round(total, 2)
     recent = sorted(items, key=lambda o: (str(o.get("date") or ""), str(o.get("imported_at") or "")), reverse=True)[:5]
     return {
         "count": len(items),
