@@ -46,6 +46,10 @@ async def pair(request: Request):
 
 async def unpair(request: Request):
     device = request.state.device
+    if device.startswith(("user:", "service:")):
+        # a signed-in user or a service account is no paired device: there is nothing to revoke, and no claim that it was
+        log.info("unpair caller=%s result=not-a-paired-device", device)
+        return JSONResponse({"revoked": False, "error": "not_a_paired_device"}, status_code=409)
     revoked = await run_in_threadpool(pairing.revoke, device)
     log.info("unpair device_id=%s result=%s", device, "ok" if revoked else "already-gone")
     return JSONResponse({"revoked": True})

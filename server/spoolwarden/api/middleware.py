@@ -848,6 +848,8 @@ def _rbac_denied(user: dict, method: str, path: str) -> str | None:
         toggles = enterprise.policy.get_toggles()
         if not (toggles.get("multiuser_login") or toggles.get("rbac")):
             return None
+        if method == "DELETE" and path == "/api/pair":
+            return None     # Forget Hub: a paired device always revokes its own token, which holds no devices.paired
     req = enterprise.rbac.route_permission(method, path)
     if req is None:
         return "unmapped"
