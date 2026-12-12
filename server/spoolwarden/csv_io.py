@@ -618,7 +618,9 @@ def _spool_row_to_item(row: dict[str, str]) -> tuple[dict[str, Any] | None, list
 
     count = _parse_int(row.get("count", ""), "count", problems, default=1, min_val=1)
     tare = _parse_float(row.get("tare", ""), "tare", problems, default=200.0, above_zero=True)
-    density = _parse_float(row.get("density", ""), "density", problems, default=1.24, above_zero=True)
+    from .local_reader import DENSITY  # the usual density of each material, shared with the label reader
+    usual = DENSITY.get(material.upper().split()[0] if material else "", 1.24)
+    density = _parse_float(row.get("density", ""), "density", problems, default=usual, above_zero=True)
     sealed = _parse_bool(row.get("sealed", ""), "sealed", problems, default=False)
     gross = _parse_float(row.get("gross", ""), "gross", problems, default=None, above_zero=True)
     nozzle = _parse_int(row.get("nozzle", ""), "nozzle", problems, default=None)
