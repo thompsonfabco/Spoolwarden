@@ -238,6 +238,21 @@ def _client_number(text, name):
         raise InventoryError(f"{name} must be a whole number", 422) from None
 
 
+async def _publish_to(listeners, events, seconds):
+    """Send each event to every open socket of its kind at once, each send within `seconds`; a socket that cannot
+    take an event in time is dropped (the write itself has succeeded). Events go out in order."""
+    async def one(kind, socket, message):
+        try:
+            await asyncio.wait_for(socket.send_json(message), seconds)
+        except Exception:
+            listeners[kind].discard(socket)
+
+    for kind, what, record in events:
+        message = {"type": what, "resource": kind, "payload": record,
+                   "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}
+        await asyncio.gather(*(one(kind, socket, message) for socket in list(listeners[kind])))
+
+
 def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | None = None,
                nfc_read_only=False, writer_ca=None, meta: Path | None = None, printer_edits=False,
                api_clients=None):
@@ -602,14 +617,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
 
     async def publish(events):
         """Tell the open event sockets of each kind what a write changed."""
-        for kind, what, record in events:
-            message = {"type": what, "resource": kind, "payload": record,
-                       "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}
-            for socket in list(listeners[kind]):
-                try:
-                    await asyncio.wait_for(socket.send_json(message), EVENT_SEND_SECONDS)
-                except Exception:   # a socket that cannot take the event is dropped; the write itself has succeeded
-                    listeners[kind].discard(socket)
+        await _publish_to(listeners, events, EVENT_SEND_SECONDS)
 
     def client_failure(exc):
         """The answer to a failed client request, worded as the other inventory servers word theirs."""

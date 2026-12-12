@@ -1,8 +1,6 @@
 """Core server status, hub overview, health, analytics, and APK download routes."""
 from __future__ import annotations
 
-import functools
-
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -89,9 +87,11 @@ async def health_get(request: Request):
         days = 7
     if days not in (7, 30):
         raise BadRequest("days must be 7 or 30", "days")
-    return JSONResponse(
-        await run_in_threadpool(functools.partial(health.health_view, days=days, current_checks=_current_checks()))
-    )
+
+    def view():     # the checks read config and probe services: both run in the worker thread, not on the event loop
+        return health.health_view(days=days, current_checks=_current_checks())
+
+    return JSONResponse(await run_in_threadpool(view))
 
 
 async def analytics_get(request: Request):
