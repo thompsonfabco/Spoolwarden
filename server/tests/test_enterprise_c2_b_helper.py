@@ -194,26 +194,49 @@ def _fields_read(fn, seen=None, var=None) -> set[str]:
              and (isinstance(n, ast.Lambda) or n.name == fn.__name__)]
     assert nodes, f"no definition of {fn!r} found in its source"
     out: set[str] = set()
-    for node in nodes[:1] if not isinstance(nodes[0], ast.Lambda) else nodes:
-        name = var or (node.args.args[0].arg if node.args.args else "req")
-        if (fn, name) in seen:
+    for node in nodes[:1] if not isinstance(nodes[0], ast.Lambda) else nodes:   # every lambda of the source
+        params = node.args.args or node.args.kwonlyargs
+        name = var or (params[0].arg if params else "req")
+        key = (fn, name, node.lineno, node.col_offset)        # per node: several lambdas share one source
+        if key in seen:
             continue
-        seen.add((fn, name))
+        seen.add(key)
         out |= _reads_in(fn, node, name, seen)
     return out
 
 
+def _names_of(root, var) -> set[str]:
+    """`var` and every name the request is also put under in `root` (`r = req`, chained)."""
+    names = {var}
+    grew = True
+    while grew:
+        grew = False
+        for n in ast.walk(root):
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name) and n.value.id in names:
+                for t in n.targets:
+                    if isinstance(t, ast.Name) and t.id not in names:
+                        names.add(t.id)
+                        grew = True
+    return names
+
+
 def _reads_in(fn, root, var, seen) -> set[str]:
     out: set[str] = set()
+    names = _names_of(root, var)
     for n in ast.walk(root):
         if isinstance(n, ast.Call):
             args = n.args
             f = n.func
             if isinstance(f, ast.Attribute) and f.attr == "get" and isinstance(f.value, ast.Name) and \
-                    f.value.id == var and args and isinstance(args[0], ast.Constant):
+                    f.value.id in names and args and isinstance(args[0], ast.Constant):
                 out.add(args[0].value)
+            for kw in n.keywords:                               # handed on by keyword: that parameter
+                if kw.arg and isinstance(kw.value, ast.Name) and kw.value.id in names:
+                    callee = _callee(fn, f)
+                    if inspect.isfunction(callee) and kw.arg in inspect.signature(callee).parameters:
+                        out |= _fields_read(callee, seen, kw.arg)
             for i, a in enumerate(args):
-                if isinstance(a, ast.Name) and a.id == var:
+                if isinstance(a, ast.Name) and a.id in names:
                     if i + 1 < len(args) and isinstance(args[i + 1], ast.Constant) and \
                             isinstance(args[i + 1].value, str):
                         out.add(args[i + 1].value)
@@ -222,11 +245,11 @@ def _reads_in(fn, root, var, seen) -> set[str]:
                         params = list(inspect.signature(callee).parameters)
                         if i < len(params):
                             out |= _fields_read(callee, seen, params[i])
-        elif isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == var and \
+        elif isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id in names and \
                 isinstance(n.slice, ast.Constant):
             out.add(n.slice.value)
         elif isinstance(n, ast.Compare) and isinstance(n.left, ast.Constant) and \
-                any(isinstance(c, ast.Name) and c.id == var for c in n.comparators):
+                any(isinstance(c, ast.Name) and c.id in names for c in n.comparators):
             out.add(n.left.value)
     return out
 
