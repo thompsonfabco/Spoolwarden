@@ -44,8 +44,9 @@ from .spoolman_client import (
     by_tag,
 )
 
-_REQUIRED = ("vendor", "name", "material", "net", "tare", "density", "count")
+_REQUIRED = ("vendor", "name", "material", "net", "count")      # tare and density are optional: `_default_weights`
 _OPT_NUM = ("nozzle", "bed", "price_per_kg", "gross")
+DEFAULT_TARE = 200      # grams of an empty spool when neither the filament nor its vendor says (as the label reader guesses)
 _HEX = re.compile(r"[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
 _TEMP_RANGE = {"nozzle": (1, 500), "bed": (1, 200)}     # degrees C, wide enough for any filament
 _OPT_STR = ("location", "color_hex", "lot", "note", "price_line", "nozzle_range", "bed_range", "spool_note",
@@ -92,7 +93,7 @@ def _item_problems(it: dict) -> list[tuple[str, str]]:
     for k in ("vendor", "name", "material"):
         if not isinstance(it.get(k), str) or not it[k].strip():
             bad(k, f"{k} must be a non-empty string")
-    for k in ("net", "tare", "density", "count"):
+    for k in ("net", "count"):
         if it.get(k) is None:
             bad(k, f"missing {k}")
     if it.get("count") is not None and (not _is_int(it["count"]) or it["count"] < 1):
@@ -103,6 +104,8 @@ def _item_problems(it: dict) -> list[tuple[str, str]]:
     for k in _OPT_NUM:
         if it.get(k) is not None and not _is_num(it[k]):
             bad(k, f"{k} must be a number")
+    if _is_num(it.get("price_per_kg")) and it["price_per_kg"] < 0:      # 0 is no price, as before
+        bad("price_per_kg", "price_per_kg must be above zero")
     for k in _OPT_STR:
         if it.get(k) is not None and not isinstance(it[k], str):
             bad(k, f"{k} must be text")
@@ -114,7 +117,8 @@ def _item_problems(it: dict) -> list[tuple[str, str]]:
             bad(k, f"{k} must be a whole number between {lo} and {hi} degrees")
     if it.get("sealed") is not None and not isinstance(it["sealed"], bool):
         bad("sealed", "sealed must be true or false")
-    if _is_num(it.get("gross")) and (it.get("count") != 1 or not _is_num(it.get("tare")) or it["gross"] <= it["tare"]):
+    tare = it.get("tare")       # a tare left out is the filament's or vendor's: `add_spools` checks the gross against it
+    if _is_num(it.get("gross")) and (it.get("count") != 1 or (tare is not None and (not _is_num(tare) or it["gross"] <= tare))):
         bad("gross", f"gross {it['gross']} g needs count 1 and a weight above the spool")
     for k in ("line", "bambu_parent"):
         if not isinstance(it.get(k), str):                  # None, or not text: reported above
@@ -157,6 +161,8 @@ def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict,
         fils = {(str((f.get("vendor") or {}).get("name", "")).lower(), str(f["name"]).lower()): f for f in products}
         pinned = _pinned_products(placed, products)
         exact = {**pinned, **_duplicate_products(sm, placed, products)}
+        for it in placed:
+            _default_weights(it, exact.get(it["_i"]), fils, vendors)
         # re-check gross against the tare that will really be used (an existing filament's, else the item's)
         tares = {k: f.get("spool_weight") for k, f in fils.items()}
         for it in placed:
@@ -174,6 +180,21 @@ def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict,
         except (SpoolmanError, RuntimeError) as e:  # RuntimeError: a written spool did not read back
             raise AddFailed(f"spoolman failed part-way: {e}", result) from e
     return result
+
+
+def _default_weights(it: dict, product: dict | None, fils: dict, vendors: dict) -> None:
+    """An item left without `tare` or `density` (the add card calls both optional) takes them, in place: the tare of
+    the filament it joins, else its vendor's empty-spool weight, else DEFAULT_TARE; the density the label reader
+    uses for the material (PLA's for one it does not know)."""
+    if it.get("tare") is None:
+        own = product or fils.get((it["vendor"].lower(), it["name"].lower())) or {}
+        found = own.get("spool_weight")
+        if not _is_num(found) or found <= 0:
+            found = (vendors.get(it["vendor"].lower()) or {}).get("empty_spool_weight")
+        it["tare"] = found if _is_num(found) and found > 0 else DEFAULT_TARE
+    if it.get("density") is None:
+        from ..local_reader import DENSITY      # the usual density of each material, shared with the label reader
+        it["density"] = DENSITY.get(it["material"].upper().split()[0], 1.24)
 
 
 def _pinned_products(placed, products) -> dict:

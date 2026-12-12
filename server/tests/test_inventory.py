@@ -117,7 +117,7 @@ def test_count_validated(sm, spoolman_fake_store, bad):
 
 def test_missing_required_key(sm):
     it = item()
-    del it["density"]
+    del it["net"]       # density and tare are optional (RTA-X0058, X0064); the net weight is not
     with pytest.raises(ValueError):
         inventory.add_spools(sm, [it], RULES, dry=False)
 

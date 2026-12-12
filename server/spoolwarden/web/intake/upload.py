@@ -23,6 +23,13 @@ from .state import KitCap, MAX_HINT, _num
 log = logging.getLogger(__name__)
 
 
+class _AddItem(SpoolItem):
+    """An item of the add card: tare and density are optional there, and the add fills them in."""
+
+    tare: float | None = None      # empty spool grams: the filament's or vendor's when left out
+    density: float | None = None   # the material's usual density when left out
+
+
 def _parse_add_items(raw_items: list) -> tuple[list[dict], list[dict]]:
     """Validate and normalize items for `add`; returns `(items, problems)`."""
     items: list[dict] = []
@@ -34,14 +41,17 @@ def _parse_add_items(raw_items: list) -> tuple[list[dict], list[dict]]:
         it = {k: v for k, v in raw.items() if k in SpoolItem.model_fields and v not in ("", None)}
         if type(it.get("existing_filament_id")) is not int:        # a number or nothing: anything else is left out, not refused
             it.pop("existing_filament_id", None)
-        if it.get("price_per_kg"):
-            ppk = float(it["price_per_kg"])
+        try:
+            ppk = float(it["price_per_kg"]) if it.get("price_per_kg") else None
+        except (TypeError, ValueError):             # not a number: the model check below names the field
+            ppk = None
+        if ppk:
             if not str(it.get("price_line") or "").startswith(f"Price: ${ppk:g}/kg"):
                 it["price_line"] = f"Price: ${ppk:g}/kg - entered in the web app"
         else:
             it.pop("price_line", None)
         try:
-            cleaned = mcp_tools.item_dict(SpoolItem.model_validate(it))
+            cleaned = mcp_tools.item_dict(_AddItem.model_validate(it))
             if "duplicate_product" in raw:
                 cleaned["duplicate_product"] = raw["duplicate_product"]
             items.append(cleaned)
