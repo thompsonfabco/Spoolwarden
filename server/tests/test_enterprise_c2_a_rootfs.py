@@ -1352,6 +1352,7 @@ MODULE_REASON: dict[str, str] = {      # why each package module is safe from ro
     'spools_cli.py': CLI_OWN,
     'station/beep.py': ST,
     'station/ota.py': ST,
+    'station/ota_apply.py': ST,
     'station/pair_apply.py': ST,
     'station/pair_request.py': ST,
     'station/panel.py': ST,
