@@ -9,6 +9,7 @@ from __future__ import annotations
 from spoolwarden.inventory_backends import configured_client
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -774,13 +775,23 @@ def web_rows(cfg: dict | None = None) -> Iterator[Row]:
     except FileNotFoundError:
         yield Row(DETAIL, "connectors: none signed in yet", key="web.connectors")
     except PermissionError:
-        yield Row(DETAIL, "connectors: cannot read (run as root)", key="web.connectors")
+        yield Row(DETAIL, _oauth_unreadable(), key="web.connectors")
     except (OSError, ValueError, AttributeError) as e:
         yield Row(DETAIL, f"connectors: cannot read the OAuth state ({type(e).__name__})", key="web.connectors")
     slots = "the Hub's printer bridge" if "printers" in on else "none"
     yield Row(DETAIL, f"printer slots: {slots}; tag readers: {len(cfg.get('tag_sources') or [])} "
                       f"+ {'Weigh Station' if (cfg.get('station') or {}).get('url') else 'no Weigh Station'}",
               key="web.slots")
+
+
+def _oauth_unreadable() -> str:
+    """The connectors row when the web unit's OAuth state cannot be read. The Hub's own service user may not read it
+    by design (the Overview and `GET /api/health` run as that user), so it is told which command shows the count; a
+    person without sudo is told to run as root."""
+    euid = getattr(os, "geteuid", lambda: None)()
+    if euid is not None and euid == config.uid_of(config.KIT_USER):
+        return "connectors: the count is shown by sudo spoolwarden web status"
+    return "connectors: cannot read (run as root)"
 
 
 def hub_web_rows(cfg: dict | None = None) -> list[Row]:
