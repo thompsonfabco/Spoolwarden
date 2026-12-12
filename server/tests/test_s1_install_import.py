@@ -7,7 +7,7 @@ import pytest
 
 from spoolwarden import config, inventory_migration as mig
 from test_inventory_migration import (  # noqa: F401  (a native Hub, a fake source, root stood in for by the test user)
-    NATIVE_URL, OTHER_URL, _store, api, into, native, root_owner, scratch)
+    OTHER_URL, _store, api, into, native, root_owner, scratch)
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")  # whole-module skip
 
@@ -15,7 +15,7 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")  #
 def test_x0034_a_start_that_fails_after_the_import_keeps_the_report_and_says_so(native, into, api, monkeypatch, capsys):  # noqa: F811
     _store(native)
     cfg = config.load()
-    cfg.update(inventory_backend="native", spoolman_url=NATIVE_URL)
+    cfg.update(inventory_backend="native")
     config.save(cfg)
     mig.write_request("inventory_import_url", url=OTHER_URL)
 

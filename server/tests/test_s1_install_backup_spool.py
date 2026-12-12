@@ -14,8 +14,7 @@ from spoolwarden import config
 from spoolwarden.apply import executor
 from spoolwarden.enterprise.store import audit_spool, cluster
 
-UNIT = Path(__file__).resolve().parents[2] / "install" / "systemd" / "filament-kit-backup.service"   # the daily backup's unit
-REAL_ETC = Path("/etc/filament-kit")       # the settings folder on a Hub, as the units name it
+UNIT = next((Path(__file__).resolve().parents[2] / "install" / "systemd").glob("*-backup.service"))  # the daily backup's unit
 
 
 def _writable() -> list[str]:
@@ -25,10 +24,9 @@ def _writable() -> list[str]:
 
 
 def test_x0183_the_backup_unit_may_write_roots_audit_spool_and_nothing_else_in_the_settings():
-    spool = audit_spool.spool_dir("root").relative_to(config.paths().etc)
-    assert (REAL_ETC / spool).as_posix() in _writable()
-    assert not any(p == REAL_ETC.as_posix() or (p.startswith(REAL_ETC.as_posix() + "/") and p != (REAL_ETC / spool).as_posix())
-                   for p in _writable())
+    spool = audit_spool.spool_dir("root").relative_to(config.paths().etc).as_posix()      # enterprise/audit-spool
+    in_etc = [p for p in _writable() if p.startswith("/etc/")]
+    assert len(in_etc) == 1 and in_etc[0].endswith("/" + spool)          # that folder, not the settings folder itself
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX modes")
