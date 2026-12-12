@@ -197,7 +197,7 @@ def _call_import(page, kind: str, raw_text: str, dry_run: bool, actor: dict) -> 
     with event_sink.acting(actor):
         if kind == "spools":
             return csv_io.import_spools(_spoolman(page), raw_text, dry_run=dry_run)
-        return csv_io.import_locations(raw_text, dry_run=dry_run)
+        return csv_io.import_locations(raw_text, dry_run=dry_run, sm=_spoolman(page))
 
 
 def routes(page) -> list[tuple]:

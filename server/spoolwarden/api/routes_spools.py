@@ -244,7 +244,9 @@ async def _import_csv(request: Request, kind: str):
                 functools.partial(csv_io.import_spools, ctx.sm, raw_text, dry_run=dry_run, rules=ctx.rules())
             )
         else:
-            res = await run_in_threadpool(functools.partial(csv_io.import_locations, raw_text, dry_run=dry_run))
+            res = await run_in_threadpool(
+                functools.partial(csv_io.import_locations, raw_text, dry_run=dry_run, sm=ctx.sm)
+            )
     except csv_io.CsvError as e:
         return _err(e.status, e.code, str(e))
     return JSONResponse(res)

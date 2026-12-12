@@ -361,7 +361,7 @@ def _import_call(sm_factory, kind: str, csv_text: str, dry_run: bool) -> dict:
     with event_sink.acting({"type": "cli"}):
         if kind == "spools":
             return csv_io.import_spools(sm_factory(), csv_text, dry_run=dry_run)
-        return csv_io.import_locations(csv_text, dry_run=dry_run)
+        return csv_io.import_locations(csv_text, dry_run=dry_run, sm=sm_factory())
 
 
 def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False) -> int:

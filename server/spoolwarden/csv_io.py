@@ -32,7 +32,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from . import alerts_api, config, demo, events, hostaddr, intake_history, inventory, storage
+from . import alerts_api, config, demo, events, hostaddr, intake_history, inventory, storage, storage_api
 from .alerts_api import say
 from .bridge import registry, usage as bambu_usage
 from .bridge.klipper import usage as klipper_usage
@@ -511,7 +511,8 @@ def export_csv(
 # CSV Import
 # ---------------------------------------------------------------------------
 
-def _decode_csv(data: bytes | str) -> list[dict[str, str]]:
+def _decode_csv(data: bytes | str, exact: tuple[str, ...] = ()) -> list[dict[str, str]]:
+    """The rows as header -> text, every cell trimmed except the columns named in `exact` (text whose spaces count)."""
     if isinstance(data, bytes):
         try:
             text = data.decode("utf-8-sig")
@@ -540,6 +541,9 @@ def _decode_csv(data: bytes | str) -> list[dict[str, str]]:
                 (k.strip() if isinstance(k, str) else k): (v.strip() if isinstance(v, str) else "")
                 for k, v in raw_row.items()
             }
+            for k, v in raw_row.items():
+                if isinstance(k, str) and k.strip() in exact and isinstance(v, str) and v.strip():
+                    cleaned[k.strip()] = v
             if any(cleaned.values()):
                 rows.append(cleaned)
         return rows
@@ -739,9 +743,12 @@ def import_locations(
     *,
     dry_run: bool = True,
     before: storage.Storage | None = None,
+    sm: Spoolman | None = None,
 ) -> dict[str, Any]:
-    """Parse and validate a locations CSV; adds new locations and updates same-named ones (never deletes)."""
-    rows_raw = _decode_csv(data)
+    """Parse and validate a locations CSV; adds new locations and updates same-named ones (never deletes). With `sm`
+    the change is held to what the spools forbid (`storage_api.check_change`) and a set whose prefix changes has its
+    spools renamed, as a save of the list does; without it the list alone is checked."""
+    rows_raw = _decode_csv(data, exact=("prefix",))
     if not rows_raw:
         return {"rows": [], "add": 0, "change": 0, "dry": bool(dry_run)}
 
@@ -770,7 +777,7 @@ def import_locations(
 
         limit = _parse_int(raw_row.get("limit", ""), "limit", problems, default=None, min_val=1)
         count = _parse_int(raw_row.get("count", ""), "count", problems, default=None, min_val=1)
-        prefix = raw_row.get("prefix", "").strip() or None
+        prefix = raw_row.get("prefix", "") or None          # the exact text before the number, spaces included
         fill = raw_row.get("fill", "").strip().lower() or storage.NONE
         if fill not in (storage.NONE, storage.ANY, storage.MATERIALS):
             problems.append({"column": "fill", "text": say("csv_bad_fill")})
@@ -786,6 +793,9 @@ def import_locations(
             continue
 
         existing = merged.by_name(name)
+        if (prefix is None and existing is not None and existing.type == storage.CONTAINERS
+                and loc_type == storage.CONTAINERS):
+            prefix = existing.prefix                       # an empty cell leaves the set's own prefix alone
         new_loc = storage.Location(
             name=name,
             type=loc_type,
@@ -816,6 +826,9 @@ def import_locations(
         results.append({"n": idx, "ok": True, "problems": [], "line": desc})
 
     val_problems = storage.validate(merged.locations, before_st.locations)
+    taken = storage_api.taken_or_unknown(sm) if sm is not None else None     # None: no spools to hold the change to
+    if taken is not None:
+        val_problems = [*val_problems, *storage_api.check_change(before_st, merged, taken)]
     for vp in val_problems:
         if vp.row is not None and vp.row in loc_to_csv:
             r_idx = loc_to_csv[vp.row]
@@ -838,6 +851,14 @@ def import_locations(
                 say("csv_locations_invalid"),
             )
             raise CsvError(first_msg, status=400, code="invalid_locations")
+        renamed = storage.renames(before_st, merged)
+        if renamed and sm is not None:
+            if taken is None:                      # the spools of a renamed set cannot follow while the inventory is down
+                raise CsvError(storage_api.say("storage_error_spoolman_unreachable"), status=502, code="spoolman_unreachable")
+            if inventory.pending_rename() is not None:
+                raise CsvError(f"{storage_api.say('storage_error_rename_unfinished')} "
+                               f"{storage_api.say('storage_fix_rename_unfinished')}", status=409, code="rename_unfinished")
+            inventory.rename_locations(sm, renamed)
         storage.save(merged, before=before_st)
 
     return {
