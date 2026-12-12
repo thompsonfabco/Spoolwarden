@@ -32,6 +32,7 @@ _ALLOWED_TRANSPORTS = frozenset({"usb", "nfc", "ble", "internal", "hybrid", "sma
 _ALLOWED_PROOF_FIELDS = ("challenge_id", "credential")  # proof keys forwarded to helper for WebAuthn assertion
 _ALLOWED_ENROL_PROOF_FIELDS = ("challenge_id", "credential", "name", "transports")  # proof keys forwarded on enrolment
 _DEFAULT_PASSKEY_NAME = "Passkey"  # fallback label when the caller omits or strips a passkey name
+_TAKE_IN_TX = object()  # helper_enrol_finish default: no challenge taken beforehand, so take it in the caller's transaction
 
 
 class _CounterRegression(Exception):
@@ -413,16 +414,19 @@ class WebAuthnProvider:
         if st.write is None:
             raise Refused(503, "Helper store write handle is unavailable", code="ent_db_unavailable")
 
+        # The challenge is single-use: it is taken in a transaction of its own that commits before anything is checked,
+        # so a refused answer (a bad signature, origin or counter) cannot roll the deletion back and leave it to retry.
+        with st.write.helper() as take_tx:
+            rec = creds_repo.challenge_take(take_tx, _sha256(challenge_id.strip()), purpose=purpose)
+        if rec is None or rec.rp_id != rp_id:
+            raise Refused(401, "invalid or expired passkey challenge", code="invalid_challenge")
+        if pending is not None and pending.ref and rec.pending_ref != _sha256(pending.ref):
+            raise Refused(401, "invalid or expired passkey challenge", code="invalid_challenge")
+        if account is not None and rec.user_id != account.id:
+            raise Refused(401, "invalid or expired passkey challenge", code="invalid_challenge")
+
         try:
             with st.write.helper() as tx:
-                rec = creds_repo.challenge_take(tx, _sha256(challenge_id.strip()), purpose=purpose)
-                if rec is None or rec.rp_id != rp_id:
-                    raise Refused(401, "invalid or expired passkey challenge", code="invalid_challenge")
-                if pending is not None and pending.ref and rec.pending_ref != _sha256(pending.ref):
-                    raise Refused(401, "invalid or expired passkey challenge", code="invalid_challenge")
-                if account is not None and rec.user_id != account.id:
-                    raise Refused(401, "invalid or expired passkey challenge", code="invalid_challenge")
-
                 _verify_client_data(
                     client_data_bytes,
                     expected_type="webauthn.get",
@@ -683,11 +687,28 @@ class WebAuthnProvider:
         st = get_store("helper")
         if st.write is None:
             raise Refused(503, "Helper store write handle is unavailable", code="ent_db_unavailable")
+        taken = self.helper_enrol_take_challenge(proof)     # single-use: spent before the registration is checked
         with st.write.helper() as tx:
             user = users_repo.get_by_id(tx, account.id)
             if user is None or not user.active or user.source != "local":
                 raise Refused(400, "Passkey enrolment is only allowed for active local accounts", code="factor_not_applicable")
-            return self.helper_enrol_finish(tx, user, proof, policy)
+            return self.helper_enrol_finish(tx, user, proof, policy, challenge=taken)
+
+    def helper_enrol_take_challenge(self, proof: dict[str, Any]) -> Any:
+        """The enrolment challenge `proof` names, taken in a transaction of its own that commits at once: the challenge
+        is single-use, so a refusal of the registration (which rolls the caller's transaction back) cannot give it back.
+        None when there is none to take. Pass the result to `helper_enrol_finish` as `challenge`."""
+        from ...store import get as get_store
+        from ...store.repos import credentials as creds_repo
+
+        challenge_id = proof.get("challenge_id") if isinstance(proof, dict) else None
+        if not isinstance(challenge_id, str) or not challenge_id.strip():
+            return None
+        st = get_store("helper")
+        if st.write is None:
+            return None
+        with st.write.helper() as take_tx:
+            return creds_repo.challenge_take(take_tx, _sha256(challenge_id.strip()), purpose="webauthn_create")
 
     def helper_enrol_finish(
         self,
@@ -695,8 +716,10 @@ class WebAuthnProvider:
         user: Any,
         proof: dict[str, Any],
         policy: dict[str, Any],
+        challenge: Any = _TAKE_IN_TX,
     ) -> CredentialMeta:
-        """Helper-side WebAuthn attestation verification and credential persistence."""
+        """Helper-side WebAuthn attestation verification and credential persistence. `challenge` is what
+        `helper_enrol_take_challenge` returned; left out, the challenge is taken in `tx`."""
         from fido2 import cbor
         from fido2.server import Fido2Server
         from fido2.webauthn import PublicKeyCredentialRpEntity
@@ -732,7 +755,10 @@ class WebAuthnProvider:
         if not rp_id or not allowed_origins:
             raise Refused(400, "passkeys are not configured", code="factor_not_applicable")
 
-        rec = creds_repo.challenge_take(tx, _sha256(challenge_id.strip()), purpose="webauthn_create")
+        rec = (
+            creds_repo.challenge_take(tx, _sha256(challenge_id.strip()), purpose="webauthn_create")
+            if challenge is _TAKE_IN_TX else challenge
+        )
         if rec is None or rec.user_id != user.id or rec.rp_id != rp_id:
             raise Refused(401, "invalid or expired passkey challenge", code="invalid_challenge")
 

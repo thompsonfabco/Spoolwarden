@@ -232,9 +232,12 @@ def _enterprise_factor_enrol_confirm(req: dict) -> dict:
             pol = _pg_load_policy(rtx)
         demo.stop()
         attempt_id, _fails = _reserve_helper_attempt_counted(uid)
+        # single-use challenge: spent in its own transaction before the registration is checked (a refusal rolls this
+        # request's transaction back, and must not give the challenge back)
+        finish_kw = {"challenge": prov.helper_enrol_take_challenge(proof)} if hasattr(prov, "helper_enrol_take_challenge") else {}
         with _helper_write_tx() as tx:
             try:
-                meta = prov.helper_enrol_finish(tx, user, proof, pol)
+                meta = prov.helper_enrol_finish(tx, user, proof, pol, **finish_kw)
             except HelperRefused as exc:
                 raise Refused(exc.status, exc.error or str(exc), code=exc.code) from None
             _refund_helper_attempt(tx, attempt_id)
