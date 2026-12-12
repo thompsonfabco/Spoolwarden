@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse, Response
 
 from .. import config, demo, http_body, inventory, inventory_identity, station_flow, voice_state
 from ..inventory_database import station_snapshot_digest
-from ..inventory_backends import NATIVE_URL
+from .. import inventory_backends
 from ..inventory_client import InventoryError
 from ..station import speech, voice
 from ..station_p4 import MAX_JSON, MAX_PHOTO, MAX_PCM, DIGEST, Refused, WeightTarget, identifier, parse, short, validate_photo
@@ -245,8 +245,8 @@ async def action(request, device):
 def receipt_authority(client):
     cfg = config.load()
     if (demo.is_on() or getattr(client, "inventory_backend_key", None) != "native"
-            or getattr(client, "base_url", None) != NATIVE_URL or cfg.get("inventory_backend") != "native"
-            or cfg.get("inventory_url") != NATIVE_URL):
+            or getattr(client, "base_url", None) != inventory_backends.NATIVE_URL or cfg.get("inventory_backend") != "native"
+            or cfg.get("inventory_url") != inventory_backends.NATIVE_URL):
         return None
     try:
         return inventory_identity.client_authority(client)

@@ -700,6 +700,7 @@ def _violations(source: str) -> list[str]:
                     name = a.asname or a.name
                     if node.level == 2 and (mod, a.name, name) in {
                         ("inventory_database", "verify_snapshot", "verify_snapshot"),  # checks an open connection
+                        ("inventory_database", "snapshot_header_version", "snapshot_header_version"),  # pure bytes parser
                         ("inventory_backends", "NATIVE_UNIT", "NATIVE_UNIT"),          # fixed unit name
                         ("rule_journal", "FILE", "RULE_JOURNAL"),                      # fixed state file name
                         ("inventory_migration", "convert_archive", "convert_archive"),  # all file work is in that module

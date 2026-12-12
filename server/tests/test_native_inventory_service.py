@@ -12,12 +12,15 @@ from spoolwarden.inventory_database import import_inventory
 from spoolwarden.native_inventory_service import create_app
 
 
+NATIVE_API = "/api/v1/"
+
+
 def test_native_http_inventory_lifecycle(tmp_path):
     path = tmp_path / "inventory.db"
     with closing(sqlite3.connect(path)) as db:
         import_inventory(db, vendors=[], filaments=[], spools=[])
     with TestClient(create_app(path), base_url="http://localhost") as client:
-        base = "/api/v1/"
+        base = NATIVE_API
         vid = client.post(base + "vendor", json={"name": "Workshop"}).json()["id"]
         fid = client.post(base + "filament", json={"vendor_id": vid, "weight": 900}).json()["id"]
         spool = client.post(base + "spool", json={"filament_id": fid}).json()
@@ -383,7 +386,7 @@ def test_native_station_receipt_recovery_is_loopback_read_only_and_generation_bo
         import_inventory(db, vendors=[], filaments=[{"id": 2, "weight": 1000}],
                          spools=[{"id": 3, "filament_id": 2, "initial_weight": 1000,
                                   "remaining_weight": 800, "extra": {"nfc_id": json.dumps("a:b:c:d")}}])
-    resource = "/api/v1/station-receipts/station-a/action-1"
+    resource = NATIVE_API + "station-receipts/station-a/action-1"
     query = "?authority=" + "a" * 64
     with TestClient(create_app(path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
         assert local.get(resource + query).status_code == 503
@@ -415,7 +418,7 @@ def test_native_station_action_capability_and_atomic_submit(tmp_path):
         import_inventory(db, vendors=[], filaments=[{"id": 2, "weight": 1000}],
                          spools=[{"id": 3, "filament_id": 2, "remaining_weight": 800,
                                   "initial_weight": 1000, "extra": {"nfc_id": json.dumps("a:b:c:d")}}])
-    capability = "/api/v1/station-actions"
+    capability = NATIVE_API + "station-actions"
     with TestClient(create_app(path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
         assert local.get(capability).status_code == 503
     with closing(sqlite3.connect(path)) as db:
@@ -434,8 +437,8 @@ def test_native_station_action_capability_and_atomic_submit(tmp_path):
         assert first.json()["outcome"] == "effects_pending"
         assert local.post(resource, json=args).json() == first.json()
         assert local.post(resource, json={**args, "intent_digest": "c"*64}).status_code == 409
-        assert local.get("/api/v1/spool/3").json()["remaining_weight"] == 600
-        assert local.get("/api/v1/station-receipts/station-a/action-1?authority=" + "a"*64).json() == first.json()
+        assert local.get(NATIVE_API + "spool/3").json()["remaining_weight"] == 600
+        assert local.get(NATIVE_API + "station-receipts/station-a/action-1?authority=" + "a"*64).json() == first.json()
     with TestClient(create_app(path), base_url="http://localhost", client=("192.0.2.1", 4000)) as remote:
         assert remote.post(resource, json=args).status_code == 403
     with TestClient(create_app(path, moonraker_only=True), base_url="http://localhost") as printer:

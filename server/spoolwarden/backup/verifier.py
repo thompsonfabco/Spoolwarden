@@ -192,7 +192,9 @@ def _collect_special_items(root, m: Manifest, expected: set[str]) -> None:
     if databases:
         sp = databases[0]
         native = sp.tag == "inventory"
-        if ((native and sp.get("storage") not in NATIVE_DB_FORMATS.values())
+        native_version = next((version for version in NATIVE_DB_FORMATS
+                               if NATIVE_DB_FORMATS[version] == sp.get("storage")), None) if native else None
+        if ((native and native_version is None)
                 or (not native and sp.get("storage", SPOOLMAN_DB_FORMAT) != SPOOLMAN_DB_FORMAT)):
             raise BackupError("this version cannot restore the declared inventory database format")
         item = Item(
@@ -203,7 +205,7 @@ def _collect_special_items(root, m: Manifest, expected: set[str]) -> None:
             raise BackupError("the manifest has a bad hash or size")
         if native:
             m.native_inventory = item
-            m.native_version = next(v for v, fmt in NATIVE_DB_FORMATS.items() if fmt == sp.get("storage"))
+            m.native_version = native_version
             expected |= {NATIVE_MEMBER}
         else:
             m.spoolman = item
