@@ -4,7 +4,7 @@ import { later } from "./setup_regions.js";
 
 const SW = globalThis.SW; // The Hub's active theme, language and accessible status components.
 const VALID_RULE_MODES = ["manual", "recommend", "shadow", "auto_assign"]; // Canonical Stage 4 rule modes.
-const DEFAULT_RULE_DEF = {
+const DEFAULT_RULE_DEF = { // the typed rule definition a new draft starts from
   schema_version: 1,
   hard_filters: [{ field: "qualified_profile", op: "bool", value: true }],
   weights: {
@@ -175,7 +175,26 @@ export function renderAssignmentView(root, query) {
 
   let lastShadow = { recommended: null, chosen: null, reason: "" };
   let autoAssignOn = false;
-  let publishedRule = null;
+  let publishedRule = null; // the published rule of the selected scope
+  let ruleItems = []; // every rule the Hub listed, whatever its scope
+
+  // the scope the page works on: an empty project and pool is the unscoped rule
+  const projectInput = SW.field({ name: "project_key", label: SW.t("prod_project"), optional: true, mono: true });
+  const poolInput = SW.field({ name: "pool_id", label: SW.t("prod_pool"), optional: true, mono: true });
+  const scopeCard = h("div", { class: "card stack" }, projectInput, poolInput);
+  const scopeNow = () => ({ project_key: projectInput._control.value.trim(), pool_id: poolInput._control.value.trim() });
+  // the fields of a rule request that name the scope (project_key and pool_id as the Hub reads them; empty is left out)
+  const scopeBody = () => {
+    const sc = scopeNow();
+    return { ...(sc.project_key ? { project_key: sc.project_key } : {}), ...(sc.pool_id ? { pool_id: sc.pool_id } : {}) };
+  };
+
+  // the published rule of the selected scope, from the rules listed last
+  function pickRule() {
+    const sc = scopeNow();
+    publishedRule = ruleItems.find(r => r.status === "published" && (r.project_key || "") === sc.project_key && (r.pool_id || "") === sc.pool_id) || null;
+    autoAssignOn = publishedRule?.mode === "auto_assign";
+  }
 
   async function persistAutoAssignMode(targetMode) {
     if (permLevel("production.rules.publish") < 2) return false;
@@ -187,6 +206,8 @@ export function renderAssignmentView(root, query) {
       mode: targetMode,
       definition: baseDef,
       ...(publishedRule?.logical_id ? { logical_id: publishedRule.logical_id } : {}),
+      ...(publishedRule?.owner_id ? { owner_id: publishedRule.owner_id } : {}),
+      ...scopeBody(),
     });
     const draftId = draft.rule_set_id || draft.id;
     if (draftId) {
@@ -207,6 +228,7 @@ export function renderAssignmentView(root, query) {
       value: autoAssignOn,
       disabled: !canPublish,
     });
+    toggle._control.checked = autoAssignOn; // a checkbox field takes `value` as text, so the switch is set to the mode of the selected rule here
     if (!canPublish && toggle._control) toggle._control.disabled = true;
     toggle._control.addEventListener("change", async () => {
       if (!canPublish) {
@@ -279,8 +301,8 @@ export function renderAssignmentView(root, query) {
       const res = await api("production/rules");
       if (!root.isConnected) return;
       const items = Array.isArray(res.items) ? res.items : [];
-      publishedRule = items.find(r => r.status === "published") || null;
-      autoAssignOn = publishedRule?.mode === "auto_assign";
+      ruleItems = items;
+      pickRule();
       paintShadow();
       const canSim = permLevel("production.rules.simulate") >= 2;
       const canPub = permLevel("production.rules.publish") >= 2;
@@ -367,7 +389,7 @@ export function renderAssignmentView(root, query) {
           run: async ([name, mode, defText]) => {
             const parsed = JSON.parse(defText);
             const definition = { ...parsed, schema_version: parsed.schema_version ?? 1, mode };
-            await api("production/rules", { name: name.trim(), mode, definition });
+            await api("production/rules", { name: name.trim(), mode, definition, ...scopeBody() });
             SW.toast(SW.t("prod_rule_draft_saved"), "ok");
             await loadRules();
           },
@@ -376,10 +398,17 @@ export function renderAssignmentView(root, query) {
     })
     : null;
 
+  for (const input of [projectInput, poolInput]) {
+    input._control.addEventListener("change", () => {
+      pickRule();
+      paintShadow();
+    });
+  }
   paintShadow();
   root.append(
     h("h2", {}, SW.t("prod_nav_assignment")),
     h("div", { class: "card stack" }, plateInput, h("div", { class: "actions" }, loadBtn), candidateSlot),
+    scopeCard,
     shadowSlot,
     h("div", { class: "card stack" },
       h("div", { class: "actions" }, h("h3", {}, SW.t("prod_rule_editor_title")), newDraftBtn),
