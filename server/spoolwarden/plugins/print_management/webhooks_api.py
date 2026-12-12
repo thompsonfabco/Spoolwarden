@@ -110,6 +110,7 @@ def _parse_json(raw: bytes) -> dict[str, Any]:
 
 def _handle_sync(request, body_bytes: bytes):
     method = request.method.upper()
+    method = "GET" if method == "HEAD" else method  # the routes declare GET; Starlette also routes HEAD here
     path = request.url.path.rstrip("/")
     principal = companion_auth.proof(request)
     if principal is None:

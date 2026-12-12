@@ -121,3 +121,34 @@ def test_x0159_head_on_the_reconciliation_list_answers_like_get(monkeypatch):
     assert head.status_code == get.status_code == 200
     assert head.body == get.body
     assert seen == ["page", "page"]
+
+
+def _webhook_request(method, path="/api/production/v1/webhooks", sub_id=None):
+    """A webhook API request for a signed-in user."""
+    return SimpleNamespace(method=method, path_params={"id": sub_id} if sub_id else {},
+                           url=SimpleNamespace(path=path),
+                           state=SimpleNamespace(token="tok", user={"id": "usr_1", "type": "user"}, client_ip="127.0.0.1"))
+
+
+def test_x0191_head_on_the_webhook_list_and_item_answers_like_get(monkeypatch):
+    sub = {"id": "sub-1", "project_key": "default", "pool_id": "default"}
+    monkeypatch.setattr(service, "require_capability", lambda *_a, **_kw: {})
+    monkeypatch.setattr(webhooks_api.companion_auth, "scoped_tx",
+                        lambda _p, **kw: kw["callback"](SimpleNamespace(), {"actor_id": "usr_1"}))
+    monkeypatch.setattr(webhooks_api.production_gateway_clients, "scope_match", lambda *_a, **_kw: True)
+    monkeypatch.setattr(webhooks, "list_subscriptions", lambda _owner: [sub])
+    monkeypatch.setattr(webhooks, "get_subscription", lambda _sid, _owner: sub)
+    for path, sub_id in (("/api/production/v1/webhooks", None), ("/api/production/v1/webhooks/sub-1", "sub-1")):
+        head = webhooks_api._handle_sync(_webhook_request("HEAD", path, sub_id), b"")
+        get = webhooks_api._handle_sync(_webhook_request("GET", path, sub_id), b"")
+        assert head.status_code == get.status_code == 200, path
+        assert head.body == get.body
+
+
+def test_x0191_head_on_a_missing_webhook_is_still_not_found(monkeypatch):
+    monkeypatch.setattr(service, "require_capability", lambda *_a, **_kw: {})
+    monkeypatch.setattr(webhooks_api.companion_auth, "scoped_tx",
+                        lambda _p, **kw: kw["callback"](SimpleNamespace(), {"actor_id": "usr_1"}))
+    monkeypatch.setattr(webhooks, "get_subscription", lambda _sid, _owner: None)
+    head = webhooks_api._handle_sync(_webhook_request("HEAD", "/api/production/v1/webhooks/none", "none"), b"")
+    assert head.status_code == 404
