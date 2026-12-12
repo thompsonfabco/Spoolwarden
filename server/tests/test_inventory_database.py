@@ -440,8 +440,9 @@ def test_station_weight_and_receipt_commit_once_and_survive_reopen(tmp_path):
         native.record_usage(9, 10)
     with closing(sqlite3.connect(path)) as db:
         native = NativeInventory(db)
-        assert native.station_receipt("station-a", "action-1") == first
-        assert native.station_receipt("station-b", "action-1") is None
+        assert native.station_receipt("station-a", "action-1", "a" * 64) == first
+        assert native.station_receipt("station-b", "action-1", "a" * 64) is None
+        assert native.station_receipt("station-a", "action-1", "b" * 64) is None
         assert native.station_weight_receipt("station-a", "action-1", "a" * 64, **args) == first
         assert native.get_spool(9)["remaining_weight"] == 590
         with pytest.raises(InventoryError) as exc:
@@ -466,7 +467,7 @@ def test_station_receipt_failure_rolls_back_the_actual_spool_write(tmp_path):
             native.station_weight_receipt("station-a", "action-1", "a" * 64, **args)
         db.set_authorizer(None)
         assert native.get_spool(9)["remaining_weight"] == 745
-        assert native.station_receipt("station-a", "action-1") is None
+        assert native.station_receipt("station-a", "action-1", "a" * 64) is None
         assert native.station_weight_receipt("station-a", "action-1", "a" * 64, **args)["spool_id"] == 9
 
 
@@ -500,7 +501,7 @@ def test_station_action_receipts_follow_the_sqlite_snapshot(tmp_path):
                                       expected_digest=station_snapshot_digest(native.get_spool(9)), remaining_g=600)
         db.backup(dst)
         verify_snapshot(dst, expected_version=2)
-        assert NativeInventory(dst).station_receipt("station-a", "action-1")["spool_id"] == 9
+        assert NativeInventory(dst).station_receipt("station-a", "action-1", "a" * 64)["spool_id"] == 9
         assert NativeInventory(dst).get_spool(9)["remaining_weight"] == 600
     with image.open("rb") as fh:
         assert snapshot_header_version(fh.read(100)) == 2
@@ -515,4 +516,4 @@ def test_station_receipt_rejects_an_over_capacity_review_without_clamping():
             remaining_g=1001)
         assert receipt["outcome"] == "rejected"
         assert native.get_spool(9)["remaining_weight"] == 745
-        assert native.station_receipt("station-a", "action-1") == receipt
+        assert native.station_receipt("station-a", "action-1", "a" * 64) == receipt

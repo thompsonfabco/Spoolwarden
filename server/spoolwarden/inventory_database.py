@@ -627,13 +627,15 @@ class NativeInventory:
         if self.db.execute("PRAGMA user_version").fetchone() != (RECEIPT_VERSION,):
             raise InventoryError("station receipts are not provisioned", status=503)
 
-    def station_receipt(self, device, action_id):
-        """Read a committed result for its authenticated owner; absence is not rejection."""
+    def station_receipt(self, device, action_id, authority):
+        """Recover a result only for its owner and the selected inventory generation."""
         key = _receipt_key(device, action_id)
+        _receipt_digest(authority)
         self._require_receipts()
         row = self.db.execute(
-            "SELECT outcome,spool_id,message FROM station_action_receipt WHERE device=? AND action_id=?",
-            key).fetchone()
+            "SELECT outcome,spool_id,message FROM station_action_receipt "
+            "WHERE device=? AND action_id=? AND authority=?",
+            (*key, authority)).fetchone()
         return None if row is None else _receipt_view(action_id, row)
 
     def station_weight_receipt(self, device, action_id, authority, *, uid, spool_id,

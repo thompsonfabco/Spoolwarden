@@ -374,3 +374,35 @@ def test_listener_edits_follow_the_policy_file_switch(tmp_path, monkeypatch):
     # A policy file that is missing or invalid: the reader says off, so the switch never allows an edit.
     policy.unlink()
     assert service.printer_edits_from_policy(policy)() is False
+
+def test_native_station_receipt_recovery_is_loopback_read_only_and_generation_bound(tmp_path):
+    from spoolwarden.inventory_database import NativeInventory, station_snapshot_digest, upgrade_station_receipts
+
+    path = tmp_path / "inventory.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[{"id": 2, "weight": 1000}],
+                         spools=[{"id": 3, "filament_id": 2, "initial_weight": 1000,
+                                  "remaining_weight": 800, "extra": {"nfc_id": json.dumps("a:b:c:d")}}])
+    resource = "/api/v1/station-receipts/station-a/action-1"
+    query = "?authority=" + "a" * 64
+    with TestClient(create_app(path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        assert local.get(resource + query).status_code == 503
+    with closing(sqlite3.connect(path)) as db:
+        upgrade_station_receipts(db)
+        native = NativeInventory(db)
+        expected = native.station_weight_receipt("station-a", "action-1", "a" * 64,
+            uid="a:b:c:d", spool_id=3, expected_digest=station_snapshot_digest(native.get_spool(3)), remaining_g=600)
+    with TestClient(create_app(path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        found = local.get(resource + query)
+        assert found.status_code == 200 and found.json() == expected
+        assert found.headers["cache-control"] == "no-store"
+        assert local.get(resource + "?authority=" + "b" * 64).status_code == 404
+        assert local.get(resource.replace("station-a", "station-b") + query).status_code == 404
+        assert local.get(resource).status_code == 422
+        assert local.get(resource + query + "&authority=" + "b" * 64).status_code == 422
+        assert local.get(resource + query, headers={"Origin": "https://other.example"}).status_code == 403
+        assert local.post(resource + query, json={}).status_code == 405
+    with TestClient(create_app(path), base_url="http://localhost", client=("192.0.2.1", 4000)) as remote:
+        assert remote.get(resource + query).status_code == 403
+    with TestClient(create_app(path, moonraker_only=True), base_url="http://localhost") as printer:
+        assert printer.get(resource + query).status_code == 404

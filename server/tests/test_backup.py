@@ -1148,4 +1148,4 @@ def test_receipt_schema_archive_roundtrip_and_manifest_version(kit, nightly):
     with closing(sqlite3.connect(path)) as db:
         inv = NativeInventory(db)
         assert inv.get_spool(1)["remaining_weight"] == 600
-        assert inv.station_receipt("station-a", "action-1") == receipt
+        assert inv.station_receipt("station-a", "action-1", "a" * 64) == receipt

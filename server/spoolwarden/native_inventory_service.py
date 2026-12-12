@@ -417,6 +417,20 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             method = "GET"
         with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
             inventory = NativeInventory(db)
+            if len(operation) == 3 and operation[0] == "station-receipts" and not moonraker_only and not legacy:
+                # The Hub's native client is loopback-only; neither a browser
+                # origin nor a compatibility listener may recover receipts.
+                if request.client is None or request.client.host != "127.0.0.1" or "origin" in request.headers:
+                    raise InventoryError("station receipt access requires the local Hub", status=403)
+                if method != "GET":
+                    raise InventoryError("station receipts are read-only", status=405)
+                authority = request.query_params.get("authority")
+                if len(request.query_params.multi_items()) != 1 or authority is None:
+                    raise InventoryError("inventory generation is required", status=422)
+                result = inventory.station_receipt(operation[1], operation[2], authority)
+                if result is None:
+                    raise InventoryError("station receipt not found", status=404)
+                return JSONResponse(result, headers={"Cache-Control": "no-store"})
             if len(operation) == 2 and operation[0] == "export" and operation[1] in ("spools", "filaments"):
                 if method != "GET":
                     raise SpoolmanError("unsupported inventory operation", 405)

@@ -645,3 +645,52 @@ def test_p4_synthesis_uses_hub_voice_preferences(monkeypatch):
                         lambda cfg: {"speech": False, "volume": 60})
     assert route.synthesize_phrase("New spool.") is None
     assert len(seen) == 1
+
+def test_p4_receipt_recovery_uses_native_authority_and_device_without_session(sm, monkeypatch, tmp_path):
+    import json
+    import sqlite3
+    from contextlib import closing
+    from spoolwarden import inventory_identity
+    from spoolwarden.inventory_backends import NATIVE_URL
+    from spoolwarden.inventory_database import NativeInventory, import_inventory, upgrade_station_receipts, station_snapshot_digest
+    from spoolwarden.native_inventory_service import create_app as native_app
+
+    c = client(sm)
+    cfg = config.load()
+    config.save({**cfg, "inventory_backend": "native", "inventory_url": NATIVE_URL})
+    authority = inventory_identity.authority_id(config.load())
+    pair = pairing.issue("P4 receipt owner", scope="station")
+    token = pairing.redeem_code(pair.code)
+    owner = pairing.authorize(token)[0]
+    other = pairing.redeem_code(pairing.issue("Other station", scope="station").code)
+    phone = pairing.redeem_code(pairing.issue("Phone").code)
+    db_path = tmp_path / "receipt-inventory.db"
+    with closing(sqlite3.connect(db_path)) as db:
+        import_inventory(db, vendors=[], filaments=[{"id": 2, "weight": 1000}],
+                         spools=[{"id": 9, "filament_id": 2, "remaining_weight": 800,
+                                  "initial_weight": 1000, "extra": {"nfc_id": json.dumps(UID)}}])
+        upgrade_station_receipts(db)
+        native = NativeInventory(db)
+        expected = native.station_weight_receipt(owner, "action-1", authority,
+            uid=UID, spool_id=9, expected_digest=station_snapshot_digest(native.get_spool(9)), remaining_g=600)
+    with TestClient(native_app(db_path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        transport = InventoryClient(NATIVE_URL)
+        transport.inventory_backend_key = "native"
+        def get(path):
+            response = local.get("/api/v1/" + path)
+            if not response.is_success:
+                raise InventoryError("native recovery refusal", status=response.status_code)
+            return response.json()
+        monkeypatch.setattr(transport, "get", get)
+        c.app.state.ctx.sm = transport
+        path = "/api/station/p4/v1/actions/action-1"
+        def headers(value):
+            return {"Authorization": "Bearer " + value}
+        assert c.get(path).status_code == 401
+        assert c.get(path, headers=headers(phone)).status_code == 403
+        assert c.get(path, headers=headers(other)).status_code == 404
+        assert c.get(path, headers=headers(token)).json() == expected
+        assert c.get(path.replace("action-1", "missing"), headers=headers(token)).status_code == 404
+        assert c.post("/api/station/p4/v1/actions", headers=headers(token), json={}).status_code == 503
+        inventory_identity.rotate(config.load())
+        assert c.get(path, headers=headers(token)).status_code == 404
