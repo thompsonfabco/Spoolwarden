@@ -98,10 +98,9 @@ cp install/avahi/filament-kit.service "$stage/install/avahi/"
 cp install/remote/* "$stage/install/remote/"
 cp station/panel/firmware/intake-panel.bin station/panel/firmware/intake-panel-program.bin station/panel/firmware/VERSION "$stage/install/panel/"
 cp reader/firmware/printer-station.bin reader/firmware/VERSION "$stage/install/reader/"
-# the signed OTA image, its manifest and the public key, when they were published into reader/firmware
-for f in firmware.bin manifest.json ota.pub; do
-    if [ -f "reader/firmware/$f" ]; then cp "reader/firmware/$f" "$stage/install/reader/"; fi
-done
+# the signed OTA image, its manifest and the public key (firmware.bin, manifest.json, ota.pub), when they were
+# published into reader/firmware and committed
+bash tools/reader_ota_files.sh reader/firmware "$stage/install/reader"
 # A Windows checkout may have CRLF line endings; Linux needs LF.
 find "$stage" -type f \( -name '*.sh' -o -name '*.service' -o -name '*.timer' -o -name '*.path' -o -name '*.socket' -o -path '*/install/remote/*' \) \
     -exec sed -i 's/\r$//' {} +
