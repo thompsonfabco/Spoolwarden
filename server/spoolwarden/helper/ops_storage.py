@@ -199,9 +199,14 @@ def _share_refusal(cfg: dict, value) -> str | None:
     return share_corrections.refusal(cfg) if value is True else None
 
 
+LOOPBACK_CLIENT = "loopback"   # what the setup page names the client when the request came from a loopback address
+
+
 def _lan_lockout_refusal(req: dict, new_lan: list[str]) -> str | None:
     client = req.get("client")
     if not isinstance(client, str) or not client.strip():
+        return None
+    if client.strip().lower() == LOOPBACK_CLIENT:    # a loopback browser is always home: no list can shut it out
         return None
     if not lan.is_lan(client.strip(), lan.parse_lan(new_lan)):
         return "would lock out your current address"
