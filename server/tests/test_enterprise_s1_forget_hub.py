@@ -17,7 +17,7 @@ def _multiuser(monkeypatch):
 
 def test_x0243_device_forget_under_rbac_is_still_held_to_devices_paired(monkeypatch):
     """Pinned, not changed: test_enterprise_fix_g3_kitapi holds every device role to `no administration`, so a phone
-    token still gets 403 on DELETE /api/pair under RBAC. Whether Forget Hub may be exempt is the owner's ruling."""
+    token still gets 403 on DELETE /api/pair under RBAC. Whether Forget Hub may be exempt is the owner's call."""
     _multiuser(monkeypatch)
     device = {"type": "device", "role": "viewer", "kind": "phone", "id": "dev_1"}
     assert middleware._rbac_denied(device, "DELETE", "/api/pair") == "devices.paired"
