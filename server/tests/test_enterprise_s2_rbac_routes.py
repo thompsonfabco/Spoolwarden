@@ -5,6 +5,7 @@ import pytest
 
 from spoolwarden.enterprise import rbac
 
+# the Hub page's inventory read routes that must have an RBAC rule (X0080)
 INVENTORY_READS = ("/setup/api/inventory/state", "/setup/api/inventory/restore-preview", "/setup/api/inventory/klipper",
                    "/setup/api/inventory/fields/spool", "/setup/api/inventory/currency", "/setup/api/inventory/vendors")
 
