@@ -65,6 +65,6 @@ class Inv:
         return {"id": 1, **body}
 
     def delete(self, path):
-        if self.used:
-            self.error = refusal("DELETE", path, 409, f'{{"used_by": {self.used}}}')
         self._go("DELETE", path)
+        if self.used:      # this delete is refused; later calls answer as before (the refusal is not kept in `error`)
+            raise refusal("DELETE", path, 409, f'{{"used_by": {self.used}}}')

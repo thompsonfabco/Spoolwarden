@@ -382,3 +382,12 @@ def test_a_native_hub_has_no_spoolman_address_row_and_the_key_is_refused(capsys,
     assert rc == 0 and "Spoolman address" not in out
     rc, _, err = run(capsys, ["config", "set", "spoolman_url", "http://other.example:7912"])
     assert rc == 2 and "built into the Hub" in err and config.load()["spoolman_url"] == NATIVE_URL      # refused, nothing saved
+
+
+def test_x0277_a_refused_delete_leaves_the_fake_answering():
+    """X0277: the fake's refused delete raised once and then stayed broken for every later call."""
+    inv = Inv()
+    inv.used = 2
+    with pytest.raises(Exception):
+        inv.delete("vendor/1")
+    assert inv.get("vendor") == [{"id": 1, "name": "Acme", "comment": ""}]
