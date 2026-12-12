@@ -392,7 +392,7 @@ def _cloud(cfg: dict, fils: list[dict], vendors: list[dict], images: list[bytes]
         f"F{f['id']} | {(f.get('vendor') or {}).get('name', '?')} | {f['name']} | {f.get('material')} | "
         f"net {f.get('weight')} | tare {f.get('spool_weight')} | density {f.get('density')} | {f.get('color_hex') or '-'}"
         f" | line {lines._extra_line(f) or '-'}"
-        for f in sorted(fils, key=lambda f: (((f.get("vendor") or {}).get("name") or "").lower(), f["name"].lower())))
+        for f in sorted(fils, key=lambda f: (str((f.get("vendor") or {}).get("name") or "").lower(), str(f["name"]).lower())))
     vlist = ", ".join(f"{v['name']} (empty spool {v.get('empty_spool_weight') or '?'} g)" for v in vendors)
     # reference data first and cached: it only changes with Spoolman, so a batch of reads pays for it once
     ref = (f"Vendors: {vlist}\n\nCatalog (id | vendor | name | material | net | tare | density | "
@@ -472,7 +472,7 @@ def _finish(raw: dict, fils: list[dict], vendors: list[dict], tag: dict | None, 
             it["match"] = f"existing filament F{f['id']}"
         else:
             it["existing_filament_id"] = None
-            known = any(v["name"].lower() == it["vendor"].lower() for v in vendors)
+            known = any(str(v["name"]).lower() == it["vendor"].lower() for v in vendors)
             it["match"] = "new filament" + ("" if known else " and new vendor")
         hx = (it.get("color_hex") or "").lstrip("#").upper()
         it["color_hex"] = hx if len(hx) == 6 and all(c in "0123456789ABCDEF" for c in hx) else None

@@ -49,10 +49,20 @@ class _Legacy:
         if path == "filament":
             return [{"id": 1, "name": 5, "material": "PLA", "vendor": {"id": 1, "name": 7}},
                     {"id": 2, "name": "Grey", "material": "PLA", "vendor": None}]
+        if path == "vendor":
+            return [{"id": 1, "name": 7}]
         return []
+
+
+def test_an_add_works_beside_a_stored_row_with_a_number_for_a_name():
+    from spoolwarden import inventory
+    item = {"vendor": "Acme", "name": "PLA", "material": "PLA", "net": 1000, "tare": 200, "density": 1.24, "count": 1}
+    rules = {"pla_location": "Rack 1", "box_prefix": "Box ", "box_count": 2, "overflow": "Over", "sealed_location": "Sealed"}
+    assert inventory.add_spools(_Legacy(), [item], rules, dry=True).lines
 
 
 def test_a_stored_row_with_a_number_for_a_name_still_lists():
     from spoolwarden.inventory import queries
     rows = queries.filaments(_Legacy(), "")
     assert sorted(str(r["name"]) for r in rows) == ["5", "Grey"]
+    assert [v["name"] for v in queries.vendors(_Legacy())] == ["7"]

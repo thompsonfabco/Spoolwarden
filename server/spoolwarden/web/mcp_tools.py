@@ -129,7 +129,7 @@ class Tools:
             e["spools"].append({"spool_id": s["id"], "location": s.get("location"),
                                 "remaining_g": s.get("remaining_weight"), "sealed": sealed, "lot": s.get("lot_nr"),
                                 "tagged": bool(tags.stored(s))})
-        res = sorted(out.values(), key=lambda e: (e["vendor"].lower(), (e["name"] or "").lower()))
+        res = sorted(out.values(), key=lambda e: (str(e["vendor"]).lower(), str(e["name"] or "").lower()))
         for e in res:
             e["spools"].sort(key=lambda s: s["spool_id"])
         rows, paging = inventory.page(res, offset, limit)
@@ -180,7 +180,7 @@ class Tools:
         return self.kit_writes and "enterprise" in modules.enabled(self.cfg())
 
     def _drop_lines_of_existing(self, items: list) -> list:
-        have = {(((f.get("vendor") or {}).get("name") or "").lower(), (f.get("name") or "").lower())
+        have = {(str((f.get("vendor") or {}).get("name") or "").lower(), str(f.get("name") or "").lower())
                 for f in self.sm.get("filament")}
         out = []
         for it in items:

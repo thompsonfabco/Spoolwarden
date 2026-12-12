@@ -152,9 +152,9 @@ def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict,
             placed = placement.place([{**it, "_i": i} for i, it in enumerate(items)], _used_locations(sm), rules)
         except placement.NoFreeContainer as e:        # a set named as the location, every container taken
             raise ItemsInvalid(str(e), [{"item": e.index, "field": "location", "message": str(e)}]) from None
-        vendors = {v["name"].lower(): v for v in inventory_provider(sm).list_vendors()}
+        vendors = {str(v["name"]).lower(): v for v in inventory_provider(sm).list_vendors()}
         products = inventory_provider(sm).list_filaments()
-        fils = {((f.get("vendor") or {}).get("name", "").lower(), f["name"].lower()): f for f in products}
+        fils = {(str((f.get("vendor") or {}).get("name", "")).lower(), str(f["name"]).lower()): f for f in products}
         pinned = _pinned_products(placed, products)
         exact = {**pinned, **_duplicate_products(sm, placed, products)}
         # re-check gross against the tare that will really be used (an existing filament's, else the item's)
@@ -207,7 +207,7 @@ def _duplicate_products(sm, placed, products) -> dict:
                 or type(ref.get("id")) is not int or product is None):
             message = "The source inventory or filament changed. Create a new duplicate draft."
             raise ItemsInvalid(message, [{"item": item["_i"], "field": "name", "message": message}])
-        if ((product.get("vendor") or {}).get("name", "").lower(), product.get("name", "").lower()) == (
+        if (str((product.get("vendor") or {}).get("name", "")).lower(), str(product.get("name", "")).lower()) == (
                 item["vendor"].lower(), item["name"].lower()):
             matched[item["_i"]] = product
     return matched

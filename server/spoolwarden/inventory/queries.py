@@ -204,7 +204,7 @@ def find(sm: Spoolman | InventoryProvider, q: str, sealed_only: bool) -> list[di
         if sealed_only and SEALED_COMMENT not in (s.get("comment") or ""):
             continue
         f = s.get("filament") or {}
-        hay = " ".join([(f.get("vendor") or {}).get("name") or "", f.get("name") or "", f.get("material") or "",
+        hay = " ".join([str((f.get("vendor") or {}).get("name") or ""), str(f.get("name") or ""), f.get("material") or "",
                         s.get("location") or "", tags.stored(s) or ""]).lower()
         if all(w in hay or w.lstrip("#") == str(s.get("id")) for w in words):
             out.append(s)
@@ -299,5 +299,5 @@ def filaments(sm: Spoolman | InventoryProvider, q: str = "") -> list[dict]:
 
 def vendors(sm: Spoolman | InventoryProvider) -> list[dict]:
     """Spoolman's vendors (name and empty spool weight as `tare`), for a manual add's vendor choice."""
-    return sorted(({"id": v["id"], "name": v.get("name") or "", "tare": v.get("empty_spool_weight")}
-                   for v in inventory_provider(sm).list_vendors()), key=lambda v: v["name"].lower())
+    return sorted(({"id": v["id"], "name": str(v.get("name") or ""), "tare": v.get("empty_spool_weight")}
+                   for v in inventory_provider(sm).list_vendors()), key=lambda v: str(v["name"]).lower())
