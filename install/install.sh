@@ -653,6 +653,11 @@ install -m 644 "$PANEL_FW_SRC/intake-panel.bin" "$PANEL_FW_SRC/intake-panel-prog
 if [ -d "$RES/reader" ]; then READER_FW_SRC="$RES/reader"; else READER_FW_SRC="$HERE/../reader/firmware"; fi
 install -d -m 755 "$OPT/resources/reader"
 install -m 644 "$READER_FW_SRC/printer-station.bin" "$READER_FW_SRC/VERSION" "$OPT/resources/reader/"
+# The signed OTA image, its manifest and the public key the readers verify it with, when the release has them:
+# `modules apply` stages the first two for the Hub to serve, `reader setup` offers the key to a reader it flashes.
+for f in firmware.bin manifest.json ota.pub; do
+    if [ -f "$READER_FW_SRC/$f" ]; then install -m 644 "$READER_FW_SRC/$f" "$OPT/resources/reader/"; fi
+done
 if [ -f "$HERE/app/filament-kit.apk" ]; then
     install -d -m 755 "$OPT/app"
     install -m 644 "$HERE/app/filament-kit.apk" "$OPT/app/filament-kit.apk"

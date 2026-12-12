@@ -364,6 +364,42 @@ def _own_by_table(ex: _Exec, path: Path) -> None:
         raise ApplyError(f"cannot set the owner and mode of {path} ({e.strerror or e})") from None
 
 
+def _fw_build(path: Path) -> int | None:
+    """The build number in a reader firmware manifest, or None when the file is missing or not one."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    build = data.get("build") if isinstance(data, dict) else None
+    return build if isinstance(build, int) and not isinstance(build, bool) and build > 0 else None
+
+
+def _reader_fw(ex: _Exec) -> None:
+    """Stage the signed Printer Station firmware a release ships (resources/reader: firmware.bin and its manifest.json)
+    in the Hub's reader-fw folder, which the Hub serves to the readers. A release without the pair stages nothing; a
+    build in the folder that is the same or newer (one the owner published) stays."""
+    src = config.paths().opt / "resources" / "reader"
+    dest = config.paths().state / "reader-fw"
+    shipped = _fw_build(src / "manifest.json")
+    if shipped is None or not (src / "firmware.bin").is_file():
+        return
+    have = _fw_build(dest / "manifest.json")
+    if have is not None and have >= shipped:
+        return
+    print("\n==> The readers' firmware")
+    if ex.dry:
+        print(f"would stage reader firmware build {shipped} in {dest}")
+        return
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in ("firmware.bin", "manifest.json"):        # the manifest last: a reader never sees it before its image
+        part = dest / (name + ".tmp")
+        part.write_bytes((src / name).read_bytes())
+        os.replace(part, dest / name)
+    ex.cmd(["chown", "-R", "root:" + hostlayout.HUB_GROUP, str(dest)])
+    ex.cmd(["chmod", "-R", "u=rwX,g=rX,o=", str(dest)])
+    print(f"staged reader firmware build {shipped}")
+
+
 def _web_state(ex: _Exec) -> None:
     """The web unit as its own user: stop it, copy its files to its folder (once), the shared files, its kit
     token, its ACLs (web_access.py). Before the unit is (re)started with the new user."""
@@ -572,6 +608,11 @@ def _step(ex: _Exec, a: Action) -> None:
             f.unlink()
     elif k == "server_setup":
         _server_setup(ex, arg)
+    elif k == "reader_fw":
+        try:  # a nicety like the voice: the readers keep the firmware they have when it cannot be staged
+            _reader_fw(ex)
+        except (OSError, ApplyError, subprocess.CalledProcessError) as e:
+            print(f"warning: the readers' firmware was not staged ({type(e).__name__}: {e}); {_AGAIN}")
     elif k == "tmpfiles":
         ex.cmd(["systemd-tmpfiles", "--create", arg])
     elif k == "web_state":

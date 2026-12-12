@@ -82,6 +82,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     if "server" in on:
         acts += [A("install_unit", u) for unit in MODULES["server"].units for u in _unit_files(unit)]
         acts.append(A("server_setup", "key" if "ai_intake" in on else ""))
+        acts.append(A("reader_fw"))
         acts += [A("install_file", (SETUP_TMPFILES, SETUP_TMPFILES_TEXT, "0644", "root:root")),
                  A("tmpfiles", SETUP_TMPFILES)]
     for name in ("presets", "library", "backup", "updates", "enterprise"):
