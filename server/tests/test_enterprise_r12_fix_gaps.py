@@ -124,7 +124,12 @@ def test_w04_the_hub_step_up_agrees_with_the_floor_vectors(row):
     if row["expected"]:
         assert got is None, got
     else:
-        assert got is not None and got["error"] == ("step_up_unavailable" if row["ldap"] else "step_up_required")
+        # X0135 (MR-AT-X0135): no step-up answer lifts a session above STEP_UP_MAX_AAL, so a floor above it that the
+        # session is below offers nothing (step_up_unavailable) instead of factors that cannot meet it
+        from spoolwarden.enterprise.auth.signin.step_up import STEP_UP_MAX_AAL
+        assert got is not None
+        unreachable = got["required_aal"] > STEP_UP_MAX_AAL and row["aal"] < got["required_aal"]
+        assert got["error"] == ("step_up_unavailable" if row["ldap"] or unreachable else "step_up_required"), got
 
 
 def test_w04_the_hub_step_up_decides_floors_only_through_floor_ok(monkeypatch):
