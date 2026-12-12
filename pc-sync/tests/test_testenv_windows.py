@@ -1,4 +1,8 @@
-"""Execute the real Windows recipe against a disposable tree, without a Dev Drive or network dependency."""
+"""Execute the Windows recipe on disposable trees without a Dev Drive or network dependency.
+
+Extend the sample suite for end-to-end harness behavior; use the path helpers
+for deterministic hardware-probe and filesystem failure cases.
+"""
 import os
 from pathlib import Path
 import shutil
@@ -8,8 +12,11 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
+# Only Windows can exercise this PowerShell recipe and its filesystem locks.
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell harness")
+# Locate the production harness rather than a test-only copy.
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
+# Avoid machine-local profiles or interactive prompts in subprocesses.
 PS_ARGS = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
 
 
@@ -53,15 +60,15 @@ def recipe(tmp_path, recipe_venv):
     return tree, local, explicit, ram, env
 
 
-def invoke(recipe, **overrides):
+def invoke_recipe(recipe, *arguments, **overrides):
     tree, _, _, _, env = recipe
     return subprocess.run(
-        [*PS_ARGS, "-File", str(tree / "tools" / "testenv.ps1"), "-Workers", "0"],
+        [*PS_ARGS, "-File", str(tree / "tools" / "testenv.ps1"), "-Workers", "0", *arguments],
         cwd=tree, env={**env, **overrides}, capture_output=True, text=True, errors="replace", timeout=90,
     )
 
 
-def announced(result, label):
+def read_announced_path(result, label):
     return Path(next(line[len(label):].strip() for line in result.stdout.splitlines() if line.startswith(label)))
 
 
@@ -82,10 +89,10 @@ def test_precedence_and_cleanup(recipe, choice):
             unavailable.write_text("not a directory", encoding="utf-8")
         overrides["SPOOLWARDEN_TEST_ROOT"] = str(unavailable)
         expected = None
-    result = invoke(recipe, **overrides)
+    result = invoke_recipe(recipe, **overrides)
     assert result.returncode == 0, result.stdout + result.stderr
-    run = announced(result, "==> test root:")
-    evidence = announced(result, "==> retained evidence:")
+    run = read_announced_path(result, "==> test root:")
+    evidence = read_announced_path(result, "==> retained evidence:")
     if expected is None:
         assert run.parent.parent == local / "filament-kit"
         assert run.name == "work"
@@ -99,19 +106,25 @@ def test_precedence_and_cleanup(recipe, choice):
         assert "using the local cache" in result.stdout
 
 
+def test_duplicate_suite_names_are_rejected(recipe):
+    result = invoke_recipe(recipe, "-Only", "pc-sync,PC-SYNC")
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "without duplicates" in result.stderr
+
+
 def test_failed_run_and_relative_results_preserve_evidence(recipe):
     tree, _, explicit, _, _ = recipe
-    failed = invoke(recipe, TESTENV_SAMPLE_FAIL="1", SPOOLWARDEN_TESTENV_RESULTS="reports")
+    failed = invoke_recipe(recipe, TESTENV_SAMPLE_FAIL="1", SPOOLWARDEN_TESTENV_RESULTS="reports")
     assert failed.returncode == 1, failed.stdout + failed.stderr
-    run = announced(failed, "==> test root:")
-    first = announced(failed, "==> retained evidence:")
+    run = read_announced_path(failed, "==> test root:")
+    first = read_announced_path(failed, "==> retained evidence:")
     assert run.parent == explicit and not run.exists()
     original = (first / "pc-sync.xml").read_bytes()
     assert b"EVIDENCE_SENTINEL" in original
     assert (tree / "reports" / "pc-sync.xml").read_bytes() == original
-    passed = invoke(recipe, SPOOLWARDEN_TESTENV_RESULTS="reports")
+    passed = invoke_recipe(recipe, SPOOLWARDEN_TESTENV_RESULTS="reports")
     assert passed.returncode == 0, passed.stdout + passed.stderr
-    second = announced(passed, "==> retained evidence:")
+    second = read_announced_path(passed, "==> retained evidence:")
     assert first != second
     assert (first / "pc-sync.xml").read_bytes() == original
     assert (tree / "reports" / "pc-sync.xml").read_bytes() == (second / "pc-sync.xml").read_bytes()
@@ -147,6 +160,12 @@ $blocked = Join-Path $env:TEST_BASE 'blocked'
 Set-Content -LiteralPath $blocked -Value 'keep'
 $d = New-TestenvScratch $keepB 'run-d' '' '' $blocked
 if ($d -ne (Join-Path $keepB 'work') -or (Get-Content -LiteralPath $blocked) -ne 'keep') { throw 'bad fallback' }
+if (-not (Remove-TestenvScratch $d)) { throw 'fallback cleanup failed' }
+function Test-TestenvDevDrive { return $false }
+$unusedDev = Join-Path $env:TEST_BASE 'unused-dev'
+$e = New-TestenvScratch $keepB 'run-e' '' '' $unusedDev
+if ($e -ne (Join-Path $keepB 'work') -or (Test-Path -LiteralPath $unusedDev)) { throw 'failed probe did not fall back' }
+if (-not (Remove-TestenvScratch $e)) { throw 'failed-probe cleanup failed' }
 $lockPath = Join-Path $env:TEST_BASE 'results.lock'
 $lock = Open-TestenvLock $lockPath
 try {

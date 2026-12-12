@@ -39,9 +39,9 @@ Get-ChildItem Env: | Where-Object { $_.Name -match "^$($OldPrefix)_(TESTENV_|TES
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "testenv_windows_paths.ps1")
 # powershell -File hands "pc-sync,server" over as one string
-$Only = @($Only | ForEach-Object { $_ -split "," })
+$Only = @($Only | ForEach-Object { $_ -split "," } | ForEach-Object { $_.ToLowerInvariant() })
 $PytestArgs = @($PytestArgs | ForEach-Object { $_ -split "," } | Where-Object { $_ -ne "" })
-if (($Only | Where-Object { $_ -notin @("pc-sync", "server", "tests") }) -or @($Only | Select-Object -Unique).Count -ne $Only.Count) {
+if ($Only.Count -eq 0 -or ($Only | Where-Object { $_ -notin @("pc-sync", "server", "tests") }) -or @($Only | Select-Object -Unique).Count -ne $Only.Count) {
     throw "-Only must select pc-sync, server, or tests, without duplicates"
 }
 $root = Split-Path -Parent $PSScriptRoot
@@ -200,7 +200,8 @@ try {
 }
 Write-Host "`n==> summary"
 $summary | ForEach-Object { Write-Host $_ }
-Write-Host "junit XML and logs: $results"
+Write-Host "console logs: $results"
 if ($published) { Write-Host "results copy: $published" }
+Write-Host "junit XML: $results"
 if ($failed) { exit 1 }
 exit 0

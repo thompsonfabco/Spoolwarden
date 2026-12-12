@@ -17,8 +17,8 @@ function Open-TestenvLock([string]$Path, [int]$WaitSeconds = 0) {
 }
 
 function Test-TestenvDevDrive {
-    if (-not (Test-Path -LiteralPath 'T:\' -PathType Container)) { return $false }
     try {
+        if (-not (Test-Path -LiteralPath 'T:\' -PathType Container -ErrorAction Stop)) { return $false }
         $output = & cmd.exe /d /c 'fsutil devdrv query T: 2>nul'
         if ($LASTEXITCODE -eq 0) {
             return [bool]($output -match 'is a (trusted )?developer volume')
