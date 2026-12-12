@@ -12,7 +12,7 @@ from spoolwarden.enterprise.auth.types import Assurance, ClientContext, FactorEr
 
 # every enrolable provider id that is not phishing resistant, and the passkey provider that is
 NON_PHR_PROVIDERS = ("totp",)
-PHR_PROVIDER = "webauthn"
+PHR_PROVIDER = "webauthn"  # the passkey provider, the one enrol_phr sessions may enrol
 
 
 def _principal(restrictions: tuple[str, ...]) -> Principal:
