@@ -279,6 +279,32 @@ def _list_spool_files(directory: Path) -> list[str]:
     return sorted(n for n in names if _SPOOL_FILE_RE.match(n))
 
 
+def _in_chain_order(directory: Path, files: list[str], start: str) -> list[str]:
+    """`files` in the order the chain was linked, from the entry whose `prev-hash` is `start`. A file name carries the
+    event's own time, taken before the lock, so two writers can link in the other order than their names sort; the drain
+    must follow the links. Files the walk does not reach (a gap, a corrupt file) follow in name order."""
+    by_prev: dict[str, str] = {}
+    hash_of: dict[str, str] = {}
+    for name in files:
+        try:
+            parsed = _parse_spool_xml(_read_file_bytes(directory / name))
+        except Exception:  # noqa: BLE001 - a file that cannot be read is left to the drain's own report
+            continue
+        prev = parsed["prev_hash"]
+        if prev not in by_prev:                 # two entries after one: the first by name wins, the other is a gap
+            by_prev[prev] = name
+        hash_of[name] = parsed["hash"]
+    ordered: list[str] = []
+    seen: set[str] = set()
+    link = start
+    while link in by_prev and by_prev[link] not in seen:
+        name = by_prev[link]
+        ordered.append(name)
+        seen.add(name)
+        link = hash_of[name]
+    return ordered + [n for n in files if n not in seen]
+
+
 def _read_chain_head(directory: Path) -> tuple[str, str | None]:
     """Return `(last_drained_hash, last_spooled_hash)` from `.chain-head.xml`."""
     head_path = directory / HEAD_FILENAME
@@ -431,7 +457,7 @@ def spool_event(
         if last_spooled is not None:
             prev_hash = last_spooled
         else:
-            prev_hash = _last_existing_hash(directory, files) or last_drained
+            prev_hash = _last_existing_hash(directory, _in_chain_order(directory, files, last_drained)) or last_drained
 
         payload = _spool_payload(
             spool_id=sid_str,
@@ -655,8 +681,8 @@ def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
     broken_count = 0
 
     with _dir_lock(directory):
-        files = _list_spool_files(directory)
         last_drained, last_spooled = _read_chain_head(directory)
+        files = _in_chain_order(directory, _list_spool_files(directory), last_drained)
         tail_missing_only = not files and last_spooled is not None and last_spooled != last_drained
         if not files and not tail_missing_only:
             return (0, 0)
