@@ -66,7 +66,7 @@ unlisted or read-only tool.
 - A write that names a field the Hub does not store is accepted and the field is ignored.
 - The currency must be a three-letter capital code.
 - More than 240 writes a minute from one address are answered with 429.
-- `GET /info` answers with a fixed name (`Spoolwarden inventory`, not the Hub's display name) and the Spoolman API version it implements (0.27.0), not the Hub's own version: clients that branch on the version then work.
+- `GET /info` answers with a fixed name (`Spoolwarden inventory`, not the Hub's own name) and the Spoolman API version it implements (0.27.0), not the Hub's own version: clients that branch on the version then work.
 - In Spoolman, a vendor id filter of `-1` means "no vendor"; here it matches nothing. Spoolman's filament colour
   filter finds similar colours; here `color_hex` matches text the same way as other text filters.
 
