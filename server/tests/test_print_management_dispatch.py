@@ -226,15 +226,17 @@ def test_at010_crash_after_send_admitted_before_socket_write(pg_store, pg_role_c
     assert db.execute("SELECT count(*) FROM production.private_event WHERE kind='command.admitted'").fetchone()[0] >= 1
 
     # Simulate worker crash before socket write: expire lease and run reap_stale.
-    start_sends: list[str] = []
     db.execute("UPDATE production.command_outbox SET lease_until = now() - interval '5 seconds' WHERE command_id=%s", (cmd_id,))
     with pg_store["service"].write.task(_TASK_DISPATCH) as tx:
         reaped = production_dispatch.reap_stale(tx, epoch, 50)
     assert reaped["uncertain"] >= 1
 
-    # Command is uncertain (never pending), drain is NOT clear, zero start sends occurred.
+    # Command is uncertain (never pending), drain is NOT clear, no start send was recorded.
     assert db.execute("SELECT state FROM production.command_intent WHERE command_id=%s", (cmd_id,)).fetchone() == ("uncertain",)
-    assert start_sends == []
+    # the send path writes `command.sent` / `command.acknowledged` events; the reaper wrote only `command.uncertain`
+    assert db.execute("SELECT count(*) FROM production.private_event WHERE kind IN "
+                      "('command.sent','command.acknowledged')").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM production.private_event WHERE kind='command.uncertain'").fetchone()[0] >= 1
     assert pg_store["service"].read.production_drain_clear() is False
 
     # reap_stale already transitioned attempt & claim to uncertain; read revision and reconcile not_started.
