@@ -49,7 +49,7 @@ def test_x0017_non_object_state_is_reported(isolated_webhook_state):
     store.parent.mkdir(parents=True, exist_ok=True)
     store.write_text("[]", encoding="utf-8")
     with pytest.raises(webhooks.WebhookError):
-        _new_sub()
+        webhooks.list_subscriptions("usr_1")
     assert store.read_text(encoding="utf-8") == "[]"
 
 
