@@ -141,7 +141,7 @@ async def spool_get(request: Request):
         cfg = config.load()
         authority = labels._generation(cfg)
         spool = inventory_provider(ctx.sm).get_spool(request.path_params["id"])
-        if labels._generation(cfg) != authority or getattr(spool, "authority", authority) != authority:
+        if labels._generation(None) != authority or getattr(spool, "authority", authority) != authority:
             return _err(409, "changed_since", "Inventory generation changed.")
         return JSONResponse({"spool": spool, "view": inventory.spool_view(spool),
                              "label_ref": labels.reference(authority, "s", spool["id"], spool.get("registered"))})
