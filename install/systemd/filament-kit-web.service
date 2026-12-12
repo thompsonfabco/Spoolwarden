@@ -28,6 +28,8 @@ NoNewPrivileges=yes
 InaccessiblePaths=-/run/filament-kit-setup
 # its own PID namespace (systemd 257+; older ones warn and go on): no /proc/<server pid>/root way round the above
 PrivatePIDs=yes
+# the same on older systemd (247+, Ubuntu 24.04 has 255): other users' processes are not in its /proc
+ProtectProc=invisible
 PrivateTmp=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
