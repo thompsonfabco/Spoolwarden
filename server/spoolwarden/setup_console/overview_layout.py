@@ -45,11 +45,17 @@ def _stamp(profile, layout):
     return hashlib.sha256(json.dumps([profile, layout], sort_keys=True).encode()).hexdigest()
 
 
-def _cookie_layout(request, profile):
+def _stored(raw):
+    """A saved layout, or the default one when it cannot be read (bad JSON, a card that is gone, a wrong shape), so
+    the owner can still see and reset it."""
     try:
-        return normalize(json.loads(request.cookies.get(COOKIE + "_" + profile, "[]")))
+        return normalize(json.loads(raw))
     except (TypeError, ValueError):
         return normalize([])
+
+
+def _cookie_layout(request, profile):
+    return _stored(request.cookies.get(COOKIE + "_" + profile, "[]"))
 
 
 def _layout(request, body=None):
@@ -81,7 +87,7 @@ def _layout(request, body=None):
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS layouts (account TEXT PRIMARY KEY, widgets TEXT NOT NULL)")
             row = db.execute("SELECT widgets FROM layouts WHERE account=?", (profile,)).fetchone()
-            layout = apply(normalize(json.loads(row[0])) if row else normalize([]))
+            layout = apply(_stored(row[0]) if row else normalize([]))
             if body is not None:
                 db.execute("INSERT OR REPLACE INTO layouts VALUES (?, ?)", (profile, json.dumps(layout)))
     data = {"editable": True, "widgets": layout, "revision": _stamp(profile, layout)}
