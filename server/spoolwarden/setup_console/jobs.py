@@ -96,6 +96,17 @@ def _progress(data: bytes, done: bool, exit_code: int | None) -> tuple[float | N
     return round(min(max((k - 1) / n, 0.0), 1.0), 3), step
 
 
+def _char_end(data: bytes, start: int, end: int) -> int:
+    """`end`, moved back to the first byte of a UTF-8 character it would cut (at most 3 bytes back), so each piece of
+    the whole log decodes on its own. A piece is never left empty: one that would be stays cut where it was."""
+    if end >= len(data):
+        return len(data)
+    back = end
+    while back > start and end - back < 3 and (data[back] & 0xC0) == 0x80:     # 10xxxxxx: inside a character
+        back -= 1
+    return back if back > start else end
+
+
 def view(start: int, *, with_text: bool = True, whole: bool = False) -> dict:
     empty = {"seen": False, "name": None, "running": False, "exit": None, "lost": False, "text": "", "next": 0,
              "version": __version__, "redacted": not whole, "progress": None,
@@ -118,7 +129,7 @@ def view(start: int, *, with_text: bool = True, whole: bool = False) -> dict:
         return out
     if whole:
         start = max(0, min(start, len(data)))
-        chunk = data[start:start + MAX_LOG]
+        chunk = data[start:_char_end(data, start, start + MAX_LOG)]
         return {**out, "text": chunk.decode("utf-8", "replace"), "next": start + len(chunk)}
     # an unfinished last line stays back until it has its end; a job that has ended has no more coming
     complete = data if done or lost else data[:data.rfind(b"\n") + 1]
