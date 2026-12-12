@@ -211,7 +211,7 @@ section keeps that address and reconnects on its own. Stock Moonraker needs no p
 client certificate, config edit or restart. Port 7912 serves the spool checks, extrusion
 reports and spool-picker reads Moonraker and its web pages need. Printers can read the
 inventory and report usage, and edit a spool unless **Allow spool edits from printer web
-pages** is off (`sudo spoolwarden config set printer_edits off`).
+pages** is off (`sudo spoolwarden config set inventory_printer_edits off`).
 
 ### Other tools on the old address
 
