@@ -152,7 +152,7 @@ def test_custom_role_upgrade_materializes_na(pg_cluster, pg_template_db):
         with owner.transaction():
             owner.execute("INSERT INTO policy.role(id,name) VALUES ('older','Older')")
             owner.execute("INSERT INTO policy.role_grant VALUES ('older','section','production',2)")
-        assert migrate.run_migrations(owner, pre_dump=False) == 30
+        assert migrate.run_migrations(owner, pre_dump=False) == 31
         levels = owner.execute("SELECT g.level FROM policy.role_grant g JOIN policy.function f ON f.name=g.name "
                                "WHERE g.role_id='older' AND f.canonical_key IS NOT NULL").fetchall()
         assert levels == [(0,)] * 36
