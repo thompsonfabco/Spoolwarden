@@ -174,7 +174,7 @@ def test_x0049_provisional_load_plan_writes_are_serialized(pg_store, pg_role_con
         with conn.cursor() as cur:
             cur.execute("SELECT ctx.begin_user(%s)", (_digest(tok),))
             return production_assignment.provisional_load_plan_upsert(
-                SimpleNamespace(cur=cur), str(plate), body["printer_id"], "spoolman-main", 1, channels, expires
+                SimpleNamespace(cur=cur), str(plate), body["printer_id"], "inventory-main", 1, channels, expires
             )
 
     first, second = pg_role_conn("sw_service_w"), pg_role_conn("sw_service_w")
