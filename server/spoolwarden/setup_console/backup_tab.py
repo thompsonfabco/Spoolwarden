@@ -165,7 +165,8 @@ def routes(page) -> list[tuple]:
                 raise Refused(400, e.message, code="wrong_password", **e.extra) from None
             raise
         summary = {k: r[k] for k in ("kit", "host", "created", "modules", "files", "spoolman", "native_inventory",
-                                     "size", "sha256", "other_host", "replaces_data", "etc_files", "host_files") if k in r}
+                                     "size", "sha256", "other_host", "replaces_data", "etc_files", "host_files")
+                   if k in r}
         page.audit(request, "encrypted backup opened for a restore")
         return {"ok": True, **summary}
 

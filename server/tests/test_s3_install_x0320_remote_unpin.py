@@ -1,5 +1,5 @@
-"""Server wave 3, group install, RTA-X0320: switching remote access off also removes the certbot timer window the kit
-set for it (certbot.timer.d drop-in), as uninstall does; the timer is back on certbot's own schedule."""
+"""Server wave 3, group install, RTA-X0320: switching remote access off also removes the certbot timer window
+Spoolwarden set for it (certbot.timer.d drop-in), as uninstall does; the timer is back on certbot's own schedule."""
 from __future__ import annotations
 
 from pathlib import Path

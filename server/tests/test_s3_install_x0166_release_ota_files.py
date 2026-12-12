@@ -14,7 +14,8 @@ from fakes.shells import git_bash
 
 ROOT = Path(__file__).resolve().parents[2]                     # the repository root
 OTA_FILES = ROOT / "tools" / "reader_ota_files.sh"              # the release step under test
-needs_tools = pytest.mark.skipif(git_bash() is None or shutil.which("git") is None, reason="needs bash and git")  # marks the tests that run the step
+# marks the tests that run the step
+needs_tools = pytest.mark.skipif(git_bash() is None or shutil.which("git") is None, reason="needs bash and git")
 
 
 def _git(repo: Path, *args: str) -> None:

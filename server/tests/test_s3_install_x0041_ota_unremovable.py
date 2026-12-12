@@ -30,7 +30,8 @@ def test_x0041_a_request_that_cannot_be_removed_is_not_done(ota_folder, monkeypa
     where, ran = ota_folder
     _ask(where, action)
     real = pair_apply._remove
-    monkeypatch.setattr(pair_apply, "_remove",          # as an immutable file: the removal fails and says so only in the log
+    # as with an immutable file: the removal fails and says so only in the log
+    monkeypatch.setattr(pair_apply, "_remove",
                         lambda name, dfd=None: None if Path(name).name == ota_apply.REQUEST_FILE else real(name, dfd))
     monkeypatch.setattr(updates, "update", lambda cfg: pytest.fail("ran an update"))
     assert ota_apply.main() == 1

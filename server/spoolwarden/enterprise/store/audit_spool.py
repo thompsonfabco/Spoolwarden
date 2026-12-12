@@ -282,10 +282,10 @@ def _list_spool_files(directory: Path) -> list[str]:
 def _in_chain_order(directory: Path, files: list[str], start: str) -> list[str]:
     """`files` in the order the chain was linked, from the entry whose `prev-hash` is `start`. A file name carries the
     event's own time, taken before the lock, so two writers can link in the other order than their names sort; the drain
-    must follow the links. Files the walk does not reach (after a gap) follow piece by piece: each piece starts at a file
-    whose `prev-hash` no other such file has, in name order, and goes on by its links, so a real gap is reported once and
-    not again for every file whose name sorts out of link order. What is still left (a corrupt file, a loop) ends the
-    list in name order."""
+    must follow the links. Files the walk does not reach (after a gap) follow piece by piece: each piece starts at a
+    file whose `prev-hash` no other such file has, in name order, and goes on by its links, so a real gap is reported
+    once and not again for every file whose name sorts out of link order. What is still left (a corrupt file, a
+    loop) ends the list in name order."""
     by_prev: dict[str, str] = {}
     hash_of: dict[str, str] = {}
     prev_of: dict[str, str] = {}
