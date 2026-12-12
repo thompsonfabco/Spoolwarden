@@ -1777,11 +1777,13 @@ def _store_state(target: Path) -> str:
         raise MigrationError("The existing native store cannot be read. Nothing was changed.") from None
 
 
-def import_into_empty(staged: Staged, *, units: list[str], step) -> None:
+def import_into_empty(staged: Staged, *, units: list[str], step) -> str | None:
     """Swap an imported store in over a native store without records (config already names native). The empty store
     and the current meta file are kept as `.aside-<date>`; the meta file is renamed in first, then the store (one
     atomic replace, the commit), under the inventory lease the caller holds (`leases`). A power cut between the two
-    leaves the imported meta beside an empty store, which a retry accepts."""
+    leaves the imported meta beside an empty store, which a retry accepts. After the commit a service that does not
+    start again is no error of the import: its sentence is returned (None when all started), so the caller still
+    writes the import report."""
     target = native_db()
     step("Switching to the imported inventory")
     stopped = done = store_in = False
@@ -1822,16 +1824,18 @@ def import_into_empty(staged: Staged, *, units: list[str], step) -> None:
         shutil.rmtree(staged.folder, ignore_errors=True)
         raise
     finally:
+        first: Exception | None = None
         if stopped:
-            first: Exception | None = None
             for names in ((NATIVE_UNIT,), tuple(units)):   # the Hub units start even when the native one does not
                 try:
                     _systemctl("start", *names)
-                except Exception as exc:  # noqa: BLE001 - the first one is kept and raised
+                except Exception as exc:  # noqa: BLE001 - the first one is kept and said
                     first = first or exc
-            if first is not None and done:
-                raise first
     shutil.rmtree(staged.folder, ignore_errors=True)
+    if first is not None:
+        return (f"The inventory was imported, but the Hub's services did not start again ({first}). Start them with: "
+                "sudo spoolwarden features apply")
+    return None
 
 
 def _hub_units(cfg: dict) -> list[str]:
@@ -1969,10 +1973,11 @@ def _run_import(req: dict) -> int:
         snapshot = capture(source, answers)
         step("Importing and verifying")
         staged = stage(snapshot)
-        import_into_empty(staged, units=_hub_units(cfg), step=step)
+        not_started = import_into_empty(staged, units=_hub_units(cfg), step=step)
     step("Writing the import report")
     report = dataclasses.replace(staged.report, finished=_now_iso(),
-                                 notes=staged.report.notes + notes_in + tuple(notes),
+                                 notes=staged.report.notes + notes_in + tuple(notes)
+                                 + ((not_started,) if not_started else ()),
                                  printers_pending=_printers_pending(cfg))
     _write_report(report)
     if source.kind == "file":
@@ -1980,12 +1985,16 @@ def _run_import(req: dict) -> int:
     print(f"Imported {report.counts.vendors} vendors, {report.counts.filaments} filaments and "
           f"{report.counts.spools} spools.", flush=True)
     for note in report.notes:
-        print(note, flush=True)
+        if note != not_started:      # said last, as the error
+            print(note, flush=True)
     if report.printers_pending:
         print(f"{len(report.printers_pending)} Klipper printers do not report to this Hub yet; see the report.",
               flush=True)
         for line in listener_off_lines(report.printers_pending):
             print(line, flush=True)
+    if not_started:
+        print(f"error: {not_started}", flush=True)
+        return 1
     return 0
 
 

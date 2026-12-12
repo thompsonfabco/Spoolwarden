@@ -1351,13 +1351,13 @@ def test_a_stop_that_fails_half_way_still_starts_everything_again(native, tmp_pa
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
-def test_a_start_that_fails_after_a_good_import_is_raised(native, tmp_path, monkeypatch):
+def test_a_start_that_fails_after_a_good_import_is_said_not_raised(native, tmp_path, monkeypatch):
     _store(native)
     staged = _staged_import(native, tmp_path, "m1c")
     monkeypatch.setattr(mig, "_systemctl", lambda *a: (_ for _ in ()).throw(mig.MigrationError("no start"))
                         if a[0] == "start" else "")
-    with pytest.raises(mig.MigrationError, match="no start"):
-        mig.import_into_empty(staged, units=["hub.service"], step=lambda s: None)
+    said = mig.import_into_empty(staged, units=["hub.service"], step=lambda s: None)     # RTA-X0034: the import is in
+    assert "no start" in said and "features apply" in said and not staged.folder.exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
