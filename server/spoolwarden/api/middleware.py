@@ -238,9 +238,10 @@ def _to_response(e: Exception) -> JSONResponse:
         return _err(502, "spoolman_error", str(e), partial_spool_ids=e.partial.spool_ids)
     if isinstance(e, SpoolmanError):
         if e.status is None:
-            return _err(503, "spoolman_unreachable", "Spoolman is not reachable; check that the spoolman service is running")
+            return _err(503, "spoolman_unreachable",
+                        "The inventory does not answer; check the Hub's inventory service: sudo spoolwarden status")
         if e.status == 404:
-            return _err(404, "not_found", f"not found in Spoolman: {e}")
+            return _err(404, "not_found", f"not found in the inventory: {e}")
         return _err(502, "spoolman_error", str(e))
     bridge = _bridge_error(e)
     if bridge is not None:

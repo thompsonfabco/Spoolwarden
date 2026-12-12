@@ -287,7 +287,7 @@ def _flow(fn):
         except SpoolmanError as e:
             r = _to_response(e)
             return JSONResponse(
-                {**json.loads(r.body), "display": station_flow.lines("Spoolman down", "try again")},
+                {**json.loads(r.body), "display": station_flow.lines("Inventory down", "try again")},
                 status_code=r.status_code,
             )
 
