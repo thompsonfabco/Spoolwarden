@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from typing import Callable
 
@@ -29,6 +30,7 @@ log = logging.getLogger(__name__)
 FILE = "slottest-snapshot.json"      # the JSON name: `statexml` keeps the data in the .xml beside it
 CONFIRM_TIMEOUT = 20.0
 ONLINE = ('connected', 'needs_developer_mode')
+_forget_lock = threading.Lock()      # one `forget` at a time: each reads, changes and rewrites the same file
 
 
 def path(serial: str):
@@ -103,16 +105,17 @@ def clear(serial: str) -> None:
 
 def forget(serial: str, ams_id: int, tray_id: int) -> None:
     """Drop one slot from a pending snapshot (it was loaded since); the file goes when no slot is left."""
-    snap = load(serial)
-    if snap is None or snap.get("corrupt"):
-        return
-    keep = [s for s in snap["slots"] if (s["ams_id"], s["tray_id"]) != (int(ams_id), int(tray_id))]
-    if len(keep) == len(snap["slots"]):
-        return
-    if keep:
-        save(serial, snap["kind"], keep, snap["test_colours"])
-    else:
-        clear(serial)
+    with _forget_lock:
+        snap = load(serial)
+        if snap is None or snap.get("corrupt"):
+            return
+        keep = [s for s in snap["slots"] if (s["ams_id"], s["tray_id"]) != (int(ams_id), int(tray_id))]
+        if len(keep) == len(snap["slots"]):
+            return
+        if keep:
+            save(serial, snap["kind"], keep, snap["test_colours"])
+        else:
+            clear(serial)
 
 
 # ---------------------------------------------------------------- restoring from the file
