@@ -217,6 +217,9 @@ def cmd_vendor_edit(vendor_id: int, name: str | None, comment: str | None) -> in
     if not body:
         output.error("give --name or --comment.")
         return output.USAGE
+    if name is not None and not name.strip():      # as the console and the Hub API refuse it
+        output.error("a vendor name cannot be empty.")
+        return output.USAGE
     try:
         _client().patch(f"vendor/{vendor_id}", body)
     except SpoolmanError as e:
