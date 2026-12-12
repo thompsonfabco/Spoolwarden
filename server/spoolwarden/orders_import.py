@@ -396,7 +396,10 @@ def summarize_orders(orders: list[dict[str, Any]] | None = None) -> dict[str, An
         if isinstance(price, (int, float)) and not isinstance(price, bool) and math.isfinite(price) and price > 0:
             curr = str(o.get("currency") or "USD").strip() or "USD"
             qty = int(o.get("qty") or 1)
-            total = by_currency.get(curr, 0.0) + float(price) * qty
+            try:
+                total = by_currency.get(curr, 0.0) + float(price) * qty
+            except OverflowError:  # a quantity stored before the cap can be beyond float range
+                continue
             if math.isfinite(total):
                 by_currency[curr] = round(total, 2)
     recent = sorted(items, key=lambda o: (str(o.get("date") or ""), str(o.get("imported_at") or "")), reverse=True)[:5]

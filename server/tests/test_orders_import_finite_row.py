@@ -53,3 +53,12 @@ def test_x0266_a_stored_total_that_overflows_is_left_out_of_the_summary(state_en
         {"id": "b", "price": 5.0, "currency": "USD", "qty": 2},
     ])
     assert summary["by_currency"] == {"USD": 10.0}
+
+
+def test_d26_a_stored_quantity_beyond_float_range_is_left_out_of_the_summary(state_env):
+    summary = orders_import.summarize_orders([
+        {"id": "a", "price": 2.0, "currency": "USD", "qty": 10**400},  # stored by a release without the quantity cap
+        {"id": "b", "price": 5.0, "currency": "USD", "qty": 2},
+    ])
+    assert summary["by_currency"] == {"USD": 10.0}
+    assert summary["total_spools"] == 10**400 + 2
