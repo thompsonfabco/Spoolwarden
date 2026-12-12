@@ -284,7 +284,8 @@ def test_restore_brings_every_file_and_the_database_back(kit, capsys):
     assert (kit / "state-web" / "oauth.json").exists() and (kit / "etc-station" / "server.json").exists()
     assert json.loads((kit / "etc" / "config.json").read_text())["modules"]["printers"] is True
     assert _spools(kit) == [(1, "E2E PLA")]
-    assert run.cmds == [[backup.WRAPPER, "modules", "apply", "--no-pair"], [backup.WRAPPER, "status"]]
+    assert run.cmds == [[backup.WRAPPER, "modules", "apply", "--no-pair"], backup.restore_flow.HUB_READY,
+                        [backup.WRAPPER, "status"]]
     assert not list(kit.glob("*" + backup.OLD)) and not list(kit.glob("*" + backup.NEW))
     out = capsys.readouterr().out
     assert "Restored. The Hub is back." in out and "certificate" not in out

@@ -16,6 +16,7 @@ from typing import Callable, NamedTuple
 from .. import backup_crypt, backup_io as bio, config, demo, events, modules, output, safe_fs
 from ..core.hooks import get_providers
 from ..inventory_database import verify_snapshot
+from ..hub_ready import COMMAND as HUB_READY
 from ..rule_journal import FILE as RULE_JOURNAL
 from .archive import create
 from .policy import (
@@ -930,10 +931,16 @@ def restore(
         })
         _emit_event("hub.restored", actor, {"backup": zip_path.name, "made_at": m.created})
         step("Checking that everything answers")
-        if run([WRAPPER, "status"]) != 0:
-            out("error: the data is back, but the Hub does not answer in full yet (see the status above). Check it again "
-                "with: sudo spoolwarden status")
+        # the restarted units need a moment: wait (bounded) for the Hub's services, API and inventory, the rows a
+        # restore brings back; the whole status is shown, but a row about anything else does not fail the restore
+        ready = run(HUB_READY)
+        shown = run([WRAPPER, "status"])
+        if ready != 0:
+            out("error: the data is back, but the Hub's services, API or inventory do not answer yet (see above). Check "
+                "it again with: sudo spoolwarden status")
             return 1
+        if shown != 0:
+            out("Some rows above need a look; they are not part of the restore.")
         out("Restored. The Hub is back.")
         return 0
 

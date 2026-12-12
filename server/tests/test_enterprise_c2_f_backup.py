@@ -702,6 +702,7 @@ def _violations(source: str) -> list[str]:
                         ("inventory_database", "verify_snapshot", "verify_snapshot"),  # checks an open connection
                         ("inventory_backends", "NATIVE_UNIT", "NATIVE_UNIT"),          # fixed unit name
                         ("rule_journal", "FILE", "RULE_JOURNAL"),                      # fixed state file name
+                        ("hub_ready", "COMMAND", "HUB_READY"),                         # an argv the restore's runner runs
                         ("inventory_migration", "convert_archive", "convert_archive"),  # all file work is in that module
                         ("inventory_migration", "parse_report", "parse_report"),  # reads bytes already read
                         ("inventory_migration", "finish_archive_import", "finish_archive_import"),  # settings only
