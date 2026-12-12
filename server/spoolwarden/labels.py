@@ -492,12 +492,13 @@ def print_page(items: list, size: str, ids: list[int], address: str, error: str 
 # ---------------------------------------------------------------- reading spools, and the route handlers
 
 def fetch(sm: InventoryClient, number: int) -> dict | None:
-    """One spool from Spoolman, None when there is no such number; Spoolman being down is a LabelError."""
+    """One spool from Spoolman, None when there is no such number (or one the inventory refuses as a spool number);
+    Spoolman being down is a LabelError."""
     try:
         from .inventory_port import inventory_provider
         return inventory_provider(sm).get_spool(int(number))
     except InventoryError as e:
-        if e.status == 404:
+        if e.status in (400, 404, 422):     # no such spool, or a number the inventory refuses (0, negative): not found
             return None
         raise LabelError("spoolman_unreachable", TEXT_INVENTORY_DOWN, 502) from None
 
