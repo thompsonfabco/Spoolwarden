@@ -1,7 +1,7 @@
 import pytest
 
 from fakes.hub_settings import NATIVE
-from spoolwarden import apply, config, modules
+from spoolwarden import apply, config, hostlayout, modules
 from spoolwarden.modules import ModuleError, set_mode
 from spoolwarden.station import voice
 from spoolwarden.apply import systemd_units as apply_systemd_units
@@ -33,7 +33,8 @@ def test_legacy_config_plans_todays_install():
     kinds = {a.kind for a in acts}
     assert not kinds & {"remove_pkg", "mask_sleep", "alsa_unmute", "udev_reload"}
     assert _of(acts, "disable") == ["filament-kit-moonraker-inventory.service", "filament-kit-inventory.service", "filament-kit-station.service", "filament-kit-station-pair.path",
-                                    "filament-kit-station-pair.service"]
+                                    "filament-kit-station-pair.service", "filament-kit-station-ota.path",
+                                    "filament-kit-station-ota.service"]
     assert "filament-kit-station.service" not in _of(acts, "install_unit")
 
 
@@ -62,7 +63,8 @@ def test_all_in_one_station_localhost_only():
     assert "IPAddressAllow=localhost 127.0.0.1" in content
     opt = config.paths().opt.as_posix()
     assert "/" not in (content.replace(f"{opt}/resources/panel/intake-panel.bin", "")
-                       .replace(f"{opt}/resources/voice/{voice.DEFAULT}.onnx", ""))  # no CIDR ranges
+                       .replace(f"{opt}/resources/voice/{voice.DEFAULT}.onnx", "")
+                          .replace(f"SPOOLWARDEN_STATE={hostlayout.STATION_STATE}", ""))  # no CIDR ranges
 
 
 def test_station_mode_resolves_server_name():

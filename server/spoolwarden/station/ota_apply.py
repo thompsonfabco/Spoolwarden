@@ -1,0 +1,150 @@
+"""`python -m spoolwarden.station.ota_apply`: the station OTA service (hostlayout.STATION_OTA_UNIT), root, started by its
+path unit when the station has left an update or restart request (ota.py `_write_request`).
+
+The request sits in a folder the station's service user owns, so it is read as pair_apply reads a pairing: the folder is
+opened without following a link, and the file is opened and removed relative to that open folder; a plain file of at most
+MAX_BYTES, read once and removed before anything else happens. Only two things are ever done: `update` (the same update
+the command line runs) and `restart` (the station's unit). Nothing else the file says is used. The answer goes to
+`result.xml` in the same folder (state `working`, then `done` or `error`), written through the open folder and never
+through a link the station's user may have put there, for the station to show as the state of its request.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from .. import config, hostlayout, logging_cfg
+from ..profiles import statexml
+from . import pair_apply
+
+log = logging.getLogger("intake-station")
+MAX_BYTES = 4096                    # a request is a few lines; anything larger is not one
+REQUEST_FILE = "request.xml"        # the name ota.py writes and the path unit watches
+RESULT_FILE = "result.xml"          # the answer the station reads
+ACTIONS = ("update", "restart")     # what a request may ask for
+
+
+def ota_dir() -> Path:
+    """`station-ota/` in the station's own state folder (systemd's StateDirectory, owned by its service user)."""
+    return Path(os.environ.get("STATE_DIRECTORY", hostlayout.STATION_STATE).split(":")[0]) / "station-ota"
+
+
+def _run(cmd: list[str]) -> int:
+    return subprocess.run(cmd, check=False).returncode
+
+
+def read_request(path: Path) -> dict:
+    """The checked request: {"action": "update"|"restart"}. The file is removed in every case. Raises
+    FileNotFoundError when there is none, pair_apply.DropError for one that is not a plain request."""
+    dfd = pair_apply._open_folder(path)
+    name = path.name if dfd is not None else str(path)
+    try:
+        try:
+            fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+                         **({"dir_fd": dfd} if dfd is not None else {}))
+        except FileNotFoundError:
+            raise
+        except OSError as e:
+            pair_apply._remove(name, dfd)
+            raise pair_apply.DropError(f"cannot open the request safely ({type(e).__name__})") from None
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > MAX_BYTES:
+                raise pair_apply.DropError("the request is not a plain file of at most 4 KiB")
+            raw = os.read(fd, MAX_BYTES + 1)
+        finally:
+            os.close(fd)
+            pair_apply._remove(name, dfd)
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+    try:
+        d = statexml.loads(raw, "request")
+    except statexml.StateXmlError:
+        raise pair_apply.DropError("the request is not XML of the expected form") from None
+    action = d.get("action")
+    if not isinstance(action, str) or action not in ACTIONS:
+        raise pair_apply.DropError("the request asks for something other than an update or a restart")
+    if d.get("target_version") is not None:
+        raise pair_apply.DropError("target_version pinning is not supported")
+    return {"action": action}
+
+
+def write_result(folder: Path, action: str | None, state: str, error: str | None = None) -> None:
+    """Put the answer in `folder`/result.xml, replacing any file there (a link too, which is not followed). A folder
+    that cannot be opened safely gets none."""
+    data = statexml.dumps("result", {"action": action, "state": state, "error": error, "finished_at": time.time()})
+    try:
+        dfd = pair_apply._open_folder(folder / RESULT_FILE)
+    except (OSError, pair_apply.DropError):
+        log.error("station ota: the answer could not be written (the folder is not safe)")
+        return
+    tmp = RESULT_FILE + ".tmp"
+    try:
+        if dfd is None:                     # no directory descriptors (the tests on Windows): plain paths
+            (folder / tmp).write_bytes(data)
+            os.replace(folder / tmp, folder / RESULT_FILE)
+            return
+        pair_apply._remove(tmp, dfd)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.rename(tmp, RESULT_FILE, src_dir_fd=dfd, dst_dir_fd=dfd)       # a link in the way is replaced, not followed
+    except OSError as e:
+        log.error("station ota: the answer could not be written (%s)", type(e).__name__)
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+
+
+def _do(action: str) -> str | None:
+    """Do what was asked; None when it went well, else why not."""
+    if action == "restart":
+        rc = _run(["systemctl", "restart", hostlayout.STATION_UNIT])
+        return None if rc == 0 else f"systemctl restart exited with code {rc}"
+    from .. import updates
+    rc = updates.update(config.load())
+    return None if rc == 0 else f"update exited with code {rc}"
+
+
+def main() -> int:
+    try:
+        cfg = config.load()
+    except (OSError, ValueError):
+        cfg = {}
+    logging_cfg.configure(cfg, logger_name="intake-station")
+    folder = ota_dir()
+    try:
+        req = read_request(folder / REQUEST_FILE)
+    except FileNotFoundError:
+        return 0
+    except pair_apply.DropError as e:
+        log.error("station ota request not done: %s", e)
+        write_result(folder, None, "error", str(e))
+        return 1
+    except OSError as e:
+        log.error("station ota request not done: the folder could not be read (%s)", type(e).__name__)
+        return 1
+    action = req["action"]
+    write_result(folder, action, "working")
+    try:
+        why = _do(action)
+    except Exception as e:  # noqa: BLE001 - whatever the update raised is the answer, never a crash with no result
+        log.exception("station ota %s failed", action)
+        why = f"{type(e).__name__}: {e}"[:300]
+    if why is not None:
+        log.error("station ota %s failed: %s", action, why)
+        write_result(folder, action, "error", why)
+        return 1
+    log.info("station ota %s done", action)
+    write_result(folder, action, "done")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

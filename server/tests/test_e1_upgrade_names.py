@@ -60,7 +60,8 @@ SHIPPED = [n for n in V068 if n not in REMOVED]  # the v0.6.8 units this release
 # Units added after v0.6.8 (they have no old name to replace).
 ADDED = {"filament-kit-inventory.service", "filament-kit-moonraker-inventory.service", "filament-kit-egress.service", "filament-kit-egress.timer",
          "filament-kit-db-maint.service", "filament-kit-db-maint.timer",
-         "filament-kit-ldap-sync.service", "filament-kit-ldap-sync.timer"}
+         "filament-kit-ldap-sync.service", "filament-kit-ldap-sync.timer",
+         "filament-kit-station-ota.path", "filament-kit-station-ota.service"}
 
 
 def test_no_unit_is_renamed_or_dropped_so_the_upgrade_keeps_working():

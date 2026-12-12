@@ -204,6 +204,7 @@ def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
         "filament-kit-moonraker-inventory.service": "shares the native SQLite database and does not use Enterprise credentials",
         "filament-kit-inventory.service": "the native inventory service uses its own local SQLite database",
         "filament-kit-station-pair.service": "the station's pairing: no enterprise secret",
+        "filament-kit-station-ota.service": "the station's update or restart request (root): no enterprise secret",
         "filament-kit-station.service": "the station PC: no enterprise module",
         "filament-kit-update.service": "update (root): an apply it runs decrypts the credential with systemd-creds",
         "filament-kit-web.service": "the web unit: no enterprise secret (it reaches them through the kit API)",

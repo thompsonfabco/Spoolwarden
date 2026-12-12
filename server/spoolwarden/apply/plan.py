@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import config, modules, remote
+from .. import config, hostlayout, modules, remote
 from ..backup.policy import native_db
 from ..core.hooks import get_providers
 from ..inventory_backends import NATIVE_UNIT, NATIVE_URL
@@ -115,6 +115,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
             A("install_file", (DROPIN, station_dropin(cfg, addrs, subnets=subnets), "0644", "root:root")),
             A("install_unit", STATION_UNIT),
             *[A("install_unit", u) for u in _unit_files("filament-kit-station-pair.path")],
+            *[A("install_unit", u) for u in _unit_files(hostlayout.STATION_OTA_PATH)],
         ]
         st = config._merge(config.DEFAULTS["station"], cfg.get("station") or {})
         if st.get("speech") and st.get("tts") != "espeak":  # Piper and its voice (station.voice, else the default)
@@ -159,6 +160,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     if "station" in on:
         acts.append(A("enable", STATION_UNIT))
         acts.append(A("enable", "filament-kit-station-pair.path"))
+        acts.append(A("enable", hostlayout.STATION_OTA_PATH))
     if rs:  # last, so the rules are the final thing on screen before the closing line
         acts.append(A("remote_print", (rs["hostname"], rs["route"], rs["window"] or "", tuple(rs["lan"]))))
     if "library" in on and _library_missing():

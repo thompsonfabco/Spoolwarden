@@ -24,6 +24,9 @@ WEB_UNIT = "filament-kit-web.service"            # the web unit
 STATION_UNIT = "filament-kit-station.service"    # the Weigh Station
 STATION_PAIR_UNIT = "filament-kit-station-pair.service"      # applies a station pairing
 STATION_PAIR_PATH = "filament-kit-station-pair.path"         # starts the pairing unit when the pairing file appears
+STATION_STATE = "/var/lib/filament-kit-station"            # the station's own state folder (its StateDirectory)
+STATION_OTA_UNIT = "filament-kit-station-ota.service"        # does the update or restart the station asked for
+STATION_OTA_PATH = "filament-kit-station-ota.path"           # starts that unit when the station's request file appears
 INVENTORY_UNIT = "filament-kit-inventory.service"            # the native inventory service
 MOONRAKER_INVENTORY_UNIT = "filament-kit-moonraker-inventory.service"    # the inventory service fed by Moonraker
 BACKUP_UNIT = "filament-kit-backup.service"      # scheduled backup
@@ -44,7 +47,7 @@ SETUP_SOCKET_UNIT = "filament-kit-setup.socket"  # the setup helper's socket
 SETUP_TEMPLATE_UNIT = "filament-kit-setup@.service"          # the setup helper, one instance per connection
 SETUP_JOB_TEMPLATE_UNIT = "filament-kit-setup-job@.service"  # a setup job, one instance per job name
 UNIT_FILES = (                                   # every unit file the install ships, in install/systemd/
-    HUB_UNIT, WEB_UNIT, STATION_UNIT, STATION_PAIR_UNIT, STATION_PAIR_PATH, INVENTORY_UNIT, MOONRAKER_INVENTORY_UNIT,
+    HUB_UNIT, WEB_UNIT, STATION_UNIT, STATION_PAIR_UNIT, STATION_PAIR_PATH, STATION_OTA_UNIT, STATION_OTA_PATH, INVENTORY_UNIT, MOONRAKER_INVENTORY_UNIT,
     BACKUP_UNIT, BACKUP_TIMER, BUILD_UNIT, BUILD_PATH, DB_MAINT_UNIT, DB_MAINT_TIMER, EGRESS_UNIT, EGRESS_TIMER,
     LDAP_SYNC_UNIT, LDAP_SYNC_TIMER, LIBRARY_UNIT, LIBRARY_TIMER, UPDATE_UNIT, UPDATE_TIMER, SETUP_SOCKET_UNIT,
     SETUP_TEMPLATE_UNIT, SETUP_JOB_TEMPLATE_UNIT,

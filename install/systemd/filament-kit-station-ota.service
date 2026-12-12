@@ -1,0 +1,13 @@
+[Unit]
+Description=Spoolwarden Weigh Station: do the update or restart the station asked for
+# Root: the station's user cannot restart its own unit or install a release. It reads the request file without
+# following links, does only an update or a restart (nothing else the file says), and writes the answer to result.xml.
+
+[Service]
+Type=oneshot
+ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.station.ota_apply
+# an update downloads and installs a release; a restart is a few seconds
+TimeoutStartSec=1800
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes

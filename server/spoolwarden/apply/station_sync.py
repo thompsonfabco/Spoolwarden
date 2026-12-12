@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from .. import config, demo, envnames, hubport, modules, remote
+from .. import config, demo, envnames, hostlayout, hubport, modules, remote
 from ..core.constants import FileMode
 from ..modules import ModuleError
 from ..station import voice
@@ -157,6 +157,7 @@ def station_dropin(cfg: dict, addresses: list[str], *, subnets: Callable[[], lis
            f"STATION_PAGE_FROM={st['page_from']}",
            f"STATION_PAGE_RANGES={' '.join(ranges)}",
            f"STATION_PORT={int(st['port'])}",
+           f"SPOOLWARDEN_STATE={hostlayout.STATION_STATE}",     # where it leaves its update and restart requests for root
            f"NFC_DEVICE={st['nfc_device']}",
            f"STATION_BEEP={1 if st['beep'] else 0}",
            f"STATION_SPEECH={1 if st['speech'] else 0}",

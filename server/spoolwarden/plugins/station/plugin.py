@@ -18,7 +18,7 @@ PLUGIN = HubPlugin(
         name="station",
         title="Weigh Station",
         description="USB scale and PN532 reader, read-only HTTP",
-        units=("filament-kit-station.service", "filament-kit-station-pair.path"),
+        units=("filament-kit-station.service", "filament-kit-station-pair.path", "filament-kit-station-ota.path"),
         apt=("alsa-utils", "libnss-mdns"),
         apt_lean=("espeak-ng", "ffmpeg"),
         opt_in=False,
@@ -35,7 +35,7 @@ PLUGIN = HubPlugin(
     apply_hooks=(
         ApplyHookSpec(
             name="station",
-            units=("filament-kit-station.service", "filament-kit-station-pair.path"),
+            units=("filament-kit-station.service", "filament-kit-station-pair.path", "filament-kit-station-ota.path"),
             apt=("alsa-utils", "libnss-mdns"),
             apt_lean=("espeak-ng", "ffmpeg"),
         ),

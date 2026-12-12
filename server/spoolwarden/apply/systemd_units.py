@@ -64,6 +64,8 @@ _COMPANION = {
     "filament-kit-ldap-sync.timer": "filament-kit-ldap-sync.service",
     # reverse pairing: the root side that saves a pairing the station received
     "filament-kit-station-pair.path": "filament-kit-station-pair.service",
+    # the station's remote update and restart: the root side that does what the station asked for
+    hostlayout.STATION_OTA_PATH: hostlayout.STATION_OTA_UNIT,
     # the setup page's root helper: one instance per request, and the page's background jobs
     "filament-kit-setup.socket": ("filament-kit-setup@.service", "filament-kit-setup-job@.service"),
 }
