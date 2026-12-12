@@ -5,7 +5,7 @@ from spoolwarden import reader_api as reader
 
 
 class _ReaderKit:
-    """One reader's view of the kit API: every call it makes is logged with the reader id."""
+    """One reader's view of the Hub API: every call it makes is logged with the reader id."""
 
     def __init__(self, kit, reader_id):
         self.kit, self.reader_id = kit, reader_id
@@ -20,7 +20,7 @@ class _ReaderKit:
 
 
 class _Kit:
-    """The web unit's kit API: plain calls carry the web role, for_reader() calls carry the reader role."""
+    """The web unit's Hub API: plain calls carry the web role, for_reader() calls carry the reader role."""
 
     def __init__(self):
         self.calls = []   # (method, path, reader id or "" for the web role)
