@@ -10,6 +10,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any, Callable
@@ -86,6 +87,13 @@ def _parse_date(raw: Any) -> str:
     return s
 
 
+def _finite(val: float, what: str, idx: int) -> float:
+    """Return `val` or refuse the row when it is NaN or infinite (those cannot be stored as JSON)."""
+    if not math.isfinite(val):
+        raise OrderImportError(f"Row {idx}: invalid {what}", code="invalid_row")
+    return val
+
+
 def _parse_weight_g(row: dict[str, Any], idx: int) -> float | None:
     raw_kg = _pick(row, "weight_kg")
     if raw_kg is not None:
@@ -93,7 +101,7 @@ def _parse_weight_g(row: dict[str, Any], idx: int) -> float | None:
             val = float(str(raw_kg).strip())
         except ValueError as e:
             raise OrderImportError(f"Row {idx}: invalid weight_kg {raw_kg!r}", code="invalid_row") from e
-        if val <= 0:
+        if not _finite(val, "weight_kg", idx) > 0:
             raise OrderImportError(f"Row {idx}: weight_kg must be positive", code="invalid_row")
         return round(val * 1000.0, 2)
 
@@ -115,7 +123,7 @@ def _parse_weight_g(row: dict[str, Any], idx: int) -> float | None:
                 val = float(s)
         except ValueError as e:
             raise OrderImportError(f"Row {idx}: invalid weight_g {raw_g!r}", code="invalid_row") from e
-    if val <= 0:
+    if not _finite(val, "weight_g", idx) > 0:
         raise OrderImportError(f"Row {idx}: weight_g must be positive", code="invalid_row")
     return round(val, 2)
 
@@ -141,7 +149,7 @@ def _parse_price_and_currency(row: dict[str, Any], idx: int) -> tuple[float | No
             price = float(s)
         except ValueError as e:
             raise OrderImportError(f"Row {idx}: invalid price {raw_price!r}", code="invalid_row") from e
-    if price < 0:
+    if _finite(price, "price", idx) < 0:
         raise OrderImportError(f"Row {idx}: price cannot be negative", code="invalid_row")
     if not currency:
         currency = "USD"
@@ -156,7 +164,7 @@ def _parse_qty(raw: Any, idx: int) -> int:
     else:
         try:
             qty = int(float(str(raw).strip()))
-        except ValueError as e:
+        except (ValueError, OverflowError) as e:
             raise OrderImportError(f"Row {idx}: invalid qty {raw!r}", code="invalid_row") from e
     if qty < 1:
         raise OrderImportError(f"Row {idx}: qty must be at least 1", code="invalid_row")
@@ -379,7 +387,7 @@ def summarize_orders(orders: list[dict[str, Any]] | None = None) -> dict[str, An
     by_currency: dict[str, float] = {}
     for o in items:
         price = o.get("price")
-        if isinstance(price, (int, float)) and not isinstance(price, bool) and price > 0:
+        if isinstance(price, (int, float)) and not isinstance(price, bool) and math.isfinite(price) and price > 0:
             curr = str(o.get("currency") or "USD").strip() or "USD"
             qty = int(o.get("qty") or 1)
             by_currency[curr] = round(by_currency.get(curr, 0.0) + float(price) * qty, 2)
