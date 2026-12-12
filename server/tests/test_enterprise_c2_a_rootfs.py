@@ -848,11 +848,8 @@ def _root_env(kit, monkeypatch):
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
     config.save({"modules": {"enterprise": True, "server": True}})
     setup_code.write("13572468")
-    try:
-        users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
-        users.create_user("op_u", "operator", password="Op-long-pass-4421")
-    except Exception:  # noqa: BLE001 - root-only testenv run may have no throwaway PG cluster attached
-        pass
+    users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
+    users.create_user("op_u", "operator", password="Op-long-pass-4421")
 
 
 PW = "Brand-new-pass-8812"
@@ -895,8 +892,8 @@ def _drive_root_cli(monkeypatch) -> list:
     for argv in ROOT_CLI:
         try:
             rcs.append((argv, cli.main(list(argv))))
-        except BaseException as e:  # noqa: BLE001 - only the file events matter here
-            rcs.append((argv, type(e).__name__))
+        except SystemExit as e:       # a command that ends the process (a refused argument) is an outcome, not a crash
+            rcs.append((argv, f"exit {e.code}"))
     return rcs
 
 
@@ -923,7 +920,7 @@ def test_p1_the_drive_covers_every_enterprise_subcommand_and_helper_op():
 
 
 @pytest.mark.parametrize("who", WHO)
-def test_p1_root_commands_and_helper_ops_touch_service_folders_only_through_the_wrappers(kit, monkeypatch, who):
+def test_p1_root_commands_and_helper_ops_touch_service_folders_only_through_the_wrappers(kit, pg_store, monkeypatch, who):
     """E16: every root CLI subcommand and helper op the tests can drive, with the audit hook armed: no file event on a
     service-writable folder outside safe_fs/nofollow."""
     _root_env(kit, monkeypatch)
@@ -985,7 +982,7 @@ def _drive_apply_and_pairing(kit, monkeypatch) -> list:
 
 
 @pytest.mark.parametrize("who", WHO)
-def test_p1_modules_apply_steps_and_pairing_touch_service_folders_only_through_the_wrappers(kit, monkeypatch, who):
+def test_p1_modules_apply_steps_and_pairing_touch_service_folders_only_through_the_wrappers(kit, pg_store, monkeypatch, who):
     """E16 / a-R03: the apply steps and the pairing commands, as root, with the audit hook armed."""
     _root_env(kit, monkeypatch)
     (kit / "state" / "devices.json").write_text('[{"id": "d1", "token_sha256": "' + "0" * 64 + '"}]\n')
@@ -998,7 +995,7 @@ def test_p1_modules_apply_steps_and_pairing_touch_service_folders_only_through_t
         f"  {e} {p}  <- {m}" for e, p, m in sorted(set(hits)))
 
 
-def test_p1_the_drive_catches_pairing_reading_by_path_as_root(kit, monkeypatch):
+def test_p1_the_drive_catches_pairing_reading_by_path_as_root(kit, pg_store, monkeypatch):
     """The refuter's m2: pairing._refuse_links with no anchored branch opens devices.json and the pending files by
     path (the form 5a04da7e6 kept for a process that is not root). The apply drive with the hook must catch it: it
     did not reach pairing before a-R03."""
