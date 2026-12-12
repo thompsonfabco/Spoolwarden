@@ -603,6 +603,11 @@ def test_provider_lockout_through_the_engine(env, monkeypatch, provider_id):
         assert counted() == 0 and attempt(True).state == "COMPLETE", provider_id
         return
     assert counted() >= 3, (provider_id, counted())
+    if "second" in p.roles and "first" not in p.roles:
+        # the lock refuses the account at the password step, before any second factor is checked; a refusal that
+        # came later (a TOTP code already spent is refused as a replay) would hide a lock that does not hold
+        step1 = signin.begin("password", {"username": user["username"], "password": pw}, ctx)
+        assert step1.state == "REFUSED" and step1.http_status in (401, 429), (provider_id, step1)
     after = attempt(True)
     assert after.state == "REFUSED" and after.http_status in (401, 429), (provider_id, after)
 
