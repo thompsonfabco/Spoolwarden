@@ -34,6 +34,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
 from typing import Callable
 
@@ -574,6 +575,11 @@ class MjpegSource:
 SOI, EOI = b"\xff\xd8", b"\xff\xd9"     # JPEG start / end of image
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):
+        return None     # the 3xx then reaches the reader as an HTTPError (an OSError): the stream retries later
+
+
 class HttpMjpegSource:
     """A Klipper printer's webcam: reads Moonraker's MJPEG stream URL (multipart/x-mixed-replace, e.g. crowsnest /
     ustreamer at /webcam/?action=stream) in a thread and keeps the latest whole JPEG; reconnects with backoff. Same
@@ -625,12 +631,12 @@ class HttpMjpegSource:
             return self.seq, self._frame
 
     def _run(self) -> None:
-        import urllib.request
+        opener = urllib.request.build_opener(_NoRedirect)     # the Hub reads the address it was given, never a redirect's
         delay = BACKOFF[0]
         while not self._stop.is_set():
             try:
                 req = urllib.request.Request(self.url, headers={"User-Agent": "spoolwarden"})
-                with urllib.request.urlopen(req, timeout=10) as r:
+                with opener.open(req, timeout=10) as r:
                     with self._lock:
                         self._resp = r
                     buf = b""
