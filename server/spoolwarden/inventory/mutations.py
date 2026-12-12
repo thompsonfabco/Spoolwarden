@@ -1,6 +1,7 @@
 """Inventory mutations: add spools, link NFC tags, open, update, return, and rename locations."""
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import re
@@ -467,11 +468,22 @@ def update_spool(sm: Spoolman | InventoryProvider, spool_id: int, *, gross: floa
     the storage locations is refused, `field` "home"). With
     `locations` (the web app's list), a location outside it is refused; the app's route passes none and takes any.
     With `rules` (the storage list), the name of an Individual containers location means its lowest free container."""
-    with _spool_lock(spool_id):
+    if location is None and home is None:
+        guard = _spool_lock(spool_id)                       # a weight or archive edit takes no place from anyone
+    else:
+        guard = _placing_guard(spool_id)                    # a move reads the places in use: no add or move meanwhile
+    with guard:
         return _update_spool_locked(
             sm, spool_id, gross=gross, remaining=remaining, location=location,
             empty=empty, dry=dry, locations=locations, rules=rules, home=home,
         )
+
+
+@contextlib.contextmanager
+def _placing_guard(spool_id):
+    """`_LOCK` (the one adds and loads place under), then the spool's own lock, as `return_spool` takes them."""
+    with event_sink.held(), _LOCK, _spool_lock(spool_id):
+        yield
 
 
 def _update_spool_locked(sm: Spoolman | InventoryProvider, spool_id: int, *, gross: float | None = None, remaining: float | None = None,
@@ -635,9 +647,15 @@ def edit_spool(sm: Spoolman | InventoryProvider, spool_id: int, *, auto_location
     after it when `dry`), `view` (the same in spool_view's shape), `before` (spool_view of it as it was) and `dry`.
     `auto_location` true with no `location` places the spool by the storage rule (`rules`), and the answer says
     `placed_by` and `placed_text` as an add without a location does; a given location wins, false is ignored."""
+    placing = auto_location is True and kw.get("location") is None
+    with _LOCK if placing else contextlib.nullcontext():     # the place is chosen and written under one lock
+        return _edit_spool(sm, spool_id, placing, **kw)
+
+
+def _edit_spool(sm: Spoolman | InventoryProvider, spool_id: int, placing: bool, **kw) -> dict:
     before = inventory_provider(sm).get_spool(spool_id)
     placed = None
-    if auto_location is True and kw.get("location") is None:
+    if placing:
         loc, why = _pkg_fn("auto_place", auto_place)(sm, before, kw.get("rules"))
         kw["location"] = loc
         placed = {"placed_by": why, "placed_text": PLACED_BY.get(why, why).format(material=(before.get("filament") or {}).get("material") or "")}
