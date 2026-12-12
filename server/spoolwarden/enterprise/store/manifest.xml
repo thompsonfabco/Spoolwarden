@@ -1185,6 +1185,10 @@
     <function schema="ctx" name="production_rule_get" args="uuid,text" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
     <function schema="ctx" name="production_recompute_policy_snapshot" args="text" owner="sw_ctx" execute="sw_service_w"/>
     <function schema="ctx" name="production_active_held_reservations" args="" owner="sw_ctx" execute="sw_service_w"/>
+    <!-- 0034 wave 2: paged held reads, gateway client status and endpoint list -->
+    <function schema="ctx" name="production_active_held_reservations" args="uuid,integer" owner="sw_ctx" execute="sw_service_w"/>
+    <function schema="ctx" name="production_gateway_status_context" args="uuid" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_gateway_client_endpoints" args="integer,integer" owner="sw_ctx" execute="sw_service_r sw_web_r"/>
     <function schema="ctx" name="production_latest_writer_confirmed_link" args="uuid,text" owner="sw_ctx" execute="sw_service_w"/>
     <function schema="ctx" name="production_assignment_candidates_snapshot" args="uuid" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
     <function schema="ctx" name="production_pool_status" args="uuid" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
