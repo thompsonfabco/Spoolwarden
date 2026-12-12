@@ -81,6 +81,18 @@ def _store_reply_events(reply):
     return helper.tx.store_reply_events(reply)
 
 
+def enterprise_restricted(multiuser: bool, rbac_on: bool, pub_user: dict | None) -> bool:
+    """Whether the Hub state reply is the held-back one: under multi-user login, the sign-in page (no user), a session
+    with a restriction, a password change or a factor enrolment to do, or (RBAC off) a user who is no administrator."""
+    return bool(multiuser) and (
+        pub_user is None
+        or bool(tuple(pub_user.get("restrictions") or ()))
+        or bool(pub_user.get("must_change_password"))
+        or bool(pub_user.get("mfa_enroll_required"))
+        or (not rbac_on and (pub_user.get("role") or "").strip().lower() != "administrator")
+    )
+
+
 class SetupPage:
     def __init__(
         self,
@@ -916,22 +928,15 @@ class SetupPage:
         multiuser = ent_on and bool(toggles.get("multiuser_login"))
         rbac_on = ent_on and bool(toggles.get("rbac"))
         pub_user = {k: v for k, v in user.items() if k != "_session"} if isinstance(user, dict) else None
-        restrictions = tuple(pub_user.get("restrictions") or ()) if pub_user is not None else ()
-        enterprise_restricted = multiuser and (
-            pub_user is None
-            or bool(restrictions)
-            or bool(pub_user.get("must_change_password"))
-            or bool(pub_user.get("mfa_enroll_required"))
-            or (not rbac_on and (pub_user.get("role") or "").strip().lower() != "administrator")
-        )
-        if enterprise_restricted:
+        restricted = enterprise_restricted(multiuser, rbac_on, pub_user)
+        if restricted:
             unlocked = False
         permissions = None
         if rbac_on and pub_user is not None:
             role_id = pub_user.get("role") or ""
             permissions = rbac.effective_permissions(role_id) if role_id else pub_user.get("permissions")
         printers_unlocked = unlocked
-        if enterprise_restricted:
+        if restricted:
             readers, readers_error = [], None
             devices = []
             public_url = ""
@@ -966,6 +971,7 @@ class SetupPage:
             "enterprise": {
                 "enabled": ent_on,
                 "login_required": multiuser and pub_user is None,
+                "restricted": restricted,
                 "rbac": rbac_on,
                 "saml_sso": bool(toggles.get("saml_sso")),
                 "oidc_sso": bool(toggles.get("oidc_sso")),
@@ -990,8 +996,8 @@ class SetupPage:
                 }
                 for n, m in modules.MODULES.items()
             ],
-            "anthropic": {"set": False if enterprise_restricted else _present(cli.KEY_FILE), "ai_intake": "ai_intake" in on},
-            "passphrase": {"set": False if enterprise_restricted else _present(cli.WEB_PASSPHRASE), "web": "web" in on},
+            "anthropic": {"set": False if restricted else _present(cli.KEY_FILE), "ai_intake": "ai_intake" in on},
+            "passphrase": {"set": False if restricted else _present(cli.WEB_PASSPHRASE), "web": "web" in on},
             "reader_install_pending": getting_started.reader_install_pending(cfg),
             "history": self.history,
             "local_intake_token": {"set": _present("local_intake_token"), "on": "local_intake" in on},
@@ -1011,7 +1017,7 @@ class SetupPage:
             "station": {"url": station_url},
             "apply": jobs.view(0, with_text=False),
             "backup": {"last": backup_last},
-            "cloud_reads": {"used": 0, "limit": 0} if enterprise_restricted else {"used": cli._reads_today(), "limit": cfg["reads_per_day"]},
+            "cloud_reads": {"used": 0, "limit": 0} if restricted else {"used": cli._reads_today(), "limit": cfg["reads_per_day"]},
         }
 
     def _device_rows(self, cfg: dict) -> list[dict]:
@@ -1033,6 +1039,11 @@ class SetupPage:
     def _state(self, *, unlocked: bool = True, user: dict | None = None) -> dict:
         from ..setup_console import summaries
         out = self._state_body(unlocked=unlocked, user=user)
+        if (out.get("enterprise") or {}).get("restricted"):
+            # the held-back reply (sign-in page, restricted session) shows no live line: the Recent one is the newest
+            # intake record's spool id and time, the others count printers, devices and checks
+            out["summaries"] = dict.fromkeys(summaries.SECTIONS)
+            return out
         out["summaries"] = summaries.build(out, getattr(self, "overview_cache", None) and self.overview_cache.value)
         return out
 
