@@ -687,6 +687,23 @@ def _swap_in_archive(
     return swapped, db_target, [p for p in (db_old, meta_old) if p is not None], ent_dump
 
 
+def _keep_enterprise_dump(dump: Path) -> Path | None:
+    """The backup's Enterprise database dump copied into the root-only backups folder (it is in the restore's scratch,
+    which is removed when the restore ends); its path, or None when it could not be copied."""
+    kept = backups_dir() / f"enterprise-restore-{time.strftime('%Y%m%d-%H%M%S')}.dump"
+    try:
+        bio.make_dirs(kept.parent, 0o700)
+        fd = bio.open_read(dump)
+        try:
+            bio.pin_copy(fd, kept)
+        finally:
+            bio.close(fd)
+    except OSError as e:
+        log.warning("restore: the Enterprise database dump could not be kept (%s)", e)
+        return None
+    return kept
+
+
 def _finish_enterprise_and_services(
     m: Manifest, ent_dump: Path | None, audit_before: dict | None,
     rc: int, run: Callable[[list[str]], int], out,
@@ -716,6 +733,17 @@ def _finish_enterprise_and_services(
             run(["systemctl", "start", *hub_start_units])
     elif ent_dump is not None:
         _audit_restore(audit_before)
+        if rc != 0:
+            # The apply failed, so the database step did not run: its dump is in scratch that the restore removes. It
+            # is kept, and no service is restarted over a database that is not the backup's.
+            kept = _keep_enterprise_dump(ent_dump)
+            if kept is not None:
+                out(f"The Enterprise database of the backup was not restored; its dump is kept in {kept}. Once the "
+                    f"features are set up, restore it with: sudo spoolwarden enterprise db restore {kept}")
+            else:
+                out("The Enterprise database of the backup was not restored, and its dump could not be kept. The "
+                    "Enterprise database was not changed: restore it from the backup again once the features are set up.")
+            return True
     if not _no_systemd():
         from .. import apply
         services = sorted({

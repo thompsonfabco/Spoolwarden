@@ -74,3 +74,25 @@ def test_x0033_a_status_that_answers_ends_the_restore_with_its_line(kit, capsys)
     _wipe_and_change(kit)
     assert backup.restore(z, yes=True, run=Units()) == 0
     assert capsys.readouterr().out.rstrip().endswith("Restored. The Hub is back.")
+
+
+def test_x0037_a_failed_apply_keeps_the_enterprise_dump_and_restarts_nothing(kit, systemd, tmp_path, monkeypatch):  # noqa: F811
+    flow = backup.restore_flow
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    dump = scratch / "spoolwarden.dump"
+    dump.write_bytes(b"PGDMP the backup's database")
+    monkeypatch.setattr(flow, "_modules_here", lambda: ["server", "enterprise"])
+    monkeypatch.setattr(flow, "_audit_restore", lambda before: None)
+    monkeypatch.setattr(flow.bio, "enterprise_restore", lambda path: pytest.fail("the database step ran"))
+    backup.backups_dir().mkdir(mode=0o700, exist_ok=True)      # the installer makes it
+    said, run = [], Units()
+
+    class M:
+        modules = ("server", "enterprise")      # the backup's features
+
+    assert flow._finish_enterprise_and_services(M(), dump, None, 1, run, said.append) is True
+    kept = [p for p in backup.backups_dir().iterdir() if p.name.endswith(".dump")]
+    assert len(kept) == 1 and kept[0].read_bytes() == dump.read_bytes()
+    assert f"enterprise db restore {kept[0]}" in " ".join(said)
+    assert not any(c[:2] == ["systemctl", "try-restart"] for c in run.cmds)
