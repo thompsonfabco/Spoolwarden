@@ -194,6 +194,9 @@ def retain_receipt(tx,receipt_id,*,prune=False):
     return tx.cur.fetchone()[0]
 
 
+RECEIPT_RETENTION_BATCH = 1000  # Receipts archived (and archives pruned) per hourly tick, one short transaction each.
+
+
 def retention_tick():
     from .... import config, demo
     from ....plugins.print_management import service
@@ -201,6 +204,9 @@ def retention_tick():
     if demo.is_on() or config.load().get("print_management",{}).get("profile","manual_core")!="manual_core":
         return
     service.require_capability("core",during_drain=True)
+    # Each call handles the oldest due row; keep calling until nothing is due so the backlog cannot grow.
     for prune in (False,True):
-        with store.get("service").write.task("production_receipt_retention") as tx:
-            retain_receipt(tx,None,prune=prune)
+        for _ in range(RECEIPT_RETENTION_BATCH):
+            with store.get("service").write.task("production_receipt_retention") as tx:
+                if retain_receipt(tx,None,prune=prune).get("outcome") not in ("archived","pruned"):
+                    break

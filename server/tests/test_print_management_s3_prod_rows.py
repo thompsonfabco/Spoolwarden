@@ -159,3 +159,49 @@ def test_x0259_a_native_put_upload_has_the_submit_permission():
     assert permissions.route_permission("PUT", path) == ("production.gateway.submit", 2)
     assert permissions.route_permission("POST", path) == ("production.gateway.submit", 2)
     assert permissions.route_permission("PUT", "/fleet") == ("production.unknown", 2)  # other PUTs stay unknown
+
+
+def _retention_fakes(monkeypatch, backlog):
+    """Patch the retention tick's storage so each call archives or prunes one queued receipt."""
+    from spoolwarden import config, demo
+    from spoolwarden.enterprise import store
+    from spoolwarden.enterprise.store.repos import production_jobs
+
+    queues = {False: list(backlog), True: list(backlog)}
+    transactions = []
+
+    def retain(_tx, receipt, *, prune=False):
+        assert receipt is None
+        if not queues[prune]:
+            return {"outcome": "not_found"}
+        return {"outcome": "pruned" if prune else "archived", "receipt_id": queues[prune].pop(0)}
+
+    @contextlib.contextmanager
+    def task(name):
+        assert name == "production_receipt_retention"
+        transactions.append(name)
+        yield SimpleNamespace()
+
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+    monkeypatch.setattr(config, "load", lambda: {"print_management": {"profile": "manual_core"}})
+    monkeypatch.setattr(service, "require_capability", lambda *_a, **_kw: {})
+    monkeypatch.setattr(store, "get", lambda _name: SimpleNamespace(write=SimpleNamespace(task=task)))
+    monkeypatch.setattr(production_jobs, "retain_receipt", retain)
+    return production_jobs, queues, transactions
+
+
+def test_x0321_one_retention_tick_clears_a_backlog_of_receipts(monkeypatch):
+    production_jobs, queues, transactions = _retention_fakes(monkeypatch, [str(uuid4()) for _ in range(40)])
+    production_jobs.retention_tick()
+    assert queues == {False: [], True: []}
+    assert len(transactions) == 2 * 40 + 2  # one short transaction per receipt, plus the empty read of each phase
+
+
+def test_x0321_one_retention_tick_is_bounded(monkeypatch):
+    from spoolwarden.enterprise.store.repos import production_jobs
+
+    cap = getattr(production_jobs, "RECEIPT_RETENTION_BATCH", 1)
+    production_jobs, queues, _ = _retention_fakes(monkeypatch, list(range(cap + 7)))
+    production_jobs.retention_tick()
+    assert cap >= 100  # an hourly tick keeps up with far more than a day's worth of receipts
+    assert len(queues[False]) == len(queues[True]) == 7
