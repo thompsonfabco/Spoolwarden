@@ -13,6 +13,12 @@ def page(tx, offset, limit):
              "revision": row[4], "enabled": row[5] == "enabled", "reviewed": row[5] in ("disabled", "enabled")} for row in tx.cur.fetchall()]
 
 
+def client_page(tx, offset, limit):
+    """The endpoints a bound service account may use, in the shape page() answers for a user."""
+    tx.cur.execute("SELECT ctx.production_gateway_client_endpoints(%s::integer, %s::integer)", (offset, limit))
+    return tx.cur.fetchone()[0]
+
+
 def review(tx, kind, target):
     tx.cur.execute("SELECT ctx.production_endpoint_review(%s,%s)", (kind, target))
     return tx.cur.fetchone()[0]

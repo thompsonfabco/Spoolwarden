@@ -7,6 +7,7 @@ from ... import http_body, modules
 from ...enterprise import store
 from ...enterprise.store.repos import production_endpoints
 from . import service
+from .companion import auth as companion_auth
 from .private_api import _proof, _reply, _scoped
 
 
@@ -60,8 +61,34 @@ def _configure(request, proof, body):
     return _reply({"id": str(eid), "revision": new_revision, "enabled": False}, 200 if endpoint_id else 201)
 
 
+def _client_page(request, offset, limit):
+    """The endpoints a bound service account (a native slicer or companion agent) may use, or None."""
+    client = companion_auth.proof(request)
+    if client is None or client.principal_kind != "service_account":
+        return None
+    service.require_capability("core", during_drain=True)
+    with store.get("service").read.service_account(client.token_hash, client.client_ip, consistency="fresh") as (tx, row):
+        if not row or row.service_account_id != client.principal_id:
+            raise store.PermissionDenied("service account unavailable")
+        return production_endpoints.client_page(tx, offset, limit)
+
+
 async def _handle(request):
     proof = _proof(request)
+    if proof is None and request.method in ("GET", "HEAD"):
+        try:
+            offset, limit = int(request.query_params.get("offset", 0)), int(request.query_params.get("limit", 50))
+            if not 0 <= offset <= 1000000 or not 1 <= limit <= 100:
+                raise ValueError
+            rows = await run_in_threadpool(_client_page, request, offset, limit)
+        except ValueError:
+            return _reply({"error": "invalid_request"}, 422)
+        except store.PermissionDenied:
+            return _reply({"error": "forbidden"}, 403)
+        except modules.ModuleError:
+            return _reply({"error": "unavailable"}, 503)
+        if rows is not None:
+            return _reply({"endpoints": rows})
     if proof is None:
         return _reply({"error": "unauthorized"}, 401)
     try:

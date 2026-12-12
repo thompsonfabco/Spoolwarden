@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+from typing import NamedTuple
 from uuid import UUID
 
 from starlette.concurrency import run_in_threadpool
@@ -16,13 +17,75 @@ from ...enterprise.store.repos import production_gateway_status
 from . import gateway_status, pool_endpoints, service
 from .gateway.device_ui import render_device_status_html
 from .gateway_status import StatusBroker
-from .private_api import _proof, _reply
+from .companion import auth as companion_auth
+from .private_api import _proof as _user_proof, _reply
 
 
 log = logging.getLogger(__name__)  # Report stream closures without endpoint or user identifiers.
 
 
+class _Proof(NamedTuple):
+    """The caller's token proof: indexes as (token hash, subject id) like the user-only proof."""
+
+    token_hash: bytes  # SHA-256 digest of the presented token.
+    subject: str  # User id, or service account id for a gateway client.
+    kind: str = "user"  # Either "user" or "service_account".
+    client_ip: str | None = None  # Source address, checked against a service account's allowed networks.
+
+
+def _proof(request):
+    """A user session proof, or the proof of a bound service account (a native slicer or companion agent)."""
+    user = _user_proof(request)
+    if user is not None:
+        return _Proof(user[0], user[1])
+    client = companion_auth.proof(request)
+    if client is not None and client.principal_kind == "service_account":
+        return _Proof(client.token_hash, client.principal_id, "service_account", client.client_ip)
+    return None
+
+
+def _client_principal(proof):
+    return companion_auth.PrincipalProof(proof[0], "service_account", proof[1], None, proof.client_ip, False)
+
+
+def _authorized_client(proof, endpoint):
+    """Binding for a service account bound to this endpoint; None when it may not read it."""
+    service.require_capability("core", during_drain=True)
+
+    def read(tx, _actor):
+        context = production_gateway_status.status_context(tx, endpoint)
+        if context is None:
+            return None
+        return production_gateway_status.binding_from_context(endpoint, context, ("service_account", proof[1]))
+
+    try:
+        binding = companion_auth.scoped_tx(_client_principal(proof), action="production.gateway.status", min_level=1,
+                                           op="status", endpoint_id=str(endpoint), callback=read)
+    except store.PermissionDenied:
+        return None
+    return None if binding is None else (binding, None, None)
+
+
+def _active_attempt(proof, endpoint):
+    """The endpoint's active attempt as {attempt_id, attempt_revision, state}, or None."""
+    def read(tx, _actor=None):
+        context = production_gateway_status.status_context(tx, endpoint)
+        return context.get("attempt") if context else None
+
+    service.require_capability("core", during_drain=True)
+    try:
+        if proof.kind == "service_account":
+            return companion_auth.scoped_tx(_client_principal(proof), action="production.gateway.status", min_level=1,
+                                            op="status", endpoint_id=str(endpoint), callback=read)
+        with store.get("service").read.user(proof[0], consistency="fresh") as (tx, row):
+            return read(tx) if row and row.user_id == proof[1] and not row.restrictions else None
+    except store.PermissionDenied:
+        return None
+
+
 def _authorized(proof, endpoint, path):
+    if getattr(proof, "kind", "user") == "service_account":
+        return _authorized_client(proof, endpoint)
     service.require_capability("core", during_drain=True)
     pool_data = None
     physical_binding = None
@@ -187,7 +250,8 @@ async def handle(request):
     if path.endswith("/status"):
         if request.query_params:
             return _reply({"error": "invalid_request"}, 422)
-        return _reply({**frame, "cursor": _frame_cursor(broker, proof, binding, frame, pool_data)})
+        attempt = None if pool_data is not None else await run_in_threadpool(_active_attempt, proof, endpoint)
+        return _reply({**frame, "attempt": attempt, "cursor": _frame_cursor(broker, proof, binding, frame, pool_data)})
     previous = request.headers.get("last-event-id", request.query_params.get("cursor"))
     try:
         if set(request.query_params) - {"cursor"}:

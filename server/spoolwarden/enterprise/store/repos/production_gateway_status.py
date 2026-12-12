@@ -24,6 +24,10 @@ def resolve(tx, endpoint, scope):
     if not row:
         return None
     revision, kind, printer_id, generation, epoch, enrollment = row
+    return _binding(endpoint, revision, kind, printer_id, generation, epoch, enrollment, scope)
+
+
+def _binding(endpoint, revision, kind, printer_id, generation, epoch, enrollment, scope):
     reason = None
     if not epoch:
         reason = "review_required"
@@ -33,6 +37,20 @@ def resolve(tx, endpoint, scope):
         reason = "unavailable"
     return Binding(str(endpoint), revision, printer_id if not reason else None, generation if not reason else None,
                    str(epoch) if epoch else None, scope, enrollment, reason)
+
+
+def status_context(tx, endpoint):
+    """The endpoint's reviewed binding facts and active attempt for a user or a bound service account, or None."""
+    tx.cur.execute("SELECT ctx.production_gateway_status_context(%s::uuid)", (str(endpoint),))
+    row = tx.cur.fetchone()
+    return row[0] if row and row[0] is not None else None
+
+
+def binding_from_context(endpoint, context, scope):
+    """The same Binding resolve() builds, from a status context (the path a service account takes)."""
+    return _binding(endpoint, context["revision"], context["kind"], context["printer_id"],
+                    context["registry_generation"], context["event_epoch"], context["enrollment"], scope)
+
 
 def enrollments(tx, ids):
     tx.cur.execute("SELECT printer_id,generation,changed_at FROM api.production_gateway_enrollments(%s::text[])", (ids,))
