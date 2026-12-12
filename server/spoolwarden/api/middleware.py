@@ -445,7 +445,9 @@ def _current_checks() -> list[dict]:
         ]
     except Exception:  # noqa: BLE001
         log.exception("health: the current checks cannot be read")
-        return []
+        # one row to look at, not an empty list: no rows would read as "nothing to look at"
+        return [{"key": "hub.checks", "group": "Hub", "state": "look",
+                 "text": "The Hub's current checks could not be read; its log says why"}]
 
 
 def _device_name(device: str | None) -> str:
