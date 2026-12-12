@@ -25,6 +25,8 @@ MAX_SESSIONS = 8
 MAX_JOBS = 2
 SESSION_TTL = 600
 GRANT_TTL = 30
+PHRASE_TTL = 60
+MAX_PCM = 320_000
 ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -145,6 +147,7 @@ class Session:
     max_bytes: int
     max_photos: int
     seen: float
+    audio: bool = False
     session_id: str = field(default_factory=new_id)
     flow_id: str = field(default_factory=new_id)
     revision: int = 1
@@ -159,6 +162,9 @@ class Session:
     photos: list[bytes] = field(default_factory=list)
     grant: str = ""
     grant_until: float = 0
+    phrase_id: str = ""
+    phrase_text: str = ""
+    phrase_until: float = 0
     last_action: str = ""
     last_digest: str = ""
 
@@ -181,6 +187,8 @@ class Session:
         }
         if self.grant:
             projection.update(photo_id=self.grant, capture_ms=5000)
+        if self.phrase_id:
+            projection["phrase_id"] = self.phrase_id
         return {
             "version": {"major": 1, "minor": 0}, "session_id": self.session_id, "flow_id": self.flow_id,
             "revision": self.revision, "cursor": self.revision, "max_photo_bytes": self.max_bytes,
@@ -194,7 +202,15 @@ class Session:
             self.message = message
         self.grant = ""
         self.grant_until = 0
+        self.phrase_id = self.phrase_text = ""
+        self.phrase_until = 0
         self.revision += 1
+
+    def say(self, text, now):
+        if self.audio:
+            self.phrase_id = new_id()
+            self.phrase_text = short(text, 160)
+            self.phrase_until = now + PHRASE_TTL
 
     def clear(self):
         self.flow_id = new_id()
@@ -229,6 +245,7 @@ class Sessions:
         self.entries: dict[str, Session] = {}
         self.jobs: set[str] = set()
         self.uploads = threading.BoundedSemaphore(MAX_JOBS)
+        self.speech_slots = threading.BoundedSemaphore(1)
 
     def _prune(self):
         now = self.clock()
@@ -244,6 +261,10 @@ class Sessions:
         s.seen = self.clock()
         if s.grant and s.seen > s.grant_until:
             s.advance(message="Capture expired. Retake the photo.")
+        if s.phrase_id and s.seen > s.phrase_until:
+            s.phrase_id = s.phrase_text = ""
+            s.phrase_until = 0
+            s.revision += 1
         return s
 
     def start_session(self, device, body):
@@ -265,7 +286,7 @@ class Sessions:
                 current.seen = self.clock()
                 return current.snapshot()
             s = Session(device, body["boot_nonce"], body["usb"], min(MAX_PHOTO, body["max_photo_bytes"]),
-                        body["max_photos"], self.clock())
+                        body["max_photos"], self.clock(), audio=body["audio"])
             self.entries[device] = s
             return s.snapshot()
 
@@ -318,6 +339,7 @@ class Sessions:
     def _review(self, s, kind, payload):
         if kind == "accept" and s.item:
             s.advance("weigh", "Inventory saving is not enabled.")
+            s.say("Place the spool on the scale.", self.clock())
         elif kind == "reject":
             s.item = None
             s.advance("camera", "Retake label photos")
@@ -354,6 +376,7 @@ class Sessions:
         elif s.stage in ("weigh", "ready") and kind == "weigh" and s.usb:
             gross = proof(payload.get("proof"), 20)
             s.advance("ready", f"Gross {gross:g} g. Inventory saving is not enabled.")
+            s.say(f"Gross weight {gross:g} grams.", self.clock())
         else:
             raise Refused(409, "Action unavailable")
         return None
@@ -379,6 +402,13 @@ class Sessions:
             job = self._event(s, kind, payload)
             s.sequence, s.last_action, s.last_digest = seq, action, digest
             return s.snapshot(), job
+
+    def phrase(self, device, session_id, phrase_id):
+        with self.lock:
+            s = self._get(device, session_id)
+            if not s.audio or not s.phrase_id or s.phrase_id != phrase_id:
+                raise Refused(404, "Speech phrase expired or unavailable")
+            return s.phrase_text
 
     def photo_limit(self, device, session_id, photo_id, flow, revision):
         with self.lock:
@@ -416,10 +446,13 @@ class Sessions:
                 s.advance("camera" if job.kind == "recognize" else "error", error)
             elif job.kind == "lookup":
                 self._finish_lookup(s, result)
+                s.say("Spool found. Place it on the scale." if result["known"] else
+                      "New spool. Capture label photos." if s.usb else "New spool. Use the phone.", self.clock())
             else:
                 s.item = dict(result["item"])
                 s.describe_item()
                 s.advance("review", "Review the recognized label")
+                s.say("Review label. " + str(result.get("speak") or s.title), self.clock())
 
     @staticmethod
     def _finish_lookup(s, result):

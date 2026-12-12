@@ -253,7 +253,7 @@ CHANGES = ("first_enrolment", "mfa_reset", "role_change", "password_change", "ac
 # credential kind of KINDS or named here as no credential. A new one fails test_p7_every_minted_secret_is_classified.
 # Classify each audited mint outside the PostgreSQL account credential subsystem.
 NOT_CREDENTIALS = {
-    "station_p4.py:new_id": "opaque in-memory session, flow, job and single-use photo grant identifiers; every use "
+    "station_p4.py:new_id": "opaque in-memory session, flow, job, speech and single-use photo grant identifiers; every use "
                             "requires the separately authenticated owning station token and matching session/revision",
     "inventory/recalls.py:update": "a local notice identifier; edits require a separate guarded request",
     "inventory_database.py:link_new_file": "a temporary file name for a new store (linked in, never a login credential)",

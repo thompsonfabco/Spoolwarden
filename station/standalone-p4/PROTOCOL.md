@@ -1,6 +1,6 @@
 # Firmware contract for a P4 Hub
 
-This page describes the client contract. The Hub now has an inspection-only P4 session service: enrollment, polling, tag lookup, bounded JPEG grants/uploads with decoded-image validation, recognition, label review and gross-weight preview. Inventory confirmation grants, durable receipts, voice and coordinated phone handoff are not implemented on the Hub yet. The service does not authorize inventory writes or fabricate receipts. See `tests/controller/test.c` for executable client examples.
+This page describes the client contract. The Hub now has an inspection-only P4 session service: enrollment, polling, tag lookup, bounded JPEG grants/uploads with decoded-image validation, recognition, label review and gross-weight preview. The Hub also serves bounded speech output from the existing Piper/espeak settings when the required local tools are installed. Inventory confirmation grants, durable receipts, speech input and coordinated phone handoff are not implemented yet. The service does not authorize inventory writes or fabricate receipts. See `tests/controller/test.c` for executable client examples.
 
 ## Enrollment and snapshots
 
@@ -12,7 +12,8 @@ Use the existing station v2 commitment, reveal and poll routes before attempting
 | GET `/events?after=7&wait=0` | Poll with the last cursor. Return a full snapshot or 204 for no change. Full snapshots replace prior state. Deltas are unsupported. |
 | POST `/events` | Send an ordered intent. Return a complete snapshot including any photo, microphone, speech, hold or confirmation grant. |
 | PUT `/photos/{photo_id}` | Upload one original JPEG with content length, `X-Flow`, `X-Revision` and lowercase `X-SHA256`. Return a new snapshot and count. |
-| GET `/speech/{phrase_id}` and PUT `/speech/{request_id}` | Exchange mono signed 16-bit little-endian PCM at 16 kHz, up to 320,000 bytes. The upload uses `application/octet-stream` and returns a snapshot. |
+| GET `/speech/{phrase_id}` | Obtain the current station-owned phrase as mono signed 16-bit little-endian PCM at 16 kHz, at most 320,000 bytes. Requires the current session. A muted Hub responds 204; stale phrases expire. |
+| PUT `/speech/{request_id}` | Planned microphone input; not yet implemented on the Hub. |
 | POST `/actions` | Accept a confirmed inventory intent only. Return a durable receipt or leave the result unresolved. |
 | GET `/actions/{action_id}` | Look up the previous result using the station credential, even after reboot. Never resubmit the intent. |
 

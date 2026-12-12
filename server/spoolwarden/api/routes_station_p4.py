@@ -4,13 +4,15 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import subprocess
 
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
-from .. import config, demo, http_body, station_flow
-from ..station_p4 import MAX_JSON, MAX_PHOTO, DIGEST, Refused, parse, validate_photo
+from .. import config, demo, http_body, station_flow, voice_state
+from ..station import speech, voice
+from ..station_p4 import MAX_JSON, MAX_PHOTO, MAX_PCM, DIGEST, Refused, parse, validate_photo
 from .context import get_ctx
 from .middleware import _err
 from .router import route
@@ -136,6 +138,43 @@ async def photo(request, device):
         book.uploads.release()
 
 
+def synthesize_phrase(text):
+    cfg = config.load()
+    opts = voice_state.handover_values(cfg)
+    if not opts["speech"] or opts["volume"] == 0:
+        return None
+    station = cfg.get("station") or {}
+    opts.setdefault("tts", station.get("tts") or "auto")
+    opts.setdefault("voice", station.get("voice") or voice.DEFAULT)
+    # All text starts with a Hub-owned phrase, not an option supplied by a client.
+    # Use the canonical Piper/espeak fallback, without playing audio on the Hub.
+    try:
+        data = speech.to_p4_pcm(speech.synth(text, opts))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        raise Refused(503, "Speech engine unavailable") from None
+    if not 0 < len(data) <= MAX_PCM or len(data) % 2:
+        raise Refused(503, "Speech engine returned invalid audio")
+    return data
+
+
+@station_only
+async def phrase(request, device):
+    book = get_ctx(request).p4_sessions
+    sid, pid = session_id(request), request.path_params["phrase_id"]
+    text = book.phrase(device, sid, pid)
+    if not book.speech_slots.acquire(blocking=False):
+        raise Refused(429, "Speech engine busy")
+    try:
+        data = await run_in_threadpool(synthesize_phrase, text)
+        book.phrase(device, sid, pid)  # stale or replaced flow cannot receive old audio
+        if demo.is_on():
+            raise Refused(409, "Station unavailable in demo mode")
+        return Response(data or b"", status_code=200 if data else 204,
+                        media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+    finally:
+        book.speech_slots.release()
+
+
 @station_only
 async def action(request, device):
     # No writes, no fabricated receipts. A station with a previously journaled
@@ -153,6 +192,7 @@ ROUTES = (
     route("GET", BASE + "/events", poll),
     route("POST", BASE + "/events", event, body_limit=MAX_JSON),
     route("PUT", BASE + "/photos/{photo_id}", photo, body_limit=MAX_PHOTO),
+    route("GET", BASE + "/speech/{phrase_id}", phrase),
     route("POST", BASE + "/actions", action, body_limit=MAX_JSON),
     route("GET", BASE + "/actions/{action_id}", receipt),
 )

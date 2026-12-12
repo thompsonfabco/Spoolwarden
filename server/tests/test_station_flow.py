@@ -595,3 +595,53 @@ def test_p4_photo_recognition_and_review(sm):
     accepted = _p4_event(c, h, corrected.json(), "accept", {}, seq=5)
     assert accepted.json()["projection"]["stage"] == "weigh"
     assert c.get(f"/api/station/tag/{UID}", headers=h).json()["known"] is False
+
+def test_p4_speech_is_bound_to_current_station_and_flow(sm, monkeypatch):
+    from spoolwarden.api import routes_station_p4
+
+    c = client(sm)
+    a, b = ({"Authorization": f"Bearer {pairing.redeem_code(pairing.issue(name, scope='station').code)}"}
+            for name in ("P4 audio one", "P4 audio two"))
+    start, other = _p4_open(c, a).json(), _p4_open(c, b).json()
+    assert _p4_event(c, a, start, "nfc", {"uid": UID}).status_code == 200
+    camera = _p4_poll(c, a, start).json()
+    pid = camera["projection"]["phrase_id"]
+    path = "/api/station/p4/v1/speech/" + pid
+    sent = []
+    def synth(text):
+        sent.append(text)
+        return b"\x01\x00" * 100
+    monkeypatch.setattr(routes_station_p4, "synthesize_phrase", synth)
+    assert c.get(path).status_code == 401
+    assert c.get(path, headers={**b, "X-Session": start["session_id"]}).status_code == 409
+    assert c.get(path, headers={**b, "X-Session": other["session_id"]}).status_code == 404
+    assert not sent
+    headers = {**a, "X-Session": start["session_id"]}
+    out = c.get(path, headers=headers)
+    assert out.status_code == 200 and out.content == b"\x01\x00" * 100
+    assert out.headers["content-type"] == "application/octet-stream"
+    assert sent == ["New spool. Capture label photos."]
+    assert _p4_event(c, a, camera, "cancel", {}, seq=2).status_code == 200
+    assert c.get(path, headers=headers).status_code == 404
+    assert len(sent) == 1
+
+
+def test_p4_synthesis_uses_hub_voice_preferences(monkeypatch):
+    from spoolwarden.api import routes_station_p4 as route
+
+    monkeypatch.setattr(route.config, "load", lambda: {"station": {"tts": "espeak"}})
+    monkeypatch.setattr(route.voice_state, "handover_values",
+                        lambda cfg: {"speech": True, "speaker": 7, "speed": 120, "volume": 60})
+    seen = []
+    def fake(text, opts):
+        seen.append((text, opts.copy()))
+        return b"wav"
+    monkeypatch.setattr(route.speech, "synth", fake)
+    monkeypatch.setattr(route.speech, "to_p4_pcm", lambda wav: b"\x01\x00" if wav == b"wav" else b"")
+    assert route.synthesize_phrase("New spool.") == b"\x01\x00"
+    assert seen[0][1]["tts"] == "espeak"
+    assert seen[0][1]["speaker"] == 7 and seen[0][1]["speed"] == 120
+    monkeypatch.setattr(route.voice_state, "handover_values",
+                        lambda cfg: {"speech": False, "volume": 60})
+    assert route.synthesize_phrase("New spool.") is None
+    assert len(seen) == 1

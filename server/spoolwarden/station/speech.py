@@ -119,6 +119,18 @@ def synth(text, opts=None):
         return None
 
 
+def to_p4_pcm(wav):
+    """Convert a bounded WAV phrase to mono signed 16-bit little-endian PCM at 16 kHz."""
+    if not wav or len(wav) > 4 * 1024 * 1024:
+        raise ValueError("invalid speech WAV")
+    p = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0",
+                        "-t", "10", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
+                        "-f", "s16le", "pipe:1"], input=wav, capture_output=True, timeout=10)
+    if p.returncode or not p.stdout or len(p.stdout) > 320_000 or len(p.stdout) % 2:
+        raise ValueError("invalid P4 speech audio")
+    return p.stdout
+
+
 def cutoff(sample, chip):
     """The fade-out of a phrase cut off at `sample`, over RAMP samples: toward silence, which is 128 on the C3 panel
     (a byte is a sample) and 0 (off) on an old one."""

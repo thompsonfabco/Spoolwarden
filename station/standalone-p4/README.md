@@ -19,7 +19,7 @@ In **Set up**, enter the Wi-Fi name, password and trusted Hub host or IPv4 addre
 
 At Spoolwarden `c478cb07` the Hub offers station pairing, hello and tag lookup. The Hub on this unstable branch additionally supports inspection sessions, label uploads and recognition, correction review and gross-weight preview. A missing P4 session route (404/405) followed by a valid authenticated hello selects **read-only** lookup. An authentication or pin failure stops automatic attempts. While offline the display can still show local tag IDs and qualified scale readings. **Settings → Tools** allows a local camera test on a qualified bench setup. Test captures stay local.
 
-The full workflow uses the proposed [P4 v1 contract](PROTOCOL.md). It needs server support for sessions, media grants and durable receipts. The Hub session service remains inspection-only pending atomic inventory receipts and voice support. The firmware never sends a legacy save, return or recognition request. The new screen sequence is exercised with synthetic data. No current-Hub end-to-end intake or real inventory change was performed.
+The full workflow uses the proposed [P4 v1 contract](PROTOCOL.md). It needs server support for sessions, media grants and durable receipts. The Hub session service remains inspection-only pending atomic inventory receipts and speech input. The firmware never sends a legacy save, return or recognition request. Hub-generated speech is available when the configured synthesis engine and FFmpeg are installed; the Hub-only provisioning path is not yet qualified. The new screen sequence is exercised with synthetic data. No current-Hub end-to-end intake or real inventory change was performed.
 
 ## Board connections
 

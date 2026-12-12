@@ -427,3 +427,23 @@ def test_set_voice_updates_tts_and_piper_voice_live(piper_env):
     speech.set_voice({"tts": "auto", "voice": "en_US-ljspeech-medium"})
     assert st.settings["tts"] == "auto"
     assert Path(st.settings["piper_voice"]).name == "en_US-ljspeech-medium.onnx"
+
+def test_p4_pcm_conversion_requests_bounded_native_samples(monkeypatch):
+    from types import SimpleNamespace
+    seen = []
+    def run(args, **kwargs):
+        seen.append((args, kwargs))
+        return SimpleNamespace(returncode=0, stdout=b"\x00\x01" * 16000)
+    monkeypatch.setattr(speech.subprocess, "run", run)
+    assert speech.to_p4_pcm(b"wav") == b"\x00\x01" * 16000
+    args, kwargs = seen[0]
+    assert args[args.index("-ar") + 1] == "16000"
+    assert args[args.index("-ac") + 1] == "1"
+    assert args[args.index("-t") + 1] == "10"
+    assert args[args.index("-c:a") + 1] == "pcm_s16le"
+    assert kwargs["timeout"] == 10 and kwargs["input"] == b"wav"
+    for bad in (b"", b"x", b"xx" * 160001):
+        monkeypatch.setattr(speech.subprocess, "run",
+                            lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=bad))
+        with pytest.raises(ValueError):
+            speech.to_p4_pcm(b"wav")
