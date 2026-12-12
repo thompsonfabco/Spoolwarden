@@ -167,36 +167,66 @@ def test_a_field_the_caller_sets_for_the_helper_itself_is_refused():
     assert r["status"] == 400 and r.get("field") == "device"
 
 
-def _fields_read(fn, seen=None) -> set[str]:
-    """Every request field `fn` (and the helper functions it hands the request to) reads."""
+def _callee(fn, f):
+    """The function a call's `f` names (a bare name, or `module.name` / `obj.name` chained from a global), or None."""
+    if isinstance(f, ast.Name):
+        found = fn.__globals__.get(f.id)
+    elif isinstance(f, ast.Attribute):
+        base = _callee(fn, f.value)
+        found = getattr(base, f.attr, None) if base is not None else None
+    else:
+        return None
+    return found if callable(found) or inspect.ismodule(found) else None
+
+
+def _fields_read(fn, seen=None, var=None) -> set[str]:
+    """Every request field `fn` (and the helper functions it hands the request to, by bare or dotted name) reads;
+    `var` is the name the request goes by in `fn` (its first parameter by default)."""
     seen = set() if seen is None else seen
-    if fn in seen:
-        return set()
-    seen.add(fn)
     try:
         tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
     except (OSError, TypeError):
-        return set()
+        return set()                       # no Python source (a builtin): nothing to read
+    except SyntaxError as e:               # a lambda's source line is a fragment of a larger expression
+        raise AssertionError(f"cannot parse the source of {fn!r}: {e}") from None
+    nodes = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+             and (getattr(fn, "__name__", "") == "<lambda>") == isinstance(n, ast.Lambda)
+             and (isinstance(n, ast.Lambda) or n.name == fn.__name__)]
+    assert nodes, f"no definition of {fn!r} found in its source"
     out: set[str] = set()
-    for n in ast.walk(tree):
+    for node in nodes[:1] if not isinstance(nodes[0], ast.Lambda) else nodes:
+        name = var or (node.args.args[0].arg if node.args.args else "req")
+        if (fn, name) in seen:
+            continue
+        seen.add((fn, name))
+        out |= _reads_in(fn, node, name, seen)
+    return out
+
+
+def _reads_in(fn, root, var, seen) -> set[str]:
+    out: set[str] = set()
+    for n in ast.walk(root):
         if isinstance(n, ast.Call):
             args = n.args
             f = n.func
             if isinstance(f, ast.Attribute) and f.attr == "get" and isinstance(f.value, ast.Name) and \
-                    f.value.id == "req" and args and isinstance(args[0], ast.Constant):
+                    f.value.id == var and args and isinstance(args[0], ast.Constant):
                 out.add(args[0].value)
             for i, a in enumerate(args):
-                if isinstance(a, ast.Name) and a.id == "req":
+                if isinstance(a, ast.Name) and a.id == var:
                     if i + 1 < len(args) and isinstance(args[i + 1], ast.Constant) and \
                             isinstance(args[i + 1].value, str):
                         out.add(args[i + 1].value)
-                    if isinstance(f, ast.Name) and callable(fn.__globals__.get(f.id)):
-                        out |= _fields_read(fn.__globals__[f.id], seen)
-        elif isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == "req" and \
+                    callee = _callee(fn, f)
+                    if inspect.isfunction(callee):
+                        params = list(inspect.signature(callee).parameters)
+                        if i < len(params):
+                            out |= _fields_read(callee, seen, params[i])
+        elif isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == var and \
                 isinstance(n.slice, ast.Constant):
             out.add(n.slice.value)
         elif isinstance(n, ast.Compare) and isinstance(n.left, ast.Constant) and \
-                any(isinstance(c, ast.Name) and c.id == "req" for c in n.comparators):
+                any(isinstance(c, ast.Name) and c.id == var for c in n.comparators):
             out.add(n.left.value)
     return out
 
@@ -205,8 +235,6 @@ def test_every_field_a_handler_reads_is_in_its_schema():
     """A walk over the op table: a handler that reads a field its schema does not take would always see it absent."""
     envelope = set(helper_protocol._ENVELOPE) | {"device"}
     for op, fn in setup_helper.OPS.items():
-        if getattr(fn, "__name__", "") == "<lambda>":
-            continue
         missing = _fields_read(fn) - envelope - set(setup_helper._SCHEMAS[op])
         assert not missing, (op, sorted(missing))
     # the policy op reads its sections through siem.policy_updates
