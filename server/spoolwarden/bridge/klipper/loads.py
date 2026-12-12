@@ -65,6 +65,7 @@ class LoadsMixin:
         self._follow_clock = time.monotonic
         self._follow_fail: dict[str, tuple[float, float]] = {}      # pid -> (retry not before, last pause)
         self._returned: dict[str, dict[str, int]] = {}      # pid -> {label: spool id} returned by hand, not to follow
+        self._returned_lock = threading.Lock()      # guards `_returned`: follow mode walks it while a return adds to it
         self._follow_q: queue.Queue = queue.Queue()
         self._follow_thread: threading.Thread | None = None
         self.add_listener(self._on_change)
@@ -81,7 +82,8 @@ class LoadsMixin:
         self._follow_thread = None
         self._seen.clear()
         self._follow_fail.clear()
-        self._returned.clear()
+        with self._returned_lock:
+            self._returned.clear()
 
     def _slot_lock(self, pid: str, label: str) -> threading.Lock:
         with self._slot_locks_lock:
@@ -134,9 +136,11 @@ class LoadsMixin:
         if self._follow_clock() < self._follow_fail.get(pid, (0.0, 0.0))[0]:
             return          # a recent Spoolman failure: the slots stay unseen, the first update after the pause retries
         cur = self._current(pid)
-        held = self._returned.get(pid) or {}
-        for label in [l for l, sid in held.items() if cur.get(l) != sid]:
-            del held[label]                 # the printer shows something else there now: follow it again
+        with self._returned_lock:
+            held = self._returned.get(pid) or {}
+            for label in [l for l, sid in held.items() if cur.get(l) != sid]:
+                del held[label]             # the printer shows something else there now: follow it again
+            held = dict(held)               # this walk reads its own copy, a return meanwhile does not change it
         seen = self._seen.get(pid)
         failed = False
         if seen is None:
@@ -442,7 +446,8 @@ class LoadsMixin:
             out = inventory.return_spool(sm, spool_id, grams=grams, rules=rules, dry=dry, gross=gross)
             if dry:
                 return out
-            self._returned.setdefault(pid, {})[label] = int(spool["id"])
+            with self._returned_lock:
+                self._returned.setdefault(pid, {})[label] = int(spool["id"])
             self._seen.setdefault(pid, {})[label] = None
             c = self._conn(pid)
             told = False
