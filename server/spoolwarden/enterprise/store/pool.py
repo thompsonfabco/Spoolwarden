@@ -748,7 +748,22 @@ class Store:
                 "read_pool": read_stats,
                 "write_pool": write_stats,
                 "error": str(exc),
+                **_refusal_fields(exc),
             }
+
+
+def _refusal_fields(exc: BaseException) -> dict[str, Any]:
+    """What `Store.health()` adds when the database answered and refused, so its readers tell that apart from an
+    outage: a restore that has not finished, a start-up role check that failed, or a schema this release cannot use.
+    Nothing for any other error (the database did not answer)."""
+    if isinstance(exc, RestorePendingError):
+        return {"reason": exc.reason, "restore_incomplete": True, "restore_step": exc.step or "unknown"}
+    if isinstance(exc, RoleCheckError):
+        return {"reason": exc.reason, "role_check_failed": exc.check or str(exc) or "unknown"}
+    if isinstance(exc, SchemaIncompatibleError):
+        return {"reason": exc.reason, "schema_incompatible": {
+            "actual": exc.actual, "required": exc.required, "compatible_from": exc.compatible_from}}
+    return {}
 
 
 def open_store(

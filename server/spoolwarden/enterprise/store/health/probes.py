@@ -253,6 +253,12 @@ def _collect_health_snapshot() -> dict[str, Any]:
             restore_step = restore_step or str(info.get("restore_step") or info.get("restore_incomplete") or "unknown")
         if info.get("role_check_failed"):
             role_failed = str(info.get("role_check_failed"))
+        bad_schema = info.get("schema_incompatible")
+        if isinstance(bad_schema, dict):        # the store answered with a schema it refused: read as the refusal below
+            raise SchemaIncompatibleError(str(info.get("error") or "schema_incompatible"),
+                                          actual=bad_schema.get("actual"),
+                                          required=bad_schema.get("required") or req_ver,
+                                          compatible_from=bad_schema.get("compatible_from"))
         if info.get("pg_major") is not None:
             pg_major = int(info["pg_major"])
         if info.get("schema_version") is not None:
@@ -278,7 +284,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
                     schema_old = (schema_version, req_ver)
                 elif compatible_from is not None and compatible_from > req_ver:
                     schema_new = (schema_version, compatible_from)
-        else:
+        elif role_failed is None and not info.get("restore_incomplete"):     # a refusal is not an outage
             unreachable_since = str(info.get("unreachable_since") or _note_unreachable())
     except RestorePendingError as exc:
         restore_step = restore_step or str(getattr(exc, "step", None) or "unknown")
