@@ -12,8 +12,10 @@ The sentences below are plain constants: moves them to the string catalogue.
 """
 from __future__ import annotations
 
+import copy
 import errno
 import socket
+import subprocess
 import sys
 
 # ---- the rules the owner may still change (open points 1, 2 and 5): each is one place
@@ -278,22 +280,65 @@ def change_port(text, *, run=None, root=None, state=port_state) -> list[str]:
         raise PortError(why)
     if n == NEW_INSTALL_PORT and "remote" in modules.enabled(cfg) and REMOTE_EXCLUDES_HUB_443:
         raise PortError(TEXT_REMOTE_ON_443, "choose another port, or switch Remote access off first")
+    before = copy.deepcopy(cfg)
     cfg["port"] = n
     run = run or apply.run_checked
-    ex = apply._Exec(run, config.paths().opt / "resources", Path(root) if root else Path("/"))
+    base = Path(root) if root else Path("/")
+    ex = apply._Exec(run, config.paths().opt / "resources", base)
     on = modules.enabled(cfg)
-    config.save(cfg)
-    apply.write_hub_dropin(ex, n)
-    apply.write_avahi(ex, n)
-    if "station" in on:
-        apply.refresh_station(cfg, run=run, root=Path(root) if root else Path("/"))
-    ex.cmd(["systemctl", "daemon-reload"])
-    ex.cmd(["systemctl", "restart", HUB_UNIT])
-    if "web" in on:
-        ex.cmd(["systemctl", "restart", apply.WEB_UNIT])
+    kept = {f: _read_bytes(base / f.lstrip("/")) for f in (HUB_DROPIN, apply.systemd_units.AVAHI_FILE)}      # the files as they were
+    try:
+        config.save(cfg)
+        apply.write_hub_dropin(ex, n)
+        apply.write_avahi(ex, n)
+        if "station" in on:
+            apply.refresh_station(cfg, run=run, root=base)
+        ex.cmd(["systemctl", "daemon-reload"])
+        ex.cmd(["systemctl", "restart", HUB_UNIT])
+        if "web" in on:
+            ex.cmd(["systemctl", "restart", apply.WEB_UNIT])
+    except (subprocess.CalledProcessError, OSError, apply.ApplyError) as e:
+        _put_back(before, kept, ex, base)
+        raise RuntimeError(f"the port was not changed: {e}. The old port {current} and its files are back") from e
     if not ex.dry:
         apply._firewall_note(cfg, set(on))
     return [TEXT_CHANGED.format(port=n), TEXT_PAIRED_DEVICES]
+
+
+def _read_bytes(path):
+    """The bytes of `path`, or None when it is not there."""
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _put_back(before: dict, kept: dict, ex, base) -> None:
+    """A port change that failed part way: the config, the drop-in and the advert as they were, the units told again
+    (a failure here is only said by the original error: the files are already right)."""
+    from . import apply, config, modules
+    try:
+        config.save(before)
+    except OSError:
+        pass
+    for dest, data in kept.items():
+        path = base / dest.lstrip("/")
+        try:
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(data)
+        except OSError:
+            pass
+    ex.ok(["systemctl", "daemon-reload"])
+    if "station" in modules.enabled(before):
+        try:
+            apply.refresh_station(before, run=ex._run, root=base)
+        except (subprocess.CalledProcessError, OSError, apply.ApplyError):
+            pass
+    ex.ok(["systemctl", "restart", HUB_UNIT])
+    if "web" in modules.enabled(before):
+        ex.ok(["systemctl", "restart", apply.WEB_UNIT])
 
 
 # ---- the program install.sh calls
