@@ -130,7 +130,9 @@ def routes(page) -> list[tuple]:
     async def save(request, body):
         change = {k: v for k, v in body.items() if k != "code"}
         caller = getattr(request.state, "enterprise_user", None) or {}
-        administrator = not enterprise.is_enabled() or caller.get("role") == "administrator"
+        # with multi-user login off the setup code (checked by the guard) is the administrator's credential
+        administrator = (not enterprise.is_enabled() or caller.get("role") == "administrator"
+                         or (not caller and not getattr(request.state, "multiuser_login", False)))
         try:
             view = await anyio.to_thread.run_sync(lambda: alerts_api.save(change, administrator=administrator))
         except PermissionError as e:

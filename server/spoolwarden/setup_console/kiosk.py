@@ -96,7 +96,8 @@ def control_routes(page):
     async def issue(request, body):
         from ..setup_page import Refused
         user = getattr(request.state, "enterprise_user", None)
-        if getattr(request.state, "enterprise_on", False) and user is None:
+        # with multi-user login off there is no sign-in: the setup code the guard checked pairs the display
+        if getattr(request.state, "multiuser_login", False) and user is None:
             raise Refused(403, "Sign in to pair a display.")
         if user and not await anyio.to_thread.run_sync(page._rbac_allowed, user, "GET", "/setup/api/spools"):
             raise Refused(403, "Inventory permission required.")
