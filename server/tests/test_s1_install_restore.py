@@ -59,3 +59,18 @@ def test_x0032_a_stop_that_only_names_units_this_hub_lacks_goes_on(kit, systemd)
     z = backup.create()
     _wipe_and_change(kit)
     assert backup.restore(z, yes=True, run=Units(stop_rc=5, active_rc=3)) == 0
+
+
+def test_x0033_a_status_that_fails_after_the_restore_is_not_a_finished_restore(kit, capsys):  # noqa: F811
+    z = backup.create()
+    _wipe_and_change(kit)
+    assert backup.restore(z, yes=True, run=Units(status_rc=3)) == 1
+    out = capsys.readouterr().out
+    assert "Restored. The Hub is back." not in out and "sudo spoolwarden status" in out
+
+
+def test_x0033_a_status_that_answers_ends_the_restore_with_its_line(kit, capsys):  # noqa: F811
+    z = backup.create()
+    _wipe_and_change(kit)
+    assert backup.restore(z, yes=True, run=Units()) == 0
+    assert capsys.readouterr().out.rstrip().endswith("Restored. The Hub is back.")

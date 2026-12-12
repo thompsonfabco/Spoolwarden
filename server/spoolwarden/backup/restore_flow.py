@@ -901,9 +901,12 @@ def restore(
             "actor": actor,
         })
         _emit_event("hub.restored", actor, {"backup": zip_path.name, "made_at": m.created})
-        out("Restored. The Hub is back.")
         step("Checking that everything answers")
-        run([WRAPPER, "status"])
+        if run([WRAPPER, "status"]) != 0:
+            out("error: the data is back, but the Hub does not answer in full yet (see the status above). Check it again "
+                "with: sudo spoolwarden status")
+            return 1
+        out("Restored. The Hub is back.")
         return 0
 
 
