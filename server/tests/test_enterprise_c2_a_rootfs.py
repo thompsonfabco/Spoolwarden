@@ -1113,6 +1113,7 @@ NOFILE = "reads no file and writes none"
 ROOTONLY = "a root-only folder (the backups folder, /run/filament-kit-setup): no service user can plant a name"
 
 ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
+    ("native_inventory_service.py", "upgrade_existing_receipts", "sqlite3.connect"): (1, "explicit maintenance as the inventory file owner, mode=rw, reviewed device/inode and descriptor, parent admission leases and verified backup"),
     ("inventory_migration.py", "_stage", ".mkdir"): (1, "create the native state folder in the trusted /var/lib parent"),
     ("inventory_migration.py", "_stage", "os.open"): (1, "pin the state directory with O_DIRECTORY | O_NOFOLLOW before using its descriptor"),
     ("inventory_migration.py", "_stage", "tempfile.TemporaryDirectory"): (1, "root-only staging sibling in the state directory's trusted parent"),

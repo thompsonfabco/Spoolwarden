@@ -250,6 +250,83 @@ def cmd_delete(kind: str, record_id: int, yes: bool) -> int:
     return 0
 
 
+def _station_schema_status(client):
+    from ..station_p4 import DIGEST
+    from ..inventory_client import InventoryError
+
+    value = client.get("station-actions/status")
+    if (not isinstance(value, dict) or type(value.get("version")) is not int or value["version"] not in (1, 2)
+            or not isinstance(value.get("store"), str) or not DIGEST.fullmatch(value["store"])):
+        raise InventoryError("native station schema status unavailable", status=503)
+    return value
+
+
+def _migrate_station_store(path, store):
+    import subprocess
+    import sys
+
+    # The service account, not root, owns the SQLite database and its sidecars.
+    subprocess.run(["runuser", "-u", inventory_migration.USER, "--", sys.executable, "-m",
+                    "spoolwarden.native_inventory_service", "--upgrade-station-receipts",
+                    "--db", str(path), "--expected-store", store], check=True, timeout=120)
+
+
+def enable_station_receipts(client):
+    from .. import backup, inventory
+    from ..backup.assurance import inspect_retained
+    from ..backup.policy import native_db
+    from ..station_p4 import Refused, receipt_authority
+
+    with inventory._LOCK, inventory_migration.leases():
+        authority = receipt_authority(client)
+        if authority is None:
+            raise Refused(503, "The selected inventory must be the local native service")
+        status = _station_schema_status(client)
+        if status["version"] == 2:
+            return {"version": 2, "already_enabled": True}
+        archive = backup.create()
+        assurance = inspect_retained(archive.name, drill=True)
+        if (assurance.get("integrity") != "verified" or assurance.get("drill") != "isolated"
+                or assurance.get("inventory") != "native" or assurance.get("generation") != authority):
+            raise Refused(503, "Pre-migration backup verification failed; inventory unchanged")
+        if receipt_authority(client) != authority or _station_schema_status(client) != status:
+            raise Refused(409, "Inventory changed after backup; migration refused")
+        _migrate_station_store(native_db(), status["store"])
+        if receipt_authority(client) != authority or _station_schema_status(client) != {"version": 2, "store": status["store"]}:
+            raise Refused(503, "Migration outcome unresolved; retain the verified backup")
+        return {"version": 2, "already_enabled": False, "backup": archive.name}
+
+
+def cmd_station_enable(yes: bool) -> int:
+    import subprocess
+    from .. import backup, work_admission
+    from ..inventory_client import InventoryError
+    from ..station_p4 import Refused
+
+    if not context._require_root():
+        return output.NEEDS_SUDO
+    if demo.is_on():
+        output.error("Station receipt migration is unavailable in demo mode.")
+        return output.FAILED
+    if (rc := output.confirm(
+            "Enable native station receipts? A verified backup is retained first. Older releases cannot open "
+            "the upgraded database. Stop printing before continuing. Type upgrade to proceed:",
+            yes=yes, doing="enabling station receipts", word="upgrade",
+            rerun="sudo spoolwarden inventory enable-station-receipts --yes")) is not None:
+        return rc
+    try:
+        result = enable_station_receipts(_client())
+    except (Refused, InventoryError, backup.BackupError, work_admission.WorkBusy, OSError, ValueError,
+            subprocess.SubprocessError) as exc:
+        output.error(f"Station receipt migration not confirmed: {type(exc).__name__}. Check the inventory and retained backups.")
+        return output.FAILED
+    context._hub_audit("native station receipt schema enabled")
+    output.emit(result)
+    output.result("Native station receipts are enabled." if result["already_enabled"] else
+                  f"Native station receipts enabled; verified backup: {result['backup']}")
+    return 0
+
+
 def cmd_station_reconcile(device: str, action_id: str, yes: bool) -> int:
     """After checking the physical spool and current inventory, close an unresolved station action."""
     import re
@@ -314,6 +391,8 @@ COMMANDS: tuple[CommandSpec, ...] = (   # the inventory commands this module reg
     CommandSpec(path=("inventory", "old-data", "remove"), help="archive, then delete the old data (root)", args=(YES,),
                 requires_root=True, handler=lambda a, **_kw: cmd_old_data_remove(a.yes)),
     CommandSpec(path=("inventory", "report"), help="the newest import report", handler=lambda _a, **_kw: cmd_report()),
+    CommandSpec(path=("inventory", "enable-station-receipts"), help="enable station receipts after a verified backup (root)",
+                args=(YES,), requires_root=True, handler=lambda a, **_kw: cmd_station_enable(a.yes)),
     CommandSpec(path=("inventory", "reconcile-station"), help="close a missing station action after checking inventory (root)",
                 args=(ArgSpec(("device",), {"help": "paired station ID"}),
                       ArgSpec(("action_id",), {"help": "exact action ID shown by the station"}), YES),

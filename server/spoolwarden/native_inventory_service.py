@@ -412,6 +412,10 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             raise InventoryError("station action access requires the local Hub", status=403)
         if request.url.query:
             raise InventoryError("unexpected station action query", status=422)
+        if method == "GET" and operation == ["station-actions", "status"]:
+            version, = inventory.db.execute("PRAGMA user_version").fetchone()
+            return JSONResponse({"version": version, "store": _store_identity(database)},
+                                headers={"Cache-Control": "no-store"})
         if method == "GET" and operation == ["station-actions"]:
             inventory._require_receipts()
             return JSONResponse({"version": 2, "store": _store_identity(database)},
@@ -862,6 +866,29 @@ def _check_meta(path):
     inventory_meta.open_meta(path).close()
 
 
+def upgrade_existing_receipts(database, expected_store):
+    """Maintenance subprocess run as the inventory owner, under the parent's leases."""
+    import os
+    from . import safe_fs
+    from .inventory_database import upgrade_station_receipts
+
+    fd = safe_fs.open_read(database)
+    try:
+        st = os.fstat(fd)
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+            raise ValueError("migration must run as the inventory owner")
+        if (hashlib.sha256(f"{st.st_dev}:{st.st_ino}".encode()).hexdigest() != expected_store
+                or _store_identity(database) != expected_store):
+            raise ValueError("inventory store identity changed")
+        with closing(sqlite3.connect(database.absolute().as_uri() + "?mode=rw", uri=True, timeout=10)) as db:
+            if _store_identity(database) != expected_store:
+                raise ValueError("inventory store identity changed")
+            upgrade_station_receipts(db)
+            verify_snapshot(db, expected_version=2)
+    finally:
+        os.close(fd)
+
+
 def main():
     import uvicorn
 
@@ -869,7 +896,9 @@ def main():
     parser.add_argument("database", type=Path, nargs="?")
     parser.add_argument("--init-empty", action="store_true",
                         help="create the empty store and meta file that are missing, then exit")
-    parser.add_argument("--db", type=Path, default=DEFAULT_DATABASE, help="the store for --init-empty")
+    parser.add_argument("--upgrade-station-receipts", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--expected-store", help=argparse.SUPPRESS)
+    parser.add_argument("--db", type=Path, default=DEFAULT_DATABASE, help="the store for initialization or maintenance")
     parser.add_argument("--meta", type=Path, help="the meta file (default: beside the store)")
     parser.add_argument("--port", type=int, default=7913)
     parser.add_argument("--moonraker-bind", type=ipaddress.IPv4Address,
@@ -882,6 +911,15 @@ def main():
     parser.add_argument("--server-key", type=Path)
     parser.add_argument("--client-ca", type=Path, help="dedicated CA for authorized Moonraker clients")
     args = parser.parse_args()
+    if args.upgrade_station_receipts:
+        if args.init_empty or args.database is not None or not args.expected_store or not re.fullmatch(r"[0-9a-f]{64}", args.expected_store):
+            parser.error("maintenance requires the reviewed store identity")
+        try:
+            upgrade_existing_receipts(args.db, args.expected_store)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print(f"station receipt migration failed: {type(exc).__name__}", file=sys.stderr)
+            sys.exit(1)
+        return
     if args.init_empty:
         try:
             init_empty(args.db, args.meta or args.db.with_name(inventory_meta.PATH.name))

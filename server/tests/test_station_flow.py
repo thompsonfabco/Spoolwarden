@@ -928,3 +928,51 @@ def test_station_operator_reconciliation_recovers_missing_action_without_active_
         assert result["outcome"] == "rejected" and result["durable"] is True
         assert len(audit) == 1 and "reconciled" in audit[0]
         assert local.get(NATIVE_API + "spool").json() == []
+
+def test_station_enable_receipts_requires_verified_backup_and_uses_native_store(sm, tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing, nullcontext
+    from spoolwarden import backup, inventory_identity
+    from spoolwarden.backup import assurance, policy
+    from spoolwarden.cli import cmd_inventory
+    from spoolwarden.inventory_backends import NATIVE_URL
+    from spoolwarden.inventory_database import import_inventory, verify_snapshot
+    from spoolwarden.native_inventory_service import create_app as native_app, upgrade_existing_receipts
+    from spoolwarden.station_p4 import Refused
+
+    config.save({**config.load(), "inventory_backend": "native", "inventory_url": NATIVE_URL})
+    authority = inventory_identity.authority_id(config.load())
+    path = tmp_path / "provision.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+    monkeypatch.setattr(policy, "native_db", lambda: path)
+    monkeypatch.setattr(cmd_inventory.inventory_migration, "leases", lambda: nullcontext())
+    calls = []
+    def archive():
+        calls.append("backup")
+        return tmp_path / "backup.zip"
+    monkeypatch.setattr(backup, "create", archive)
+    monkeypatch.setattr(assurance, "inspect_retained", lambda *a, **kw: {"integrity": "unverified"})
+    def migrate(db_path, store):
+        calls.append("migrate")
+        upgrade_existing_receipts(db_path, store)
+    monkeypatch.setattr(cmd_inventory, "_migrate_station_store", migrate)
+    with TestClient(native_app(path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        transport = InventoryClient(NATIVE_URL)
+        transport.inventory_backend_key = "native"
+        def get(resource):
+            result = local.get(NATIVE_API + resource)
+            if not result.is_success:
+                raise InventoryError("native refusal", status=result.status_code)
+            return result.json()
+        monkeypatch.setattr(transport, "get", get)
+        with pytest.raises(Refused):
+            cmd_inventory.enable_station_receipts(transport)
+        assert calls == ["backup"]
+        with closing(sqlite3.connect(path)) as db:
+            verify_snapshot(db, expected_version=1)
+        monkeypatch.setattr(assurance, "inspect_retained", lambda *a, **kw: {
+            "integrity": "verified", "drill": "isolated", "inventory": "native", "generation": authority})
+        assert cmd_inventory.enable_station_receipts(transport) == {"version": 2, "already_enabled": False, "backup": "backup.zip"}
+        assert calls == ["backup", "backup", "migrate"]
+        assert cmd_inventory.enable_station_receipts(transport) == {"version": 2, "already_enabled": True}

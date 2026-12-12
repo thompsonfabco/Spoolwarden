@@ -698,3 +698,24 @@ def test_station_fence_and_submission_race_has_one_authoritative_outcome(tmp_pat
             assert first is None and inv.get_spool(9)["remaining_weight"] == 745
         else:
             assert first == result and inv.get_spool(9)["remaining_weight"] == 600
+
+def test_station_receipt_maintenance_requires_reviewed_existing_store(tmp_path):
+    from contextlib import closing
+    from spoolwarden.native_inventory_service import upgrade_existing_receipts, _store_identity
+    from spoolwarden.inventory_database import verify_snapshot
+    path = tmp_path / "maintenance.db"
+    with pytest.raises(OSError):
+        upgrade_existing_receipts(path, "0"*64)
+    assert not path.exists()
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[{"id": 2}], spools=[{"id": 3, "filament_id": 2}])
+        before = NativeInventory(db).get_spool(3)
+    with pytest.raises(ValueError):
+        upgrade_existing_receipts(path, "0"*64)
+    with closing(sqlite3.connect(path)) as db:
+        verify_snapshot(db, expected_version=1)
+    upgrade_existing_receipts(path, _store_identity(path))
+    upgrade_existing_receipts(path, _store_identity(path))
+    with closing(sqlite3.connect(path)) as db:
+        verify_snapshot(db, expected_version=2)
+        assert NativeInventory(db).get_spool(3) == before
