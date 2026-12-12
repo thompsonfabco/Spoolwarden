@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import functools
+import math
 from datetime import datetime
 
 from starlette.concurrency import run_in_threadpool
@@ -35,6 +36,8 @@ async def events_get(request: Request):
     if newest is not None and (newest < 1 or newest > 1000):
         raise BadRequest("newest must be between 1 and 1000", "newest")
     wait_val = _number(q, "wait", float) or 0
+    if math.isnan(wait_val) or wait_val < 0:    # NaN and a negative wait mean no waiting, as an absent one does
+        wait_val = 0
     if newest is not None and (since is not None or since_at or wait_val > 0):
         raise BadRequest("give newest without since, since_at or wait")
     if since_at:
