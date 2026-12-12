@@ -443,7 +443,7 @@ def unlink(path: Path) -> bool:
 
 def replace(src: Path, dst: Path) -> None:
     """Rename `src` to `dst`, both in one folder, through that folder's descriptor (never over a link or a hard-linked
-    file)."""
+    file); the folder is synced after, so the new name survives a power cut."""
     src, dst = Path(src), Path(dst)
     if os.path.abspath(src.parent) != os.path.abspath(dst.parent):
         raise OSError(errno.EXDEV, "a rename between two folders", str(dst))
@@ -452,6 +452,7 @@ def replace(src: Path, dst: Path) -> None:
             os.replace(src, dst)
             return
         safe_fs.replace(dfd, src.name, dst.name, where=dst)
+        sync_folder_fd(dfd, dst.parent)
 
 
 def replace_folder(src: Path, dst: Path) -> None:

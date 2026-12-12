@@ -523,6 +523,8 @@ def create(
                 if encrypted:
                     assert pwd is not None
                     bio.encrypt_file(zip_target, part, pwd)
+                else:
+                    bio.sync_file(part)      # the zip is on the disk before its name says it is a finished backup
                 bio.replace(part, out)
             except BaseException:
                 bio.unlink(part)

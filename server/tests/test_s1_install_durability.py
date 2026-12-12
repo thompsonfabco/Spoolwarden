@@ -58,3 +58,19 @@ def test_x0030_the_folder_is_synced_after_the_rename(kit, syncs):  # noqa: F811
     syncs.clear()
     bio.write_atomic(etc / "atomic.bin", b"data", 0o600)
     assert (True, str(etc)) in syncs
+
+
+def test_x0129_an_unencrypted_backup_is_synced_before_and_after_its_rename(kit, syncs, monkeypatch):  # noqa: F811
+    from spoolwarden import backup
+    renamed = []
+    real = bio.replace
+
+    def replace(src, dst):
+        renamed.append((len(syncs), str(src), str(dst)))
+        return real(src, dst)
+
+    monkeypatch.setattr(bio, "replace", replace)
+    out = backup.create(now=1762700000.0)
+    before, part, done = next(r for r in renamed if r[2] == str(out))
+    assert (False, part) in syncs[:before]                       # the zip's data before its finished name
+    assert (True, str(out.parent)) in syncs[before:]             # the backups folder after the rename
