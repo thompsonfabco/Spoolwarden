@@ -129,6 +129,16 @@ def _tts(value) -> str:
     return value
 
 
+def _voice(value):
+    """A Piper voice the Hub knows (station/voice.py VOICES), or None for the default voice."""
+    from spoolwarden.station import voice
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in voice.VOICES:
+        raise ValueError("must be one of: " + ", ".join(voice.VOICES))
+    return value
+
+
 def _log_level(value) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError("invalid log level")
@@ -144,6 +154,7 @@ GENERAL = {
     "reads_per_day": (lambda v: _whole(v, 1, 100000), "restart"),
     "intake.history_keep": (lambda v: _whole(v, 0, 500), None),
     "station.tts": (_tts, "apply"),
+    "station.voice": (_voice, "apply"),
     "appearance.theme": (_look, None),
     "setup.hosts": (_hosts, None),
     "web.printer_changes": (_bool, None),

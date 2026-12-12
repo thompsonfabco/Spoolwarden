@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from . import config, logging_cfg
+from .station import voice
 
 # Values copied into the audit record must fall in one of these closed public vocabularies.
 _CHOICES = {"appearance.theme": config.LOOKS, "station.tts": ("auto", "espeak"),
+            "station.voice": tuple(voice.VOICES),
             "local_intake.tier": ("auto", "cpu", "gpu"), "log_level": logging_cfg.LEVELS}
 _NUMBERS = {"reads_per_day": (1, 100000), "intake.history_keep": (0, 500)}  # Public bounded counts.
 _FLAGS = {"web.printer_changes", "label_reader.share_corrections"}  # Public boolean switches.
