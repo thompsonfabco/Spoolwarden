@@ -63,6 +63,8 @@ class SpoolItem(BaseModel):
                                                     "e.g. 'PLA+ 2.0' (ignored for an existing filament)")] = None
     bambu_parent: Annotated[str | None, Field(description="only for a new filament: the Bambu Studio base preset "
                                                             "for its new line (ignored for an existing filament)")] = None
+    existing_filament_id: Annotated[int | None, Field(description="the number of an existing filament to join, as "
+                                                                   "find_spools or a read gives it")] = None
 
 
 def _num(v) -> float | int | None:

@@ -155,7 +155,8 @@ def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict,
         vendors = {v["name"].lower(): v for v in inventory_provider(sm).list_vendors()}
         products = inventory_provider(sm).list_filaments()
         fils = {((f.get("vendor") or {}).get("name", "").lower(), f["name"].lower()): f for f in products}
-        exact = _duplicate_products(sm, placed, products)
+        pinned = _pinned_products(placed, products)
+        exact = {**pinned, **_duplicate_products(sm, placed, products)}
         # re-check gross against the tare that will really be used (an existing filament's, else the item's)
         tares = {k: f.get("spool_weight") for k, f in fils.items()}
         for it in placed:
@@ -173,6 +174,22 @@ def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict,
         except (SpoolmanError, RuntimeError) as e:  # RuntimeError: a written spool did not read back
             raise AddFailed(f"spoolman failed part-way: {e}", result) from e
     return result
+
+
+def _pinned_products(placed, products) -> dict:
+    """An item that names an existing filament (`existing_filament_id`, as the picker and a read give it) joins that
+    filament, and takes its vendor and name, whatever the item's own text says. A number that names no filament (or
+    one without a vendor) is left out: the item joins by name, or makes a new filament, as it always did."""
+    by_id = {f["id"]: f for f in products if type(f.get("id")) is int}
+    matched = {}
+    for item in placed:
+        product = by_id.get(item.get("existing_filament_id")) if "duplicate_product" not in item else None
+        vendor = ((product or {}).get("vendor") or {}).get("name")
+        if product is None or not vendor or not product.get("name"):
+            continue
+        item["vendor"], item["name"] = vendor, product["name"]
+        matched[item["_i"]] = product
+    return matched
 
 
 def _duplicate_products(sm, placed, products) -> dict:

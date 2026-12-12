@@ -32,6 +32,8 @@ def _parse_add_items(raw_items: list) -> tuple[list[dict], list[dict]]:
             problems.append({"item": i, "field": None, "message": "each item must be an object"})
             continue
         it = {k: v for k, v in raw.items() if k in SpoolItem.model_fields and v not in ("", None)}
+        if type(it.get("existing_filament_id")) is not int:        # a number or nothing: anything else is left out, not refused
+            it.pop("existing_filament_id", None)
         if it.get("price_per_kg"):
             ppk = float(it["price_per_kg"])
             if not str(it.get("price_line") or "").startswith(f"Price: ${ppk:g}/kg"):
