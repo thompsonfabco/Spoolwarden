@@ -21,6 +21,7 @@ from ..core.hooks import AuditSink, AuthProvider, AuthorizationProvider, get_pro
 from ..intake import ReadCap
 from ..spoolman import Spoolman
 from ..station_client import StationClient
+from ..station_p4 import Sessions
 from ..telemetry import configured_registry as telemetry_registry
 from ..telemetry_history import TelemetryHistory
 from ..hardware_readers import configured_registry as hardware_registry
@@ -49,6 +50,7 @@ class AppContext:
     hardware_readers: Any = None  # sealed, enabled module polling registry
     station_ingress: StationIngress | None = None  # authenticated, opt-in station samples
     rule_journal: RuleJournal = field(default_factory=RuleJournal)
+    p4_sessions: Sessions = field(default_factory=Sessions)
 
     def station_client(self) -> StationClient | None:
         """Return a cached ``StationClient`` for the configured station URL."""

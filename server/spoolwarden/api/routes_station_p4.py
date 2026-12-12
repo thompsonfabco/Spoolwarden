@@ -1,0 +1,144 @@
+"""P4 station session routes; authenticated native station credentials only."""
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse, Response
+
+from .. import config, demo, http_body, station_flow
+from ..station_p4 import MAX_JSON, MAX_PHOTO, DIGEST, Refused, parse, validate_photo
+from .context import get_ctx
+from .middleware import _err
+from .router import route
+
+log = logging.getLogger(__name__)
+BASE = "/api/station/p4/v1"
+
+
+def station_only(fn):
+    async def endpoint(request):
+        device = getattr(request.state, "paired_device_id", None)
+        if getattr(request.state, "paired_device_scope", None) != "station" or not device:
+            return _err(403, "forbidden", "A paired station token is required")
+        if demo.is_on():
+            return _err(409, "demo_active", "Station sessions are unavailable in demo mode")
+        try:
+            return await fn(request, device)
+        except Refused as exc:
+            return _err(exc.status, "station_refused", str(exc))
+    return endpoint
+
+
+def reply(value, *, background=None):
+    headers = {"Cache-Control": "no-store"}
+    if value is None:
+        return Response(status_code=204, headers=headers)
+    return JSONResponse(value, headers=headers, background=background)
+
+
+async def control(request):
+    return parse(await http_body.read_bytes(request, MAX_JSON))
+
+
+def session_id(request):
+    return request.headers.get("X-Session", "")
+
+
+def unsigned(value, name):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,10}", value) or int(value) > 2**32 - 1:
+        raise Refused(422, f"Invalid {name}")
+    return int(value)
+
+
+@station_only
+async def open_session(request, device):
+    ctx = get_ctx(request)
+    return reply(ctx.p4_sessions.open(device, await control(request)))
+
+
+@station_only
+async def poll(request, device):
+    after = unsigned(request.query_params.get("after", "0"), "cursor")
+    if request.query_params.get("wait", "0") != "0":
+        raise Refused(422, "Only immediate polling is supported")
+    return reply(get_ctx(request).p4_sessions.poll(device, session_id(request), after))
+
+
+def run_job(ctx, job):
+    result, error = None, None
+    try:
+        if demo.is_on():
+            error = "Station unavailable in demo mode"
+        elif job.kind == "lookup":
+            result = station_flow.tag_info(ctx.sm, job.uid)
+        else:
+            result = station_flow.recognize(ctx.sm, config.load(), list(job.photos), ctx.claude,
+                                            ctx.cap, job.device, single_only=True)
+    except station_flow.FlowError as exc:
+        error = str(exc)
+    except Exception as exc:
+        # Avoid logging credentials, tag IDs, photo contents or upstream payloads.
+        log.warning("P4 station %s failed: %s", job.kind, type(exc).__name__)
+        error = "Label reader unavailable" if job.kind == "recognize" else "Inventory lookup failed"
+    finally:
+        ctx.p4_sessions.finish(job, result, error)
+
+
+@station_only
+async def event(request, device):
+    ctx = get_ctx(request)
+    value, job = ctx.p4_sessions.event(device, session_id(request), await control(request))
+    return reply(value, background=BackgroundTask(run_job, ctx, job) if job is not None else None)
+
+
+@station_only
+async def photo(request, device):
+    ctx = get_ctx(request)
+    book = ctx.p4_sessions
+    sid = session_id(request)
+    pid = request.path_params["photo_id"]
+    flow = request.headers.get("X-Flow", "")
+    revision = unsigned(request.headers.get("X-Revision"), "revision")
+    digest = request.headers.get("X-SHA256", "")
+    length = unsigned(request.headers.get("Content-Length"), "content length")
+    if request.headers.get("Content-Type", "").lower() != "image/jpeg" or not DIGEST.fullmatch(digest):
+        raise Refused(422, "JPEG content type and SHA-256 are required")
+    limit = book.photo_limit(device, sid, pid, flow, revision)
+    if not 0 < length <= limit:
+        raise Refused(413, "Photo exceeds negotiated limit")
+    if not book.uploads.acquire(blocking=False):
+        raise Refused(429, "Too many concurrent uploads")
+    try:
+        data = await http_body.read_bytes(request, limit)
+        if len(data) != length or hashlib.sha256(data).hexdigest() != digest:
+            raise Refused(422, "Photo length or hash mismatch")
+        await run_in_threadpool(validate_photo, data)
+        return reply(book.photo(device, sid, pid, flow, revision, data))
+    finally:
+        book.uploads.release()
+
+
+@station_only
+async def action(request, device):
+    # No writes, no fabricated receipts. A station with a previously journaled
+    # action must remain locked until an authoritative outcome exists.
+    return _err(503, "station_writes_unavailable", "Station inventory writes are not enabled")
+
+
+@station_only
+async def receipt(request, device):
+    return _err(404, "receipt_unavailable", "No authoritative receipt is available")
+
+
+ROUTES = (
+    route("POST", BASE + "/session", open_session, body_limit=MAX_JSON),
+    route("GET", BASE + "/events", poll),
+    route("POST", BASE + "/events", event, body_limit=MAX_JSON),
+    route("PUT", BASE + "/photos/{photo_id}", photo, body_limit=MAX_PHOTO),
+    route("POST", BASE + "/actions", action, body_limit=MAX_JSON),
+    route("GET", BASE + "/actions/{action_id}", receipt),
+)

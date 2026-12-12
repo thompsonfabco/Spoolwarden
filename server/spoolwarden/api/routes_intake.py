@@ -38,6 +38,7 @@ from .middleware import MAX_HINT, BadRequest, _authed, _device_name, _err, _gate
 from .routes_bridge import _safe
 from .routes_spools import returner
 from .router import mount_routes, route
+from .routes_station_p4 import ROUTES as P4_ROUTES
 
 log = logging.getLogger("spoolwarden.api")
 
@@ -451,6 +452,7 @@ def intake_routes(ctx: AppContext) -> list[Route]:
     return [
         *_gated(mount_routes(_GATED_SPECS), intake_mod, ctx.on),
         *mount_routes(_DIRECT_SPECS),
+        *mount_routes(P4_ROUTES),
         Route("/api/intake/history", _hist(history_list)),
         Route("/api/intake/history/{hid}", _hist(history_get)),
         Route("/api/intake/history/{hid}/photos/{n:int}", _hist(history_photo)),

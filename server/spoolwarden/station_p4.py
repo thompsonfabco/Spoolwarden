@@ -1,0 +1,433 @@
+"""Bounded, station-owned P4 workflow projections.
+
+This first integration supports inspection and label review. No inventory action
+is authorized until the inventory service can commit the action and its receipt
+in the same transaction. The legacy station endpoints are unchanged.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import hashlib
+import io
+import json
+import math
+import re
+import secrets
+import threading
+import time
+
+from . import tags
+
+MAX_JSON = 16 * 1024
+MAX_PHOTO = 2 * 1024 * 1024
+MAX_PHOTOS = 8
+MAX_SESSIONS = 8
+MAX_JOBS = 2
+SESSION_TTL = 600
+GRANT_TTL = 30
+ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+
+
+class Refused(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def identifier(value):
+    return isinstance(value, str) and ID.fullmatch(value) is not None
+
+
+def number(value, low, high):
+    return type(value) in (int, float) and math.isfinite(value) and low <= value <= high
+
+
+def integer(value, low=0, high=2**32 - 1):
+    return type(value) is int and low <= value <= high
+
+
+def short(value, limit):
+    return str(value or "").replace("\x00", "").encode("utf-8", errors="replace")[:limit].decode("utf-8", errors="ignore")
+
+
+def new_id():
+    return secrets.token_hex(16)
+
+
+def _pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+def _constant(value):
+    raise ValueError("nonfinite JSON")
+
+
+def _check_tree(value, depth=0):
+    if depth > 12:
+        raise ValueError("JSON nesting")
+    if isinstance(value, dict):
+        for key, child in value.items():
+            _check_tree(key, depth + 1)
+            _check_tree(child, depth + 1)
+    elif isinstance(value, list):
+        for child in value:
+            _check_tree(child, depth + 1)
+    elif isinstance(value, str):
+        if "\x00" in value:
+            raise ValueError("embedded NUL")
+        value.encode("utf-8")
+    elif type(value) is float and not math.isfinite(value):
+        raise ValueError("nonfinite number")
+
+
+def parse(raw):
+    try:
+        if len(raw) > MAX_JSON:
+            raise Refused(413, "Control message too large")
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_constant)
+        _check_tree(value)
+        if not isinstance(value, dict):
+            raise ValueError("expected object")
+        return value
+    except (ValueError, UnicodeError, RecursionError):
+        raise Refused(400, "Invalid control JSON") from None
+
+
+def validate_photo(data):
+    # The Hub's history thumbnail path already uses optional Pillow. Do not
+    # forward unvalidated JPEGs to a recognizer if that decoder is absent.
+    if not data.startswith(b"\xff\xd8\xff") or not data.endswith(b"\xff\xd9"):
+        raise Refused(422, "Invalid JPEG")
+    try:
+        from PIL import Image
+    except ImportError:
+        raise Refused(503, "JPEG decoder unavailable on this Hub") from None
+    try:
+        with Image.open(io.BytesIO(data), formats=["JPEG"]) as image:
+            if image.width > 4096 or image.height > 4096 or image.width * image.height > 8_388_608:
+                raise Refused(422, "Image dimensions exceed the limit")
+            image.load()
+    except (OSError, ValueError, Image.DecompressionBombError):
+        raise Refused(422, "Invalid JPEG") from None
+
+
+def check_version(body):
+    version = body.get("version")
+    if not isinstance(version, dict) or type(version.get("major")) is not int or version["major"] != 1:
+        raise Refused(422, "Unsupported station protocol")
+    if not integer(version.get("minor", 0)):
+        raise Refused(422, "Invalid protocol version")
+
+
+def proof(body, minimum):
+    if not isinstance(body, dict) or set(body) != {
+        "epoch", "placement_id", "sample_sequence", "age_ms", "unit", "gross_g", "status"
+    }:
+        raise Refused(422, "Invalid weight proof")
+    if (not all(integer(body[k], 1) for k in ("epoch", "placement_id", "sample_sequence"))
+            or not integer(body["age_ms"], 0, 3000)
+            or type(body["unit"]) is not int or body["unit"] not in (1, 2, 3, 11, 12)
+            or body["status"] != "stable" or not number(body["gross_g"], minimum, 4500)):
+        raise Refused(422, "Weight is stale or out of range")
+    return body["gross_g"]
+
+
+@dataclass
+class Session:
+    device: str
+    nonce: str
+    usb: bool
+    max_bytes: int
+    max_photos: int
+    seen: float
+    session_id: str = field(default_factory=new_id)
+    flow_id: str = field(default_factory=new_id)
+    revision: int = 1
+    sequence: int = 0
+    stage: str = "idle"
+    uid: str = ""
+    title: str = "Scan a spool tag"
+    details: str = ""
+    message: str = ""
+    spool: dict | None = None
+    item: dict | None = None
+    photos: list[bytes] = field(default_factory=list)
+    grant: str = ""
+    grant_until: float = 0
+    last_action: str = ""
+    last_digest: str = ""
+
+    def snapshot(self):
+        actions = {
+            "camera": (["capture"] if self.usb and len(self.photos) < self.max_photos else [])
+                      + (["recognize", "remove_last"] if self.photos else []),
+            "review": ["correct", "accept", "reject"],
+            "weigh": ["weigh"] if self.usb else [],
+            "ready": ["weigh"] if self.usb else [],
+        }.get(self.stage, [])
+        if self.stage != "idle":
+            actions = actions + ["cancel"]
+        if self.stage in ("camera", "review", "weigh", "ready", "error"):
+            actions = actions + ["phone"]
+        projection = {
+            "stage": self.stage, "title": short(self.title, 99), "details": short(self.details, 319),
+            "message": short(self.message, 255), "actions": actions, "min_g": 20,
+            "photo_count": len(self.photos), "checked_out": bool(self.spool and self.spool.get("checked_out")),
+        }
+        if self.grant:
+            projection.update(photo_id=self.grant, capture_ms=5000)
+        return {
+            "version": {"major": 1, "minor": 0}, "session_id": self.session_id, "flow_id": self.flow_id,
+            "revision": self.revision, "cursor": self.revision, "max_photo_bytes": self.max_bytes,
+            "projection": projection,
+        }
+
+    def advance(self, stage=None, message=None):
+        if stage is not None:
+            self.stage = stage
+        if message is not None:
+            self.message = message
+        self.grant = ""
+        self.grant_until = 0
+        self.revision += 1
+
+    def clear(self):
+        self.flow_id = new_id()
+        self.uid = ""
+        self.spool = self.item = None
+        self.photos.clear()
+        self.title, self.details = "Scan a spool tag", ""
+        self.advance("idle", "")
+
+    def describe_item(self):
+        item = self.item or {}
+        self.title = item.get("name") or "Review label"
+        self.details = f"{item.get('vendor') or ''} / {item.get('material') or ''}\nTare: {item.get('tare')} g"
+
+
+@dataclass(frozen=True)
+class Job:
+    key: str
+    device: str
+    session_id: str
+    flow_id: str
+    revision: int
+    kind: str
+    uid: str
+    photos: tuple[bytes, ...]
+
+
+class Sessions:
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.entries: dict[str, Session] = {}
+        self.jobs: set[str] = set()
+        self.uploads = threading.BoundedSemaphore(MAX_JOBS)
+
+    def _prune(self):
+        now = self.clock()
+        for device in tuple(self.entries):
+            if now - self.entries[device].seen > SESSION_TTL:
+                del self.entries[device]
+
+    def _get(self, device, session_id):
+        self._prune()
+        s = self.entries.get(device)
+        if s is None or s.session_id != session_id:
+            raise Refused(409, "Station session expired or replaced")
+        s.seen = self.clock()
+        if s.grant and s.seen > s.grant_until:
+            s.advance(message="Capture expired. Retake the photo.")
+        return s
+
+    def open(self, device, body):
+        check_version(body)
+        if (body.get("profile") != "crowpanel-p4-5-v1" or body.get("subtype") != "intake-station-p4"
+                or not identifier(body.get("boot_nonce")) or type(body.get("usb")) is not bool
+                or type(body.get("audio")) is not bool
+                or not isinstance(body.get("firmware"), str)
+                or not re.fullmatch(r"[A-Za-z0-9_.-]{1,31}", body["firmware"])
+                or not integer(body.get("max_photos"), 1, MAX_PHOTOS)
+                or not integer(body.get("max_photo_bytes"), 1, 3 * 1024 * 1024)):
+            raise Refused(422, "Invalid station profile or limits")
+        with self.lock:
+            self._prune()
+            if device not in self.entries and len(self.entries) >= MAX_SESSIONS:
+                raise Refused(429, "Too many active stations")
+            current = self.entries.get(device)
+            if current is not None and current.nonce == body["boot_nonce"]:
+                current.seen = self.clock()
+                return current.snapshot()
+            s = Session(device, body["boot_nonce"], body["usb"], min(MAX_PHOTO, body["max_photo_bytes"]),
+                        body["max_photos"], self.clock())
+            self.entries[device] = s
+            return s.snapshot()
+
+    def poll(self, device, session_id, after):
+        with self.lock:
+            s = self._get(device, session_id)
+            if after > s.revision:
+                raise Refused(409, "Invalid event cursor")
+            return s.snapshot() if after != s.revision else None
+
+    def _job(self, s, kind):
+        if len(self.jobs) >= MAX_JOBS:
+            raise Refused(429, "Station service busy")
+        s.advance("lookup" if kind == "lookup" else "recognizing", "")
+        job = Job(new_id(), s.device, s.session_id, s.flow_id, s.revision, kind, s.uid, tuple(s.photos))
+        self.jobs.add(job.key)
+        return job
+
+    def _start_lookup(self, s, payload):
+        uid = payload.get("uid")
+        if not isinstance(uid, str) or len(uid) > 29:
+            raise Refused(422, "Invalid NFC tag")
+        try:
+            uid = tags.normalize_uid(uid)
+        except ValueError:
+            raise Refused(422, "Invalid NFC tag") from None
+        if len(uid.split(":")) not in (4, 7, 10):
+            raise Refused(422, "Unsupported NFC tag length")
+        if len(self.jobs) >= MAX_JOBS:
+            raise Refused(429, "Station service busy")
+        s.clear()
+        s.uid = uid
+        s.title = "Looking up tag"
+        return self._job(s, "lookup")
+
+    def _camera(self, s, kind):
+        if kind == "capture" and s.usb and len(s.photos) < s.max_photos:
+            s.advance(message="")
+            s.grant = new_id()
+            s.grant_until = self.clock() + GRANT_TTL
+        elif kind == "remove_last" and s.photos:
+            s.photos.pop()
+            s.advance(message="")
+        elif kind == "recognize" and s.photos:
+            return self._job(s, "recognize")
+        else:
+            raise Refused(409, "Camera action unavailable")
+        return None
+
+    def _review(self, s, kind, payload):
+        if kind == "accept" and s.item:
+            s.advance("weigh", "Inventory saving is not enabled.")
+        elif kind == "reject":
+            s.item = None
+            s.advance("camera", "Retake label photos")
+        elif kind == "correct" and s.item:
+            key, value = payload.get("field"), payload.get("value")
+            if key not in ("name", "vendor", "material", "tare") or not isinstance(value, str):
+                raise Refused(422, "Invalid correction")
+            if key == "tare":
+                try:
+                    value = float(value)
+                except ValueError:
+                    raise Refused(422, "Invalid tare") from None
+                if not number(value, 0, 4500):
+                    raise Refused(422, "Invalid tare")
+            elif not value.strip() or len(value.encode("utf-8")) > 127:
+                raise Refused(422, "Invalid label text")
+            s.item[key] = value
+            s.describe_item()
+            s.advance(message="")
+        else:
+            raise Refused(409, "Review action unavailable")
+
+    def _event(self, s, kind, payload):
+        if kind == "cancel":
+            s.clear()
+        elif kind == "nfc" and s.stage in ("idle", "error", "done"):
+            return self._start_lookup(s, payload)
+        elif kind == "phone" and s.stage in ("camera", "review", "weigh", "ready", "error"):
+            s.advance("phone", "Use the Hub or phone to manage this spool. Cancel and scan again when finished.")
+        elif s.stage == "camera":
+            return self._camera(s, kind)
+        elif s.stage == "review":
+            self._review(s, kind, payload)
+        elif s.stage in ("weigh", "ready") and kind == "weigh" and s.usb:
+            gross = proof(payload.get("proof"), 20)
+            s.advance("ready", f"Gross {gross:g} g. Inventory saving is not enabled.")
+        else:
+            raise Refused(409, "Action unavailable")
+        return None
+
+    def event(self, device, session_id, body):
+        check_version(body)
+        kind, action, seq, payload = (body.get(k) for k in ("type", "action_id", "sequence", "payload"))
+        if (not identifier(action) or not identifier(kind) or not integer(seq, 1)
+                or not isinstance(payload, dict) or not integer(body.get("revision"), 1)
+                or body.get("session_id") != session_id):
+            raise Refused(422, "Invalid station event")
+        fields = {"nfc": {"uid"}, "correct": {"field", "value"}, "weigh": {"proof"}}
+        if set(payload) != fields.get(kind, set()):
+            raise Refused(422, "Invalid event payload")
+        digest = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        with self.lock:
+            s = self._get(device, session_id)
+            if action == s.last_action and seq == s.sequence and digest == s.last_digest:
+                return s.snapshot(), None
+            if (seq <= s.sequence or action == s.last_action or body.get("flow_id") != s.flow_id
+                    or body["revision"] != s.revision):
+                raise Refused(409, "Station state changed")
+            job = self._event(s, kind, payload)
+            s.sequence, s.last_action, s.last_digest = seq, action, digest
+            return s.snapshot(), job
+
+    def photo_limit(self, device, session_id, photo_id, flow, revision):
+        with self.lock:
+            s = self._get(device, session_id)
+            self._check_grant(s, photo_id, flow, revision)
+            return s.max_bytes
+
+    @staticmethod
+    def _check_grant(s, photo_id, flow, revision):
+        if (s.stage != "camera" or not s.grant or s.grant != photo_id or s.flow_id != flow
+                or s.revision != revision or len(s.photos) >= s.max_photos):
+            raise Refused(409, "Photo grant expired or already used")
+
+    def photo(self, device, session_id, photo_id, flow, revision, data):
+        with self.lock:
+            s = self._get(device, session_id)
+            self._check_grant(s, photo_id, flow, revision)
+            if len(data) > s.max_bytes:
+                raise Refused(413, "Photo exceeds negotiated limit")
+            s.photos.append(data)
+            s.advance(message="")
+            return s.snapshot()
+
+    def finish(self, job, result=None, error=None):
+        with self.lock:
+            self.jobs.discard(job.key)
+            self._prune()
+            s = self.entries.get(job.device)
+            if (s is None or (s.session_id, s.flow_id, s.revision) !=
+                    (job.session_id, job.flow_id, job.revision)):
+                return
+            if error:
+                s.advance("camera" if job.kind == "recognize" else "error", error)
+            elif job.kind == "lookup":
+                self._finish_lookup(s, result)
+            else:
+                s.item = dict(result["item"])
+                s.describe_item()
+                s.advance("review", "Review the recognized label")
+
+    @staticmethod
+    def _finish_lookup(s, result):
+        if result["known"]:
+            s.spool = dict(result["spool"])
+            s.title = s.spool.get("name") or "Known spool"
+            s.details = "\n".join(filter(None, [s.spool.get("vendor"), s.spool.get("material"),
+                                              s.spool.get("location")]))
+            s.advance("weigh", "Inventory saving is not enabled.")
+        else:
+            s.title = "New spool"
+            s.advance("camera", "Capture label photos" if s.usb else "Use the phone to identify this spool")

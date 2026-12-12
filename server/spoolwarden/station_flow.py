@@ -122,7 +122,7 @@ def _confidence(item: dict, questions: list) -> str:
     return "low" if unsure else "high"
 
 
-def recognize(sm, cfg: dict, image: bytes | list[bytes], claude=None, cap=None, device=None) -> dict:
+def recognize(sm, cfg: dict, image: bytes | list[bytes], claude=None, cap=None, device=None, *, single_only=False) -> dict:
     """Read spool photo(s) with the first recogniser that answers. Raises FlowError (no recogniser, or the read
     failed) and lets intake.CapReached through (the API answers 429)."""
     images = [bytes(image)] if isinstance(image, (bytes, bytearray)) else [bytes(x) for x in image]
@@ -147,6 +147,9 @@ def recognize(sm, cfg: dict, image: bytes | list[bytes], claude=None, cap=None, 
     source = SOURCE.get(out.get("reader"), "claude")
     if not out or not out.get("items"):
         raise FlowError(422, "nothing_read", "no spool found in the photo", lines("No spool seen", "try again"))
+    if single_only and len(out["items"]) != 1:
+        raise FlowError(422, "ambiguous_label", "More than one spool was recognized. Retake the label photos.",
+                        lines("Multiple spools", "retake photos"))
     item = dict(out["items"][0])
     item.pop("gross", None)
     if out.get("read_id"):

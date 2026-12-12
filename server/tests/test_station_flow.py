@@ -467,3 +467,99 @@ def test_a_new_spool_whose_read_back_is_dropped_is_an_inventory_error(monkeypatc
     monkeypatch.setattr(intake_history, "record_save", lambda *a, **kw: None)
     with pytest.raises(InventoryError, match=CHANGED):
         station_flow.save(DriftingInventory(), {}, {"uid": UID, "gross_g": 500, "item": {**ITEM, "sealed": True}})
+
+# P4 session integration: existing routes and authentication remain unchanged.
+def _p4_open(c, h, nonce="boot-1"):
+    return c.post("/api/station/p4/v1/session", headers=h, json={
+        "version": {"major": 1, "minor": 0}, "profile": "crowpanel-p4-5-v1",
+        "subtype": "intake-station-p4", "firmware": "0.1.0-dev", "boot_nonce": nonce,
+        "usb": True, "audio": True, "max_photo_bytes": 2097152, "max_photos": 8,
+    })
+
+
+def _p4_event(c, h, snapshot, kind, payload, seq=1, action_id=None):
+    return c.post("/api/station/p4/v1/events", headers={**h, "X-Session": snapshot["session_id"]}, json={
+        "version": {"major": 1, "minor": 0}, "type": kind, "session_id": snapshot["session_id"],
+        "flow_id": snapshot["flow_id"], "revision": snapshot["revision"], "sequence": seq,
+        "action_id": action_id or f"action-{seq}", "payload": payload,
+    })
+
+
+def _p4_poll(c, h, snapshot, after=0):
+    return c.get(f"/api/station/p4/v1/events?after={after}&wait=0",
+                 headers={**h, "X-Session": snapshot["session_id"]})
+
+
+def test_p4_requires_native_station_scope(sm):
+    c = client(sm)
+    assert _p4_open(c, {}).status_code == 401
+    phone = {"Authorization": f"Bearer {pairing.redeem_code(pairing.issue('phone').code)}"}
+    assert _p4_open(c, phone).status_code == 403
+    station = {"Authorization": f"Bearer {pairing.redeem_code(pairing.issue('P4', scope='station').code)}"}
+    assert _p4_open(c, station).json()["projection"]["stage"] == "idle"
+
+
+def test_p4_session_ownership_replay_and_stale_revision(sm):
+    c = client(sm)
+    a, b = ({"Authorization": f"Bearer {pairing.redeem_code(pairing.issue(name, scope='station').code)}"}
+            for name in ("P4 one", "P4 two"))
+    start = _p4_open(c, a).json()
+    assert _p4_open(c, a).json() == start
+    other = _p4_open(c, b).json()
+    assert other["session_id"] != start["session_id"]
+    assert _p4_poll(c, b, start).status_code == 409
+    r = _p4_event(c, a, start, "nfc", {"uid": UID})
+    assert r.status_code == 200, r.text
+    assert r.json()["projection"]["stage"] == "lookup"
+    current = _p4_poll(c, a, start).json()
+    assert current["projection"]["stage"] == "camera"
+    assert _p4_event(c, a, start, "nfc", {"uid": UID}).json() == current
+    assert _p4_event(c, a, start, "nfc", {"uid": UID}, seq=2).status_code == 409
+    assert _p4_poll(c, a, current, current["cursor"]).status_code == 204
+    replacement = _p4_open(c, a, "boot-2").json()
+    assert replacement["session_id"] != start["session_id"]
+    assert _p4_poll(c, a, start).status_code == 409
+    assert _p4_poll(c, b, other).json() == other
+
+
+def test_p4_read_only_known_spool_and_bad_proof(sm):
+    c, h = client(sm), {"Authorization": f"Bearer {pairing.redeem_code(pairing.issue('P4', scope='station').code)}"}
+    saved = save(c, h, gross_g=900, item=ITEM)
+    assert saved.status_code == 200
+    start = _p4_open(c, h).json()
+    assert _p4_event(c, h, start, "nfc", {"uid": UID}).status_code == 200
+    weighing = _p4_poll(c, h, start).json()
+    assert weighing["projection"]["stage"] == "weigh"
+    assert weighing["projection"]["title"] == "PETG Black"
+    sample = {"epoch": 1, "placement_id": 1, "sample_sequence": 3, "age_ms": 3001,
+              "unit": 2, "gross_g": 600, "status": "stable"}
+    assert _p4_event(c, h, weighing, "weigh", {"proof": sample}, seq=2).status_code == 422
+    sample["age_ms"] = 8
+    ready = _p4_event(c, h, weighing, "weigh", {"proof": sample}, seq=2).json()
+    assert ready["projection"]["stage"] == "ready"
+    assert "confirm_save" not in ready["projection"]["actions"]
+    assert c.post("/api/station/p4/v1/actions", headers=h, json={}).status_code == 503
+    assert c.get("/api/station/p4/v1/actions/missing", headers=h).status_code == 404
+    assert c.get(f"/api/station/tag/{UID}", headers=h).json()["spool"]["remaining_g"] == 745
+
+
+def test_p4_grant_hash_and_single_use(sm, monkeypatch):
+    import hashlib
+    from spoolwarden.api import routes_station_p4
+    c, h = client(sm), {"Authorization": f"Bearer {pairing.redeem_code(pairing.issue('P4', scope='station').code)}"}
+    start = _p4_open(c, h).json()
+    assert _p4_event(c, h, start, "nfc", {"uid": UID}).status_code == 200
+    camera = _p4_poll(c, h, start).json()
+    grant = _p4_event(c, h, camera, "capture", {}, seq=2).json()
+    data = b"\xff\xd8\xff\xd9"
+    path = "/api/station/p4/v1/photos/" + grant["projection"]["photo_id"]
+    headers = {**h, "X-Session": grant["session_id"], "X-Flow": grant["flow_id"],
+               "X-Revision": str(grant["revision"]), "X-SHA256": "0" * 64, "Content-Type": "image/jpeg"}
+    assert c.put(path, headers=headers, content=data).status_code == 422
+    # This test isolates grant ownership from decoding, which has separate tests.
+    monkeypatch.setattr(routes_station_p4, "validate_photo", lambda _: None)
+    headers["X-SHA256"] = hashlib.sha256(data).hexdigest()
+    uploaded = c.put(path, headers=headers, content=data)
+    assert uploaded.status_code == 200, uploaded.text
+    assert uploaded.json()["projection"]["photo_count"] == 1
+    assert c.put(path, headers=headers, content=data).status_code == 409
