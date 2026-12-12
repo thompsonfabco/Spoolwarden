@@ -950,7 +950,7 @@ def test_aut9_json_is_one_document(argv, sm, capsys, monkeypatch):
     pair_device("Shop phone")
     capsys.readouterr()
     rc, out, err = run(capsys, "--color", "always", *[a.format(hid=hid) for a in argv], "--json")
-    assert rc == 0 and out.endswith("}\n") or out.endswith("]\n")
+    assert rc == 0 and (out.endswith("}\n") or out.endswith("]\n"))
     assert out.count("\n") == 1 and ESC not in out and json.loads(out) is not None
 
 
