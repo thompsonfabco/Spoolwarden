@@ -126,6 +126,12 @@ const done = (box, before) => until(() => { const t = text(box()); return t && t
 """
 
 
+AT_HERE = r"""
+const atPad = (n) => String(n).padStart(2, "0"), atHere = new Date("2026-11-15T12:00:00Z");
+out.at = `${atHere.getFullYear()}-${atPad(atHere.getMonth() + 1)}-${atPad(atHere.getDate())} ${atPad(atHere.getHours())}:${atPad(atHere.getMinutes())}`;
+"""    # page script: `out.at` = _add's created_at as the page's own clock shows it (the page shows times in the browser's zone)
+
+
 def _drive_corr(hub, tmp_path, body, width=1280, *, lock=False):
     """The Hub page on Settings > Label Reader; `lock`: not unlocked (the lock asks in place)."""
     helpers = HELPERS if not lock else HELPERS.replace("await unlock(); ", "")
@@ -322,12 +328,12 @@ out.goneThumb = !!rows()[1].querySelector("button.thumb");
 thumb.click();
 const dlg = await until(dialog, "the photo viewer");
 out.viewer = text($(".dialog__title", dlg));
-""")
+""" + AT_HERE)
     assert page["title"] == T("settings_corr_title") and page["count"] == T("settings_corr_count", count=2, size="1 KB")
     assert page["intro"] == T("settings_corr_intro") and page["hint"] == T("settings_corr_package_hint") and page["under"] is True
     first, gone = page["rows"]
     assert "Polymaker" in first["text"] and "Polymakr" in first["text"] and T("settings_corr_read_by", engine=T("settings_reader_group_local")) in first["text"]
-    assert T("recent_revision_note", note="brand is Polymaker") in first["text"] and "2026-11-15 12:00" in first["text"]
+    assert T("recent_revision_note", note="brand is Polymaker") in first["text"] and page["at"] in first["text"]
     assert first["link"] == f"#recent/{rid}" and T("settings_corr_remove_named", name="Polymaker") in first["actions"]
     assert T("settings_corr_record_gone") in gone["text"] and T("settings_corr_photos_gone") in gone["text"] and gone["link"] is None
     assert T("settings_corr_read_by", engine=T("settings_reader_group_cloud")) in gone["text"] and T("settings_corr_remove_named", name="Bambu Lab") in gone["actions"]

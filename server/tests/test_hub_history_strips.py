@@ -15,7 +15,7 @@ import pytest
 
 from spoolwarden import events
 
-from test_hub_corrections import _add, _drive_corr, _reader, _rid
+from test_hub_corrections import AT_HERE, _add, _drive_corr, _reader, _rid
 from test_hub_page_audit import _serve, hub_app  # noqa: F401
 from test_hub_presets_ui import T, _drive, hub  # noqa: F401
 
@@ -406,10 +406,10 @@ def test_a_correction_is_a_row_of_columns_that_stack_by_width(hub, fake_reader, 
     data = _reader(fake_reader, monkeypatch, saved=True)
     _add(data, _rid(), note="brand is Polymaker")
     _add(data, "zz-gone", vendor="Bambu Lab", was="Bambu", source="cloud")
-    page = _drive_corr(hub, tmp_path, COLUMNS, width=width)
+    page = _drive_corr(hub, tmp_path, COLUMNS + AT_HERE, width=width)
     left, top = page["left"], page["top"]
     assert page["display"] == "grid"
-    assert "Polymaker" in page["names"]["record"] and "2026-11-15 12:00" in page["names"]["record"]
+    assert "Polymaker" in page["names"]["record"] and page["at"] in page["names"]["record"]
     assert page["names"]["by"] == T("settings_corr_read_by", engine=T("settings_reader_group_local"))
     assert "Polymakr" in page["names"]["changes"] and T("recent_revision_note", note="brand is Polymaker") in page["names"]["changes"]
     foot = page["foot"]
