@@ -581,8 +581,8 @@ class EnterpriseRouteCtx:
     def g(self, fn):
         return self.page.guard(fn, write=False)
 
-    def w(self, fn):
-        return self.page.guard(fn, write=True)
+    def w(self, fn, body_limit: int | None = None):
+        return self.page.guard(fn, write=True, body_limit=body_limit)
 
     def emit(self, kind: str, subject: dict, data: dict | None = None, *, actor: dict | None = None) -> None:
         _emit(kind, subject, data, actor=actor)

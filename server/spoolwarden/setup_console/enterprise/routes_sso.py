@@ -947,6 +947,10 @@ async def oidc_backchannel_logout(ctx: EnterpriseRouteCtx, request: Request):
     return Response(status_code=200, headers=no_store)
 
 
+# the metadata import's body: the SAML cap plus room for the JSON escapes of an XML text; the page's default 16 KiB
+# refused a typical IdP's metadata, and what is stored from it is only the parsed fields
+IDP_METADATA_BODY_LIMIT = _MAX_SAML_BYTES + 128 * 1024
+
 ROUTE_SPECS = (
     ("/enterprise/sso", sso_get, "GET", False),
     ("/enterprise/ldap", ldap_save, "POST", True),

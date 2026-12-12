@@ -45,6 +45,11 @@ ROUTE_SPECS = (
     *routes_store.ROUTE_SPECS,
 )
 
+# routes whose body may exceed the page's default cap, by (path, method)
+BODY_LIMITS = {
+    ("/enterprise/saml/idp-metadata", "POST"): routes_sso.IDP_METADATA_BODY_LIMIT,
+}
+
 AUTH_ROUTE_SPECS = (
     *routes_auth.AUTH_ROUTE_SPECS,
     *routes_sso.AUTH_ROUTE_SPECS,
@@ -80,7 +85,9 @@ def routes(page) -> list[tuple]:
     """Setup Console routes mounted under `/setup/api` by `setup_console/__init__.py`."""
     ctx = EnterpriseRouteCtx(page)
     table = [
-        (path, ctx.w(_bind_console(ctx, fn)) if write else ctx.g(_bind_console(ctx, fn)), method)
+        (path,
+         ctx.w(_bind_console(ctx, fn), BODY_LIMITS.get((path, method))) if write else ctx.g(_bind_console(ctx, fn)),
+         method)
         for path, fn, method, write in ROUTE_SPECS
     ]
     return table + _auth_endpoints(page)
