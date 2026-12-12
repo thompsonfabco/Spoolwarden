@@ -617,7 +617,7 @@ def _spool_row_to_item(row: dict[str, str]) -> tuple[dict[str, Any] | None, list
             problems.append({"column": "net", "text": say("csv_need_net")})
 
     count = _parse_int(row.get("count", ""), "count", problems, default=1, min_val=1)
-    tare = _parse_float(row.get("tare", ""), "tare", problems, default=200.0, above_zero=True)
+    tare = _parse_float(row.get("tare", ""), "tare", problems, default=None, above_zero=True)     # blank: the add uses the filament's or vendor's
     from .local_reader import DENSITY  # the usual density of each material, shared with the label reader
     usual = DENSITY.get(material.upper().split()[0] if material else "", 1.24)
     density = _parse_float(row.get("density", ""), "density", problems, default=usual, above_zero=True)
@@ -626,6 +626,11 @@ def _spool_row_to_item(row: dict[str, str]) -> tuple[dict[str, Any] | None, list
     nozzle = _parse_int(row.get("nozzle", ""), "nozzle", problems, default=None)
     bed = _parse_int(row.get("bed", ""), "bed", problems, default=None)
     price_per_kg = _parse_float(row.get("price_per_kg", ""), "price_per_kg", problems, default=None)
+    if price_per_kg is not None and price_per_kg < 0:
+        problems.append({"column": "price_per_kg", "text": say("csv_enter_number_above_zero", column="price_per_kg")})
+        price_per_kg = None
+    elif price_per_kg == 0:                      # 0 means no price, as before
+        price_per_kg = None
 
     color_raw = row.get("color_hex", "").strip()
     color_hex = ""
@@ -650,10 +655,11 @@ def _spool_row_to_item(row: dict[str, str]) -> tuple[dict[str, Any] | None, list
         "material": material,
         "count": count,
         "net": net,
-        "tare": tare,
         "density": density,
         "sealed": sealed,
     }
+    if tare is not None:
+        item["tare"] = tare
     if color_hex:
         item["color_hex"] = color_hex
     if gross is not None:
@@ -712,10 +718,18 @@ def import_spools(
     if valid_entries:
         items_only = [item for _, item in valid_entries]
         try:
-            add_res = inventory.add_spools(sm, items_only, rules_eff, dry=bool(dry_run))
-            for (res_idx, _), line_text in zip(valid_entries, add_res.lines):
-                if line_text:
-                    results[res_idx]["line"] = line_text
+            # add_and_link, as the app's add does: it also records each item's product line and its base preset
+            add_res = inventory.add_and_link(sm, items_only, rules_eff, bool(dry_run), None)
+            # the add's other lines ("new vendor ...") belong to no row: a row's line is the sentence of its own item
+            sentences = [t for t in add_res.lines if t.startswith(("Added ", "Would add "))]
+            taken = 0
+            for entry in add_res.items:
+                pieces = max(len(entry.get("placements") or ()), 1)       # an item split over boxes has a sentence per box
+                text = "; ".join(sentences[taken:taken + pieces])
+                taken += pieces
+                pos = entry.get("index")
+                if text and isinstance(pos, int) and 0 <= pos < len(valid_entries):
+                    results[valid_entries[pos][0]]["line"] = text
             if not dry_run:
                 out["spool_ids"] = list(add_res.spool_ids)
         except inventory.ItemsInvalid as e:
@@ -729,11 +743,7 @@ def import_spools(
                         "column": prob.get("field") or "row",
                         "text": prob.get("message") or str(e),
                     })
-            out["add"] = sum(
-                item["count"]
-                for res_idx, item in valid_entries
-                if results[res_idx]["ok"]
-            )
+            out["add"] = 0          # the add takes the whole file or none: the preview says what the commit does
             if not dry_run:
                 raise CsvError(str(e), status=400, code="invalid_items") from e
 
