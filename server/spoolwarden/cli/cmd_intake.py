@@ -143,7 +143,7 @@ def cmd_local_intake_install(tier: str | None, version: str | None, yes: bool, f
         a = common._ask("Go ahead? [y/N] ")
         if not a or a.strip().lower() not in ("y", "yes"):
             print("Nothing was installed.")
-            return 0
+            return output.CANCELLED
     try:
         rec = lii.install(cfg, tier=p["tier"], version=p["version"], fetcher=fetcher, run=run, allow_downgrade=named_version, say=lambda s: print(s, flush=True))
     except lii.InstallError as e:

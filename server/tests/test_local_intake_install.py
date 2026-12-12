@@ -11,7 +11,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from fakes import module_release_fake as mrf
 
-from spoolwarden import cli, config, local_intake_install as lii, modules, release, helper as setup_helper
+from spoolwarden import cli, config, local_intake_install as lii, modules, output, release, helper as setup_helper
 from spoolwarden.cli import cmd_intake, common as cli_common
 from spoolwarden.profiles import statexml
 
@@ -248,7 +248,7 @@ def test_cli_install_shows_the_plan_asks_then_switches_the_module_on(key, server
     url, _ = fake_reader
     s = server({"0.2.1": mrf.make_release(key)})
     monkeypatch.setattr(cli_common, "_ask", lambda prompt: "n")
-    assert cli.cmd_local_intake_install("cpu", None, False, fetcher=fetcher(s), run=Run()) == 0
+    assert cli.cmd_local_intake_install("cpu", None, False, fetcher=fetcher(s), run=Run()) == output.CANCELLED
     out = capsys.readouterr().out
     assert "Download now: 180 MB (required)." in out and "Disk used in total: 420 MB." in out         and "Nothing was installed." in out
     assert lii.installed() is None and not applied
