@@ -34,6 +34,7 @@ MAX_SEEN_PER_OWNER = 1000  # Maximum retained idempotency keys per owner.
 MAX_RETRY_ATTEMPTS = 4  # Maximum delivery attempts before moving to the dead-letter queue.
 BASE_BACKOFF_S = 1.0  # Initial retry backoff in seconds.
 MAX_BACKOFF_S = 30.0  # Maximum retry backoff cap in seconds.
+CLAIM_LEASE_S = 300.0  # Seconds a delivery stays claimed by one sender before another may take it (crash recovery).
 
 # Allowlisted production event kinds that can be subscribed to via webhooks.
 ALLOWED_EVENT_KINDS = frozenset({
@@ -682,6 +683,23 @@ def _default_sender(url: str, headers: dict[str, str], body_bytes: bytes) -> tup
         conn.close()
 
 
+def _is_claimed(rec: dict[str, Any], now: float) -> bool:
+    """True while another sender holds an unexpired claim on this delivery."""
+    return float(rec.get("claim_until") or 0) > now
+
+
+def _release_claim(subscription_id: str, delivery_id: str) -> None:
+    """Drop the claim on one delivery after its send raised, so a later attempt can take it."""
+    with _LOCK:
+        state = _load_state()
+        for bucket in (state["dead_letter_queue"], state["queue"]):
+            for item in bucket:
+                if item["subscription_id"] == subscription_id and item["delivery_id"] == delivery_id:
+                    if item.pop("claim_until", None) is not None:
+                        _save_state(state)
+                    return
+
+
 def _push_dead_letter(state: dict[str, Any], rec: dict[str, Any], now: float) -> None:
     rec["status"] = "dead_letter"
     rec["failed_at"] = now
@@ -747,7 +765,12 @@ def deliver_pending(
                 continue
             if float(rec.get("next_attempt_at") or 0) > current_time:
                 continue
+            if _is_claimed(rec, current_time):
+                continue
             due.append((dict(sub), dict(rec)))
+            rec["claim_until"] = current_time + CLAIM_LEASE_S
+        if due:
+            _save_state(state)
 
     results: dict[str, tuple[bool, int, str]] = {}
     for sub_snap, rec_snap in due:
@@ -768,6 +791,7 @@ def deliver_pending(
             if delivery_id not in results:
                 remaining.append(rec)
                 continue
+            rec.pop("claim_until", None)
             ok, code, err = results[delivery_id]
             if ok:
                 delivered += 1
@@ -818,15 +842,29 @@ def replay_delivery(
         for bucket in (state["dead_letter_queue"], state["queue"]):
             for item in bucket:
                 if item["subscription_id"] == subscription_id and item["delivery_id"] == delivery_id:
+                    if _is_claimed(item, current_time):
+                        return {
+                            "status": "in_flight",
+                            "subscription_id": subscription_id,
+                            "delivery_id": delivery_id,
+                            "idempotency_key": item["idempotency_key"],
+                            "timestamp": int(current_time),
+                        }
+                    item["claim_until"] = current_time + CLAIM_LEASE_S
                     rec_snap = dict(item)
                     break
             if rec_snap is not None:
                 break
         if rec_snap is None:
             raise WebhookNotFoundError("webhook delivery not found")
+        _save_state(state)
         sub_snap = dict(sub)
 
-    ok, code, err = _send_one(sub_snap, rec_snap, allowlist, tx_sender, current_time)
+    try:
+        ok, code, err = _send_one(sub_snap, rec_snap, allowlist, tx_sender, current_time)
+    except BaseException:
+        _release_claim(subscription_id, delivery_id)
+        raise
 
     with _LOCK:
         state = _load_state()
@@ -848,6 +886,7 @@ def replay_delivery(
         if target_bucket is None:
             raise WebhookNotFoundError("webhook delivery not found")
         rec = target_bucket[target_idx]
+        rec.pop("claim_until", None)
         if ok:
             target_bucket.pop(target_idx)
             _save_state(state)
