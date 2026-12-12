@@ -130,6 +130,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     # Remote off: remove the router route this kit made; nginx, certbot and other routes stay.
     if "remote" not in on and "remote" in configured:
         acts.append(A("remote_off", remote.route_name(cfg)))
+        acts.append(A("remote_unpin"))  # the certbot timer window it set goes too: certbot is back on its own schedule
     if "enterprise" in on:
         acts.append(A("enterprise_deps"))
         acts.append(A("enterprise_key_mode"))
