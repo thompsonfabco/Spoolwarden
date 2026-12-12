@@ -178,7 +178,22 @@ def _server_api():
 
 def _families() -> frozenset:
     on = modules.enabled(config.load())
-    return frozenset(f for m, f in (("printers", "bambu"), ("klipper", "klipper")) if m in on)
+    base = {f for m, f in (("printers", "bambu"), ("klipper", "klipper")) if m in on}
+    return frozenset(base | _extension_families())
+
+
+def _extension_families() -> set:
+    """The extension printer families the running Hub has loaded (they live in its process, not the CLI's); none when
+    the Hub does not answer."""
+    api = _server_api()
+    if api is None:
+        return set()
+    from ..web.slots import SlotError
+    try:
+        found = api.get("/api/printers?families=1").get("extension_families") or []
+        return {e["family"] for e in found if isinstance(e, dict) and isinstance(e.get("family"), str)}
+    except (AttributeError, SlotError, KeyError, TypeError):
+        return set()
 
 
 class _Hub:
