@@ -111,7 +111,7 @@ def configure(data, *, ent=False, issuer=None):
                 raise ValueError("Delivery requires a verified administrator and direct pinned HTTPS policy.")
         parsed = webhook_transport.destination(url)
         webhook_transport.approve(parsed.hostname, parsed.port or 443, exception)
-        if not row and db.execute("SELECT count(*) FROM rules WHERE enabled=1").fetchone()[0] >= 32:
+        if (not row or not row["enabled"]) and db.execute("SELECT count(*) FROM rules WHERE enabled=1").fetchone()[0] >= 32:
             raise ValueError("The active subscription limit is 32.")
         key = secrets.token_urlsafe(32)
         rid = rid or secrets.token_hex(12)
