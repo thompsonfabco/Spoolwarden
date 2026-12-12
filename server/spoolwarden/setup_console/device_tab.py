@@ -53,10 +53,9 @@ def _numbers(text) -> tuple[int, ...] | None:
 
 
 def _phone_offer() -> str | None:
-    try:
-        return (config.paths().opt / "app" / "version.txt").read_text(encoding="utf-8").strip() or None
-    except OSError:
-        return None
+    """The phone app on offer, as the Hub's overview gives it (a dotted versionName)."""
+    from .. import hub_view
+    return hub_view._phone_offer()
 
 
 def _reader_offer() -> str | None:

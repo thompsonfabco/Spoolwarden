@@ -45,10 +45,16 @@ _HOST = re.compile(r"[A-Za-z0-9.\-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\]")
 
 
 def _phone_offer() -> str | None:
+    """The phone app on offer, as its dotted versionName. version.txt may hold the APK's whole-number versionCode
+    (major * 10000 + minor * 100 + patch); that is turned into the name here, and the file is left as it is."""
     try:
-        return (config.paths().opt / "app" / "version.txt").read_text(encoding="utf-8").strip() or None
+        text = (config.paths().opt / "app" / "version.txt").read_text(encoding="utf-8").strip() or None
     except OSError:
         return None
+    if text and text.isdigit():
+        code = int(text)
+        return f"{code // 10000}.{code // 100 % 100}.{code % 100}"
+    return text
 
 
 def iso(t) -> str | None:
