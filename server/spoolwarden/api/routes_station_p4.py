@@ -57,7 +57,7 @@ def unsigned(value, name):
 @station_only
 async def open_session(request, device):
     ctx = get_ctx(request)
-    return reply(ctx.p4_sessions.open(device, await control(request)))
+    return reply(ctx.p4_sessions.start_session(device, await control(request)))
 
 
 @station_only

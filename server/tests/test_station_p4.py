@@ -33,17 +33,17 @@ def test_expired_session_and_bounded_admission():
     body = {"version": {"major": 1}, "profile": "crowpanel-p4-5-v1", "subtype": "intake-station-p4",
             "firmware": "0.1.0-dev", "boot_nonce": "boot", "usb": True, "audio": True,
             "max_photo_bytes": 2097152, "max_photos": 8}
-    initial = book.open("station-0", body)
+    initial = book.start_session("station-0", body)
     for i in range(1, 8):
-        book.open(f"station-{i}", body)
+        book.start_session(f"station-{i}", body)
     with pytest.raises(Refused) as exc:
-        book.open("overflow", body)
+        book.start_session("overflow", body)
     assert exc.value.status == 429
     now[0] = 601
     with pytest.raises(Refused) as exc:
         book.poll("station-0", initial["session_id"], 0)
     assert exc.value.status == 409
-    assert book.open("overflow", body)["projection"]["stage"] == "idle"
+    assert book.start_session("overflow", body)["projection"]["stage"] == "idle"
 
 def test_decoder_checks_image_and_pixel_limit():
     import io
@@ -67,13 +67,36 @@ def test_abandoned_background_job_releases_slot_and_cannot_overwrite_new_session
     body = {"version": {"major": 1}, "profile": "crowpanel-p4-5-v1", "subtype": "intake-station-p4",
             "firmware": "0.1.0-dev", "boot_nonce": "boot", "usb": True, "audio": True,
             "max_photo_bytes": 2097152, "max_photos": 8}
-    start = book.open("station", body)
+    start = book.start_session("station", body)
     event = {"version": {"major": 1}, "type": "nfc", "session_id": start["session_id"],
              "flow_id": start["flow_id"], "revision": start["revision"], "sequence": 1,
              "action_id": "action", "payload": {"uid": "a:b:c:d"}}
     _, job = book.event("station", start["session_id"], event)
-    new = book.open("station", {**body, "boot_nonce": "new-boot"})
+    new = book.start_session("station", {**body, "boot_nonce": "new-boot"})
     book.finish(job, error="Interrupted")
     assert not book.jobs
     book.finish(job, {"known": False})
     assert book.poll("station", new["session_id"], 0) == new
+
+def test_p4_photo_grant_does_not_authorize_another_station():
+    book = Sessions()
+    body = {"version": {"major": 1}, "profile": "crowpanel-p4-5-v1", "subtype": "intake-station-p4",
+            "firmware": "0.1.0-dev", "boot_nonce": "boot", "usb": True, "audio": True,
+            "max_photo_bytes": 2097152, "max_photos": 8}
+    a = book.start_session("station-a", body)
+    b = book.start_session("station-b", body)
+    def send(snapshot, kind, payload, seq):
+        return book.event("station-a", snapshot["session_id"], {
+            "version": {"major": 1}, "type": kind, "session_id": snapshot["session_id"],
+            "flow_id": snapshot["flow_id"], "revision": snapshot["revision"], "sequence": seq,
+            "action_id": f"event-{seq}", "payload": payload})
+    _, job = send(a, "nfc", {"uid": "a:b:c:d"}, 1)
+    book.finish(job, {"known": False})
+    a = book.poll("station-a", a["session_id"], 0)
+    grant, _ = send(a, "capture", {}, 2)
+    photo = grant["projection"]["photo_id"]
+    for sid in (grant["session_id"], b["session_id"]):
+        with pytest.raises(Refused) as exc:
+            book.photo_limit("station-b", sid, photo, grant["flow_id"], grant["revision"])
+        assert exc.value.status == 409
+    assert book.photo_limit("station-a", grant["session_id"], photo, grant["flow_id"], grant["revision"]) == 2097152

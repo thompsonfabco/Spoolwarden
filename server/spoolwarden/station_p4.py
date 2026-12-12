@@ -246,7 +246,7 @@ class Sessions:
             s.advance(message="Capture expired. Retake the photo.")
         return s
 
-    def open(self, device, body):
+    def start_session(self, device, body):
         check_version(body)
         if (body.get("profile") != "crowpanel-p4-5-v1" or body.get("subtype") != "intake-station-p4"
                 or not identifier(body.get("boot_nonce")) or type(body.get("usb")) is not bool
