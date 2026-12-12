@@ -14,6 +14,25 @@ from .routes_audit_siem import _before_audit_change
 from .routes_store import _db_panel_summary
 
 
+# the address fields the overview shows redacted (`<hidden>` in place of a URL it must not show), per policy section
+_ADDRESS_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("ldap", ("url",)),
+    ("saml", ("sp_base_url", "idp_sso_url", "idp_slo_url")),
+    ("oidc", ("issuer_url", "redirect_uri")),
+    ("siem", ("webhook_url",)),
+    ("acme", ("directory_url",)),
+)
+
+
+def _without_redacted_addresses(section: str, values: dict) -> dict:
+    """`values` of one policy section without an address field that still holds the overview's placeholder: a form that
+    posts back what it read means `unchanged` by it, never the placeholder as the new address. An empty value is kept
+    (an explicit clear), and so is any other field."""
+    keys = dict(_ADDRESS_FIELDS).get(section, ())
+    return {k: v for k, v in values.items()
+            if not (k in keys and isinstance(v, str) and redact.HIDDEN in v)}
+
+
 async def overview(ctx: EnterpriseRouteCtx, request: Request, body: dict):
     from ...setup_page import Refused
     if demo.is_on():
@@ -67,13 +86,7 @@ async def overview(ctx: EnterpriseRouteCtx, request: Request, body: dict):
             "db_unavailable": True,
         }
     known = redact.known_values()
-    for sec_name, url_keys in (
-        ("ldap", ("url",)),
-        ("saml", ("sp_base_url", "idp_sso_url", "idp_slo_url")),
-        ("oidc", ("issuer_url", "redirect_uri")),
-        ("siem", ("webhook_url",)),
-        ("acme", ("directory_url",)),
-    ):
+    for sec_name, url_keys in _ADDRESS_FIELDS:
         sec = pol.get(sec_name)
         if isinstance(sec, dict):
             for key in url_keys:
@@ -158,6 +171,9 @@ async def set_toggles(ctx: EnterpriseRouteCtx, request: Request, body: dict):
     for k, v in sections_arg.items():
         if not isinstance(v, dict):
             raise Refused(400, f"{k} must be an object", field=k)
+    sections_arg = {k: _without_redacted_addresses(k, v) for k, v in sections_arg.items()}
+    if pol_arg is not None:
+        pol_arg = {k: (_without_redacted_addresses(k, v) if isinstance(v, dict) else v) for k, v in pol_arg.items()}
     caller = getattr(request.state, "enterprise_user", None)
     if caller is not None and caller.get("role") != "administrator":
         eff_toggles = dict(toggles or {})
