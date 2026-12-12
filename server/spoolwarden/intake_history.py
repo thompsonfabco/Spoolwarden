@@ -432,6 +432,8 @@ def _filament_patch(values: dict, changed: list[str]) -> dict:
     body: dict = {}
     for k in changed:
         if k in _FIL:
+            if k in ("net", "density") and values.get(k) is None:
+                continue    # a cleared amount keeps the filament's own: a null density stops usage by length (422)
             body[_FIL[k]] = values.get(k)
     extra = {}
     for k in ("line", "nozzle_range", "bed_range"):
