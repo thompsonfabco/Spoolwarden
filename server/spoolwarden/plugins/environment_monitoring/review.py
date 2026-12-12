@@ -40,6 +40,8 @@ def drying_reminder(spool, evaluation, policy, sessions, ack, now):
 def report(scope, params, decision, enterprise_on, can_read_spools=True):
     cfg = config.load()
     authority = authority_id(cfg)
+    if not params.get("authority"):     # missing is the caller's mistake, not a changed inventory
+        raise Refused(400, "Send the authority this page read with the review request")
     if authority != params.get("authority"):
         raise Refused(409, "Inventory authority changed")
     try:
