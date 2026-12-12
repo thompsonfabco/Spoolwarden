@@ -860,12 +860,13 @@ class WebAuthnProvider:
             return
 
         from ...store import get as get_store
-        from ...store.repos import credentials as creds_repo
+        from ...store.repos import credentials as creds_repo, users as users_repo
 
         st = get_store("helper")
         if st.write is None:
             raise HelperRefused(503, "Helper store write handle is unavailable", code="ent_db_unavailable")
         with st.write.helper() as tx:
+            users_repo.lock_credentials(tx, account.id)     # two revocations of one account take turns
             if creds_repo.second_factor_required(tx, account.id):
                 active_creds = creds_repo.list_meta(tx, account.id, state="active")
                 remaining_second = [

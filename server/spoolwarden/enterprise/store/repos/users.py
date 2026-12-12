@@ -167,6 +167,13 @@ def lock_for_share(tx: Tx, user_ids: list[str]) -> dict[str, tuple[str, bool]]:
     return {str(r[0]): (str(r[1]), bool(r[2])) for r in tx.cur.fetchall()}
 
 
+def lock_credentials(tx: Tx, user_id: str) -> None:
+    """Take this account's credential lock until the transaction ends: requests that remove or replace the same
+    account's credentials take turns. A transaction-scoped advisory lock, not a row lock: the authorization recheck
+    already holds the row FOR SHARE, and two requests each upgrading that to FOR UPDATE would deadlock. Handle: HW."""
+    tx.cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("credentials:" + user_id,))
+
+
 def lock_active_builtin_admins(tx: Tx, *, local_only: bool = False) -> int:
     """Lock the rows of the active accounts holding the built-in `administrator` role (FOR UPDATE) and count them,
     in the helper write transaction that is about to change one: a concurrent change of another waits. Handle: HW."""

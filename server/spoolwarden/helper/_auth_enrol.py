@@ -327,6 +327,20 @@ def _verify_self_revoke_step_up(row, uid: str, req: dict) -> None:
             raise _step_up_refused(max_age)
 
 
+def _last_factor_refusal(active_creds: list, target_cred, cred_id: str, second_required: bool,
+                         require_phr: bool, phr_types: set) -> Refused | None:
+    """The 409 for a self-revocation that would leave a required second (or phishing-resistant) factor missing, judged
+    on `active_creds`, else None."""
+    remaining_second = [c for c in active_creds if c.type not in ("password", "recovery_codes") and c.id != cred_id]
+    if second_required and not remaining_second:
+        return Refused(409, "cannot remove the last second factor while required by policy", code="last_factor_required")
+    if require_phr and target_cred.type in phr_types:
+        if not [c for c in active_creds if c.type in phr_types and c.id != cred_id]:
+            return Refused(409, "cannot remove the last phishing-resistant factor while required by policy",
+                           code="last_factor_required")
+    return None
+
+
 def _enterprise_factor_revoke(req: dict) -> dict:
     from spoolwarden.enterprise.auth import policy_eval, registry
     from ._auth_users import _resolve_enterprise_user_pg
@@ -350,30 +364,32 @@ def _enterprise_factor_revoke(req: dict) -> dict:
         raise Refused(404, f"credential {cred_id!r} not found", field="credential_id")
     if target_cred.type == "password":
         raise Refused(400, "password credential cannot be revoked", code="factor_not_applicable", field="credential_id")
-    remaining_second = [c for c in active_creds if c.type not in ("password", "recovery_codes") and c.id != cred_id]
-    if is_self and second_required and not remaining_second:
-        raise Refused(409, "cannot remove the last second factor while required by policy", code="last_factor_required")
     registry.ensure_builtins_loaded()
     phr_types = {
         p.credential_type
         for p in registry.all_providers()
         if p.phishing_resistant and p.credential_type is not None
     }
-    if is_self and require_phr and target_cred.type in phr_types:
-        remaining_phr = [c for c in active_creds if c.type in phr_types and c.id != cred_id]
-        if not remaining_phr:
-            raise Refused(
-                409,
-                "cannot remove the last phishing-resistant factor while required by policy",
-                code="last_factor_required",
-            )
+    if is_self and (refusal := _last_factor_refusal(active_creds, target_cred, cred_id, second_required,
+                                                     require_phr, phr_types)) is not None:
+        raise refusal
     if is_self:
         _verify_self_revoke_step_up(row, uid, req)
     demo.stop()
-    orphan_codes = [] if target_cred.type == "recovery_codes" or remaining_second else [
-        c.id for c in active_creds if c.type == "recovery_codes"
-    ]
     with _helper_write_tx() as tx:
+        # the checks above ran on a read: two requests that passed them together would each remove one of two factors.
+        # The account row is locked, so the second waits for the first to commit and is judged on what is left.
+        _repos().users.lock_credentials(tx, uid)
+        if is_self:
+            active_creds = _repos().credentials.list_meta(tx, uid, state="active")
+            if (refusal := _last_factor_refusal(active_creds, target_cred, cred_id,
+                                                _repos().credentials.second_factor_required(tx, uid),
+                                                require_phr, phr_types)) is not None:
+                raise refusal
+        remaining_second = [c for c in active_creds if c.type not in ("password", "recovery_codes") and c.id != cred_id]
+        orphan_codes = [] if target_cred.type == "recovery_codes" or remaining_second else [
+            c.id for c in active_creds if c.type == "recovery_codes"
+        ]
         revoked = _repos().credentials.revoke_credential(tx, uid, cred_id)
         if revoked:
             for code_id in orphan_codes:
