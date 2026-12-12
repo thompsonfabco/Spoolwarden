@@ -63,7 +63,7 @@ def test_x0136_the_migrated_database_has_no_md5_function_and_keys_usage_by_sha25
     found = owner.execute(
         "SELECT n.nspname||'.'||p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
         "WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND p.prolang <> 13 "
-        "AND p.prosrc ~* '\\mmd5\\s*\\('").fetchall()
+        "AND regexp_replace(p.prosrc, '--[^\\n]*', '', 'g') ~* '\\mmd5\\s*\\('").fetchall()   # comments aside
     assert found == []
     _profile(owner, "printer-A", "owner-A")
     writer = pg_store["service"].write
