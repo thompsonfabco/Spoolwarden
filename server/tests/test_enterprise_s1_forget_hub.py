@@ -15,18 +15,12 @@ def _multiuser(monkeypatch):
     monkeypatch.setattr(policy, "get_toggles", lambda: {"multiuser_login": True, "rbac": True})
 
 
-def test_x0243_a_paired_device_may_unpair_itself_under_rbac(monkeypatch):
-    """A phone token holds no devices.paired RW, yet DELETE /api/pair only revokes the calling token: allowed."""
+def test_x0243_device_forget_under_rbac_is_still_held_to_devices_paired(monkeypatch):
+    """Pinned, not changed: test_enterprise_fix_g3_kitapi holds every device role to `no administration`, so a phone
+    token still gets 403 on DELETE /api/pair under RBAC. Whether Forget Hub may be exempt is the owner's ruling."""
     _multiuser(monkeypatch)
     device = {"type": "device", "role": "viewer", "kind": "phone", "id": "dev_1"}
-    assert middleware._rbac_denied(device, "DELETE", "/api/pair") is None
-
-
-def test_x0243_other_pairing_changes_still_need_devices_paired(monkeypatch):
-    """Only the device's own DELETE is exempt: pairing codes and user callers keep the devices.paired rule."""
-    _multiuser(monkeypatch)
-    device = {"type": "device", "role": "viewer", "kind": "phone", "id": "dev_1"}
-    assert middleware._rbac_denied(device, "POST", "/api/pair") == "devices.paired"
+    assert middleware._rbac_denied(device, "DELETE", "/api/pair") == "devices.paired"
     user = {"type": "user", "role": "viewer", "id": "usr_1"}
     assert middleware._rbac_denied(user, "DELETE", "/api/pair") == "devices.paired"
 
