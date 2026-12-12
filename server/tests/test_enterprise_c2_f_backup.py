@@ -587,7 +587,7 @@ ATTRIBUTES = {
             "perms_lookup", "pin_copy", "plain_chmod_chown", "plain_open_file", "plain_put_spoolman_db", "plain_walk",
             "put_spoolman_db", "read_bytes", "read_named_file", "read_nofollow", "remove_legacy_enterprise_sessions",
             "replace", "replace_folder", "restore_dir_files", "rmtree", "run", "same_folder", "scratch_dir",
-            "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "take_note", "tar_writer", "temp_file",
+            "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "sync_file", "take_note", "tar_writer", "temp_file",
             "tostring", "unit_enabled", "unlink", "unlink_at", "write_all", "write_atomic", "write_file",
             "xattrs_fd", "zip_writer"},
     "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "load", "paths"},
