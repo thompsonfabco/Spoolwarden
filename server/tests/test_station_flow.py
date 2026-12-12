@@ -12,6 +12,7 @@ from spoolwarden.inventory_client import InventoryClient, InventoryError
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 UID = "a:b:c:d:e:f:1"
+NATIVE_API = "/api/v1/"
 ITEM = {"photos": [0], "existing_filament_id": None, "vendor": "OVERTURE", "name": "PETG Black",
         "material": "PETG", "color_hex": "111111", "net": 1000, "tare": 155, "density": 1.27, "count": 1,
         "nozzle": 240, "bed": 75, "nozzle_range": "230-250", "bed_range": "70-80", "lot": None, "note": "SKU X",
@@ -38,8 +39,8 @@ def no_lines(monkeypatch):  # recording product lines needs the library and a bu
 
 
 @pytest.fixture
-def sm(spoolman_url):
-    s = InventoryClient(spoolman_url)
+def sm(fake_inventory):
+    s = InventoryClient(fake_inventory)
     s.ensure_fields()
     return s
 
@@ -677,7 +678,7 @@ def test_p4_receipt_recovery_uses_native_authority_and_device_without_session(sm
         transport = InventoryClient(NATIVE_URL)
         transport.inventory_backend_key = "native"
         def get(path):
-            response = local.get("/api/v1/" + path)
+            response = local.get(NATIVE_API + path)
             if not response.is_success:
                 raise InventoryError("native recovery refusal", status=response.status_code)
             return response.json()
@@ -720,7 +721,7 @@ def test_p4_v2_confirmed_weight_end_to_end_and_lost_reply_recovery(sm, monkeypat
         transport.inventory_backend_key = "native"
         calls = []
         def request(method, path, body=None):
-            response = local.request(method, "/api/v1/" + path, json=body)
+            response = local.request(method, NATIVE_API + path, json=body)
             if not response.is_success:
                 raise InventoryError("native refusal", status=response.status_code)
             if path.startswith("station-actions/") and method == "POST":
@@ -750,7 +751,7 @@ def test_p4_v2_confirmed_weight_end_to_end_and_lost_reply_recovery(sm, monkeypat
         assert not calls
         assert c.post(endpoint, headers=headers, json=action).status_code == 503
         assert len(calls) == 1
-        assert local.get("/api/v1/spool/9").json()["remaining_weight"] == 600
+        assert local.get(NATIVE_API + "spool/9").json()["remaining_weight"] == 600
         assert _p4_open(c, h, "reboot").status_code == 409
         recovered = c.get(endpoint + "/confirmed-weight", headers=h)
         assert recovered.status_code == 200, recovered.text
@@ -785,3 +786,103 @@ def test_station_create_plan_uses_existing_filament_tare_and_rejects_equal_tare(
     assert plan["spool"]["remaining_weight"] == 700
     with pytest.raises(inventory.ItemsInvalid):
         inventory_mutations.station_add_plan(catalog, station_flow.prepare_new_item(ITEM, 200), {"box_count": 2})
+
+@pytest.mark.parametrize("mode", ["new-open", "new-sealed", "weighed-return", "bare-return"])
+def test_p4_native_intake_and_return_actions(sm, monkeypatch, tmp_path, mode):
+    import hashlib
+    import io
+    import json
+    import sqlite3
+    from contextlib import closing
+    from PIL import Image
+    from spoolwarden.inventory_backends import NATIVE_URL
+    from spoolwarden.inventory_database import import_inventory, upgrade_station_receipts, NativeInventory
+    from spoolwarden.native_inventory_service import create_app as native_app
+
+    returning = mode.endswith("return")
+    sealed = mode == "new-sealed"
+    c = client(sm, FakeClaude(read_reply(sealed=sealed)))
+    config.save({**config.load(), "inventory_backend": "native", "inventory_url": NATIVE_URL})
+    h = {"Authorization": "Bearer " + pairing.redeem_code(pairing.issue("P4 intake", scope="station").code)}
+    path = tmp_path / "intake.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[{"id": 1, "name": "Maker"}] if returning else [],
+                         filaments=[{"id": 2, "vendor_id": 1, "name": "PLA blue", "material": "PLA",
+                                     "weight": 1000, "spool_weight": 155}] if returning else [],
+                         spools=[{"id": 9, "filament_id": 2, "initial_weight": 1000, "remaining_weight": 800,
+                                  "location": "Printer", "extra": {"nfc_id": json.dumps(UID),
+                                  **inventory.prev_extra("Shelf", "2026-01-01T00:00:00Z")}}] if returning else [])
+        upgrade_station_receipts(db)
+    with TestClient(native_app(path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        transport = InventoryClient(NATIVE_URL)
+        transport.inventory_backend_key = "native"
+        submits = []
+        def request(method, resource, body=None):
+            response = local.request(method, NATIVE_API + resource, json=body)
+            if method == "POST" and resource.startswith("station-actions/"):
+                submits.append(resource)
+            if not response.is_success:
+                raise InventoryError("native refusal", status=response.status_code)
+            return response.json()
+        monkeypatch.setattr(transport, "_request", request)
+        c.app.state.ctx.sm = transport
+        start = _p4_open(c, h).json()
+        assert _p4_event(c, h, start, "nfc", {"uid": UID}).status_code == 200
+        snap = _p4_poll(c, h, start).json()
+        seq = 2
+        if not returning:
+            grant = _p4_event(c, h, snap, "capture", {}, seq=seq).json()
+            image = io.BytesIO()
+            Image.new("RGB", (32, 32), "white").save(image, format="JPEG")
+            data = image.getvalue()
+            headers = {**h, "X-Session": grant["session_id"], "X-Flow": grant["flow_id"],
+                       "X-Revision": str(grant["revision"]), "Content-Type": "image/jpeg",
+                       "X-SHA256": hashlib.sha256(data).hexdigest()}
+            uploaded = c.put("/api/station/p4/v1/photos/" + grant["projection"]["photo_id"], headers=headers, content=data)
+            assert uploaded.status_code == 200, uploaded.text
+            assert _p4_event(c, h, uploaded.json(), "recognize", {}, seq=3).status_code == 200
+            review = _p4_poll(c, h, start).json()
+            accepted = _p4_event(c, h, review, "accept", {}, seq=4)
+            assert accepted.status_code == 200, accepted.text
+            snap, seq = accepted.json(), 5
+        bare = mode == "bare-return"
+        sample = {"epoch": 1, "placement_id": 2, "sample_sequence": 3, "age_ms": 8,
+                  "unit": 2, "gross_g": 1155 if sealed else 755, "status": "stable"}
+        ready = _p4_event(c, h, snap, "return_without_weight" if bare else "weigh",
+                          {} if bare else {"proof": sample}, seq=seq)
+        assert ready.status_code == 200, ready.text
+        snap = ready.json()
+        projection = snap["projection"]
+        kind = "confirm_unweighed_return" if bare else "confirm_weighed_return" if returning else "confirm_save"
+        assert kind in projection["actions"], snap
+        assert projection["stage"] == ("return_check" if bare else "ready")
+        payload = {"confirmation_id": projection["confirmation_id"]}
+        if not bare:
+            payload.update(hold_id=projection["hold_id"], proof={**sample, "sample_sequence": 4})
+        action = {"version": {"major": 1, "minor": 0}, "type": kind, "session_id": snap["session_id"],
+                  "flow_id": snap["flow_id"], "revision": snap["revision"], "sequence": seq+1,
+                  "action_id": "intake-action", "payload": payload}
+        headers = {**h, "X-Session": snap["session_id"]}
+        endpoint = "/api/station/p4/v1/actions"
+        if returning:
+            wrong = {**action, "type": "confirm_save"}
+            assert c.post(endpoint, headers=headers, json=wrong).status_code in (409, 422)
+            assert not submits
+        out = c.post(endpoint, headers=headers, json=action)
+        assert out.status_code == 200, out.text
+        receipt = out.json()
+        assert receipt["durable"] and receipt["outcome"] == "effects_pending"
+        assert c.post(endpoint, headers=headers, json=action).json() == receipt
+        assert len(submits) == 1
+        assert c.get(endpoint + "/intake-action", headers=h).json() == receipt
+        with closing(sqlite3.connect(path)) as db:
+            inv = NativeInventory(db)
+            spool, = inv.list_spools()
+            assert spool["id"] == receipt["spool_id"] and tags.stored(spool) == UID
+            assert spool["remaining_weight"] == (800 if bare else 1000 if sealed else 600)
+            assert not inventory.checked_out(spool)
+            if returning:
+                assert spool["id"] == 9 and spool["location"] == "Shelf"
+            else:
+                assert bool(spool.get("first_used")) is not sealed
+                assert (inventory.SEALED_COMMENT in spool.get("comment", "")) is sealed

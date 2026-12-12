@@ -626,14 +626,33 @@ def auto_place(sm: Spoolman | InventoryProvider, spool: dict, rules) -> tuple[st
     where sealed spools go, an opened one to the first place for its material with room (`PLACED_BY` words)."""
     if rules is None:
         raise SpoolEditError("there is no storage rule to place it by", "location")
-    f = spool.get("filament") or {}
     used = Counter(x["location"] for x in inventory_provider(sm).list_spools() if x.get("location") and x["id"] != spool.get("id"))
+    return _auto_place_from_used(spool, rules, used)
+
+
+def _auto_place_from_used(spool, rules, used):
+    f = spool.get("filament") or {}
     item = {"material": f.get("material") or "", "sealed": state_of(spool) == "sealed"}
     try:
         (got,) = placement.place([item], used, rules)
     except placement.NoFreeContainer as e:
         raise SpoolEditError(str(e), "location") from None
     return got["location"], got["placed_by"]
+
+
+def station_return_plan(catalog, spool, rules, gross):
+    """Review a native return without writing inventory or notifying a printer."""
+    if spool.get("archived") or not checked_out(spool):
+        raise NotCheckedOut()
+    dest, _since = prev_entry(spool)
+    if not dest:
+        used = Counter(x["location"] for x in catalog["spools"]
+                       if not x.get("archived") and x.get("location") and x["id"] != spool["id"])
+        try:
+            dest = _auto_place_from_used(spool, rules, used)[0]
+        except SpoolEditError:
+            dest = ""
+    return {"location": dest, "remaining_g": None if gross is None else weighed_remaining(spool, gross)}
 
 
 def send_back(sm: Spoolman | InventoryProvider, spool: dict, *, rules=None, dry: bool = False) -> str:

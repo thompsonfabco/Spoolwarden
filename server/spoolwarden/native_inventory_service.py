@@ -432,6 +432,16 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             result = inventory.station_create_receipt(operation[1], operation[2], body["authority"], uid=body["uid"],
                          expected_digest=body["expected_digest"], plan=body["plan"], intent_digest=body["intent_digest"])
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        if set(body) == {"authority", "store", "uid", "spool_id", "expected_digest",
+                         "catalog_digest", "plan", "intent_digest"}:
+            if body["store"] != _store_identity(database):
+                raise InventoryError("inventory store changed", status=409)
+            if type(body["spool_id"]) is not int or not 1 <= body["spool_id"] <= 2**31 - 1:
+                raise InventoryError("invalid station spool identity", status=422)
+            result = inventory.station_return_receipt(operation[1], operation[2], body["authority"],
+                         uid=body["uid"], spool_id=body["spool_id"], expected_digest=body["expected_digest"],
+                         catalog_digest=body["catalog_digest"], plan=body["plan"], intent_digest=body["intent_digest"])
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
         if set(body) != {"authority", "store", "uid", "spool_id", "expected_digest",
                          "remaining_g", "intent_digest"}:
             raise InventoryError("invalid station action body", status=422)

@@ -131,3 +131,33 @@ def test_weight_hold_expiry_and_changed_placement_never_submit():
     with pytest.raises(Refused):
         book.begin_weight_action("station", start["session_id"], action)
     assert book.poll("station", start["session_id"], 0)["projection"]["stage"] == "weigh"
+
+def test_return_review_cannot_reuse_weighted_confirmation_or_cached_weight():
+    from spoolwarden.station_p4 import PreparedReview, WeightTarget
+    now = [0]
+    book = Sessions(lambda: now[0])
+    session = book.start_session("station", {"version": {"major": 1}, "profile": "crowpanel-p4-5-v1",
+            "subtype": "intake-station-p4", "firmware": "0.1.0-dev", "boot_nonce": "boot", "usb": True,
+            "audio": False, "max_photo_bytes": 2097152, "max_photos": 8})
+    def env(snapshot, kind, payload, seq):
+        return {"version": {"major": 1}, "type": kind, "session_id": snapshot["session_id"],
+                "flow_id": snapshot["flow_id"], "revision": snapshot["revision"], "sequence": seq,
+                "action_id": f"event-{seq}", "payload": payload}
+    sid = session["session_id"]
+    _, lookup = book.event("station", sid, env(session, "nfc", {"uid": "a:b:c:d"}, 1))
+    record = {"id": 9, "initial_weight": 1000, "spool_weight": 155, "remaining_weight": 800}
+    book.finish(lookup, {"known": True, "spool": {"id": 9, "name": "PLA", "checked_out": True},
+                         "weight_target": WeightTarget("a"*64, "b"*64, "c"*64, record)})
+    weighing = book.poll("station", sid, 0)
+    def prepare(uid, target, item, gross):
+        assert gross is None
+        return PreparedReview("return", "d"*64, "e"*64, {"location": "Shelf", "remaining_g": None})
+    review, _ = book.event("station", sid, env(weighing, "return_without_weight", {}, 2), prepare)
+    assert review["projection"]["stage"] == "return_check"
+    payload = {"confirmation_id": review["projection"]["confirmation_id"]}
+    with pytest.raises(Refused):
+        book.begin_weight_action("station", sid, env(review, "confirm_save", payload, 3))
+    job = book.begin_weight_action("station", sid, env(review, "confirm_unweighed_return", payload, 3))
+    assert job.remaining is None and job.prepared.plan["remaining_g"] is None
+    with pytest.raises(Refused):
+        book.event("station", sid, env(book.poll("station", sid, 0), "cancel", {}, 4))

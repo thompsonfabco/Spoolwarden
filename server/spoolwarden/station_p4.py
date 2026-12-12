@@ -7,6 +7,7 @@ in the same transaction. The legacy station endpoints are unchanged.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from copy import deepcopy
 import hashlib
 import io
 import json
@@ -146,7 +147,23 @@ class WeightTarget:
     authority: str
     store: str
     expected_digest: str
-    record: dict
+    record: dict | None
+
+
+@dataclass(frozen=True)
+class PreparedReview:
+    kind: str
+    catalog_digest: str
+    rules_digest: str
+    plan: dict
+
+    @property
+    def remaining(self):
+        return self.plan["spool"]["remaining_weight"] if self.kind == "create" else self.plan["remaining_g"]
+
+    @property
+    def location(self):
+        return self.plan["spool"]["location"] if self.kind == "create" else self.plan["location"]
 
 
 @dataclass(frozen=True)
@@ -154,8 +171,9 @@ class WeightHold:
     id: str
     confirmation: str
     until: float
-    proof: dict
-    remaining: float
+    proof: dict | None
+    remaining: float | None
+    prepared: PreparedReview | None = None
 
 
 @dataclass(frozen=True)
@@ -165,7 +183,8 @@ class WeightCommit:
     intent_digest: str
     uid: str
     target: WeightTarget
-    remaining: float
+    remaining: float | None
+    prepared: PreparedReview | None = None
 
 
 @dataclass
@@ -211,8 +230,13 @@ class Session:
         }.get(self.stage, [])
         if self.stage not in ("idle", "saving", "uncertain"):
             actions = actions + ["cancel"]
+        returning = bool(self.spool and self.spool.get("checked_out"))
+        if self.stage == "weigh" and returning and self.target:
+            actions = actions + ["return_without_weight"]
         if self.stage == "ready" and self.hold:
-            actions = actions + ["confirm_save"]
+            actions = actions + ["confirm_weighed_return" if returning else "confirm_save"]
+        if self.stage == "return_check" and self.hold:
+            actions = actions + ["confirm_unweighed_return"]
         if self.stage in ("camera", "review", "weigh", "ready", "error"):
             actions = actions + ["phone"]
         projection = {
@@ -224,8 +248,10 @@ class Session:
             projection.update(photo_id=self.grant, capture_ms=5000)
         if self.phrase_id:
             projection["phrase_id"] = self.phrase_id
-        if self.stage == "ready" and self.hold:
-            projection.update(hold_id=self.hold.id, confirmation_id=self.hold.confirmation)
+        if self.stage in ("ready", "return_check") and self.hold:
+            projection["confirmation_id"] = self.hold.confirmation
+            if self.hold.id:
+                projection["hold_id"] = self.hold.id
         return {
             "version": {"major": 1, "minor": 0}, "session_id": self.session_id, "flow_id": self.flow_id,
             "revision": self.revision, "cursor": self.revision, "max_photo_bytes": self.max_bytes,
@@ -285,6 +311,7 @@ class Sessions:
         self.jobs: set[str] = set()
         self.uploads = threading.BoundedSemaphore(MAX_JOBS)
         self.speech_slots = threading.BoundedSemaphore(1)
+        self.review_slots = threading.BoundedSemaphore(MAX_JOBS)
 
     def _prune(self):
         now = self.clock()
@@ -382,7 +409,7 @@ class Sessions:
 
     def _review(self, s, kind, payload):
         if kind == "accept" and s.item:
-            s.advance("weigh", "Inventory saving is not enabled.")
+            s.advance("weigh", "Place the spool on the scale." if s.target else "Inventory saving is not enabled.")
             s.say("Place the spool on the scale.", self.clock())
         elif kind == "reject":
             s.item = None
@@ -406,11 +433,21 @@ class Sessions:
         else:
             raise Refused(409, "Review action unavailable")
 
-    def _weigh(self, s, sample):
+    def _weigh(self, s, sample, prepared=None):
         gross = proof(sample, 20)
-        if s.target is None:
+        if prepared is not None:
+            remaining = prepared.remaining
+            if not number(remaining, 0, 4500):
+                raise Refused(422, "Invalid reviewed weight")
+            destination = prepared.location or "No storage location"
+            s.advance("ready", f"Gross {gross:g} g. Remaining {remaining:g} g.")
+            s.details = short(f"{s.title}\nDestination: {destination}", 319)
+            s.hold = WeightHold(new_id(), new_id(), self.clock() + HOLD_TTL, dict(sample), remaining, prepared)
+        elif s.target is None:
             s.advance("ready", f"Gross {gross:g} g. Inventory saving is not enabled.")
         else:
+            if s.target.record is None or (s.spool and s.spool.get("checked_out")):
+                raise Refused(503, "Spool review unavailable")
             try:
                 remaining = weighed_remaining(s.target.record, gross)
             except ValueError:
@@ -421,7 +458,14 @@ class Sessions:
             s.hold = WeightHold(new_id(), new_id(), self.clock() + HOLD_TTL, dict(sample), remaining)
         s.say(f"Gross weight {gross:g} grams.", self.clock())
 
-    def _event(self, s, kind, payload):
+    def _return_review(self, s, prepared):
+        if prepared is None or prepared.kind != "return" or prepared.remaining is not None:
+            raise Refused(409, "Unweighed return is unavailable")
+        s.advance("return_check", "Return without changing weight?")
+        s.details = short(f"{s.title}\nDestination: {prepared.location or 'No storage location'}", 319)
+        s.hold = WeightHold("", new_id(), self.clock() + HOLD_TTL, None, None, prepared)
+
+    def _event(self, s, kind, payload, prepared=None):
         if s.stage in ("saving", "uncertain"):
             raise Refused(409, "Resolve the pending station action first")
         if kind == "cancel":
@@ -435,12 +479,39 @@ class Sessions:
         elif s.stage == "review":
             self._review(s, kind, payload)
         elif s.stage in ("weigh", "ready") and kind == "weigh" and s.usb:
-            self._weigh(s, payload.get("proof"))
+            self._weigh(s, payload.get("proof"), prepared)
+        elif s.stage == "weigh" and kind == "return_without_weight" and s.target and s.spool and s.spool.get("checked_out"):
+            self._return_review(s, prepared)
         else:
             raise Refused(409, "Action unavailable")
         return None
 
-    def event(self, device, session_id, body):
+    def _review_input(self, s, kind, payload):
+        returning = bool(s.spool and s.spool.get("checked_out"))
+        if s.target is None:
+            return None
+        if kind == "weigh" and s.stage in ("weigh", "ready") and s.usb and (returning or s.target.record is None):
+            gross = proof(payload.get("proof"), 20)
+        elif kind == "return_without_weight" and s.stage == "weigh" and returning:
+            gross = None
+        else:
+            return None
+        return s.uid, s.target, deepcopy(s.item), gross
+
+    def _event_state(self, device, session_id, body, action, seq, digest):
+        s = self._get(device, session_id)
+        replay = action == s.last_action and seq == s.sequence and digest == s.last_digest
+        if not replay and (seq <= s.sequence or action == s.last_action or body.get("flow_id") != s.flow_id
+                           or body["revision"] != s.revision):
+            raise Refused(409, "Station state changed")
+        return s, replay
+
+    def _apply_event(self, s, kind, payload, action, seq, digest, prepared=None):
+        job = self._event(s, kind, payload, prepared)
+        s.sequence, s.last_action, s.last_digest = seq, action, digest
+        return s.snapshot(), job
+
+    def event(self, device, session_id, body, prepare=None):
         check_version(body)
         kind, action, seq, payload = (body.get(k) for k in ("type", "action_id", "sequence", "payload"))
         if (not identifier(action) or not identifier(kind) or not integer(seq, 1)
@@ -452,22 +523,35 @@ class Sessions:
             raise Refused(422, "Invalid event payload")
         digest = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         with self.lock:
-            s = self._get(device, session_id)
-            if action == s.last_action and seq == s.sequence and digest == s.last_digest:
+            s, replay = self._event_state(device, session_id, body, action, seq, digest)
+            if replay:
                 return s.snapshot(), None
-            if (seq <= s.sequence or action == s.last_action or body.get("flow_id") != s.flow_id
-                    or body["revision"] != s.revision):
-                raise Refused(409, "Station state changed")
-            job = self._event(s, kind, payload)
-            s.sequence, s.last_action, s.last_digest = seq, action, digest
-            return s.snapshot(), job
+            inputs = self._review_input(s, kind, payload)
+            if inputs is None:
+                return self._apply_event(s, kind, payload, action, seq, digest)
+        # Native read and placement calculation must not hold the session lock.
+        if prepare is None or not self.review_slots.acquire(blocking=False):
+            raise Refused(503, "Spool review unavailable. Try again.")
+        try:
+            prepared = prepare(*inputs)
+        finally:
+            self.review_slots.release()
+        with self.lock:
+            s, replay = self._event_state(device, session_id, body, action, seq, digest)
+            if replay:
+                return s.snapshot(), None
+            return self._apply_event(s, kind, payload, action, seq, digest, prepared)
 
     def begin_weight_action(self, device, session_id, body):
         check_version(body)
         action, seq, payload = (body.get(k) for k in ("action_id", "sequence", "payload"))
-        if (body.get("type") != "confirm_save" or not identifier(action) or not integer(seq, 1)
+        kind = body.get("type")
+        bare = kind == "confirm_unweighed_return"
+        fields = {"confirmation_id"} if bare else {"hold_id", "confirmation_id", "proof"}
+        if (kind not in ("confirm_save", "confirm_weighed_return", "confirm_unweighed_return")
+                or not identifier(action) or not integer(seq, 1)
                 or body.get("session_id") != session_id or not integer(body.get("revision"), 1)
-                or not isinstance(payload, dict) or set(payload) != {"hold_id", "confirmation_id", "proof"}):
+                or not isinstance(payload, dict) or set(payload) != fields):
             raise Refused(422, "Invalid weight confirmation")
         digest = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         with self.lock:
@@ -478,18 +562,23 @@ class Sessions:
                 if s.stage == "saving":
                     raise Refused(409, "Station action is in progress")
                 return None
-            if (s.stage != "ready" or s.hold is None or s.target is None or s.pending_action
-                    or s.hold.id != payload["hold_id"] or s.hold.confirmation != payload["confirmation_id"]
+            returning = bool(s.spool and s.spool.get("checked_out"))
+            expected_kind = ("confirm_unweighed_return" if s.stage == "return_check" else
+                             "confirm_weighed_return" if returning else "confirm_save")
+            if (kind != expected_kind or s.stage != ("return_check" if bare else "ready")
+                    or s.hold is None or s.target is None or s.pending_action
+                    or (not bare and s.hold.id != payload["hold_id"]) or s.hold.confirmation != payload["confirmation_id"]
                     or seq <= s.sequence or action == s.last_action
                     or s.revision != body["revision"] or s.flow_id != body.get("flow_id")):
                 raise Refused(409, "Weight review changed. Reweigh.")
-            sample = payload["proof"]
-            proof(sample, 20)
-            held = s.hold.proof
-            if (any(sample[k] != held[k] for k in ("epoch", "placement_id", "unit", "gross_g"))
-                    or sample["sample_sequence"] < held["sample_sequence"]):
-                raise Refused(409, "Weight or placement changed. Reweigh.")
-            job = WeightCommit(device, action, digest, s.uid, s.target, s.hold.remaining)
+            if not bare:
+                sample = payload["proof"]
+                proof(sample, 20)
+                held = s.hold.proof
+                if (held is None or any(sample[k] != held[k] for k in ("epoch", "placement_id", "unit", "gross_g"))
+                        or sample["sample_sequence"] < held["sample_sequence"]):
+                    raise Refused(409, "Weight or placement changed. Reweigh.")
+            job = WeightCommit(device, action, digest, s.uid, s.target, s.hold.remaining, s.hold.prepared)
             s.sequence, s.last_action, s.last_digest = seq, action, digest
             s.pending_action, s.pending_digest = action, digest
             s.advance("saving", "Checking save")
@@ -562,9 +651,9 @@ class Sessions:
 
     @staticmethod
     def _finish_lookup(s, result):
+        s.target = result.get("weight_target")
         if result["known"]:
             s.spool = dict(result["spool"])
-            s.target = result.get("weight_target")
             s.title = s.spool.get("name") or "Known spool"
             s.details = "\n".join(str(v) for v in (s.spool.get("vendor"), s.spool.get("material"),
                                                    s.spool.get("location")) if v)

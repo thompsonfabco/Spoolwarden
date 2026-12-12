@@ -593,3 +593,48 @@ def test_station_catalog_ignores_usage_but_fences_placement_and_archived_tag_con
         assert inv.station_create_receipt("station-a", "occupied", "a"*64, **args)["outcome"] == "rejected"
         assert len(inv.list_spools(archived=True)) == 1
         assert not inv.list_vendors()
+
+@pytest.mark.parametrize("remaining", [None, 600])
+def test_station_return_atomic_checkout_clear_and_weight_semantics(tmp_path, remaining):
+    from contextlib import closing
+    from spoolwarden import inventory
+    from spoolwarden.inventory_database import station_snapshot_digest
+    with closing(sqlite3.connect(tmp_path / "return.db")) as db:
+        inv = _station_store(db)
+        spool = inv.get_spool(9)
+        inv.update_spool(9, {"location": "Printer", "extra": {**spool["extra"],
+                              **inventory.prev_extra("Shelf", "2026-01-01T00:00:00Z")}})
+        args = {"uid": "a:b:c:d", "spool_id": 9, "expected_digest": station_snapshot_digest(inv.get_spool(9)),
+                "catalog_digest": station_snapshot_digest(inv.station_catalog()), "intent_digest": "b"*64,
+                "plan": {"location": "Shelf", "remaining_g": remaining}}
+        first = inv.station_return_receipt("station-a", "return-1", "a"*64, **args)
+        assert first["outcome"] == "effects_pending"
+        final = inv.get_spool(9)
+        assert final["location"] == "Shelf" and not inventory.checked_out(final)
+        assert final["remaining_weight"] == (745 if remaining is None else remaining)
+        inv.record_usage(9, 10)
+        assert inv.station_return_receipt("station-a", "return-1", "a"*64, **args) == first
+        assert inv.get_spool(9)["remaining_weight"] == (735 if remaining is None else 590)
+        assert inv.station_return_receipt("station-a", "return-2", "a"*64, **args)["outcome"] == "rejected"
+
+
+def test_station_return_rolls_back_when_receipt_cannot_commit(tmp_path):
+    from contextlib import closing
+    from spoolwarden import inventory
+    from spoolwarden.inventory_database import station_snapshot_digest
+    with closing(sqlite3.connect(tmp_path / "return.db")) as db:
+        inv = _station_store(db)
+        inv.update_spool(9, {"location": "Printer", "extra": {"nfc_id": json.dumps("a:b:c:d"),
+                              **inventory.prev_extra("Shelf", "2026-01-01T00:00:00Z")}})
+        before = inv.get_spool(9)
+        args = {"uid": "a:b:c:d", "spool_id": 9, "expected_digest": station_snapshot_digest(before),
+                "catalog_digest": station_snapshot_digest(inv.station_catalog()), "intent_digest": "b"*64,
+                "plan": {"location": "Shelf", "remaining_g": 600}}
+        def deny(code, table, *rest):
+            return sqlite3.SQLITE_DENY if code == sqlite3.SQLITE_INSERT and table == "station_action_receipt" else sqlite3.SQLITE_OK
+        db.set_authorizer(deny)
+        with pytest.raises(sqlite3.DatabaseError):
+            inv.station_return_receipt("station-a", "return-1", "a"*64, **args)
+        db.set_authorizer(None)
+        assert inv.get_spool(9) == before and inventory.checked_out(inv.get_spool(9))
+        assert inv.station_receipt("station-a", "return-1", "a"*64) is None

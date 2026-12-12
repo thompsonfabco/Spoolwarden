@@ -825,25 +825,71 @@ class NativeInventory:
                 (*key, authority, fingerprint, outcome, sid, message))
             return _receipt_view(action_id, (outcome, sid, message))
 
-    def _apply_station_weight(self, uid, spool_id, expected_digest, remaining_g):
+    def station_return_receipt(self, device, action_id, authority, *, uid, spool_id, expected_digest,
+                               catalog_digest, plan, intent_digest):
+        uid = _station_uid(uid)
+        _id(spool_id)
+        for value in (expected_digest, catalog_digest, intent_digest):
+            _receipt_digest(value)
+        if (not isinstance(plan, dict) or set(plan) != {"location", "remaining_g"}
+                or not isinstance(plan["location"], str) or len(plan["location"]) > 1024):
+            raise ValueError("invalid station return plan")
+        remaining = plan["remaining_g"]
+        if remaining is not None and (type(remaining) not in (int, float) or not 0 <= remaining <= 4500):
+            raise ValueError("invalid station return weight")
+        fingerprint = station_snapshot_digest(["return", authority, uid, spool_id, expected_digest,
+                                               catalog_digest, plan, intent_digest])
+        return self._station_action(device, action_id, authority, fingerprint,
+                                    lambda: self._apply_station_return(uid, spool_id, expected_digest,
+                                                                       catalog_digest, plan))
+
+    def _station_spool(self, uid, spool_id, expected_digest):
         # All reads and the write use the same BEGIN IMMEDIATE transaction.
         try:
             linked = self.nfc_identity(uid)
         except InventoryError as exc:
             if exc.status in (404, 409):
-                return "rejected", None, "Tag association changed. Scan again."
+                return None
             raise
         if linked["id"] != spool_id:
-            return "rejected", None, "Tag association changed. Scan again."
+            return None
         spool = self.get_spool(spool_id)
-        if spool.get("archived") or station_snapshot_digest(spool) != expected_digest:
-            return "rejected", None, "Inventory changed. Review the spool again."
-        # The reviewed patch must already have the domain's cap and precision.
-        # Do not silently commit a different value and present it as reviewed.
+        return None if spool.get("archived") or station_snapshot_digest(spool) != expected_digest else spool
+
+    @staticmethod
+    def _station_weight_fits(spool, remaining_g):
         initial = spool.get("initial_weight")
         if initial is None:
             initial = spool["filament"].get("weight") or 1000
-        if type(initial) not in (int, float) or not math.isfinite(initial) or not 0 <= remaining_g <= initial:
+        return type(initial) in (int, float) and math.isfinite(initial) and 0 <= remaining_g <= initial
+
+    def _apply_station_return(self, uid, spool_id, expected_digest, catalog_digest, plan):
+        from .inventory.queries import checked_out, prev_extra
+
+        spool = self._station_spool(uid, spool_id, expected_digest)
+        if spool is None or not checked_out(spool):
+            return "rejected", None, "Spool or checkout changed. Scan again."
+        if station_snapshot_digest(self.station_catalog()) != catalog_digest:
+            return "rejected", None, "Storage changed. Review return again."
+        remaining = plan["remaining_g"]
+        if remaining is not None and not self._station_weight_fits(spool, remaining):
+            return "rejected", None, "Reviewed weight exceeds spool capacity."
+        patch = {"location": plan["location"], "extra": {**(spool.get("extra") or {}), **prev_extra("")}}
+        if remaining is not None:
+            patch["remaining_weight"] = remaining
+        final = self._save("spool", patch, spool_id)
+        expected_weight = spool.get("remaining_weight") if remaining is None else remaining
+        if checked_out(final) or final.get("location") != plan["location"] or final.get("remaining_weight") != expected_weight:
+            raise InventoryError("reviewed return changed during storage", status=409)
+        return "effects_pending", spool_id, "Returned to storage; printer and audit follow-up pending."
+
+    def _apply_station_weight(self, uid, spool_id, expected_digest, remaining_g):
+        from .inventory.queries import checked_out
+
+        spool = self._station_spool(uid, spool_id, expected_digest)
+        if spool is None or checked_out(spool):
+            return "rejected", None, "Inventory changed. Review the spool again."
+        if not self._station_weight_fits(spool, remaining_g):
             return "rejected", None, "Reviewed weight exceeds spool capacity."
         final = self._save("spool", {"remaining_weight": remaining_g}, spool_id)
         if final["remaining_weight"] != remaining_g:

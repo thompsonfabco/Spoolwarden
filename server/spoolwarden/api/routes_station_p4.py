@@ -5,17 +5,20 @@ import hashlib
 import logging
 import re
 import subprocess
+from functools import partial
+from contextlib import nullcontext
 
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
-from .. import config, demo, http_body, inventory, inventory_identity, station_flow, voice_state
+from .. import config, demo, http_body, inventory, inventory_identity, station_flow, storage, voice_state
+from ..inventory.mutations import station_add_plan, station_return_plan
 from ..inventory_database import station_snapshot_digest
 from .. import inventory_backends
 from ..inventory_client import InventoryError
 from ..station import speech, voice
-from ..station_p4 import MAX_JSON, MAX_PHOTO, MAX_PCM, DIGEST, Refused, WeightTarget, identifier, parse, short, validate_photo
+from ..station_p4 import MAX_JSON, MAX_PHOTO, MAX_PCM, DIGEST, Refused, PreparedReview, WeightTarget, identifier, parse, short, validate_photo
 from .context import get_ctx
 from .middleware import _err
 from .router import route
@@ -85,14 +88,47 @@ def lookup_target(client, uid):
         return station_flow.tag_info(client, uid)
     record = inventory.by_tag(client, uid)
     result = station_flow.tag_view(uid, record)
-    if (not record or record.get("archived") or result["spool"]["checked_out"]
-            or not isinstance(capability, dict) or capability.get("version") != 2
+    if (not isinstance(capability, dict) or capability.get("version") != 2
             or not isinstance(capability.get("store"), str) or not DIGEST.fullmatch(capability["store"])
-            or type(record.get("id")) is not int or not 1 <= record["id"] <= 2**31 - 1
-            or getattr(record, "authority", None) != authority or receipt_authority(client) != authority):
+            or receipt_authority(client) != authority):
         return result
-    result["weight_target"] = WeightTarget(authority, capability["store"], station_snapshot_digest(record), dict(record))
+    if record is None:
+        result["weight_target"] = WeightTarget(authority, capability["store"], "", None)
+    elif (not record.get("archived") and type(record.get("id")) is int and 1 <= record["id"] <= 2**31 - 1
+          and getattr(record, "authority", None) == authority):
+        result["weight_target"] = WeightTarget(authority, capability["store"], station_snapshot_digest(record), dict(record))
     return result
+
+
+def prepare_review(client, uid, target, item, gross):
+    if receipt_authority(client) != target.authority:
+        raise Refused(409, "Inventory generation changed. Scan again.")
+    try:
+        snapshot = client.get("station-actions/catalog")
+        if (not isinstance(snapshot, dict) or snapshot.get("store") != target.store
+                or not isinstance(snapshot.get("catalog"), dict)
+                or snapshot.get("digest") != station_snapshot_digest(snapshot["catalog"])):
+            raise Refused(409, "Inventory changed. Scan again.")
+        with storage._LOCK:
+            rules = storage.current()
+            if rules.rename_pending:
+                raise Refused(409, "Storage rename in progress. Try again.")
+            rules_digest = hashlib.sha256(storage.to_xml(rules).encode()).hexdigest()
+            if target.record is None:
+                plan = station_add_plan(snapshot["catalog"], station_flow.prepare_new_item(item, gross), rules)
+                kind = "create"
+            else:
+                plan = station_return_plan(snapshot["catalog"], target.record, rules, gross)
+                kind = "return"
+    except Refused:
+        raise
+    except (ValueError, station_flow.FlowError):
+        raise Refused(422, "Spool or weight could not be reviewed. Check the label and scale.") from None
+    except InventoryError:
+        raise Refused(503, "Inventory review unavailable") from None
+    if receipt_authority(client) != target.authority:
+        raise Refused(409, "Inventory generation changed. Scan again.")
+    return PreparedReview(kind, snapshot["digest"], rules_digest, plan)
 
 
 def run_job(ctx, job):
@@ -132,7 +168,9 @@ class JobResponse(JSONResponse):
 @station_only
 async def event(request, device):
     ctx = get_ctx(request)
-    value, job = ctx.p4_sessions.event(device, session_id(request), await control(request))
+    body = await control(request)
+    value, job = await run_in_threadpool(ctx.p4_sessions.event, device, session_id(request), body,
+                                         partial(prepare_review, ctx.sm))
     return JobResponse(value, ctx, job) if job is not None else reply(value)
 
 
@@ -203,13 +241,24 @@ async def phrase(request, device):
 def submit_weight(client, job):
     # Generation rotation takes the same cross-process inventory lock. The
     # native listener separately holds the maintenance admission lease.
-    with inventory._LOCK:
+    with inventory._LOCK, (storage._LOCK if job.prepared else nullcontext()):
         if receipt_authority(client) != job.target.authority:
             raise Refused(409, "Inventory generation changed")
         body = {"authority": job.target.authority, "store": job.target.store,
-                "uid": job.uid, "spool_id": job.target.record["id"],
-                "expected_digest": job.target.expected_digest, "remaining_g": job.remaining,
-                "intent_digest": job.intent_digest}
+                "uid": job.uid, "intent_digest": job.intent_digest}
+        if job.prepared:
+            rules = storage.current()
+            if rules.rename_pending or hashlib.sha256(storage.to_xml(rules).encode()).hexdigest() != job.prepared.rules_digest:
+                raise Refused(409, "Storage rules changed. Review again.")
+            body["plan"] = job.prepared.plan
+            if job.prepared.kind == "create":
+                body["expected_digest"] = job.prepared.catalog_digest
+            else:
+                body.update(spool_id=job.target.record["id"], expected_digest=job.target.expected_digest,
+                            catalog_digest=job.prepared.catalog_digest)
+        else:
+            body.update(spool_id=job.target.record["id"], expected_digest=job.target.expected_digest,
+                        remaining_g=job.remaining)
         try:
             result = client.post(f"station-actions/{job.device}/{job.action_id}", body)
         except InventoryError:
