@@ -16,9 +16,9 @@ from spoolwarden.plugins.environment_monitoring import observations as obs
 @pytest.fixture
 def binding(monkeypatch, tmp_path):
     """One enrolled station sensor with firmware 1.2."""
-    monkeypatch.setenv("FK_STATE", str(tmp_path))
-    monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
-    monkeypatch.setattr(config, "load", lambda: {"inventory_backend": "native", "spoolman_url": "http://127.0.0.1:7913", "modules": {"server": True, "environment_monitoring": True}})
+    for name, folder in (("state", tmp_path), ("etc", tmp_path / "etc")):
+        monkeypatch.setenv(f"FK_{name.upper()}", str(folder))
+    monkeypatch.setattr(config, "load", lambda: {"inventory_backend": "native", "modules": {"server": True, "environment_monitoring": True}})
     at = datetime.now(timezone.utc) - timedelta(hours=1)
     form = {"revision": 0, "location": "Cabinet", "firmware": "1.2", "model": "AHT20", "reference": "fixture",
             "calibrated_at": (at - timedelta(days=1)).isoformat(), "min_c": 0, "max_c": 60, "min_rh": 0, "max_rh": 100}
