@@ -341,9 +341,11 @@ def _inventory_api_clients(req: dict) -> dict:
         raise Refused(400, "the change is list, add, remove or role", field="change")
     if op == "list":
         try:
-            return clients.load().as_json()      # a list that cannot be read is said, never shown as empty
+            listed = clients.load().as_json()      # a list that cannot be read is said, never shown as empty
         except (OSError, clients.ClientsError) as e:
             raise Refused(500, f"{clients.UNREADABLE} ({e}).") from None
+        follow = _listener_job_text()
+        return {**listed, "listener_error": follow} if follow else listed
     address, name, role = req.get("address") or "", req.get("name") or "", req.get("role") or None
     if not address:
         raise Refused(400, "give the address of the tool", field="address")
@@ -364,10 +366,39 @@ def _inventory_api_clients(req: dict) -> dict:
         after = clients.read()
     try:
         _jobs._start_apply()
+        if not _jobs._no_systemd() and not out.get("listener_error"):
+            out["listener_error"] = LISTENER_APPLYING      # it follows when that job has ended, not now
     except Refused as e:        # the list is saved; the listener follows at the next apply
         out["listener_error"] = (f"The list was saved, but the listener could not follow yet ({e.message}). "
                                  "Run at the Hub: sudo spoolwarden modules apply")
     return {**after.as_json(), **{k: v for k, v in out.items() if v}}
+
+
+LISTENER_APPLYING = ("the apply job that brings it in line is running (it restarts the Hub's services; the Hub page "
+                     "shows when it has ended). If it fails, run at the Hub: sudo spoolwarden modules apply")  # pending
+LISTENER_APPLY_FAILED = ("the last apply job {how}, so the listener may still follow an earlier list. Run at the Hub: "
+                         "sudo spoolwarden modules apply")         # the last apply did not end well
+
+
+def _listener_job_text() -> str | None:
+    """What the last job says about the listener following the saved list: the apply that brings it in line is still
+    running, or it ended badly. None when the last job is not an apply or ended well, or nothing can be told."""
+    if _jobs._no_systemd():
+        return None
+    from spoolwarden.setup_console import jobs as job_view
+    try:
+        last = job_view.view(0, with_text=False)
+    except Exception:  # noqa: BLE001  (a job log that cannot be read says nothing about the listener)
+        return None
+    if last.get("name") != "apply":
+        return None
+    if last.get("running"):
+        return LISTENER_APPLYING
+    if last.get("lost"):
+        return LISTENER_APPLY_FAILED.format(how="stopped before its end")
+    if last.get("exit") not in (None, 0):
+        return LISTENER_APPLY_FAILED.format(how=f"ended with an error (exit {last['exit']})")
+    return None
 
 
 def _inventory_file_upload(req: dict) -> dict:

@@ -222,6 +222,44 @@ def test_x0006_the_helper_saves_the_list_and_the_apply_job_brings_the_listener_i
     assert synced == [] and started == ["apply"]
 
 
+
+def _jobs_on_systemd(monkeypatch, last=None):
+    """A Hub with systemd whose job log says `last` (what `setup_console.jobs.view` answers); the apply start is recorded."""
+    from spoolwarden.setup_console import jobs as job_view
+    started = []
+    monkeypatch.setattr(ops_system._jobs, "_no_systemd", lambda: False)
+    monkeypatch.setattr(ops_system._jobs, "_start_apply", lambda checked=False: started.append("apply"))
+    view = {"seen": last is not None, "name": None, "running": False, "exit": None, "lost": False, **(last or {})}
+    monkeypatch.setattr(job_view, "view", lambda start, **k: view)
+    return started
+
+
+def test_x0006_a_change_says_the_listener_follows_once_the_apply_job_has_run(root_env, synced, monkeypatch):
+    """The listener follows the saved list only when the apply job that just started has ended: the reply says so,
+    so a removed client is not taken as gone at once (RTA-X0006 review, note 5)."""
+    started = _jobs_on_systemd(monkeypatch)
+    config.save({"inventory_backend": "native"})
+    r = ops_system._inventory_api_clients({"change": "add", "address": HOME_ADDR, "name": "HA"})
+    assert started == ["apply"] and "apply job" in r["listener_error"] and "modules apply" in r["listener_error"]
+
+
+@pytest.mark.parametrize("last, says", [
+    ({"name": "apply", "running": True}, "is running"),
+    ({"name": "apply", "exit": 1}, "ended with an error (exit 1)"),
+    ({"name": "apply", "lost": True}, "stopped before its end"),
+])
+def test_x0006_the_list_shows_an_apply_job_that_is_running_or_failed(root_env, synced, monkeypatch, last, says):
+    _jobs_on_systemd(monkeypatch, last)
+    r = ops_system._inventory_api_clients({"change": "list"})
+    assert says in r["listener_error"]
+
+
+@pytest.mark.parametrize("last", [None, {"name": "apply", "exit": 0}, {"name": "backup", "exit": 1}])
+def test_x0006_the_list_says_nothing_after_a_good_apply_or_another_job(root_env, synced, monkeypatch, last):
+    _jobs_on_systemd(monkeypatch, last)
+    assert "listener_error" not in ops_system._inventory_api_clients({"change": "list"})
+
+
 # ---------- console ----------
 
 def test_the_console_routes_go_through_the_helper_with_the_code(env, wide, app, helper, synced):
