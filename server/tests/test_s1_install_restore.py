@@ -122,7 +122,7 @@ def _rows(*states):
     def rows(cfg=None, client_factory=None, *, live_key=True, station_pairing=None):
         assert live_key is False                      # the wait never tries the Anthropic key
         svc, api, inv = states
-        yield st.Row(svc, "service filament-kit active", group="Hub", key="hub.service.filament-kit")
+        yield st.Row(svc, "service of the Hub active", group="Hub", key="hub.service.hub")
         yield st.Row(api, "Spoolwarden API answering", group="Hub", key="hub.api")
         yield st.Row(inv, "inventory service answering", group="Hub", key="hub.inventory")
         yield st.Row(st.FAIL, "2 Klipper printers still report to another address", group="Printers",
