@@ -56,6 +56,9 @@ async def _refuse_web_token(request: Request) -> JSONResponse | None:
     return None
 
 
+CLIENT_LABEL_MAX = 32   # the helper's limit for a session's client_type; a longer label is cut, never refused late
+
+
 def _client_ctx(request: Request, *, client_type: str = "api", surface: str = "api"):
     from .. import enterprise
     from ..enterprise.auth.types import ClientContext
@@ -68,7 +71,7 @@ def _client_ctx(request: Request, *, client_type: str = "api", surface: str = "a
     return ClientContext(
         kind="client",
         surface=surface,
-        client_type=client_type or "api",
+        client_type=(client_type or "").strip()[:CLIENT_LABEL_MAX] or "api",
         client_ip=client_ip,
         user_agent=request.headers.get("user-agent", ""),
         network=net,
