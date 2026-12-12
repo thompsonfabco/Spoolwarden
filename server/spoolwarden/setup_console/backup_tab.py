@@ -26,6 +26,7 @@ from .. import backup, backup_crypt, config, demo
 from .texts import say
 
 MAX_UPLOAD = 2 * 2**30
+UPLOAD_IDLE_SECONDS = 60.0     # an upload that sends nothing this long is given up, so it cannot hold the slot for ever
 
 
 def routes(page) -> list[tuple]:
@@ -124,7 +125,17 @@ def routes(page) -> list[tuple]:
                     await anyio.to_thread.run_sync(os.close, fd)
                 raise
             try:
-                async for chunk in request.stream():
+                chunks = request.stream().__aiter__()
+                while True:
+                    # a client that stops sending (a laptop asleep, Wi-Fi gone without a reset) frees the slot in time
+                    with anyio.move_on_after(UPLOAD_IDLE_SECONDS) as idle:
+                        try:
+                            chunk = await chunks.__anext__()
+                        except StopAsyncIteration:
+                            break
+                    if idle.cancelled_caught:
+                        raise Refused(408, f"the upload stopped sending for {UPLOAD_IDLE_SECONDS:.0f} s and was given "
+                                           "up; upload the backup again")
                     n += len(chunk)
                     if n > MAX_UPLOAD:
                         raise Refused(413, "the backup is larger than the page takes; copy it to the Hub and run: "
