@@ -139,3 +139,16 @@ def test_x0041_a_request_that_is_too_large_is_answered_as_an_error(folder):
     where, ran = folder
     (where / "request.xml").write_bytes(b"<request>" + b"x" * 8192 + b"</request>")
     assert ota_apply.main() == 1 and ran == []
+
+
+def test_x0041_the_unit_has_the_updates_time_limit_and_its_restart_safety_net():
+    ota = (SYSTEMD / SERVICE_UNIT).read_text()
+    upd = (SYSTEMD / hostlayout.UPDATE_UNIT).read_text()
+    assert "TimeoutStartSec=1h" in ota and "TimeoutStartSec=1h" in upd
+    line = next(ln for ln in upd.splitlines() if ln.startswith("ExecStopPost="))
+    assert line in ota.splitlines()
+
+
+def test_x0041_the_path_units_comment_names_no_product():
+    comments = [ln for ln in (SYSTEMD / PATH_UNIT).read_text().splitlines() if ln.startswith("#")]
+    assert comments and not [ln for ln in comments if ".service" in ln]

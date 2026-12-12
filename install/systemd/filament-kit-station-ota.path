@@ -1,7 +1,7 @@
 [Unit]
 Description=Spoolwarden Weigh Station: an update or restart it asked for, waiting to be done as root
 # The station service writes station-ota/request.xml into its own state folder when the Hub (or the setup page) asks it
-# to update or restart; filament-kit-station-ota.service does it and answers in result.xml beside it.
+# to update or restart; the service of the same name does it and answers in result.xml beside it.
 
 [Path]
 PathExists=/var/lib/filament-kit-station/station-ota/request.xml

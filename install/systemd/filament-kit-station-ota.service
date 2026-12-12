@@ -6,8 +6,11 @@ Description=Spoolwarden Weigh Station: do the update or restart the station aske
 [Service]
 Type=oneshot
 ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.station.ota_apply
-# an update downloads and installs a release; a restart is a few seconds
-TimeoutStartSec=1800
+# Belt and braces, as the scheduled update has it: the update starts what it stopped itself, but if it was killed
+# outright or failed, start every enabled unit again (plain systemctl, so it works with a half-installed venv).
+ExecStopPost=/bin/sh -c 'if [ "$$SERVICE_RESULT" != success ]; then systemctl list-unit-files --state=enabled --no-legend "filament-kit*" | while read -r unit _; do systemctl start --no-block "$$unit"; done; fi'
+# an update downloads and installs a release (as long as the scheduled update may take); a restart is a few seconds
+TimeoutStartSec=1h
 NoNewPrivileges=yes
 ProtectHome=yes
 PrivateTmp=yes
