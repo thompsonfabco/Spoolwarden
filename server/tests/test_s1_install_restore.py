@@ -111,6 +111,7 @@ def test_x0037_a_failed_apply_keeps_the_enterprise_dump_and_restarts_nothing(kit
     kept = [p for p in backup.backups_dir().iterdir() if p.name.endswith(".dump")]
     assert len(kept) == 1 and kept[0].read_bytes() == dump.read_bytes()
     assert f"enterprise db restore {kept[0]}" in " ".join(said)
+    assert "with --disaster when the live database cannot be read" in " ".join(said)     # as enterprise_restore_next_step
     assert not any(c[:2] == ["systemctl", "try-restart"] for c in run.cmds)
 
 

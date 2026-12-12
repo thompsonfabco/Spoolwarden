@@ -740,7 +740,9 @@ def _finish_enterprise_and_services(
             kept = _keep_enterprise_dump(ent_dump)
             if kept is not None:
                 out(f"The Enterprise database of the backup was not restored; its dump is kept in {kept}. Once the "
-                    f"features are set up, restore it with: sudo spoolwarden enterprise db restore {kept}")
+                    f"features are set up, restore it with: sudo spoolwarden enterprise db restore {kept} (on the command "
+                    "line only: with --disaster when the live database cannot be read or the restore would leave no "
+                    "administrator who can sign in)")
             else:
                 out("The Enterprise database of the backup was not restored, and its dump could not be kept. The "
                     "Enterprise database was not changed: restore it from the backup again once the features are set up.")
