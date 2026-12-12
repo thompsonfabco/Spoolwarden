@@ -56,7 +56,7 @@ def cmd_port(number: str | None, yes: bool = False) -> int:
     except hubport.PortError as e:
         output.error(str(e), e.fix or None)
         return output.USAGE
-    except (OSError, RuntimeError) as e:
+    except Exception as e:  # noqa: BLE001 - any failure of the move is one error line, never a traceback
         output.error(f"the Hub could not be moved: {e}")
         return 1
     address = hub_address(config.load())

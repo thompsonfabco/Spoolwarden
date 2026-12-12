@@ -297,7 +297,7 @@ def change_port(text, *, run=None, root=None, state=port_state) -> list[str]:
         ex.cmd(["systemctl", "restart", HUB_UNIT])
         if "web" in on:
             ex.cmd(["systemctl", "restart", apply.WEB_UNIT])
-    except (subprocess.CalledProcessError, OSError, apply.ApplyError) as e:
+    except Exception as e:  # noqa: BLE001 - whatever failed after the config was written (ModuleError too) is put back
         _put_back(before, kept, ex, base)
         raise RuntimeError(f"the port was not changed: {e}. The old port {current} and its files are back") from e
     if not ex.dry:
@@ -334,7 +334,7 @@ def _put_back(before: dict, kept: dict, ex, base) -> None:
     if "station" in modules.enabled(before):
         try:
             apply.refresh_station(before, run=ex._run, root=base)
-        except (subprocess.CalledProcessError, OSError, apply.ApplyError):
+        except Exception:  # noqa: BLE001 - the files are already right; the first error is the one said
             pass
     ex.ok(["systemctl", "restart", HUB_UNIT])
     if "web" in modules.enabled(before):

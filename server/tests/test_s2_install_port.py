@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from spoolwarden import config, hubport, modules
+from spoolwarden import apply, config, hubport, modules
 from spoolwarden.apply import executor as apply_executor, systemd_units
 
 OLD_ADVERT = "<port>8710</port> old advert"      # what the advert file held before the change
@@ -69,3 +69,33 @@ def test_x0362_a_failure_before_the_restart_leaves_nothing_changed(env):
 def test_x0362_a_good_change_still_goes_through(env):
     out = hubport.change_port("443", run=lambda c: None, root=env / "root", state=_states)
     assert config.load()["port"] == 443 and out[0] == "The Hub now uses port 443."
+
+
+def test_x0362_a_module_error_from_the_station_refresh_puts_everything_back(env, monkeypatch):
+    def refuse(cfg, **kw):
+        raise modules.ModuleError("cannot resolve station.allow host")
+
+    cfg = config.load()
+    cfg["modules"] = {n: n in ("server", "station") for n in modules.MODULES}
+    config.save(cfg)
+    monkeypatch.setattr(apply, "refresh_station", refuse)
+    ran = []
+    with pytest.raises(RuntimeError) as e:
+        hubport.change_port("443", run=lambda c: ran.append(list(c)), root=env / "root", state=_states)
+    assert "not changed" in str(e.value) and "cannot resolve" in str(e.value)
+    assert config.load()["port"] == 8710
+    assert not (env / "root" / hubport.HUB_DROPIN.lstrip("/")).exists()
+    assert (env / "root" / systemd_units.AVAHI_FILE.lstrip("/")).read_text() == OLD_ADVERT
+
+
+def test_x0362_the_command_line_says_it_without_a_traceback(env, monkeypatch, capsys):
+    from spoolwarden import address_cli, cli
+
+    def refuse(text, **kw):
+        raise modules.ModuleError("cannot resolve station.allow host")
+
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(hubport, "change_port", refuse)
+    monkeypatch.setattr(hubport, "check_port", lambda *a, **k: (443, ""))
+    assert address_cli.cmd_port("443", yes=True) == 1
+    assert "could not be moved" in capsys.readouterr().err
