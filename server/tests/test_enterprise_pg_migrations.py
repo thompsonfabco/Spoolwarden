@@ -19,6 +19,9 @@ from fakes.hub_settings import hub_modules
 from spoolwarden import config, modules, release, update_preflight, updates
 from spoolwarden.enterprise.store import errors as store_errors, migrate
 
+_LATEST = migrate.schema_requirement()[0]  # version of the newest bundled migration
+_NEXT = _LATEST + 1  # version the fake newer-release migrations in these tests take
+
 
 def _make_release_tarball(
     version: str,
@@ -164,7 +167,7 @@ def _fresh_owner_db(pg_cluster):
 
 
 def test_schema_xml_requirement_and_parser():
-    assert migrate.schema_requirement() == (31, 4)
+    assert migrate.schema_requirement() == (32, 4)
     assert migrate.parse_schema_xml(b'<schema version="5" compatible_from="4"/>') == (5, 4)
 
     for bad in (
@@ -377,11 +380,11 @@ def test_updates_schema_fits_wheel_direct_missing_and_incompatible(release_env, 
 def test_pg_run_migrations_fresh_db_and_idempotent(pg_cluster, pg_template_db):
     with _fresh_owner_db(pg_cluster) as (_db_name, owner_conn):
         ver = migrate.run_migrations(owner_conn, pre_dump=False)
-        assert ver == 31
+        assert ver == _LATEST
 
         with owner_conn.cursor() as cur:
             cur.execute("SELECT version, compatible_from FROM ops.schema_state WHERE singleton = true")
-            assert cur.fetchone() == (31, 4)
+            assert cur.fetchone() == (_LATEST, 4)
 
             cur.execute("SELECT version, name, kind, sha256 FROM ops.schema_migration ORDER BY version")
             rows = cur.fetchall()
@@ -419,8 +422,8 @@ def test_pg_run_migrations_fresh_db_and_idempotent(pg_cluster, pg_template_db):
             )
             assert cur.fetchall() == []
 
-        # Idempotent re-run keeps ctx.key untouched and returns 30.
-        assert migrate.run_migrations(owner_conn, pre_dump=False) == 31
+        # Idempotent re-run keeps ctx.key untouched and returns the latest version.
+        assert migrate.run_migrations(owner_conn, pre_dump=False) == _LATEST
         with owner_conn.cursor() as cur:
             cur.execute("SELECT ikey, okey FROM ctx.key WHERE singleton = true")
             ikey2, okey2 = cur.fetchone()
@@ -446,13 +449,13 @@ def test_pg_run_migrations_to_version_and_no_render(pg_cluster, pg_template_db):
             )
             assert cur.fetchone() == (False, False)
 
-        # Finish migrating to 31 with render=True.
-        assert migrate.run_migrations(owner_conn, render=True, pre_dump=False) == 31
+        # Finish migrating to the latest version with render=True.
+        assert migrate.run_migrations(owner_conn, render=True, pre_dump=False) == _LATEST
         with owner_conn.cursor() as cur:
             cur.execute("SELECT version, compatible_from FROM ops.schema_state WHERE singleton = true")
-            assert cur.fetchone() == (31, 4)
+            assert cur.fetchone() == (_LATEST, 4)
             cur.execute("SELECT version FROM ops.schema_migration ORDER BY version")
-            assert [r[0] for r in cur.fetchall()] == list(range(1, 32))
+            assert [r[0] for r in cur.fetchall()] == list(range(1, _LATEST + 1))
             cur.execute(
                 "SELECT relrowsecurity, relforcerowsecurity FROM pg_catalog.pg_class "
                 "WHERE oid = 'identity.app_user'::regclass"
@@ -465,7 +468,7 @@ def test_pg_pre_dump_called_only_when_pending_on_existing_db(pg_db, pg_role_conn
 
     migs_dir = tmp_path / "migrations"
     shutil.copytree(migrate.MIGRATIONS_DIR, migs_dir)
-    (migs_dir / "0032_extra_task.sql").write_text(
+    (migs_dir / f"{_NEXT:04d}_extra_task.sql").write_text(
         "-- kind: expand\n-- release: 1.1.0\nINSERT INTO ops.task VALUES ('extra_maint') ON CONFLICT DO NOTHING;\n",
         encoding="utf-8",
     )
@@ -482,12 +485,12 @@ def test_pg_pre_dump_called_only_when_pending_on_existing_db(pg_db, pg_role_conn
     monkeypatch.setattr(restore, "dump_to_file", fake_dump)
 
     owner_conn = pg_role_conn("sw_owner")
-    assert migrate.run_migrations(owner_conn, pre_dump=True) == 32
+    assert migrate.run_migrations(owner_conn, pre_dump=True) == _NEXT
     assert len(dumped) == 1
-    assert dumped[0].name.startswith("pre-migrate-31-32-") and dumped[0].name.endswith(".dump")
+    assert dumped[0].name.startswith(f"pre-migrate-{_LATEST}-{_NEXT}-") and dumped[0].name.endswith(".dump")
 
     # Second run has nothing pending: no dump taken.
-    assert migrate.run_migrations(owner_conn, pre_dump=True) == 32
+    assert migrate.run_migrations(owner_conn, pre_dump=True) == _NEXT
     assert len(dumped) == 1
 
 
@@ -496,7 +499,7 @@ def test_pg_sha256_tamper_refused(pg_db, pg_role_conn, tmp_path, monkeypatch):
     shutil.copytree(migrate.MIGRATIONS_DIR, migs_dir)
     p1 = migs_dir / "0001_base.sql"
     p1.write_text(p1.read_text(encoding="utf-8") + "\n-- tampered\n", encoding="utf-8")
-    (migs_dir / "0032_should_not_run.sql").write_text(
+    (migs_dir / f"{_NEXT:04d}_should_not_run.sql").write_text(
         "-- kind: expand\n-- release: 1.1.0\nINSERT INTO ops.task VALUES ('tamper_test');\n",
         encoding="utf-8",
     )
@@ -508,7 +511,7 @@ def test_pg_sha256_tamper_refused(pg_db, pg_role_conn, tmp_path, monkeypatch):
 
     with owner_conn.cursor() as cur:
         cur.execute("SELECT version FROM ops.schema_state WHERE singleton = true")
-        assert cur.fetchone() == (31,)
+        assert cur.fetchone() == (_LATEST,)
         cur.execute("SELECT 1 FROM ops.task WHERE name = 'tamper_test'")
         assert cur.fetchone() is None
 
@@ -516,7 +519,7 @@ def test_pg_sha256_tamper_refused(pg_db, pg_role_conn, tmp_path, monkeypatch):
 def test_pg_failed_migration_rolls_back_atomically(pg_db, pg_role_conn, tmp_path, monkeypatch):
     migs_dir = tmp_path / "migrations"
     shutil.copytree(migrate.MIGRATIONS_DIR, migs_dir)
-    (migs_dir / "0032_boom.sql").write_text(
+    (migs_dir / f"{_NEXT:04d}_boom.sql").write_text(
         "-- kind: expand\n-- release: 1.1.0\n"
         "CREATE TABLE ops.should_roll_back (id integer PRIMARY KEY);\n"
         "SELECT 1 / 0;\n",
@@ -532,13 +535,13 @@ def test_pg_failed_migration_rolls_back_atomically(pg_db, pg_role_conn, tmp_path
         cur.execute("SELECT to_regclass('ops.should_roll_back')")
         assert cur.fetchone() == (None,)
         cur.execute("SELECT version, compatible_from FROM ops.schema_state WHERE singleton = true")
-        assert cur.fetchone() == (31, 31)
+        assert cur.fetchone() == (_LATEST, _LATEST)
 
 
 def test_pg_rls_gate_refuses_unmanaged_table_and_rolls_back(pg_db, pg_role_conn, tmp_path, monkeypatch):
     migs_dir = tmp_path / "migrations"
     shutil.copytree(migrate.MIGRATIONS_DIR, migs_dir)
-    (migs_dir / "0032_unmanaged.sql").write_text(
+    (migs_dir / f"{_NEXT:04d}_unmanaged.sql").write_text(
         "-- kind: expand\n-- release: 1.1.0\n"
         "CREATE TABLE ops.unmanaged_no_rls (id integer PRIMARY KEY);\n",
         encoding="utf-8",
@@ -553,14 +556,14 @@ def test_pg_rls_gate_refuses_unmanaged_table_and_rolls_back(pg_db, pg_role_conn,
         cur.execute("SELECT to_regclass('ops.unmanaged_no_rls')")
         assert cur.fetchone() == (None,)
         cur.execute("SELECT version, compatible_from FROM ops.schema_state WHERE singleton = true")
-        assert cur.fetchone() == (31, 31)
+        assert cur.fetchone() == (_LATEST, _LATEST)
 
 
 def test_pg_older_release_over_newer_compatible_schema_is_additive(pg_db, pg_role_conn, monkeypatch):
     from spoolwarden.enterprise.store import render as render_mod
 
     owner_conn = pg_role_conn("sw_owner")
-    # Simulate a newer release (version 32, compatible_from 4) adding a table + grant to sw_service_r.
+    # Simulate a newer release (the next version, compatible_from 4) adding a table + grant to sw_service_r.
     with owner_conn.transaction():
         with owner_conn.cursor() as cur:
             cur.execute("CREATE TABLE ops.newer_release_item (id integer PRIMARY KEY)")
@@ -572,10 +575,10 @@ def test_pg_older_release_over_newer_compatible_schema_is_additive(pg_db, pg_rol
             cur.execute("GRANT SELECT ON ops.newer_release_item TO sw_service_r")
             cur.execute(
                 "INSERT INTO ops.schema_migration (version, name, kind, sha256, release) "
-                "VALUES (32, 'newer_item', 'expand', %s, '1.1.0')",
-                (hashlib.sha256(b"newer").digest(),),
+                "VALUES (%s, 'newer_item', 'expand', %s, '1.1.0')",
+                (_NEXT, hashlib.sha256(b"newer").digest()),
             )
-            cur.execute("UPDATE ops.schema_state SET version = 32, compatible_from = 4 WHERE singleton = true")
+            cur.execute(f"UPDATE ops.schema_state SET version = {_NEXT}, compatible_from = 4 WHERE singleton = true")
             # Revoke one v6 manifest grant to verify additive render restores what its own manifest grants.
             cur.execute("REVOKE SELECT ON ops.schema_state FROM sw_backup")
 
@@ -589,12 +592,12 @@ def test_pg_older_release_over_newer_compatible_schema_is_additive(pg_db, pg_rol
     monkeypatch.setattr(render_mod, "apply_manifest", spy_apply)
 
     ver = migrate.run_migrations(owner_conn, render=True, pre_dump=False)
-    assert ver == 32
+    assert ver == _NEXT
     assert seen_additive == [True]
 
     with owner_conn.cursor() as cur:
         cur.execute("SELECT version, compatible_from FROM ops.schema_state WHERE singleton = true")
-        assert cur.fetchone() == (32, 4)
+        assert cur.fetchone() == (_NEXT, 4)
         # Newer release's table and grant were NOT dropped or revoked.
         cur.execute("SELECT to_regclass('ops.newer_release_item') IS NOT NULL")
         assert cur.fetchone() == (True,)
@@ -609,20 +612,20 @@ def test_pg_older_release_over_newer_incompatible_schema_refused(pg_db, pg_role_
     owner_conn = pg_role_conn("sw_owner")
     with owner_conn.transaction():
         with owner_conn.cursor() as cur:
-            cur.execute("UPDATE ops.schema_state SET version = 32, compatible_from = 32 WHERE singleton = true")
+            cur.execute(f"UPDATE ops.schema_state SET version = {_NEXT}, compatible_from = {_NEXT} WHERE singleton = true")
 
     with pytest.raises(store_errors.SchemaIncompatibleError, match="newer than this Hub supports"):
         migrate.run_migrations(owner_conn, render=True, pre_dump=False)
 
     with owner_conn.cursor() as cur:
         cur.execute("SELECT version, compatible_from FROM ops.schema_state WHERE singleton = true")
-        assert cur.fetchone() == (32, 32)
+        assert cur.fetchone() == (_NEXT, _NEXT)
 
 
 def test_pg_updates_schema_fits_reads_real_schema_state(pg_db, pg_role_conn, release_env, monkeypatch):
     _tmp_path, priv = release_env
     _save_cfg(("spoolman", "server", "updates", "enterprise"))
-    _write_kept_release(updates.store(), priv, "1.0.0", schema_xml=b'<schema version="31" compatible_from="4"/>')
+    _write_kept_release(updates.store(), priv, "1.0.0", schema_xml=f'<schema version="{_LATEST}" compatible_from="4"/>'.encode())
     updates._write_state(previous="1.0.0")
 
     owner_conn = pg_role_conn("sw_owner")
@@ -633,15 +636,15 @@ def test_pg_updates_schema_fits_reads_real_schema_state(pg_db, pg_role_conn, rel
 
     with owner_conn.transaction():
         with owner_conn.cursor() as cur:
-            cur.execute("UPDATE ops.schema_state SET version = 32, compatible_from = 4 WHERE singleton = true")
+            cur.execute(f"UPDATE ops.schema_state SET version = {_NEXT}, compatible_from = 4 WHERE singleton = true")
     assert updates._schema_fits("1.0.0") is True
 
     with owner_conn.transaction():
         with owner_conn.cursor() as cur:
-            cur.execute("UPDATE ops.schema_state SET version = 32, compatible_from = 32 WHERE singleton = true")
+            cur.execute(f"UPDATE ops.schema_state SET version = {_NEXT}, compatible_from = {_NEXT} WHERE singleton = true")
     assert updates._schema_fits("1.0.0") is False
     refusal = updates.job_refusal("rollback", verified="1.0.0")
-    assert refusal is not None and "compatible from 32" in refusal
+    assert refusal is not None and f"compatible from {_NEXT}" in refusal
 
 def test_populated_workshop_upgrade_repairs_only_provable_attribution(pg_cluster, pg_template_db, pg_role_conn):
     from datetime import datetime, timezone
@@ -691,9 +694,9 @@ def test_populated_workshop_upgrade_repairs_only_provable_attribution(pg_cluster
         assert len(before) == 14
         assert inspect.execute("SELECT person,evidence,department FROM ops.workshop_fact WHERE event_id=4").fetchone() == (
             "second", 3, "wrong")
-        assert migrate.run_migrations(owner, pre_dump=False) == 31
+        assert migrate.run_migrations(owner, pre_dump=False) == _LATEST
         assert inspect.execute(journal).fetchall() == before
-        assert inspect.execute("SELECT version,compatible_from FROM ops.schema_state").fetchone() == (31, 4)
+        assert inspect.execute("SELECT version,compatible_from FROM ops.schema_state").fetchone() == (_LATEST, 4)
         rows = inspect.execute("SELECT event_id,person,department,evidence,reversed_by FROM ops.workshop_fact").fetchall()
         facts = {event_id: (who, department, evidence, reversal) for event_id, who, department, evidence, reversal in rows}
         assert facts[4] == ("first", "original", 1, 7)
@@ -701,5 +704,5 @@ def test_populated_workshop_upgrade_repairs_only_provable_attribution(pg_cluster
         assert facts[7] == ("first", "original", 4, None)
         assert facts[10][0] == "first"
         assert all(facts[event_id] == (None, None, None, None) for event_id in (6, 8, 9, 12, 13, 15))
-        assert migrate.run_migrations(owner, pre_dump=False) == 31
+        assert migrate.run_migrations(owner, pre_dump=False) == _LATEST
         inspect.close()

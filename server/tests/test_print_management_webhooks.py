@@ -14,7 +14,7 @@ from starlette.testclient import TestClient
 from spoolwarden import config, modules
 from spoolwarden.api import create_app
 from spoolwarden.enterprise import policy
-from spoolwarden.enterprise.store.repos import production_fleet
+from spoolwarden.enterprise.store.repos import production_fleet, production_gateway_clients
 from spoolwarden.plugins.print_management import plugin, service, webhooks, webhooks_api
 from spoolwarden.plugins.print_management.companion import auth as companion_auth
 
@@ -172,6 +172,7 @@ def test_scoped_api_crud_signing_dedup_dlq_replay_and_revocation(isolated_webhoo
         "read",
         lambda _tx, _pid, _status, _offset, _limit: ({"printers": [{"id": "p1", "pool_id": "pool-1"}], "more": False}, 200),
     )
+    monkeypatch.setattr(production_gateway_clients, "scope_match", lambda *_a, **_k: True)  # no transaction in this stand-in
     monkeypatch.setattr(
         companion_auth,
         "scoped_tx",

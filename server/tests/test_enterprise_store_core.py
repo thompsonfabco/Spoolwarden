@@ -497,6 +497,11 @@ def test_pool_specs_match_contract() -> None:
             assert w_spec is not None and not w_spec.pooled and w_spec.max_size == 1
 
 
+from spoolwarden.enterprise.store import migrate as _migrate  # noqa: E402 - the bundled schema version below
+
+_SCHEMA_VERSION = _migrate.schema_requirement()[0]  # schema version this release requires
+
+
 def _make_self_check_conn(
     *,
     pending_row: tuple[str, str] | None = None,
@@ -508,7 +513,7 @@ def _make_self_check_conn(
     owns_objects: bool = False,
     member_of: str | None = None,
     process_role: str | None = "sw_service_r",
-    schema_state: tuple[int, int] | None = (30, 4),
+    schema_state: tuple[int, int] | None = (_SCHEMA_VERSION, 4),
 ) -> _FakeConn:
     def handler(sql_text: str, params: Any):
         if "restore_state.restore_pending" in sql_text:
@@ -537,7 +542,7 @@ def test_self_check_passes_and_enforces_every_refusal(tmp_path: Path) -> None:
     info = pool.run_self_check(conn, cfg, "service_r", restore_pending_file=marker)
     assert info.role_name == "sw_service_r"
     assert info.server_version_num == 160004
-    assert info.schema_version == 30
+    assert info.schema_version == _SCHEMA_VERSION
     assert conn.rolled_back == 1
 
     # Host restore-pending.xml file present -> RestorePendingError before touching DB

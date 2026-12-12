@@ -33,6 +33,16 @@ def effective_actor(
     }
 
 
+def scope_match(tx, *, owner_id: str, project_key: str | None, pool_id: str | None = None) -> bool:
+    """Say whether the caller's production scope covers a project (and pool); true on a Hub without scoping."""
+    tx.cur.execute(
+        "SELECT ctx.production_gateway_scope_match(%s, %s, %s)",
+        (owner_id, project_key or None, pool_id or None),
+    )
+    row = tx.cur.fetchone()
+    return bool(row and row[0])
+
+
 def upsert_binding(
     tx,
     *,

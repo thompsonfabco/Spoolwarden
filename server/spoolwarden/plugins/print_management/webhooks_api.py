@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ... import http_body, modules
 from ...enterprise import store
-from ...enterprise.store.repos import production_fleet
+from ...enterprise.store.repos import production_fleet, production_gateway_clients
 from . import service, webhooks
 from .companion import auth as companion_auth
 from .private_api import _reply
@@ -44,6 +44,42 @@ def _verify_pool_visible(tx, pool_id: str) -> None:
             break
         offset += len(printers)
     raise webhooks.WebhookNotFoundError("pool_id not found")
+
+
+def _sub_visible(tx, principal: companion_auth.PrincipalProof, owner_id: str, sub: dict[str, Any]) -> bool:
+    """Say whether the caller's project and pool scope covers one subscription."""
+    project = str(sub.get("project_key") or "")
+    pool = str(sub.get("pool_id") or "")
+    if principal.principal_kind == "service_account":
+        bound = companion_auth.resolve_companion_actor(
+            tx, action="production.events.view", min_level=1, op="read_own", project=project
+        )
+        if bound is None:
+            return False
+    return production_gateway_clients.scope_match(
+        tx,
+        owner_id=owner_id,
+        project_key=project,
+        pool_id=None if pool in {"", "default", "*"} else pool,
+    )
+
+
+def _visible_or_none(tx, principal: companion_auth.PrincipalProof, actor: dict[str, Any], sub_id: str):
+    """Return the caller's subscription, or None when it is missing or outside the caller's scope."""
+    owner = _owner_from(principal, actor)
+    sub = webhooks.get_subscription(sub_id, owner)
+    if sub is None or not _sub_visible(tx, principal, owner, sub):
+        return None
+    return sub
+
+
+def _owner_in_scope(tx, principal: companion_auth.PrincipalProof, actor: dict[str, Any], sub_id: str) -> str:
+    """Return the caller's owner id once the subscription is known to sit inside the caller's scope."""
+    owner = _owner_from(principal, actor)
+    sub = webhooks.get_subscription(sub_id, owner)
+    if sub is not None and not _sub_visible(tx, principal, owner, sub):
+        raise webhooks.WebhookNotFoundError("webhook subscription not found")
+    return owner
 
 
 def _extract_sub_id(request) -> str | None:
@@ -88,7 +124,11 @@ def _handle_sync(request, body_bytes: bytes):
                 action="production.events.view",
                 min_level=1,
                 op="read_own",
-                callback=lambda _tx, actor: webhooks.list_subscriptions(_owner_from(principal, actor)),
+                callback=lambda tx, actor: [
+                    sub
+                    for sub in webhooks.list_subscriptions(_owner_from(principal, actor))
+                    if _sub_visible(tx, principal, _owner_from(principal, actor), sub)
+                ],
             )
             return _reply({"api_version": webhooks.API_VERSION, "subscriptions": subs})
 
@@ -99,7 +139,7 @@ def _handle_sync(request, body_bytes: bytes):
                 action="production.events.view",
                 min_level=1,
                 op="read_own",
-                callback=lambda _tx, actor: webhooks.get_subscription(sub_id, _owner_from(principal, actor)),
+                callback=lambda tx, actor: _visible_or_none(tx, principal, actor, sub_id),
             )
             if sub is None:
                 return _reply({"error": "not_found"}, 404)
@@ -124,7 +164,15 @@ def _handle_sync(request, body_bytes: bytes):
             def _authorize_in_tx(tx, actor):
                 if raw_pool is not None and pool_id:
                     _verify_pool_visible(tx, pool_id)
-                return _owner_from(principal, actor)
+                owner = _owner_from(principal, actor)
+                if not production_gateway_clients.scope_match(
+                    tx,
+                    owner_id=owner,
+                    project_key=project_key,
+                    pool_id=pool_id if raw_pool is not None and pool_id else None,
+                ):
+                    raise store.PermissionDenied("project or pool outside the caller's scope")
+                return owner
 
             owner_id = companion_auth.scoped_tx(
                 principal,
@@ -153,7 +201,7 @@ def _handle_sync(request, body_bytes: bytes):
                 action="production.gateway.manage",
                 min_level=2,
                 op="status",
-                callback=lambda _tx, actor: _owner_from(principal, actor),
+                callback=lambda tx, actor: _owner_in_scope(tx, principal, actor, sub_id),
             )
             sub = webhooks.revoke_subscription(sub_id, owner_id)
             if sub is None:
@@ -173,7 +221,7 @@ def _handle_sync(request, body_bytes: bytes):
                 action="production.gateway.manage",
                 min_level=2,
                 op="status",
-                callback=lambda _tx, actor: _owner_from(principal, actor),
+                callback=lambda tx, actor: _owner_in_scope(tx, principal, actor, sub_id),
             )
             res = webhooks.replay_delivery(sub_id, delivery_id, owner_id)
             return _reply(res)

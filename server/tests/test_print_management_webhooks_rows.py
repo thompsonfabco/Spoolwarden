@@ -162,3 +162,119 @@ def test_x0144_a_send_that_raises_releases_the_claim(isolated_webhook_state, mon
     assert webhooks.validate_destination_url is real_validate
     again = webhooks.replay_delivery(sub["id"], delivery_id, "usr_1", sender=lambda *_a: 200)
     assert again["status"] == "delivered"
+
+
+def _scoped_api(monkeypatch, visible_projects):
+    """Wire the webhook API to stand-ins: one transaction object and a scope that covers only `visible_projects`."""
+    from spoolwarden.enterprise.store.repos import production_gateway_clients
+    from spoolwarden.plugins.print_management import service
+    from spoolwarden.plugins.print_management.companion import auth as companion_auth
+
+    monkeypatch.setattr(service, "capability_configured", lambda cap: cap == "webhooks")
+    monkeypatch.setattr(service, "require_capability", lambda cap, during_drain=False: None)
+    monkeypatch.setattr(
+        companion_auth,
+        "scoped_tx",
+        lambda principal, *, action, min_level, op, callback, **_kw: callback(
+            object(), {"actor_id": principal.principal_id}
+        ),
+    )
+    monkeypatch.setattr(
+        production_gateway_clients,
+        "scope_match",
+        lambda _tx, *, owner_id, project_key, pool_id=None: project_key in visible_projects,
+    )
+    return companion_auth
+
+
+def _request(method: str, path: str, body: dict | None = None, user_id: str = "usr_1", path_params=None):
+    """A minimal request for the webhook API handler."""
+    import json as _json
+
+    raw = _json.dumps(body).encode("utf-8") if body is not None else b""
+
+    async def _body():
+        return raw
+
+    async def _stream():
+        yield raw
+
+    return SimpleNamespace(
+        method=method,
+        url=SimpleNamespace(path=path),
+        path_params=path_params or {},
+        headers={"content-length": str(len(raw)), "content-type": "application/json"},
+        state=SimpleNamespace(token=f"tok_{user_id}", user={"id": user_id, "type": "user"}, client_ip="10.0.0.5", mtls_verified=False),
+        client=SimpleNamespace(host="10.0.0.5"),
+        body=_body,
+        stream=_stream,
+    )
+
+
+def test_x0050_user_post_outside_the_project_scope_is_refused(isolated_webhook_state, monkeypatch):
+    import asyncio
+    import json as _json
+
+    from spoolwarden.plugins.print_management import webhooks_api
+
+    _scoped_api(monkeypatch, {"projA"})
+    for project, want in (("projA", 201), ("projB", 403)):
+        body = {"url": "https://hooks.example.com/x", "event_kinds": ["job.held"], "project_key": project}
+        res = asyncio.run(webhooks_api.handle(_request("POST", "/api/production/v1/webhooks", body)))
+        assert res.status_code == want, (project, res.status_code, res.body)
+    assert [s["project_key"] for s in webhooks.list_subscriptions("usr_1")] == ["projA"]
+
+
+def test_x0050_list_get_replay_and_revoke_hide_subscriptions_outside_the_scope(isolated_webhook_state, monkeypatch):
+    import asyncio
+    import json as _json
+
+    from spoolwarden.plugins.print_management import webhooks_api
+
+    _scoped_api(monkeypatch, {"projA"})
+    mine = _new_sub(project_key="projA")
+    foreign = _new_sub(project_key="projB")
+    listed = asyncio.run(webhooks_api.handle(_request("GET", "/api/production/v1/webhooks")))
+    assert [s["id"] for s in _json.loads(listed.body)["subscriptions"]] == [mine["id"]]
+    got = asyncio.run(webhooks_api.handle(_request("GET", f"/webhooks/{foreign['id']}", path_params={"id": foreign["id"]})))
+    assert got.status_code == 404
+    got = asyncio.run(webhooks_api.handle(_request("GET", f"/webhooks/{mine['id']}", path_params={"id": mine["id"]})))
+    assert got.status_code == 200
+    replay = asyncio.run(webhooks_api.handle(_request(
+        "POST", f"/webhooks/{foreign['id']}/replay", {"delivery_id": "whdel_x"}, path_params={"id": foreign["id"]}
+    )))
+    assert replay.status_code == 404
+    gone = asyncio.run(webhooks_api.handle(_request("DELETE", f"/webhooks/{foreign['id']}", path_params={"id": foreign["id"]})))
+    assert gone.status_code == 404
+    assert webhooks.get_subscription(foreign["id"], "usr_1")["revoked_at"] is None
+
+
+def test_x0050_service_account_is_held_to_its_allowed_projects(isolated_webhook_state, monkeypatch):
+    from spoolwarden.plugins.print_management import webhooks_api
+
+    companion_auth = _scoped_api(monkeypatch, {"projA", "projB"})
+    monkeypatch.setattr(
+        companion_auth,
+        "resolve_companion_actor",
+        lambda _tx, *, project=None, **_kw: {"actor_id": "usr_1"} if project == "projA" else None,
+    )
+    principal = companion_auth.PrincipalProof(
+        token_hash=b"x", principal_kind="service_account", principal_id="sa_1", owner_id="usr_1", client_ip=None, mtls_verified=False
+    )
+    assert webhooks_api._sub_visible(object(), principal, "usr_1", {"project_key": "projA", "pool_id": "default"})
+    assert not webhooks_api._sub_visible(object(), principal, "usr_1", {"project_key": "projB", "pool_id": "default"})
+
+
+def test_x0050_service_and_web_roles_may_ask_the_scope_function(pg_db, pg_role_conn):
+    owner = pg_role_conn("sw_owner")
+    with owner.cursor() as cur:
+        for role in ("sw_service_r", "sw_service_w", "sw_web_r"):
+            cur.execute(
+                "SELECT has_function_privilege(%s, 'ctx.production_gateway_scope_match(text, text, text)', 'EXECUTE')",
+                (role,),
+            )
+            assert cur.fetchone() == (True,), role
+        cur.execute(
+            "SELECT has_function_privilege('public', 'ctx.production_gateway_scope_match(text, text, text)', 'EXECUTE')"
+        )
+        assert cur.fetchone() == (False,)

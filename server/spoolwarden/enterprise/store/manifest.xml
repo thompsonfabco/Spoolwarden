@@ -1152,7 +1152,7 @@
     <function schema="production" name="invalidate_protocol_profile_drift" args="" owner="sw_owner" execute=""/>
     <function schema="production" name="disable_native_on_profile_invalidation" args="" owner="sw_owner" execute=""/>
     <function schema="production" name="invalidate_native_on_printer_drift" args="" owner="sw_owner" execute=""/>
-    <function schema="ctx" name="production_gateway_scope_match" args="text,text,text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_gateway_scope_match" args="text,text,text" owner="sw_ctx" execute="sw_owner sw_service_r sw_service_w sw_web_r"/>
     <function schema="ctx" name="production_gateway_scope_destination" args="text,text,text" owner="sw_ctx" execute="sw_owner"/>
     <function schema="ctx" name="production_gateway_scope_endpoint" args="text,text,text,text" owner="sw_ctx" execute=""/>
     <function schema="ctx" name="production_effective_actor" args="text,smallint,uuid,text,text,text" owner="sw_ctx" execute="sw_owner sw_service_r sw_service_w sw_web_r"/>
