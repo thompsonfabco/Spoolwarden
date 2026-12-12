@@ -457,6 +457,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         return
 
     print("\n==> Enterprise database")
+    _ensure_root_audit_spool()
     # off to on: the drop-ins below are written only by this action and removed only by the off one
     was_off = _enterprise_db_was_off(ex)
     try:
@@ -488,6 +489,17 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         raise
     except RuntimeError as e:
         raise ApplyError(str(e)) from e
+
+
+def _ensure_root_audit_spool() -> None:
+    """Root's audit spool folder (settings folder, enterprise/audit-spool) made before a unit needs it: the backup unit
+    lists it writable with "-", which skips a folder that is not there when the unit starts, and its parent stays
+    read-only there, so the spool could not make it then."""
+    from ..enterprise.store import audit_spool
+    try:
+        audit_spool._ensure_spool_dir(audit_spool.spool_dir("root"))
+    except OSError as e:
+        print(f"warning: the Enterprise audit spool folder could not be made ({e})")
 
 
 def _enterprise_db_was_off(ex: _Exec) -> bool:

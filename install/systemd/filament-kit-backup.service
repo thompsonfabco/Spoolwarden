@@ -11,9 +11,11 @@ IOSchedulingClass=idle
 # else is read-only (ProtectSystem=strict). The event store is written through the state folder: never list a folder
 # the service user owns below it (events/), since systemd follows a link there when it sets the paths up; the state
 # folder itself sits in root's /var/lib, and the store works through descriptors inside it (F-062). The inventory's folder:
-# SQLite may need its -shm/-wal files beside the database even for a read-only copy. "-": skipped when not there.
+# SQLite may need its -shm/-wal files beside the database even for a read-only copy. On an Enterprise Hub the backup's
+# own events go to root's audit spool in the settings folder while the database cannot be reached (root-owned, 0700; the
+# apply makes it, so it is there when the unit starts). "-": skipped when not there.
 ProtectSystem=strict
-ReadWritePaths=/var/backups/filament-kit -/var/lib/filament-kit -/var/lib/spoolwarden-inventory
+ReadWritePaths=/var/backups/filament-kit -/var/lib/filament-kit -/var/lib/spoolwarden-inventory -/etc/filament-kit/enterprise/audit-spool
 ProtectHome=yes
 NoNewPrivileges=yes
 PrivateTmp=yes
