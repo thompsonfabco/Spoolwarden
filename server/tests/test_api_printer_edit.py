@@ -326,6 +326,24 @@ def test_the_web_modules_token_may_change_printers_with_the_switch_on():
     assert registry.load()[SERIAL].name == "Garage"
 
 
+@pytest.mark.parametrize("changes", [None, False])
+def test_x0294_the_web_modules_token_may_not_scan_for_printers_while_the_switch_is_off(monkeypatch, changes):
+    """The Hub API holds the switch for the network scan too, not only the web module (RTA-X0294)."""
+    scanned = []   # the subnets the Klipper scan was started for
+    monkeypatch.setattr(Fam, "scan", lambda self, subnet: scanned.append(subnet) or [], raising=False)
+    r = _web_client("web unit", changes).post("/api/printers/scan", json={})
+    assert r.status_code == 403 and r.json()["error"] == "public_printer_changes_off", r.text
+    assert scanned == []
+
+
+def test_x0294_the_web_modules_token_may_scan_with_the_switch_on_and_the_home_app_always(monkeypatch):
+    scanned = []   # the subnets the Klipper scan was started for
+    monkeypatch.setattr(Fam, "scan", lambda self, subnet: scanned.append(subnet) or [], raising=False)
+    assert _web_client("web unit", True).post("/api/printers/scan", json={}).status_code == 200
+    assert _web_client("home", False).post("/api/printers/scan", json={}).status_code == 200
+    assert scanned == [None, None]
+
+
 def test_the_kits_own_phone_web_app_may_always_change_printers():
     _bambu()
     c = _web_client("home", False)

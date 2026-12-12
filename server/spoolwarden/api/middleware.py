@@ -511,7 +511,7 @@ def _ha_control_may(method: str, path: str) -> bool:
 
 
 _PRINTER_WRITE = re.compile(r"/api/printers(?:/[^/]+)?")
-_PRINTER_POST_PATHS = frozenset({"/api/printers", "/api/printers/test"})
+_PRINTER_POST_PATHS = frozenset({"/api/printers", "/api/printers/test", "/api/printers/scan"})  # printer changes by POST
 _PRINTER_WRITE_METHODS = frozenset({"PATCH", "DELETE"})
 PUBLIC_PRINTER_CHANGES_OFF = (
     'Printer changes from the public address are off. Turn on "Allow printer changes from '
