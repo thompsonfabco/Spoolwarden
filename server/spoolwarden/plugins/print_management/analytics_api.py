@@ -427,8 +427,10 @@ def _run(request, proof, body, resource: str):
         offset = _int(int(q.get("offset", "0")), 0, 1000000)
 
         def _correlate(tx):
+            # Printer and meter samples are not environmental observations; filter before the page is cut.
             tel = production_analytics.query_telemetry(
-                tx, source=source, from_ts=from_ts, to_ts=to_ts, limit=limit, offset=offset
+                tx, source=source, from_ts=from_ts, to_ts=to_ts, limit=limit, offset=offset,
+                source_kind="environment",
             )
             if tel.get("outcome") != "ok":
                 return tel

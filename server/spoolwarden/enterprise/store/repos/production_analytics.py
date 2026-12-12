@@ -17,8 +17,15 @@ def prune_telemetry_samples(tx, now=None, limit=1000):
     return tx.cur.fetchone()[0]
 
 
-def query_telemetry(tx, source=None, from_ts=None, to_ts=None, limit=100, offset=0):
-    """Query scoped raw telemetry samples and ingest loss counters."""
+def query_telemetry(tx, source=None, from_ts=None, to_ts=None, limit=100, offset=0, source_kind=None):
+    """Query scoped raw telemetry samples and ingest loss counters, optionally of one source kind only."""
+    if source_kind is not None:
+        tx.cur.execute(
+            "SELECT ctx.production_telemetry_query(%s::text, %s::timestamptz, %s::timestamptz, %s::integer, "
+            "%s::integer, %s::text)",
+            (source, from_ts, to_ts, limit, offset, source_kind),
+        )
+        return tx.cur.fetchone()[0]
     tx.cur.execute(
         "SELECT ctx.production_telemetry_query(%s::text, %s::timestamptz, %s::timestamptz, %s::integer, %s::integer)",
         (source, from_ts, to_ts, limit, offset),

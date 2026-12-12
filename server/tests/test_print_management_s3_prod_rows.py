@@ -229,3 +229,21 @@ def test_x0377_enrol_with_an_endpoint_still_prints_the_token(monkeypatch, capsys
     monkeypatch.setattr(identity, "enroll_gateway_client", lambda **kw: ("fka_tok", {"client_kind": kw["client_kind"]}))
     assert identity.gateway_client_command(_enroll_args("--kind", "gateway_status", "--endpoint", _ENDPOINT)) == 0
     assert json.loads(capsys.readouterr().out)["token"] == "fka_tok"
+
+
+def test_x0143_the_environment_correlation_asks_for_environmental_samples_only(monkeypatch):
+    from spoolwarden.plugins.print_management import analytics_api
+
+    seen = {}
+
+    def query(_tx, **kw):
+        seen.update(kw)
+        return {"outcome": "ok", "samples": [], "attempts": []}
+
+    monkeypatch.setattr(analytics_api.production_analytics, "query_telemetry", query)
+    monkeypatch.setattr(analytics_api, "_scoped_read", lambda _proof, cb: cb(SimpleNamespace()))
+    request = SimpleNamespace(method="GET", query_params=QueryParams("limit=5"))
+    response = analytics_api._run(request, (b"t" * 32, "usr_1"), {}, "environment-correlation")
+    assert response.status_code == 200
+    assert seen["source_kind"] == "environment" and seen["limit"] == 5
+    assert json.loads(response.body)["status"] == "unavailable"  # no environmental samples, nothing inferred

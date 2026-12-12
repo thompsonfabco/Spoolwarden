@@ -1,5 +1,5 @@
-"""Server wave 3, group prod, PostgreSQL rows (migration 0036): concurrent tariff creates and report publishes
-number in turn (RTA-X0145)."""
+"""Server wave 3, group prod, PostgreSQL rows (migration 0036): environment correlation reads only environmental
+telemetry (RTA-X0143); concurrent tariff creates and report publishes number in turn (RTA-X0145)."""
 from __future__ import annotations
 
 import threading
@@ -32,6 +32,26 @@ def _seed(pg_role_conn, name, perms):
         uid = _seed_user(cur, f"{name}-user", f"{name}-role")
         token = _seed_session(cur, uid)
     return owner, uid, token
+
+
+def test_x0143_the_environment_read_skips_printer_and_meter_samples_before_the_page(pg_role_conn):
+    _owner, uid, token = _seed(pg_role_conn, "x143", {"production.analytics__view": 1})
+    writer = pg_role_conn("sw_service_w", autocommit=True)
+    batch = [_sample(uid, "environment", "room-1", 1, 1, "temperature_c", "C")]
+    batch += [_sample(uid, "printer", "prn-1", n, 10 + n) for n in range(3)]
+    batch += [_sample(uid, "meter", "meter-1", n, 20 + n) for n in range(3)]
+    with writer.transaction(), writer.cursor() as cur:
+        cur.execute("SELECT ctx.begin_task('production_telemetry_ingest')")
+        assert production_analytics.ingest_samples(SimpleNamespace(cur=cur), batch)["inserted"] == 7
+    reader = pg_role_conn("sw_service_r", autocommit=True)
+    with reader.transaction(), reader.cursor() as cur:
+        cur.execute("SELECT ctx.begin_user(%s)", (token,))
+        env = production_analytics.query_telemetry(SimpleNamespace(cur=cur), limit=2, source_kind="environment")
+        every = production_analytics.query_telemetry(SimpleNamespace(cur=cur), limit=2)
+    assert env["outcome"] == "ok"
+    assert [(s["source_kind"], s["source_id"]) for s in env["samples"]] == [("environment", "room-1")]
+    assert {s["source_kind"] for s in every["samples"]} == {"meter"}  # the unfiltered read is unchanged
+    assert isinstance(env["attempts"], list)
 
 
 def _race(pg_role_conn, token, call):
