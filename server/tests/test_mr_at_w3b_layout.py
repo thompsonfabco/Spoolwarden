@@ -112,11 +112,41 @@ return { job: px($("#p-job")), toasts: px($(".toasts")), save: px($("#p-save")),
 def test_a_400_percent_zoom_leaves_no_bar_floating_over_a_gone_tab_bar(hub, tmp_path, look):
     script = OFFSETS_DRIVE.replace("await pageUp();", f'await pageUp();\nSW.setLook("{look}");\nawait sleep(400);')
     out = drive(hub, tmp_path, f"w3b_offsets_{look}", script, width=320, height=200)
-    for bar in ("job", "toasts", "save", "foot"):
+    for bar in ("job", "save", "foot"):
         assert out[bar] < 20, f"{bar} sits {out[bar]} px above the bottom edge, where the tab bar no longer is: {out}"
+    assert out["toasts"] < out["tab"] + 96, f"the toasts keep the tab-bar offset: {out}"      # 96 = the --s7 * 2 gap kept above the bars
 
 
 @pytest.mark.parametrize("served", ["waiting"], indirect=True)
 def test_a_wide_short_window_keeps_the_web_app_add_bar_sticky(served, tmp_path):  # noqa: F811
     out = drive(served, tmp_path, "w3b_web_add_wide", WEB_ADD_DRIVE, width=800, height=450)
     assert out["bar"] == "sticky", "a wide, short window (a laptop at 150 % zoom) lost the sticky Add bar"
+
+
+# rework 4 (RTA-X0070): the page script of the toast against the bars it must clear: a stuck Settings Save bar and the jobs strip, built
+# with the page's own classes; their heights are set from script (the page's policy drops inline style attributes): 64 px for the Save
+# bar (one button row), 72 px for the strip (its head and one step line); then the toast's rectangle is read against both
+CLEAR_DRIVE = """
+await pageUp();
+const box = document.createElement("div");
+box.innerHTML = '<div class="job" id="p-job"></div><div class="settings"><section class="group" data-state="dirty" id="p-group"><div class="group__foot" id="p-save"></div></section></div>';
+document.body.prepend(box);      // at the top of the page, so the 3000 px group holds the viewport and its Save sticks
+$("#p-group").style.height = "3000px";
+$("#p-group").style.display = "flex"; $("#p-group").style.flexDirection = "column"; $("#p-group").style.justifyContent = "flex-end";
+$("#p-save").style.height = "64px";
+$("#p-job").style.height = "72px";
+window.scrollTo(0, 0);
+SW.toast("probe toast");
+const t = await until(() => $(".toasts .toast"), "the toast");
+await sleep(600);
+const r = (el) => { const b = el.getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)]; };
+return { toast: r(t), save: r($("#p-save")), job: r($("#p-job")), vh: innerHeight };
+"""
+
+
+@pytest.mark.parametrize("width,height", [(320, 200), (360, 480)])
+def test_on_a_short_phone_the_toast_clears_the_save_bar_and_the_jobs_strip(hub, tmp_path, width, height):
+    out = drive(hub, tmp_path, f"w3b_clear_{width}", CLEAR_DRIVE, width=width, height=height)
+    assert out["save"][1] <= out["vh"] + 1, f"the Save bar is not stuck at the bottom edge: {out}"
+    for bar in ("save", "job"):
+        assert out["toast"][1] <= out[bar][0], f"the toast overlaps the {bar}: {out}"

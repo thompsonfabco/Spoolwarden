@@ -432,7 +432,7 @@ dialog .detail__close{display:inline-flex;margin-left:auto}
   .shell{grid-template-areas:"top" "main" "nav"}
   .shell>.nav{position:static;grid-area:nav}
   .shell__main{padding-bottom:var(--s4)}
-  .toasts{bottom:calc(env(safe-area-inset-bottom) + var(--s4))}
+  .toasts{bottom:calc(env(safe-area-inset-bottom) + var(--s7) * 2)}
 }
 /* profile: collection=table */
 .coll{display:grid}
