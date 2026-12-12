@@ -42,8 +42,9 @@ def test_x0166_the_shipped_image_and_manifest_are_staged_for_the_hub(folders):
     executor._reader_fw(ex)
     assert (_staged(tmp_path) / "firmware.bin").read_bytes() == b"image-5"
     assert json.loads((_staged(tmp_path) / "manifest.json").read_text())["build"] == 5
-    assert ["chown", "-R", "root:" + hostlayout.HUB_GROUP, str(_staged(tmp_path))] in ran
-    assert ["chmod", "-R", "u=rwX,g=rX,o=", str(_staged(tmp_path))] in ran
+    assert not [c for c in ran if c[0] in ("chown", "chmod")]        # done on the open folder and files, never by name
+    assert (_staged(tmp_path) / "firmware.bin").stat().st_mode & 0o777 == 0o640
+    assert _staged(tmp_path).stat().st_mode & 0o777 == 0o750
     assert not list(_staged(tmp_path).glob("*.tmp"))
 
 
@@ -102,3 +103,48 @@ def test_x0166_the_installer_and_the_release_script_carry_the_three_files():
     release = (ROOT / "tools" / "make_release.sh").read_text()
     for name in ("firmware.bin", "manifest.json", "ota.pub"):
         assert name in installer and name in release, name
+
+
+linked = pytest.mark.skipif(not hasattr(__import__("os"), "O_NOFOLLOW"), reason="needs POSIX links")
+
+
+@linked
+def test_x0166_a_reader_fw_that_is_a_link_is_refused_and_nothing_follows_it(folders):
+    tmp_path, ex, ran = folders
+    _ship(tmp_path, 5)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "other.txt").write_text("x")
+    (elsewhere / "other.txt").chmod(0o644)
+    _staged(tmp_path).symlink_to(elsewhere)
+    with pytest.raises(OSError):
+        executor._reader_fw(ex)
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["other.txt"]
+    assert (elsewhere / "other.txt").stat().st_mode & 0o777 == 0o644
+
+
+@linked
+def test_x0166_a_link_planted_where_the_image_goes_is_not_written_through(folders):
+    tmp_path, ex, ran = folders
+    _ship(tmp_path, 5)
+    _staged(tmp_path).mkdir()
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    (_staged(tmp_path) / "firmware.bin").symlink_to(victim)
+    (_staged(tmp_path) / "firmware.bin.tmp").symlink_to(victim)
+    with pytest.raises(OSError):
+        executor._reader_fw(ex)
+    assert victim.read_text() == "keep"
+
+
+@linked
+def test_x0166_a_link_inside_the_folder_keeps_its_targets_mode(folders):
+    tmp_path, ex, ran = folders
+    _ship(tmp_path, 5)
+    _staged(tmp_path).mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("x")
+    outside.chmod(0o644)
+    (_staged(tmp_path) / "extra").symlink_to(outside)
+    executor._reader_fw(ex)
+    assert outside.stat().st_mode & 0o777 == 0o644

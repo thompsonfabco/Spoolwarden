@@ -364,25 +364,87 @@ def _own_by_table(ex: _Exec, path: Path) -> None:
         raise ApplyError(f"cannot set the owner and mode of {path} ({e.strerror or e})") from None
 
 
-def _fw_build(path: Path) -> int | None:
-    """The build number in a reader firmware manifest, or None when the file is missing or not one."""
+def _fw_build_of(raw: bytes) -> int | None:
+    """The build number in the bytes of a reader firmware manifest, or None when they are not one."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
         return None
     build = data.get("build") if isinstance(data, dict) else None
     return build if isinstance(build, int) and not isinstance(build, bool) and build > 0 else None
 
 
+def _fw_build(path: Path) -> int | None:
+    """The build number in the manifest at `path` (a folder root owns), or None when it is missing or not one."""
+    try:
+        return _fw_build_of(path.read_bytes())
+    except OSError:
+        return None
+
+
 def _reader_fw(ex: _Exec) -> None:
     """Stage the signed Printer Station firmware a release ships (resources/reader: firmware.bin and its manifest.json)
     in the Hub's reader-fw folder, which the Hub serves to the readers. A release without the pair stages nothing; a
-    build in the folder that is the same or newer (one the owner published) stays."""
+    build in the folder that is the same or newer (one the owner published) stays. The Hub's own user can write the
+    state folder, so as root the folder is opened without following a link and the files are made, set and renamed
+    through that open folder (safe_fs): a link in the way is refused, never followed. OSError when it is refused."""
+    from .. import safe_fs
     src = config.paths().opt / "resources" / "reader"
     dest = config.paths().state / "reader-fw"
     shipped = _fw_build(src / "manifest.json")
     if shipped is None or not (src / "firmware.bin").is_file():
         return
+    if ex.dry or not safe_fs.supported():        # nothing is written, or no descriptors to work through (Windows tests)
+        return _reader_fw_plain(ex, src, dest, shipped)
+    dfd = safe_fs.open_dir_of(dest, create=True)
+    try:
+        try:
+            with os.fdopen(safe_fs.open_file(dfd, "manifest.json", os.O_RDONLY), "rb") as fh:
+                raw = fh.read(65536)
+        except FileNotFoundError:
+            raw = b""
+        except safe_fs.Refused:
+            raw = b""                            # a link there is replaced by the rename below, or refused by it
+        have = _fw_build_of(raw)
+        if have is not None and have >= shipped:
+            return
+        print("\n==> The readers' firmware")
+        root = os.geteuid() == 0 if hasattr(os, "geteuid") else False
+        gid = None
+        if root:
+            import grp
+            gid = grp.getgrnam(hostlayout.HUB_GROUP).gr_gid
+        rfd = safe_fs.reopen_dir(dfd, dest)          # the walk's descriptor is search-only: owner and mode need a real one
+        try:
+            if root:
+                os.fchown(rfd, 0, gid)
+            os.fchmod(rfd, 0o750)
+        finally:
+            os.close(rfd)
+        for name in ("firmware.bin", "manifest.json"):        # the manifest last: a reader never sees it before its image
+            tmp = f"{name}.{os.urandom(6).hex()}.tmp"
+            fd = safe_fs.open_file(dfd, tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, where=dest / tmp)
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write((src / name).read_bytes())
+                    fh.flush()
+                    os.fchmod(fh.fileno(), 0o640)
+                    if root:
+                        os.fchown(fh.fileno(), 0, gid)
+                safe_fs.replace(dfd, tmp, name, where=dest / name)
+            except BaseException:
+                try:
+                    os.unlink(tmp, dir_fd=dfd)
+                except OSError:
+                    pass
+                raise
+        print(f"staged reader firmware build {shipped}")
+    finally:
+        os.close(dfd)
+
+
+def _reader_fw_plain(ex: _Exec, src: Path, dest: Path, shipped: int) -> None:
+    """`_reader_fw` where directory descriptors do not exist (the tests on Windows): by name, owner and mode as is."""
     have = _fw_build(dest / "manifest.json")
     if have is not None and have >= shipped:
         return
@@ -391,12 +453,10 @@ def _reader_fw(ex: _Exec) -> None:
         print(f"would stage reader firmware build {shipped} in {dest}")
         return
     dest.mkdir(parents=True, exist_ok=True)
-    for name in ("firmware.bin", "manifest.json"):        # the manifest last: a reader never sees it before its image
+    for name in ("firmware.bin", "manifest.json"):
         part = dest / (name + ".tmp")
         part.write_bytes((src / name).read_bytes())
         os.replace(part, dest / name)
-    ex.cmd(["chown", "-R", "root:" + hostlayout.HUB_GROUP, str(dest)])
-    ex.cmd(["chmod", "-R", "u=rwX,g=rX,o=", str(dest)])
     print(f"staged reader firmware build {shipped}")
 
 
