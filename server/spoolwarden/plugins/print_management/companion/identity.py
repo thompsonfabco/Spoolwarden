@@ -212,19 +212,23 @@ def gateway_client_command(args: list[str]) -> int:
 
     parsed = parser.parse_args(args)
     if parsed.subcommand == "enroll":
-        token, info = enroll_gateway_client(
-            name=parsed.name,
-            owner_id=parsed.owner_id,
-            role=parsed.role,
-            client_kind=parsed.kind,
-            allowed_operations=parsed.ops,
-            allowed_endpoints=parsed.endpoints,
-            allowed_projects=parsed.projects,
-            allowed_profiles=parsed.profiles,
-            require_mtls=parsed.require_mtls,
-            max_requests_per_min=parsed.rate_limit,
-            expires_in_days=parsed.expires_in_days,
-        )
+        try:
+            token, info = enroll_gateway_client(
+                name=parsed.name,
+                owner_id=parsed.owner_id,
+                role=parsed.role,
+                client_kind=parsed.kind,
+                allowed_operations=parsed.ops,
+                allowed_endpoints=parsed.endpoints,
+                allowed_projects=parsed.projects,
+                allowed_profiles=parsed.profiles,
+                require_mtls=parsed.require_mtls,
+                max_requests_per_min=parsed.rate_limit,
+                expires_in_days=parsed.expires_in_days,
+            )
+        except ValueError as exc:  # GatewayClientError or an endpoint that is not a UUID; nothing was created
+            print(json.dumps({"outcome": "invalid", "error": str(exc)}))
+            return 1
         print(json.dumps({"token": token, "client": info}))
         return 0
     if parsed.subcommand == "list":

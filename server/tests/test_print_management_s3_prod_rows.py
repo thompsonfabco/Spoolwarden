@@ -205,3 +205,27 @@ def test_x0321_one_retention_tick_is_bounded(monkeypatch):
     production_jobs.retention_tick()
     assert cap >= 100  # an hourly tick keeps up with far more than a day's worth of receipts
     assert len(queues[False]) == len(queues[True]) == 7
+
+
+def _enroll_args(*extra):
+    return ["enroll", "--name", "x", "--owner-id", "usr_admin", "--role", "administrator", "--op", "read_own",
+            "--project", "p", "--expires-in-days", "1", *extra]
+
+
+def test_x0377_enrol_without_endpoints_is_a_short_refusal(monkeypatch, capsys):
+    from spoolwarden.cli import context
+
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    for kind, extra in (("gateway_status", ()), ("native_slicer", ()), ("gateway_status", ("--endpoint", "not-a-uuid"))):
+        assert identity.gateway_client_command(_enroll_args("--kind", kind, *extra)) == 1
+        out = json.loads(capsys.readouterr().out)
+        assert out["outcome"] == "invalid" and out["error"] and "token" not in out
+
+
+def test_x0377_enrol_with_an_endpoint_still_prints_the_token(monkeypatch, capsys):
+    from spoolwarden.cli import context
+
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(identity, "enroll_gateway_client", lambda **kw: ("fka_tok", {"client_kind": kw["client_kind"]}))
+    assert identity.gateway_client_command(_enroll_args("--kind", "gateway_status", "--endpoint", _ENDPOINT)) == 0
+    assert json.loads(capsys.readouterr().out)["token"] == "fka_tok"
