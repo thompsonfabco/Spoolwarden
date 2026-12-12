@@ -17,6 +17,7 @@ from ..inventory.mutations import station_add_plan, station_return_plan
 from ..inventory_database import station_snapshot_digest
 from ..inventory_client import InventoryError
 from ..station import speech, voice
+from .. import station_p4_ota
 from ..station_p4 import MAX_JSON, MAX_PHOTO, MAX_PCM, DIGEST, Refused, PreparedReview, WeightTarget, identifier, parse, short, validate_photo, receipt_authority, checked_receipt
 from .context import get_ctx
 from .middleware import _err
@@ -319,6 +320,51 @@ async def receipt(request, device):
     return reply(result)
 
 
+class UpdateResponse(Response):
+    def __init__(self, book, *args, **kwargs):
+        self.book = book
+        super().__init__(*args, **kwargs)
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.book.update_slots.release()
+
+
+async def _update_package(request, device, image=None):
+    book = get_ctx(request).p4_sessions
+    identity = book.update_identity(device)
+    if request.headers.get("range"):
+        raise Refused(416, "Firmware updates require a complete transfer")
+    if not book.update_slots.acquire(blocking=False):
+        raise Refused(429, "Firmware update service busy")
+    try:
+        data = await run_in_threadpool(station_p4_ota.package, device, identity, image)
+        if book.update_identity(device) != identity or demo.is_on():
+            raise Refused(409, "Station state changed during update request")
+        if data is None:
+            response = UpdateResponse(book, status_code=204 if image is None else 404,
+                                      headers={"Cache-Control": "no-store"})
+        else:
+            response = UpdateResponse(book, data, media_type="application/json" if image is None else "application/octet-stream",
+                                      headers={"Cache-Control": "no-store", "Content-Encoding": "identity", "Accept-Ranges": "none"})
+    except BaseException:
+        book.update_slots.release()
+        raise
+    return response
+
+
+@station_only
+async def update_manifest(request, device):
+    return await _update_package(request, device)
+
+
+@station_only
+async def update_image(request, device):
+    return await _update_package(request, device, request.path_params["image"])
+
+
 ROUTES = (
     route("POST", BASE + "/session", open_session, body_limit=MAX_JSON),
     route("GET", BASE + "/events", poll),
@@ -327,4 +373,6 @@ ROUTES = (
     route("GET", BASE + "/speech/{phrase_id}", phrase),
     route("POST", BASE + "/actions", action, body_limit=MAX_JSON),
     route("GET", BASE + "/actions/{action_id}", receipt),
+    route("GET", BASE + "/update/manifest.json", update_manifest),
+    route("GET", BASE + "/update/images/{image}", update_image),
 )

@@ -976,3 +976,29 @@ def test_station_enable_receipts_requires_verified_backup_and_uses_native_store(
         assert cmd_inventory.enable_station_receipts(transport) == {"version": 2, "already_enabled": False, "backup": "backup.zip"}
         assert calls == ["backup", "backup", "migrate"]
         assert cmd_inventory.enable_station_receipts(transport) == {"version": 2, "already_enabled": True}
+
+def test_p4_ota_route_requires_paired_idle_session_and_binds_image(sm, monkeypatch):
+    from spoolwarden.api import routes_station_p4
+
+    c = client(sm)
+    a, b = ({"Authorization": "Bearer " + pairing.redeem_code(pairing.issue(name, scope="station").code)}
+            for name in ("P4 update one", "P4 update two"))
+    owner = pairing.authorize(a["Authorization"].split()[1])[0]
+    seen = []
+    def package(device, identity, requested):
+        seen.append((device, identity, requested))
+        return b"image" if device == owner and requested else b'{"manifest":"test"}' if device == owner else None
+    monkeypatch.setattr(routes_station_p4.station_p4_ota, "package", package)
+    root = "/api/station/p4/v1/update/"
+    assert c.get(root + "manifest.json").status_code == 401
+    assert c.get(root + "manifest.json", headers=a).status_code == 409
+    start = _p4_open(c, a).json()
+    _p4_open(c, b)
+    assert c.get(root + "manifest.json", headers=a).status_code == 200
+    assert c.get(root + "manifest.json", headers=b).status_code == 204
+    image = c.get(root + "images/" + "a"*64 + ".bin", headers=a)
+    assert image.content == b"image" and image.headers["content-encoding"] == "identity"
+    assert c.get(root + "manifest.json", headers={**a, "Range": "bytes=0-1"}).status_code == 416
+    assert _p4_event(c, a, start, "nfc", {"uid": UID}).status_code == 200
+    assert c.get(root + "manifest.json", headers=a).status_code == 409
+    assert len(seen) == 3

@@ -3,8 +3,7 @@
 The default build has no OTA trust key. It rejects installation locally. The
 firmware never fetches GitHub releases or runs a Linux station update. Remote
 installation requires a paired Hub with the two routes below, a qualified board,
-a stable power source and explicit approval at an idle station. A Hub without
-these routes cannot provide an update. The device does not measure supply
+a stable power source and explicit approval at an idle station. The Hub implements these routes for explicitly staged, per-device unstable packages. The device does not measure supply
 stability.
 
 ## Prepare a test build
@@ -49,6 +48,20 @@ and a marker embedded by the firmware. It accepts the 100–199 ESP32-P4
 revision range for this target. It produces `manifest.json` and
 `images/<sha256>.bin`. Keep staged packages separate from production feeds.
 The script does not upload or deploy anything.
+
+## Stage a package on the Hub
+
+Stage the signer output under the installed configuration directory, normally
+`/etc/filament-kit/station-p4-updates/<paired-device-id>/`. Add the matching
+130-character lowercase public key as `public-key.hex` alongside `manifest.json` and
+`images/<sha256>.bin`. The configuration directory and feed directories and files
+must be root-owned, readable by the Hub, and not writable by group or other users.
+The Hub never accepts a signing private key or a station-supplied package path.
+Withdraw the manifest to disable an offer. Publish the manifest after the complete
+image and public key are staged. Each request verifies the signature, board profile,
+running and minimum Hub version, image descriptor and digest; the device still
+checks its own installed trust key and actual C6 version. No package is staged
+or enabled automatically.
 
 ## Paired Hub contract
 

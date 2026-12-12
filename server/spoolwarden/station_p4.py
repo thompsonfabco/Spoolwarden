@@ -254,6 +254,7 @@ class Session:
     max_photos: int
     seen: float
     audio: bool = False
+    firmware: str = ""
     session_id: str = field(default_factory=new_id)
     flow_id: str = field(default_factory=new_id)
     revision: int = 1
@@ -370,6 +371,7 @@ class Sessions:
         self.uploads = threading.BoundedSemaphore(MAX_JOBS)
         self.speech_slots = threading.BoundedSemaphore(1)
         self.review_slots = threading.BoundedSemaphore(MAX_JOBS)
+        self.update_slots = threading.BoundedSemaphore(2)
 
     def _prune(self):
         now = self.clock()
@@ -415,9 +417,17 @@ class Sessions:
             if current is not None and current.stage in ("saving", "uncertain"):
                 raise Refused(409, "Resolve the pending station action first")
             s = Session(device, body["boot_nonce"], body["usb"], min(MAX_PHOTO, body["max_photo_bytes"]),
-                        body["max_photos"], self.clock(), audio=body["audio"])
+                        body["max_photos"], self.clock(), audio=body["audio"], firmware=body["firmware"])
             self.entries[device] = s
             return s.snapshot()
+
+    def update_identity(self, device):
+        with self.lock:
+            self._prune()
+            entry = self.entries.get(device)
+            if entry is None or entry.stage != "idle" or entry.pending_action:
+                raise Refused(409, "An idle CrowPanel station session is required")
+            return entry.session_id, entry.revision, entry.usb, entry.firmware
 
     def poll(self, device, session_id, after):
         with self.lock:

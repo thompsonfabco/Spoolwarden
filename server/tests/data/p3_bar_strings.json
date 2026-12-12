@@ -440,6 +440,14 @@
    " | $"
   ]
  },
+ "station_p4_ota.py::parse_offer": {
+  "reason": "CrowPanel signed OTA manifest field delimiter",
+  "values": ["|"]
+ },
+ "station_p4_ota.py::validate_image": {
+  "reason": "CrowPanel signed application marker field delimiter",
+  "values": ["|"]
+ },
  "inventory/mutations.py::_spool_values": {
   "reason": "Spoolman comment separator",
   "values": [
