@@ -3,6 +3,9 @@ Description=Spoolwarden Enterprise: run database maintenance every 15 minutes
 
 [Timer]
 OnBootSec=5min
+# 5 minutes after the timer starts too: Enterprise switched on again later in a boot finds OnBootSec passed and (the
+# Persistent stamp marking it as run before) no service run to count OnUnitActiveSec from, so it would never fire
+OnActiveSec=5min
 OnUnitActiveSec=15min
 RandomizedDelaySec=2min
 Persistent=true
