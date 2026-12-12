@@ -32,6 +32,7 @@ _ADMIN_PERM_EXACT = frozenset({"devices.paired", "production.gateway.manage", "p
 _MANAGER_SCOPE_FNS = frozenset({"enterprise.users"})
 
 REAUTHENTICATE_AT_IDP = "reauthenticate_at_idp"  # the step-up option of an SSO session: sign in again at the IdP
+STEP_UP_MAX_AAL = 2  # the highest assurance level any step-up answer raises a session to (a factor or an IdP re-sign-in)
 
 
 def step_up_begin(
@@ -400,6 +401,15 @@ def step_up_requirement(
     age_ok = max_age_s <= 0 or (now - auth_time).total_seconds() <= max_age_s
     if aal_ok and age_ok:
         return None
+    if int(required_aal) > STEP_UP_MAX_AAL and int(principal.assurance.aal) < int(required_aal):
+        # no factor on offer could raise this session to the level asked: say so, and offer nothing that cannot
+        return {
+            "error": "step_up_unavailable",
+            "required_aal": int(required_aal),
+            "max_age_s": int(max_age_s),
+            "pending_ref": "",
+            "options": [],
+        }
     if not local:
         return {
             "error": "step_up_required" if reauth_at_idp else "step_up_unavailable",
