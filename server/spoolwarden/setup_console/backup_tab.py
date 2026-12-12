@@ -32,6 +32,7 @@ def routes(page) -> list[tuple]:
     from ..setup_page import Refused
 
     w = lambda fn: page.guard(fn, write=True)  # noqa: E731
+    uploading = {"on": False}       # one restore upload at a time: they all use the one upload folder
 
     def not_in_demo() -> None:
         """The demo restores no backup: an upload is not written, a pending one is not dropped, before the
@@ -99,6 +100,15 @@ def routes(page) -> list[tuple]:
         if declared and declared.isdigit() and int(declared) > MAX_UPLOAD:
             raise Refused(413, "the backup is larger than the page takes; copy it to the Hub and run: "
                                "sudo spoolwarden restore <file>")
+        if uploading["on"]:         # checked and set with no await between: one event loop serves the page
+            raise Refused(409, "another backup is being uploaded; wait until it has finished")
+        uploading["on"] = True
+        try:
+            return await _upload_zip(request, body, dest)
+        finally:
+            uploading["on"] = False
+
+    async def _upload_zip(request, body, dest):
         await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))
         await anyio.to_thread.run_sync(lambda: dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True))
         part = dest.with_name("backup.zip.part")
