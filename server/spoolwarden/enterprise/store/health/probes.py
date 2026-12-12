@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import subprocess
 import threading
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -121,7 +122,6 @@ def _distro_default_pg_major() -> int | None:
     supported = Path("/usr/share/postgresql-common/supported-versions")
     if supported.is_file():
         try:
-            import subprocess
             res = subprocess.run(
                 [str(supported)],
                 capture_output=True,
@@ -132,7 +132,7 @@ def _distro_default_pg_major() -> int | None:
             versions = [int(v) for v in res.stdout.split() if v.isdigit()]
             if versions:
                 return max(versions)
-        except (OSError, ValueError):
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
 
     os_release = Path("/etc/os-release")
