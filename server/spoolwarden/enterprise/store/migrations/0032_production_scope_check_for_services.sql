@@ -351,3 +351,344 @@ REVOKE ALL ON FUNCTION api.production_gateway_enqueue_command(
 GRANT EXECUTE ON FUNCTION api.production_gateway_enqueue_command(
   uuid, uuid, text, bigint, uuid, uuid, uuid, uuid, bigint, bigint, uuid, boolean
 ) TO sw_service_w;
+
+-- RTA-X0049: provisional load plan writes for one plate and printer are serialized.
+CREATE OR REPLACE FUNCTION api.production_provisional_load_plan_upsert(
+  p_plate uuid, p_printer text, p_authority_id text, p_authority_generation bigint,
+  p_channels jsonb, p_expires_at timestamptz
+) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  actor text;
+  pl production.plate%ROWTYPE;
+  v_id uuid;
+BEGIN
+  IF ctx.production_assignment_actor(NULL) IS NULL THEN
+    RETURN '{"outcome":"denied"}'::jsonb;
+  END IF;
+  -- One writer at a time per plate and printer: two sessions can no longer both leave a provisional plan.
+  PERFORM pg_advisory_xact_lock(hashtextextended('provisional_load_plan:' || p_plate::text || '/' || coalesce(p_printer, ''), 0));
+  SELECT * INTO pl FROM production.plate WHERE plate_id = p_plate FOR SHARE;
+  IF NOT FOUND THEN
+    RETURN '{"outcome":"not_found"}'::jsonb;
+  END IF;
+  actor := ctx.production_assignment_actor(pl.owner_id);
+  IF actor IS NULL
+     OR NOT ctx.production_scope_printer(pl.owner_id, p_printer)
+     OR NOT EXISTS (
+       SELECT 1 FROM production.printer_profile pr
+       WHERE pr.printer_id = p_printer
+         AND pr.owner_id = pl.owner_id
+         AND coalesce(pr.project_id, '') = pl.project_key
+     ) THEN
+    RETURN '{"outcome":"not_found"}'::jsonb;
+  END IF;
+  IF p_channels IS NULL OR jsonb_typeof(p_channels) <> 'array'
+     OR jsonb_array_length(p_channels) NOT BETWEEN 1 AND 32
+     OR p_expires_at IS NULL OR p_expires_at <= clock_timestamp() THEN
+    RETURN '{"outcome":"invalid"}'::jsonb;
+  END IF;
+
+  UPDATE production.provisional_load_plan
+  SET status = 'cancelled'
+  WHERE plate_id = p_plate AND printer_id = p_printer AND status = 'provisional';
+
+  INSERT INTO production.provisional_load_plan (
+    plate_id, owner_id, project_key, printer_id, authority_id, authority_generation,
+    channels, status, expires_at
+  ) VALUES (
+    p_plate, pl.owner_id, pl.project_key, p_printer, p_authority_id, p_authority_generation,
+    p_channels, 'provisional', p_expires_at
+  ) RETURNING load_plan_id INTO v_id;
+
+  RETURN jsonb_build_object('outcome', 'ok', 'load_plan_id', v_id, 'status', 'provisional');
+END $$;
+
+-- RTA-X0049: the primary spool is the reviewed one, a further spool matches the colour.
+CREATE OR REPLACE FUNCTION api.production_assign_plate_multi(
+  p_plate uuid, p_printer text, p_qual uuid, p_approval uuid, p_attempt uuid, p_revision bigint,
+  p_review uuid, p_circuit uuid, p_circuit_revision bigint, p_epoch uuid,
+  p_sources jsonb, p_allocations jsonb
+) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  plan jsonb;
+  pl production.plate%ROWTYPE;
+  j production.job%ROWTYPE;
+  load production.material_load_review%ROWTYPE;
+  q production.profile_qualification%ROWTYPE;
+  entry jsonb;
+  requirements jsonb;
+  channel jsonb;
+  alloc jsonb;
+  guard production.spool_guard%ROWTYPE;
+  requirements_g numeric;
+  alloc_sum_g numeric;
+  by_spool jsonb := '{}';
+  allocations jsonb := '[]';
+  keys jsonb;
+  basis jsonb;
+  item record;
+  now_at timestamptz;
+  actor text;
+  claim uuid;
+  v_group uuid := gen_random_uuid();
+  v_seq smallint;
+  v_primary_hex text;
+BEGIN
+  IF ctx.production_assignment_actor(NULL) IS NULL THEN
+    RETURN '{"outcome":"denied"}'::jsonb;
+  END IF;
+  IF p_allocations IS NULL OR jsonb_typeof(p_allocations) <> 'array' OR jsonb_array_length(p_allocations) = 0 THEN
+    RETURN api.production_assign_plate(
+      p_plate, p_printer, p_qual, p_approval, p_attempt, p_revision,
+      p_review, p_circuit, p_circuit_revision, p_epoch, p_sources
+    );
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM jsonb_array_elements(p_allocations) v
+    WHERE jsonb_typeof(v) <> 'object'
+       OR CASE
+            WHEN jsonb_typeof(v->'channel') <> 'number' THEN true
+            ELSE (v->>'channel')::numeric < 0
+              OR (v->>'channel')::numeric > 2147483647
+              OR (v->>'channel')::numeric <> trunc((v->>'channel')::numeric)
+          END
+       OR CASE
+            WHEN NOT (v ? 'spool_sequence') OR jsonb_typeof(v->'spool_sequence') = 'null' THEN false
+            WHEN jsonb_typeof(v->'spool_sequence') <> 'number' THEN true
+            ELSE (v->>'spool_sequence')::numeric < 0
+              OR (v->>'spool_sequence')::numeric > 2147483647
+              OR (v->>'spool_sequence')::numeric <> trunc((v->>'spool_sequence')::numeric)
+          END
+       OR v->>'spool_id' IS NULL OR length(btrim(v->>'spool_id')) = 0
+       OR v->>'marker' IS NULL OR length(btrim(v->>'marker')) = 0
+       OR CASE
+            WHEN jsonb_typeof(v->'grams') <> 'number' THEN true
+            ELSE (v->>'grams')::numeric <= 0
+          END
+  ) THEN
+    RETURN '{"outcome":"invalid"}'::jsonb;
+  END IF;
+  IF (SELECT count(*) FROM jsonb_array_elements(p_allocations))
+     <> (SELECT count(DISTINCT ((v->>'channel')::int, v->>'spool_id')) FROM jsonb_array_elements(p_allocations) v) THEN
+    RETURN '{"outcome":"invalid"}'::jsonb;
+  END IF;
+
+  PERFORM 1 FROM production.control
+  WHERE singleton AND admission_open AND NOT recovery_hold AND admission_epoch = p_epoch FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN '{"outcome":"held","reason_code":"recovery_hold"}'::jsonb;
+  END IF;
+  SELECT * INTO load FROM production.material_load_review WHERE review_id = p_review;
+  IF NOT FOUND THEN
+    RETURN '{"outcome":"held","reason_code":"mapping_required"}'::jsonb;
+  END IF;
+
+  SELECT jsonb_agg(DISTINCT jsonb_build_object(
+    'authority_id', load.authority_id,
+    'spool_id', v->>'spool_id',
+    'registration_marker', v->>'marker'
+  ))
+  INTO keys
+  FROM jsonb_array_elements(p_allocations) v;
+
+  PERFORM production.lock_manual_guards(ARRAY[p_circuit], ARRAY[p_printer], p_plate, p_attempt, keys, NULL);
+  plan := api.production_assignment_plan(p_plate, p_printer, p_qual, p_approval, p_attempt, p_revision);
+  IF plan->>'outcome' <> 'ok' THEN
+    RETURN plan;
+  END IF;
+  IF (plan->>'review')::uuid <> p_review
+     OR (plan->>'circuit')::uuid <> p_circuit
+     OR (plan->>'circuit_revision')::bigint <> p_circuit_revision THEN
+    RETURN '{"outcome":"conflict"}'::jsonb;
+  END IF;
+
+  SELECT * INTO STRICT pl FROM production.plate WHERE plate_id = p_plate;
+  SELECT * INTO STRICT j FROM production.job WHERE job_id = pl.job_id;
+  SELECT * INTO STRICT q FROM production.profile_qualification WHERE qualification_id = p_qual;
+  actor := ctx.production_assignment_actor(pl.owner_id);
+  now_at := clock_timestamp();
+
+  IF EXISTS (
+    SELECT 1 FROM production.attempt
+    WHERE attempt_id = p_attempt OR (plate_id = p_plate AND state NOT IN ('completed', 'failed', 'cancelled'))
+  ) THEN
+    RETURN '{"outcome":"conflict"}'::jsonb;
+  END IF;
+
+  SELECT v->'material_channels' INTO requirements
+  FROM jsonb_array_elements(j.request_payload->'plates') v
+  WHERE (v->>'plate_index')::int = pl.source_index;
+  IF jsonb_typeof(requirements) IS DISTINCT FROM 'array' OR jsonb_array_length(requirements) = 0 THEN
+    RETURN '{"outcome":"held","reason_code":"material_unavailable"}'::jsonb;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM jsonb_array_elements(p_allocations) a_el
+    WHERE NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements(requirements) r_el
+      WHERE (r_el->>'channel')::int = (a_el->>'channel')::int
+    )
+  ) THEN
+    RETURN '{"outcome":"invalid"}'::jsonb;
+  END IF;
+
+  FOR channel IN SELECT value FROM jsonb_array_elements(requirements) LOOP
+    SELECT value INTO entry FROM jsonb_array_elements(load.channels)
+    WHERE (value->>'channel')::int = (channel->>'channel')::int;
+    IF entry IS NULL
+       OR channel->>'material' IS NULL
+       OR jsonb_typeof(channel->'estimated_print_g') IS DISTINCT FROM 'number'
+       OR jsonb_typeof(channel->'estimated_purge_g') IS DISTINCT FROM 'number' THEN
+      RETURN '{"outcome":"held","reason_code":"mapping_required"}'::jsonb;
+    END IF;
+    IF (channel->>'estimated_print_g')::numeric < 0 OR (channel->>'estimated_purge_g')::numeric < 0 THEN
+      RETURN '{"outcome":"held","reason_code":"material_unavailable"}'::jsonb;
+    END IF;
+    requirements_g := (channel->>'estimated_print_g')::numeric + (channel->>'estimated_purge_g')::numeric;
+    IF requirements_g <= 0 THEN
+      RETURN '{"outcome":"held","reason_code":"material_unavailable"}'::jsonb;
+    END IF;
+    requirements_g := ceil(greatest(requirements_g * 1.10, requirements_g + 10) * 1000) / 1000;
+
+    alloc_sum_g := 0;
+    v_seq := 0;
+    v_primary_hex := NULL;
+    FOR alloc IN
+      SELECT value FROM jsonb_array_elements(p_allocations)
+      WHERE (value->>'channel')::int = (channel->>'channel')::int
+      ORDER BY coalesce((value->>'spool_sequence')::int, 0), value->>'spool_id'
+    LOOP
+      SELECT * INTO guard FROM production.spool_guard
+      WHERE authority_id = load.authority_id
+        AND spool_id = alloc->>'spool_id'
+        AND registration_marker = alloc->>'marker';
+      IF NOT FOUND OR guard.stock_generation IS DISTINCT FROM load.authority_generation
+         OR guard.observed_at IS NULL OR guard.observed_at NOT BETWEEN now_at - interval '15 seconds' AND now_at
+         OR guard.stock_revision IS DISTINCT FROM (p_sources->>guard.spool_id)
+         OR guard.stock->>'lower_g' IS NULL
+         OR ((v_seq = 0 OR guard.spool_id = entry->>'spool_id') AND guard.stock->>'location' IS DISTINCT FROM entry->>'location')
+         OR guard.stock->>'material' IS DISTINCT FROM channel->>'material'
+         OR (channel ? 'color' AND (channel->>'color' IS DISTINCT FROM entry->>'color'
+              OR (entry->>'color_hex' IS NOT NULL AND guard.stock->>'color_hex' IS DISTINCT FROM entry->>'color_hex')))
+         OR (channel ? 'color_hex' AND (
+              upper(ltrim(coalesce(channel->>'color_hex', ''), '#')) IS DISTINCT FROM guard.stock->>'color_hex'
+              OR (entry->>'color_hex' IS NOT NULL AND upper(ltrim(coalesce(channel->>'color_hex', ''), '#')) IS DISTINCT FROM entry->>'color_hex')))
+         OR (alloc->>'grams')::numeric <= 0
+         -- the primary spool is the reviewed one (same id and registration marker)
+         OR (v_seq = 0 AND (guard.spool_id IS DISTINCT FROM entry->>'spool_id'
+              OR guard.registration_marker IS DISTINCT FROM entry->>'marker'))
+         -- a further spool matches the reviewed colour, or the primary's when the review recorded none
+         OR (v_seq > 0 AND guard.stock->>'color_hex' IS DISTINCT FROM coalesce(entry->>'color_hex', v_primary_hex)) THEN
+        RETURN '{"outcome":"held","reason_code":"material_unavailable"}'::jsonb;
+      END IF;
+      IF v_seq = 0 THEN
+        v_primary_hex := guard.stock->>'color_hex';
+      END IF;
+      alloc_sum_g := alloc_sum_g + (alloc->>'grams')::numeric;
+      by_spool := jsonb_set(
+        by_spool,
+        ARRAY[guard.spool_id],
+        to_jsonb(coalesce((by_spool->>guard.spool_id)::numeric, 0) + (alloc->>'grams')::numeric)
+      );
+      allocations := allocations || jsonb_build_array(jsonb_build_object(
+        'channel', (channel->>'channel')::int,
+        'spool_sequence', v_seq,
+        'spool_id', guard.spool_id,
+        'marker', guard.registration_marker,
+        'lower', guard.stock->'lower_g',
+        'grams', (alloc->>'grams')::numeric,
+        'revision', guard.stock_revision,
+        'basis', guard.stock->'basis'
+      ));
+      v_seq := v_seq + 1;
+    END LOOP;
+
+    IF alloc_sum_g < requirements_g THEN
+      RETURN '{"outcome":"held","reason_code":"material_shortage"}'::jsonb;
+    END IF;
+  END LOOP;
+
+  FOR item IN SELECT key, value FROM jsonb_each_text(by_spool) ORDER BY key LOOP
+    SELECT * INTO STRICT guard FROM production.spool_guard
+    WHERE authority_id = load.authority_id
+      AND spool_id = item.key
+      AND registration_marker = (
+        SELECT v->>'marker' FROM jsonb_array_elements(allocations) v WHERE v->>'spool_id' = item.key LIMIT 1
+      );
+    IF guard.uncertain_count > 0 OR (guard.stock->>'lower_g')::numeric - guard.outstanding_g < item.value::numeric THEN
+      RETURN '{"outcome":"held","reason_code":"material_shortage"}'::jsonb;
+    END IF;
+  END LOOP;
+
+  PERFORM production.assignment_fact(
+    'plate', p_plate, 'queued', 'assigned', pl.revision + 1, actor,
+    ARRAY['current_actor_authorized', 'preflight_valid', 'claim_and_commitments_valid', 'no_recovery_hold'],
+    jsonb_build_object('attempt_id', p_attempt, 'load_review', p_review, 'circuit_revision', p_circuit_revision, 'allocation_group', v_group)
+  );
+  UPDATE production.plate SET state = 'assigned', revision = revision + 1 WHERE plate_id = p_plate;
+
+  basis := allocations->0->'basis';
+  INSERT INTO production.cost_basis_snapshot (
+    attempt_id, plate_id, owner_id, project_key, captured_at, effective_at, authority_id,
+    source_spool_id, registration_marker, source_revision, source_price, source_unit, priced_grams,
+    currency, missing_reason, usage_input_id, rate_evidence, currency_revision, retain_until
+  ) VALUES (
+    p_attempt, p_plate, pl.owner_id, pl.project_key, now_at, (basis->>'effective_at')::timestamptz,
+    load.authority_id, allocations->0->>'spool_id', allocations->0->>'marker', basis->>'source_revision',
+    (basis->>'price')::numeric, basis->>'unit', (basis->>'priced_grams')::numeric, basis->>'currency',
+    basis->>'missing_reason', basis->>'usage_input_id', basis->'rates', basis->>'currency_revision',
+    now_at + interval '13 months'
+  );
+
+  INSERT INTO production.attempt (
+    attempt_id, plate_id, artifact_id, approval_id, owner_id, project_key, printer_id,
+    qualification_id, configuration_digest, configuration_revision
+  ) VALUES (
+    p_attempt, p_plate, pl.artifact_id, p_approval, pl.owner_id, pl.project_key, p_printer,
+    p_qual, q.configuration_digest, q.configuration_revision
+  );
+
+  INSERT INTO production.execution_claim (
+    attempt_id, printer_id, generation, lease_owner, lease_until, state
+  ) VALUES (
+    p_attempt, p_printer, q.registration_generation, actor,
+    least(load.valid_until, now_at + interval '15 minutes'), 'active'
+  ) RETURNING claim_id INTO claim;
+
+  FOR entry IN SELECT value FROM jsonb_array_elements(allocations) LOOP
+    v_seq := (entry->>'spool_sequence')::smallint;
+    INSERT INTO production.material_reservation (
+      attempt_id, owner_id, project_key, channel, spool_sequence, allocation_group,
+      authority_id, spool_id, registration_marker, authority_generation, mapping_revision,
+      source_revision, remaining_lower_g, reserved_g, expires_at, state, review_id,
+      source_review_id, source_basis, circuit_id, circuit_revision
+    ) VALUES (
+      p_attempt, pl.owner_id, pl.project_key, (entry->>'channel')::int, v_seq,
+      v_group, load.authority_id, entry->>'spool_id', entry->>'marker', load.authority_generation,
+      load.revision, entry->>'revision', (entry->>'lower')::numeric, (entry->>'grams')::numeric,
+      least(load.valid_until, now_at + interval '15 minutes'), 'held',
+      CASE WHEN v_seq = 0 THEN p_review ELSE NULL END,
+      p_review, entry->'basis', p_circuit, p_circuit_revision
+    );
+  END LOOP;
+
+  INSERT INTO production.private_event (kind, owner_id, project_id, printer_id, occurred_at, source, source_key, payload)
+  VALUES
+    ('attempt.state_changed', pl.owner_id, nullif(pl.project_key, ''), p_printer, now_at,
+     'manual_prepare', p_attempt::text, jsonb_build_object('attempt_id', p_attempt, 'state', 'not_started')),
+    ('reservation.changed', pl.owner_id, nullif(pl.project_key, ''), p_printer, now_at,
+     'job_plate', p_plate::text || '/' || (pl.revision + 1)::text,
+     jsonb_build_object('plate_id', p_plate, 'attempt_id', p_attempt, 'state', 'assigned', 'allocation_group', v_group));
+
+  RETURN jsonb_build_object(
+    'outcome', 'ok',
+    'attempt_id', p_attempt,
+    'claim_id', claim,
+    'plate_id', p_plate,
+    'revision', pl.revision + 1,
+    'allocation_group', v_group
+  );
+END $$;
