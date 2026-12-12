@@ -308,7 +308,7 @@ COUNT | N2 | server/spoolwarden/ | 5
 COUNT | N3 | server/spoolwarden/ | 0
 COUNT | N4 | server/spoolwarden/ | 96
 COUNT | N5 | server/spoolwarden/ | 29
-COUNT | N6 | server/spoolwarden/ | 402
+COUNT | N6 | server/spoolwarden/ | 404
 COUNT | N7 | server/spoolwarden/ | 499
 COUNT | N7 | server/spoolwarden/api/ | 19
 COUNT | N7 | server/spoolwarden/backup/ | 13
