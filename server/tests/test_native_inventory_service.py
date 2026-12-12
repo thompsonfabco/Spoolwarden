@@ -406,3 +406,37 @@ def test_native_station_receipt_recovery_is_loopback_read_only_and_generation_bo
         assert remote.get(resource + query).status_code == 403
     with TestClient(create_app(path, moonraker_only=True), base_url="http://localhost") as printer:
         assert printer.get(resource + query).status_code == 404
+
+def test_native_station_action_capability_and_atomic_submit(tmp_path):
+    from spoolwarden.inventory_database import NativeInventory, station_snapshot_digest, upgrade_station_receipts
+
+    path = tmp_path / "inventory.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[{"id": 2, "weight": 1000}],
+                         spools=[{"id": 3, "filament_id": 2, "remaining_weight": 800,
+                                  "initial_weight": 1000, "extra": {"nfc_id": json.dumps("a:b:c:d")}}])
+    capability = "/api/v1/station-actions"
+    with TestClient(create_app(path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        assert local.get(capability).status_code == 503
+    with closing(sqlite3.connect(path)) as db:
+        upgrade_station_receipts(db)
+        digest = station_snapshot_digest(NativeInventory(db).get_spool(3))
+    resource = capability + "/station-a/action-1"
+    with TestClient(create_app(path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        cap = local.get(capability).json()
+        assert cap["version"] == 2
+        args = {"authority": "a"*64, "store": cap["store"], "uid": "a:b:c:d", "spool_id": 3,
+                "expected_digest": digest, "remaining_g": 600, "intent_digest": "b"*64}
+        assert local.post(resource, json={**args, "store": "0"*64}).status_code == 409
+        assert local.post(resource, json=args, headers={"Origin": "https://other.example"}).status_code == 415
+        first = local.post(resource, json=args)
+        assert first.status_code == 200, first.text
+        assert first.json()["outcome"] == "effects_pending"
+        assert local.post(resource, json=args).json() == first.json()
+        assert local.post(resource, json={**args, "intent_digest": "c"*64}).status_code == 409
+        assert local.get("/api/v1/spool/3").json()["remaining_weight"] == 600
+        assert local.get("/api/v1/station-receipts/station-a/action-1?authority=" + "a"*64).json() == first.json()
+    with TestClient(create_app(path), base_url="http://localhost", client=("192.0.2.1", 4000)) as remote:
+        assert remote.post(resource, json=args).status_code == 403
+    with TestClient(create_app(path, moonraker_only=True), base_url="http://localhost") as printer:
+        assert printer.post(resource, json=args).status_code == 404

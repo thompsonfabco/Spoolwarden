@@ -100,3 +100,34 @@ def test_p4_photo_grant_does_not_authorize_another_station():
             book.photo_limit("station-b", sid, photo, grant["flow_id"], grant["revision"])
         assert exc.value.status == 409
     assert book.photo_limit("station-a", grant["session_id"], photo, grant["flow_id"], grant["revision"]) == 2097152
+
+def test_weight_hold_expiry_and_changed_placement_never_submit():
+    from spoolwarden.station_p4 import WeightTarget
+    clock = [0]
+    book = Sessions(lambda: clock[0])
+    body = {"version": {"major": 1}, "profile": "crowpanel-p4-5-v1", "subtype": "intake-station-p4",
+            "firmware": "0.1.0-dev", "boot_nonce": "boot", "usb": True, "audio": False,
+            "max_photo_bytes": 2097152, "max_photos": 8}
+    start = book.start_session("station", body)
+    def env(snapshot, kind, payload, seq):
+        return {"version": {"major": 1}, "type": kind, "session_id": snapshot["session_id"],
+                "flow_id": snapshot["flow_id"], "revision": snapshot["revision"], "sequence": seq,
+                "action_id": f"event-{seq}", "payload": payload}
+    _, job = book.event("station", start["session_id"], env(start, "nfc", {"uid": "a:b:c:d"}, 1))
+    record = {"id": 9, "initial_weight": 1000, "spool_weight": 155, "remaining_weight": 800}
+    book.finish(job, {"known": True, "spool": {"id": 9, "name": "PLA", "checked_out": False},
+                      "weight_target": WeightTarget("a"*64, "b"*64, "c"*64, record)})
+    weighing = book.poll("station", start["session_id"], 0)
+    sample = {"epoch": 1, "placement_id": 2, "sample_sequence": 3, "age_ms": 8, "unit": 2,
+              "gross_g": 755, "status": "stable"}
+    ready, _ = book.event("station", start["session_id"], env(weighing, "weigh", {"proof": sample}, 2))
+    proj = ready["projection"]
+    action = env(ready, "confirm_save", {"hold_id": proj["hold_id"], "confirmation_id": proj["confirmation_id"],
+                 "proof": sample}, 3)
+    wrong = {**action, "payload": {**action["payload"], "proof": {**sample, "placement_id": 3}}}
+    with pytest.raises(Refused):
+        book.begin_weight_action("station", start["session_id"], wrong)
+    clock[0] = 31
+    with pytest.raises(Refused):
+        book.begin_weight_action("station", start["session_id"], action)
+    assert book.poll("station", start["session_id"], 0)["projection"]["stage"] == "weigh"

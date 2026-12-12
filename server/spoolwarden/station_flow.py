@@ -97,7 +97,11 @@ def _spool_view(s: dict) -> dict:
 def tag_info(sm, uid: str) -> dict:
     """What the station shows after a tap: the linked spool, or a new tag."""
     uid = tags.normalize_uid(uid)
-    s = inventory.by_tag(sm, uid)
+    return tag_view(uid, inventory.by_tag(sm, uid))
+
+
+def tag_view(uid, s):
+    """Project the exact inventory record used for a station lookup."""
     if s is None:
         return {"known": False, "uid": uid, "display": lines("New Tag Scanned"),
                 "speak": spoken.speak("New Tag Scanned")}

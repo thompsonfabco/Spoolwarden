@@ -474,6 +474,16 @@ def update_spool(sm: Spoolman | InventoryProvider, spool_id: int, *, gross: floa
         )
 
 
+def weighed_remaining(spool: dict, gross: float):
+    """Remaining grams from the current record, with the existing tare and capacity rules."""
+    tare = spool.get("spool_weight") or (spool.get("filament") or {}).get("spool_weight") or 0
+    if gross < tare:
+        raise SpoolEditError(f"gross {gross} g is below the spool tare {tare} g - check the weight", "gross")
+    patch = {"remaining_weight": round(gross - tare, 1)}
+    _cap_remaining(spool, patch)
+    return patch["remaining_weight"]
+
+
 def _update_spool_locked(sm: Spoolman | InventoryProvider, spool_id: int, *, gross: float | None = None, remaining: float | None = None,
                          location: str | None = None, empty: bool = False, dry: bool,
                          locations: list[str] | None = None, rules=None, home: str | None = None) -> dict:
@@ -485,10 +495,7 @@ def _update_spool_locked(sm: Spoolman | InventoryProvider, spool_id: int, *, gro
             raise SpoolEditError(f"{key} must be a number of grams", key)
     patch: dict = {}
     if gross is not None:
-        tare = spool.get("spool_weight") or (spool.get("filament") or {}).get("spool_weight") or 0
-        if gross < tare:
-            raise SpoolEditError(f"gross {gross} g is below the spool tare {tare} g - check the weight", "gross")
-        patch["remaining_weight"] = round(gross - tare, 1)
+        patch["remaining_weight"] = weighed_remaining(spool, gross)
     elif remaining is not None:
         if remaining < 0:
             raise SpoolEditError("remaining cannot be negative", "remaining")

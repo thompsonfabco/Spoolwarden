@@ -10,11 +10,12 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
-from .. import config, demo, http_body, inventory_identity, station_flow, voice_state
+from .. import config, demo, http_body, inventory, inventory_identity, station_flow, voice_state
+from ..inventory_database import station_snapshot_digest
 from ..inventory_backends import NATIVE_URL
 from ..inventory_client import InventoryError
 from ..station import speech, voice
-from ..station_p4 import MAX_JSON, MAX_PHOTO, MAX_PCM, DIGEST, Refused, identifier, parse, short, validate_photo
+from ..station_p4 import MAX_JSON, MAX_PHOTO, MAX_PCM, DIGEST, Refused, WeightTarget, identifier, parse, short, validate_photo
 from .context import get_ctx
 from .middleware import _err
 from .router import route
@@ -72,13 +73,35 @@ async def poll(request, device):
     return reply(get_ctx(request).p4_sessions.poll(device, session_id(request), after))
 
 
+def lookup_target(client, uid):
+    # Keep the legacy projection and use the identical inventory record for
+    # optimistic concurrency; never grant a save on an external/v1 backend.
+    authority = receipt_authority(client)
+    if authority is None:
+        return station_flow.tag_info(client, uid)
+    try:
+        capability = client.get("station-actions")
+    except InventoryError:
+        return station_flow.tag_info(client, uid)
+    record = inventory.by_tag(client, uid)
+    result = station_flow.tag_view(uid, record)
+    if (not record or record.get("archived") or result["spool"]["checked_out"]
+            or not isinstance(capability, dict) or capability.get("version") != 2
+            or not isinstance(capability.get("store"), str) or not DIGEST.fullmatch(capability["store"])
+            or type(record.get("id")) is not int or not 1 <= record["id"] <= 2**31 - 1
+            or getattr(record, "authority", None) != authority or receipt_authority(client) != authority):
+        return result
+    result["weight_target"] = WeightTarget(authority, capability["store"], station_snapshot_digest(record), dict(record))
+    return result
+
+
 def run_job(ctx, job):
     result, error = None, None
     try:
         if demo.is_on():
             error = "Station unavailable in demo mode"
         elif job.kind == "lookup":
-            result = station_flow.tag_info(ctx.sm, job.uid)
+            result = lookup_target(ctx.sm, job.uid)
         else:
             result = station_flow.recognize(ctx.sm, config.load(), list(job.photos), ctx.claude,
                                             ctx.cap, job.device, single_only=True)
@@ -177,11 +200,46 @@ async def phrase(request, device):
         book.speech_slots.release()
 
 
+def submit_weight(client, job):
+    # Generation rotation takes the same cross-process inventory lock. The
+    # native listener separately holds the maintenance admission lease.
+    with inventory._LOCK:
+        if receipt_authority(client) != job.target.authority:
+            raise Refused(409, "Inventory generation changed")
+        body = {"authority": job.target.authority, "store": job.target.store,
+                "uid": job.uid, "spool_id": job.target.record["id"],
+                "expected_digest": job.target.expected_digest, "remaining_g": job.remaining,
+                "intent_digest": job.intent_digest}
+        try:
+            result = client.post(f"station-actions/{job.device}/{job.action_id}", body)
+        except InventoryError:
+            # The response might have been lost after commit; never retry a write.
+            raise Refused(503, "Inventory action outcome unresolved") from None
+        if receipt_authority(client) != job.target.authority:
+            raise Refused(409, "Inventory generation changed during submission")
+        return checked_receipt(result, job.action_id)
+
+
 @station_only
 async def action(request, device):
-    # No writes, no fabricated receipts. A station with a previously journaled
-    # action must remain locked until an authoritative outcome exists.
-    return _err(503, "station_writes_unavailable", "Station inventory writes are not enabled")
+    ctx = get_ctx(request)
+    if await run_in_threadpool(receipt_authority, ctx.sm) is None:
+        return _err(503, "station_writes_unavailable", "Station inventory writes are not enabled")
+    body = await control(request)
+    # Preserve the no-session refusal; the station must obtain a review first.
+    if not session_id(request):
+        raise Refused(503, "A current station review is required")
+    job = ctx.p4_sessions.begin_weight_action(device, session_id(request), body)
+    if job is None:
+        answer = await run_in_threadpool(recover_receipt, ctx.sm, device, body["action_id"])
+        ctx.p4_sessions.finish_weight_action(device, body["action_id"], answer, recovery=True)
+        return reply(answer)
+    answer = None
+    try:
+        answer = await run_in_threadpool(submit_weight, ctx.sm, job)
+        return reply(answer)
+    finally:
+        ctx.p4_sessions.finish_weight_action(device, job.action_id, answer)
 
 
 def receipt_authority(client):
@@ -212,6 +270,10 @@ def recover_receipt(client, device, action_id):
         raise Refused(503, "Inventory receipt service unavailable") from None
     if receipt_authority(client) != authority:
         raise Refused(409, "Inventory generation changed during recovery")
+    return checked_receipt(result, action_id)
+
+
+def checked_receipt(result, action_id):
     if (not isinstance(result, dict) or result.get("action_id") != action_id
             or result.get("durable") is not True
             or result.get("outcome") not in ("effects_pending", "committed", "partial", "rejected")):
@@ -231,7 +293,10 @@ def recover_receipt(client, device, action_id):
 @station_only
 async def receipt(request, device):
     # Recovery requires no active session: the station may have rebooted.
-    result = await run_in_threadpool(recover_receipt, get_ctx(request).sm, device, request.path_params["action_id"])
+    ctx = get_ctx(request)
+    aid = request.path_params["action_id"]
+    result = await run_in_threadpool(recover_receipt, ctx.sm, device, aid)
+    ctx.p4_sessions.finish_weight_action(device, aid, result, recovery=True)
     return reply(result)
 
 

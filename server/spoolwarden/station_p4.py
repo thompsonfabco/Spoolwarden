@@ -17,6 +17,7 @@ import threading
 import time
 
 from . import tags
+from .inventory.mutations import weighed_remaining
 
 MAX_JSON = 16 * 1024
 MAX_PHOTO = 2 * 1024 * 1024
@@ -26,6 +27,7 @@ MAX_JOBS = 2
 SESSION_TTL = 600
 GRANT_TTL = 30
 PHRASE_TTL = 60
+HOLD_TTL = 30
 MAX_PCM = 320_000
 ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -139,6 +141,33 @@ def proof(body, minimum):
     return body["gross_g"]
 
 
+@dataclass(frozen=True)
+class WeightTarget:
+    authority: str
+    store: str
+    expected_digest: str
+    record: dict
+
+
+@dataclass(frozen=True)
+class WeightHold:
+    id: str
+    confirmation: str
+    until: float
+    proof: dict
+    remaining: float
+
+
+@dataclass(frozen=True)
+class WeightCommit:
+    device: str
+    action_id: str
+    intent_digest: str
+    uid: str
+    target: WeightTarget
+    remaining: float
+
+
 @dataclass
 class Session:
     device: str
@@ -167,6 +196,10 @@ class Session:
     phrase_until: float = 0
     last_action: str = ""
     last_digest: str = ""
+    target: WeightTarget | None = None
+    hold: WeightHold | None = None
+    pending_action: str = ""
+    pending_digest: str = ""
 
     def snapshot(self):
         actions = {
@@ -176,8 +209,10 @@ class Session:
             "weigh": ["weigh"] if self.usb else [],
             "ready": ["weigh"] if self.usb else [],
         }.get(self.stage, [])
-        if self.stage != "idle":
+        if self.stage not in ("idle", "saving", "uncertain"):
             actions = actions + ["cancel"]
+        if self.stage == "ready" and self.hold:
+            actions = actions + ["confirm_save"]
         if self.stage in ("camera", "review", "weigh", "ready", "error"):
             actions = actions + ["phone"]
         projection = {
@@ -189,6 +224,8 @@ class Session:
             projection.update(photo_id=self.grant, capture_ms=5000)
         if self.phrase_id:
             projection["phrase_id"] = self.phrase_id
+        if self.stage == "ready" and self.hold:
+            projection.update(hold_id=self.hold.id, confirmation_id=self.hold.confirmation)
         return {
             "version": {"major": 1, "minor": 0}, "session_id": self.session_id, "flow_id": self.flow_id,
             "revision": self.revision, "cursor": self.revision, "max_photo_bytes": self.max_bytes,
@@ -204,6 +241,7 @@ class Session:
         self.grant_until = 0
         self.phrase_id = self.phrase_text = ""
         self.phrase_until = 0
+        self.hold = None
         self.revision += 1
 
     def say(self, text, now):
@@ -215,7 +253,8 @@ class Session:
     def clear(self):
         self.flow_id = new_id()
         self.uid = ""
-        self.spool = self.item = None
+        self.spool = self.item = self.target = None
+        self.pending_action = self.pending_digest = ""
         self.photos.clear()
         self.title, self.details = "Scan a spool tag", ""
         self.advance("idle", "")
@@ -250,7 +289,8 @@ class Sessions:
     def _prune(self):
         now = self.clock()
         for device in tuple(self.entries):
-            if now - self.entries[device].seen > SESSION_TTL:
+            entry = self.entries[device]
+            if entry.stage not in ("saving", "uncertain") and now - entry.seen > SESSION_TTL:
                 del self.entries[device]
 
     def _get(self, device, session_id):
@@ -261,6 +301,8 @@ class Sessions:
         s.seen = self.clock()
         if s.grant and s.seen > s.grant_until:
             s.advance(message="Capture expired. Retake the photo.")
+        if s.hold and s.seen > s.hold.until:
+            s.advance("weigh", "Weight review expired. Reweigh.")
         if s.phrase_id and s.seen > s.phrase_until:
             s.phrase_id = s.phrase_text = ""
             s.phrase_until = 0
@@ -285,6 +327,8 @@ class Sessions:
             if current is not None and current.nonce == body["boot_nonce"]:
                 current.seen = self.clock()
                 return current.snapshot()
+            if current is not None and current.stage in ("saving", "uncertain"):
+                raise Refused(409, "Resolve the pending station action first")
             s = Session(device, body["boot_nonce"], body["usb"], min(MAX_PHOTO, body["max_photo_bytes"]),
                         body["max_photos"], self.clock(), audio=body["audio"])
             self.entries[device] = s
@@ -362,7 +406,24 @@ class Sessions:
         else:
             raise Refused(409, "Review action unavailable")
 
+    def _weigh(self, s, sample):
+        gross = proof(sample, 20)
+        if s.target is None:
+            s.advance("ready", f"Gross {gross:g} g. Inventory saving is not enabled.")
+        else:
+            try:
+                remaining = weighed_remaining(s.target.record, gross)
+            except ValueError:
+                raise Refused(422, "Gross weight is below spool tare") from None
+            if not number(remaining, 0, 4500):
+                raise Refused(422, "Invalid reviewed weight")
+            s.advance("ready", f"Gross {gross:g} g. Remaining {remaining:g} g.")
+            s.hold = WeightHold(new_id(), new_id(), self.clock() + HOLD_TTL, dict(sample), remaining)
+        s.say(f"Gross weight {gross:g} grams.", self.clock())
+
     def _event(self, s, kind, payload):
+        if s.stage in ("saving", "uncertain"):
+            raise Refused(409, "Resolve the pending station action first")
         if kind == "cancel":
             s.clear()
         elif kind == "nfc" and s.stage in ("idle", "error", "done"):
@@ -374,9 +435,7 @@ class Sessions:
         elif s.stage == "review":
             self._review(s, kind, payload)
         elif s.stage in ("weigh", "ready") and kind == "weigh" and s.usb:
-            gross = proof(payload.get("proof"), 20)
-            s.advance("ready", f"Gross {gross:g} g. Inventory saving is not enabled.")
-            s.say(f"Gross weight {gross:g} grams.", self.clock())
+            self._weigh(s, payload.get("proof"))
         else:
             raise Refused(409, "Action unavailable")
         return None
@@ -402,6 +461,53 @@ class Sessions:
             job = self._event(s, kind, payload)
             s.sequence, s.last_action, s.last_digest = seq, action, digest
             return s.snapshot(), job
+
+    def begin_weight_action(self, device, session_id, body):
+        check_version(body)
+        action, seq, payload = (body.get(k) for k in ("action_id", "sequence", "payload"))
+        if (body.get("type") != "confirm_save" or not identifier(action) or not integer(seq, 1)
+                or body.get("session_id") != session_id or not integer(body.get("revision"), 1)
+                or not isinstance(payload, dict) or set(payload) != {"hold_id", "confirmation_id", "proof"}):
+            raise Refused(422, "Invalid weight confirmation")
+        digest = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        with self.lock:
+            s = self._get(device, session_id)
+            if s.pending_action == action:
+                if digest != s.pending_digest:
+                    raise Refused(409, "Station action payload changed")
+                if s.stage == "saving":
+                    raise Refused(409, "Station action is in progress")
+                return None
+            if (s.stage != "ready" or s.hold is None or s.target is None or s.pending_action
+                    or s.hold.id != payload["hold_id"] or s.hold.confirmation != payload["confirmation_id"]
+                    or seq <= s.sequence or action == s.last_action
+                    or s.revision != body["revision"] or s.flow_id != body.get("flow_id")):
+                raise Refused(409, "Weight review changed. Reweigh.")
+            sample = payload["proof"]
+            proof(sample, 20)
+            held = s.hold.proof
+            if (any(sample[k] != held[k] for k in ("epoch", "placement_id", "unit", "gross_g"))
+                    or sample["sample_sequence"] < held["sample_sequence"]):
+                raise Refused(409, "Weight or placement changed. Reweigh.")
+            job = WeightCommit(device, action, digest, s.uid, s.target, s.hold.remaining)
+            s.sequence, s.last_action, s.last_digest = seq, action, digest
+            s.pending_action, s.pending_digest = action, digest
+            s.advance("saving", "Checking save")
+            return job
+
+    def finish_weight_action(self, device, action, receipt, *, recovery=False):
+        with self.lock:
+            s = self.entries.get(device)
+            if s is None or s.pending_action != action:
+                return
+            if recovery and s.stage != "uncertain":
+                return
+            if receipt is None:
+                s.advance("uncertain", "Checking save. Resolve the pending action.")
+            else:
+                stage = "error" if receipt["outcome"] == "rejected" else "done"
+                s.advance(stage, receipt.get("message") or "Inventory action resolved")
+                s.seen = self.clock()
 
     def phrase(self, device, session_id, phrase_id):
         with self.lock:
@@ -458,10 +564,11 @@ class Sessions:
     def _finish_lookup(s, result):
         if result["known"]:
             s.spool = dict(result["spool"])
+            s.target = result.get("weight_target")
             s.title = s.spool.get("name") or "Known spool"
             s.details = "\n".join(str(v) for v in (s.spool.get("vendor"), s.spool.get("material"),
                                                    s.spool.get("location")) if v)
-            s.advance("weigh", "Inventory saving is not enabled.")
+            s.advance("weigh", "Place the spool on the scale." if s.target else "Inventory saving is not enabled.")
         else:
             s.title = "New spool"
             s.advance("camera", "Capture label photos" if s.usb else "Use the phone to identify this spool")

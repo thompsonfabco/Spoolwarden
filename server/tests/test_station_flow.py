@@ -694,3 +694,67 @@ def test_p4_receipt_recovery_uses_native_authority_and_device_without_session(sm
         assert c.post("/api/station/p4/v1/actions", headers=headers(token), json={}).status_code == 503
         inventory_identity.rotate(config.load())
         assert c.get(path, headers=headers(token)).status_code == 404
+
+def test_p4_v2_confirmed_weight_end_to_end_and_lost_reply_recovery(sm, monkeypatch, tmp_path):
+    import json
+    import sqlite3
+    from contextlib import closing
+    from spoolwarden.inventory_backends import NATIVE_URL
+    from spoolwarden.inventory_database import import_inventory, upgrade_station_receipts
+    from spoolwarden.native_inventory_service import create_app as native_app
+
+    c = client(sm)
+    config.save({**config.load(), "inventory_backend": "native", "inventory_url": NATIVE_URL})
+    token = pairing.redeem_code(pairing.issue("P4 confirmed", scope="station").code)
+    h = {"Authorization": "Bearer " + token}
+    db_path = tmp_path / "confirmed-inventory.db"
+    with closing(sqlite3.connect(db_path)) as db:
+        import_inventory(db, vendors=[{"id": 1, "name": "Maker"}],
+                         filaments=[{"id": 2, "vendor_id": 1, "name": "PLA blue", "material": "PLA",
+                                     "weight": 1000, "spool_weight": 155}],
+                         spools=[{"id": 9, "filament_id": 2, "initial_weight": 1000,
+                                  "remaining_weight": 800, "extra": {"nfc_id": json.dumps(UID)}}])
+        upgrade_station_receipts(db)
+    with TestClient(native_app(db_path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        transport = InventoryClient(NATIVE_URL)
+        transport.inventory_backend_key = "native"
+        calls = []
+        def request(method, path, body=None):
+            response = local.request(method, "/api/v1/" + path, json=body)
+            if not response.is_success:
+                raise InventoryError("native refusal", status=response.status_code)
+            if path.startswith("station-actions/") and method == "POST":
+                calls.append(path)
+                raise InventoryError("lost response")
+            return response.json()
+        monkeypatch.setattr(transport, "_request", request)
+        c.app.state.ctx.sm = transport
+        start = _p4_open(c, h).json()
+        assert _p4_event(c, h, start, "nfc", {"uid": UID}).status_code == 200
+        weighing = _p4_poll(c, h, start).json()
+        sample = {"epoch": 1, "placement_id": 2, "sample_sequence": 3, "age_ms": 8,
+                  "unit": 2, "gross_g": 755, "status": "stable"}
+        ready = _p4_event(c, h, weighing, "weigh", {"proof": sample}, seq=2).json()
+        projection = ready["projection"]
+        assert "confirm_save" in projection["actions"], ready
+        assert "Remaining 600 g" in projection["message"]
+        action = {"version": {"major": 1, "minor": 0}, "type": "confirm_save",
+                  "session_id": ready["session_id"], "flow_id": ready["flow_id"],
+                  "revision": ready["revision"], "sequence": 3, "action_id": "confirmed-weight",
+                  "payload": {"hold_id": projection["hold_id"], "confirmation_id": projection["confirmation_id"],
+                              "proof": {**sample, "sample_sequence": 4}}}
+        headers = {**h, "X-Session": ready["session_id"]}
+        endpoint = "/api/station/p4/v1/actions"
+        changed = {**action, "payload": {**action["payload"], "proof": {**sample, "gross_g": 754}}}
+        assert c.post(endpoint, headers=headers, json=changed).status_code == 409
+        assert not calls
+        assert c.post(endpoint, headers=headers, json=action).status_code == 503
+        assert len(calls) == 1
+        assert local.get("/api/v1/spool/9").json()["remaining_weight"] == 600
+        assert _p4_open(c, h, "reboot").status_code == 409
+        recovered = c.get(endpoint + "/confirmed-weight", headers=h)
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json()["outcome"] == "effects_pending" and recovered.json()["spool_id"] == 9
+        assert c.post(endpoint, headers=headers, json=action).json() == recovered.json()
+        assert len(calls) == 1
+        assert _p4_open(c, h, "reboot").json()["projection"]["stage"] == "idle"

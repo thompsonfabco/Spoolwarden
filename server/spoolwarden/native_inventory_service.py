@@ -405,6 +405,34 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         except ValueError:
             raise SpoolmanError("limit and offset must be whole numbers", 422) from None
 
+    def station_action(inventory, request, method, operation, body):
+        # Only the existing trusted native local inventory interface, never
+        # the exposed printer/client compatibility listeners.
+        if request.client is None or request.client.host != "127.0.0.1" or "origin" in request.headers:
+            raise InventoryError("station action access requires the local Hub", status=403)
+        if request.url.query:
+            raise InventoryError("unexpected station action query", status=422)
+        if method == "GET" and operation == ["station-actions"]:
+            inventory._require_receipts()
+            return JSONResponse({"version": 2, "store": _store_identity(database)},
+                                headers={"Cache-Control": "no-store"})
+        if method != "POST" or len(operation) != 3:
+            raise InventoryError("unsupported station action operation", status=405)
+        if set(body) != {"authority", "store", "uid", "spool_id", "expected_digest",
+                         "remaining_g", "intent_digest"}:
+            raise InventoryError("invalid station action body", status=422)
+        if body["store"] != _store_identity(database):
+            raise InventoryError("inventory store changed", status=409)
+        if type(body["spool_id"]) is not int or not 1 <= body["spool_id"] <= 2**31 - 1:
+            raise InventoryError("invalid station spool identity", status=422)
+        if not isinstance(body["intent_digest"], str):
+            raise InventoryError("station intent digest is required", status=422)
+        result = inventory.station_weight_receipt(
+            operation[1], operation[2], body["authority"], uid=body["uid"],
+            spool_id=body["spool_id"], expected_digest=body["expected_digest"],
+            remaining_g=body["remaining_g"], intent_digest=body["intent_digest"])
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
     def dispatch(request, body):
         if moonraker_only and not legacy:
             operation = ["spool", str(request.path_params["spool_id"])]
@@ -417,6 +445,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             method = "GET"
         with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
             inventory = NativeInventory(db)
+            if operation[0] == "station-actions" and not moonraker_only and not legacy:
+                return station_action(inventory, request, method, operation, body)
             if len(operation) == 3 and operation[0] == "station-receipts" and not moonraker_only and not legacy:
                 # The Hub's native client is loopback-only; neither a browser
                 # origin nor a compatibility listener may recover receipts.

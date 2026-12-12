@@ -639,7 +639,7 @@ class NativeInventory:
         return None if row is None else _receipt_view(action_id, row)
 
     def station_weight_receipt(self, device, action_id, authority, *, uid, spool_id,
-                               expected_digest, remaining_g):
+                               expected_digest, remaining_g, intent_digest=None):
         """Atomic compare-and-set for an existing spool's reviewed remaining weight.
 
         Only an authorized Hub domain caller may supply the canonical dry-run
@@ -659,7 +659,9 @@ class NativeInventory:
             raise ValueError("invalid station tag length")
         if type(remaining_g) not in (int, float) or not 0 <= remaining_g <= 4500:
             raise ValueError("invalid reviewed remaining weight")
-        fingerprint = station_snapshot_digest([authority, uid, spool_id, expected_digest, float(remaining_g)])
+        if intent_digest is not None:
+            _receipt_digest(intent_digest)
+        fingerprint = station_snapshot_digest([authority, uid, spool_id, expected_digest, float(remaining_g), intent_digest])
         with self._write():
             self._require_receipts()
             row = self.db.execute(
