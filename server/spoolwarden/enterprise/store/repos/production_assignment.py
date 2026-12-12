@@ -201,13 +201,10 @@ def pool_status(tx, endpoint_id):
     return tx.cur.fetchone()[0]
 
 
-def active_held_reservations(tx, limit=50):
-    """Fetch bounded active held reservations for background live and terminal reconciliation."""
-    tx.cur.execute("SELECT ctx.production_active_held_reservations()")
-    res = tx.cur.fetchone()[0]
-    if isinstance(res, dict) and res.get("outcome") == "ok" and limit is not None:
-        return {**res, "items": list(res.get("items") or [])[:limit]}
-    return res
+def active_held_reservations(tx, limit=50, after=None):
+    """Fetch one bounded page of active held reservations (after a reservation id) for background reconciliation."""
+    tx.cur.execute("SELECT ctx.production_active_held_reservations(%s::uuid, %s::integer)", (after, limit))
+    return tx.cur.fetchone()[0]
 
 
 def latest_writer_confirmed_link(tx, attempt_id, spool_id):

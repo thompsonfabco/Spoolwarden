@@ -683,7 +683,7 @@ def test_reconcile_tick_flags_uncertain_on_authority_mismatch(monkeypatch):
     monkeypatch.setattr(
         production_assignment,
         "active_held_reservations",
-        lambda _tx, limit=50: {
+        lambda _tx, limit=50, after=None: {
             "outcome": "ok",
             "items": [
                 {

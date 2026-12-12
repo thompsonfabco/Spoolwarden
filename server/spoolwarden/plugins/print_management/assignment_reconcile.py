@@ -13,6 +13,8 @@ from ...inventory_client import InventoryError
 from . import assignment_engine, control_gate, service
 
 _MASS_QUANT = Decimal("0.001")  # Mass precision (0.001 g) for spool allocation and deduction.
+_HELD_PAGE = 50  # Held reservations one reconciliation tick looks at.
+_held_cursor: str | None = None  # Last reservation id of the previous tick's page; the next tick continues after it.
 
 
 def _spool_free(spool: dict) -> Decimal:
@@ -191,6 +193,7 @@ def _fetch_inventory_snapshot(cfg: dict) -> tuple[str | None, dict[str, dict]]:
 
 def reconcile_tick() -> None:
     """Bounded maintenance tick for pre-start expiry and held reservation reconciliation."""
+    global _held_cursor
     if demo.is_on():
         return
     try:
@@ -204,8 +207,11 @@ def reconcile_tick() -> None:
     with control_gate.forbid_printer_actuation():
         with writer.task("production_cost_capture") as tx:
             expire_prestart_reservations(tx)
-            held_res = production_assignment.active_held_reservations(tx, limit=50)
+            held_res = production_assignment.active_held_reservations(tx, limit=_HELD_PAGE, after=_held_cursor)
             items = held_res.get("items", []) if isinstance(held_res, dict) else []
+            # A full page means more may follow: the next tick continues after this page, so a reservation that
+            # stays held cannot keep the later ones from ever being looked at. A short page starts over.
+            _held_cursor = str(items[-1]["reservation_id"]) if len(items) >= _HELD_PAGE else None
             for item in items:
                 attempt_id = item["attempt_id"]
                 auth_id = item["authority_id"]
