@@ -562,7 +562,7 @@ def test_db_upgrade_live_sequence_and_drop_old(monkeypatch, tmp_path):
     monkeypatch.setattr(render, "apply_manifest", lambda conn: steps.append("render.apply_manifest"))
     monkeypatch.setattr(render, "check_rls_gate", lambda conn: steps.append("render.check_rls_gate"))
     monkeypatch.setattr(store_mod, "reset_for_tests", lambda: steps.append("store.reset"))
-    monkeypatch.setattr(store_mod, "get", lambda proc="helper": SimpleNamespace(health=lambda: {"ok": True}, write=None))
+    monkeypatch.setattr(store_mod, "get", lambda proc="helper": SimpleNamespace(health=lambda: {"connected": True, "closed": False, "error": None}, write=None))
     emitted: list[tuple[str, dict]] = []
     monkeypatch.setattr(admin_ops, "_emit_root_event", lambda kind, data, **kw: emitted.append((kind, data)))
 
