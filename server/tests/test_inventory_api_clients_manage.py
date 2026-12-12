@@ -158,7 +158,8 @@ def test_the_op_is_closed_admin_and_named_in_the_access_floor():
 
 def test_the_op_calls_change_with_the_right_arguments(root_env, monkeypatch):
     seen = []
-    def fake(op, address, *, name="", role=None, file=None):
+    def fake(op, address, *, name="", role=None, file=None, sync=True):
+        assert sync is False            # RTA-X0006: the listener follows in the apply job, not in the helper
         seen.append((op, address, name, role))
         return clients.EMPTY
     monkeypatch.setattr(clients, "change", fake)
@@ -203,16 +204,27 @@ def test_the_list_op_refuses_a_broken_or_unreadable_file_instead_of_answering_em
 
 
 def test_a_listener_that_cannot_follow_is_answered_with_the_saved_list(root_env, monkeypatch):
-    def fail(cfg, lst):
-        raise moonraker_takeover.TakeoverError("run: sudo spoolwarden modules apply")
-    monkeypatch.setattr(moonraker_takeover, "sync_clients", fail)
+    def busy(checked=False):
+        raise Refused(409, "the last change is still being applied; wait until it has finished")
+    monkeypatch.setattr(ops_system._jobs, "_start_apply", busy)
     r = ops_system._inventory_api_clients({"change": "add", "address": HOME_ADDR, "name": "HA"})
-    assert r["listener_error"] and [c["address"] for c in r["clients"]] == [HOME_ADDR]
+    assert "modules apply" in r["listener_error"] and [c["address"] for c in r["clients"]] == [HOME_ADDR]
+
+
+def test_x0006_the_helper_saves_the_list_and_the_apply_job_brings_the_listener_in_line(root_env, synced, monkeypatch):
+    """The helper's unit may write only its settings folder: the listener's unit, drop-in and policy file are written
+    by the apply job (root, unconfined), never by the helper itself (RTA-X0006)."""
+    started = []
+    monkeypatch.setattr(ops_system._jobs, "_start_apply", lambda checked=False: started.append("apply"))
+    config.save({"inventory_backend": "native"})
+    r = ops_system._inventory_api_clients({"change": "add", "address": HOME_ADDR, "name": "HA"})
+    assert "listener_error" not in r and clients.read().find(HOME_ADDR) is not None
+    assert synced == [] and started == ["apply"]
 
 
 # ---------- console ----------
 
-def test_the_console_routes_go_through_the_helper_with_the_code(wide, app, helper, synced):
+def test_the_console_routes_go_through_the_helper_with_the_code(env, wide, app, helper, synced):
     config.save({k: v for k, v in config.load_raw().items() if k not in ("inventory_backend", "inventory_url")})   # a Hub not on the built-in inventory yet
     c = client(app)
     r = post(c, "inventory/api-clients/add", {"address": HOME_ADDR, "name": "HA"})
@@ -223,7 +235,8 @@ def test_the_console_routes_go_through_the_helper_with_the_code(wide, app, helpe
     assert r.json()["clients"][0]["role"] == "read-write"
     assert post(c, "inventory/api-clients/list").json()["clients"][0]["address"] == HOME_ADDR
     assert post(c, "inventory/api-clients/remove", {"address": HOME_ADDR}).json()["clients"] == []
-    assert helper.calls == ["inventory_api_clients"] * 4 and len(synced) == 3
+    assert helper.calls == ["inventory_api_clients"] * 4
+    assert synced == [] and len(env) == 3          # each change starts the apply job (env records it), list does not
 
 
 def test_the_console_routes_need_the_setup_code_and_show_no_address_without_it(wide, app, helper, synced):

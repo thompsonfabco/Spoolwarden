@@ -332,7 +332,9 @@ def _inventory_source_probe(req: dict) -> dict:
 def _inventory_api_clients(req: dict) -> dict:
     """List, add, remove or change the role of a client of the compatible inventory API (the root write is
     `inventory_api_clients.change`; `list` writes nothing and gives the console the addresses behind the setup code). The list is saved before the listener follows: a listener that could not follow is
-    answered as `listener_error` (the list is saved), a refused change as 400 with nothing written."""
+    answered as `listener_error` (the list is saved), a refused change as 400 with nothing written. This helper may
+    write only the settings folder, not the listener's unit, drop-in or policy file, so the listener follows in the
+    apply job (`modules apply` installs or switches it off from the saved list)."""
     from spoolwarden import inventory_api_clients as clients, moonraker_takeover
     op = req.get("change")
     if op not in ("list", "add", "remove", "role"):
@@ -353,13 +355,18 @@ def _inventory_api_clients(req: dict) -> dict:
         raise Refused(400, "give the client a name", field="name")
     out = {}
     try:
-        after = clients.change(op, address, name=name, role=role)
+        after = clients.change(op, address, name=name, role=role, sync=False)
         out["note"] = clients.pending_note(after)
     except clients.ClientsError as e:
         raise Refused(400, str(e)) from None
     except moonraker_takeover.TakeoverError as e:
         out["listener_error"] = str(e)
         after = clients.read()
+    try:
+        _jobs._start_apply()
+    except Refused as e:        # the list is saved; the listener follows at the next apply
+        out["listener_error"] = (f"The list was saved, but the listener could not follow yet ({e.message}). "
+                                 "Run at the Hub: sudo spoolwarden modules apply")
     return {**after.as_json(), **{k: v for k, v in out.items() if v}}
 
 
