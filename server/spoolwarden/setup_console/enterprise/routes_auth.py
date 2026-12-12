@@ -445,14 +445,17 @@ async def mfa_disable_post(ctx: EnterpriseRouteCtx, request: Request):
         raise Refused(413, http_body.too_large_text()) from None
     except http_body.BadBody as e:
         raise Refused(400, str(e)) from None
-    code = _str_field(body, "code", required=True, max_len=64)
+    # the code is optional, as in the page's dialog: the helper takes the code, the password or a fresh sign-in
+    code = _str_field(body, "code", max_len=64) or ""
     password = _str_field(body, "password", max_len=256) or ""
     credential_id = _str_field(body, "credential_id", max_len=64) or ""
 
     def _run():
         from ...enterprise.auth import signin
         client_ctx = ctx.hub_client_ctx(request, kind="browser", surface="hub")
-        proof = {"code": code, "enterprise_session": token}
+        proof = {"enterprise_session": token}
+        if code:
+            proof["code"] = code
         if password:
             proof["password"] = password
         target_cred_id = credential_id
