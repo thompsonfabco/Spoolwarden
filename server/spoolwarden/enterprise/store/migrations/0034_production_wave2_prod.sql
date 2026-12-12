@@ -162,6 +162,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         FROM production.attempt a
        WHERE a.printer_id = b.printer_id AND a.owner_id = e.owner_id
          AND a.state IN ('staging', 'staged', 'starting', 'running', 'paused')
+         AND ctx.production_gateway_scope_match(a.owner_id, nullif(a.project_key, ''), p.pool_id)
+         AND (ctx.kind() IS DISTINCT FROM 'service_account' OR EXISTS (
+               SELECT 1 FROM production.gateway_client_binding gb
+                WHERE gb.service_account_id = nullif((ctx._get())[6], '')
+                  AND gb.enabled AND gb.revoked_at IS NULL
+                  AND (cardinality(gb.allowed_projects) = 0 OR a.project_key = ANY(gb.allowed_projects))))
        ORDER BY (a.state IN ('running', 'paused')) DESC, a.attempt_id
        LIMIT 1
     ) END

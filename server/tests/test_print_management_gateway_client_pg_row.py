@@ -77,3 +77,13 @@ def test_x0011_x0083_a_bound_service_account_reads_the_status_context_and_its_en
         assert production_gateway_status.status_context(tx, endpoints["mine"])["attempt"] == expected
     with pg_store["service"].read.user(hashlib.sha256(user_token.encode()).digest(), consistency="fresh") as (tx, _):
         assert production_gateway_status.status_context(tx, endpoints["mine"])["attempt"] == expected
+    # An attempt filed under a project the client is not bound to is not shown to it (the owner still sees it).
+    root.execute("SET session_replication_role = replica")
+    try:
+        root.execute("UPDATE production.attempt SET project_key = 'proj-b' WHERE attempt_id = %s", (attempt,))
+    finally:
+        root.execute("RESET session_replication_role")
+    with pg_store["service"].read.service_account(tok_bound, "127.0.0.1", consistency="fresh") as (tx, _):
+        assert production_gateway_status.status_context(tx, endpoints["mine"])["attempt"] is None
+    with pg_store["service"].read.user(hashlib.sha256(user_token.encode()).digest(), consistency="fresh") as (tx, _):
+        assert production_gateway_status.status_context(tx, endpoints["mine"])["attempt"] == expected
