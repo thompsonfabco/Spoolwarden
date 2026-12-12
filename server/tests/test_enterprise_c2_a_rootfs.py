@@ -838,7 +838,7 @@ def _armed():
         _AUDIT["armed"] = False
 
 
-def _root_env(kit, monkeypatch):
+def _root_env(kit, monkeypatch, inventory_url=None):
     from spoolwarden import pairing, setup_code
     monkeypatch.setenv("FK_SETUP_RUN", str(kit / "run"))
     monkeypatch.setenv("FK_SETUP_SOCKET", str(kit / "no-helper.sock"))
@@ -846,7 +846,10 @@ def _root_env(kit, monkeypatch):
     (kit / "web").mkdir(exist_ok=True)
     pairing.make_cert("fkhost", [], kit / "etc")
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
-    config.save({"modules": {"enterprise": True, "server": True}})
+    # a 0.8 Hub: the built-in inventory (settings without it name Spoolman, and every inventory command fails closed),
+    # at the fake inventory's address when the test drives inventory commands
+    config.save({"modules": {"enterprise": True, "server": True}, "inventory_backend": "native",
+                 **({"spoolman_url": inventory_url} if inventory_url else {})})
     setup_code.write("13572468")
     users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
     users.create_user("op_u", "operator", password="Op-long-pass-4421")
@@ -920,10 +923,11 @@ def test_p1_the_drive_covers_every_enterprise_subcommand_and_helper_op():
 
 
 @pytest.mark.parametrize("who", WHO)
-def test_p1_root_commands_and_helper_ops_touch_service_folders_only_through_the_wrappers(kit, pg_store, monkeypatch, who):
+def test_p1_root_commands_and_helper_ops_touch_service_folders_only_through_the_wrappers(kit, pg_store, fake_inventory,
+                                                                                         monkeypatch, who):
     """E16: every root CLI subcommand and helper op the tests can drive, with the audit hook armed: no file event on a
     service-writable folder outside safe_fs/nofollow."""
-    _root_env(kit, monkeypatch)
+    _root_env(kit, monkeypatch, fake_inventory)
     if who == "fake-root":
         _fake_root(monkeypatch)
     with _armed() as hits:
