@@ -569,7 +569,7 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (    # path prefix -> the
     ("/intake/api/vendors", "spools.inventory"),
     ("/intake/api/inventory", "spools.inventory"),
     ("/intake/api/parents", "spools.inventory"),
-    ("/intake/api/updates", "system.updates"),
+    ("/intake/api/updates", "presets.manage"),   # the preset updates list, as its Hub API twin /api/profiles/updates
     ("/intake/api/share-corrections", "recent.intake"),
     ("/intake/api/history", "recent.intake"),
     ("/intake/api/label-reader/corrections", "recent.corrections"),
@@ -579,6 +579,9 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (    # path prefix -> the
     ("/intake/api/updates_accept", "presets.manage"),
     ("/intake/api/restore_deleted", "presets.manage"),
 )
+
+
+_PAGE_VENDOR_RENAME = re.compile(r"/setup/api/inventory/vendors/[0-9]+")  # the Hub page's vendor rename route
 
 
 def _match_subpath(rest: str, rules: tuple[tuple[str, str], ...], default: str) -> str:
@@ -645,6 +648,8 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("spools.inventory", RO)
     if clean_path.startswith("/setup/api/inventory/") and need == RO:
         return ("spools.inventory", RO)       # the inventory screens' reads; their writes keep the settings fallback
+    if upper_method == "POST" and _PAGE_VENDOR_RENAME.fullmatch(clean_path):
+        return ("spools.inventory", RW)       # a vendor rename, as its Hub API twin PATCH /api/vendors/{id}
     if clean_path == "/setup/api/operations/devices":
         return ("devices.paired", RO)
     if clean_path in ("/setup/api/operations/assurance", "/setup/api/environment/sensors", "/setup/api/environment/review"):

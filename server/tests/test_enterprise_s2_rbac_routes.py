@@ -18,8 +18,7 @@ def test_x0080_inventory_reads_have_a_rule_and_the_operator_and_viewer_pass(path
         assert rbac.allows(role, *perm), (role, path, perm)
 
 
-@pytest.mark.parametrize("path", ("/setup/api/inventory/currency", "/setup/api/inventory/fields/spool/colour",
-                                  "/setup/api/inventory/vendors/3"))
+@pytest.mark.parametrize("path", ("/setup/api/inventory/currency", "/setup/api/inventory/fields/spool/colour"))
 def test_x0080_inventory_writes_keep_the_settings_right(path):
     assert rbac.route_permission("POST", path) == ("system.settings", rbac.RW)
     assert not rbac.allows("viewer", "system.settings", rbac.RW)
