@@ -24,6 +24,7 @@ from orca_spoolwarden_agent.client import AgentHttpError, SpoolwardenHttpClient 
 from orca_spoolwarden_agent.status_map import map_gateway_status  # noqa: E402
 
 ATTEMPT = "6f1c2b4e-8a0d-4c55-9a51-3e2f7d9b0c11"  # a gateway attempt id for the cancel test
+OBSERVATION = "0b7e9a52-3c1d-4f6e-8a2b-9d4c5e6f7a81"  # that attempt's run observation id
 
 
 class _Conn:
@@ -140,6 +141,8 @@ def test_x0176_a_forbidden_printer_does_not_lock_out_the_others(hub):
 def test_x0267_a_refused_cancel_is_permission_denied_for_that_cancel_only(hub):
     hub.routes["ep-off/commands"] = _answer(403, {"error": "forbidden"})
     hub.routes["ep-on/commands"] = _answer(200, {"ok": True})
+    hub.routes["/status"] = _answer(200, {"attempt": {   # the attempt cancel reads before it sends (X0083)
+        "attempt_id": ATTEMPT, "attempt_revision": 1, "observation_id": OBSERVATION}})
     agent = _agent()
     try:
         rc_off, res_off = agent.cancel_print("ep-off", attempt_id=ATTEMPT, attempt_revision=1)
