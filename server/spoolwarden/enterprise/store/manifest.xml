@@ -1177,6 +1177,7 @@
     <function schema="api" name="production_companion_context" args="uuid,text,text,uuid,jsonb" owner="sw_owner" execute="sw_service_w"/>
     <function schema="api" name="production_companion_submit" args="uuid,uuid,uuid,text,text,uuid,jsonb" owner="sw_owner" execute="sw_service_w"/>
     <function schema="api" name="production_gateway_enqueue_command" args="uuid,uuid,text,bigint,uuid,uuid,uuid,uuid,bigint,bigint" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_gateway_enqueue_command" args="uuid,uuid,text,bigint,uuid,uuid,uuid,uuid,bigint,bigint,uuid,boolean" owner="sw_owner" execute="sw_service_w"/>
     <!-- 0028 Stage 4: Assignment & pooling -->
     <function schema="production" name="guard_assignment_rule_set" args="" owner="sw_owner" execute=""/>
     <function schema="ctx" name="production_rules_actor" args="text,text" owner="sw_ctx" execute="sw_owner"/>

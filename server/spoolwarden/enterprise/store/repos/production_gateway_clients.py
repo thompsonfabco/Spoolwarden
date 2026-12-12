@@ -213,11 +213,14 @@ def gateway_enqueue_command(
     circuit_id: str | None = None,
     circuit_revision: int | None = None,
     config_revision: int | None = None,
+    observation_id: str | None = None,
+    confirm_intervention: bool = False,
 ) -> dict:
-    """Enqueue a typed gateway command bound to endpoint_id and attempt_id."""
+    """Enqueue a typed gateway command bound to endpoint_id and attempt_id, with its observation proof."""
     tx.cur.execute(
         "SELECT api.production_gateway_enqueue_command("
-        "%s::uuid, %s::uuid, %s, %s::bigint, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::bigint, %s::bigint)",
+        "%s::uuid, %s::uuid, %s, %s::bigint, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::bigint, %s::bigint,"
+        " %s::uuid, %s::boolean)",
         (
             endpoint_id,
             attempt_id,
@@ -229,6 +232,8 @@ def gateway_enqueue_command(
             circuit_id,
             circuit_revision,
             config_revision,
+            observation_id,
+            bool(confirm_intervention),
         ),
     )
     return tx.cur.fetchone()[0]

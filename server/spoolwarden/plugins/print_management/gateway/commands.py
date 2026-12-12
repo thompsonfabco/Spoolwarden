@@ -67,6 +67,13 @@ def _optional_uuid(body: dict, field: str) -> str | None:
         raise ParserRejection(422, "invalid_request") from exc
 
 
+def _optional_bool(body: dict, field: str) -> bool:
+    val = body.get(field, False)
+    if type(val) is not bool:
+        raise ParserRejection(422, "invalid_request")
+    return val
+
+
 def _optional_revision(body: dict, field: str) -> int | None:
     val = body.get(field)
     if val is None:
@@ -102,8 +109,8 @@ def validate_command_payload(body: dict) -> dict:
         "attempt_revision": attempt_rev,
         "operation_key": operation_key,
         "readiness_id": _optional_uuid(body, "readiness_id"),
-        "observation_id": body.get("observation_id"),
-        "confirm_intervention": bool(body.get("confirm_intervention", False)),
+        "observation_id": _optional_uuid(body, "observation_id"),
+        "confirm_intervention": _optional_bool(body, "confirm_intervention"),
         "circuit_id": _optional_uuid(body, "circuit_id"),
         "circuit_revision": _optional_revision(body, "circuit_revision"),
         "config_revision": _optional_revision(body, "config_revision"),
@@ -181,6 +188,8 @@ def dispatch_gateway_command(
             circuit_id=cmd["circuit_id"],
             circuit_revision=cmd["circuit_revision"],
             config_revision=cmd["config_revision"],
+            observation_id=cmd["observation_id"],
+            confirm_intervention=cmd["confirm_intervention"],
         )
 
     try:
@@ -206,7 +215,8 @@ def dispatch_gateway_command(
         return 202, res
     if outcome in ("approval_required", "held", "conflict", "precondition_failed"):
         return 409, {"error": outcome, **{k: v for k, v in res.items() if k != "outcome"}}
-    return 422, {"error": outcome or "command_rejected"}
+    reason = res.get("reason_code")
+    return 422, {"error": outcome or "command_rejected", **({"reason_code": reason} if reason else {})}
 
 
 async def handle(request) -> JSONResponse:
