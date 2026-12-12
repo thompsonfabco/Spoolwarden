@@ -2,7 +2,7 @@
 import pytest
 
 from spoolwarden import inventory
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.web.intake.upload import _parse_add_items
 
 RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2,
@@ -17,8 +17,8 @@ def item(**kw):
 
 
 @pytest.fixture
-def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+def sm(fake_inventory):
+    s = InventoryClient(fake_inventory)
     s.ensure_fields()
     return s
 
@@ -33,15 +33,15 @@ def test_a_value_that_is_not_a_filament_number_is_dropped_not_refused():
     assert not problems and all("existing_filament_id" not in it for it in items)
 
 
-def test_the_named_filament_is_joined_even_when_the_name_was_edited(sm, spoolman_fake_store):
+def test_the_named_filament_is_joined_even_when_the_name_was_edited(sm):
     inventory.add_spools(sm, [item()], RULES, dry=False)
-    (fid,) = spoolman_fake_store["filaments"]
+    (fid,) = [f["id"] for f in sm.get("filament")]
     r = inventory.add_spools(sm, [item(name="PLA+ Gray", existing_filament_id=fid)], RULES, dry=False)
-    assert len(spoolman_fake_store["filaments"]) == 1 and len(spoolman_fake_store["vendors"]) == 1
-    assert {s["filament_id"] for s in spoolman_fake_store["spools"].values()} == {fid}
+    assert len(sm.get("filament")) == 1 and len(sm.get("vendor")) == 1
+    assert {s["filament"]["id"] for s in sm.get("spool")} == {fid}
     assert any(f"existing filament F{fid}" in ln for ln in r.lines)
 
 
-def test_a_filament_number_that_is_gone_falls_back_to_the_name(sm, spoolman_fake_store):
+def test_a_filament_number_that_is_gone_falls_back_to_the_name(sm):
     r = inventory.add_spools(sm, [item(existing_filament_id=999)], RULES, dry=False)
-    assert len(spoolman_fake_store["filaments"]) == 1 and len(r.spool_ids) == 1
+    assert len(sm.get("filament")) == 1 and len(r.spool_ids) == 1

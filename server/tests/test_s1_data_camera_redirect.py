@@ -12,7 +12,8 @@ from spoolwarden.bridge import camera, registry
 
 @pytest.fixture(autouse=True)
 def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("FK_STATE", str(tmp_path))
+    for name in ("state",):
+        monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
 
 

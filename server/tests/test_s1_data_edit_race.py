@@ -6,7 +6,7 @@ from spoolwarden.storage import ANY, BULK, Location, Storage
 
 
 class RacingSm:
-    """Spoolman's `get`/`patch` over plain dicts. The move's own listing (a thread's second) waits up to a second
+    """The inventory's `get`/`patch` over plain dicts. The move's own listing (a thread's second) waits up to a second
     for the other thread's, so both read the places in use before either has written its own."""
 
     def __init__(self, n):

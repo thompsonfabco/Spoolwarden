@@ -2,9 +2,9 @@
 import pytest
 
 from spoolwarden import csv_io, inventory
-from spoolwarden.inventory.spoolman_client import AddResult
+from spoolwarden.inventory import AddResult
 from spoolwarden.profiles.errors import ProfileError
-from spoolwarden.spoolman import SpoolmanError
+from spoolwarden.inventory_client import InventoryError
 
 from test_setup_page import CODE, H, app, client, env, helper, manager  # noqa: F401
 
@@ -21,7 +21,7 @@ def _raises(exc):
 
 def test_a_half_done_add_names_the_spools_that_exist(app, helper, monkeypatch):
     monkeypatch.setattr(csv_io, "import_spools",
-                        _raises(inventory.AddFailed("spoolman failed part-way: down", AddResult(spool_ids=[7, 8]))))
+                        _raises(inventory.AddFailed("the inventory failed part-way: down", AddResult(spool_ids=[7, 8]))))
     r = _import(client(app))
     assert r.status_code == 502
     assert r.json()["partial_spool_ids"] == [7, 8] and "part-way" in r.json()["error"]
@@ -35,6 +35,6 @@ def test_a_profile_refusal_keeps_its_status_and_code(app, helper, monkeypatch):
 
 @pytest.mark.parametrize("status,expected", [(None, 503), (404, 404), (500, 502)])
 def test_an_inventory_error_is_not_a_bare_500(app, helper, monkeypatch, status, expected):
-    monkeypatch.setattr(csv_io, "import_spools", _raises(SpoolmanError("inventory said no", status)))
+    monkeypatch.setattr(csv_io, "import_spools", _raises(InventoryError("inventory said no", status)))
     r = _import(client(app))
     assert r.status_code == expected

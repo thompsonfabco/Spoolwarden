@@ -24,6 +24,7 @@ from starlette.responses import Response, StreamingResponse
 from .. import alerts_api, audit_read, csv_io, event_kinds, event_sink, events, health, redact, trusted, undo
 from ..enterprise.sessions import session_token
 from ..inventory import AddFailed
+from ..inventory_client import InventoryError
 from ..profiles.errors import ProfileError
 from ..spoolman import SpoolmanError
 from .texts import say
@@ -340,12 +341,12 @@ def routes(page) -> list[tuple]:
         except ValueError as e:
             raise Refused(400, str(e)) from None
         except AddFailed as e:                  # some spools exist already: say which, so nobody imports them twice
-            raise Refused(502, str(e), code="spoolman_error", partial_spool_ids=e.partial.spool_ids) from None
+            raise Refused(502, str(e), code="inventory_error", partial_spool_ids=e.partial.spool_ids) from None
         except ProfileError as e:
             raise Refused(e.status, e.message, code=e.code, **e.extra) from None
-        except SpoolmanError as e:
+        except InventoryError as e:             # the inventory's own refusal or silence (Spoolman or the built-in one)
             raise Refused(503 if e.status is None else 404 if e.status == 404 else 502, str(e),
-                          code="spoolman_unreachable" if e.status is None else "spoolman_error") from None
+                          code="inventory_unreachable" if e.status is None else "inventory_error") from None
         if not dry_run:
             page.audit(request, f"{kind} CSV imported")
         return res

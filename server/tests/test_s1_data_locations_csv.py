@@ -5,14 +5,14 @@ from __future__ import annotations
 import pytest
 
 from spoolwarden import csv_io, storage
-from spoolwarden.spoolman import SpoolmanError
+from spoolwarden.inventory_client import InventoryError
 from spoolwarden.storage import ANY, BULK, CONTAINERS, Location, Storage
 
 HEAD = "name,type,limit,count,prefix,fill,materials,overflow,default_overflow,sealed\n"   # the header row of a locations CSV
 
 
 class FakeSm:
-    """The spools as Spoolman lists them: `get("spool")` and `patch("spool/<id>")` (as in test_storage_api)."""
+    """The spools as the inventory lists them: `get("spool")` and `patch("spool/<id>")` (as in test_storage_api)."""
 
     def __init__(self, places):
         self.spools = [{"id": i, "location": p} for i, p in enumerate(places, 1)]
@@ -30,11 +30,11 @@ class DownSm:
     """An inventory that does not answer."""
 
     def get(self, path):
-        raise SpoolmanError("not reachable")
+        raise InventoryError("not reachable")
 
 
 @pytest.fixture(autouse=True)
-def fk_env(tmp_path, monkeypatch):
+def state_env(tmp_path, monkeypatch):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
