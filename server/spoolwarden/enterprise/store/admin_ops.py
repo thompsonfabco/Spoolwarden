@@ -538,9 +538,10 @@ def _verify_upgraded_cluster(database_xml: Path | None, *, owner_conn: Any | Non
 
     reset_for_tests()
     st = get_store("helper")
-    health_info = st.health()
-    if isinstance(health_info, dict) and health_info.get("ok") is False:
-        raise AdminOpError(f"start-up self-check failed after upgrade: {health_info.get('error') or health_info}")
+    health_info = st.health()      # Store.health(): `connected` is True only when the store answered a query
+    if not isinstance(health_info, dict) or health_info.get("connected") is not True:
+        why = health_info.get("error") if isinstance(health_info, dict) else None
+        raise AdminOpError(f"start-up self-check failed after upgrade: {why or health_info}")
 
 
 def _drop_old_cluster(major: int, cluster_name: str, run_fn: Callable[..., Any], say: Callable[[str], None]) -> None:
