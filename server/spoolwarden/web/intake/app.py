@@ -19,6 +19,7 @@ from ..mcp_tools import Tools
 from .routes import IntakeRoutesMixin
 from .state import (
     HEADERS,
+    ACCEPT_BODY_CAP,
     JSON_BODY_CAP,
     STATIC,
     IntakeStateMixin,
@@ -212,10 +213,10 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         port = self.tools.cfg().get("port", hubport.FALLBACK_PORT)
         return f"https://{pairing.short_hostname()}.local{hubport.url_port(port)}"
 
-    async def _body(self, request: Request) -> dict:
+    async def _body(self, request: Request, cap: int = JSON_BODY_CAP) -> dict:
         from ... import http_body
 
-        return await http_body.read_json_object(request, JSON_BODY_CAP)
+        return await http_body.read_json_object(request, cap)
 
     def _handle_api_exception(self, request: Request, exc: Exception) -> JSONResponse:
         if isinstance(exc, CapReached):

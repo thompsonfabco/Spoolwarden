@@ -47,6 +47,7 @@ STUB_TEXTS = {
 }
 
 JSON_BODY_CAP = BodyLimit.SMALL_JSON
+ACCEPT_BODY_CAP = BodyLimit.LARGE_JSON      # an accept of up to 2000 preset names, as the Hub takes them
 RAW_STRINGS_CAP = 2 * BodyLimit.LARGE_JSON
 RAW_LABEL_CAP = BodyLimit.LARGE_JSON
 

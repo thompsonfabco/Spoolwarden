@@ -14,6 +14,7 @@ from ... import __version__, config, event_sink, shared_files
 from .. import pages
 from ..slots import SlotError
 from .state import (
+    ACCEPT_BODY_CAP,
     EXPORT_MAX,
     HEADERS,
     RAW_LABEL_CAP,
@@ -524,7 +525,7 @@ class IntakeRoutesMixin:
         return await anyio.to_thread.run_sync(self.tools.preset_updates)
 
     async def updates_accept(self, request: Request):
-        b = await self._body(request)
+        b = await self._body(request, ACCEPT_BODY_CAP)
         return await anyio.to_thread.run_sync(self.tools.accept_preset_updates, b.get("stamp"), b.get("names"))
 
     async def restore_deleted(self, request: Request):
