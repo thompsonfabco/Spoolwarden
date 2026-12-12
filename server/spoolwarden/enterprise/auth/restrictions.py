@@ -31,6 +31,7 @@ _BASE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
         {
             ("GET", "/auth/me"),
             ("GET", "/auth/factors/available"),
+            ("GET", "/setup/api/auth/factors/available"),
             ("POST", "/auth/logout"),
             ("GET", "/setup/api/auth/me"),
             ("POST", "/setup/api/auth/logout"),
@@ -48,10 +49,17 @@ _BASE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
     ),
 }
 
-_API_ENROL_ROUTES = frozenset(
+# The TOTP-only enrolment routes (`mfa/enroll`, `mfa/confirm`) are kept apart from the kind-agnostic factor routes:
+# enrol_factor takes both sets, enrol_phr only the factor routes (the provider then refuses a non-passkey kind).
+_API_TOTP_ROUTES = frozenset(
     {
         ("POST", "/api/auth/mfa/enroll"),
         ("POST", "/api/auth/mfa/confirm"),
+    }
+)
+
+_API_ENROL_ROUTES = frozenset(
+    {
         ("GET", "/api/auth/factors"),
         ("POST", "/api/auth/factors/enrol"),
         ("POST", "/api/auth/factors/enrol/begin"),
@@ -64,12 +72,17 @@ _API_ENROL_ROUTES = frozenset(
     }
 )
 
-_HUB_ENROL_ROUTES = frozenset(
+_HUB_TOTP_ROUTES = frozenset(
     {
         ("POST", "/auth/mfa/enroll"),
         ("POST", "/auth/mfa/confirm"),
         ("POST", "/setup/api/auth/mfa/enroll"),
         ("POST", "/setup/api/auth/mfa/confirm"),
+    }
+)
+
+_HUB_ENROL_ROUTES = frozenset(
+    {
         ("GET", "/auth/factors"),
         ("GET", "/setup/api/auth/factors"),
         ("POST", "/auth/factors/enrol"),
@@ -91,10 +104,15 @@ _HUB_ENROL_ROUTES = frozenset(
     }
 )
 
-_WEB_INTAKE_ENROL_ROUTES = frozenset(
+_WEB_INTAKE_TOTP_ROUTES = frozenset(
     {
         ("POST", "/auth/mfa/enroll"),
         ("POST", "/auth/mfa/confirm"),
+    }
+)
+
+_WEB_INTAKE_ENROL_ROUTES = frozenset(
+    {
         ("GET", "/auth/factors"),
         ("POST", "/auth/factors/enrol"),
         ("POST", "/auth/factors/enrol/begin"),
@@ -115,7 +133,7 @@ _REMEDIATION_ROUTES: dict[str, dict[str, frozenset[tuple[str, str]]]] = {
                 ("POST", "/api/auth/change-password"),
             }
         ),
-        RESTRICTION_ENROL_FACTOR: _API_ENROL_ROUTES,
+        RESTRICTION_ENROL_FACTOR: _API_ENROL_ROUTES | _API_TOTP_ROUTES,
         RESTRICTION_ENROL_PHR: _API_ENROL_ROUTES,
     },
     "hub": {
@@ -125,7 +143,7 @@ _REMEDIATION_ROUTES: dict[str, dict[str, frozenset[tuple[str, str]]]] = {
                 ("POST", "/setup/api/auth/change-password"),
             }
         ),
-        RESTRICTION_ENROL_FACTOR: _HUB_ENROL_ROUTES,
+        RESTRICTION_ENROL_FACTOR: _HUB_ENROL_ROUTES | _HUB_TOTP_ROUTES,
         RESTRICTION_ENROL_PHR: _HUB_ENROL_ROUTES,
     },
     "web_intake": {
@@ -134,7 +152,7 @@ _REMEDIATION_ROUTES: dict[str, dict[str, frozenset[tuple[str, str]]]] = {
                 ("POST", "/auth/change-password"),
             }
         ),
-        RESTRICTION_ENROL_FACTOR: _WEB_INTAKE_ENROL_ROUTES,
+        RESTRICTION_ENROL_FACTOR: _WEB_INTAKE_ENROL_ROUTES | _WEB_INTAKE_TOTP_ROUTES,
         RESTRICTION_ENROL_PHR: _WEB_INTAKE_ENROL_ROUTES,
     },
 }
