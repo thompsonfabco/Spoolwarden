@@ -1347,14 +1347,8 @@ class SetupPage:
 
     async def module(self, request: Request, body: dict):
         name, on = body.get("name"), body.get("on")
-        if on is False and name in modules.MODULES:
-            def notice():
-                from ..enterprise import siem
-                cfg = config.load()
-                if name in modules.enabled(cfg):
-                    after = {**cfg, "modules": {n: True for n in modules.toggle(modules.enabled(cfg), name)[0]}}
-                    siem.notice_module_change(cfg, after)
-            await anyio.to_thread.run_sync(notice)
+        # the SIEM notice of an Enterprise switch-off is given by config.save inside the helper, after the helper has
+        # authorised and checked the change and before it writes: one notice, never for a refused change
         r = await self._helper({"op": "module", "code": body.get("code", ""), "name": name, "on": on, "settings": body.get("settings")})
         if r.get("changed"):
             self.audit(request, f"module {name} switched {'on' if on else 'off'}")
