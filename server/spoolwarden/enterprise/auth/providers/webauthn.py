@@ -698,6 +698,8 @@ class WebAuthnProvider:
         """The enrolment challenge `proof` names, taken in a transaction of its own that commits at once: the challenge
         is single-use, so a refusal of the registration (which rolls the caller's transaction back) cannot give it back.
         None when there is none to take. Pass the result to `helper_enrol_finish` as `challenge`."""
+        if not in_helper_context():     # the helper role is root's: the kit server forwards enrolment to the helper
+            raise RuntimeError("the passkey enrolment challenge is taken only in the setup helper")
         from ...store import get as get_store
         from ...store.repos import credentials as creds_repo
 
