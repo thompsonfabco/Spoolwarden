@@ -90,12 +90,12 @@ def _public_event(event):
 
 def configure(data, *, ent=False, issuer=None):
     if demo.is_on():
-        raise ValueError("Webhook delivery is disabled in demo mode.")
+        raise webhook_transport.Refusal("Webhook delivery is disabled in demo mode.")
     with _CONTROL, closing(_db()) as db, db:
         rid = data.get("id")
         row = db.execute("SELECT * FROM rules WHERE id=?", (rid,)).fetchone() if isinstance(rid, str) else None
         if rid is not None and (not row or type(data.get("version")) is not int or row["version"] != data["version"]):
-            raise ValueError("Subscription changed. Reload before editing.")
+            raise webhook_transport.Refusal("Subscription changed. Reload before editing.")
         if row and data.get("disable") is True:
             db.execute("UPDATE rules SET enabled=0,version=version+1 WHERE id=?", (rid,))
             db.execute("UPDATE deliveries SET state='revoked' WHERE rule=? AND state IN ('ready','sending')", (rid,))
@@ -103,16 +103,16 @@ def configure(data, *, ent=False, issuer=None):
         kinds = data.get("kinds")
         if (not isinstance(kinds, list) or not 1 <= len(kinds) <= len(KINDS)
                 or any(k not in KINDS for k in kinds) or len(set(kinds)) != len(kinds)):
-            raise ValueError("Select supported public event types.")
+            raise webhook_transport.Refusal("Select supported public event types.")
         url, exception = data.get("url"), webhook_transport.private_exception(data.get("private_ip"))
         if ent:
             from .enterprise import egress
             if not issuer or egress.current_proxy():
-                raise ValueError("Delivery requires a verified administrator and direct pinned HTTPS policy.")
+                raise webhook_transport.Refusal("Delivery requires a verified administrator and direct pinned HTTPS policy.")
         parsed = webhook_transport.destination(url)
         webhook_transport.approve(parsed.hostname, parsed.port or 443, exception)
         if (not row or not row["enabled"]) and db.execute("SELECT count(*) FROM rules WHERE enabled=1").fetchone()[0] >= 32:
-            raise ValueError("The active subscription limit is 32.")
+            raise webhook_transport.Refusal("The active subscription limit is 32.")
         key = secrets.token_urlsafe(32)
         rid = rid or secrets.token_hex(12)
         db.execute("INSERT OR REPLACE INTO rules VALUES (?,?,?,?,?,?,?,?,?)",

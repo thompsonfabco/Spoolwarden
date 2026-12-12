@@ -5,7 +5,7 @@ import hashlib
 
 import anyio
 
-from .. import webhooks
+from .. import webhook_transport, webhooks
 
 
 def routes(page):
@@ -29,6 +29,8 @@ def routes(page):
             return await anyio.to_thread.run_sync(webhooks.view)
         try:
             result = await anyio.to_thread.run_sync(lambda: webhooks.configure(body, ent=ent, issuer=issuer))
+        except webhook_transport.Refusal as exc:  # written for the form: say which field to fix
+            raise Refused(400, str(exc)) from None
         except (ValueError, OSError):
             raise Refused(400, "Check the subscription version, selected events and permitted HTTPS destination.") from None
         page.audit(request, "webhook subscription configuration changed")
