@@ -334,7 +334,27 @@ async def _hub_origin_default(request: Request, section: str, key: str, suffix: 
     stored = (await anyio.to_thread.run_sync(policy.load_policy)).get(section) or {}
     if str(stored.get(key) or "").strip():
         return None
-    return f"{request.url.scheme}://{request.url.netloc}{suffix}"
+    return await anyio.to_thread.run_sync(_hub_address, request) + suffix
+
+
+def _hub_address(request: Request) -> str:
+    """The address the browser reached the Hub page at, always https (the save passed the page's origin check, so the
+    browser's origin is https://<Host>, also behind a TLS proxy); for a browser on the Hub itself (a loopback host) the
+    Hub's own name, which other browsers and the identity provider can reach."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    from ... import config, setup_code
+
+    netloc = str(request.url.netloc or "")
+    host = (urlsplit("//" + netloc).hostname or "").lower()
+    try:
+        loopback = host == "localhost" or host.endswith(".localhost") or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if not netloc or loopback:
+        return setup_code.base_url(config.load()).rstrip("/")
+    return f"https://{netloc}"
 
 
 async def saml_save(ctx: EnterpriseRouteCtx, request: Request, body: dict):
