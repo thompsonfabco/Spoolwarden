@@ -461,6 +461,56 @@ def _tmp_name(f: Path) -> Path:
     return f.with_name(f"{f.name}.{secrets.token_hex(8)}.tmp")
 
 
+def _root_safe() -> bool:
+    """Root on POSIX with the descriptor calls the root writer needs (pairing._root_safe's rule)."""
+    return (getattr(os, "geteuid", lambda: -1)() == 0 and safe_fs.supported() and hasattr(os, "fchown")
+            and hasattr(os, "fchmod"))
+
+
+def _write_root(st: Storage, f: Path, keep_unreadable: bool) -> None:
+    """`_write` as root: the state folder is walked from its trusted root and the temporary file is made, owned,
+    set aside and renamed through its descriptor (safe_fs), so no link or hard link the service user put in its
+    folders is followed. A link at storage.xml is refused, as `_write` refuses it."""
+    dfd = safe_fs.open_dir_of(f.parent, create=True)
+    tmp, kept = _tmp_name(f).name, f.name + ".unreadable"
+    made = moved = False
+    try:
+        try:
+            if stat.S_ISLNK(os.stat(f.name, dir_fd=dfd, follow_symlinks=False).st_mode):
+                raise OSError(errno.ELOOP, f"{f.name} is a symbolic link")
+            there = True
+        except FileNotFoundError:
+            there = False
+        fd = safe_fs.open_file(dfd, tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, where=f.parent / tmp)
+        made = True
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(to_xml(st))
+            fh.flush()
+            os.fsync(fh.fileno())
+            os.fchmod(fh.fileno(), MODE)
+            owner = os.fstat(dfd)                       # the state folder's owner, as its files
+            os.fchown(fh.fileno(), owner.st_uid, owner.st_gid)
+        if keep_unreadable and there:
+            safe_fs.replace(dfd, f.name, kept, where=f.parent / kept)
+            moved = True
+        safe_fs.replace(dfd, tmp, f.name, where=f)
+        made = False
+    except BaseException:
+        if moved:
+            try:
+                safe_fs.replace(dfd, kept, f.name, where=f)
+            except OSError:
+                pass
+        raise
+    finally:
+        if made:
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except OSError:
+                pass
+        os.close(dfd)
+
+
 def _write(st: Storage, keep_unreadable: bool = False) -> None:
     """Write the list to a new file that only this process made (O_EXCL | O_NOFOLLOW), owned like the state folder,
     then rename it over storage.xml. A link at storage.xml is refused, never written through. As root (the command
@@ -470,6 +520,10 @@ def _write(st: Storage, keep_unreadable: bool = False) -> None:
         if x.id is None:
             x.id = st.new_id()
     f = _file()
+    if _root_safe():        # root: through descriptors from the trusted root, as the other state writers (X-02)
+        _write_root(st, f, keep_unreadable)
+        _cache = None
+        return
     f.parent.mkdir(parents=True, exist_ok=True)
     try:
         if stat.S_ISLNK(os.lstat(f).st_mode):
