@@ -454,8 +454,26 @@ def _unguard_streams() -> None:
 def _write(stream, lines: list[str]) -> None:
     with _lock:
         _other_output()
-        stream.write("".join(line + "\n" for line in lines))
-        stream.flush()
+        try:
+            stream.write("".join(line + "\n" for line in lines))
+            stream.flush()
+        except BrokenPipeError:
+            _reader_gone(stream)
+
+
+def _reader_gone(stream) -> None:
+    """The reader of the pipe went away (`spoolwarden status | head -1`): the rest of the output has nobody to read it,
+    so the command ends here with exit code 1, as other command-line tools do, and without a traceback. The stream is
+    pointed at the null device first, so what Python still flushes at the exit raises nothing."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, _raw(stream).fileno())
+        finally:
+            os.close(null)
+    except (OSError, ValueError, AttributeError, io.UnsupportedOperation):
+        pass
+    raise SystemExit(FAILED)
 
 
 def out(text: str = "") -> None:
