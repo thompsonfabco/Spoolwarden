@@ -1666,11 +1666,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]  # the checkout the docs and the
 
 
 def test_the_api_doc_says_info_answers_with_the_api_version_it_implements_not_the_hubs():
-    """`GET /info` returns COMPAT_INFO, the API version the Hub implements."""
+    """`GET /info` returns COMPAT_INFO: a fixed name and the API version the Hub implements (X0308 documents the fixed
+    name, so the line names COMPAT_INFO's name instead of the Hub's)."""
     service = pytest.importorskip("spoolwarden.native_inventory_service", reason="the server dependencies are not installed here")
     doc = (REPO_ROOT / "docs" / "compatible-inventory-api.md").read_text(encoding="utf-8")
     line = next(ln for ln in doc.splitlines() if ln.startswith("- `GET /info`"))
-    assert service.COMPAT_INFO["version"] in line and "own name" in line
+    assert service.COMPAT_INFO["version"] in line and service.COMPAT_INFO["name"] in line
     assert "own name and version" not in line
 
 
