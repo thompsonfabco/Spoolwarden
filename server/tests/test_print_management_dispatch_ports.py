@@ -263,7 +263,12 @@ class _BambuFtp:
             raise AssertionError("exceeded limit")
         return data
 
+    def sha256(self, path, limit=None):
+        data = self.download(path, limit)
+        return hashlib.sha256(data).hexdigest(), len(data)
+
     def upload(self, path, data):
+        data = data.read() if hasattr(data, "read") else data
         name = path.lstrip("/")
         self._uploads.append(name)
         self._files[name] = b"!" * len(data) if self._tamper_readback else data
@@ -410,3 +415,33 @@ def test_bambu_start_observe_controls_and_refusals(bambu_rig, monkeypatch):
     conn.version_info = {"ota": "02.00.00.00"}
     with pytest.raises(ports.DispatchHeld, match="configuration changed"):
         port.start(attempt)
+
+
+class _StreamingBambuFtp(_BambuFtp):
+    """Fake printer storage that refuses whole-file reads and notes what the upload was handed."""
+
+    seen_uploads = []  # kinds of object handed to upload()
+
+    def download(self, path, limit=None):
+        pytest.fail("the staged copy must be hashed in chunks, not downloaded whole")
+
+    def sha256(self, path, limit=None):
+        data = self._files[path.lstrip("/")]
+        if limit is not None and len(data) > limit:
+            raise AssertionError("exceeded limit")
+        return hashlib.sha256(data).hexdigest(), len(data)
+
+    def upload(self, path, data):
+        type(self).seen_uploads.append("stream" if hasattr(data, "read") else "bytes")
+        super().upload(path, data.read() if hasattr(data, "read") else data)
+
+
+def test_x0125_stage_streams_the_artifact_and_hashes_the_copy_in_chunks(bambu_rig, monkeypatch):
+    dispatch, _manager, _conn, printer, attempt, data, review, files, _uploads, _opts, _factory = bambu_rig
+    monkeypatch.setattr(ports, "_authorize_dispatch", lambda *args: review)
+    port = dispatch.production_dispatch_port(printer.serial)
+    _StreamingBambuFtp.seen_uploads = []
+    port._ftps_factory = lambda _printer: _StreamingBambuFtp(files, [])
+    assert port.stage(attempt, io.BytesIO(data))["state"] == "verified"
+    assert _StreamingBambuFtp.seen_uploads == ["stream"]
+    assert port.stage(attempt, io.BytesIO(data))["state"] == "verified"  # the second pass only hashes the copy

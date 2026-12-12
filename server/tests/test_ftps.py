@@ -127,3 +127,15 @@ def test_unreachable(printer, monkeypatch):
 
 def test_repr_has_no_code(printer):
     assert CODE not in repr(ftps.Client(printer))
+
+
+def test_x0125_upload_takes_a_stream_and_sha256_hashes_in_chunks(fake, printer):
+    import hashlib
+    import io
+
+    data = bytes(range(256)) * 300
+    with ftps.Client(printer) as c:
+        c.upload("/cache/fk-stream.gcode.3mf", io.BytesIO(data))
+        assert c.sha256("/cache/fk-stream.gcode.3mf") == (hashlib.sha256(data).hexdigest(), len(data))
+        with pytest.raises(ftps.FtpsError, match="larger than"):
+            c.sha256("/cache/fk-stream.gcode.3mf", limit=len(data) - 1)

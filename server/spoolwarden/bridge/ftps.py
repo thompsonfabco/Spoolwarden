@@ -13,6 +13,7 @@ The Access Code is never logged and never part of a repr; ftplib debugging stays
 from __future__ import annotations
 
 import ftplib
+import hashlib
 import io
 import logging
 import ssl
@@ -130,8 +131,10 @@ class Client:
             log.debug("ftps %s: %s failed (%s)", label, what, type(e).__name__)
             raise FtpsError(f"{what} on printer {self.printer.serial} failed: {_why(e)}") from None
 
-    def upload(self, path: str, data: bytes) -> None:
-        self._do(f"upload {path}", self._ftp.storbinary, f"STOR {path}", io.BytesIO(data))
+    def upload(self, path: str, data: bytes | io.BufferedIOBase) -> None:
+        """Store bytes, or the stream's remaining content read in blocks (nothing is held whole in memory)."""
+        source = io.BytesIO(data) if isinstance(data, (bytes, bytearray, memoryview)) else data
+        self._do(f"upload {path}", self._ftp.storbinary, f"STOR {path}", source)
 
     def download(self, path: str, limit: int | None = None) -> bytes:
         """The file's bytes; FtpsError when it is larger than `limit` bytes (None: no cap)."""
@@ -151,6 +154,27 @@ class Client:
                 self.__exit__(None, None, None)
             raise FtpsError(f"download {path} on printer {self.printer.serial} failed: larger than {limit} bytes") from None
         return buf.getvalue()
+
+    def sha256(self, path: str, limit: int | None = None) -> tuple[str, int]:
+        """The file's SHA-256 (hex) and size, read in blocks; FtpsError when it is larger than `limit` bytes."""
+        digest, size = hashlib.sha256(), 0
+
+        def take(chunk: bytes) -> None:
+            nonlocal size
+            size += len(chunk)
+            if limit is not None and size > limit:
+                raise _TooBig()
+            digest.update(chunk)
+        try:
+            self._do(f"download {path}", self._ftp.retrbinary, f"RETR {path}", take)
+        except _TooBig:
+            log.debug("ftps %s: download %s exceeded %s bytes", registry.log_label(self.printer.serial), path, limit)
+            try:
+                self._ftp.voidresp()
+            except ftplib.all_errors:
+                self.__exit__(None, None, None)
+            raise FtpsError(f"download {path} on printer {self.printer.serial} failed: larger than {limit} bytes") from None
+        return digest.hexdigest(), size
 
     def nlst(self, d: str) -> list[str]:
         return self._do(f"list {d}", self._ftp.nlst, d)

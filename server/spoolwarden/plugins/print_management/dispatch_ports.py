@@ -367,10 +367,10 @@ def _bambu_remote_digest(ftp_client, filename, review) -> str | None:
     entries = {entry.rsplit("/", 1)[-1] for entry in ftp_client.nlst("/")}
     if filename not in entries:
         return None
-    raw = ftp_client.download(f"/{filename}", limit=review.byte_count)
-    if len(raw) != review.byte_count:
+    digest, size = ftp_client.sha256(f"/{filename}", limit=review.byte_count)
+    if size != review.byte_count:
         raise DispatchHeld("staged content length differs")
-    return hashlib.sha256(raw).hexdigest()
+    return digest
 
 
 class BambuDispatchPort:
@@ -436,8 +436,6 @@ class BambuDispatchPort:
         artifact.seek(0)
         if _digest(artifact, review.byte_count) != review.artifact_digest:
             raise DispatchHeld("approved artifact changed")
-        artifact.seek(0)
-        payload_bytes = artifact.read()
         ftps_cls = self._ftps_factory or ftps.Client
         try:
             with ftps_cls(printer) as ftp:
@@ -458,7 +456,8 @@ class BambuDispatchPort:
                         if pre_send_check is not None:
                             pre_send_check()
                         try:
-                            ftp.upload(f"/{filename}", payload_bytes)
+                            artifact.seek(0)
+                            ftp.upload(f"/{filename}", artifact)
                             if _bambu_remote_digest(ftp, filename, review) != review.artifact_digest:
                                 raise UncertainReceipt("stage readback differs")
                         except PreSendAborted:
