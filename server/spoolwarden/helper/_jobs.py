@@ -226,6 +226,9 @@ def _kick_later(name: str, queue: Path) -> None:
         log.warning("setup helper: could not schedule a second start of %s", name)
 
 
+SAVED_NOT_APPLIED = "saved_not_applied"   # the error code of a change that was saved but whose job did not start
+
+
 def _start_job(name: str, why: str = "", checked: bool = False) -> None:
     if name not in JOBS:
         raise Refused(400, "no such job")
@@ -244,7 +247,7 @@ def _start_job(name: str, why: str = "", checked: bool = False) -> None:
         log.error("setup helper: cannot start %s: %s", unit, err)
         text = why or f"the job did not start; at the Hub: sudo spoolwarden {' '.join(JOBS[name])}"
         _incomplete(f"{name}: {text}")
-        raise Refused(500, text)
+        raise Refused(500, text, code=SAVED_NOT_APPLIED)   # the change is kept; only the job did not start
 
 
 def _start_apply(checked: bool = False) -> None:

@@ -61,10 +61,42 @@ def test_an_accepted_disable_gives_one_notice_after_the_helper(monkeypatch):
 
 
 def test_a_saved_disable_whose_apply_job_fails_still_gives_one_notice(monkeypatch):
-    """The helper saved the change, then answered 500 because the apply job did not start."""
-    page = _Page(Refused(500, "saved, but the apply did not start; run at the Hub: sudo spoolwarden features apply"))
+    """The helper saved the change, then answered 500 (code saved_not_applied) because the apply job did not start."""
+    page = _Page(Refused(500, "saved, but the apply did not start; run at the Hub: sudo spoolwarden features apply",
+                         code="saved_not_applied"))
     got = _switch(page, monkeypatch, saved=True)
     assert got == [("enterprise_module", {"syslog_host": "203.0.113.20"})]
+
+
+def test_any_other_error_gives_no_notice_even_if_the_module_reads_off(monkeypatch):
+    """Another admin's call may have switched it off: an error of this call is not a save by this call."""
+    for err in (Refused(500, "something else broke"), Refused(409, "busy", code="saved_not_applied"),
+                Refused(500, "saved, but the apply did not start")):
+        assert _switch(_Page(err), monkeypatch, saved=True) == [], err
+
+
+def test_a_second_call_that_finds_the_module_off_gives_none(monkeypatch):
+    assert _switch(_Page({"changed": False, "notes": []}), monkeypatch, saved=True) == []
+
+
+def test_two_calls_one_after_the_other_give_one_notice_in_total(monkeypatch):
+    first = _switch(_Page({"changed": True, "notes": []}), monkeypatch, saved=True)
+    second = _switch(_Page({"changed": False, "notes": []}), monkeypatch, saved=True)
+    assert len(first) + len(second) == 1
+
+
+def test_the_helper_job_start_failure_carries_the_saved_code(monkeypatch):
+    from spoolwarden.helper import _jobs
+    from spoolwarden.helper.protocol import Refused as HelperRefused
+    monkeypatch.setattr(_jobs, "_no_systemd", lambda: False)
+    monkeypatch.setattr(_jobs, "_incomplete", lambda text: None)
+    monkeypatch.setattr(_jobs.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stderr="no"))
+    try:
+        _jobs._start_apply(checked=True)
+    except HelperRefused as e:
+        assert e.status == 500 and e.extra["code"] == _jobs.SAVED_NOT_APPLIED
+    else:
+        raise AssertionError("no refusal")
 
 
 def test_another_module_gives_no_notice(monkeypatch):

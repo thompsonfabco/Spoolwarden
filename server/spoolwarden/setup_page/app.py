@@ -1358,16 +1358,22 @@ class SetupPage:
                 except Exception:  # noqa: BLE001 - no readable policy: nothing can be forwarding
                     return None
             before = await anyio.to_thread.run_sync(state)
+        async def give_notice():
+            def notice():
+                from ..enterprise import siem
+                siem.notice_module_switched_off(before)
+            await anyio.to_thread.run_sync(notice)
+
+        # the notice belongs to the call that saved the switch-off: the helper says this call changed it, or failed
+        # after the save with the code of a saved change (the apply job did not start); no other answer gives one
         try:
             r = await self._helper({"op": "module", "code": body.get("code", ""), "name": name, "on": on, "settings": body.get("settings")})
-        finally:
-            # whatever happens after the save (a failed apply job answers 500 with the change kept) the notice goes
-            # out; it gives none while the module is still on (a refused or unchanged call)
-            if before is not None:
-                def notice():
-                    from ..enterprise import siem
-                    siem.notice_module_switched_off(before)
-                await anyio.to_thread.run_sync(notice)
+        except Refused as e:
+            if before is not None and e.status == 500 and e.extra.get("code") == "saved_not_applied":
+                await give_notice()
+            raise
+        if before is not None and r.get("changed"):
+            await give_notice()
         if r.get("changed"):
             self.audit(request, f"module {name} switched {'on' if on else 'off'}")
         return {"ok": True, "changed": bool(r.get("changed")), "notes": r.get("notes") or []}
