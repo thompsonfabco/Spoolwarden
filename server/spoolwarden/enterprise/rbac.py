@@ -561,7 +561,7 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (    # path prefix -> the
     ("/api/voice", "devices.stations"),
     ("/intake/api/alerts", "devices.alerts"),
     ("/intake/api/voice", "devices.stations"),
-    ("/intake/api/read", "devices.readers"),
+    ("/intake/api/read", "recent.intake"),   # a label photo read is intake, like the kit API's /api/intake/read
     ("/intake/api/add", "recent.intake"),
     ("/intake/api/tag", "spools.inventory"),
     ("/intake/api/find", "spools.inventory"),
@@ -643,6 +643,8 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         "/intake/api/hub", "/intake/api/health", "/setup/api/overview",
     ):
         return ("spools.inventory", RO)
+    if clean_path.startswith("/setup/api/inventory/") and need == RO:
+        return ("spools.inventory", RO)       # the inventory screens' reads; their writes keep the settings fallback
     if clean_path == "/setup/api/operations/devices":
         return ("devices.paired", RO)
     if clean_path in ("/setup/api/operations/assurance", "/setup/api/environment/sensors", "/setup/api/environment/review"):
