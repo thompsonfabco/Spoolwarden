@@ -446,18 +446,18 @@ def test_dummy_providers_work_across_signin_hub_and_kit_api_surfaces(env, dummy_
         json={"pending_ref": hub_pending, "provider": p1.id, "proof": {"username": "dummy_alice", "assertion": DUMMY_FIRST_SECRET}},
     )
     assert r_hub_v1.status_code == 200
-    assert r_hub_v1.json().get("state") in ("NEED", "COMPLETE")
-    if r_hub_v1.json().get("state") == "NEED":
-        r_hub_v2 = hub.post(
-            "/auth/factor/verify",
-            headers=origin,
-            json={"pending_ref": hub_pending, "provider": p2.id, "proof": {"biometric_token": DUMMY_SECOND_SECRET}},
-        )
-        assert r_hub_v2.status_code == 200
-        # a finished sign-in answers with the Hub's sign-in reply (`ok` and the signed-in user, as /auth/login does)
-        done = r_hub_v2.json()
-        assert done.get("ok") is True and done["user"]["id"] == u["id"] and done["user"]["aal"] >= 2, done
-        assert sessions.SESSION_COOKIE in hub.cookies
+    # the account has an enrolled second factor, so the first one alone must not finish the sign-in
+    assert r_hub_v1.json().get("state") == "NEED", r_hub_v1.json()
+    assert sessions.SESSION_COOKIE not in hub.cookies
+    r_hub_v2 = hub.post(
+        "/auth/factor/verify",
+        headers=origin,
+        json={"pending_ref": hub_pending, "provider": p2.id, "proof": {"biometric_token": DUMMY_SECOND_SECRET}},
+    )
+    assert r_hub_v2.status_code == 200
+    # a finished sign-in answers with the Hub's sign-in reply (`ok` and the signed-in user, as /auth/login does)
+    done = r_hub_v2.json()
+    assert done.get("ok") is True and done["user"]["id"] == u["id"] and done["user"]["aal"] >= 2, done
     assert sessions.SESSION_COOKIE in hub.cookies
     r_hub_list = hub.get("/auth/factors")
     assert r_hub_list.status_code == 200
@@ -478,14 +478,15 @@ def test_dummy_providers_work_across_signin_hub_and_kit_api_surfaces(env, dummy_
         json={"pending_ref": api_pending, "provider": p1.id, "proof": {"username": "dummy_alice", "assertion": DUMMY_FIRST_SECRET}},
     )
     assert r_api_v1.status_code == 200
-    if r_api_v1.json().get("state") == "NEED":
-        r_api_v2 = kit.post(
-            "/api/auth/factor/verify",
-            json={"pending_ref": api_pending, "provider": p2.id, "proof": {"biometric_token": DUMMY_SECOND_SECRET}},
-        )
-        assert r_api_v2.status_code == 200
-        assert r_api_v2.json().get("token")
-    api_token = (r_api_v2 if r_api_v1.json().get("state") == "NEED" else r_api_v1).json().get("token")
+    # the enrolled second factor is still owed after the first one
+    assert r_api_v1.json().get("state") == "NEED", r_api_v1.json()
+    assert not r_api_v1.json().get("token")
+    r_api_v2 = kit.post(
+        "/api/auth/factor/verify",
+        json={"pending_ref": api_pending, "provider": p2.id, "proof": {"biometric_token": DUMMY_SECOND_SECRET}},
+    )
+    assert r_api_v2.status_code == 200
+    api_token = r_api_v2.json().get("token")
     assert api_token
     r_api_list = kit.get("/api/auth/factors", headers={"Authorization": f"Bearer {api_token}"})
     assert r_api_list.status_code == 200
