@@ -256,6 +256,38 @@ def clean_fingerprint(text: str | None) -> str:
     return t if re.fullmatch(r"[0-9a-f]{64}", t) else ""
 
 
+class _PinnedConnection(http.client.HTTPSConnection):
+    """An HTTPS connection that, once the TLS handshake is done, checks the certificate the server presented against the
+    one fingerprint the owner confirmed with --trust-cert, on every connection (the capture does the same per request)."""
+
+    pin = ""  # the confirmed SHA-256 fingerprint, lower-case hex
+
+    def connect(self):
+        super().connect()
+        der = self.sock.getpeercert(binary_form=True)
+        if not der or hashlib.sha256(der).hexdigest() != self.pin:
+            self.close()
+            raise ssl.SSLCertVerificationError("the certificate is not the one confirmed with --trust-cert")
+
+
+class _PinnedHandler(urllib.request.HTTPSHandler):
+    """HTTPS through `_PinnedConnection`: the context does not verify the chain, the fingerprint is checked instead."""
+
+    def __init__(self, context: ssl.SSLContext, pin: str):
+        super().__init__(context=context)
+        self._pin = pin  # the fingerprint every connection must present
+
+    def https_open(self, req):
+        pin = self._pin
+
+        def connection(host, **kw):
+            conn = _PinnedConnection(host, **kw)
+            conn.pin = pin
+            return conn
+
+        return self.do_open(connection, req, context=self._context)
+
+
 class Source:
     """A Spoolman reached by address: reads only, one request at a time."""
 
@@ -269,8 +301,10 @@ class Source:
         """(parsed JSON, headers) of GET path, read as the capture reads: no redirect is followed and only a 200 counts
         (inventory_migration._Origin.get). Other urllib errors propagate."""
         req = urllib.request.Request(self.url + path, headers={"Accept": "application/json"})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(), *(
-            [urllib.request.HTTPSHandler(context=self.ctx)] if self.ctx is not None else []))
+        handlers = []
+        if self.ctx is not None:      # an accepted certificate: the chain is not verified, so its fingerprint is
+            handlers = [_PinnedHandler(self.ctx, self.trust) if self.trust else urllib.request.HTTPSHandler(context=self.ctx)]
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(), *handlers)
         try:
             resp = opener.open(req, timeout=TIMEOUT)
         except urllib.error.HTTPError as exc:
@@ -464,6 +498,10 @@ def compare_reads(src: Source, *, anyway: bool, gap: float = COMPARE_GAP, sleep=
         sleep(gap)
         second = digest(read_snapshot(src))
     except READ_ERRORS as exc:
+        if src.trust and _cert_error(exc):
+            host = urlsplit(src.url).hostname
+            return 0, [Refusal("certificate", f"The certificate of {host} changed during the reads: it is not the one "
+                               "confirmed with --trust-cert. Nothing was changed.")]
         why = _printable(exc, 120) if isinstance(exc, SourceAnswer) else type(exc).__name__
         return 0, [Refusal("read", f"Spoolman at {src.url} could not be read in full ({why}). "
                            "Nothing was changed; check it and run the line again.")]

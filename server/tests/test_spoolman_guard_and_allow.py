@@ -71,7 +71,7 @@ def test_uninstall_leaves_a_foreign_spoolman_whole_and_says_so():
 def test_uninstalls_last_lines_name_what_really_went():
     """Only the part from the choice on: the rest removes real things."""
     part = UNINSTALL[UNINSTALL.index('if [ "$KIT_SPOOLMAN" -eq 1 ]; then\n    rm -rf /opt/spoolman'):]
-    assert "rm -rf /opt/spoolman /opt/spoolman.new /opt/spoolman.old /etc/systemd/system/spoolman.service.d" in part
+    assert 'rm -rf /opt/spoolman /opt/spoolman.new /opt/spoolman.old "$SYSTEMD_DIR/spoolman.service.d"' in part
     assert part.index("service.d") < part.index("else")     # someone else's Spoolman keeps its own settings
     assert "filament-kit and Spoolman removed" not in part and '"$REMOVED removed' in part
     assert "web$KEPT_SPOOLMAN /var/backups" in part and "/var/lib/spoolman /var/backups" not in part

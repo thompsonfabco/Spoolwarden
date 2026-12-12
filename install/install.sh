@@ -307,10 +307,13 @@ for u in timers:
 ') || die "the services could not be listed; nothing was changed"
     printf '%s\n' "$units" | sed -n 's/^service //p' > "$SELF_DIR/.stopped-services"
     printf '%s\n' "$units" | sed -n 's/^timer //p' > "$SELF_DIR/.stopped-timers"
-    # shellcheck disable=SC2046
-    systemctl stop $(cat "$SELF_DIR/.stopped-timers") 2>/dev/null || true
-    # shellcheck disable=SC2046
-    systemctl stop $(cat "$SELF_DIR/.stopped-services") || die "the Hub's services could not be stopped; they are started again"
+    # a Hub with no timer or no service to stop (an empty list) runs no bare `systemctl stop`, which systemd refuses
+    units=$(cat "$SELF_DIR/.stopped-timers")
+    # shellcheck disable=SC2086
+    [ -z "$units" ] || systemctl stop $units 2>/dev/null || true
+    units=$(cat "$SELF_DIR/.stopped-services")
+    # shellcheck disable=SC2086
+    [ -z "$units" ] || systemctl stop $units || die "the Hub's services could not be stopped; they are started again"
     # the installed version is the way back, written before the program install so a cut in it prints the repair line
     # with `--version <it>` (the wrapper and `updates.half_install` read `previous`); `update-migrate run` clears it before
     # the settings are saved, and `update-migrate finish` clears it again
@@ -552,7 +555,7 @@ PYEOF
 fi
 
 FIRST_INSTALL=1
-{ [ -f "$ETC/config.xml" ] || [ -f "$ETC/config.json" ]; } && FIRST_INSTALL=0
+{ [ -f "$SAVED_DIR/config.xml" ] || [ -f "$SAVED_DIR/config.json" ]; } && FIRST_INSTALL=0
 [ "$MIGRATE" -ne 3 ] || migrate_before_install
 
 # ---------- 1. packages (each module's packages come with `modules apply`) ----------
@@ -883,9 +886,9 @@ config.save(cfg)
 print("Install mode: " + mode)
 '
     for cf in config.xml config.json; do
-        [ -e "$ETC/$cf" ] || continue
-        chown root:"$SERVICE_USER" "$ETC/$cf"
-        chmod 640 "$ETC/$cf"
+        [ -e "$SAVED_DIR/$cf" ] || continue
+        chown root:"$SERVICE_USER" "$SAVED_DIR/$cf"
+        chmod 640 "$SAVED_DIR/$cf"
     done
 fi
 # the first-run file: the Getting started panel shows on a new Hub, with the steps asked here marked

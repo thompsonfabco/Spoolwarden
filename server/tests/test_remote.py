@@ -14,6 +14,17 @@ from spoolwarden.modules import ModuleError
 from spoolwarden.apply import executor as apply_executor, station_sync as apply_station_sync
 
 INSTALL = Path(__file__).resolve().parents[2] / "install"
+_UNINSTALL_DIRS = {"$NGINX_DIR": "/etc/nginx", "$MCP_ROUTER_DIR": "/etc/mcp-router",  # uninstall.sh's folder
+                   "$SYSTEMD_DIR": "/etc/systemd/system"}  # settings, as their defaults, for the path checks
+
+
+def _defaults(text: str) -> str:
+    """uninstall.sh with its folder settings written out as their defaults."""
+    for name, path in _UNINSTALL_DIRS.items():
+        text = text.replace(name, path)
+    return text
+
+
 FORBIDDEN = re.compile(r"\b(nft|nftables|ufw|iptables|ip6tables|pfsense|firewall-cmd)\b", re.I)
 
 
@@ -357,7 +368,7 @@ def test_remote_off_reloads_systemd_after_removing_the_start_check(tmp_path):
     apply.execute([Action("remote_off", "filament")], run=run, resources=INSTALL, root=root)
     assert not drop.exists()
     assert "systemctl daemon-reload" in run.texts()
-    sh = (Path(__file__).resolve().parents[2] / "install" / "uninstall.sh").read_text(encoding="utf-8")
+    sh = _defaults((Path(__file__).resolve().parents[2] / "install" / "uninstall.sh").read_text(encoding="utf-8"))
     assert remote.NGINX_DROPIN in sh
 
 
@@ -397,7 +408,7 @@ def test_remote_off_keeps_the_router_conf_while_other_routes_need_it(tmp_path, c
 
 def test_uninstall_keeps_the_router_conf_while_other_routes_need_it():
     """C-I2, uninstall.sh: the same rule as `remote` off (run for real on WSL)."""
-    text = (INSTALL / "uninstall.sh").read_text(encoding="utf-8")
+    text = _defaults((INSTALL / "uninstall.sh").read_text(encoding="utf-8"))
     block = text[text.index("# remote:"):text.index("rm -rf /opt/filament-kit")]
     assert "OTHER_ROUTES" in block and "/etc/nginx/mcp.d/" in block
     assert "kept the kit's router conf" in block
@@ -616,15 +627,15 @@ def _uninstall_remote_block(tmp_path):
     root = tmp_path / "r"
     (root / "etc/mcp-router").mkdir(parents=True)
     (root / "etc/nginx/mcp.d").mkdir(parents=True)
-    text = (INSTALL / "uninstall.sh").read_text(encoding="utf-8")
+    text = _defaults((INSTALL / "uninstall.sh").read_text(encoding="utf-8"))
     block = text[text.index("# remote:"):text.index("rm -rf /opt/filament-kit")]
     script = tmp_path / "block.sh"
     script.write_text("set -euo pipefail\n" + block.replace("/etc/", f"{root.as_posix()}/etc/"), encoding="utf-8",
                       newline="\n")
     bin_ = tmp_path / "bin"
     bin_.mkdir()
-    for name in ("nginx", "systemctl"):
-        (bin_ / name).write_text("#!/bin/sh\nexit 1\n", newline="\n")
+    for name, rc in (("nginx", 0), ("systemctl", 1)):   # nginx accepts what is left; nothing is active
+        (bin_ / name).write_text(f"#!/bin/sh\nexit {rc}\n", newline="\n")
         os.chmod(bin_ / name, 0o755)
     env = dict(os.environ, PATH=f"{bin_.as_posix()}{os.pathsep}{os.environ['PATH']}")
     return root, lambda: subprocess.run([sh, script.as_posix()], capture_output=True, text=True, env=env)

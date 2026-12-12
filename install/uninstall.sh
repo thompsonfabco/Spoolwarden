@@ -17,6 +17,8 @@ PG_COMMON_DIR=${PG_COMMON_DIR:-/etc/postgresql-common}
 SPOOLMAN_OPT=${SPOOLMAN_OPT:-/opt/spoolman}
 SPOOLMAN_UNIT=${SPOOLMAN_UNIT:-$SYSTEMD_DIR/spoolman.service}
 DPKG_LOCK_TIMEOUT=300
+NGINX_DIR=${NGINX_DIR:-/etc/nginx}                      # nginx's settings: Spoolwarden's router conf and routes
+MCP_ROUTER_DIR=${MCP_ROUTER_DIR:-/etc/mcp-router}       # the list of Spoolwarden's own routes
 
 UDEV_RULE_FILES=(
     /etc/udev/rules.d/99-zz-filament-kit-station.rules
@@ -65,7 +67,7 @@ for u in $UNITS; do
     systemctl disable --now "$u" 2>/dev/null || true
     rm -f "$SYSTEMD_DIR/$u"
 done
-rm -rf /etc/systemd/system/filament-kit-station.service.d "$SYSTEMD_DIR/filament-kit-moonraker-inventory.service.d"
+rm -rf "$SYSTEMD_DIR/filament-kit-station.service.d" "$SYSTEMD_DIR/filament-kit-moonraker-inventory.service.d"
 rm -f /etc/filament-kit-moonraker-inventory.json
 
 # BEGIN enterprise-db check
@@ -147,46 +149,64 @@ rm -f /usr/local/bin/spoolwarden /usr/local/bin/filament-kit
 # mcp-route wrote), its router conf and its deploy hook. nginx, certbot, the certificate (/etc/mcp-router/tls),
 # mcp-route, its hook and other routes stay. While /etc/nginx/mcp.d holds routes the kit did not add (the owner's
 # amazon and h2d routes), the router conf stays too: once the ops router is gone it is what serves them.
+# BEGIN remote-files removal
+# Each file is moved aside, not deleted, until nginx accepts the configuration without it: when it does not (a conf of
+# someone else's still names a kit route), every file is put back and nginx keeps running as before.
 REMOTE_GONE=0
+REMOTE_KEPT=$(mktemp -d)        # the removed files, under their own paths, until nginx has checked what is left
+remote_aside() {
+    if mkdir -p "$REMOTE_KEPT$(dirname "$1")" && mv -f "$1" "$REMOTE_KEPT$1"; then REMOTE_GONE=1; fi
+}
 KIT_ROUTES=""
-if [ -f /etc/mcp-router/kit-routes ]; then
-    KIT_ROUTES=$(tr -s '[:space:]' ' ' < /etc/mcp-router/kit-routes)
+if [ -f "$MCP_ROUTER_DIR/kit-routes" ]; then
+    KIT_ROUTES=$(tr -s '[:space:]' ' ' < "$MCP_ROUTER_DIR/kit-routes")
     for n in $KIT_ROUTES; do
         case "$n" in *[!a-z0-9-]*|"") continue ;; esac
         # listed and carrying the kit's own marker. A listed name whose file has the old shared header ('written
         # by mcp-route', the ops router's) stays: the listing may be stale and the file the ops route put back.
         # Every apply of this kit rewrites its route with its marker, so the kit's own routes all carry it.
-        if [ -f "/etc/nginx/mcp.d/$n.conf" ] && head -n 1 "/etc/nginx/mcp.d/$n.conf" \
+        if [ -f "$NGINX_DIR/mcp.d/$n.conf" ] && head -n 1 "$NGINX_DIR/mcp.d/$n.conf" \
                 | grep -qF 'written by filament-kit mcp-route'; then
-            rm -f "/etc/nginx/mcp.d/$n.conf" && REMOTE_GONE=1
+            remote_aside "$NGINX_DIR/mcp.d/$n.conf"
         fi
     done
-    rm -f /etc/mcp-router/kit-routes
+    remote_aside "$MCP_ROUTER_DIR/kit-routes"
 fi
 # what is left in mcp.d is not the kit's (listed or not)
 OTHER_ROUTES=""
-for f in /etc/nginx/mcp.d/*.conf; do
+for f in "$NGINX_DIR"/mcp.d/*.conf; do
     [ -f "$f" ] || continue
     OTHER_ROUTES="$OTHER_ROUTES $(basename "$f" .conf)"
 done
-REMOTE_FILES=(/etc/letsencrypt/renewal-hooks/deploy/filament-kit /etc/systemd/system/nginx.service.d/filament-kit-pair.conf)
+REMOTE_FILES=(/etc/letsencrypt/renewal-hooks/deploy/filament-kit "$SYSTEMD_DIR/nginx.service.d/filament-kit-pair.conf")
 if [ -z "$OTHER_ROUTES" ]; then
-    REMOTE_FILES=(/etc/nginx/conf.d/filament-kit-router.conf "${REMOTE_FILES[@]}")
-elif [ -f /etc/nginx/conf.d/filament-kit-router.conf ]; then
-    echo "Remote: kept the kit's router conf /etc/nginx/conf.d/filament-kit-router.conf: it serves the other"
-    echo "routes in /etc/nginx/mcp.d (${OTHER_ROUTES# }). Remove it by hand once nothing needs them."
+    REMOTE_FILES=("$NGINX_DIR/conf.d/filament-kit-router.conf" "${REMOTE_FILES[@]}")
+elif [ -f "$NGINX_DIR/conf.d/filament-kit-router.conf" ]; then
+    echo "Remote: kept the kit's router conf $NGINX_DIR/conf.d/filament-kit-router.conf: it serves the other"
+    echo "routes in $NGINX_DIR/mcp.d (${OTHER_ROUTES# }). Remove it by hand once nothing needs them."
 fi
 for f in "${REMOTE_FILES[@]}"; do
-    [ -e "$f" ] && rm -f "$f" && REMOTE_GONE=1
+    if [ -e "$f" ]; then remote_aside "$f"; fi
 done
 if [ "$REMOTE_GONE" -eq 1 ]; then
     systemctl daemon-reload 2>/dev/null || true    # the nginx start-check drop-in may be gone
-    if command -v nginx >/dev/null 2>&1 && nginx -t -q 2>/dev/null && systemctl is-active -q nginx; then
-        systemctl reload nginx || true
+    if command -v nginx >/dev/null 2>&1 && ! nginx -t -q 2>/dev/null; then
+        (cd "$REMOTE_KEPT" && find . -type f) | while IFS= read -r kept; do
+            mkdir -p "$(dirname "${kept#.}")" && mv -f "$REMOTE_KEPT${kept#.}" "${kept#.}"
+        done
+        systemctl daemon-reload 2>/dev/null || true
+        echo "Remote: nginx did not accept its configuration without Spoolwarden's files, so they were put back"
+        echo "and nginx runs as before. Check it with: sudo nginx -t; then remove those files by hand."
+    else
+        if command -v nginx >/dev/null 2>&1 && systemctl is-active -q nginx; then
+            systemctl reload nginx || true
+        fi
+        echo "Removed the kit's own remote files. nginx, certbot, the certificate in $MCP_ROUTER_DIR and"
+        echo "mcp-route were left; remove them with apt and rm if nothing else uses them."
     fi
-    echo "Removed the kit's own remote files. nginx, certbot, the certificate in /etc/mcp-router and"
-    echo "mcp-route were left; remove them with apt and rm if nothing else uses them."
 fi
+rm -rf "$REMOTE_KEPT"
+# END remote-files removal
 # The local label reader (local_intake) has its own unit and prefix: its own uninstaller removes them, from the release
 # folder the kit kept, before /opt/filament-kit (which holds that folder and its record) goes. The version is read as
 # digits and dots only, so the path stays inside the root-owned store.
@@ -211,7 +231,7 @@ if [ -f "$LI_STORE/installed.json" ]; then
 fi
 rm -rf /opt/filament-kit
 if [ "$KIT_SPOOLMAN" -eq 1 ]; then
-    rm -rf /opt/spoolman /opt/spoolman.new /opt/spoolman.old /etc/systemd/system/spoolman.service.d
+    rm -rf /opt/spoolman /opt/spoolman.new /opt/spoolman.old "$SYSTEMD_DIR/spoolman.service.d"
     REMOVED="Spoolwarden and Spoolman"
     KEPT_SPOOLMAN=" /var/lib/spoolman"
 else
@@ -269,9 +289,9 @@ if [ "$PURGE" -eq 1 ]; then
     fi
     rm -f "$TMPFILES_DIR/filament-kit-setup.conf"
     # the certbot timer pin (remote.acme_window) is a setting of the kit's
-    if [ -f /etc/systemd/system/certbot.timer.d/acme-window.conf ]; then
-        rm -f /etc/systemd/system/certbot.timer.d/acme-window.conf
-        rmdir /etc/systemd/system/certbot.timer.d 2>/dev/null || true
+    if [ -f "$SYSTEMD_DIR/certbot.timer.d/acme-window.conf" ]; then
+        rm -f "$SYSTEMD_DIR/certbot.timer.d/acme-window.conf"
+        rmdir "$SYSTEMD_DIR/certbot.timer.d" 2>/dev/null || true
         systemctl daemon-reload 2>/dev/null || true
     fi
     KIT_USERS="filament-kit filament-kit-web spoolwarden-inventory"

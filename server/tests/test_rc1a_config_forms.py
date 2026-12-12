@@ -326,8 +326,8 @@ def _text(rel):
 
 def test_install_sh_reads_and_owns_both_forms():
     t = _text("install/install.sh")
-    assert 'config.xml" ] || [ -f "$ETC/config.json"' in t                  # the first-install test
-    assert "for cf in config.xml config.json; do" in t and 'chmod 640 "$ETC/$cf"' in t
+    assert 'config.xml" ] || [ -f "$SAVED_DIR/config.json"' in t            # the first-install test
+    assert "for cf in config.xml config.json; do" in t and 'chmod 640 "$SAVED_DIR/$cf"' in t
     assert "config.load_raw()" in t and "ElementTree" not in t        # the Hub's Python reads the XML
 
 

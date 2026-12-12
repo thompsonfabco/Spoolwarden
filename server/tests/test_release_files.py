@@ -11,6 +11,15 @@ ROOT = Path(__file__).resolve().parents[2]
 WF = ROOT / ".github" / "workflows"
 
 
+def _uninstall_defaults() -> str:
+    """uninstall.sh with its folder settings written out as their defaults."""
+    text = _read("install/uninstall.sh")
+    for name, path in (("$NGINX_DIR", "/etc/nginx"), ("$MCP_ROUTER_DIR", "/etc/mcp-router"),
+                       ("$SYSTEMD_DIR", "/etc/systemd/system")):
+        text = text.replace(name, path)
+    return text
+
+
 def _read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
 
@@ -289,7 +298,7 @@ def test_wrapper_runs_web_passphrase_as_root():
 
 
 def test_uninstall_uses_modules_units_and_cleans_station():
-    text = _read("install/uninstall.sh")
+    text = _uninstall_defaults()
     assert "modules units" in text
     assert "/etc/systemd/system/filament-kit-station.service.d" in text
     assert "/etc/udev/rules.d/99-zz-filament-kit-station.rules" in text
@@ -306,7 +315,7 @@ def test_uninstall_removes_the_kits_remote_files():
     any more). Like `modules disable remote`: only the kit's own files; nginx, certbot, the certificate,
     mcp-route and other routes stay. The certbot timer drop-in goes with --purge."""
     from spoolwarden import remote
-    text = _read("install/uninstall.sh")
+    text = _uninstall_defaults()
     i = text.index("# remote:")
     block = text[i:text.index("rm -rf /opt/filament-kit")]
     for path in (remote.ROUTER_CONF, remote.DEPLOY_HOOK_FILE, remote.KIT_ROUTES):
