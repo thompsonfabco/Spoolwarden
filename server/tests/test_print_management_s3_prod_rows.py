@@ -55,3 +55,50 @@ def test_x0102_a_legacy_prusalink_upload_without_a_store_is_refused_and_a_stored
     artifact = str(uuid4())
     code, body = adapter.handle_request({"store_upload": lambda **_kw: {"artifact_id": artifact}}, req)
     assert code == 201 and body["artifact_id"] == artifact
+
+
+def test_x0122_a_camera_frame_pause_longer_than_the_poll_keeps_the_stream_open():
+    checks = []
+
+    async def frames():
+        yield b"frame-0"
+        await asyncio.sleep(0.3)  # several poll intervals with no frame
+        yield b"frame-1"
+
+    def verify():
+        checks.append(1)
+        return True
+
+    async def collect():
+        return [chunk async for chunk in media_relay.relay_camera_frames(
+            frame_iter=frames(), verify_fn=verify, poll_interval_s=0.05)]
+
+    assert asyncio.run(asyncio.wait_for(collect(), timeout=5)) == [b"frame-0", b"frame-1"]
+    assert len(checks) >= 3  # the credential was still checked while the frame was late
+
+
+def test_x0122_a_revoked_credential_during_a_pause_closes_and_stops_the_pending_read():
+    state = {"closed": False}
+
+    async def frames():
+        try:
+            yield b"frame-0"
+            await asyncio.sleep(5)
+            yield b"frame-1"
+        finally:
+            state["closed"] = True
+
+    calls = []
+
+    def verify():
+        calls.append(1)
+        return len(calls) <= 2
+
+    async def collect():
+        out = [chunk async for chunk in media_relay.relay_camera_frames(
+            frame_iter=frames(), verify_fn=verify, poll_interval_s=0.05)]
+        await asyncio.sleep(0)  # let the cancelled read finish
+        return out
+
+    assert asyncio.run(asyncio.wait_for(collect(), timeout=3)) == [b"frame-0"]
+    assert state["closed"] is True

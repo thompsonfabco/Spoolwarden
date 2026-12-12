@@ -113,24 +113,35 @@ async def relay_camera_frames(
     loop = asyncio.get_running_loop()
     it = frame_iter.__aiter__()
     wait_timeout = poll_interval_s if poll_interval_s > 0 else REVOCATION_POLL_S
-    while True:
-        now = loop.time()
-        if last_check == 0.0 or now - last_check >= poll_interval_s:
-            ok = await run_in_threadpool(verify_fn)
-            last_check = loop.time()
-            if not ok:
+    # The read of the next frame stays pending across checks: cancelling it on a timeout (wait_for) would end
+    # an async generator source, so a camera that pauses longer than one check would close a valid stream.
+    pending = None
+    try:
+        while True:
+            now = loop.time()
+            if last_check == 0.0 or now - last_check >= poll_interval_s:
+                ok = await run_in_threadpool(verify_fn)
+                last_check = loop.time()
+                if not ok:
+                    return
+            if pending is None:
+                pending = asyncio.ensure_future(it.__anext__())
+            done, _ = await asyncio.wait((pending,), timeout=wait_timeout)
+            if not done:
+                ok = await run_in_threadpool(verify_fn)
+                last_check = loop.time()
+                if not ok:
+                    return
+                continue
+            ready, pending = pending, None
+            try:
+                chunk = ready.result()
+            except StopAsyncIteration:
                 return
-        try:
-            chunk = await asyncio.wait_for(it.__anext__(), timeout=wait_timeout)
-        except asyncio.TimeoutError:
-            ok = await run_in_threadpool(verify_fn)
-            last_check = loop.time()
-            if not ok:
-                return
-            continue
-        except StopAsyncIteration:
-            return
-        yield chunk
+            yield chunk
+    finally:
+        if pending is not None:
+            pending.cancel()
 
 
 def _authenticate_bearer_header(request) -> companion_auth.PrincipalProof | None:
