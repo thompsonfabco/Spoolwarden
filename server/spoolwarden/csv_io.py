@@ -37,6 +37,7 @@ from .alerts_api import say
 from .bridge import registry, usage as bambu_usage
 from .bridge.klipper import usage as klipper_usage
 from .profiles import lines as lines_mod
+from .profiles.errors import ProfileError
 from .spoolman import Spoolman, SpoolmanError
 from .station.page import say as catalogue_say
 
@@ -746,6 +747,15 @@ def import_spools(
             out["add"] = 0          # the add takes the whole file or none: the preview says what the commit does
             if not dry_run:
                 raise CsvError(str(e), status=400, code="invalid_items") from e
+        except ProfileError as e:   # a Bambu Studio parent the uploaded system presets do not have
+            parent = str(e.extra.get("parent") or "").strip()
+            for row_idx, item in valid_entries:
+                if parent and str(item.get("bambu_parent") or "").strip() == parent:
+                    results[row_idx].update(ok=False, line=say("csv_left_out"))
+                    results[row_idx]["problems"].append({"column": "bambu_parent", "text": e.message})
+            out["add"] = 0
+            if not dry_run:
+                raise CsvError(e.message, status=e.status, code=e.code) from e
 
     return out
 
