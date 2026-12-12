@@ -31,6 +31,8 @@ RECEIPT_TABLE = (
 )
 _RECEIPT_COLUMNS = ("device", "action_id", "authority", "request_sha256", "outcome", "spool_id", "message")
 _RECEIPT_LIMIT = 100_000
+_STATION_CATALOG_ROWS = 20_000
+_STATION_CATALOG_BYTES = 4 * 1024 * 1024
 
 
 def snapshot_header_version(header):
@@ -105,6 +107,73 @@ def _receipt_digest(value):
     if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
         raise ValueError("invalid station action digest")
     return value
+
+
+def _station_uid(uid):
+    from . import tags
+
+    if not isinstance(uid, str) or len(uid) > 29:
+        raise ValueError("invalid station tag")
+    uid = tags.normalize_uid(uid)
+    if len(uid.split(":")) not in (4, 7, 10):
+        raise ValueError("invalid station tag length")
+    return uid
+
+
+def _station_add_shape(plan):
+    """Validate the internal reviewed plan before allowing a native transaction."""
+    if not isinstance(plan, dict) or set(plan) != {"vendor", "filament", "spool", "sealed"}:
+        raise ValueError("invalid station creation plan")
+    vendor, filament, spool = plan["vendor"], plan["filament"], plan["spool"]
+    if type(plan["sealed"]) is not bool or not isinstance(filament, dict) or not isinstance(spool, dict):
+        raise ValueError("invalid station creation plan")
+    required = {"initial_weight", "spool_weight", "remaining_weight", "location", "comment"}
+    if not required <= set(spool) or set(spool) - (required | {"lot_nr"}):
+        raise ValueError("invalid station spool fields")
+    for key in ("initial_weight", "spool_weight", "remaining_weight"):
+        if type(spool[key]) not in (int, float) or not 0 <= spool[key] <= 4500:
+            raise ValueError("invalid station spool weight")
+    if not 0 < spool["initial_weight"] or not 0 < spool["spool_weight"] or spool["remaining_weight"] > spool["initial_weight"]:
+        raise ValueError("invalid station spool capacity")
+    if any(not isinstance(spool[key], str) or len(spool[key]) > 1024 for key in ("location", "comment", "lot_nr") if key in spool):
+        raise ValueError("invalid station spool text")
+    if "id" in filament:
+        if vendor is not None or set(filament) - {"id", "line"}:
+            raise ValueError("invalid existing filament plan")
+        _id(filament["id"])
+        if "line" in filament and (not isinstance(filament["line"], str) or not 1 <= len(filament["line"]) <= 100):
+            raise ValueError("invalid station product line")
+    else:
+        if set(filament) != {"values"} or not isinstance(filament["values"], dict):
+            raise ValueError("invalid new filament plan")
+        vals = filament["values"]
+        required = {"name", "material", "density", "diameter", "weight", "spool_weight", "comment", "extra"}
+        allowed = required | {"color_hex", "settings_extruder_temp", "settings_bed_temp", "price"}
+        if not required <= set(vals) or set(vals) - allowed:
+            raise ValueError("invalid new filament fields")
+        if (not isinstance(vendor, dict) or set(vendor) not in ({"id"}, {"values"})):
+            raise ValueError("invalid station vendor plan")
+        if "id" in vendor:
+            _id(vendor["id"])
+        else:
+            values = vendor["values"]
+            if not isinstance(values, dict) or set(values) != {"name", "empty_spool_weight"}:
+                raise ValueError("invalid new vendor fields")
+            if (not isinstance(values["name"], str) or not values["name"].strip()
+                    or type(values["empty_spool_weight"]) not in (int, float)
+                    or not 0 < values["empty_spool_weight"] <= 4500):
+                raise ValueError("invalid new vendor")
+        if (any(not isinstance(vals[key], str) or not vals[key].strip() for key in ("name", "material"))
+                or any(type(vals[key]) not in (int, float) or not 0 < vals[key] <= 4500
+                       for key in ("density", "diameter", "weight", "spool_weight"))
+                or not isinstance(vals["extra"], dict)):
+            raise ValueError("invalid new filament")
+    try:
+        encoded = json.dumps(plan, allow_nan=False, ensure_ascii=True)
+    except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+        raise ValueError("invalid station creation plan") from exc
+    if len(encoded) > 16 * 1024:
+        raise ValueError("station creation plan too large")
 
 
 def _receipt_view(action_id, row):
@@ -638,6 +707,84 @@ class NativeInventory:
             (*key, authority)).fetchone()
         return None if row is None else _receipt_view(action_id, row)
 
+    def station_catalog(self):
+        """One bounded snapshot of the fields relevant to new-spool placement.
+
+        Existing weight consumption does not invalidate a placement review.
+        Product metadata, locations, archival state and NFC links do.
+        """
+        self._require_receipts()
+        owned = not self.db.in_transaction
+        if owned:
+            self.db.execute("BEGIN")
+        try:
+            rows = size = 0
+            for table in ("vendor", "filament", "spool"):
+                count, total = self.db.execute(f"SELECT COUNT(*), COALESCE(SUM(length(payload)),0) FROM {table}").fetchone()
+                rows += count
+                size += total
+            if rows > _STATION_CATALOG_ROWS or size > _STATION_CATALOG_BYTES:
+                raise InventoryError("station catalog exceeds review limits", status=503)
+            spools = [{"id": sid, "location": location, "archived": bool(archived),
+                       "extra": {"nfc_id": uid}}
+                      for sid, location, archived, uid in self.db.execute(
+                          "SELECT id,json_extract(payload,'$.location'),json_extract(payload,'$.archived'),"
+                          "json_extract(payload,'$.extra.nfc_id') FROM spool ORDER BY id")]
+            result = {"vendors": self.list_vendors(), "filaments": self.list_filaments(), "spools": spools}
+            if len(json.dumps(result, ensure_ascii=True, allow_nan=False)) > _STATION_CATALOG_BYTES:
+                raise InventoryError("station catalog exceeds review limits", status=503)
+            return result
+        finally:
+            if owned:
+                self.db.rollback()
+
+    def station_create_receipt(self, device, action_id, authority, *, uid, expected_digest, plan, intent_digest):
+        """Create a reviewed spool, its catalog records, tag and receipt together."""
+        uid = _station_uid(uid)
+        _receipt_digest(expected_digest)
+        _receipt_digest(intent_digest)
+        _station_add_shape(plan)
+        fingerprint = station_snapshot_digest(["create", authority, uid, expected_digest, plan, intent_digest])
+        return self._station_action(device, action_id, authority, fingerprint,
+                                    lambda: self._apply_station_create(uid, expected_digest, plan))
+
+    def _apply_station_create(self, uid, expected_digest, plan):
+        from . import tags
+
+        catalog = self.station_catalog()
+        if station_snapshot_digest(catalog) != expected_digest:
+            return "rejected", None, "Catalog or storage changed. Review again."
+        # Archived tags also count as occupied, as in the legacy intake flow.
+        for spool in catalog["spools"]:
+            stored = tags.stored(spool)
+            if not stored:
+                continue
+            try:
+                stored = tags.normalize_uid(stored)
+            except ValueError:
+                continue
+            if stored == uid:
+                return "rejected", None, "Tag already linked. Scan again."
+        choice = plan["filament"]
+        if "id" in choice:
+            fid = choice["id"]
+            current = self.get_filament(fid)
+            if "line" in choice:
+                self._save("filament", {"extra": {**(current.get("extra") or {}),
+                                                   "line": json.dumps(choice["line"])}}, fid)
+        else:
+            vendor = plan["vendor"]
+            vid = vendor["id"] if "id" in vendor else self._save("vendor", vendor["values"])["id"]
+            fid = self._save("filament", {**choice["values"], "vendor_id": vid})["id"]
+        body = {**plan["spool"], "filament_id": fid, "extra": {"nfc_id": json.dumps(uid)}}
+        if not plan["sealed"]:
+            body["first_used"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        created = self._save("spool", body)
+        if (tags.stored(created) != uid or created["remaining_weight"] != plan["spool"]["remaining_weight"]
+                or not 1 <= created["id"] <= 2**31 - 1):
+            raise InventoryError("station creation changed during storage", status=409)
+        return "effects_pending", created["id"], "Spool saved and tagged; follow-up pending."
+
     def station_weight_receipt(self, device, action_id, authority, *, uid, spool_id,
                                expected_digest, remaining_g, intent_digest=None):
         """Atomic compare-and-set for an existing spool's reviewed remaining weight.
@@ -646,22 +793,20 @@ class NativeInventory:
         weight and expected record. Not exposed to station or compatibility HTTP.
         Follow-up audit/notification effects are deliberately not claimed complete.
         """
-        from . import tags
-
-        key = _receipt_key(device, action_id)
-        _receipt_digest(authority)
         _receipt_digest(expected_digest)
         _id(spool_id)
-        if not isinstance(uid, str) or len(uid) > 29:
-            raise ValueError("invalid station tag")
-        uid = tags.normalize_uid(uid)
-        if len(uid.split(":")) not in (4, 7, 10):
-            raise ValueError("invalid station tag length")
+        uid = _station_uid(uid)
         if type(remaining_g) not in (int, float) or not 0 <= remaining_g <= 4500:
             raise ValueError("invalid reviewed remaining weight")
         if intent_digest is not None:
             _receipt_digest(intent_digest)
         fingerprint = station_snapshot_digest([authority, uid, spool_id, expected_digest, float(remaining_g), intent_digest])
+        return self._station_action(device, action_id, authority, fingerprint,
+                                    lambda: self._apply_station_weight(uid, spool_id, expected_digest, remaining_g))
+
+    def _station_action(self, device, action_id, authority, fingerprint, apply):
+        key = _receipt_key(device, action_id)
+        _receipt_digest(authority)
         with self._write():
             self._require_receipts()
             row = self.db.execute(
@@ -674,7 +819,7 @@ class NativeInventory:
             # Never evict receipts to make room: a device can still be recovering one.
             if self.db.execute("SELECT COUNT(*) FROM station_action_receipt").fetchone()[0] >= _RECEIPT_LIMIT:
                 raise InventoryError("station receipt capacity exhausted", status=503)
-            outcome, sid, message = self._apply_station_weight(uid, spool_id, expected_digest, remaining_g)
+            outcome, sid, message = apply()
             self.db.execute(
                 "INSERT INTO station_action_receipt VALUES (?,?,?,?,?,?,?)",
                 (*key, authority, fingerprint, outcome, sid, message))

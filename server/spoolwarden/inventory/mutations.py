@@ -33,6 +33,8 @@ from .spoolman_client import (
     _is_int,
     _is_num,
     _join_line,
+    _line_change,
+    _filament_values,
     _new_filament,
     _now,
     _parent,
@@ -147,31 +149,78 @@ def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict,
         _check_parents(items)                   # before _LOCK: it may wait on the build's live.lock
     result = AddResult(dry=dry)
     with event_sink.held(), _LOCK:
-        try:
-            placed = placement.place([{**it, "_i": i} for i, it in enumerate(items)], _used_locations(sm), rules)
-        except placement.NoFreeContainer as e:        # a set named as the location, every container taken
-            raise ItemsInvalid(str(e), [{"item": e.index, "field": "location", "message": str(e)}]) from None
-        vendors = {v["name"].lower(): v for v in inventory_provider(sm).list_vendors()}
+        placed = _place_items(items, _used_locations(sm), rules)
         products = inventory_provider(sm).list_filaments()
-        fils = {((f.get("vendor") or {}).get("name", "").lower(), f["name"].lower()): f for f in products}
+        vendors, fils = _catalog_index(inventory_provider(sm).list_vendors(), products)
         exact = _duplicate_products(sm, placed, products)
-        # re-check gross against the tare that will really be used (an existing filament's, else the item's)
-        tares = {k: f.get("spool_weight") for k, f in fils.items()}
-        for it in placed:
-            key = (it["vendor"].lower(), it["name"].lower())
-            tares.setdefault(key, it["tare"])
-            product = exact.get(it["_i"])
-            tare = (product.get("spool_weight") if product else tares[key]) or it["tare"]
-            if it.get("gross") is not None and it["gross"] <= tare:
-                msg = (f"{it['vendor']} {it['name']}: gross {it['gross']} g is not above the spool "
-                       f"weight {tare} g used for this filament")
-                raise ItemsInvalid(msg, [{"item": it.get("_i"), "field": "gross", "message": msg}])
+        _check_placed_weights(placed, fils, exact)
         try:
             with event_sink.batch_scope():          # the spool.added events of this request share one batch
                 _write_items(sm, placed, vendors, fils, result, dry, exact)
         except (SpoolmanError, RuntimeError) as e:  # RuntimeError: a written spool did not read back
             raise AddFailed(f"spoolman failed part-way: {e}", result) from e
     return result
+
+
+def _place_items(items, used, rules):
+    try:
+        return placement.place([{**it, "_i": i} for i, it in enumerate(items)], used, rules)
+    except placement.NoFreeContainer as e:
+        raise ItemsInvalid(str(e), [{"item": e.index, "field": "location", "message": str(e)}]) from None
+
+
+def _catalog_index(vendor_records, products):
+    return ({v["name"].lower(): v for v in vendor_records},
+            {((f.get("vendor") or {}).get("name", "").lower(), f["name"].lower()): f for f in products})
+
+
+def _check_placed_weights(placed, fils, exact):
+    # The existing product's tare wins over the recognized label's estimate.
+    tares = {k: f.get("spool_weight") for k, f in fils.items()}
+    for it in placed:
+        key = (it["vendor"].lower(), it["name"].lower())
+        tares.setdefault(key, it["tare"])
+        product = exact.get(it["_i"])
+        tare = (product.get("spool_weight") if product else tares[key]) or it["tare"]
+        if it.get("gross") is not None and it["gross"] <= tare:
+            msg = (f"{it['vendor']} {it['name']}: gross {it['gross']} g is not above the spool "
+                   f"weight {tare} g used for this filament")
+            raise ItemsInvalid(msg, [{"item": it.get("_i"), "field": "gross", "message": msg}])
+
+
+def station_add_plan(catalog, item, rules):
+    """Prepare one reviewed spool from a consistent native catalog snapshot.
+
+    No inventory writes or audit events occur here. The native transaction
+    independently checks the snapshot digest before applying this plan.
+    """
+    if not isinstance(item, dict) or item.get("count") != 1 or type(item.get("sealed")) is not bool:
+        raise ValueError("one reviewed spool is required")
+    _validate([item])
+    _check_parents([item])
+    used = Counter(s["location"] for s in catalog["spools"] if not s.get("archived") and s.get("location"))
+    it, = _place_items([item], used, rules)
+    vendors, fils = _catalog_index(catalog["vendors"], catalog["filaments"])
+    _check_placed_weights([it], fils, {})
+    v = vendors.get(it["vendor"].lower())
+    filament = fils.get((it["vendor"].lower(), it["name"].lower()))
+    if filament is None:
+        vendor = {"id": v["id"]} if v is not None else {"values": {"name": it["vendor"], "empty_spool_weight": it["tare"]}}
+        values = _filament_values(it, {"id": None})
+        values.pop("vendor_id")
+        filament = {"id": None, **values}
+        selection = {"values": values}
+    else:
+        vendor = None
+        change = _line_change(filament, it)
+        selection = {"id": filament["id"]}
+        if change is not None:
+            selection["line"] = change[0]
+    spool = _spool_values(it, filament)
+    spool.pop("filament_id")
+    # Match native storage's actual cap and precision in the reviewed plan.
+    spool["remaining_weight"] = round(min(spool["initial_weight"], spool["remaining_weight"]), 3)
+    return {"vendor": vendor, "filament": selection, "spool": spool, "sealed": it["sealed"]}
 
 
 def _duplicate_products(sm, placed, products) -> dict:
@@ -193,6 +242,17 @@ def _duplicate_products(sm, placed, products) -> dict:
                 item["vendor"].lower(), item["name"].lower()):
             matched[item["_i"]] = product
     return matched
+
+
+def _spool_values(it, filament):
+    tare = filament.get("spool_weight") or it["tare"]
+    remaining = round(it["gross"] - tare, 1) if it.get("gross") is not None else it["net"]
+    comment = " | ".join(x for x in (SEALED_COMMENT if it.get("sealed") is not False else "", it.get("spool_note")) if x)
+    body = {"filament_id": filament["id"], "initial_weight": it["net"], "spool_weight": tare,
+            "remaining_weight": remaining, "location": it["location"], "comment": comment}
+    if it.get("lot"):
+        body["lot_nr"] = it["lot"]
+    return body
 
 
 def _write_items(sm, placed, vendors, fils, result, dry, exact) -> None:
@@ -220,20 +280,15 @@ def _write_items(sm, placed, vendors, fils, result, dry, exact) -> None:
             state = "existing filament"
             if index not in exact:
                 _join_line(sm, f, it, result, dry)
-        tare = f.get("spool_weight") or it["tare"]
-        remaining = round(it["gross"] - tare, 1) if it.get("gross") is not None else it["net"]
+        body = _spool_values(it, f)
+        tare, remaining = body["spool_weight"], body["remaining_weight"]
         opened = it.get("sealed") is False
-        comment = " | ".join(x for x in (SEALED_COMMENT if not opened else "", it.get("spool_note")) if x)
         ids: list[int | None] = []
         for _ in range(it["count"]):
-            body = {"filament_id": f["id"], "initial_weight": it["net"], "spool_weight": tare,
-                    "remaining_weight": remaining, "location": it["location"], "comment": comment}
-            if it.get("lot"):
-                body["lot_nr"] = it["lot"]
             if dry:
                 ids.append(None)
                 continue
-            sid = inventory_provider(sm).create_spool(body)["id"]
+            sid = inventory_provider(sm).create_spool(dict(body))["id"]
             result.spool_ids.append(sid)
             if not ids:
                 result.added.append(it)

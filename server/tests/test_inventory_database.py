@@ -517,3 +517,79 @@ def test_station_receipt_rejects_an_over_capacity_review_without_clamping():
         assert receipt["outcome"] == "rejected"
         assert native.get_spool(9)["remaining_weight"] == 745
         assert native.station_receipt("station-a", "action-1", "a" * 64) == receipt
+
+def _creation_plan():
+    return {"vendor": {"values": {"name": "Maker", "empty_spool_weight": 155}},
+            "filament": {"values": {"name": "Blue", "material": "PLA", "density": 1.24, "diameter": 1.75,
+                                    "weight": 1000, "spool_weight": 155, "comment": "", "extra": {}}},
+            "spool": {"initial_weight": 1000, "spool_weight": 155, "remaining_weight": 600,
+                      "location": "Shelf", "comment": ""},
+            "sealed": False}
+
+
+def test_station_creation_commits_catalog_spool_tag_and_receipt_once(tmp_path):
+    from contextlib import closing
+    from spoolwarden import tags
+    from spoolwarden.inventory_database import station_snapshot_digest, upgrade_station_receipts
+    from spoolwarden.inventory_client import InventoryError
+    path = tmp_path / "create.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+        upgrade_station_receipts(db)
+        inv = NativeInventory(db)
+        args = {"uid": "a:b:c:d", "expected_digest": station_snapshot_digest(inv.station_catalog()),
+                "plan": _creation_plan(), "intent_digest": "b"*64}
+        first = inv.station_create_receipt("station-a", "create-1", "a"*64, **args)
+        assert first["durable"] is True and first["outcome"] == "effects_pending"
+        spool = inv.get_spool(first["spool_id"])
+        assert tags.stored(spool) == "a:b:c:d" and spool["remaining_weight"] == 600
+        assert spool["first_used"] and spool["filament"]["vendor"]["name"] == "Maker"
+        assert len(inv.list_vendors()) == len(inv.list_filaments()) == len(inv.list_spools()) == 1
+        inv.record_usage(first["spool_id"], 10)
+    with closing(sqlite3.connect(path)) as db:
+        inv = NativeInventory(db)
+        assert inv.station_create_receipt("station-a", "create-1", "a"*64, **args) == first
+        assert inv.station_receipt("station-a", "create-1", "a"*64) == first
+        assert inv.get_spool(first["spool_id"])["remaining_weight"] == 590
+        with pytest.raises(InventoryError) as exc:
+            inv.station_create_receipt("station-a", "create-1", "a"*64, **{**args, "intent_digest": "c"*64})
+        assert exc.value.status == 409
+        assert len(inv.list_spools()) == 1
+
+
+def test_station_creation_rolls_back_catalog_and_spool_when_receipt_insert_fails(tmp_path):
+    from contextlib import closing
+    from spoolwarden.inventory_database import station_snapshot_digest, upgrade_station_receipts
+    with closing(sqlite3.connect(tmp_path / "create.db")) as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+        upgrade_station_receipts(db)
+        inv = NativeInventory(db)
+        args = {"uid": "a:b:c:d", "expected_digest": station_snapshot_digest(inv.station_catalog()),
+                "plan": _creation_plan(), "intent_digest": "b"*64}
+        def deny(code, table, *rest):
+            return sqlite3.SQLITE_DENY if code == sqlite3.SQLITE_INSERT and table == "station_action_receipt" else sqlite3.SQLITE_OK
+        db.set_authorizer(deny)
+        with pytest.raises(sqlite3.DatabaseError):
+            inv.station_create_receipt("station-a", "create-1", "a"*64, **args)
+        db.set_authorizer(None)
+        assert inv.list_vendors() == inv.list_filaments() == inv.list_spools() == []
+        assert inv.station_receipt("station-a", "create-1", "a"*64) is None
+        assert inv.station_create_receipt("station-a", "create-1", "a"*64, **args)["outcome"] == "effects_pending"
+
+
+def test_station_catalog_ignores_usage_but_fences_placement_and_archived_tag_conflicts(tmp_path):
+    from contextlib import closing
+    from spoolwarden.inventory_database import station_snapshot_digest
+    with closing(sqlite3.connect(tmp_path / "create.db")) as db:
+        inv = _station_store(db)
+        old = station_snapshot_digest(inv.station_catalog())
+        inv.record_usage(9, 10)
+        assert station_snapshot_digest(inv.station_catalog()) == old
+        inv.update_spool(9, {"location": "Moved"})
+        args = {"uid": "1:2:3:4", "expected_digest": old, "plan": _creation_plan(), "intent_digest": "b"*64}
+        assert inv.station_create_receipt("station-a", "stale", "a"*64, **args)["outcome"] == "rejected"
+        inv.archive_spool(9)
+        args = {**args, "uid": "0a:0b:0c:0d", "expected_digest": station_snapshot_digest(inv.station_catalog())}
+        assert inv.station_create_receipt("station-a", "occupied", "a"*64, **args)["outcome"] == "rejected"
+        assert len(inv.list_spools(archived=True)) == 1
+        assert not inv.list_vendors()

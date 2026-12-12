@@ -416,8 +416,22 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             inventory._require_receipts()
             return JSONResponse({"version": 2, "store": _store_identity(database)},
                                 headers={"Cache-Control": "no-store"})
+        if method == "GET" and operation == ["station-actions", "catalog"]:
+            store = _store_identity(database)
+            catalog = inventory.station_catalog()
+            if store != _store_identity(database):
+                raise InventoryError("inventory store changed", status=409)
+            from .inventory_database import station_snapshot_digest
+            return JSONResponse({"store": store, "catalog": catalog, "digest": station_snapshot_digest(catalog)},
+                                headers={"Cache-Control": "no-store"})
         if method != "POST" or len(operation) != 3:
             raise InventoryError("unsupported station action operation", status=405)
+        if set(body) == {"authority", "store", "uid", "expected_digest", "plan", "intent_digest"}:
+            if body["store"] != _store_identity(database):
+                raise InventoryError("inventory store changed", status=409)
+            result = inventory.station_create_receipt(operation[1], operation[2], body["authority"], uid=body["uid"],
+                         expected_digest=body["expected_digest"], plan=body["plan"], intent_digest=body["intent_digest"])
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
         if set(body) != {"authority", "store", "uid", "spool_id", "expected_digest",
                          "remaining_g", "intent_digest"}:
             raise InventoryError("invalid station action body", status=422)

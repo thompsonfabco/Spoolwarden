@@ -183,6 +183,23 @@ def sealed_by_weight(item: dict, gross: float) -> bool:
     return full > 0 and gross >= full - SEALED_TOLERANCE
 
 
+def prepare_new_item(item, gross):
+    """The same recognized-item and sealed-weight decision for both station transports."""
+    if not isinstance(item, dict):
+        raise FlowError(409, "no_filament", "a new tag needs a recognised spool (item)",
+                        lines("New tag", "show the spool to the camera first"))
+    it = {k: v for k, v in item.items() if k in intake.ITEM_PROPS or k in ("price_per_kg", "price_line", "order")}
+    it["count"] = 1
+    unsure = it.get("sealed_reason") == "unsure" or not isinstance(it.get("sealed"), bool)
+    sealed = sealed_by_weight(it, gross) if unsure else it["sealed"]
+    it["sealed"] = sealed
+    if unsure:
+        it["sealed_reason"] = f"{'full' if sealed else 'partial'} weight {gross:.0f} g (photo unsure)"
+    if not sealed:
+        it["gross"] = gross
+    return it
+
+
 def _returner(sm, rules, returner):
     """The function that sends a spool back: the caller's (the Hub's route, which tells a Klipper printer too), else the
     inventory's (the Hub's record only)."""
@@ -295,18 +312,8 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
                 "display": lines("Saved" if not dry else "Would save", v["name"] or "",
                                  f"{v['remaining_g']:.0f} g left {v['location'] or ''}".strip())}
     item = body.get("item") if body.get("item") is not None else body.get("filament")  # the panel sends "filament"
-    if not isinstance(item, dict):
-        raise FlowError(409, "no_filament", "a new tag needs a recognised spool (item)",
-                        lines("New tag", "show the spool to the camera first"))
-    it = {k: v for k, v in item.items() if k in intake.ITEM_PROPS or k in ("price_per_kg", "price_line", "order")}
-    it["count"] = 1
-    unsure = it.get("sealed_reason") == "unsure" or not isinstance(it.get("sealed"), bool)
-    sealed = sealed_by_weight(it, gross) if unsure else it["sealed"]
-    it["sealed"] = sealed
-    if unsure:
-        it["sealed_reason"] = f"{'full' if sealed else 'partial'} weight {gross:.0f} g (photo unsure)"
-    if not sealed:
-        it["gross"] = gross
+    it = prepare_new_item(item, gross)
+    sealed = it["sealed"]
     try:
         # one inventory lock around the tag check, the add and the link (a sealed spool's link keeps it sealed)
         r = inventory.add_and_link(sm, [it], rules, dry, uid, keep_sealed=sealed)

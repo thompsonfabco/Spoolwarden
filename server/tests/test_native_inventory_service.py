@@ -443,3 +443,35 @@ def test_native_station_action_capability_and_atomic_submit(tmp_path):
         assert remote.post(resource, json=args).status_code == 403
     with TestClient(create_app(path, moonraker_only=True), base_url="http://localhost") as printer:
         assert printer.post(resource, json=args).status_code == 404
+
+def test_native_station_catalog_and_create_are_private_and_atomic(tmp_path):
+    from spoolwarden.inventory_database import upgrade_station_receipts
+
+    path = tmp_path / "inventory.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+        upgrade_station_receipts(db)
+    endpoint = NATIVE_API + "station-actions"
+    with TestClient(create_app(path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        result = local.get(endpoint + "/catalog")
+        assert result.status_code == 200
+        reviewed = result.json()
+        assert reviewed["catalog"] == {"vendors": [], "filaments": [], "spools": []}
+        plan = {"vendor": {"values": {"name": "Maker", "empty_spool_weight": 155}},
+                "filament": {"values": {"name": "Blue", "material": "PLA", "density": 1.24, "diameter": 1.75,
+                                        "weight": 1000, "spool_weight": 155, "comment": "", "extra": {}}},
+                "spool": {"initial_weight": 1000, "spool_weight": 155, "remaining_weight": 600,
+                          "location": "Shelf", "comment": ""}, "sealed": False}
+        args = {"store": reviewed["store"], "authority": "a"*64, "uid": "a:b:c:d",
+                "expected_digest": reviewed["digest"], "intent_digest": "b"*64, "plan": plan}
+        route = endpoint + "/station-a/create-1"
+        assert local.post(route, json={**args, "store": "0"*64}).status_code == 409
+        first = local.post(route, json=args)
+        assert first.status_code == 200, first.text
+        assert first.json()["outcome"] == "effects_pending"
+        assert local.post(route, json=args).json() == first.json()
+        assert len(local.get(NATIVE_API + "spool").json()) == 1
+        assert local.post(route, json={**args, "intent_digest": "c"*64}).status_code == 409
+    with TestClient(create_app(path), base_url="http://localhost", client=("192.0.2.1", 4000)) as remote:
+        assert remote.get(endpoint + "/catalog").status_code == 403
+        assert remote.post(route, json=args).status_code == 403

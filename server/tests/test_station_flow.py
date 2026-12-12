@@ -758,3 +758,30 @@ def test_p4_v2_confirmed_weight_end_to_end_and_lost_reply_recovery(sm, monkeypat
         assert c.post(endpoint, headers=headers, json=action).json() == recovered.json()
         assert len(calls) == 1
         assert _p4_open(c, h, "reboot").json()["projection"]["stage"] == "idle"
+
+@pytest.mark.parametrize("gross,sealed,expected", [(900, False, 745), (1150, True, 1000)])
+def test_station_create_plan_reuses_legacy_sealed_and_weight_rules(gross, sealed, expected):
+    item = station_flow.prepare_new_item({**ITEM, "sealed": sealed}, gross)
+    catalog = {"vendors": [], "filaments": [], "spools": []}
+    rules = {"box_count": 2}
+    plan = inventory_mutations.station_add_plan(catalog, item, rules)
+    assert plan["sealed"] is sealed
+    assert plan["spool"]["remaining_weight"] == expected
+    assert plan["spool"]["spool_weight"] == 155
+    assert plan["filament"]["values"]["name"] == ITEM["name"]
+    assert plan["vendor"]["values"]["name"] == ITEM["vendor"]
+    from spoolwarden import placement
+    assert plan["spool"]["location"] == placement.place([item], {}, rules)[0]["location"]
+
+
+def test_station_create_plan_uses_existing_filament_tare_and_rejects_equal_tare():
+    vendor = {"id": 1, "name": ITEM["vendor"]}
+    filament = {"id": 2, "name": ITEM["name"], "vendor": vendor, "spool_weight": 200,
+                "extra": {"line": '"PETG"'}}
+    catalog = {"vendors": [vendor], "filaments": [filament], "spools": []}
+    item = station_flow.prepare_new_item(ITEM, 900)
+    plan = inventory_mutations.station_add_plan(catalog, item, {"box_count": 2})
+    assert plan["filament"]["id"] == 2 and plan["vendor"] is None
+    assert plan["spool"]["remaining_weight"] == 700
+    with pytest.raises(inventory.ItemsInvalid):
+        inventory_mutations.station_add_plan(catalog, station_flow.prepare_new_item(ITEM, 200), {"box_count": 2})

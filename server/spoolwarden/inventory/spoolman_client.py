@@ -150,18 +150,11 @@ def _join_line(sm: Spoolman | InventoryProvider, f: dict, it: dict, result: AddR
     derived from its name): it was edited in the app (the label read always sends the filament's own line), so
     set the filament's `extra.line` (other extra fields kept) and the filament moves to that line at the next
     grouping. The same line, no line, or no library to derive the filament's line from, writes nothing."""
-    want = it.get("line").strip() if isinstance(it.get("line"), str) else ""
-    if not want:
+    change = _line_change(f, it)
+    if change is None:
         return
+    want, have = change
     vendor = it["vendor"]
-    try:
-        have = lines_mod.product_of({**f, "vendor": {"name": vendor}}, library.load())
-    except Exception:  # noqa: BLE001 - no library: only a set extra.line is known; else the line is unknown
-        have = lines_mod._extra_line(f)
-        if not have:
-            return
-    if lines_mod.line_id_for(vendor, want) == lines_mod.line_id_for(vendor, have):
-        return
     fid = f"F{f['id']} " if f.get("id") is not None else ""
     if dry:
         result.lines.append(f"{fid}{vendor} {it['name']}: would set line to {want} (now {have})")
@@ -172,7 +165,29 @@ def _join_line(sm: Spoolman | InventoryProvider, f: dict, it: dict, result: AddR
     result.lines.append(f"{fid}{vendor} {it['name']}: line set to {want} (was {have})")
 
 
+def _line_change(f, it):
+    """Decide a product-line correction using the Hub's canonical library."""
+    want = it.get("line").strip() if isinstance(it.get("line"), str) else ""
+    if not want:
+        return None
+    vendor = it["vendor"]
+    try:
+        have = lines_mod.product_of({**f, "vendor": {"name": vendor}}, library.load())
+    except Exception:  # noqa: BLE001 - no library: only a set extra.line is known; else the line is unknown
+        have = lines_mod._extra_line(f)
+        if not have:
+            return
+    if lines_mod.line_id_for(vendor, want) == lines_mod.line_id_for(vendor, have):
+        return
+    return want, have
+
+
 def _new_filament(sm: Spoolman | InventoryProvider, it: dict, vendor: dict, dry: bool) -> dict:
+    body = _filament_values(it, vendor)
+    return {"id": None, **body} if dry else inventory_provider(sm).create_filament(body)
+
+
+def _filament_values(it, vendor):
     extra = {k: json.dumps(it[k]) for k in ("nozzle_range", "bed_range") if it.get(k)}
     if isinstance(it.get("line"), str) and it["line"].strip():
         extra["line"] = json.dumps(it["line"].strip())
@@ -187,7 +202,7 @@ def _new_filament(sm: Spoolman | InventoryProvider, it: dict, vendor: dict, dry:
             body[dst] = it[src]
     if it.get("price_per_kg"):
         body["price"] = round(it["price_per_kg"] * it["net"] / 1000, 2)
-    return {"id": None, **body} if dry else inventory_provider(sm).create_filament(body)
+    return body
 
 
 def _read_back(sm: Spoolman | InventoryProvider, sid: int) -> dict:
