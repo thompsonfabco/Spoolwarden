@@ -1148,15 +1148,19 @@ async def _json(request: Request, cap: int | None = None) -> dict:
         raise BadRequest(str(e)) from None
 
 
-_KINDS = {bool: "true or false", float: "a number", str: "text"}
+_KINDS = {bool: "true or false", float: "a number", int: "a whole number", str: "text"}  # what each optional body field kind must be, for the 400 message
 
 
 def _opt(body: dict, key: str, kind: type, default=None):
-    """Optional body field of ``kind`` (bool, float = any JSON number, or str); None/absent gives ``default``."""
+    """Optional body field of ``kind`` (bool, float = any JSON number, int = a whole number, or str); None/absent
+    gives ``default``. A JSON true/false is never taken for a number."""
     v = body.get(key)
     if v is None:
         return default
-    ok = isinstance(v, (int, float)) and not isinstance(v, bool) if kind is float else isinstance(v, kind)
+    if kind is float or kind is int:
+        ok = isinstance(v, (int, float) if kind is float else int) and not isinstance(v, bool)
+    else:
+        ok = isinstance(v, kind)
     if not ok:
         raise BadRequest(f"{key} must be {_KINDS[kind]}", key)
     return v
