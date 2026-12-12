@@ -168,14 +168,40 @@ def dup_rewound(fd: int) -> int:
 
 
 def write_all(fh, data) -> None:
-    """`data` into the open file object `fh`, flushed and synced."""
+    """`data` into the open file object `fh`, flushed and synced. A file object without a descriptor (one in memory) or
+    one the system cannot sync (a pipe or a socket: EINVAL) is only flushed; a sync that fails on a file is raised, since
+    the data may then not be on the disk."""
     fh.write(data)
     fh.flush()
-    if hasattr(fh, "fileno"):
-        try:
-            os.fsync(fh.fileno())
-        except (OSError, ValueError, io.UnsupportedOperation):
-            pass
+    try:
+        fd = fh.fileno()
+    except (AttributeError, ValueError, io.UnsupportedOperation):
+        return
+    try:
+        os.fsync(fd)
+    except OSError as e:
+        if e.errno != errno.EINVAL:
+            raise
+
+
+def sync_folder_fd(dir_fd: int, where="") -> None:
+    """fsync the folder `dir_fd` (a search-only descriptor is opened again for reading), so a new name or a rename in it
+    survives a power cut."""
+    fd = safe_fs.reopen_dir(dir_fd, where)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def sync_file(path: Path) -> None:
+    """fsync the file `path` (opened for reading through its folder's descriptor), so what was written to it is on the
+    disk before it is renamed into place."""
+    fd = open_read(path)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def copy_stream(src, dst, *, hasher=None, limit: int | None = None) -> int:
@@ -392,6 +418,7 @@ def write_file(path: Path, data: bytes, mode: int = 0o600, *, owner_root: bool =
                     os.fchown(fh.fileno(), 0, 0)
                 write_all(fh, data)
             safe_fs.replace(dfd, tmp, path.name, where=path)
+            sync_folder_fd(dfd, path.parent)
         except BaseException:
             try:
                 os.unlink(tmp, dir_fd=dfd)
@@ -800,6 +827,7 @@ def write_atomic(path: Path, data: bytes, mode: int) -> None:
                     os.fchmod(fh.fileno(), mode)
                 write_all(fh, data)
             safe_fs.replace(dfd, tmp, path.name, where=path)
+            sync_folder_fd(dfd, path.parent)
         except BaseException:
             try:
                 os.unlink(tmp, dir_fd=dfd)
