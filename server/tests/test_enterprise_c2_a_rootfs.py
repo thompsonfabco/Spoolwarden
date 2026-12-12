@@ -922,20 +922,43 @@ def test_p1_the_drive_covers_every_enterprise_subcommand_and_helper_op():
     assert cli is not None
 
 
+def _provide_hub_group(monkeypatch):
+    """Use an existing group for real chown calls when the Hub is not installed on the runner."""
+    import grp
+    from spoolwarden import hostlayout
+
+    getgrnam = grp.getgrnam
+    try:
+        getgrnam(hostlayout.HUB_GROUP)
+    except KeyError:
+        group = grp.getgrgid(os.getegid())
+
+        def lookup(name):
+            if name == hostlayout.HUB_GROUP:
+                return group
+            return getgrnam(name)
+
+        monkeypatch.setattr(grp, "getgrnam", lookup)
+
+
 @pytest.mark.parametrize("who", WHO)
 def test_p1_root_commands_and_helper_ops_touch_service_folders_only_through_the_wrappers(kit, pg_store, fake_inventory,
                                                                                          monkeypatch, who):
     """E16: every root CLI subcommand and helper op the tests can drive, with the audit hook armed: no file event on a
     service-writable folder outside safe_fs/nofollow."""
     _root_env(kit, monkeypatch, fake_inventory)
-    if who == "fake-root":
-        _fake_root(monkeypatch)
-    with _armed() as hits:
-        rcs = _drive_root_cli(monkeypatch)
-        ops = _drive_helper_ops()
+    with monkeypatch.context() as drive:
+        if who == "fake-root":
+            _fake_root(drive)
+        else:
+            _provide_hub_group(drive)
+        with _armed() as hits:
+            rcs = _drive_root_cli(drive)
+            ops = _drive_helper_ops()
     assert rcs and ops
     crashed = [(op, status) for op, status in ops if status == 500]   # an op that crashed never reached its write
     assert crashed == [], f"helper ops that answered 500: {crashed}"
+    assert dict(ops)["passphrase_set"] == 200
     assert hits == [], "unanchored file operations under a service folder:\n" + "\n".join(
         f"  {e} {p}  <- {m}" for e, p, m in sorted(set(hits)))
 
@@ -964,8 +987,14 @@ def _drive_apply_and_pairing(kit, monkeypatch) -> list:
     res = kit / "res"
     (res / "avahi").mkdir(parents=True, exist_ok=True)
     (res / "avahi" / "filament-kit.service").write_text("<port>8710</port>\n")
-    monkeypatch.setattr(pwd, "getpwnam", lambda n: _types.SimpleNamespace(pw_uid=NOBODY, pw_gid=NOBODY,
-                                                                           pw_name=n, pw_dir="/nonexistent"))
+    getpwnam = pwd.getpwnam
+
+    def lookup(name):
+        if name in (config.KIT_USER, config.WEB_USER):
+            return _types.SimpleNamespace(pw_uid=NOBODY, pw_gid=NOBODY, pw_name=name, pw_dir="/nonexistent")
+        return getpwnam(name)
+
+    monkeypatch.setattr(pwd, "getpwnam", lookup)
     monkeypatch.setattr(apply_executor, "_can_ask", lambda: False)
     ran: list = []
     ex = apply._Exec(lambda cmd: ran.append(cmd), res, sysroot)
@@ -992,10 +1021,12 @@ def test_p1_modules_apply_steps_and_pairing_touch_service_folders_only_through_t
     """E16 / a-R03: the apply steps and the pairing commands, as root, with the audit hook armed."""
     _root_env(kit, monkeypatch)
     (kit / "state" / "devices.json").write_text('[{"id": "d1", "token_sha256": "' + "0" * 64 + '"}]\n')
-    if who == "fake-root":
-        _fake_root(monkeypatch)
-    with _armed() as hits:
-        out = _drive_apply_and_pairing(kit, monkeypatch)
+    # Restore the runner's account lookups before pg_store tears down its PostgreSQL database.
+    with monkeypatch.context() as drive:
+        if who == "fake-root":
+            _fake_root(drive)
+        with _armed() as hits:
+            out = _drive_apply_and_pairing(kit, drive)
     assert out
     assert hits == [], "unanchored file operations under a service folder:\n" + "\n".join(
         f"  {e} {p}  <- {m}" for e, p, m in sorted(set(hits)))
@@ -1008,17 +1039,17 @@ def test_p1_the_drive_catches_pairing_reading_by_path_as_root(kit, pg_store, mon
     from spoolwarden import pairing
     _root_env(kit, monkeypatch)
     (kit / "state" / "devices.json").write_text('[{"id": "d1", "token_sha256": "' + "0" * 64 + '"}]' + chr(10))
-    _fake_root(monkeypatch)
-
     def by_path(paths):                     # the by-path check, as the root branch switched off would run it
         for p in paths:
             try:
                 os.close(os.open(p, os.O_RDONLY | os.O_NOFOLLOW))
             except FileNotFoundError:
                 pass
-    monkeypatch.setattr(pairing, "_refuse_links", by_path)
-    with _armed() as hits:
-        _drive_apply_and_pairing(kit, monkeypatch)
+    with monkeypatch.context() as drive:
+        _fake_root(drive)
+        drive.setattr(pairing, "_refuse_links", by_path)
+        with _armed() as hits:
+            _drive_apply_and_pairing(kit, drive)
     assert [h for h in hits if h[2].startswith("test_enterprise_c2_a_rootfs.py") and "by_path" in h[2]], hits
 
 
