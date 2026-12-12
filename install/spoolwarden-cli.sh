@@ -113,6 +113,11 @@ fi
 case "${1:-}" in
     backup | restore) run_as_root "$@" ;;
 esac
+# `undo`, `export`, `import` and `report` refuse unless run as root (they reach what the service user cannot), so
+# they run as root; `activity` and `usage` only read and run as the user below.
+case "${1:-}" in
+    undo | export | import | report) run_as_root "$@" ;;
+esac
 # `web passphrase` writes the root-owned passphrase file (and refuses unless root); `web status` reads as the user.
 if [ "${1:-}" = web ] && [ "${2:-}" = passphrase ]; then
     run_as_root "$@"
