@@ -40,6 +40,7 @@ TOKEN_TTL = 600
 MAX_ATTEMPTS = 5
 LAST_SEEN_STALE = 60
 SPENT_KEEP = max(3600, TOKEN_TTL)   # how long a spent code is remembered, to tell "used up" from "never issued"
+CODE_TRIES = 50   # draws made to find a pairing code no live or recently spent pairing has
 _lock = threading.Lock()
 
 
@@ -457,6 +458,16 @@ def _spent_add(spent: list, codes: list, at: float) -> list:
     return spent + [{"hash": _hash(c), "at": at} for c in codes]
 
 
+def _fresh_code(live: list, spent_hashes: set) -> str:
+    """A six-digit code that no live pairing holds and no recent one spent; after CODE_TRIES draws the last one stands
+    (a pairing is never refused for the code's sake)."""
+    for _ in range(CODE_TRIES):
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        if code not in live and _hash(code) not in spent_hashes:
+            break
+    return code
+
+
 def _new_token() -> str:
     return secrets.token_urlsafe(32)
 
@@ -488,7 +499,9 @@ def issue(device_hint: str = "", role: str | None = None, scope: str | None = No
     with _locked():
         now = time.time()
         token = _new_token()
-        code = f"{secrets.randbelow(1_000_000):06d}"
+        pending = _read("pending.json")
+        spent = _spent_read(now)
+        code = _fresh_code([p["code"] for p in pending if p["expires"] > now], {e["hash"] for e in spent})
         expires = now + TOKEN_TTL
         device_id = uuid.uuid4().hex[:12]
 
@@ -507,8 +520,7 @@ def issue(device_hint: str = "", role: str | None = None, scope: str | None = No
         })
         _write("devices.json", devs)
 
-        pending = _read("pending.json")
-        spent = _spent_add(_spent_read(now), [p["code"] for p in pending if p["expires"] <= now], now)
+        spent = _spent_add(spent, [p["code"] for p in pending if p["expires"] <= now], now)
         pending = [p for p in pending if p["expires"] > now]
         _write("spent.json", spent)
         pending.append({"code": code, "device": device_id, "expires": expires, "attempts": 0})
