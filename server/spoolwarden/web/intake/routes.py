@@ -488,13 +488,19 @@ class IntakeRoutesMixin:
 
     async def library_add(self, request: Request):
         b = await self._body(request)
-        return await anyio.to_thread.run_sync(self.kit.post, "/api/library/local/form", b)
+        try:
+            return await anyio.to_thread.run_sync(self.kit.post, "/api/library/local/form", b)
+        except SlotError as e:
+            return self._kit_refusal(e)
 
     async def library_remove(self, request: Request):
         await self._body(request)
-        return await anyio.to_thread.run_sync(
-            self.kit.delete, "/api/library/local/" + quote(request.path_params["id"], safe="")
-        )
+        try:
+            return await anyio.to_thread.run_sync(
+                self.kit.delete, "/api/library/local/" + quote(request.path_params["id"], safe="")
+            )
+        except SlotError as e:
+            return self._kit_refusal(e)
 
     async def presets(self, request: Request):
         return await anyio.to_thread.run_sync(self.tools.preset_status)
