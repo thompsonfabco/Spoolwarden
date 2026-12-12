@@ -221,7 +221,9 @@ def test_a_spools_import_without_rules_uses_the_storage_list(state, monkeypatch)
         seen["rules"] = rules
         return inventory.AddResult(dry=dry)
 
-    monkeypatch.setattr(inventory, "add_spools", add_spools)
+    from spoolwarden.inventory import mutations
+    # the import adds through add_and_link (X0079), which calls add_spools in its own module
+    monkeypatch.setattr(mutations, "add_spools", add_spools)
     csv_io.import_spools(Spoolman("http://127.0.0.1:9"), "vendor,name,material,net\nSUNLU,PLA,PLA,1000\n")
     assert isinstance(seen["rules"], storage.Storage)
 
