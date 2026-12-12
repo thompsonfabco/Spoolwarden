@@ -247,19 +247,34 @@ def _owner_connect_kwargs(database_xml: Path | None = None) -> dict[str, Any]:
     if srv.get("hostaddr"):
         kwargs["hostaddr"] = str(srv["hostaddr"])
 
-    db_creds_dir = config.paths().etc / "enterprise" / "db"
     auth_mode = str(srv.get("auth") or "cert").strip().lower()
     if auth_mode == "cert":
-        kwargs["sslcert"] = str(db_creds_dir / "owner.crt")
-        kwargs["sslkey"] = str(db_creds_dir / "owner.key")
+        kwargs["sslcert"] = _owner_credential(srv, "crt")
+        kwargs["sslkey"] = _owner_credential(srv, "key")
         kwargs["require_auth"] = "none"
     elif auth_mode in ("scram", "scram-sha-256"):
-        kwargs["passfile"] = str(db_creds_dir / "owner.pass")
+        kwargs["passfile"] = _owner_credential(srv, "pass")
         kwargs["require_auth"] = "scram-sha-256"
         kwargs["channel_binding"] = "require"
     else:
         raise RoleCheckError(f"unsupported remote database auth mode {auth_mode!r}")
     return kwargs
+
+
+def _owner_credential(srv: dict[str, Any], suffix: str) -> str:
+    """The owner's remote client credential `owner.<suffix>`, found as every other role's is (conninfo): systemd's
+    CREDENTIALS_DIRECTORY when the file is there, else database.xml's credentials_dir (or its old name cred_dir), else
+    etc/enterprise/db."""
+    from . import conninfo
+
+    cred_dir_env = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    if cred_dir_env:
+        candidate = Path(cred_dir_env) / f"owner.{suffix}"
+        if candidate.exists():
+            return str(candidate)
+    named = str(srv.get("credentials_dir") or srv.get("cred_dir") or "").strip()
+    base = Path(named) if named else conninfo.credentials_dir_path()
+    return str(base / f"owner.{suffix}")
 
 
 def open_owner_connection(
