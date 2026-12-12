@@ -40,6 +40,9 @@ STARTED_STATES = frozenset({
 NO_ATTEMPT_MESSAGE = (
     "The Hub shows no print on this printer that Orca can control. Use the Hub to control it."
 )  # refusal text when the status has no attempt this agent may see (RTA-X0083)
+OLD_HUB_MESSAGE = (
+    "This Hub is too old for Orca to control prints. Update the Hub."
+)  # refusal text when the status has no `attempt` key at all, as a 0.8.1 Hub answers (RTA-X0083)
 NOT_OBSERVED_MESSAGE = (
     "The Hub has not seen this print running yet. Try again in a moment, or use the Hub."
 )  # refusal text when the attempt has no run observation yet (RTA-X0083)
@@ -64,7 +67,9 @@ def _uuid_text(value: object) -> str | None:
 def _control_attempt(snapshot: object) -> tuple[tuple[str, int, str] | None, str]:
     """The (attempt_id, attempt_revision, observation_id) a pause, resume or cancel names, read from the endpoint
     status `attempt` block, or (None, plain refusal text). The block is null when no attempt is active or the
-    caller may not see its project (RTA-X0083)."""
+    caller may not see its project (RTA-X0083); a Hub whose status has no `attempt` key is too old to name it."""
+    if isinstance(snapshot, dict) and "attempt" not in snapshot:
+        return None, OLD_HUB_MESSAGE
     block = snapshot.get("attempt") if isinstance(snapshot, dict) else None
     if not isinstance(block, dict):
         return None, NO_ATTEMPT_MESSAGE
@@ -347,7 +352,8 @@ class SpoolwardenOrcaAgent:
         """Send pause, resume or cancel for the attempt the endpoint status shows, read right before the send: its
         attempt id, current revision and run observation id (RTA-X0083). A job id is not an attempt id; with no
         attempt in the status, or no observation yet, the command is refused here and nothing is sent. A caller that
-        names an attempt (and revision) gets a refusal when the Hub's current attempt is a different one."""
+        names an attempt (and revision) gets a refusal when the Hub's current attempt is a different one. A job id
+        alone cannot be checked: the status `attempt` block names no job yet."""
         with self._lock:
             if self._permission_state != "granted" or self._client is None:
                 return ERR_PERMISSION_DENIED, {"error": self._permission_state}

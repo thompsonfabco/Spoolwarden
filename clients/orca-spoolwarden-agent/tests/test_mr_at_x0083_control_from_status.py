@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from orca_spoolwarden_agent import SpoolwardenOrcaAgent  # noqa: E402
 from orca_spoolwarden_agent.agent import ERR_ATTEMPT_UNKNOWN, ERR_OK, ERR_PERMISSION_DENIED  # noqa: E402
+from orca_spoolwarden_agent import agent as agent_mod  # noqa: E402
 from orca_spoolwarden_agent.client import AgentAuthRefused  # noqa: E402
 from test_orca_agent_contract import _AgentMockHub, _make_ca_and_leaf  # noqa: E402
 
@@ -99,6 +100,52 @@ def test_mr_at_x0083_cancel_of_a_print_that_changed_is_refused(hub_agent, pin):
     rc, res = agent.cancel_print("ep-a", **pin)
     assert rc == ERR_ATTEMPT_UNKNOWN and res["error"] == "attempt_unknown"
     assert hub.commands == []
+
+
+OTHER = "9a3d5c71-2b4e-4f80-8c16-7e5d4b3a2f19"  # a second attempt that replaced the first on the same printer
+
+
+@pytest.mark.parametrize("action", ["pause", "resume", "cancel"])
+@pytest.mark.parametrize("pin", [{"attempt_id": ATTEMPT}, {"attempt_id": ATTEMPT, "job_id": "j-1"},
+                                 {"attempt_id": ATTEMPT.upper(), "attempt_revision": REVISION}])
+def test_mr_at_x0083_a_named_attempt_is_not_swapped_for_the_next_one(hub_agent, action, pin):
+    """D29: the status switches to another attempt; a command naming the first one must not reach the second."""
+    hub, agent = hub_agent
+    hub.status_by_endpoint["ep-a"] = _status(_attempt())
+    assert agent.refresh_status_async("ep-a")
+    agent._queue.join()
+    hub.status_by_endpoint["ep-a"] = _status(_attempt(attempt_id=OTHER, attempt_revision=1, state="paused"
+                                                      if action == "resume" else "running"))
+    rc, res = getattr(agent, f"{action}_print")("ep-a", **pin)
+    assert rc == ERR_ATTEMPT_UNKNOWN and res["error"] == "attempt_unknown"
+    assert res["message"] == agent_mod.ATTEMPT_CHANGED_MESSAGE
+    assert hub.commands == []
+
+
+def test_mr_at_x0083_a_job_id_alone_cannot_be_checked_yet(hub_agent):
+    """The status `attempt` block names no job, so a call that names only a job id acts on the current attempt (D29:
+    do not guess). Needs the server to add `attempt.job_id`; then this case must refuse another job's attempt."""
+    hub, agent = hub_agent
+    hub.status_by_endpoint["ep-a"] = _status(_attempt(attempt_id=OTHER))
+    rc, _ = agent.cancel_print("ep-a", job_id="j-1")
+    assert rc == ERR_OK and hub.commands[-1]["attempt_id"] == OTHER
+
+
+@pytest.mark.parametrize("action", ["pause", "resume", "cancel"])
+def test_mr_at_x0083_a_hub_without_the_attempt_block_is_named_too_old(hub_agent, action):
+    """A 0.8.1 Hub's status has no `attempt` key at all: say the Hub is too old, not that no print is running."""
+    hub, agent = hub_agent
+    hub.status_by_endpoint["ep-a"] = {"state": "printing", "connection_state": "connected"}
+    rc, res = getattr(agent, f"{action}_print")("ep-a")
+    assert rc == ERR_ATTEMPT_UNKNOWN and res["message"] == agent_mod.OLD_HUB_MESSAGE
+    assert hub.commands == []
+
+
+def test_mr_at_x0083_a_null_attempt_still_says_no_print(hub_agent):
+    hub, agent = hub_agent
+    hub.status_by_endpoint["ep-a"] = _status(None)
+    rc, res = agent.cancel_print("ep-a")
+    assert rc == ERR_ATTEMPT_UNKNOWN and res["message"] == agent_mod.NO_ATTEMPT_MESSAGE
 
 
 def test_mr_at_x0083_a_refused_status_read_sends_nothing(hub_agent):
