@@ -445,7 +445,7 @@ def test_users_create_and_roles_upsert_reject_privilege_escalation(enterprise_en
     from spoolwarden.setup_page import Refused
 
     class _FakePage:
-        def guard(self, fn, write=False):
+        def guard(self, fn, write=False, raw=False, body_limit=None):     # as setup_page.app guard
             return fn
 
     route_map = {(method, path): fn for path, fn, method in enterprise_tab.routes(_FakePage())}
