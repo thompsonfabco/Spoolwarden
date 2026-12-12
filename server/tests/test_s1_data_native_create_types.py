@@ -1,0 +1,34 @@
+"""A create on the local inventory route refuses a value of the wrong kind instead of storing it (RTA-X0358)."""
+import sqlite3
+from contextlib import closing
+
+import pytest
+from starlette.testclient import TestClient
+
+from spoolwarden.inventory_database import import_inventory
+from spoolwarden.native_inventory_service import create_app
+
+
+@pytest.fixture
+def client(tmp_path):
+    path = tmp_path / "inventory.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+    with TestClient(create_app(path), base_url="http://localhost") as c:
+        yield c
+
+
+@pytest.mark.parametrize("kind,body", [
+    ("filament", {"name": 5, "density": 1.24, "diameter": 1.75}),
+    ("filament", {"name": "PLA", "density": "heavy", "diameter": 1.75}),
+    ("vendor", {"name": 7}),
+])
+def test_a_wrong_kind_of_value_is_refused_and_nothing_is_stored(client, kind, body):
+    r = client.post(f"/api/v1/{kind}", json=body)
+    assert r.status_code == 422
+    assert client.get(f"/api/v1/{kind}").json() == []
+
+
+def test_a_filament_with_a_name_still_lists(client):
+    assert client.post("/api/v1/filament", json={"name": "PLA", "density": 1.24, "diameter": 1.75}).is_success
+    assert [f["name"] for f in client.get("/api/v1/filament").json()] == ["PLA"]
