@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, config, demo, modules, nofollow, safe_fs
-from ..inventory_database import verify_snapshot
+from ..inventory_database import snapshot_header_version, verify_snapshot
 from .policy import (
     DAILY,
     WEBHOOK_DB,
@@ -23,7 +23,7 @@ from .policy import (
     PREFIX,
     SPOOLMAN_USER,
     SPOOLMAN_DB_FORMAT,
-    NATIVE_DB_FORMAT,
+    NATIVE_DB_FORMATS,
     NATIVE_MEMBER,
     META_DB_FORMAT,
     META_MEMBER,
@@ -90,8 +90,14 @@ class _Writer:
                        size=str(size), mode=_octal(mode), owner=owner, group=group)
 
     def native_inventory(self, src, mtime, mode, owner, group, like=None):
+        # Works for both an online SQLite copy and a member of a nightly tar.
+        try:
+            version = snapshot_header_version(src.read(100))
+            src.seek(0)
+        except (OSError, ValueError) as exc:
+            raise BackupError("the native inventory snapshot header is invalid") from exc
         sha, size = self.stream(NATIVE_MEMBER, src, mtime, 0o600)
-        bio.SubElement(self.root, "inventory", storage=NATIVE_DB_FORMAT, sha256=sha,
+        bio.SubElement(self.root, "inventory", storage=NATIVE_DB_FORMATS[version], sha256=sha,
                        size=str(size), mode="0600", owner=owner, group=group)
 
     def native_meta(self, src, mtime, mode, owner, group, like=None):

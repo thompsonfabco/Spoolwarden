@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import __version__, backup_io as bio, config, modules, release
+from ..inventory_database import snapshot_header_version
 from .policy import (
     CHUNK,
     DAMAGED,
@@ -14,7 +15,7 @@ from .policy import (
     MAX_MANIFEST,
     MAX_TOTAL,
     SPOOLMAN_DB_FORMAT,
-    NATIVE_DB_FORMAT,
+    NATIVE_DB_FORMATS,
     NATIVE_MEMBER,
     META_DB_FORMAT,
     META_MEMBER,
@@ -57,6 +58,7 @@ class Manifest:
     native_inventory: Item | None = None
     meta_inventory: Item | None = None      # the meta file member (field definitions and settings), when there is one
     import_report: object | None = None     # set by the restore for a Spoolman archive: its ImportReport
+    native_version: int | None = None
 
     @property
     def inventory(self) -> Item | None:
@@ -190,7 +192,7 @@ def _collect_special_items(root, m: Manifest, expected: set[str]) -> None:
     if databases:
         sp = databases[0]
         native = sp.tag == "inventory"
-        if ((native and sp.get("storage") != NATIVE_DB_FORMAT)
+        if ((native and sp.get("storage") not in NATIVE_DB_FORMATS.values())
                 or (not native and sp.get("storage", SPOOLMAN_DB_FORMAT) != SPOOLMAN_DB_FORMAT)):
             raise BackupError("this version cannot restore the declared inventory database format")
         item = Item(
@@ -201,6 +203,7 @@ def _collect_special_items(root, m: Manifest, expected: set[str]) -> None:
             raise BackupError("the manifest has a bad hash or size")
         if native:
             m.native_inventory = item
+            m.native_version = next(v for v, fmt in NATIVE_DB_FORMATS.items() if fmt == sp.get("storage"))
             expected |= {NATIVE_MEMBER}
         else:
             m.spoolman = item
@@ -246,6 +249,13 @@ def _verify_member_hashes(zf, m: Manifest) -> None:
         try:
             with bio.member(zf, name) as src:
                 while chunk := src.read(CHUNK):
+                    if n == 0 and it is m.native_inventory:
+                        try:
+                            actual = snapshot_header_version(chunk)
+                        except ValueError as exc:
+                            raise BackupError("invalid native inventory snapshot header") from exc
+                        if actual != m.native_version:
+                            raise BackupError("native inventory snapshot does not match the declared format")
                     n += len(chunk)
                     if n > it.size:
                         break

@@ -72,7 +72,7 @@ def _drill(zf, manifest, target, coverage):
             if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                 raise BackupError("the isolated inventory database failed its consistency check")
             if coverage == "native":
-                verify_snapshot(db)
+                verify_snapshot(db, expected_version=manifest.native_version)
     if manifest.enterprise_db:
         copy("enterprise/spoolwarden.dump", target / "enterprise.dump")
     return copied

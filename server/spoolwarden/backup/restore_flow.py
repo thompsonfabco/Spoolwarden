@@ -522,7 +522,7 @@ def _prepare_and_verify_restore(
             with bio.open_zip(work_zip) as zf:
                 bio.extract_member(zf, NATIVE_MEMBER, image)
             with closing(bio.sqlite_ro(image)) as db:
-                verify_snapshot(db)
+                verify_snapshot(db, expected_version=m.native_version)
         except (OSError, ValueError, bio.SqliteError) as exc:
             why = f"the native inventory snapshot could not be verified ({exc})"
     if not why and m.enterprise_db is not None and "enterprise" in _modules_here():

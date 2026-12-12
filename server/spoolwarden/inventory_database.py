@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import secrets
@@ -16,12 +17,44 @@ from .inventory_client import InventoryError
 from .spoolman import SpoolmanError
 
 
-def verify_snapshot(db):
+# Version 1 remains the default for imports and new installations. Version 2 is
+# explicitly enabled only after the station transaction and recovery rollout.
+RECEIPT_VERSION = 2
+RECEIPT_TABLE = (
+    "CREATE TABLE station_action_receipt("
+    "device TEXT NOT NULL, action_id TEXT NOT NULL, authority TEXT NOT NULL, "
+    "request_sha256 TEXT NOT NULL, outcome TEXT NOT NULL "
+    "CHECK(outcome IN ('effects_pending','rejected')), spool_id INTEGER, "
+    "message TEXT NOT NULL, PRIMARY KEY(device,action_id), "
+    "CHECK((outcome='rejected' AND spool_id IS NULL) OR "
+    "(outcome='effects_pending' AND spool_id IS NOT NULL AND spool_id>0)))"
+)
+_RECEIPT_COLUMNS = ("device", "action_id", "authority", "request_sha256", "outcome", "spool_id", "message")
+_RECEIPT_LIMIT = 100_000
+
+
+def snapshot_header_version(header):
+    """SQLite user_version from a complete database header, not an archive label."""
+    if len(header) < 100 or header[:16] != b"SQLite format 3\x00":
+        raise ValueError("invalid native inventory header")
+    version = int.from_bytes(header[60:64], "big")
+    if version not in (1, RECEIPT_VERSION):
+        raise ValueError("unsupported native inventory version")
+    return version
+
+
+def verify_snapshot(db, *, expected_version=None):
     db.execute("PRAGMA trusted_schema=OFF")
     tables = {"vendor": ("id", "payload"), "filament": ("id", "vendor_id", "payload"),
               "spool": ("id", "filament_id", "payload")}
-    if db.execute("PRAGMA user_version").fetchone() != (1,):
-        raise ValueError("unsupported native inventory version")
+    version, = db.execute("PRAGMA user_version").fetchone()
+    if version not in (1, RECEIPT_VERSION) or (expected_version is not None and version != expected_version):
+        raise ValueError("unsupported or mismatched native inventory version")
+    if version == RECEIPT_VERSION:
+        tables["station_action_receipt"] = _RECEIPT_COLUMNS
+        definition = db.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name='station_action_receipt'").fetchone()
+        if definition != (RECEIPT_TABLE,):
+            raise ValueError("unexpected station receipt constraints")
     schema = set(db.execute("SELECT type,name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'"))
     if schema != {("table", name) for name in tables}:
         raise ValueError("unexpected native inventory schema")
@@ -31,6 +64,55 @@ def verify_snapshot(db):
             raise ValueError("unexpected inventory columns")
     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or db.execute("PRAGMA foreign_key_check").fetchone():
         raise ValueError("inventory database failed integrity checks")
+
+
+def upgrade_station_receipts(db):
+    """Explicit, additive migration. Never run as part of normal open or import.
+
+    The caller must hold the maintenance fence and retain a pre-migration
+    backup before enabling this schema on a real installation.
+    """
+    if db.in_transaction:
+        raise ValueError("receipt migration requires its own transaction")
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        verify_snapshot(db)
+        if db.execute("PRAGMA user_version").fetchone() == (1,):
+            db.execute(RECEIPT_TABLE)
+            db.execute(f"PRAGMA user_version={RECEIPT_VERSION}")
+        verify_snapshot(db, expected_version=RECEIPT_VERSION)
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def station_snapshot_digest(spool):
+    """Compare the reviewed record with the record inside the inventory write lock."""
+    return hashlib.sha256(json.dumps(spool, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=True, allow_nan=False).encode()).hexdigest()
+
+
+def _receipt_key(device, action_id):
+    if (not isinstance(device, str) or not 1 <= len(device) <= 128
+            or not re.fullmatch(r"[A-Za-z0-9_.:-]+", device)
+            or not isinstance(action_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", action_id)):
+        raise ValueError("invalid station action identity")
+    return device, action_id
+
+
+def _receipt_digest(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise ValueError("invalid station action digest")
+    return value
+
+
+def _receipt_view(action_id, row):
+    outcome, spool_id, message = row
+    result = {"action_id": action_id, "durable": True, "outcome": outcome, "message": message}
+    if spool_id is not None:
+        result["spool_id"] = spool_id
+    return result
 
 
 # SQLite sidecar suffixes that must not exist beside a store about to be created.
@@ -109,7 +191,7 @@ def create_empty(path: Path) -> None:
 
 def is_empty(db: sqlite3.Connection) -> bool:
     """True when a v1 store holds no vendor, filament or spool. ValueError when the schema is not v1."""
-    verify_snapshot(db)
+    verify_snapshot(db, expected_version=1)
     return not any(db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in ("vendor", "filament", "spool"))
 
 
@@ -179,7 +261,7 @@ def verify_import(db: sqlite3.Connection, *, vendors, filaments, spools):
         raise ValueError("inventory verification requires its own transaction")
     db.execute("BEGIN")
     try:
-        verify_snapshot(db)
+        verify_snapshot(db, expected_version=1)
         for table, parent, rows in (("vendor", None, vendors), ("filament", "vendor", filaments),
                                     ("spool", "filament", spools)):
             expected = sorted((_record(row, parent, required=table == "spool") for row in rows),
@@ -369,7 +451,7 @@ class NativeInventory:
     """Semantic inventory operations on a dedicated, caller-owned connection."""
 
     def __init__(self, db, *, compat=False):
-        if db.in_transaction or db.execute("PRAGMA user_version").fetchone()[0] != 1:
+        if db.in_transaction or db.execute("PRAGMA user_version").fetchone()[0] not in (1, RECEIPT_VERSION):
             raise ValueError("expected a migrated inventory database")
         db.execute("PRAGMA foreign_keys=ON")
         self.db = db
@@ -540,6 +622,75 @@ class NativeInventory:
             assignments = ",".join(col + "=?" for col in columns)
             self.db.execute(f"UPDATE {kind} SET {assignments} WHERE id=?", (*values, key))
         return self._get(kind, key)
+
+    def _require_receipts(self):
+        if self.db.execute("PRAGMA user_version").fetchone() != (RECEIPT_VERSION,):
+            raise InventoryError("station receipts are not provisioned", status=503)
+
+    def station_receipt(self, device, action_id):
+        """Read a committed result for its authenticated owner; absence is not rejection."""
+        key = _receipt_key(device, action_id)
+        self._require_receipts()
+        row = self.db.execute(
+            "SELECT outcome,spool_id,message FROM station_action_receipt WHERE device=? AND action_id=?",
+            key).fetchone()
+        return None if row is None else _receipt_view(action_id, row)
+
+    def station_weight_receipt(self, device, action_id, authority, *, uid, spool_id,
+                               expected_digest, remaining_g):
+        """Atomic compare-and-set for an existing spool's reviewed remaining weight.
+
+        Only an authorized Hub domain caller may supply the canonical dry-run
+        weight and expected record. Not exposed to station or compatibility HTTP.
+        Follow-up audit/notification effects are deliberately not claimed complete.
+        """
+        from . import tags
+
+        key = _receipt_key(device, action_id)
+        _receipt_digest(authority)
+        _receipt_digest(expected_digest)
+        _id(spool_id)
+        if not isinstance(uid, str) or len(uid) > 29:
+            raise ValueError("invalid station tag")
+        uid = tags.normalize_uid(uid)
+        if len(uid.split(":")) not in (4, 7, 10):
+            raise ValueError("invalid station tag length")
+        if type(remaining_g) not in (int, float) or not 0 <= remaining_g <= 4500:
+            raise ValueError("invalid reviewed remaining weight")
+        fingerprint = station_snapshot_digest([authority, uid, spool_id, expected_digest, float(remaining_g)])
+        with self._write():
+            self._require_receipts()
+            row = self.db.execute(
+                "SELECT request_sha256,outcome,spool_id,message FROM station_action_receipt "
+                "WHERE device=? AND action_id=?", key).fetchone()
+            if row is not None:
+                if row[0] != fingerprint:
+                    raise InventoryError("station action payload changed", status=409)
+                return _receipt_view(action_id, row[1:])
+            # Never evict receipts to make room: a device can still be recovering one.
+            if self.db.execute("SELECT COUNT(*) FROM station_action_receipt").fetchone()[0] >= _RECEIPT_LIMIT:
+                raise InventoryError("station receipt capacity exhausted", status=503)
+            outcome, sid, message = self._apply_station_weight(uid, spool_id, expected_digest, remaining_g)
+            self.db.execute(
+                "INSERT INTO station_action_receipt VALUES (?,?,?,?,?,?,?)",
+                (*key, authority, fingerprint, outcome, sid, message))
+            return _receipt_view(action_id, (outcome, sid, message))
+
+    def _apply_station_weight(self, uid, spool_id, expected_digest, remaining_g):
+        # All reads and the write use the same BEGIN IMMEDIATE transaction.
+        try:
+            linked = self.nfc_identity(uid)
+        except InventoryError as exc:
+            if exc.status in (404, 409):
+                return "rejected", None, "Tag association changed. Scan again."
+            raise
+        if linked["id"] != spool_id:
+            return "rejected", None, "Tag association changed. Scan again."
+        spool = self.get_spool(spool_id)
+        if spool.get("archived") or station_snapshot_digest(spool) != expected_digest:
+            return "rejected", None, "Inventory changed. Review the spool again."
+        self._save("spool", {"remaining_weight": remaining_g}, spool_id)
+        return "effects_pending", spool_id, "Weight saved; follow-up pending."
 
     def create_vendor(self, body):
         with self._write():

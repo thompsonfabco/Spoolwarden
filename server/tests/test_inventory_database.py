@@ -392,3 +392,115 @@ def test_compat_creation_stamps_registration_and_copies_the_empty_spool_weight()
         import_inventory(db, vendors=[], filaments=[], spools=[])
         plain = NativeInventory(db)
         assert "registered" not in plain.create_vendor({"name": "V"})                 # the internal service is unchanged
+
+# V2 is an explicit feature migration, not a change to the default v1 store.
+def _station_store(db):
+    from spoolwarden.inventory_database import upgrade_station_receipts
+    import_inventory(db, vendors=[], filaments=[{"id": 2, "weight": 1000, "spool_weight": 155}],
+                     spools=[{"id": 9, "filament_id": 2, "remaining_weight": 745, "initial_weight": 1000,
+                              "extra": {"nfc_id": json.dumps("a:b:c:d")}}])
+    upgrade_station_receipts(db)
+    return NativeInventory(db)
+
+
+def test_explicit_station_receipt_migration_preserves_inventory_and_is_repeatable(tmp_path):
+    from contextlib import closing
+    from spoolwarden.inventory_database import upgrade_station_receipts, verify_snapshot, is_empty
+    path = tmp_path / "receipt.db"
+    with closing(sqlite3.connect(path)) as db:
+        native = _station_store(db)
+        before = native.get_spool(9)
+        upgrade_station_receipts(db)
+        assert NativeInventory(db).get_spool(9) == before
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        verify_snapshot(db, expected_version=2)
+        with pytest.raises(ValueError):
+            verify_snapshot(db, expected_version=1)
+        with pytest.raises(ValueError):
+            is_empty(db)
+        with pytest.raises(ValueError, match="empty"):
+            import_inventory(db, vendors=[], filaments=[], spools=[])
+    with pytest.raises(ValueError, match="unsupported"):
+        v077_accepts(path)
+
+
+def test_station_weight_and_receipt_commit_once_and_survive_reopen(tmp_path):
+    from contextlib import closing
+    from spoolwarden.inventory_database import station_snapshot_digest
+    from spoolwarden.inventory_client import InventoryError
+    path = tmp_path / "receipt.db"
+    with closing(sqlite3.connect(path)) as db:
+        native = _station_store(db)
+        args = {"uid": "a:b:c:d", "spool_id": 9,
+                "expected_digest": station_snapshot_digest(native.get_spool(9)), "remaining_g": 600}
+        first = native.station_weight_receipt("station-a", "action-1", "a" * 64, **args)
+        assert first == {"action_id": "action-1", "durable": True, "outcome": "effects_pending",
+                         "spool_id": 9, "message": "Weight saved; follow-up pending."}
+        assert native.get_spool(9)["remaining_weight"] == 600
+        native.record_usage(9, 10)
+    with closing(sqlite3.connect(path)) as db:
+        native = NativeInventory(db)
+        assert native.station_receipt("station-a", "action-1") == first
+        assert native.station_receipt("station-b", "action-1") is None
+        assert native.station_weight_receipt("station-a", "action-1", "a" * 64, **args) == first
+        assert native.get_spool(9)["remaining_weight"] == 590
+        with pytest.raises(InventoryError) as exc:
+            native.station_weight_receipt("station-a", "action-1", "a" * 64, **{**args, "remaining_g": 500})
+        assert exc.value.status == 409
+        refused = native.station_weight_receipt("station-b", "action-1", "a" * 64, **args)
+        assert refused["outcome"] == "rejected" and refused["durable"] is True
+        assert native.get_spool(9)["remaining_weight"] == 590
+
+
+def test_station_receipt_failure_rolls_back_the_actual_spool_write(tmp_path):
+    from contextlib import closing
+    from spoolwarden.inventory_database import station_snapshot_digest
+    with closing(sqlite3.connect(tmp_path / "receipt.db")) as db:
+        native = _station_store(db)
+        args = {"uid": "a:b:c:d", "spool_id": 9,
+                "expected_digest": station_snapshot_digest(native.get_spool(9)), "remaining_g": 600}
+        def deny_insert(code, table, *rest):
+            return sqlite3.SQLITE_DENY if code == sqlite3.SQLITE_INSERT and table == "station_action_receipt" else sqlite3.SQLITE_OK
+        db.set_authorizer(deny_insert)
+        with pytest.raises(sqlite3.DatabaseError):
+            native.station_weight_receipt("station-a", "action-1", "a" * 64, **args)
+        db.set_authorizer(None)
+        assert native.get_spool(9)["remaining_weight"] == 745
+        assert native.station_receipt("station-a", "action-1") is None
+        assert native.station_weight_receipt("station-a", "action-1", "a" * 64, **args)["spool_id"] == 9
+
+
+def test_concurrent_duplicate_station_actions_share_one_receipt(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from spoolwarden.inventory_database import station_snapshot_digest
+    path = tmp_path / "receipt.db"
+    with closing(sqlite3.connect(path)) as db:
+        native = _station_store(db)
+        args = {"uid": "a:b:c:d", "spool_id": 9,
+                "expected_digest": station_snapshot_digest(native.get_spool(9)), "remaining_g": 600}
+    def submit(_):
+        with closing(sqlite3.connect(path, timeout=10)) as db:
+            return NativeInventory(db).station_weight_receipt("station-a", "action-1", "a" * 64, **args)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        replies = list(pool.map(submit, range(8)))
+    assert all(r == replies[0] and r["outcome"] == "effects_pending" for r in replies)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM station_action_receipt").fetchone() == (1,)
+        assert NativeInventory(db).get_spool(9)["remaining_weight"] == 600
+
+
+def test_station_action_receipts_follow_the_sqlite_snapshot(tmp_path):
+    from contextlib import closing
+    from spoolwarden.inventory_database import station_snapshot_digest, verify_snapshot, snapshot_header_version
+    path, image = tmp_path / "receipt.db", tmp_path / "image.db"
+    with closing(sqlite3.connect(path)) as db, closing(sqlite3.connect(image)) as dst:
+        native = _station_store(db)
+        native.station_weight_receipt("station-a", "action-1", "a" * 64, uid="a:b:c:d", spool_id=9,
+                                      expected_digest=station_snapshot_digest(native.get_spool(9)), remaining_g=600)
+        db.backup(dst)
+        verify_snapshot(dst, expected_version=2)
+        assert NativeInventory(dst).station_receipt("station-a", "action-1")["spool_id"] == 9
+        assert NativeInventory(dst).get_spool(9)["remaining_weight"] == 600
+    with image.open("rb") as fh:
+        assert snapshot_header_version(fh.read(100)) == 2

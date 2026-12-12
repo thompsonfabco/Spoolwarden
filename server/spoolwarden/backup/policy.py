@@ -14,6 +14,7 @@ log = logging.getLogger(__name__)
 FORMAT = "1"
 SPOOLMAN_DB_FORMAT = "spoolman-sqlite"
 NATIVE_DB_FORMAT = "spoolwarden-sqlite-v1"
+NATIVE_DB_FORMATS = {1: NATIVE_DB_FORMAT, 2: "spoolwarden-sqlite-v2"}
 NATIVE_MEMBER = "inventory/native.db"
 META_DB_FORMAT = "spoolwarden-meta-v1"  # storage format id of the meta file member (field definitions and settings)
 META_MEMBER = "inventory/meta.db"  # where the meta file sits in an archive
