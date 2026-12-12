@@ -1539,7 +1539,7 @@ def test_f105_every_secret_check_reserves_its_try_in_the_same_function_before_it
     none themselves (the engine's own functions are checked in the test above)."""
     files = [*[f"api/{p.name}" for p in sorted((PKG / "api").glob("*.py"))],
              *[f"setup_page/{p.name}" for p in sorted((PKG / "setup_page").glob("*.py"))],
-             *[f"setup_console/{p.name}" for p in (PKG / "setup_console").glob("*.py")],
+             *[p.relative_to(PKG).as_posix() for p in sorted((PKG / "setup_console").rglob("*.py"))],
              *[f"web/{p.name}" for p in (PKG / "web").glob("*.py")],
              *[f"web/intake/{p.name}" for p in sorted((PKG / "web" / "intake").glob("*.py"))]]
     total, bad = 0, []

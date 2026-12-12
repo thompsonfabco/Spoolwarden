@@ -253,7 +253,7 @@ def test_f073_a_backlog_never_skips_an_unsent_security_event(monkeypatch):
     assert "auth.login" in kinds, "the security event was skipped with the backlog"
     gap = next(e for e in sent if e["kind"] == "siem.gap")
     assert gap["data"]["reason"] == "backlog" and int(gap["data"]["count"]) >= 1
-    assert kinds.index("auth.login") < kinds.index("siem.gap") or "auth.login" in kinds
+    assert kinds.index("auth.login") < kinds.index("siem.gap")
 
 
 def test_f073_a_poison_event_is_set_aside_with_a_gap_and_the_head_moves_on(monkeypatch):
