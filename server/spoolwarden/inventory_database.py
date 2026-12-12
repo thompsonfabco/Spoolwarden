@@ -689,7 +689,16 @@ class NativeInventory:
         spool = self.get_spool(spool_id)
         if spool.get("archived") or station_snapshot_digest(spool) != expected_digest:
             return "rejected", None, "Inventory changed. Review the spool again."
-        self._save("spool", {"remaining_weight": remaining_g}, spool_id)
+        # The reviewed patch must already have the domain's cap and precision.
+        # Do not silently commit a different value and present it as reviewed.
+        initial = spool.get("initial_weight")
+        if initial is None:
+            initial = spool["filament"].get("weight") or 1000
+        if type(initial) not in (int, float) or not math.isfinite(initial) or not 0 <= remaining_g <= initial:
+            return "rejected", None, "Reviewed weight exceeds spool capacity."
+        final = self._save("spool", {"remaining_weight": remaining_g}, spool_id)
+        if final["remaining_weight"] != remaining_g:
+            raise InventoryError("reviewed weight changed during storage", status=409)
         return "effects_pending", spool_id, "Weight saved; follow-up pending."
 
     def create_vendor(self, body):

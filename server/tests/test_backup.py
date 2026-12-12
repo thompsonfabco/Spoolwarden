@@ -1109,3 +1109,43 @@ def test_whole_hub_restore_rotates_active_anchor_before_services(kit, monkeypatc
     assert backup.restore(archive, yes=True, run=run) == 0
     fresh = admission_anchor.read()
     assert fresh is not None and fresh != old and start_values == [fresh]
+
+@pytest.mark.parametrize("nightly", [False, True])
+def test_receipt_schema_archive_roundtrip_and_manifest_version(kit, nightly):
+    from spoolwarden.inventory_database import NativeInventory, station_snapshot_digest, upgrade_station_receipts
+
+    path = kit / "native" / "inventory.db"
+    with closing(sqlite3.connect(path)) as db:
+        upgrade_station_receipts(db)
+        inv = NativeInventory(db)
+        inv.update_spool(1, {"extra": {"nfc_id": json.dumps("a:b:c:d")}})
+        receipt = inv.station_weight_receipt("station-a", "action-1", "a" * 64,
+            uid="a:b:c:d", spool_id=1, expected_digest=station_snapshot_digest(inv.get_spool(1)),
+            remaining_g=600)
+        assert receipt["outcome"] == "effects_pending"
+    if nightly:
+        scratch = kit / "scratch"
+        scratch.mkdir()
+        tar = kit / "2026-11-09.tar.gz"
+        tar.touch(mode=0o600)
+        backup.archive.nightly_tar(tar, scratch)
+        archive = kit / "receipt-nightly.zip"
+        with archive.open("wb") as out:
+            backup.from_daily(tar, out)
+    else:
+        archive = backup.create()
+    assert backup.verify(archive).native_version == 2
+    with zipfile.ZipFile(archive) as zf:
+        assert b'storage="spoolwarden-sqlite-v2"' in zf.read("manifest.xml")
+    wrong = kit / "wrong-version.zip"
+    _rewrite(archive, wrong, lambda n, data: data.replace(b'spoolwarden-sqlite-v2', b'spoolwarden-sqlite-v1')
+             if n == "manifest.xml" else data)
+    with pytest.raises(backup.BackupError, match="declared format"):
+        backup.verify(wrong)
+    with closing(sqlite3.connect(path)) as db:
+        NativeInventory(db).record_usage(1, 25)
+    assert backup.restore(archive, yes=True, run=Runner()) == 0
+    with closing(sqlite3.connect(path)) as db:
+        inv = NativeInventory(db)
+        assert inv.get_spool(1)["remaining_weight"] == 600
+        assert inv.station_receipt("station-a", "action-1") == receipt

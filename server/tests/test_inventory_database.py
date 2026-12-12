@@ -504,3 +504,15 @@ def test_station_action_receipts_follow_the_sqlite_snapshot(tmp_path):
         assert NativeInventory(dst).get_spool(9)["remaining_weight"] == 600
     with image.open("rb") as fh:
         assert snapshot_header_version(fh.read(100)) == 2
+
+def test_station_receipt_rejects_an_over_capacity_review_without_clamping():
+    from contextlib import closing
+    from spoolwarden.inventory_database import station_snapshot_digest
+    with closing(sqlite3.connect(":memory:")) as db:
+        native = _station_store(db)
+        receipt = native.station_weight_receipt("station-a", "action-1", "a" * 64,
+            uid="a:b:c:d", spool_id=9, expected_digest=station_snapshot_digest(native.get_spool(9)),
+            remaining_g=1001)
+        assert receipt["outcome"] == "rejected"
+        assert native.get_spool(9)["remaining_weight"] == 745
+        assert native.station_receipt("station-a", "action-1") == receipt

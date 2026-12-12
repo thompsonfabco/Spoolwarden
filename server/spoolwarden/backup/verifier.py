@@ -246,16 +246,12 @@ def _verify_member_hashes(zf, m: Manifest) -> None:
         else:
             name = f"files/{it.root}/{it.path}"
         h, n = hashlib.sha256(), 0
+        header = None
         try:
             with bio.member(zf, name) as src:
                 while chunk := src.read(CHUNK):
                     if n == 0 and it is m.native_inventory:
-                        try:
-                            actual = snapshot_header_version(chunk)
-                        except ValueError as exc:
-                            raise BackupError("invalid native inventory snapshot header") from exc
-                        if actual != m.native_version:
-                            raise BackupError("native inventory snapshot does not match the declared format")
+                        header = chunk[:100]
                     n += len(chunk)
                     if n > it.size:
                         break
@@ -264,6 +260,13 @@ def _verify_member_hashes(zf, m: Manifest) -> None:
             n = -1
         if n != it.size or h.hexdigest() != it.sha256:
             raise BackupError(f"a file in the backup is damaged or changed ({it.root or 'spoolman'}/{it.path})")
+        if it is m.native_inventory:
+            try:
+                actual = snapshot_header_version(header or b"")
+            except ValueError as exc:
+                raise BackupError("invalid native inventory snapshot header") from exc
+            if actual != m.native_version:
+                raise BackupError("native inventory snapshot does not match the declared format")
 
 
 def verify(path: Path, *, with_host_files: bool = False) -> Manifest:
