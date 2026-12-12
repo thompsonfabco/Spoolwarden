@@ -4,7 +4,7 @@ import subprocess
 import pytest
 
 from spoolwarden import config, hubport, modules
-from spoolwarden.apply import executor as apply_executor
+from spoolwarden.apply import executor as apply_executor, systemd_units
 
 OLD_ADVERT = "<port>8710</port> old advert"      # what the advert file held before the change
 
@@ -13,21 +13,20 @@ OLD_ADVERT = "<port>8710</port> old advert"      # what the advert file held bef
 def env(tmp_path, monkeypatch):
     for name in ("etc", "state", "opt", "bk", "root"):
         (tmp_path / name).mkdir()
-    monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
-    monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
-    monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "bk"))
-    monkeypatch.setenv("FK_OPT", str(tmp_path / "opt"))
-    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("SPOOLWARDEN_BACKUPS", str(tmp_path / "bk"))
+    monkeypatch.setenv("SPOOLWARDEN_OPT", str(tmp_path / "opt"))
     monkeypatch.setattr(apply_executor.shutil, "which", lambda name: None)       # no ufw note
     cfg = config.load()
     modules.native_settings(cfg)
     cfg["port"] = 8710
-    cfg["modules"] = {n: n in ("server", "spoolman") for n in modules.MODULES}
+    cfg["modules"] = {n: n in ("server",) for n in modules.MODULES}
     config.save(cfg)
     res = tmp_path / "opt" / "resources" / "avahi"
     res.mkdir(parents=True)
     (res / "filament-kit.service").write_text("<port>8710</port>")
-    advert = tmp_path / "root" / "etc/avahi/services/filament-kit.service"
+    advert = tmp_path / "root" / systemd_units.AVAHI_FILE.lstrip("/")
     advert.parent.mkdir(parents=True)
     advert.write_text(OLD_ADVERT)
     return tmp_path
@@ -50,7 +49,7 @@ def test_x0362_a_restart_that_fails_puts_the_port_and_the_files_back(env):
     assert "not changed" in str(e.value)
     assert config.load()["port"] == 8710
     assert not (env / "root" / hubport.HUB_DROPIN.lstrip("/")).exists()
-    assert (env / "root" / "etc/avahi/services/filament-kit.service").read_text() == OLD_ADVERT
+    assert (env / "root" / systemd_units.AVAHI_FILE.lstrip("/")).read_text() == OLD_ADVERT
     # the Hub is brought up again on the old port: daemon-reload, then a second restart
     assert ran.count(["systemctl", "restart", hubport.HUB_UNIT]) == 2
 
@@ -64,7 +63,7 @@ def test_x0362_a_failure_before_the_restart_leaves_nothing_changed(env):
         hubport.change_port("443", run=run, root=env / "root", state=_states)
     assert config.load()["port"] == 8710
     assert not (env / "root" / hubport.HUB_DROPIN.lstrip("/")).exists()
-    assert (env / "root" / "etc/avahi/services/filament-kit.service").read_text() == OLD_ADVERT
+    assert (env / "root" / systemd_units.AVAHI_FILE.lstrip("/")).read_text() == OLD_ADVERT
 
 
 def test_x0362_a_good_change_still_goes_through(env):
