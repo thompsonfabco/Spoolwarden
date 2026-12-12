@@ -150,10 +150,7 @@ BUILTIN_PROVIDERS: tuple[AuthenticatorProvider, ...] = (
 def register_builtins() -> tuple[AuthenticatorProvider, ...]:
     """Idempotently register all 7 built-in providers in `enterprise.auth.registry`."""
     for provider in BUILTIN_PROVIDERS:
-        try:
-            registry.get(provider.id)
-        except KeyError:
-            registry.register(provider)
+        registry.register_if_absent(provider)
     return BUILTIN_PROVIDERS
 
 

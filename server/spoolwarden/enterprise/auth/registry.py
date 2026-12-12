@@ -8,18 +8,33 @@ from .types import AccountRef, AuthenticatorProvider, ClientContext, FactorRole
 
 _LOCK = threading.RLock()
 _PROVIDERS: dict[str, AuthenticatorProvider] = {}
-_BUILTINS_LOADED = False
+_BUILTINS_LOADED = False  # the built-in load has started (it may still run: see _BUILTINS_DONE)
+_BUILTINS_DONE = threading.Event()  # set once the built-in providers are registered (or their import failed)
+_BUILTINS_LOADER: int | None = None  # the thread that is registering the built-in providers, while it does
 
 
-def register(provider: AuthenticatorProvider) -> None:
-    """Register an AuthenticatorProvider by its unique id."""
+def _provider_id(provider: AuthenticatorProvider) -> str:
     if not isinstance(provider, AuthenticatorProvider):
         raise TypeError(f"Expected AuthenticatorProvider, got {type(provider).__name__}")
     pid = str(getattr(provider, "id", "") or "").strip()
     if not pid:
         raise ValueError("Provider id must be a non-empty string")
+    return pid
+
+
+def register(provider: AuthenticatorProvider) -> None:
+    """Register an AuthenticatorProvider by its unique id."""
+    pid = _provider_id(provider)
     with _LOCK:
         _PROVIDERS[pid] = provider
+
+
+def register_if_absent(provider: AuthenticatorProvider) -> None:
+    """Register a provider unless one with its id is already in; never waits for the built-in load (the built-in
+    registration itself calls it, possibly while another thread waits for that load)."""
+    pid = _provider_id(provider)
+    with _LOCK:
+        _PROVIDERS.setdefault(pid, provider)
 
 
 def unregister(provider_id: str) -> None:
@@ -29,12 +44,20 @@ def unregister(provider_id: str) -> None:
 
 
 def ensure_builtins_loaded() -> None:
-    """Lazily import built-in providers once on first lookup."""
-    global _BUILTINS_LOADED
+    """Lazily import built-in providers once on first lookup. Another thread that looks up while the first one is
+    still registering them waits until they are all in; the registering thread's own lookups do not wait."""
+    global _BUILTINS_LOADED, _BUILTINS_LOADER
+    me = threading.get_ident()
     with _LOCK:
         if _BUILTINS_LOADED:
-            return
-        _BUILTINS_LOADED = True
+            if _BUILTINS_DONE.is_set() or _BUILTINS_LOADER == me:
+                return
+            loader = False
+        else:
+            _BUILTINS_LOADED, _BUILTINS_LOADER, loader = True, me, True
+    if not loader:
+        _BUILTINS_DONE.wait()
+        return
     try:
         from . import providers as _providers  # noqa: F401
 
@@ -43,6 +66,10 @@ def ensure_builtins_loaded() -> None:
             register_fn()
     except ImportError:
         pass
+    finally:
+        with _LOCK:
+            _BUILTINS_LOADER = None
+        _BUILTINS_DONE.set()
 
 
 def get(provider_id: str) -> AuthenticatorProvider:
@@ -98,7 +125,12 @@ def sign_in_method(provider: AuthenticatorProvider) -> str:
 
 def reset_for_tests(*, mark_loaded: bool = False) -> None:
     """Reset registry state for unit tests."""
-    global _BUILTINS_LOADED
+    global _BUILTINS_LOADED, _BUILTINS_LOADER
     with _LOCK:
         _PROVIDERS.clear()
         _BUILTINS_LOADED = bool(mark_loaded)
+        _BUILTINS_LOADER = None
+        if mark_loaded:
+            _BUILTINS_DONE.set()
+        else:
+            _BUILTINS_DONE.clear()
