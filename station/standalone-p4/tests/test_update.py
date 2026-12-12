@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import sign_update as signer
+import pairing_header
 
 
 PROFILE = "sw-ota-v1|crowpanel-p4-5-v1|spoolwarden_cp5|unstable|esp32p4|100|199|standard"
@@ -50,8 +51,9 @@ class UpdateTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         lib = Path(tmp.name) / "policy.so"
+        pairing_header.generate(lib.parent / "pairing_formats.h")
         subprocess.run(
-            ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
+            ["cc", "-I", tmp.name, "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
              "update_policy.c", "net_policy.c", "-lcrypto", "-o", str(lib)],
             cwd=ROOT / "main", check=True
         )

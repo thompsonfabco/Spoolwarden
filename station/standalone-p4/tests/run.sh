@@ -2,9 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build-host
+python3 tools/pairing_header.py build-host/pairing_formats.h
 json=managed_components/espressif__cjson/cJSON
 lv=managed_components/lvgl__lvgl
-opts=(-std=gnu11 -Wall -Wextra -Werror -Imain "-I$json")
+opts=(-std=gnu11 -Wall -Wextra -Werror -Imain -Ibuild-host "-I$json")
 if [[ "${SANITIZE:-0}" == 1 ]]; then
     opts+=(-g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie)
 fi

@@ -36,7 +36,7 @@ Reference inputs are the Elecrow `ESP32-P4 Display 5.0 inch V1.0.sch` drawing (S
 
 ## Reproduce the builds
 
-Use a clean Linux shell from this directory in a complete Spoolwarden checkout. The reader includes the existing `../panel/lib/panel_core/src/pn532.h` codec. Install Git, GCC, CMake, Ninja, Flex, Bison, gperf, Python 3.12, Python venv support and the OpenSSL, libffi and libusb development packages. Use a fresh location for the SDK.
+Use a clean Linux shell from this directory in a complete Spoolwarden checkout. The reader includes the existing `../panel/lib/panel_core/src/pn532.h` codec. Install Git, GCC, CMake, Ninja, Flex, Bison, gperf, Python 3.12, Python venv support and the OpenSSL, libffi and libusb development packages. The build extracts both pairing format strings from the Hub source in this checkout. It checks their argument order without importing the server or installing server dependencies. Use a fresh location for the SDK.
 
 ```bash
 export IDF_PATH="$HOME/sdk/esp-idf-crowpanel"

@@ -6,8 +6,8 @@
 int main(void)
 {
     net_origin_t o = {0};
-    assert(net_parse_origin("https://192.168.0.10:7912/", &o));
-    assert(!strcmp(o.host, "192.168.0.10") && o.port == 7912);
+    assert(net_parse_origin("https://192.168.0.10:8443/", &o));
+    assert(!strcmp(o.host, "192.168.0.10") && o.port == 8443);
     assert(net_parse_origin("local-hub.lan", &o) && o.port == 443);
     const char *bad[] = {
         "", "https://", "http://hub", "hub:65536", "hub:0", "hub:", "a?b", "hub/user",

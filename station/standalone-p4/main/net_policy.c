@@ -1,5 +1,6 @@
 // Spoolwarden station_requests.py v2. No time, radio or controller state needed.
 #include "net_policy.h"
+#include "pairing_formats.h"
 #include <stdio.h>
 #include <string.h>
 #ifdef ESP_PLATFORM
@@ -97,7 +98,7 @@ bool net_commitment(const char *secret, char commitment[65])
     if (!net_hex64(secret)) return false;
     char buf[112];
     uint8_t digest[32];
-    int n = snprintf(buf, sizeof(buf), "filament-kit station pairing commit\n%s", secret);
+    int n = snprintf(buf, sizeof(buf), WS_COMMIT_FORMAT, secret);
     bool ok = n > 0 && (size_t)n < sizeof(buf) && net_hash(buf, n, digest);
     net_erase(buf, sizeof(buf));
     if (ok) net_hex(digest, commitment);
@@ -111,7 +112,7 @@ bool net_code(const uint8_t pin[32], const char *secret, const char *nonce, char
     char fp[65], buf[256];
     uint8_t digest[32];
     net_hex(pin, fp);
-    int n = snprintf(buf, sizeof(buf), "filament-kit station pairing v2\n%s\n%s\n%s", fp, secret, nonce);
+    int n = snprintf(buf, sizeof(buf), WS_CODE_FORMAT, fp, secret, nonce);
     bool ok = n > 0 && (size_t)n < sizeof(buf) && net_hash(buf, n, digest);
     net_erase(buf, sizeof(buf));
     if (!ok) return false;
