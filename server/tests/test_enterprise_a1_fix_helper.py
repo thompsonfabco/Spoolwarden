@@ -43,8 +43,9 @@ def test_a1_12_a_key_short_of_a_floor_gets_step_up_unavailable_from_the_kit_api(
     def unpair():
         return client.delete("/api/pair", headers={"Authorization": f"Bearer {key}"})
 
+    # the route runs when the key is not stopped: a key is no paired device, so it answers 409 (X0243's truthful reply)
     r = unpair()                                                 # exempt (the default): the route runs
-    assert r.status_code == 200, r.text
+    assert r.status_code == 409 and r.json()["error"] == "not_a_paired_device", r.text
     _policy(step_up={"service_accounts_exempt": False}, sessions_={"admin_min_aal": 2})
     r = unpair()
     assert r.status_code == 403, r.text
@@ -53,7 +54,7 @@ def test_a1_12_a_key_short_of_a_floor_gets_step_up_unavailable_from_the_kit_api(
     assert body["options"] == [] and body["required_aal"] == 2, body
     assert r.headers.get("cache-control") == "no-store"
     _policy(sessions_={"admin_min_aal": 1})                      # no floor above 1: not short
-    assert unpair().status_code == 200
+    assert unpair().status_code == 409
 
 
 # ---------------------------------------------------------------- A1-17: a floorless re-check needs an approval
