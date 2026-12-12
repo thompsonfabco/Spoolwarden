@@ -646,6 +646,8 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         "/intake/api/hub", "/intake/api/health", "/setup/api/overview",
     ):
         return ("spools.inventory", RO)
+    if clean_path == "/setup/api/inventory/restore-preview":
+        return ("system.backups", need)       # the import report of a pending backup belongs to the restore
     if clean_path.startswith("/setup/api/inventory/") and need == RO:
         return ("spools.inventory", RO)       # the inventory screens' reads; their writes keep the settings fallback
     if upper_method == "POST" and _PAGE_VENDOR_RENAME.fullmatch(clean_path):
