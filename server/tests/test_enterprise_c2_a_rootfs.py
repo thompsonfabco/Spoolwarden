@@ -19,7 +19,6 @@ import sqlite3
 import stat
 import sys
 import threading
-import types
 from pathlib import Path
 
 import enterprise_seal
@@ -70,8 +69,9 @@ def _fake_root(monkeypatch) -> list:
     import pwd
     calls: list = []
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(pwd, "getpwnam", lambda n: types.SimpleNamespace(pw_uid=KIT_UID))
-    monkeypatch.setattr(grp, "getgrnam", lambda n: types.SimpleNamespace(gr_gid=KIT_UID))
+    # real records, read by name and by index (shutil.chown indexes them), for the kit user and group
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: pwd.struct_passwd((n, "x", KIT_UID, KIT_UID, "", "/", "/bin/false")))
+    monkeypatch.setattr(grp, "getgrnam", lambda n: grp.struct_group((n, "x", KIT_UID, [])))
     real_chmod, real_fchmod = os.chmod, os.fchmod
 
     def chown(p, u, g, *, dir_fd=None, follow_symlinks=True):
@@ -934,6 +934,8 @@ def test_p1_root_commands_and_helper_ops_touch_service_folders_only_through_the_
         rcs = _drive_root_cli(monkeypatch)
         ops = _drive_helper_ops()
     assert rcs and ops
+    crashed = [(op, status) for op, status in ops if status == 500]   # an op that crashed never reached its write
+    assert crashed == [], f"helper ops that answered 500: {crashed}"
     assert hits == [], "unanchored file operations under a service folder:\n" + "\n".join(
         f"  {e} {p}  <- {m}" for e, p, m in sorted(set(hits)))
 
