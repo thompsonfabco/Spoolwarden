@@ -9,7 +9,8 @@ from spoolwarden import config
 from spoolwarden.enterprise import siem
 from spoolwarden.setup_page import Refused, SetupPage
 
-STATE = {"module": True, "policy": {"siem": {"syslog_host": "203.0.113.20"}}}   # the audit state before the change
+STATE = {"module": True, "policy": {"toggles": {"siem_forwarding": True}, "siem": {"syslog_host": "203.0.113.20"}}}   # before the change
+AFTER_OFF = {"module": False, "policy": {}}   # the audit state once the switch-off is saved
 
 
 class _Page:
@@ -29,33 +30,45 @@ class _Page:
         return None
 
 
-def _switch(page, monkeypatch, name="enterprise", on=False):
-    notices = []   # the states the page handed to the notice
-    monkeypatch.setattr(siem, "audit_state", lambda cfg=None: STATE)
-    monkeypatch.setattr(siem, "notice_module_switched_off", lambda before: notices.append(before))
+def _switch(page, monkeypatch, *, saved, name="enterprise", on=False):
+    """Run the page's module call; `saved`: the audit state after the helper (the module off means the save went in).
+    Returns the notices that were given (the real notice function decides)."""
+    from spoolwarden.enterprise.siem import pump
+    monkeypatch.setattr(siem, "audit_state", lambda cfg=None: STATE)                              # taken before
+    monkeypatch.setattr(pump, "audit_state", lambda cfg=None: AFTER_OFF if saved else STATE)      # read by the notice
+    given = []   # (setting, target) of each notice
+    monkeypatch.setattr(pump, "notice", lambda setting, state, changes, **kw: given.append((setting, kw["to"])) or {})
     try:
         asyncio.run(SetupPage.module(page, SimpleNamespace(), {"name": name, "on": on, "code": "123456"}))
     except Refused:
         pass
-    return notices
+    return given
 
 
 def test_a_refused_disable_gives_no_notice(monkeypatch):
     page = _Page(Refused(403, "setup code is wrong"))
-    assert _switch(page, monkeypatch) == []
+    assert _switch(page, monkeypatch, saved=False) == []
     assert page.helper_calls and page.helper_calls[0]["op"] == "module"
 
 
 def test_an_unchanged_disable_gives_no_notice(monkeypatch):
-    assert _switch(_Page({"changed": False, "notes": []}), monkeypatch) == []
+    assert _switch(_Page({"changed": False, "notes": []}), monkeypatch, saved=False) == []
 
 
 def test_an_accepted_disable_gives_one_notice_after_the_helper(monkeypatch):
-    assert _switch(_Page({"changed": True, "notes": []}), monkeypatch) == [STATE]
+    got = _switch(_Page({"changed": True, "notes": []}), monkeypatch, saved=True)
+    assert got == [("enterprise_module", {"syslog_host": "203.0.113.20"})]
+
+
+def test_a_saved_disable_whose_apply_job_fails_still_gives_one_notice(monkeypatch):
+    """The helper saved the change, then answered 500 because the apply job did not start."""
+    page = _Page(Refused(500, "saved, but the apply did not start; run at the Hub: sudo spoolwarden features apply"))
+    got = _switch(page, monkeypatch, saved=True)
+    assert got == [("enterprise_module", {"syslog_host": "203.0.113.20"})]
 
 
 def test_another_module_gives_no_notice(monkeypatch):
-    assert _switch(_Page({"changed": True, "notes": []}), monkeypatch, name="web") == []
+    assert _switch(_Page({"changed": True, "notes": []}), monkeypatch, saved=True, name="web") == []
 
 
 def test_the_helper_marks_the_switch_off_so_its_save_gives_no_notice(monkeypatch):
