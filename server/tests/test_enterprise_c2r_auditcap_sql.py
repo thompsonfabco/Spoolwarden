@@ -16,16 +16,6 @@ from spoolwarden.enterprise.store.errors import RoleCheckError
 APPEND = "SELECT api.event_append(NULL, %s, %s, %s, %s, %s, NULL, '{}'::text[], '{}'::text[], NULL)"
 
 
-@pytest.fixture(autouse=True)
-def _lead_columns(pg_role_conn):
-    """The two 0001_base.sql columns and the sw_api column grant this build relies on, added here when the database
-    was made without them (they are listed for the lead; a database made with them is left as it is)."""
-    with pg_role_conn("postgres", autocommit=True) as su:
-        su.execute("ALTER TABLE audit.condition ADD COLUMN IF NOT EXISTS raised_by name NOT NULL DEFAULT session_user")
-        su.execute("ALTER TABLE audit.chain_head ADD COLUMN IF NOT EXISTS last_stored_at timestamptz")
-        su.execute("GRANT SELECT (key, raised_by) ON audit.condition TO sw_api")
-
-
 def _append(conn, kind: str, *, cond: tuple[str, str] | None = None, severity: str = "warn") -> int:
     with conn.transaction():
         with conn.cursor() as cur:

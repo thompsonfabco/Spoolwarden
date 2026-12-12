@@ -28,16 +28,6 @@ CODE = "24681357"
 DUMP_SHA = "ab" * 32
 
 
-@pytest.fixture(autouse=True)
-def _lead_columns(pg_role_conn):
-    """The two 0001_base.sql columns and the sw_api column grant this build relies on, added here when the database
-    was made without them (they are listed for the lead; a database made with them is left as it is)."""
-    with pg_role_conn("postgres", autocommit=True) as su:
-        su.execute("ALTER TABLE audit.condition ADD COLUMN IF NOT EXISTS raised_by name NOT NULL DEFAULT session_user")
-        su.execute("ALTER TABLE audit.chain_head ADD COLUMN IF NOT EXISTS last_stored_at timestamptz")
-        su.execute("GRANT SELECT (key, raised_by) ON audit.condition TO sw_api")
-
-
 @pytest.fixture
 def ent(pg_store, tmp_path, monkeypatch):
     """Enterprise on over the test database, the helper reached in-process, a baseline policy saved."""
