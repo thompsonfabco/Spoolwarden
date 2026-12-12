@@ -552,8 +552,14 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         _write_enterprise_key_dropins(ex, False)
         _write_enterprise_db_dropins(ex, on=False)
         if info is not None:
-            # an `auto` cluster starts with postgresql.service at boot; `manual` keeps the kept cluster down
-            cluster.set_start_conf(info.major, "manual", root=ex.root)
+            # an `auto` cluster starts with postgresql.service at boot; `manual` keeps the kept cluster down. The
+            # folder is postgres's: a refused or failed write is a warning, and the rest of the apply goes on
+            try:
+                cluster.set_start_conf(info.major, "manual", root=ex.root)
+            except OSError as e:
+                print(f"warning: {cluster.start_conf_path(info.major, root=ex.root)} was not set to manual, so the "
+                      f"Enterprise cluster may still start at boot ({type(e).__name__}: {e}); make it a plain file "
+                      f"and {_AGAIN}")
         return
 
     print("\n==> Enterprise database")

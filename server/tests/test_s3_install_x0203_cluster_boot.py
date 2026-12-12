@@ -7,6 +7,7 @@ cluster and not postgresql.service as a whole is touched."""
 from __future__ import annotations
 
 import os
+import subprocess
 
 import pytest
 from test_enterprise_pg_apply import INSTALL, FakeRunner
@@ -83,3 +84,66 @@ def test_x0203_a_linked_start_conf_is_replaced_not_followed(root, tmp_path):
 def test_x0203_a_cluster_without_a_config_folder_is_left_alone(root):
     apply.execute([Action("enterprise_db", "off")], run=FakeRunner(lsclusters=[ONLINE]), resources=INSTALL, root=root)
     assert not _start_conf(root).exists()
+
+
+class _StartFails(FakeRunner):
+    """A cluster that cannot start: `systemctl start|restart` of it fails."""
+
+    def __call__(self, cmd, **kw):
+        if cmd[:2] in (["systemctl", "start"], ["systemctl", "restart"]):
+            self.calls.append(list(cmd))
+            raise subprocess.CalledProcessError(1, cmd)
+        return super().__call__(cmd, **kw)
+
+
+def _off_then_reload(root, runner):
+    apply.execute([Action("enterprise_db", "off"), Action("daemon_reload")], run=runner, resources=INSTALL, root=root)
+    assert ["systemctl", "daemon-reload"] in runner.calls      # the apply went on past the cluster step
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs descriptors")
+def test_x0203_off_with_a_folder_planted_at_start_conf_warns_and_goes_on(root, capsys):
+    planted = _start_conf(root)
+    planted.mkdir(parents=True)
+    _off_then_reload(root, FakeRunner(lsclusters=[ONLINE]))
+    assert planted.is_dir()
+    out = capsys.readouterr().out
+    assert "warning:" in out and str(planted) in out and "modules apply" in out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symbolic links and descriptors")
+def test_x0203_off_with_a_linked_cluster_folder_warns_and_writes_nothing_through_it(root, tmp_path, capsys):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "start.conf").write_text("auto\n", encoding="utf-8")
+    folder = _start_conf(root).parent
+    folder.parent.mkdir(parents=True)
+    folder.symlink_to(elsewhere, target_is_directory=True)
+    _off_then_reload(root, FakeRunner(lsclusters=[DOWN]))
+    assert (elsewhere / "start.conf").read_text(encoding="utf-8") == "auto\n"
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["start.conf"]
+    out = capsys.readouterr().out
+    assert "warning:" in out and str(_start_conf(root)) in out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs descriptors")
+def test_x0203_on_with_a_folder_at_start_conf_warns_when_the_cluster_starts(root, monkeypatch, capsys):
+    _start_conf(root).mkdir(parents=True)
+    monkeypatch.setattr(cluster, "run_bootstrap", lambda port, **kw: None)
+    monkeypatch.setattr(cluster, "migrate_and_import_events", lambda **kw: (4, 0))
+    runner = FakeRunner(lsclusters=[DOWN], has_group=True)
+    apply.execute([Action("enterprise_db", "on")], run=runner, resources=INSTALL, root=root)
+    assert any(c[:2] == ["systemctl", v] and c[2] == "postgresql@16-spoolwarden.service"
+               for c in runner.calls for v in ("start", "restart"))
+    out = capsys.readouterr().out
+    assert "warning:" in out and str(_start_conf(root)) in out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs descriptors")
+def test_x0203_on_still_fails_when_the_cluster_cannot_start(root, monkeypatch):
+    _start_conf(root).mkdir(parents=True)
+    monkeypatch.setattr(cluster, "run_bootstrap", lambda port, **kw: None)
+    monkeypatch.setattr(cluster, "migrate_and_import_events", lambda **kw: (4, 0))
+    with pytest.raises(apply.ApplyError):
+        apply.execute([Action("enterprise_db", "on")], run=_StartFails(lsclusters=[DOWN], has_group=True),
+                      resources=INSTALL, root=root)

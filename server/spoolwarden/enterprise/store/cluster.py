@@ -231,6 +231,10 @@ def marker_path(major: int, *, root: Path = Path("/"), name: str = CLUSTER_NAME)
     return cluster_etc_dir(major, root=root, name=name) / MARKER_NAME
 
 
+def start_conf_path(major: int, *, root: Path = Path("/")) -> Path:
+    return cluster_etc_dir(major, root=root) / START_CONF_NAME
+
+
 def database_xml_path() -> Path:
     return config.paths().etc / "enterprise" / "database.xml"
 
@@ -826,7 +830,7 @@ def set_start_conf(major: int, mode: str, *, root: Path = Path("/")) -> bool:
     alone; the next daemon-reload or boot runs the generator."""
     if mode not in ("auto", "manual"):
         raise ValueError(f"start.conf mode {mode!r}")
-    path = cluster_etc_dir(major, root=root) / START_CONF_NAME
+    path = start_conf_path(major, root=root)
     data = START_CONF_TEXT.format(mode=mode).encode("utf-8")
     if not safe_fs.supported():                 # a dev machine (Windows): no service user to race
         if not path.parent.is_dir() or (path.is_file() and _start_mode(path.read_bytes()) == mode):
@@ -1024,8 +1028,14 @@ def provision_local_cluster(
     )
     changed = changed or cfg_changed
 
-    # Enterprise off set it to `manual`; on starts it at boot again (the plan's daemon-reload reruns the generator)
-    set_start_conf(major, "auto", root=root)
+    # Enterprise off set it to `manual`; on starts it at boot again (the plan's daemon-reload reruns the generator).
+    # The folder is postgres's: a failed write is a warning; the start below still fails when the cluster cannot start
+    try:
+        set_start_conf(major, "auto", root=root)
+    except OSError as e:
+        print(f"warning: {start_conf_path(major, root=root)} was not set to auto, so the Enterprise cluster may not "
+              f"start at boot ({type(e).__name__}: {e}); make it a plain file and run "
+              f"`sudo spoolwarden modules apply` again")
     unit = cluster_unit(major)
     _call_run(run, ["systemctl", "enable", unit], check=True)
     if initial or cfg_changed:
