@@ -143,6 +143,7 @@ async def read(page, request, body):
 _JOB_PERMISSIONS: dict[str, str] = {   # job name -> the Enterprise function key its role needs
     "backup": "system.backups",
     "restore": "system.backups",
+    "restore_host_files": "system.backups",
     "update": "system.updates",
     "rollback": "system.updates",
     "report": "system.logs",
