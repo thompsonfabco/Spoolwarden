@@ -196,8 +196,13 @@ def sync_folder_fd(dir_fd: int, where="") -> None:
 
 def sync_file(path: Path) -> None:
     """fsync the file `path` (opened for reading through its folder's descriptor), so what was written to it is on the
-    disk before it is renamed into place."""
-    fd = open_read(path)
+    disk before it is renamed into place. Where there is no folder descriptor (Windows) the file is opened for writing
+    instead: Windows flushes only a descriptor with write access and answers EBADF for a read-only one."""
+    with _folder(path) as dfd:
+        if dfd is None:
+            fd = os.open(path, os.O_RDWR | BINARY)
+        else:
+            fd = open_read_at(dfd, Path(path).name, path)
     try:
         os.fsync(fd)
     finally:
