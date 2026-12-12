@@ -658,11 +658,12 @@ class SetupPage:
                 return denied
         body: dict = {}
         token: str | None = None
-        if request.method in _MUTATING_METHODS:
-            if not self._origin_ok(request):
-                return JSONResponse({"error": "bad origin"}, 403)
-            body = {"code": request.headers.get("x-setup-code", "")} if raw else await self._body(request, limit=body_limit)
-        if multiuser and user is not None:
+        if request.method in _MUTATING_METHODS and not self._origin_ok(request):
+            return JSONResponse({"error": "bad origin"}, 403)
+        signed_in = multiuser and user is not None
+        if signed_in:
+            # a signed-in caller's role is checked before the body is read, so a large body (the SAML metadata) is
+            # read only for a caller who may send it; the setup code paths below need the body for the code
             denied = await self._authorize_multiuser_user(
                 request, user, principal,
                 path=path, rbac_on=rbac_on, write=write,
@@ -670,7 +671,11 @@ class SetupPage:
             )
             if denied is not None:
                 return denied
-        elif multiuser and not is_auth_route and not is_state_get:
+        if request.method in _MUTATING_METHODS:
+            body = {"code": request.headers.get("x-setup-code", "")} if raw else await self._body(request, limit=body_limit)
+        if signed_in:
+            return body, token, user
+        if multiuser and not is_auth_route and not is_state_get:
             if not code_fallback:
                 return JSONResponse({"error": "login_required", "login_required": True}, 401)
             if request.method in _MUTATING_METHODS and write:
