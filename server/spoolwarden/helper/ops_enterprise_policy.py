@@ -274,7 +274,6 @@ def _ldap_fresh_bind_password(req: dict, cur: dict, new_pol: dict, *, has_ldap_p
 
 def _prepare_policy_update(req: dict) -> tuple[dict, dict, dict, dict, str, bool]:
     from spoolwarden.enterprise import policy, siem
-    from spoolwarden.enterprise.policy import evaluator
     try:
         updates = siem.policy_updates(req)
     except siem.SectionError as e:
@@ -293,6 +292,16 @@ def _prepare_policy_update(req: dict) -> tuple[dict, dict, dict, dict, str, bool
         cur, all_users = _pg_load_policy(rtx), _repos().users.list_users(rtx)
         has_ldap_pw = bool(_repos().secrets.get_config_secret(rtx, "ldap_bind_pw"))
     mtls_before = bool((cur.get("toggles") or {}).get("mtls_enabled"))
+    norm_pol, new_pol, fresh_pw = _merge_validated(req, updates, pol_req, cur, all_users, has_ldap_pw)
+    return updates, cur, norm_pol, new_pol, fresh_pw, mtls_before
+
+
+def _merge_validated(req: dict, updates: dict, pol_req: dict, cur: dict, all_users: list, has_ldap_pw: bool):
+    """The request's sections laid over `cur`, checked and normalized: (norm_pol, new_pol, fresh bind password). The
+    one place a change is merged: `_enterprise_policy_set` runs it again over the stored policy when another change
+    landed between its first read and its write lock, so a section nobody asked to change is never put back."""
+    from spoolwarden.enterprise import policy, siem
+    from spoolwarden.enterprise.policy import evaluator
     new_pol = siem.merged_policy(cur, updates)
     for src_t in (pol_req.get("toggles"), req.get("toggles")):
         if isinstance(src_t, dict) and "admins_local_only" in src_t:
@@ -310,7 +319,7 @@ def _prepare_policy_update(req: dict) -> tuple[dict, dict, dict, dict, str, bool
         _helper_event("enterprise.policy_changed", {"type": "hub"},
                       {"setting": ",".join(sorted(updates)), "state": "refused", "changes": str(e)[:300]}, _caller_actor())
         raise Refused(400, str(e)) from e
-    return updates, cur, norm_pol, new_pol, fresh_pw, mtls_before
+    return norm_pol, new_pol, fresh_pw
 
 
 def _enterprise_policy_set(req: dict) -> dict:
@@ -323,6 +332,14 @@ def _enterprise_policy_set(req: dict) -> dict:
         _repos().users.lock_active_builtin_admins(tx)
         locked_users = [_user_rec_dict(u) for u in _repos().users.list_users(tx, include_inactive=False)]
         locked_cur = _pg_load_policy(tx)
+        if locked_cur != cur:
+            # another change landed after the first read: merge over what is stored now, not over the stale copy
+            pol_req = req.get("policy") if isinstance(req.get("policy"), dict) else {}
+            has_ldap_pw = bool(_repos().secrets.get_config_secret(tx, "ldap_bind_pw"))
+            norm_pol, _, fresh_bind_pw = _merge_validated(
+                req, updates, pol_req, locked_cur, _repos().users.list_users(tx), has_ldap_pw)
+            cur = locked_cur
+            mtls_before = bool((cur.get("toggles") or {}).get("mtls_enabled"))
         if break_glass.is_active():
             stored_on = {k for k in policy.BREAK_GLASS_OVERLAY_KEYS if (locked_cur.get("toggles") or {}).get(k)}
             overlaid = [k for k in policy.BREAK_GLASS_OVERLAY_KEYS if k in stored_on and not norm_pol["toggles"].get(k)]
