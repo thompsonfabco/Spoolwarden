@@ -603,9 +603,8 @@ def test_provider_lockout_through_the_engine(env, monkeypatch, provider_id):
         assert counted() == 0 and attempt(True).state == "COMPLETE", provider_id
         return
     assert counted() >= 3, (provider_id, counted())
-    if provider_id != "totp":           # the right TOTP code was spent above; a second use is refused as a replay
-        after = attempt(True)
-        assert after.state == "REFUSED" and after.http_status in (401, 429), (provider_id, after)
+    after = attempt(True)
+    assert after.state == "REFUSED" and after.http_status in (401, 429), (provider_id, after)
 
 
 # ---------------------------------------------------------------------------
