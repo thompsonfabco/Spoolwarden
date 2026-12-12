@@ -472,7 +472,7 @@ def _write_root(st: Storage, f: Path, keep_unreadable: bool) -> None:
     set aside and renamed through its descriptor (safe_fs), so no link or hard link the service user put in its
     folders is followed. A link at storage.xml is refused, as `_write` refuses it."""
     dfd = safe_fs.open_dir_of(f.parent, create=True)
-    tmp, kept = _tmp_name(f).name, f.name + ".unreadable"
+    tmp, kept = "", f.name + ".unreadable"
     made = moved = False
     try:
         try:
@@ -481,7 +481,15 @@ def _write_root(st: Storage, f: Path, keep_unreadable: bool) -> None:
             there = True
         except FileNotFoundError:
             there = False
-        fd = safe_fs.open_file(dfd, tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, where=f.parent / tmp)
+        for _ in range(20):         # a name already there (planted, or taken): another, as the non-root writer does
+            tmp = _tmp_name(f).name
+            try:
+                fd = safe_fs.open_file(dfd, tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, where=f.parent / tmp)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise OSError(errno.EEXIST, "no free name for the temporary file")
         made = True
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(to_xml(st))
