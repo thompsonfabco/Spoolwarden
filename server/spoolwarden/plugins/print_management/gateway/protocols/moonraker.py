@@ -15,6 +15,7 @@ from .base import (
     generate_virtual_alias,
     is_valid_virtual_alias,
     sanitize_display_name,
+    store_upload,
 )
 
 ALLOWED_OBJECTS = frozenset({
@@ -164,18 +165,15 @@ class MoonrakerAdapter(ProtocolAdapter):
             and bool(parsed.headers.get("x-spoolwarden-context"))
             and bool(parsed.headers.get("x-spoolwarden-key"))
         )
-        upload_fn = ctx.get("store_upload")
-        if callable(upload_fn):
-            stored = upload_fn(
-                alias=alias,
-                display_name=filename,
-                sha256=digest,
-                raw_bytes=parsed.raw_body,
-                quarantine_only=not has_provenance,
-                headers=parsed.headers,
-            )
-        else:
-            stored = {"artifact_id": ctx.get("artifact_id") or "00000000-0000-0000-0000-000000000000"}
+        stored = store_upload(
+            ctx,
+            alias=alias,
+            display_name=filename,
+            sha256=digest,
+            raw_bytes=parsed.raw_body,
+            quarantine_only=not has_provenance,
+            headers=parsed.headers,
+        )
         if not has_provenance:
             receipt = QuarantineReceipt(alias=alias, artifact_id=str(stored["artifact_id"]))
             return 201, {"result": {"item": {"path": alias, "root": "gcodes"}, **receipt.to_dict()}}

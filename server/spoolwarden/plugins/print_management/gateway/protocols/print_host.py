@@ -14,6 +14,7 @@ from .base import (
     RouteSpec,
     generate_virtual_alias,
     sanitize_display_name,
+    store_upload,
 )
 
 SUPPORTED_CLIENT_VERSIONS = frozenset({"2.5.2", "2.4.0", "2.8.0", "5.7.0", "1.0"})  # Qualified client version tags.
@@ -122,18 +123,15 @@ class PrintHostAdapter(ProtocolAdapter):
             and bool(parsed.headers.get("x-spoolwarden-key"))
         )
 
-        upload_fn = ctx.get("store_upload")
-        if callable(upload_fn):
-            stored = upload_fn(
-                alias=alias,
-                display_name=filename,
-                sha256=digest,
-                raw_bytes=parsed.raw_body,
-                quarantine_only=not has_provenance,
-                headers=parsed.headers,
-            )
-        else:
-            stored = {"artifact_id": ctx.get("artifact_id") or "00000000-0000-0000-0000-000000000000"}
+        stored = store_upload(
+            ctx,
+            alias=alias,
+            display_name=filename,
+            sha256=digest,
+            raw_bytes=parsed.raw_body,
+            quarantine_only=not has_provenance,
+            headers=parsed.headers,
+        )
 
         if not has_provenance:
             receipt = QuarantineReceipt(alias=alias, artifact_id=str(stored["artifact_id"]))

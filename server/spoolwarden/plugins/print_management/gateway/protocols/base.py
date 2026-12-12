@@ -127,6 +127,20 @@ def sanitize_display_name(name: str) -> str:
     return cleaned[:120]
 
 
+def store_upload(ctx: dict, **upload) -> dict:
+    """Store a native upload through the Hub's upload store and return its artifact reference.
+
+    Without a store (or an already stored artifact) the upload is refused: answering 201 with a made-up
+    artifact would tell the slicer its file was kept while the bytes were dropped.
+    """
+    upload_fn = ctx.get("store_upload")
+    if callable(upload_fn):
+        return upload_fn(**upload)
+    if ctx.get("artifact_id"):
+        return {"artifact_id": ctx["artifact_id"]}
+    raise ProtocolError(503, "upload_unavailable", "the gateway cannot store uploads here")
+
+
 class ProtocolAdapter:
     """Base class for native protocol adapters."""
 

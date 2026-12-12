@@ -12,6 +12,7 @@ from .base import (
     RouteSpec,
     generate_virtual_alias,
     sanitize_display_name,
+    store_upload,
 )
 
 BGCODE_MAGIC = b"GCDE"  # Binary G-code (.bgcode) magic header bytes.
@@ -38,7 +39,9 @@ class PrusaLinkAdapter(ProtocolAdapter):
 
     spec = PRUSALINK_SPEC  # Protocol capability specification.
 
-    def __init__(self, *, dialect: str = "v1") -> None:
+    def __init__(self, *, dialect: str = "v1", preserves_admission_context: bool = False) -> None:
+        # The listener passes the admission flag to every adapter; PrusaLink uploads stay quarantine-only.
+        del preserves_admission_context
         if dialect not in ("v1", "legacy"):
             raise ValueError("PrusaLink dialect must be 'v1' or 'legacy'")
         self.dialect = dialect
@@ -93,18 +96,14 @@ class PrusaLinkAdapter(ProtocolAdapter):
         self._validate_bgcode(ext, parsed.raw_body)
         alias = generate_virtual_alias(ext)
         digest = hashlib.sha256(parsed.raw_body).hexdigest()
-        upload_fn = ctx.get("store_upload")
-        stored = (
-            upload_fn(
-                alias=alias,
-                display_name=filename,
-                sha256=digest,
-                raw_bytes=parsed.raw_body,
-                quarantine_only=True,
-                headers=parsed.headers,
-            )
-            if callable(upload_fn)
-            else {"artifact_id": "00000000-0000-0000-0000-000000000000"}
+        stored = store_upload(
+            ctx,
+            alias=alias,
+            display_name=filename,
+            sha256=digest,
+            raw_bytes=parsed.raw_body,
+            quarantine_only=True,
+            headers=parsed.headers,
         )
         receipt = QuarantineReceipt(alias=alias, artifact_id=str(stored["artifact_id"]))
         return 201, {"file": alias, **receipt.to_dict()}
@@ -127,18 +126,14 @@ class PrusaLinkAdapter(ProtocolAdapter):
         self._validate_bgcode(ext, parsed.raw_body)
         alias = generate_virtual_alias(ext)
         digest = hashlib.sha256(parsed.raw_body).hexdigest()
-        upload_fn = ctx.get("store_upload")
-        stored = (
-            upload_fn(
-                alias=alias,
-                display_name=filename,
-                sha256=digest,
-                raw_bytes=parsed.raw_body,
-                quarantine_only=True,
-                headers=parsed.headers,
-            )
-            if callable(upload_fn)
-            else {"artifact_id": "00000000-0000-0000-0000-000000000000"}
+        stored = store_upload(
+            ctx,
+            alias=alias,
+            display_name=filename,
+            sha256=digest,
+            raw_bytes=parsed.raw_body,
+            quarantine_only=True,
+            headers=parsed.headers,
         )
         receipt = QuarantineReceipt(alias=alias, artifact_id=str(stored["artifact_id"]))
         return 201, {"done": True, "files": {"local": {"name": alias}}, **receipt.to_dict()}
