@@ -15,7 +15,7 @@ def _run(request, proof, body):
     cfg = service.require_capability("core", during_drain=True)
     if not service.capability_enabled("manual_execution", cfg, during_drain=True):
         raise modules.ModuleError("usage reconciliation is unavailable")
-    if request.method == "GET":
+    if request.method in ("GET", "HEAD"):
         query = request.query_params
         if set(query) - {"after", "limit"} or len(query.multi_items()) != len(query):
             raise ValueError

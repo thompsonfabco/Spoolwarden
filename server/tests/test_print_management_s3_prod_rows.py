@@ -102,3 +102,22 @@ def test_x0122_a_revoked_credential_during_a_pause_closes_and_stops_the_pending_
 
     assert asyncio.run(asyncio.wait_for(collect(), timeout=3)) == [b"frame-0"]
     assert state["closed"] is True
+
+
+def _usage_request(method):
+    """A reconciliation list request as the middleware leaves it for a signed-in user."""
+    return SimpleNamespace(method=method, query_params=QueryParams(""), path_params={},
+                           state=SimpleNamespace(token="tok", user={"id": "usr_1", "type": "user"}),
+                           url=SimpleNamespace(path="/api/production/v1/reconciliation"))
+
+
+def test_x0159_head_on_the_reconciliation_list_answers_like_get(monkeypatch):
+    seen = []
+    monkeypatch.setattr(service, "require_capability", lambda *_a, **_kw: {})
+    monkeypatch.setattr(service, "capability_enabled", lambda *_a, **_kw: True)
+    monkeypatch.setattr(usage_api, "_scoped", lambda _proof, cb: seen.append("page") or {"outcome": "ok", "items": []})
+    head = asyncio.run(usage_api.handle(_usage_request("HEAD")))
+    get = asyncio.run(usage_api.handle(_usage_request("GET")))
+    assert head.status_code == get.status_code == 200
+    assert head.body == get.body
+    assert seen == ["page", "page"]
