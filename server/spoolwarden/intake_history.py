@@ -39,7 +39,7 @@ from pathlib import Path
 
 from . import config, demo, event_sink, read_confidence
 from .pairing import _write_atomic, make_state_dir
-from .profiles import statexml
+from .profiles import lines as lines_mod, statexml
 
 log = logging.getLogger(__name__)
 
@@ -406,6 +406,9 @@ def _check_values(values: dict) -> dict:
         elif k in ("line", "nozzle_range", "bed_range"):
             if v is not None and (not isinstance(v, str) or len(v) > 100 or not v.isprintable()):
                 raise HistoryError(400, "bad_request", f"{k} must be text (at most 100 characters)")
+            problem = lines_mod.text_problem(v) if k == "line" and v else None      # no `@`, as an add refuses it
+            if problem:
+                raise HistoryError(400, "bad_request", f"line {problem}")
             v = (v or "").strip() or None
         elif k == "color_hex":
             if v is not None:
