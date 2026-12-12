@@ -124,6 +124,7 @@ _ROUTE_RULES = (
     ("POST", re.compile(r"/gateway/clients/[^/]+/revoke"), "production.gateway.manage", 2),
     ("GET", re.compile(r"/gateway/native/.*"), "production.gateway.submit", 1),
     ("POST", re.compile(r"/gateway/native/.*"), "production.gateway.submit", 2),
+    ("PUT", re.compile(r"/gateway/native/.*"), "production.gateway.submit", 2),
     ("GET", re.compile(r"/circuits"), "production.circuits.manage", 1),
     ("POST", re.compile(r"/circuits"), "production.circuits.manage", 2),
     ("PATCH", re.compile(r"/circuits/[^/]+"), "production.circuits.manage", 2),

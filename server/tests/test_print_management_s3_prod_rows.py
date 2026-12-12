@@ -152,3 +152,10 @@ def test_x0191_head_on_a_missing_webhook_is_still_not_found(monkeypatch):
     monkeypatch.setattr(webhooks, "get_subscription", lambda _sid, _owner: None)
     head = webhooks_api._handle_sync(_webhook_request("HEAD", "/api/production/v1/webhooks/none", "none"), b"")
     assert head.status_code == 404
+
+
+def test_x0259_a_native_put_upload_has_the_submit_permission():
+    path = f"/gateway/native/prusa-link/{_ENDPOINT}/api/v1/files/usb/part.bgcode"
+    assert permissions.route_permission("PUT", path) == ("production.gateway.submit", 2)
+    assert permissions.route_permission("POST", path) == ("production.gateway.submit", 2)
+    assert permissions.route_permission("PUT", "/fleet") == ("production.unknown", 2)  # other PUTs stay unknown
