@@ -115,12 +115,17 @@ def _extract(zf, items: list[Item], target: Path, folder=None) -> None:
         _own(target, it, folder)
 
 
-def _stop_kit(run: Callable[[list[str]], int]) -> None:
+def _stop_kit(run: Callable[[list[str]], int]) -> bool:
+    """Stop every unit of every module; False when one of them is still running after the stop. A stop that names a
+    unit this Hub does not have fails as well, so a failed stop is checked again with `is-active`, which answers 0
+    only while one of the units is still active."""
     if _no_systemd():
-        return
+        return True
     from .. import apply
     units = sorted({f for m in modules.MODULES.values() for u in m.units for f in apply._unit_files(u) if "@" not in f})
-    run(["systemctl", "stop", *units])
+    if run(["systemctl", "stop", *units]) == 0:
+        return True
+    return run(["systemctl", "is-active", "--quiet", *units]) != 0
 
 
 def test_fault() -> str | None:
@@ -781,7 +786,13 @@ def restore(
             if run(["systemctl", "stop", NATIVE_UNIT]) != 0:
                 out("Could not stop the native inventory service. Restore was cancelled.")
                 return 1
-        _stop_kit(run)
+        if not _stop_kit(run):
+            if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:
+                out("error: the Hub's services could not be stopped; nothing was changed and the Hub is running again.")
+            else:
+                out("error: the Hub's services could not be stopped; nothing was changed. Start Spoolwarden again "
+                    "with: sudo spoolwarden features apply")
+            return 1
         fault = test_fault()      # read before the swap: the arming file is in the folder the swap replaces
         if fault == FAULT_POINT:
             out(f"warning: the test fault {FAULT_POINT} is armed: this restore will fail right after the folder swap.")
