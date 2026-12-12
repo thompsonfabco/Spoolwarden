@@ -20,7 +20,6 @@ STREAM_EXCEPTIONS = {
     ("server/spoolwarden/api/routes_spools.py", "_import_csv"),
     ("server/spoolwarden/profiles_api.py", "_read_capped"),
     ("server/spoolwarden/profiles_api.py", "_StreamReader.__init__"),
-    ("server/spoolwarden/setup_console/backup_tab.py", "upload_zip"),
     ("server/spoolwarden/setup_console/history_tab.py", "_import_csv"),
     ("server/spoolwarden/setup_console/inventory_tab.py", "upload"),  # inventory file upload, capped at MAX_UPLOAD
 }

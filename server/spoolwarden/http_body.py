@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 from pathlib import Path
+
+import anyio
 from starlette.requests import Request
 
 DEFAULT_JSON_CAP = 65536     # 64 KiB: covers all Kit API, Setup Page, and Web App JSON payloads
@@ -19,6 +22,14 @@ class BodyTooLarge(Exception):
     def __init__(self, cap: int):
         self.cap = cap
         super().__init__(too_large_text())
+
+
+class BodyIdle(Exception):
+    """Raised when the client sent nothing for `seconds` while the body was being read."""
+
+    def __init__(self, seconds: float):
+        self.seconds = seconds
+        super().__init__(f"no body bytes for {seconds:.0f} s")
 
 
 class BadBody(Exception):
@@ -55,6 +66,28 @@ async def read_bytes(request: Request, cap: int) -> bytes:
             raise BodyTooLarge(cap)
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+async def iter_bytes(request: Request, cap: int, *, idle_seconds: float | None = None) -> AsyncIterator[bytes]:
+    """The chunks of `request` as they arrive, for a body too large to hold in memory: `BodyTooLarge` as soon as more
+    than `cap` bytes came (or the declared length is over it), `BodyIdle` when `idle_seconds` pass with no chunk."""
+    cl = request.headers.get("content-length")
+    if cl is not None and cl.isdigit() and int(cl) > cap:
+        raise BodyTooLarge(cap)
+    chunks = request.stream().__aiter__()
+    total = 0
+    while True:
+        with anyio.move_on_after(idle_seconds if idle_seconds is not None else float("inf")) as idle:
+            try:
+                chunk = await chunks.__anext__()
+            except StopAsyncIteration:
+                return
+        if idle.cancelled_caught:
+            raise BodyIdle(idle_seconds or 0.0)
+        total += len(chunk)
+        if total > cap:
+            raise BodyTooLarge(cap)
+        yield chunk
 
 
 async def read_json_object(request: Request, cap: int = DEFAULT_JSON_CAP, *, allow_empty: bool = False) -> dict:

@@ -22,7 +22,7 @@ import shutil
 import anyio
 from starlette.responses import StreamingResponse
 
-from .. import backup, backup_crypt, config, demo
+from .. import backup, backup_crypt, config, demo, http_body
 from .texts import say
 
 MAX_UPLOAD = 2 * 2**30
@@ -113,7 +113,6 @@ def routes(page) -> list[tuple]:
         await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))
         await anyio.to_thread.run_sync(lambda: dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True))
         part = dest.with_name("backup.zip.part")
-        n = 0
         fd = await anyio.to_thread.run_sync(
             lambda: os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
         )
@@ -125,22 +124,15 @@ def routes(page) -> list[tuple]:
                     await anyio.to_thread.run_sync(os.close, fd)
                 raise
             try:
-                chunks = request.stream().__aiter__()
-                while True:
-                    # a client that stops sending (a laptop asleep, Wi-Fi gone without a reset) frees the slot in time
-                    with anyio.move_on_after(UPLOAD_IDLE_SECONDS) as idle:
-                        try:
-                            chunk = await chunks.__anext__()
-                        except StopAsyncIteration:
-                            break
-                    if idle.cancelled_caught:
-                        raise Refused(408, f"the upload stopped sending for {UPLOAD_IDLE_SECONDS:.0f} s and was given "
-                                           "up; upload the backup again")
-                    n += len(chunk)
-                    if n > MAX_UPLOAD:
-                        raise Refused(413, "the backup is larger than the page takes; copy it to the Hub and run: "
-                                           "sudo spoolwarden restore <file>")
+                # a client that stops sending (a laptop asleep, Wi-Fi gone without a reset) frees the slot in time
+                async for chunk in http_body.iter_bytes(request, MAX_UPLOAD, idle_seconds=UPLOAD_IDLE_SECONDS):
                     await anyio.to_thread.run_sync(fh.write, chunk)
+            except http_body.BodyIdle:
+                raise Refused(408, f"the upload stopped sending for {UPLOAD_IDLE_SECONDS:.0f} s and was given "
+                                   "up; upload the backup again") from None
+            except http_body.BodyTooLarge:
+                raise Refused(413, "the backup is larger than the page takes; copy it to the Hub and run: "
+                                   "sudo spoolwarden restore <file>") from None
             finally:
                 with anyio.CancelScope(shield=True):
                     await anyio.to_thread.run_sync(fh.close)
