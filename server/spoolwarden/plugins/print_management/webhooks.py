@@ -100,6 +100,10 @@ class WebhookRevokedError(WebhookError):
     """Raised when replaying or delivering to a revoked subscription."""
 
 
+class WebhookStateError(WebhookError):
+    """Raised when the stored webhook state exists but cannot be read; the file is left untouched for recovery."""
+
+
 def _state_dir() -> Path:
     return config.paths().state / "print-management"
 
@@ -118,15 +122,27 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
     fd = os.open(tmp, flags, 0o600)
     try:
-        os.write(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, path)
+        try:
+            pending = memoryview(data)
+            while len(pending):
+                written = os.write(fd, pending)
+                if written <= 0:
+                    raise OSError("short write to webhook state file")
+                pending = pending[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     try:
         os.chmod(path, 0o600)
     except OSError:
@@ -181,10 +197,12 @@ def _load_state() -> dict[str, Any]:
         return _default_state()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return _default_state()
+    except (OSError, ValueError) as exc:
+        raise WebhookStateError("webhook state file is unreadable; it was left unchanged") from exc
     if not isinstance(data, dict):
-        return _default_state()
+        raise WebhookStateError("webhook state file is not a JSON object; it was left unchanged")
     state = _default_state()
     for key in state:
         if key in data:

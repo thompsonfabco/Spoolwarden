@@ -187,6 +187,8 @@ def _handle_sync(request, body_bytes: bytes):
         return _reply({"error": "limit_exceeded", "detail": str(exc)}, 429)
     except webhooks.WebhookValidationError as exc:
         return _reply({"error": "invalid_request", "detail": str(exc)}, 422)
+    except webhooks.WebhookStateError as exc:
+        return _reply({"error": "state_unavailable", "detail": str(exc)}, 503)
     except store.PermissionDenied:
         return _reply({"error": "forbidden"}, 403)
     except (store.StoreError, modules.ModuleError):
