@@ -51,6 +51,7 @@ _BASE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
 
 # The TOTP-only enrolment routes (`mfa/enroll`, `mfa/confirm`) are kept apart from the kind-agnostic factor routes:
 # enrol_factor takes both sets, enrol_phr only the factor routes (the provider then refuses a non-passkey kind).
+# TOTP-only enrolment routes of the kit API
 _API_TOTP_ROUTES = frozenset(
     {
         ("POST", "/api/auth/mfa/enroll"),
@@ -72,6 +73,7 @@ _API_ENROL_ROUTES = frozenset(
     }
 )
 
+# TOTP-only enrolment routes of the Hub page
 _HUB_TOTP_ROUTES = frozenset(
     {
         ("POST", "/auth/mfa/enroll"),
@@ -104,6 +106,7 @@ _HUB_ENROL_ROUTES = frozenset(
     }
 )
 
+# TOTP-only enrolment routes of the web intake
 _WEB_INTAKE_TOTP_ROUTES = frozenset(
     {
         ("POST", "/auth/mfa/enroll"),
