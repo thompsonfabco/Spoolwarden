@@ -427,7 +427,7 @@ dialog .detail__close{display:inline-flex;margin-left:auto}
   .shell .nav__label-full{position:absolute;width:var(--hairline);height:var(--hairline);overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .shell .nav__label-short{display:inline}
 }
-/* a short phone viewport (a phone on its side, a 400 % zoom): the tab bar ends the page instead of covering the content */
+/* a short phone viewport (see above): the tab bar ends the page instead of covering the content */
 @media (max-width:600px) and (max-height:480px){
   .shell{grid-template-areas:"top" "main" "nav"}
   .shell>.nav{position:static;grid-area:nav}
