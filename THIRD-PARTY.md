@@ -44,6 +44,7 @@ Python packages, installed into `/opt/filament-kit/venv` from PyPI:
 |---|---|
 | starlette, uvicorn | BSD-3-Clause |
 | python-multipart | Apache-2.0 |
+| Pillow 13.0.0 | MIT-CMU |
 | anthropic | Apache-2.0 |
 | cryptography | Apache-2.0 OR BSD-3-Clause |
 | paho-mqtt | EPL-2.0 OR BSD-3-Clause (EDL), used under the BSD-3-Clause option |

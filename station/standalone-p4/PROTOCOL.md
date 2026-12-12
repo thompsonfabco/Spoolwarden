@@ -1,6 +1,6 @@
 # Firmware contract for a P4 Hub
 
-This page describes the client contract. The Hub now has an inspection-only P4 session service: enrollment, polling, tag lookup, bounded JPEG grants/uploads (requires the optional Hub JPEG decoder), recognition, label review and gross-weight preview. Inventory confirmation grants, durable receipts, voice and coordinated phone handoff are not implemented on the Hub yet. The service does not authorize inventory writes or fabricate receipts. See `tests/controller/test.c` for executable client examples.
+This page describes the client contract. The Hub now has an inspection-only P4 session service: enrollment, polling, tag lookup, bounded JPEG grants/uploads with decoded-image validation, recognition, label review and gross-weight preview. Inventory confirmation grants, durable receipts, voice and coordinated phone handoff are not implemented on the Hub yet. The service does not authorize inventory writes or fabricate receipts. See `tests/controller/test.c` for executable client examples.
 
 ## Enrollment and snapshots
 

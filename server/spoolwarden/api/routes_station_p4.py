@@ -33,11 +33,11 @@ def station_only(fn):
     return endpoint
 
 
-def reply(value, *, background=None):
+def reply(value):
     headers = {"Cache-Control": "no-store"}
     if value is None:
         return Response(status_code=204, headers=headers)
-    return JSONResponse(value, headers=headers, background=background)
+    return JSONResponse(value, headers=headers)
 
 
 async def control(request):
@@ -88,11 +88,25 @@ def run_job(ctx, job):
         ctx.p4_sessions.finish(job, result, error)
 
 
+class JobResponse(JSONResponse):
+    """Release a reserved job even if the response fails before its background task runs."""
+
+    def __init__(self, value, ctx, job):
+        super().__init__(value, headers={"Cache-Control": "no-store"}, background=BackgroundTask(run_job, ctx, job))
+        self.ctx, self.job = ctx, job
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.ctx.p4_sessions.finish(self.job, error="Request interrupted. Try again.")
+
+
 @station_only
 async def event(request, device):
     ctx = get_ctx(request)
     value, job = ctx.p4_sessions.event(device, session_id(request), await control(request))
-    return reply(value, background=BackgroundTask(run_job, ctx, job) if job is not None else None)
+    return JobResponse(value, ctx, job) if job is not None else reply(value)
 
 
 @station_only

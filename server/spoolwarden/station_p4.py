@@ -40,7 +40,7 @@ def identifier(value):
 
 
 def number(value, low, high):
-    return type(value) in (int, float) and math.isfinite(value) and low <= value <= high
+    return type(value) in (int, float) and low <= value <= high and math.isfinite(value)
 
 
 def integer(value, low=0, high=2**32 - 1):
@@ -100,8 +100,7 @@ def parse(raw):
 
 
 def validate_photo(data):
-    # The Hub's history thumbnail path already uses optional Pillow. Do not
-    # forward unvalidated JPEGs to a recognizer if that decoder is absent.
+    # Decode before sending to a configured recognizer; do not accept a marker-only image.
     if not data.startswith(b"\xff\xd8\xff") or not data.endswith(b"\xff\xd9"):
         raise Refused(422, "Invalid JPEG")
     try:
@@ -405,7 +404,9 @@ class Sessions:
 
     def finish(self, job, result=None, error=None):
         with self.lock:
-            self.jobs.discard(job.key)
+            if job.key not in self.jobs:
+                return
+            self.jobs.remove(job.key)
             self._prune()
             s = self.entries.get(job.device)
             if (s is None or (s.session_id, s.flow_id, s.revision) !=
@@ -425,8 +426,8 @@ class Sessions:
         if result["known"]:
             s.spool = dict(result["spool"])
             s.title = s.spool.get("name") or "Known spool"
-            s.details = "\n".join(filter(None, [s.spool.get("vendor"), s.spool.get("material"),
-                                              s.spool.get("location")]))
+            s.details = "\n".join(str(v) for v in (s.spool.get("vendor"), s.spool.get("material"),
+                                                   s.spool.get("location")) if v)
             s.advance("weigh", "Inventory saving is not enabled.")
         else:
             s.title = "New spool"

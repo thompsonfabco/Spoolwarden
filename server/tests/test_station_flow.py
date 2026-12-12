@@ -543,23 +543,55 @@ def test_p4_read_only_known_spool_and_bad_proof(sm):
     assert c.get(f"/api/station/tag/{UID}", headers=h).json()["spool"]["remaining_g"] == 745
 
 
-def test_p4_grant_hash_and_single_use(sm, monkeypatch):
+def test_p4_grant_hash_and_single_use(sm):
     import hashlib
-    from spoolwarden.api import routes_station_p4
+    import io
+    from PIL import Image
     c, h = client(sm), {"Authorization": f"Bearer {pairing.redeem_code(pairing.issue('P4', scope='station').code)}"}
     start = _p4_open(c, h).json()
     assert _p4_event(c, h, start, "nfc", {"uid": UID}).status_code == 200
     camera = _p4_poll(c, h, start).json()
     grant = _p4_event(c, h, camera, "capture", {}, seq=2).json()
-    data = b"\xff\xd8\xff\xd9"
+    image = io.BytesIO()
+    Image.new("RGB", (32, 32), "white").save(image, format="JPEG")
+    data = image.getvalue()
     path = "/api/station/p4/v1/photos/" + grant["projection"]["photo_id"]
     headers = {**h, "X-Session": grant["session_id"], "X-Flow": grant["flow_id"],
                "X-Revision": str(grant["revision"]), "X-SHA256": "0" * 64, "Content-Type": "image/jpeg"}
     assert c.put(path, headers=headers, content=data).status_code == 422
-    # This test isolates grant ownership from decoding, which has separate tests.
-    monkeypatch.setattr(routes_station_p4, "validate_photo", lambda _: None)
     headers["X-SHA256"] = hashlib.sha256(data).hexdigest()
     uploaded = c.put(path, headers=headers, content=data)
     assert uploaded.status_code == 200, uploaded.text
     assert uploaded.json()["projection"]["photo_count"] == 1
     assert c.put(path, headers=headers, content=data).status_code == 409
+
+def test_p4_photo_recognition_and_review(sm):
+    import hashlib
+    import io
+    from PIL import Image
+
+    c = client(sm, FakeClaude(read_reply()))
+    h = {"Authorization": f"Bearer {pairing.redeem_code(pairing.issue('P4', scope='station').code)}"}
+    start = _p4_open(c, h).json()
+    assert _p4_event(c, h, start, "nfc", {"uid": UID}).status_code == 200
+    camera = _p4_poll(c, h, start).json()
+    grant = _p4_event(c, h, camera, "capture", {}, seq=2).json()
+    image = io.BytesIO()
+    Image.new("RGB", (32, 32), "white").save(image, format="JPEG")
+    data = image.getvalue()
+    headers = {**h, "X-Session": grant["session_id"], "X-Flow": grant["flow_id"],
+               "X-Revision": str(grant["revision"]), "X-SHA256": hashlib.sha256(data).hexdigest(),
+               "Content-Type": "image/jpeg"}
+    photo = c.put("/api/station/p4/v1/photos/" + grant["projection"]["photo_id"], headers=headers, content=data)
+    assert photo.status_code == 200, photo.text
+    reading = _p4_event(c, h, photo.json(), "recognize", {}, seq=3)
+    assert reading.status_code == 200, reading.text
+    assert reading.json()["projection"]["stage"] == "recognizing"
+    review = _p4_poll(c, h, start).json()
+    assert review["projection"]["stage"] == "review", review
+    assert review["projection"]["title"] == "PETG Black"
+    corrected = _p4_event(c, h, review, "correct", {"field": "name", "value": "PETG Blue"}, seq=4)
+    assert corrected.json()["projection"]["title"] == "PETG Blue"
+    accepted = _p4_event(c, h, corrected.json(), "accept", {}, seq=5)
+    assert accepted.json()["projection"]["stage"] == "weigh"
+    assert c.get(f"/api/station/tag/{UID}", headers=h).json()["known"] is False
