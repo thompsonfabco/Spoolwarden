@@ -105,7 +105,7 @@ def test_x0166_the_installer_and_the_release_script_carry_the_three_files():
         assert name in installer and name in release, name
 
 
-linked = pytest.mark.skipif(not hasattr(__import__("os"), "O_NOFOLLOW"), reason="needs POSIX links")
+linked = pytest.mark.skipif(not hasattr(__import__("os"), "O_NOFOLLOW"), reason="needs POSIX links")  # marks the tests that need symlinks
 
 
 @linked
