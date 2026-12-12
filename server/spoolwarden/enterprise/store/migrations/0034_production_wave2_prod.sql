@@ -151,7 +151,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     'event_epoch', bound.event_epoch,
     'enrollment', bound.enrollment,
     'attempt', CASE WHEN e.kind = 'physical' THEN (
-      SELECT jsonb_build_object('attempt_id', a.attempt_id, 'attempt_revision', a.revision, 'state', a.state)
+      SELECT jsonb_build_object('attempt_id', a.attempt_id, 'attempt_revision', a.revision, 'state', a.state,
+               'observation_id', (
+                 SELECT o.observation_id FROM production.run_observation o
+                  WHERE o.attempt_id = a.attempt_id
+                    AND o.identity_proof IN ('correlated_run', 'reconciled_run')
+                    AND o.run_identity = a.run_identity
+                  ORDER BY o.occurred_at DESC, o.recorded_at DESC, o.observation_id
+                  LIMIT 1))
         FROM production.attempt a
        WHERE a.printer_id = b.printer_id AND a.owner_id = e.owner_id
          AND a.state IN ('staging', 'staged', 'starting', 'running', 'paused')

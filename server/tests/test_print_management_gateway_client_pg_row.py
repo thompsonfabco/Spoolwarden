@@ -62,9 +62,17 @@ def test_x0011_x0083_a_bound_service_account_reads_the_status_context_and_its_en
                      "printer_id, qualification_id, configuration_digest, configuration_revision, revision, state) "
                      "VALUES(%s, %s, %s, %s, %s, '', 'x11-prn-1', %s, %s, 1, 4, 'running')",
                      (attempt, uuid4(), uuid4(), uuid4(), owner_id, uuid4(), "c" * 64))
+        root.execute("UPDATE production.attempt SET run_identity = 'run-1' WHERE attempt_id = %s", (attempt,))
+        observations = {}  # kind -> observation id: an older and a newer correlated run, and one that is not correlated
+        for kind, proof, age in (("old", "correlated_run", 30), ("new", "reconciled_run", 5), ("loose", "uncorrelated", 1)):
+            observations[kind] = str(uuid4())
+            root.execute("INSERT INTO production.run_observation(observation_id, attempt_id, printer_id, generation, run_identity, "
+                         "observed_state, identity_proof, artifact_digest, plate_id, event_epoch, enrollment, occurred_at) "
+                         "VALUES(%s, %s, 'x11-prn-1', 1, 'run-1', 'running', %s, %s, %s, %s, 1, now() - make_interval(secs => %s))",
+                         (observations[kind], attempt, proof, "d" * 64, uuid4(), uuid4(), age))
     finally:
         root.execute("RESET session_replication_role")
-    expected = {"attempt_id": attempt, "attempt_revision": 4, "state": "running"}
+    expected = {"attempt_id": attempt, "attempt_revision": 4, "state": "running", "observation_id": observations["new"]}
     with pg_store["service"].read.service_account(tok_bound, "127.0.0.1", consistency="fresh") as (tx, _):
         assert production_gateway_status.status_context(tx, endpoints["mine"])["attempt"] == expected
     with pg_store["service"].read.user(hashlib.sha256(user_token.encode()).digest(), consistency="fresh") as (tx, _):
