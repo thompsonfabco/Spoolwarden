@@ -1197,6 +1197,7 @@
   "features_drawer_nothing": "Ничего",
   "features_note_on": "Включено: {feature}; ему нужны {list}, они тоже включены.",
   "features_note_off": "Выключено: {feature}; это также выключает: {list}.",
+  "features_enterprise_backup_password": "Enterprise включён, поэтому резервные копии не создаются, пока не задан пароль резервных копий. Задайте его сейчас.",
   "features_drawer_off": "Выключить «{feature}»?",
   "features_drawer_on": "Включить «{feature}»?",
   "features_drawer_public_placeholder": "https://hub.example/filament",

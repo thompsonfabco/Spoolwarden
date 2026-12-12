@@ -4,6 +4,7 @@ import { later } from "./setup_regions.js";
 import { change, asking } from "./setup_form_kit.js";
 import { hubJobs, followApply } from "./setup_tabs.js";
 import { corrWarn } from "./setup_corrections.js";
+import { offerBackupPassword } from "./setup_backup.js";
 
 const SW = globalThis.SW;
 let refreshHook = async () => {};
@@ -258,13 +259,19 @@ async function featureSaved(opener, turningOnReader = false) {
 
 function featureDrawer(m, opener) {
   const title = SW.t(m.on ? "features_drawer_off" : "features_drawer_on", { feature: featureName(m.name) });
-  const turningOnReader = m.name === READER_FEATURE && !m.on;
+  const turningOnReader = m.name === READER_FEATURE && !m.on, turningOnEnterprise = m.name === "enterprise" && !m.on;
   return previewDrawer({ title, place: m.name, opener, path: "modules", body: { name: m.name, on: !m.on },
     read: () => api(`modules/preview?name=${encodeURIComponent(m.name)}`),
     more: m.name === READER_FEATURE && m.on ? corrWarn : null,       // setup_corrections.js: corrections waiting go with the reader
     // the one refusal of switching the server module off is known by the module (or its code), not by its English words
     refusal: (p) => (p.code === "server_module" || (m.name === "server" && m.on) ? SW.t("features_drawer_refused_server") : hubText(p.refused)) })
-    .then((r) => (r ? featureSaved(opener, turningOnReader) : null));
+    .then(async (r) => {
+      if (!r) return null;
+      await featureSaved(opener, turningOnReader);
+      // Enterprise on without a backup password stops the backups: ask for one now (the reply's notes say it too)
+      if (turningOnEnterprise) await offerBackupPassword(opener.isConnected ? opener : document.activeElement, r.notes || []);
+      return null;
+    });
 }
 
 // the setup's drawer; resolves true once the change was saved (the choice card then stays on the new setup)
