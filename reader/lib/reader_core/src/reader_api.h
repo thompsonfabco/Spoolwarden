@@ -43,7 +43,11 @@ struct SlotEntry {
   std::string type;   // filament type the printer reports ("PLA"), may be empty
   std::string spool;  // linked spool's display name ("#12" when it has no name), may be empty
   int remainingGrams = -1;  // -1 when unknown
+  bool canUnload = true;    // false only when the Hub says "can_unload": false (it refuses to unload that slot)
 };
+
+// Whether the quick actions offer "Unload slot" for this slot. With no slot the item stays (it then says "No slot").
+inline bool unloadOffered(const SlotEntry* s) { return !s || s->canUnload; }
 
 // Parse GET printers / GET printers/{id}/slots. On success `out` is replaced and
 // true is returned; on a malformed reply `out` is left as it was (keep the last

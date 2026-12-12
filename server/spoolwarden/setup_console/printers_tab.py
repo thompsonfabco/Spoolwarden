@@ -324,7 +324,10 @@ def routes(page) -> list[tuple]:
 
         def run() -> None:
             page._entry(serial)
-            registry.rename(serial, name)
+            try:
+                registry.rename(serial, name, inventory_client=page.inventory_client)
+            except registry.RenameBlocked as e:
+                raise Refused(409, str(e), field="name") from None
             page.printers.sync()
         await anyio.to_thread.run_sync(run)
         page.audit(request, f"printer {serial} renamed")

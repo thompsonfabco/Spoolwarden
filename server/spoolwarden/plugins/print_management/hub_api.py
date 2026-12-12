@@ -9,6 +9,7 @@ from ... import modules
 from ...enterprise import sessions, store
 from ...enterprise.store.repos import production, production_jobs
 from . import (
+    admission_anchor,
     analytics_api,
     assignment_api,
     automation_api,
@@ -82,6 +83,22 @@ def _jobs_list(request, proof):
     return _reply(out)
 
 
+def _attempt_control_read(request, proof):
+    query = request.query_params
+    if len(query.multi_items()) != 1 or query.get("action") not in ("pause", "cancel", "resume"):
+        raise ValueError
+    action = query["action"]
+    service.require_capability("manual_execution", during_drain=action in ("pause", "cancel"))
+    attempt_id = jobs_api._uuid(request.path_params["id"])
+    epoch = admission_anchor.read()
+    if epoch is None:
+        return _reply({"error": "unavailable"}, 503)
+    result = _scoped(proof, lambda tx: production_jobs.control_proof(tx, attempt_id, action, epoch))
+    if result is None:
+        return _reply({"error": "not_found"}, 404)
+    return _reply(result)
+
+
 def _dispatch(request, proof, body):
     path = request.url.path.removeprefix(_HUB_PREFIX)
     if request.method in ("POST", "PATCH"):
@@ -91,6 +108,8 @@ def _dispatch(request, proof, body):
         return _status_read(request, proof)
     if path == "jobs" and request.method in ("GET", "HEAD"):
         return _jobs_list(request, proof)
+    if path.startswith("attempts/") and path.endswith("/control-proof") and request.method in ("GET", "HEAD"):
+        return _attempt_control_read(request, proof)
     if path.startswith("commands/") or (
         path.startswith("attempts/") and not path.endswith("/quality")
     ):
@@ -154,6 +173,7 @@ def hub_routes(page):
         ("/production/status", handle_browser, "GET"),
         ("/production/jobs", handle_browser, "GET"),
         ("/production/jobs/{id}", handle_browser, "GET"),
+        ("/production/attempts/{id}/control-proof", handle_browser, "GET"),
         ("/production/commands/{id}", handle_browser, "GET"),
         ("/production/submission-reconciliation", handle_browser, "GET"),
         ("/production/reservations", handle_browser, "GET"),

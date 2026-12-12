@@ -2,7 +2,8 @@
  * Authentication, pairing, server info, and APK update endpoints on [Api].
  *
  * What lives here:
- * - Implementation of [Api.info], [Api.enterpriseCapabilities], [Api.login], [Api.exchangePkce], [Api.pair], and [Api.downloadApk].
+ * - Implementation of [Api.info], [Api.enterpriseCapabilities], [Api.login], [Api.exchangePkce], [Api.verifyMfa],
+ *   [Api.changePassword], [Api.logout], [Api.pair], and [Api.downloadApk].
  *
  * How to add an endpoint:
  * - Add the path segments to [ApiEndpoints], add any DTOs to `AuthModels.kt` or `CommonModels.kt`, add the
@@ -63,6 +64,36 @@ internal suspend fun exchangePkce(
     val res = decode<AuthSessionResult>(call(request(ApiEndpoints.AUTH_EXCHANGE, auth = false).post(body.toBody())))
     if (res.token.isBlank() && !res.needsSecondStep) throw ApiError(200, ApiError.BAD_RESPONSE, "The Hub did not return a token")
     res
+}
+
+/** Finishes a NEED sign-in with a typed authenticator or recovery code; the Hub tells the two apart. */
+internal suspend fun verifyMfa(api: Api, mfaToken: String, code: String): AuthSessionResult = with(api) {
+    val body = buildJsonObject {
+        put("mfa_token", mfaToken)
+        put("code", code)
+    }
+    val res = decode<AuthSessionResult>(call(request(ApiEndpoints.AUTH_MFA_VERIFY, auth = false).post(body.toBody())))
+    if (res.token.isBlank() && !res.needsSecondStep) throw ApiError(200, ApiError.BAD_RESPONSE, "The Hub did not return a token")
+    res
+}
+
+/** Changes the password with [sessionToken], the restricted session the sign-in answered (never the stored token). */
+internal suspend fun changePassword(api: Api, sessionToken: String, current: String, new: String) {
+    with(api) {
+        val body = buildJsonObject {
+            put("current_password", current)
+            put("new_password", new)
+        }
+        val req = request(ApiEndpoints.AUTH_CHANGE_PASSWORD, auth = false).header("Authorization", "Bearer $sessionToken")
+        call(req.post(body.toBody()))
+    }
+}
+
+/** Ends the session [sessionToken] on the Hub (a restricted one the app does not keep). */
+internal suspend fun logout(api: Api, sessionToken: String) {
+    with(api) {
+        call(request(ApiEndpoints.AUTH_LOGOUT, auth = false).header("Authorization", "Bearer $sessionToken").post(emptyBody()))
+    }
 }
 
 internal suspend fun pair(api: Api, code: String): String = with(api) {

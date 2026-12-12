@@ -178,11 +178,35 @@ def test_add_existing_replaces_code_unless_connected(client, mgr, state):
     assert p.access_code == "87654321" and p.name == "Shop P1S"   # name kept when none is given
 
 
-def test_add_existing_replaces_name_only_when_given(client, mgr):
+def test_add_existing_replaces_name_only_when_given(client, mgr, fake_inventory):
+    from spoolwarden.inventory_client import InventoryClient
+
+    sm = InventoryClient(fake_inventory)
+    client.app.state.ctx.sm = sm
+    filament = sm.post("filament", {"name": "PLA", "material": "PLA", "weight": 1000, "spool_weight": 250})
+    spool = sm.post("spool", {"filament_id": filament["id"], "location": "Shop P1S – AMS A1", "initial_weight": 1000})
     add_configured(mgr, state="wrong_code")
     r = client.post("/api/printers", json={"serial": SERIAL, "access_code": "87654321", "name": "Bench"})
     assert r.status_code == 200 and r.json()["printer"]["name"] == "Bench"
     assert registry.load()[SERIAL].name == "Bench"
+    assert registry.load()[SERIAL].access_code == "87654321"
+    assert sm.get(f"spool/{spool['id']}")["location"] == "Bench – AMS A1"
+
+
+def test_add_existing_refuses_a_name_change_when_inventory_is_unreachable(client, mgr, monkeypatch, fake_inventory):
+    from spoolwarden.inventory_client import InventoryClient, InventoryError
+
+    sm = InventoryClient(fake_inventory)
+    client.app.state.ctx.sm = sm
+    def offline(path):
+        assert path == "spool"
+        raise InventoryError("inventory service unavailable")
+    monkeypatch.setattr(sm, "get", offline)
+    add_configured(mgr, state="wrong_code")
+    r = client.post("/api/printers", json={"serial": SERIAL, "access_code": "87654321", "name": "Bench"})
+    assert r.status_code == 409 and r.json()["error"] == "printer_rename_blocked"
+    entry = registry.load()[SERIAL]
+    assert entry.name == "Shop P1S" and entry.access_code == CODE
 
 
 def test_add_connected_keeps_code(client, mgr):

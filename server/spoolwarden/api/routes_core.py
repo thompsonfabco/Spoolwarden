@@ -30,6 +30,7 @@ def _number(q, name: str, kind=int):
 
 
 def info_body(ctx, request: Request | None = None) -> dict:
+    from .. import demo, languages
     c = config.load()
     client = _client_ctx(request, client_type="api", surface="api") if request is not None and "enterprise" in ctx.on else None
     return {
@@ -41,6 +42,8 @@ def info_body(ctx, request: Request | None = None) -> dict:
         "look": config.look(c),
         "hub_id": pairing.hub_id(),
         "enterprise": _enterprise_info(c, ctx.on, client),
+        "demo": demo.is_on(),
+        "language": languages.hub_code(),
     }
 
 

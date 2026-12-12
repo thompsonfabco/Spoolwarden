@@ -20,6 +20,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -38,7 +39,8 @@ import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
 
 /**
- * Sign-in screen for Enterprise Hubs: supports direct username/password and generic Chrome Custom Tab PKCE browser hand-off.
+ * Sign-in screen for Enterprise Hubs: supports direct username/password and generic Chrome Custom Tab PKCE browser hand-off,
+ * then the second-factor code and the required password change when the Hub asks for them ([SignInStep]).
  */
 @Composable
 fun EnterpriseLoginScreen(
@@ -104,7 +106,11 @@ fun EnterpriseLoginScreen(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            if (showPasswordForm) {
+            if (state.step == SignInStep.Code) {
+                CodeStep(viewModel, state.busy, onSignedIn)
+            } else if (state.step == SignInStep.ChangePassword) {
+                ChangePasswordStep(viewModel, state.busy, onSignedIn)
+            } else if (showPasswordForm) {
                 Spacer(Modifier.height(space.s4))
                 OutlinedTextField(
                     value = username,
@@ -168,4 +174,78 @@ fun EnterpriseLoginScreen(
             }
         }
     }
+}
+
+/** The second-factor step: one code field (authenticator or recovery code) sent to the Hub's MFA check. */
+@Composable
+private fun CodeStep(viewModel: EnterpriseLoginViewModel, busy: Boolean, onSignedIn: () -> Unit) {
+    var code by remember { mutableStateOf("") }
+    val space = SpoolwardenTheme.space
+    Spacer(Modifier.height(space.s4))
+    Text(text = stringResource(R.string.ent_signin_code_prompt), style = MaterialTheme.typography.bodyMedium)
+    Spacer(Modifier.height(space.s3))
+    OutlinedTextField(
+        value = code,
+        onValueChange = { code = it },
+        label = { Text(stringResource(R.string.ent_signin_code_label)) },
+        singleLine = true,
+        enabled = !busy,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { viewModel.verifyCode(code, onSignedIn) }),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(space.s4))
+    Button(onClick = { viewModel.verifyCode(code, onSignedIn) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+        if (busy) CircularProgressIndicator(strokeWidth = 2.dp) else Text(stringResource(R.string.ent_signin_code_submit))
+    }
+    Spacer(Modifier.height(space.s3))
+    TextButton(onClick = viewModel::cancelStep, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.common_cancel))
+    }
+}
+
+/** The required password change: current, new and repeated new password, sent with the restricted session. */
+@Composable
+private fun ChangePasswordStep(viewModel: EnterpriseLoginViewModel, busy: Boolean, onSignedIn: () -> Unit) {
+    var current by remember { mutableStateOf("") }
+    var new by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    val space = SpoolwardenTheme.space
+    val submit = { viewModel.changePassword(current, new, confirm, onSignedIn) }
+    Spacer(Modifier.height(space.s4))
+    PasswordField(current, { current = it }, stringResource(R.string.ent_pw_current), busy, ImeAction.Next) {}
+    Spacer(Modifier.height(space.s3))
+    PasswordField(new, { new = it }, stringResource(R.string.ent_pw_new), busy, ImeAction.Next) {}
+    Spacer(Modifier.height(space.s3))
+    PasswordField(confirm, { confirm = it }, stringResource(R.string.ent_pw_confirm), busy, ImeAction.Done, submit)
+    Spacer(Modifier.height(space.s4))
+    Button(onClick = submit, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+        if (busy) CircularProgressIndicator(strokeWidth = 2.dp) else Text(stringResource(R.string.ent_pw_change_btn))
+    }
+    Spacer(Modifier.height(space.s3))
+    TextButton(onClick = viewModel::cancelStep, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.common_cancel))
+    }
+}
+
+@Composable
+private fun PasswordField(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    busy: Boolean,
+    imeAction: ImeAction,
+    onDone: () -> Unit,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        singleLine = true,
+        enabled = !busy,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = imeAction),
+        keyboardActions = KeyboardActions(onDone = { onDone() }),
+        modifier = Modifier.fillMaxWidth(),
+    )
 }

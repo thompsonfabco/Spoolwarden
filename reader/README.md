@@ -74,6 +74,8 @@ This contract is fixed; the server side is `server/spoolwarden/reader_api.py`.
 - `say` is ignored by the reader (it has no speech).
 - `present`: `true`, `false` or `null`/missing (unknown). `type`: filament type the printer reports.
 - `spool`: an object with `name` (or just `id`), a name string, an id number, or `null`.
+- `can_unload`: `false` for a slot the Hub will not unload (its `auto` row); the quick actions then leave out
+  "Unload slot" and the reader does not send it. Missing or any other value: offered as before.
 - Other fields are ignored. At most 16 printers and 128 slots are kept.
 - Size limits (the C3 has little RAM): a list reply over 20 KB (20480 bytes) is refused and the last good list
   stays; `label`, `name`, `say`, `type` and the spool name are cut to 40 bytes; a printer `id` longer than 64

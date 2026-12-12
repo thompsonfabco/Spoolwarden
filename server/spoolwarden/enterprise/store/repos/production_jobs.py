@@ -106,6 +106,12 @@ def inspect_attempt(tx,attempt_id,*,revision,accepted,rejected,reason,correction
     return tx.cur.fetchone()[0]
 
 
+def control_proof(tx, attempt_id, action, epoch):
+    """Read the current attempt proof for a single browser control, using the caller's scoped transaction."""
+    tx.cur.execute("SELECT ctx.production_setup_control_proof(%s,%s,%s)", (attempt_id, action, epoch))
+    return tx.cur.fetchone()[0]
+
+
 def detail(tx,job_id):
     tx.cur.execute("SELECT revision,recovery_held,recovery_disposition,destination,reference_id,artifact_id "
                    "FROM v_self.production_job WHERE job_id=%s AND request_payload IS NOT NULL",(job_id,))

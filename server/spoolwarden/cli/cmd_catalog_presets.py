@@ -247,10 +247,17 @@ def cmd_profiles_build(sm_factory) -> int:
             cmd="sudo journalctl -u filament-kit-build -n 50",
         )
         return 1
-    n = int((builds.current() or {}).get("presets") or 0)
+    cur = builds.current() or {}
+    n = int(cur.get("presets") or 0)
     problems = [str(p) for p in r.get("problems") or []]
-    output.emit({"ok": True, "presets": n, "problems": problems})
-    output.out_lines(output.status_row("done", f"Presets built: {n}. Problems: " + (f"{len(problems)}:" if problems else "none.")))
+    if cur.get("orca_presets") is None:
+        output.emit({"ok": True, "presets": n, "problems": problems})
+        built = f"{n}"
+    else:   # RTA-X0233: a build with the Orca target counts both slicers (the build unit's journal shows this line)
+        orca = int(cur["orca_presets"] or 0)
+        output.emit({"ok": True, "presets": n, "orca_presets": orca, "problems": problems})
+        built = f"{n + orca} ({n} for Bambu Studio, {orca} for Orca Slicer)"
+    output.out_lines(output.status_row("done", f"Presets built: {built}. Problems: " + (f"{len(problems)}:" if problems else "none.")))
     for p in problems:
         output.out_lines(output.status_row("needs a look", p))
     return 0
@@ -328,7 +335,7 @@ def cmd_profiles_lines() -> int:
     if not views:
         output.out("No lines yet. They are made from the inventory filaments at the next build or addition.")
         return 0
-    details = [[_parents_text(w), "filaments: " + (", ".join(str(i) for i in w["spoolman_ids"]) or "none")] for w in views]
+    details = [[_parents_text(w), "filament ids: " + (", ".join(f"#{i}" for i in w["spoolman_ids"]) or "none")] for w in views]
     lines = output.table(["ID", "Line", "Material", "Presets"], [[w["line_id"], f"{w['vendor']} {w['product']}".strip(), w["material"], w["presets"]] for w in views], long=1, right=(3,))
     dim = lambda d: [output.paint(ln, "muted", sys.stdout) for ln in output.wrap(d, indent=4, first=2)]
     if len(lines) == len(views) + 1:

@@ -47,14 +47,19 @@ from .models import (
     read_dump_manifest,
 )
 from .never_wider import (
+    _EMPTY_LIVE_REFUSAL,
+    _EMPTY_LIVE_RESUMED,
+    _NO_ADMIN_LEFT,
+    _NO_ADMIN_LEFT_RESUMED,
     _NO_ADMIN_LEFT_STEP_4,
     _accounts_after_never_wider,
     _apply_disaster_invalidation,
     _apply_never_wider,
     _canon,
     _carry_live_sets,
-    _dump_accounts,
-    _refuse_no_admin_left,
+    _dump_principals,
+    _empty_live_needs_disaster,
+    _refuse_preflight,
     _revoke_all_restored_sessions,
     _takes_admin_sign_in_to_zero,
     _write_fresh_ctx_key,
@@ -587,17 +592,18 @@ def _execute_steps_2_to_5(
     list_path, toc_tables = _prepare_restore_load(pg_restore_bin, dump_file, work_dir)
     dump_ver, dump_manifest = _infer_dump_version(dump_file, pg_restore_bin)
     keep_admin = keep_admin and not disaster and result_mode_override is None
-    dump_accounts: list[dict[str, Any]] = []
     if keep_admin:
         live_before = _read_live_state(live_xml)
         from . import never_wider as _never_wider
         if live_before["mode"] == "same_host":
-            dump_accounts = _dump_accounts(pg_restore_bin, dump_file, list_path, toc_tables)
-        left = _never_wider._accounts_after_never_wider(
-            dump_accounts, live_before, allow_wider=allow_wider
-        ) if live_before["mode"] == "same_host" else []
-        if live_before["mode"] == "same_host" and _takes_admin_sign_in_to_zero(live_before, left):
-            _refuse_no_admin_left(marker_path, work_dir, dump_sha256, resumed=resumed)
+            dump_accounts, has_service_accounts = _dump_principals(pg_restore_bin, dump_file, list_path, toc_tables)
+            if _empty_live_needs_disaster(live_before, dump_accounts, has_service_accounts):
+                reason = _EMPTY_LIVE_RESUMED if resumed else _EMPTY_LIVE_REFUSAL
+                _refuse_preflight(marker_path, work_dir, dump_sha256, reason, resumed=resumed)
+            left = _never_wider._accounts_after_never_wider(dump_accounts, live_before, allow_wider=allow_wider)
+            if _takes_admin_sign_in_to_zero(live_before, left):
+                reason = _NO_ADMIN_LEFT_RESUMED if resumed else _NO_ADMIN_LEFT
+                _refuse_preflight(marker_path, work_dir, dump_sha256, reason, resumed=resumed)
 
     # Marker advances to `schema` before step 2 commits so a crash never re-runs step 1 against an emptied DB.
     _write_marker(

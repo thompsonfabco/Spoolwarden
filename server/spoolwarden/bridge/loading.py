@@ -401,6 +401,17 @@ def _preset_view(p: profiles.PresetRef) -> dict:
             "nozzle_temp_max": p.nozzle_temp_max, "filament_type": p.filament_type}
 
 
+def _current_slot_locations(serial: str, label: str, alias: str | None) -> tuple[str, str, str | None]:
+    """Refresh the name under the inventory lock before changing a spool."""
+    try:
+        if registry.slot_rename_pending(serial):
+            raise SlotInUse("Finish the printer rename before moving spools in its slots.")
+    except registry.RenameBlocked as e:
+        raise SlotInUse(str(e)) from None
+    name = registry.display_name(_printer(serial))
+    return name, status.location(name, label), status.location(name, alias) if alias else None
+
+
 def load(manager, sm, serial: str, label: str, spool_id, dry: bool, *, preset_for=None,
          sealed_location: str = SEALED) -> dict:
     """Load spool `spool_id` into slot `label` of printer `serial` (see the module docstring)."""
@@ -462,6 +473,8 @@ def load(manager, sm, serial: str, label: str, spool_id, dry: bool, *, preset_fo
                                       f"{CONFIRM_TIMEOUT:g} s)")
             log.warning("load on %s: %s not confirmed", serial, label)
         with event_sink.capture() as cap, inventory._LOCK, event_sink.batch_scope():       # what leaves and what enters: one batch
+            _, loc, old_loc = _current_slot_locations(serial, label, alias)
+            slot["location"] = loc
             moved = _send_back(sm, _occupants(sm, loc, spool["id"], old_loc), dry=False)
             fresh = inventory_provider(sm).get_spool(spool['id'])
             patch = _target_patch(fresh, loc)
@@ -493,6 +506,8 @@ def unload(manager, sm, serial: str, label: str, dry: bool, *, sealed_location: 
         raise SlotInUse(f"{why}; unload it once the print is done")
     guard = mapping.load_guard(serial) if not dry else contextlib.nullcontext()
     with event_sink.capture() as cap, guard, _slot_lock(serial, label), inventory._LOCK, event_sink.batch_scope():
+        name, loc, old_loc = _current_slot_locations(serial, label, alias)
+        slot["location"] = loc
         here = _occupants(sm, loc, also=old_loc)
         if not here:
             raise NotFound(f"no spool is in {name} slot {label}")
@@ -533,6 +548,8 @@ def clear(manager, sm, serial: str, label: str, dry: bool, *, sealed_location: s
         raise SlotInUse(f"{why}; clear it once the print is done")
     guard = mapping.load_guard(serial) if not dry else contextlib.nullcontext()
     with event_sink.capture() as cap, guard, _slot_lock(serial, label), inventory._LOCK, event_sink.batch_scope():
+        name, loc, old_loc = _current_slot_locations(serial, label, alias)
+        slot["location"] = loc
         here = _occupants(sm, loc, also=old_loc)
         moved = _send_back(sm, here, dry, kind="slot.cleared", slot=label) if here else []
         if not here and not dry:

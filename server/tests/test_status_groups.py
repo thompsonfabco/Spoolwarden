@@ -79,7 +79,7 @@ def test_state_has_one_summary_for_each_navigation_section(app, owned):
     assert _state(app)["summaries"]["features"] == "Setup: Hub"
     assert sums["settings"] == "9 groups"
     assert sums["logs"].endswith(" services")
-    assert sums["updates"].endswith(" · up to date")
+    assert sums["updates"].endswith(" · not checked yet")   # no check has run here (RTA-X0333)
     assert sums["overview"] is None              # no Overview read yet: no check runs for `G state`
     assert sums["recent"] is None and sums["presets"] == "No build yet"
 

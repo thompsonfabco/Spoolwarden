@@ -4,6 +4,7 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+import stat
 import subprocess
 import threading
 import time
@@ -21,11 +22,93 @@ _status: dict = {
     "error": None,
     "last_result": None,
 }
+# The root service's answer (ota_apply.py) to an update request is shown when it is at least this new (time.time());
+# 0.0 at start, since the update may have restarted the station while it ran; None when no request is waiting.
+_answer_since: float | None = 0.0
+RESULT_FILE = "result.xml"      # the root service's answer, beside the request (ota_apply.RESULT_FILE)
+MAX_ANSWER = 4096               # an answer is a few lines; a larger file is not one
+WORKING_LIMIT = 3900            # seconds: the root service may run 1 h (TimeoutStartSec), a "working" older is dead
+PROC_STAT = "/proc/stat"        # Linux: its `btime` line is when the system booted (seconds, as time.time())
+
+
+def _boot_time() -> float | None:
+    """When the system booted, or None where that is not known (not Linux, unreadable)."""
+    try:
+        with open(PROC_STAT, encoding="ascii", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("btime "):
+                    return float(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _ota_dir():
+    from .. import config
+    return config.paths().state / "station-ota"
+
+
+def _read_answer() -> dict | None:
+    """The root service's answer in station-ota/result.xml, or None when there is none that can be read. A link is
+    not followed."""
+    from ..profiles import statexml
+    try:
+        fd = os.open(_ota_dir() / RESULT_FILE, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ANSWER:
+            return None
+        raw = os.read(fd, MAX_ANSWER + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        d = statexml.loads(raw, "result")
+    except statexml.StateXmlError:
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def _take_answer() -> None:
+    """With _lock held: show the root service's answer to the update request this station waits on (a restart's
+    answer, or one older than the request, is not it)."""
+    global _answer_since
+    if _answer_since is None:
+        return
+    a = _read_answer()
+    at = a.get("finished_at") if a else None
+    if not a or a.get("action") != "update" or isinstance(at, bool) or not isinstance(at, (int, float)) \
+            or at < _answer_since:
+        return
+    state, error = a.get("state"), None
+    if state == "working":
+        boot = _boot_time()
+        if boot is not None and at < boot:      # the root service is a oneshot: it did not outlive the restart
+            state, error = "error", "the update was interrupted: the system restarted while it ran"
+        elif time.time() - at < WORKING_LIMIT:
+            _status["state"] = "updating"
+            return
+        else:
+            state, error = "error", "the update did not finish (no answer from the root service)"
+    elif state == "error":
+        error = str(a.get("error") or "the update failed")[:300]
+    elif state != "done":
+        return
+    _status["state"] = "idle" if state == "done" else "error"
+    _status["finished_at"] = at
+    _status["error"] = error
+    _status["last_result"] = "ok" if state == "done" else "error"
+    _answer_since = None
 
 
 def status() -> dict:
     """Thread-safe snapshot of the station's OTA state."""
     with _lock:
+        _take_answer()
         return dict(_status)
 
 
@@ -71,11 +154,6 @@ QUEUED = "queued"      # what a default runner answers when it only left a reque
 
 def _default_update_runner(target_version: str | None) -> str | None:
     from .. import config, updates
-    fn = getattr(updates, "apply_update", None)
-    if callable(fn):
-        fn(target_version)
-        _default_restart_runner()
-        return
     if target_version is not None:
         raise RuntimeError(f"target_version pinning is not supported: {target_version}")
     if _is_unprivileged():
@@ -100,13 +178,16 @@ def trigger_update(target_version: str | None = None, runner=None) -> tuple[int,
             "error": "auto_ota_disabled",
             "message": "Remote OTA updates are disabled on this Weigh Station.",
         }
+    global _answer_since
     ver = str(target_version).strip()[:64] if isinstance(target_version, str) and target_version.strip() else None
     with _lock:
+        _take_answer()
         if _status["state"] == "updating":
             return 409, {
                 "error": "ota_in_progress",
                 "message": "An update is already running.",
             }
+        _answer_since = None
         _status["state"] = "updating"
         _status["target_version"] = ver
         _status["started_at"] = time.time()
@@ -115,6 +196,8 @@ def trigger_update(target_version: str | None = None, runner=None) -> tuple[int,
         snapshot = dict(_status)
 
     def _run() -> None:
+        global _answer_since
+        asked = time.time()
         try:
             if runner is not None:
                 _invoke_runner(runner, ver)
@@ -135,6 +218,8 @@ def trigger_update(target_version: str | None = None, runner=None) -> tuple[int,
                 _status["finished_at"] = time.time()
                 _status["error"] = None
                 _status["last_result"] = QUEUED if result == QUEUED else "ok"
+                if result == QUEUED:            # from now on the root service's answer is this request's
+                    _answer_since = asked
 
     threading.Thread(target=_run, name="station-ota-update", daemon=True).start()
     return 200, {"ok": True, **snapshot}
@@ -143,6 +228,7 @@ def trigger_update(target_version: str | None = None, runner=None) -> tuple[int,
 def trigger_restart(runner=None) -> tuple[int, dict]:
     """Restart the Weigh Station service in a background daemon thread."""
     with _lock:
+        _take_answer()
         if _status["state"] == "updating":
             return 409, {
                 "error": "ota_in_progress",

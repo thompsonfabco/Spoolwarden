@@ -246,7 +246,7 @@ async function featureSaved(opener, turningOnReader = false) {
   const row = opener.closest ? opener.closest("[data-key]") : null;
   await refreshHook(opener.isConnected ? opener : undefined);
   SW.toast(SW.t("common_saved_applying"));
-  followApply(true);
+  followApply(true, "apply");
   // the button changed its words with the new state, so the focus it had is found again by the row
   const a = document.activeElement;
   if (row && (!a || a === document.body || a === document.getElementById("pageTitle"))) {

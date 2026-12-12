@@ -5,6 +5,7 @@ import io
 
 from .. import config, hostaddr, klipper_cli, menu_ui, output, secret_input
 from ..bridge import registry
+from ..inventory_backends import configured_client
 from . import common, context
 from .common import _Ended, _secret
 from .printer_map import _connect, cmd_printer_map, cmd_printer_report, cmd_printer_unpin
@@ -158,8 +159,9 @@ def _printer_add_bambu() -> None:
         output.error(f"not added: {problem}.")
         return
     old = registry.load().get(serial)
-    added = registry.add_bambu(serial, name or serial, model or (old.model if old else ""), ip, code)
-    output.out(f"Added {added.name}.")
+    sm = configured_client(config.load()) if name and old is not None and old.configured else None
+    added = registry.add_bambu(serial, name, model or (old.model if old else ""), ip, code, inventory_client=sm)
+    output.out(f"Added {registry.display_name(added)}.")
 
 
 def _printer_add(_ui) -> None:
@@ -264,7 +266,11 @@ def _printer_do_auth_or_remove(p, letter: str) -> bool:
             stop = context._confirm(f"Forget {name}? Spoolwarden stops connecting to it and deletes {what}", f"forgetting {name}", yes=False, ask=common._ask)
             word = "Forgot"
         if stop is None:
-            registry.remove(serial)
+            try:
+                registry.remove(serial)
+            except registry.RenameBlocked as e:
+                output.error(str(e))
+                return False
             output.out(f"{word} {name}.")
             return True
     return False
@@ -305,8 +311,14 @@ def _printer_do(p, letter: str) -> bool:
     elif letter == "r":
         new = (common._ask("New name: ") or "").strip()
         if new:
-            registry.rename(serial, new)
-            output.out(f"Renamed {name} to {new}.")
+            try:
+                sm = configured_client(config.load()) if p.family == "bambu" and p.configured else None
+                registry.rename(serial, new, inventory_client=sm)
+            except registry.RenameBlocked as e:
+                output.error(str(e))
+            else:
+                actual = registry.display_name(registry.load()[serial])
+                output.out(f"Renamed {name} to {actual}.")
         else:
             output.out("Unchanged.")
     elif letter == "e":

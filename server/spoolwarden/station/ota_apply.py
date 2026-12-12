@@ -30,8 +30,9 @@ ACTIONS = ("update", "restart")     # what a request may ask for
 
 
 def ota_dir() -> Path:
-    """`station-ota/` in the station's own state folder (systemd's StateDirectory, owned by its service user)."""
-    return Path(os.environ.get("STATE_DIRECTORY", hostlayout.STATION_STATE).split(":")[0]) / "station-ota"
+    """`station-ota/` in the station's own state folder (systemd's StateDirectory, owned by its service user). systemd
+    lists several folders with `:`, which is os.pathsep there; on Windows (the tests) `:` is part of a drive name."""
+    return Path(os.environ.get("STATE_DIRECTORY", hostlayout.STATION_STATE).split(os.pathsep)[0]) / "station-ota"
 
 
 def _run(cmd: list[str]) -> int:

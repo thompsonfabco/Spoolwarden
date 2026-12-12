@@ -3,6 +3,7 @@ is where `reader setup` looks for it."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -43,8 +44,9 @@ def test_x0166_the_shipped_image_and_manifest_are_staged_for_the_hub(folders):
     assert (_staged(tmp_path) / "firmware.bin").read_bytes() == b"image-5"
     assert json.loads((_staged(tmp_path) / "manifest.json").read_text())["build"] == 5
     assert not [c for c in ran if c[0] in ("chown", "chmod")]        # done on the open folder and files, never by name
-    assert (_staged(tmp_path) / "firmware.bin").stat().st_mode & 0o777 == 0o640
-    assert _staged(tmp_path).stat().st_mode & 0o777 == 0o750
+    if os.name != "nt":                 # Windows has no POSIX modes: it reports 0o666 / 0o777
+        assert (_staged(tmp_path) / "firmware.bin").stat().st_mode & 0o777 == 0o640
+        assert _staged(tmp_path).stat().st_mode & 0o777 == 0o750
     assert not list(_staged(tmp_path).glob("*.tmp"))
 
 

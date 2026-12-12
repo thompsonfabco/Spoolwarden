@@ -193,6 +193,55 @@ def test_finished_two_colour_print_deducts_from_the_right_spools(rig, sd, spoolm
         assert e["job"] == "bracket_v3" and e["observe"] is False and e["undone"] is False
 
 
+def test_mounted_printer_rename_keeps_two_print_settlements_and_history(rig, sd, sm, monkeypatch, tmp_path):
+    from starlette.testclient import TestClient
+
+    from spoolwarden import envnames
+    from spoolwarden.api import create_app
+    from spoolwarden.bridge import family
+
+    etc = tmp_path / "etc"
+    etc.mkdir(exist_ok=True)
+    monkeypatch.setenv(envnames.NEW_PREFIX + "ETC", str(etc))
+    pairing.make_cert("fkhost", [], etc)
+    calibrate()
+    for file in ("bracket_v3", "bracket_after_rename"):
+        put(sd, f"/cache/{file}_plate_1.gcode.3mf", build_3mf(TWO_COLOUR))
+    def weights():
+        return tuple(round(sm.get(f"spool/{sid}")["used_weight"], 3) for sid in (A2, HTA))
+
+    r = rig()
+    r.print_job()
+    assert weights() == (21.92, 9.6)
+    app = create_app(sm, printers=family.Printers(bambu=r.manager), camera_hub=object(), mapper=object(),
+                     enabled_modules=frozenset({"server", "printers"}))
+    token = pairing.redeem_code(pairing.issue().code)
+    client = TestClient(app, headers={"Authorization": "Bearer " + token})
+    reply = client.patch(f"/api/printers/{SERIAL}", json={"name": "Renamed H2D"})
+    assert reply.status_code == 200, reply.text
+    assert sm.get(f"spool/{A1}")["location"] == f"Renamed H2D {DASH} AMS A1"
+    assert sm.get(f"spool/{A2}")["location"] == f"Renamed H2D {DASH} AMS A2"
+    assert sm.get(f"spool/{HTA}")["location"] == f"Renamed H2D {DASH} AMS HT-A"
+    assert sm.get(f"spool/{SHELF}")["location"] == "Shelf"
+
+    second = {**JOB, "subtask_name": "bracket_after_rename", "task_id": "771235"}
+    r.print_job(job=second)
+    r.push({"gcode_state": "FINISH", "mc_percent": 100})
+    r.settled()
+    terminal = {**second, "gcode_state": "FINISH", "mc_percent": 100}
+    restarted = rig(terminal)
+    restarted.push(terminal)
+    restarted.settled()
+    assert weights() == (43.84, 19.2)
+    assert sorted((row["job"], row["printer_name"], row["spool_id"], row["grams"])
+                  for row in usage.entries(SERIAL, 7)) == [
+        ("bracket_after_rename", "Renamed H2D", A2, 21.92),
+        ("bracket_after_rename", "Renamed H2D", HTA, 9.6),
+        ("bracket_v3", NAME, A2, 21.92),
+        ("bracket_v3", NAME, HTA, 9.6),
+    ]
+
+
 def test_cancelled_at_40_percent_deducts_40_percent(rig, sd, spoolman_fake_store):
     calibrate()
     put(sd, "/bracket_v3.gcode.3mf", build_3mf(TWO_COLOUR))

@@ -296,11 +296,12 @@ def test_api_re_add_clears_the_pin_and_re_pins(monkeypatch):
 
 def test_cli_re_add_clears_the_pin(monkeypatch, secret_terminal):
     registry.upsert(printer(fp="aa" * 32, ip="10.0.0.5"))
-    monkeypatch.setattr(sys, "stdin", io.StringIO(f"11\na\nb\n10.0.0.5\nOffice\n{SERIAL}\n\nq\nq\n"))
-    monkeypatch.setattr("getpass.getpass", lambda prompt="": CODE)
+    replacement = "24682468"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"11\na\nb\n10.0.0.5\n\n{SERIAL}\n\nq\nq\n"))
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": replacement)
     assert cli.main(["config", "--numbered"]) == 0
     p = registry.load()[SERIAL]
-    assert p.cert_fp == "" and p.access_code == CODE
+    assert p.cert_fp == "" and p.access_code == replacement and p.name == "Office H2D"
 
 
 # ---------------------------------------------------------------- MQTT (real paho, local TLS server)

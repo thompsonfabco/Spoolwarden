@@ -8,8 +8,8 @@ import { entSsoPanel, entCertsPanel, entActivityPanel } from "./setup_enterprise
 
 export { entStepUpDialog, enterpriseSignInCard };
 
-const SW = globalThis.SW;
-const ENT_TOGGLES = [
+const SW = globalThis.SW;     // the page's shared widget and text helpers
+const ENT_TOGGLES = [     // the Enterprise switches listed on the overview, in display order
   "multiuser_login", "setup_code_fallback", "rbac", "local_accounts", "ldap_sso", "saml_sso",
   "activity_audit", "cert_management", "allow_legacy_device_tokens", "mfa_enabled",
   "mfa_require_admins", "mfa_require_all_local", "require_phishing_resistant_admins",
@@ -17,8 +17,8 @@ const ENT_TOGGLES = [
   "scim_enabled", "acme_enabled", "mtls_enabled",
 ];
 
-let entSubTab = "overview";
-const entActFilters = { user: "", category: "" };
+let entSubTab = "overview";     // the Enterprise sub-tab shown (overview, users, sso, certs, activity)
+const entActFilters = { user: "", category: "" };     // the activity list's user and category filters, kept between visits
 const entSubTabFromHash = () => {
   const part = location.hash.slice(1).split("/")[1] || "";
   return ["overview", "users", "sso", "certs", "activity"].includes(part) ? part : entSubTab;
@@ -70,6 +70,12 @@ function buildMfaSection(mfaBox) {
         fields: [codeField], confirm: SW.t("ent_mfa_enroll_btn"), run: async () => codeField._control.value.trim() });
       if (!enrolCode) return;
       payload = { enrol_code: enrolCode };
+    } else {
+      const codeField = entryField({ label: SW.t("ent_mfa_confirm_code"), name: "current_code", mono: true }, "ent_mfa_current_code_text");
+      const currentCode = await SW.ask({ kind: "entry", title: SW.t("ent_mfa_enroll_btn"), text: SW.t("ent_mfa_current_code_text"),
+        fields: [codeField], confirm: SW.t("ent_mfa_enroll_btn"), run: async () => codeField._control.value.trim() });
+      if (!currentCode) return;
+      payload = { current_code: currentCode };
     }
     SW.busy(enrollBtn, SW.t("common_working"));
     try {
@@ -86,7 +92,7 @@ function buildMfaSection(mfaBox) {
         try {
           const conf = await api("auth/mfa/confirm", { code: totpCode._control.value.trim() });
           clearQrUrl();
-          const confCodes = Array.isArray(conf && conf.recovery_codes) ? conf.recovery_codes : [];
+          const confCodes = Array.isArray(conf && conf.recovery_codes) && conf.recovery_codes.length ? conf.recovery_codes : codes;     // the confirm reply has none by design: keep the ones the enrol step gave, shown once
           mfaPreview.replaceChildren(...(confCodes.length ? [h("div", {}, h("p", { class: "muted", textContent: SW.t("ent_mfa_recovery_label") }), h("ul", { class: "ent__recovery-list" }, confCodes.map((c) => h("li", { class: "ent__recovery-item", textContent: c }))))] : []));
           say(mfaBox, SW.t("ent_mfa_confirmed"), true);
         } catch (err) { say(mfaBox, err.message, false); } finally { SW.idle(confirmBtn); }

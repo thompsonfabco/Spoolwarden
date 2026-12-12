@@ -297,6 +297,8 @@ async def _bambu_add_by_address(printers, body: dict):
         try:
             res = setup_page.bambu_add_by_address({**body, "require_certificate": True}, allow_replace=False)
         except setup_page.Refused as e:
+            if e.status == 409:
+                raise
             raise BadRequest(e.message, e.extra.get("field")) from None
         serial = res["serial"]
         printers.sync()
@@ -307,10 +309,13 @@ async def _bambu_add_by_address(printers, body: dict):
         return JSONResponse({"printer": await run_in_threadpool(run_by_address)})
     except setup_page.AlreadySetUpError:
         return _err(409, "exists", "this printer is already set up")
+    except setup_page.Refused as e:
+        return _err(e.status, "printer_rename_blocked", e.message, field=e.extra.get("field"))
 
 
 async def printer_add(request: Request):
-    printers = get_ctx(request).printers
+    ctx = get_ctx(request)
+    printers = ctx.printers
     body = await _json(request)
     fam = body.get("family", "bambu")
     if fam in ("bambu", "klipper"):
@@ -358,14 +363,17 @@ async def printer_add(request: Request):
             raise HTTPException(404, NOT_SEEN)
         replace = old is not None and old.configured and printers.state(serial) != "connected"
         try:
-            p = registry.set_code(serial, code, name, replace=replace)
+            p = registry.set_code(serial, code, name, replace=replace, inventory_client=ctx.sm)
         except registry.AlreadyConfigured:
             return None
         printers.sync()
         printers.wait_settled(serial, FIRST_STATE_WAIT)
         return _printer_view(p, printers)
 
-    view = await run_in_threadpool(run)
+    try:
+        view = await run_in_threadpool(run)
+    except registry.RenameBlocked as e:
+        return _err(409, "printer_rename_blocked", str(e), field="name")
     return _err(409, "exists", "this printer is already set up") if view is None else JSONResponse({"printer": view})
 
 
@@ -499,7 +507,8 @@ async def printer_test(request: Request):
 
 
 async def printer_patch(request: Request):
-    printers = get_ctx(request).printers
+    ctx = get_ctx(request)
+    printers = ctx.printers
     serial = request.path_params["id"]
     body = await _json(request)
     unknown = sorted(set(body) - PATCH_KEYS)
@@ -514,7 +523,7 @@ async def printer_patch(request: Request):
         want = _patch_checked(_editable(printers, serial), body)
         changed = []
         if "name" in want:
-            registry.rename(serial, want["name"])
+            registry.rename(serial, want["name"], inventory_client=ctx.sm)
             changed.append("name")
         if "address" in want:
             host, port, _ = want["address"]
@@ -546,6 +555,8 @@ async def printer_patch(request: Request):
         return _module_off("klipper" if e.family == "klipper" else "printers")
     except _Conflict as e:
         return _err(409, "exists", str(e), field="address")
+    except registry.RenameBlocked as e:
+        return _err(409, "printer_rename_blocked", str(e), field="name")
     log.info("printer edit device_id=%s serial=%s changed=%s", device, serial, ",".join(out["changed"]))
     return JSONResponse(out)
 
@@ -569,6 +580,8 @@ async def printer_delete(request: Request):
         gone, listener, handoff = await run_in_threadpool(run)
     except _ModuleOffError as e:
         return _module_off("klipper" if e.family == "klipper" else "printers")
+    except registry.RenameBlocked as e:
+        return _err(409, "printer_rename_blocked", str(e))
     if not gone:
         return _err(404, "not_found", "no such printer")
     log.info("printer forget device_id=%s serial=%s", device, serial)

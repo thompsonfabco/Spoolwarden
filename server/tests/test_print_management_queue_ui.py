@@ -1,4 +1,6 @@
 """PM-208 browser UI tests for Production queue, job/plate/attempt detail, 202 receipts, modals, step-up, and drain."""
+import json
+
 import pytest
 
 from test_hub_analytics import _drive
@@ -332,3 +334,73 @@ def test_modals_step_up_permissions_reconciliation_and_drain_banner(hub, tmp_pat
     """
     result = _drive(hub, tmp_path, script, width=1280, look="console")
     assert all(result.values()), result
+
+
+@pytest.mark.parametrize(("action", "failure"), [
+    ("pause", None), ("cancel", None), ("resume", None), ("pause", "attempt_id"),
+    ("cancel", "revision"), ("pause", "state"), ("resume", "circuit_id"),
+])
+def test_x0027_attempt_controls_require_current_proof(hub, tmp_path, action, failure):
+    script = "const test = " + json.dumps({"action": action, "failure": failure}) + ";\n" + """
+    await until(() => window.S && window.api, "Hub ready");
+    window.S.modules.push({name:"print_management", on:true});
+    window.S.enterprise = {user:{id:"op"}, permissions:{
+      "production.jobs.view":1, "production.execution.start":2, "production.execution.pause_cancel":2
+    }};
+    const job = "11111111-1111-4111-8111-111111111111";
+    const plate = "22222222-2222-4222-8222-222222222222";
+    const attempt = "33333333-3333-4333-8333-333333333333";
+    const observation = "44444444-4444-4444-8444-444444444444";
+    const circuit = "55555555-5555-4555-8555-555555555555";
+    const state = test.action === "resume" ? "paused" : "running";
+    const proof = {attempt_id:attempt, revision:7, state, observation_id:observation,
+      circuit_id:circuit, circuit_revision:3};
+    if (test.failure) proof[test.failure] = ({attempt_id:plate, revision:8, state:"paused", circuit_id:null})[test.failure];
+    const prefix = "production/attempts/" + attempt + "/";
+    const calls = [];
+    const originalApi = window.api;
+    window.api = async (path, payload) => {
+      if (path === "production/jobs/" + job) {
+        return {id:job, state:"executing", counts:{executing:1}, revision:1, requested_quantity:1,
+          plates:[{plate_id:plate, ordinal:1, state:"executing", printer_id:"P", revision:1}],
+          attempts:[{attempt_id:attempt, plate_id:plate, state, revision:7, printer_id:"P"}]};
+      }
+      if (path === "production/status") return {state:"ENABLED", admission_open:true};
+      if (path.startsWith(prefix)) {
+        calls.push({path, payload:payload ?? null});
+        return path.includes("control-proof?") ? proof : {};
+      }
+      return originalApi(path, payload);
+    };
+    location.hash = "#production?view=job&id=" + job;
+    const button = await until(
+      () => document.querySelector('[data-attempt-id="' + attempt + '"] [data-action="' + test.action + '"]'),
+      "attempt control"
+    );
+    button.click();
+    if (test.action === "resume") {
+      const box = await until(() => document.querySelector('dialog[open] input[name="confirm_intervention"]'),
+        "intervention checkbox");
+      box.click();
+      box.closest("dialog").querySelector('button[type="submit"]').click();
+    } else button.click();
+    if (test.failure) {
+      const message = window.SW.t("prod_stale");
+      await until(() => (test.action === "resume" ? document.querySelector("dialog[open]") : document.body)
+        ?.textContent.includes(message), "stale proof refusal");
+    } else {
+      await until(() => calls.some(call => call.path === prefix + test.action), "physical command request");
+    }
+    return calls;
+    """
+    calls = _drive(hub, tmp_path, script, look="console")
+    attempt = "33333333-3333-4333-8333-333333333333"
+    prefix = f"production/attempts/{attempt}/"
+    expected = [{"path": f"{prefix}control-proof?action={action}", "payload": None}]
+    if failure is None:
+        payload = {"revision": 7, "observation_id": "44444444-4444-4444-8444-444444444444"}
+        if action == "resume":
+            payload.update(confirm_intervention=True, circuit_id="55555555-5555-4555-8555-555555555555",
+                           circuit_revision=3)
+        expected.append({"path": f"{prefix}{action}", "payload": payload})
+    assert calls == expected

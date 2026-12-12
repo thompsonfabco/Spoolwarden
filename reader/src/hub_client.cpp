@@ -355,6 +355,11 @@ void sendUnload(ReaderState& st) {
     buzzPlay(st, BuzzPattern::ERROR);
     return;
   }
+  if (!unloadOffered(s)) {          // the Hub refuses it; a list refresh may have changed it under an open menu
+    showResult(st, "Unload", "Not for this slot", true);
+    buzzPlay(st, BuzzPattern::ERROR);
+    return;
+  }
   PrinterEntry printer = *p;
   SlotEntry slot = *s;
   showProgress(st, slot.label.c_str(), "Unloading...", -1);

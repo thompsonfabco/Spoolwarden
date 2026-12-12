@@ -73,11 +73,9 @@ def _cred_meta_dict(meta) -> dict:
     }
 
 
-def _caller_hides_admin_records(tx) -> bool:
+def _caller_hides_admin_records() -> bool:
     role = _CALLER.get("role")
-    if not isinstance(role, str) or not role.strip() or _is_builtin_administrator(role):
-        return False
-    return bool(_pg_get_toggles(tx).get("rbac"))
+    return isinstance(role, str) and bool(role.strip()) and not _is_builtin_administrator(role)
 
 
 def _hub_list_filter(tx):
@@ -88,7 +86,7 @@ def _hub_list_filter(tx):
     who = {"kind": "user", "aal": int(getattr(row, "aal", 0) or 0),
            "auth_method": str(getattr(row, "auth_method", "") or "")} if row is not None else None
     pol = _pg_load_policy(tx)
-    if not _caller_hides_admin_records(tx):
+    if not _caller_hides_admin_records():
         if who is None or policy_eval.floor_ok(who, "admin", pol):
             return None
     roles = {r.id: r for r in _repos().roles.list_roles(tx)}
@@ -129,8 +127,7 @@ def _enterprise_get(req: dict) -> dict:
         role_recs = _repos().roles.list_roles(tx)
         role = _CALLER.get("role")
         role_map = {r.id: r for r in role_recs}
-        rbac_on = bool((pol.get("toggles") or {}).get("rbac"))
-        if role and rbac_on:
+        if role:
             rrec = role_map.get(role)
             people = bool(rrec is not None and int(_role_effective_perms(rrec).get("enterprise.users", 0)) >= _RO)
         else:

@@ -252,8 +252,10 @@ counts this PC as the Slicer Sync PC, so also run `sudo spoolwarden devices forg
 PC's sync is refused with "Other PC".
 
 **Remove the program on Windows.** **Uninstall Spoolwarden Slicer Sync** (Start menu, or Windows Settings, Apps) removes the
-scheduled sync and the program's entry on your PATH. It keeps the sync's data (pairing token, settings, backups,
-log) in `%LOCALAPPDATA%\filament-kit-sync`, so a later install is still paired. Slicer presets already in the slicers stay. To
+scheduled sync and the program's entry on your PATH. It then asks whether to delete the sync's data (pairing token,
+settings, backups, log) and lists the folders a Yes deletes: `%LOCALAPPDATA%\filament-kit-sync` and its copy
+`%LOCALAPPDATA%\spoolwarden-sync`. No is the default and keeps both, so a later install is still paired; a silent
+uninstall also keeps them. Slicer presets already in the slicers stay. To
 leave the Hub for good, run `spoolwarden-sync unpair` first and then `sudo spoolwarden devices forget <device>`, as above.
 
 <a id="pc-sync-on-linux"></a>
@@ -1014,9 +1016,10 @@ When a print ends, its filament is taken off the spools in its slots. An entry i
 could not be: for example the printer didn't say which slots it used (`no_mapping`), or a slot isn't in the slot
 map (`unmapped_slot`, run **Map slots** again).
 
-Spools in a printer's slots have the location "<printer name> – AMS <slot>" in the inventory (the printer's serial
-number when it has no name). If you rename a printer, the spools already in its slots keep the old location
-text: load them again (or fix their location in the inventory) so filament use finds them.
+Spools in a Bambu printer's slots have the location "<printer name> – AMS <slot>" in the inventory (the printer's
+serial number when it has no name). Renaming the printer updates the locations of its loaded spools. If you
+add a configured printer again, leave the name blank to keep it or enter a new name to update its spool locations.
+If an inventory error interrupts a rename, enter the same name again to finish moving the spools.
 
 #### When mapping fails: map by loading filament (v0.5.0)
 

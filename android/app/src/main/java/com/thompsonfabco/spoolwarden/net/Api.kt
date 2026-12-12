@@ -86,6 +86,10 @@ class Api(
     suspend fun login(username: String, password: String): AuthSessionResult = login(this, username, password)
     suspend fun exchangePkce(code: String, verifier: String, redirectUri: String? = null): AuthSessionResult =
         exchangePkce(this, code, verifier, redirectUri)
+    suspend fun verifyMfa(mfaToken: String, code: String): AuthSessionResult = verifyMfa(this, mfaToken, code)
+    suspend fun changePassword(sessionToken: String, current: String, new: String) =
+        changePassword(this, sessionToken, current, new)
+    suspend fun logout(sessionToken: String) = logout(this, sessionToken)
     suspend fun pair(code: String): String = pair(this, code)
     suspend fun downloadApk(to: File, onProgress: (Long, Long) -> Unit = { _, _ -> }) =
         downloadApk(this, to, onProgress)

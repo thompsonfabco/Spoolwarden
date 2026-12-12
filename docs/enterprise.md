@@ -323,14 +323,19 @@ the Hub's entire HTTPS port for every client (browsers, phones, desktop sync, Ho
 
 ### Paired devices and device roles
 
-With multi-user login on, phones and PCs paired before Enterprise are blocked unless "Allow legacy device tokens" is
-switched on (`sudo spoolwarden enterprise devices --legacy allow`). Every paired device kind is mapped in
-`policy.device_role` and **no device key may ever name an administrator-class role** (enforced in policy validation and
-database triggers):
+With multi-user login on, older unscoped phone pairings need "Allow legacy device tokens"
+(`sudo spoolwarden enterprise devices --legacy allow`). Slicer Sync uses a paired PC credential scoped to sync
+operations. The PC owns its sync state, and the signed-in user's permissions are checked separately. During the
+transition, a client that sends just its user session can sync only while that session has a current, unambiguous
+link to a still-paired PC. The Hub records the link after verifying both credentials. If there is no valid link,
+use the current Slicer Sync client to pair the PC again and sign in.
+
+Enterprise device roles are mapped in `policy.device_role`. **No device key may ever name an administrator-class
+role** (enforced in policy validation and database triggers):
 
 | Device kind | Default role | Meant for |
 |---|---|---|
-| `legacy` (phone app, desktop sync) | `device` | Legacy paired phone app and desktop sync calls; no administration |
+| `legacy` (older unscoped pairings) | `device` | Legacy device calls without administration |
 | `web` (Web unit) | `device-web` | Web app pages, the MCP connector's tools, preset writes |
 | `intake` (Hub phone web app) | `device-intake` | Web unit calls plus voice and alert settings |
 | `station` (Weigh Station) | `device-station` | Weigh Station calls only |
@@ -429,11 +434,12 @@ sample RLS reads, deletes the temporary cluster, and updates the Checks row (two
 
 ### Restore runbook (`--resume`, `--abandon`, `--allow-wider`)
 
-Run `sudo spoolwarden enterprise db restore DUMP [--allow-wider] [--resume | --abandon]` (or start a restore job from
-the Backup tab). Restore runs in six crash-safe steps while keeping the Enterprise store closed:
+Run `sudo spoolwarden enterprise db restore DUMP [--allow-wider | --disaster]` or start a normal restore job from
+the Backup tab. Use `--resume` or `--abandon` for an interrupted restore. Restore runs in six crash-safe steps while
+keeping the Enterprise store closed:
 
 0. Writes `/etc/filament-kit/enterprise/restore-pending.xml` (`step="started"`).
-1. If the live database is readable, takes a pre-restore dump and records live security state to `/var/backups/filament-kit/restore-<id>/live.xml` (root `0600`). If the live database is unreadable, records `mode="disaster"`.
+1. In normal mode, takes a pre-restore dump and records live security state to `/var/backups/filament-kit/restore-<id>/live.xml` (root `0600`). Unreadable live state stops the normal restore. With explicit `--disaster`, records `mode="disaster"` and skips the pre-restore dump.
 2. In one transaction as `sw_owner`: writes `restore_state.restore_pending` (`step="schema"`), drops data schemas (`ops`, `identity`, `auth`, `federation`, `policy`, `audit`) plus `ctx`, `api` and `v_*` (keeping `restore_state`), rebuilds the schema up to the dump's version (`migrate --to <v> --no-render`, RLS not yet forced), creates partitions for the dump's ranges, and clears migration seed rows so data-only load never hits duplicate keys.
 3. Runs `pg_restore --data-only --single-transaction --role=sw_owner` and advances markers to `loaded`.
 4. In one transaction as `sw_owner`: migrates forward to the current schema version, applies the **never-wider rules** (strictly in order: live policy first, then live roles/grants, then accounts/credentials/service accounts/SCIM), raises `audit.chain_head.last_id` so event IDs never repeat, writes a fresh `ctx.key`, renders the full manifest (grants, forced RLS, policies, views), runs the end-of-migrate RLS gate, appends `audit.restored` and deletes `restore_state.restore_pending`.
@@ -458,9 +464,13 @@ the restore:
 
 ### Disaster recovery and moving to another host
 
-1. Install Spoolwarden on the host and turn Enterprise on (`sudo spoolwarden features on enterprise && sudo spoolwarden features apply`).
+1. Verify this is the intended fresh recovery host, then install Spoolwarden and turn Enterprise on (`sudo spoolwarden features on enterprise && sudo spoolwarden features apply`).
 2. Import the master key: `sudo spoolwarden enterprise key-import FILE`.
-3. Run `sudo spoolwarden enterprise db restore DUMP` (disaster mode when no live state exists).
+3. Run `sudo spoolwarden enterprise db restore DUMP --disaster`.
+
+The flag is required for disaster mode. A restore with or without `--allow-wider` refuses a principal-bearing dump
+when the target has no users or service accounts unless you chose disaster mode. Use a normal restore for a populated
+host when its live access policy and account restrictions must carry forward.
 
 In disaster mode, the dump's policy, roles and password hashes stand, while **all service-account keys and the SCIM bearer
 token are invalidated** and must be reissued. Because TOTP seeds are encrypted under the host's root MFA key
@@ -543,7 +553,7 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 | `enterprise db start` | Starts the local `spoolwarden` PostgreSQL cluster |
 | `enterprise db migrate [--to N] [--no-render]` | Runs pending migrations transactionally and renders manifest grants/RLS/views |
 | `enterprise db maintain` | Runs one maintenance pass (spool drain, partitions, retention, cleanup, bloat/disk check) |
-| `enterprise db restore DUMP [--allow-wider] [--resume \| --abandon]` | Runs, resumes or abandons a crash-safe in-place database restore |
+| `enterprise db restore DUMP [--allow-wider \| --disaster]` or `enterprise db restore --resume [--allow-wider]` or `enterprise db restore --abandon` | Runs, resumes or abandons a crash-safe database restore. Use explicit `--disaster` on a verified fresh recovery host. |
 | `enterprise db drill` | Runs an end-to-end restore verification drill in a temporary cluster |
 | `enterprise db upgrade [--drop-old]` | Upgrades the local PostgreSQL cluster major version via `pg_upgradecluster` |
 | `enterprise db rotate-context-key` | Rotates the HMAC key in `ctx.key` |

@@ -1,7 +1,16 @@
 android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | CHALLENGE | wire identifier (enterprise sign-in state), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | NEED | wire identifier (enterprise sign-in state), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | change_password | wire identifier (enterprise session restriction), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | code | wire identifier (enterprise sign-in option field), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | fields | wire identifier (enterprise auth response field), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | login_required | wire identifier (API error code), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | mfa_enroll_required | wire identifier (enterprise auth response field), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | mfa_required | wire identifier (enterprise auth response field), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | mfa_token | wire identifier (enterprise auth response field), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | must_change_password | wire identifier (enterprise auth response field), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | pending_ref | wire identifier (enterprise auth response field), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | phr_enroll_required | wire identifier (enterprise auth response field), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | provider_id | wire identifier (enterprise auth response field), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | recovery | wire identifier (enterprise factor id), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | recovery_code | wire identifier (enterprise sign-in option field), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | totp | wire identifier (enterprise factor id), never shown

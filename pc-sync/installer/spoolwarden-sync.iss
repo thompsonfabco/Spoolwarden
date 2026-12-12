@@ -875,17 +875,25 @@ end;
 // Asks whether to delete the sync's data (pairing token, settings, log, preset backups) in
 // %LOCALAPPDATA%\filament-kit-sync and its copy %LOCALAPPDATA%\spoolwarden-sync, as `uninstall.sh --purge` does on Linux. The default is to keep it (a reinstall
 // pairs again without a new link); a silent uninstall keeps it. When a device id is present, the unpair hint is shown.
+// The question lists every data folder that is there, since a Yes deletes both (RTA-X0219).
 procedure AskDeleteData;
 var
-  Data, DeviceId: string;
+  Data, NewDir, Folders, DeviceId: string;
   Wipe: Boolean;
 begin
   Data := DataDir;
   if not DirExists(Data) then
     exit;
+  NewDir := ExpandConstant('{localappdata}\spoolwarden-sync');
+  Folders := '';
+  // DataDir chooses the old folder whenever it exists. List it separately from the new folder.
+  if (Data <> NewDir) and DirExists(Data) then
+    Folders := Folders + #13#10 + Data;
+  if DirExists(NewDir) then
+    Folders := Folders + #13#10 + NewDir;
   DeviceId := ReadDeviceId(Data);
   Wipe := SuppressibleMsgBox('Also delete the sync''s data (pairing token, settings, log and the Bambu Studio and ' +
-    'Orca Slicer preset backups) in' + #13#10 + Data + ' ?' + #13#10 + #13#10 +
+    'Orca Slicer preset backups)?' + #13#10 + 'Yes deletes:' + Folders + #13#10 + #13#10 +
     'Choose No to keep it; installing again then needs no new pairing.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2,
     IDNO) = IDYES;
   if Wipe then

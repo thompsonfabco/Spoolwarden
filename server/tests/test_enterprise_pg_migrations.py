@@ -167,7 +167,7 @@ def _fresh_owner_db(pg_cluster):
 
 
 def test_schema_xml_requirement_and_parser():
-    assert migrate.schema_requirement() == (36, 4)
+    assert migrate.schema_requirement() == (38, 4)
     assert migrate.parse_schema_xml(b'<schema version="5" compatible_from="4"/>') == (5, 4)
 
     for bad in (
@@ -428,6 +428,51 @@ def test_pg_run_migrations_fresh_db_and_idempotent(pg_cluster, pg_template_db):
             cur.execute("SELECT ikey, okey FROM ctx.key WHERE singleton = true")
             ikey2, okey2 = cur.fetchone()
             assert bytes(ikey2) == ikey1 and bytes(okey2) == okey1
+
+
+def test_pg_x0039_migration_preserves_attributable_grants_and_disarms_ambiguous_pools(pg_cluster, pg_template_db):
+    with _fresh_owner_db(pg_cluster) as (_db_name, db):
+        assert migrate.run_migrations(db, to_version=37, render=False, pre_dump=False) == 37
+        with db.cursor() as cur:
+            for printer, owner, pool in (
+                ("x0039-verified", "first-owner", "verified-pool"),
+                ("x0039-ambiguous-1", "first-owner", "ambiguous-pool"),
+                ("x0039-ambiguous-2", "second-owner", "ambiguous-pool"),
+            ):
+                cur.execute(
+                    "INSERT INTO production.printer_profile(printer_id,owner_id,project_id,pool_id,registry_generation,revision) "
+                    "VALUES(%s,%s,'',%s,1,1)", (printer, owner, pool),
+                )
+            grants = {}
+            for pool in ("verified-pool", "ambiguous-pool"):
+                cur.execute(
+                    "INSERT INTO production.automation_grant(owner_id,scope_kind,scope_id,pool_id,allowed_actions,"
+                    "armed_by,arm_generation,policy_revision,window_start,window_end) "
+                    "VALUES('first-owner','pool',%s,%s,ARRAY['stage'],'first-owner',2,1,now(),now()+interval '1 hour') "
+                    "RETURNING grant_id", (pool, pool),
+                )
+                grants[pool] = cur.fetchone()[0]
+                cur.execute(
+                    "INSERT INTO production.automation_latch(scope_kind,scope_id,owner_id,pool_id,armed,latch_generation,active_grant_id) "
+                    "VALUES('pool',%s,'first-owner',%s,true,2,%s)", (pool, pool, grants[pool]),
+                )
+        db.commit()
+
+        assert migrate.run_migrations(db, to_version=38, pre_dump=False) == 38
+        with db.cursor() as cur:
+            cur.execute(
+                "SELECT pool_id,armed,latch_generation,active_grant_id FROM production.automation_latch ORDER BY pool_id"
+            )
+            assert cur.fetchall() == [
+                ("ambiguous-pool", False, 3, None),
+                ("verified-pool", True, 2, grants["verified-pool"]),
+            ]
+            cur.execute(
+                "SELECT pool_id,revoked_at IS NOT NULL FROM production.automation_grant ORDER BY pool_id"
+            )
+            assert cur.fetchall() == [("ambiguous-pool", True), ("verified-pool", False)]
+            cur.execute("SELECT compatible_from FROM ops.schema_state WHERE singleton")
+            assert cur.fetchone() == (4,)
 
 
 def test_pg_run_migrations_to_version_and_no_render(pg_cluster, pg_template_db):

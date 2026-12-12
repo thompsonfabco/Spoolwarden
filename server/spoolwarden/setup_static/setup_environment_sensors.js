@@ -1,6 +1,6 @@
 import { api, hubText, needCode, theCode } from "./setup_core.js";
 
-export function environmentSensors() {
+export function environmentSensors(request = api) {
   const { h, t, field } = globalThis.SW;
   const panel = h("details", { class: "environment__history" }, h("summary", {}, t("env_sensor_title")));
   const body = h("div"), message = h("p", { role: "status" });
@@ -10,7 +10,7 @@ export function environmentSensors() {
   async function load(device = "") {
     const mine = ++generation;
     try {
-      const result = await api("environment/sensors" + (device ? "?device=" + encodeURIComponent(device) : ""));
+      const result = await request("environment/sensors" + (device ? "?device=" + encodeURIComponent(device) : ""));
       if (mine !== generation) return;
       render(result, device);
       message.textContent = "";
@@ -94,7 +94,7 @@ export function environmentSensors() {
       changes.battery_fresh_s = Number(changes.battery_fresh_s);
       needCode(async () => {
         try {
-          await api("environment/sensors", { ...changes, device: selected, revision: version, reenroll: renew._control.checked, code: theCode() });
+          await request("environment/sensors", { ...changes, device: selected, revision: version, reenroll: renew._control.checked, code: theCode() });
           await load(selected);
         } catch (e) { if (e.locked) throw e; message.textContent = hubText(e.message); }
       });

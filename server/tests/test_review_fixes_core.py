@@ -237,7 +237,6 @@ def test_enterprise_requires_admin_and_check_mapped_role_toggles(monkeypatch: py
         "enterprise_policy_set",
         {"toggles": {"activity_audit": False}},
         row,
-        rbac_on=True,
         toggles={"rbac": True, "activity_audit": True},
     )
     assert denied == "administrator role required for security-critical policy or secret changes"

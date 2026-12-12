@@ -209,6 +209,8 @@ def run(flags: Flags, *, out=print) -> None:
         answers = im.Answers(import_anyway=flags.import_anyway, trust_cert=flags.trust_cert,
                              repoint_printers=flags.repoint_printers)
         with leases():
+            # Refuse before staging or retiring the rollback target of the unchanged inventory.
+            im._require_no_slot_rename()
             step("Removing what an earlier run left behind")
             for note in im.cleanup_at_start(cfg):
                 out(note)

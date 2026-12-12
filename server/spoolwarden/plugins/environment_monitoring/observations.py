@@ -47,6 +47,29 @@ def bindings(scope):
         return [row for versions in _bindings().values() for row in versions if row["scope"] == scope]
 
 
+def binding_view(scope):
+    """Take one snapshot of visible bindings, stations enrolled elsewhere, and shared history."""
+    with _LOCK:
+        devices = _bindings()
+    visible, foreign_active, mixed = [], set(), set()
+    for device, versions in devices.items():
+        if not versions:
+            continue
+        scoped = [row for row in versions if row["scope"] == scope]
+        visible.extend(scoped)
+        if versions[-1]["scope"] != scope:
+            foreign_active.add(device)
+        if scoped and len(scoped) != len(versions):
+            mixed.add(device)
+    return visible, foreign_active, mixed
+
+
+def scoped_evidence(samples, scoped_bindings):
+    """Limit evidence to the exact owned device, enrollment epoch, and calibration revision."""
+    owned = {(row["device"], row["epoch"], row["revision"]) for row in scoped_bindings}
+    return [row for row in samples if (row.get("receiver"), row.get("epoch"), row.get("binding_revision")) in owned]
+
+
 def _calibration(body, now):
     temp_offset = _number(body.get("temperature_offset_c", 0))
     rh_offset = _number(body.get("humidity_offset_pct", 0))

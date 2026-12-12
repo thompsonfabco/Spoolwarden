@@ -30,9 +30,6 @@ function permLevel(action) {
   const enterprise = S?.enterprise, user = enterprise?.user;
   if (!S?.modules?.some(m => m.name === "print_management" && m.on === true) || !user?.id ||
       user.restrictions?.length || user.must_change_password || user.mfa_enroll_required) return 0;
-  if (enterprise.rbac === false) {
-    return user.role === "administrator" ? Number(user.permissions?.[action] || 0) : 0;
-  }
   return Number(enterprise.permissions?.[action] || 0);
 }
 

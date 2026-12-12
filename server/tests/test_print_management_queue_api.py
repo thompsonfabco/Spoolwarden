@@ -10,8 +10,8 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from spoolwarden import config, demo, helper, setup_page
-from spoolwarden.enterprise import policy, sessions
+from spoolwarden import config, demo, envnames, helper, setup_page
+from spoolwarden.enterprise import policy, rbac, sessions
 from spoolwarden.enterprise.auth import signin
 from spoolwarden.enterprise.store.repos import production_dispatch, production_jobs, production_runs
 from spoolwarden.plugins.print_management import admission_anchor, fleet, service
@@ -116,12 +116,15 @@ def _seed_artifact_and_job(db, owner_uid: str, *, project: str = "", pool: str =
     return str(art_id), str(job_id), str(plate_id)
 
 
-def _seed_dispatchable_attempt(db, pg_store, owner_uid: str, *, initial_phase: str = "staged"):
+def _seed_dispatchable_attempt(db, pg_store, owner_uid: str, *, initial_phase: str = "staged", pool_id: str | None = None):
     """Seed an attempt with printer profile, physical observation, and optional readiness snapshot."""
     plate, attempt, printer, _, seed_cmd, op = _paused_run(db, pg_store, owner_uid, initial_phase=initial_phase)
     db.execute("DELETE FROM production.command_outbox WHERE command_id=%s", (seed_cmd,))
     db.execute("DELETE FROM production.command_intent WHERE command_id=%s", (seed_cmd,))
     db.execute("UPDATE production.printer_profile SET configuration_floor=1 WHERE printer_id=%s", (printer,))
+    if pool_id is not None:
+        # A binding change advances the enrollment generation. Set it before sampling the printer.
+        db.execute("UPDATE production.printer_profile SET pool_id=%s WHERE printer_id=%s", (pool_id, printer))
     event_epoch = db.execute("SELECT event_epoch FROM production.control WHERE singleton").fetchone()[0]
     enrollment = db.execute(
         "SELECT generation FROM production.endpoint_target_revision WHERE kind='physical' AND target_id=%s",
@@ -260,6 +263,79 @@ def test_queue_jobs_filtering_paging_holds_and_scope_isolation(host, pg_store, p
         vw_ids = {j["id"] for j in _call(client, viewer, "GET", "jobs").json()["jobs"]}
         assert not (vw_ids & {j_wait_1, j_wait_2, j_held, j_bob})
         assert _call(client, bob, "GET", f"jobs/{j_wait_1}").status_code == 404
+
+
+def test_x0027_control_proof_route_is_a_read():
+    path = "/setup/api/production/attempts/11111111-1111-4111-8111-111111111111/control-proof"
+    assert rbac.route_permission("GET", path + "?action=resume") == ("production.jobs.view", rbac.RO)
+    assert rbac.route_permission("HEAD", path) == ("production.jobs.view", rbac.RO)
+    assert rbac.route_permission("POST", path) == ("production.unknown", rbac.RW)
+
+
+def test_x0027_mounted_control_proof_checks_execution_and_scope(host, pg_store, pg_role_conn, tmp_path, monkeypatch):
+    monkeypatch.setenv(envnames.NEW_PREFIX + "STATE", str(tmp_path / "state"))
+    owner = pg_role_conn("sw_owner", autocommit=True)
+    with owner.transaction(), owner.cursor() as cur:
+        _seed_valid_policy(cur)
+        uid, operator = _login(cur, "proof-operator", "operator")
+        _, viewer = _login(cur, "proof-viewer", "viewer")
+        admission_anchor.prepare(cur)
+        admission_anchor.open_intake(cur)
+    _, _, attempt, _, _ = _seed_dispatchable_attempt(
+        owner, pg_store, uid, initial_phase="running", pool_id="attempt-pool",
+    )
+    observation = owner.execute(
+        "SELECT observation_id FROM production.run_observation WHERE attempt_id=%s", (attempt,),
+    ).fetchone()[0]
+    path = f"attempts/{attempt}/control-proof"
+    app = _setup_browser_app(monkeypatch)
+    with TestClient(app, client=("192.0.2.20", 50000), base_url=_ORIGIN) as client:
+        proof = _call(client, operator, "GET", f"{path}?action=pause")
+        assert proof.status_code == 200, proof.text
+        assert proof.json() == {
+            "attempt_id": str(attempt), "revision": 1, "state": "running", "observation_id": str(observation),
+            "circuit_id": None, "circuit_revision": None,
+        }
+        assert _call(client, viewer, "GET", f"{path}?action=pause").status_code == 404
+        assert _call(client, operator, "GET", f"{path}?action=pause&action=cancel").status_code == 422
+
+        owner.execute("INSERT INTO production.scope_deployment(enabled) VALUES (true)")
+        owner.execute(
+            "INSERT INTO production.scope_domain VALUES ('dept','site','attempt-project'), ('dept','site','other-project')"
+        )
+        owner.execute(
+            "INSERT INTO production.scope_project_map VALUES (%s,'','dept','site','attempt-project')", (uid,)
+        )
+        owner.execute(
+            "INSERT INTO production.scope_pool_map VALUES (%s,'','attempt-pool','assigned-pool')", (uid,)
+        )
+        owner.execute(
+            "INSERT INTO production.scope_membership VALUES (%s,'dept','site','other-project','')", (uid,)
+        )
+        assert _call(client, operator, "GET", f"{path}?action=pause").status_code == 404
+
+        owner.execute(
+            "INSERT INTO production.scope_membership VALUES "
+            "(%s,'dept','site','attempt-project',''), (%s,'dept','site','attempt-project','assigned-pool')",
+            (uid, uid),
+        )
+        scoped_proof = _call(client, operator, "GET", f"{path}?action=pause")
+        assert scoped_proof.status_code == 200, scoped_proof.text
+        assert scoped_proof.json() == proof.json()
+        owner.execute(
+            "DELETE FROM production.scope_membership WHERE user_id=%s AND department_key='dept' "
+            "AND site_key='site' AND project_scope='attempt-project' AND pool_scope='assigned-pool'",
+            (uid,),
+        )
+        assert _call(client, operator, "GET", f"{path}?action=pause").status_code == 404
+
+        owner.execute(
+            "INSERT INTO production.scope_membership VALUES (%s,'dept','site','attempt-project','assigned-pool')",
+            (uid,),
+        )
+        restored_proof = _call(client, operator, "GET", f"{path}?action=pause")
+        assert restored_proof.status_code == 200, restored_proof.text
+        assert restored_proof.json() == proof.json()
 
 
 def test_job_detail_qa_without_work_orders_and_202_command_receipts(host, pg_store, pg_role_conn, tmp_path, monkeypatch):

@@ -1001,6 +1001,26 @@ void test_unload_body_and_scan_unloaded() {
   TEST_ASSERT_EQUAL(SCAN_ERROR, parseScanResult(500, R"({"status":"unloaded"})").status);
 }
 
+// RTA-X0306: the Hub marks a slot it refuses to unload (the printer's "auto" row) "can_unload": false.
+void test_unload_offered_only_where_the_hub_allows_it() {
+  std::vector<SlotEntry> s;
+  TEST_ASSERT_TRUE(parseSlots(R"([
+    {"label":"auto","present":null,"type":"","spool":null,"can_unload":false},
+    {"label":"A1","can_unload":true},
+    {"label":"A2"},
+    {"label":"A3","can_unload":"no"}
+  ])", s));
+  TEST_ASSERT_EQUAL(4, (int)s.size());
+  TEST_ASSERT_FALSE(s[0].canUnload);
+  TEST_ASSERT_TRUE(s[1].canUnload);
+  TEST_ASSERT_TRUE(s[2].canUnload);    // missing: offered, as before the field
+  TEST_ASSERT_TRUE(s[3].canUnload);    // only a JSON false hides it
+  TEST_ASSERT_FALSE(unloadOffered(&s[0]));
+  TEST_ASSERT_TRUE(unloadOffered(&s[1]));
+  TEST_ASSERT_TRUE(unloadOffered(&s[2]));
+  TEST_ASSERT_TRUE(unloadOffered(nullptr));   // no slot yet: the item stays and says "No slot"
+}
+
 void test_menu_quick_actions() {
   Menu m;
   TEST_ASSERT_EQUAL(ACT_OPEN_ACTIONS, m.openActions(100));
@@ -1213,6 +1233,7 @@ int main(int, char**) {
   RUN_TEST(test_hello_line);
   RUN_TEST(test_slot_remaining_grams_and_spool_info);
   RUN_TEST(test_unload_body_and_scan_unloaded);
+  RUN_TEST(test_unload_offered_only_where_the_hub_allows_it);
   RUN_TEST(test_menu_quick_actions);
   RUN_TEST(test_parse_remote_config_full);
   RUN_TEST(test_parse_remote_config_partial_keeps_defaults);

@@ -886,6 +886,16 @@ _NO_ADMIN_LEFT_ZIP = (
     "Hub's policy (root can restore that database alone on the Hub itself: "
     "sudo spoolwarden enterprise db restore FILE --disaster)"
 )
+_EMPTY_LIVE_REFUSAL = (  # Instructions before a fresh restore replaces any data.
+    "the live Enterprise database has no users or service accounts, while the dump has some; "
+    "choose the recovery mode explicitly. Verify this is the intended fresh Enterprise host, "
+    "then run sudo spoolwarden enterprise db restore DUMP --disaster. Nothing was changed."
+)
+_EMPTY_LIVE_RESUMED = (  # Tell the operator how to end the prior attempt before a fresh restore.
+    "the saved live state has no users or service accounts, while the dump has some; "
+    "choose the recovery mode explicitly. Use --abandon first. If this is the intended fresh "
+    "Enterprise host, then run sudo spoolwarden enterprise db restore DUMP --disaster."
+)
 _COPY_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
 
 
@@ -932,16 +942,18 @@ def _copy_text_field(raw: bytes) -> str | None:
     return "".join(out)
 
 
-def _dump_accounts(
+def _dump_principals(
     pg_restore_bin: Path, dump_path: Path, list_path: Path, tables: set[tuple[str, str]]
-) -> list[dict[str, Any]]:
-    """The dump's accounts (`id`, `source`, `active`, `role_id`), read from the text pg_restore makes of the load
-    (``_restore_script_events``; nothing reaches a server)."""
+) -> tuple[list[dict[str, Any]], bool]:
+    """Read the dump's user account fields and the presence of service accounts without loading the dump."""
     accounts: list[dict[str, Any]] = []
     cols: list[str] | None = None
+    service_table = False
+    has_service_accounts = False
     for kind, a, b in _restore_script_events(pg_restore_bin, dump_path, list_path, tables):
         if kind == "copy":
             cols = list(b) if a == ("identity", "app_user") else None
+            service_table = a == ("identity", "service_account")
         elif kind == "row" and cols is not None:
             row = dict(zip(cols, (_copy_text_field(f) for f in a[:-1].split(b"\t"))))
             accounts.append({
@@ -950,9 +962,22 @@ def _dump_accounts(
                 "active": row.get("active") == "t",
                 "role_id": str(row.get("role_id") or ""),
             })
+        elif kind == "row" and service_table:
+            has_service_accounts = True
         elif kind == "end":
             cols = None
-    return accounts
+            service_table = False
+    return accounts, has_service_accounts
+
+
+def _empty_live_needs_disaster(
+    live: dict[str, Any], dump_accounts: list[dict[str, Any]], has_service_accounts: bool
+) -> bool:
+    """A principal-bearing dump needs explicit disaster mode when none exist on the target."""
+    return (
+        not live.get("users") and not live.get("service_accounts")
+        and bool(dump_accounts or has_service_accounts)
+    )
 
 
 def _accounts_after_never_wider(
@@ -988,7 +1013,9 @@ def _accounts_after_never_wider(
     return out
 
 
-def _refuse_no_admin_left(marker_path: Path, work_dir: Path, dump_sha256: str, *, resumed: bool) -> None:
+def _refuse_preflight(
+    marker_path: Path, work_dir: Path, dump_sha256: str, reason: str, *, resumed: bool
+) -> None:
     """Before step 2: the restore is refused. A fresh one changed nothing and leaves no marker and no work files
     behind, as a refused dump does; a resumed one keeps its marker and work files, so --abandon can end it."""
     from .steps import _record_refused_restore, _remove_work_dir
@@ -999,15 +1026,14 @@ def _refuse_no_admin_left(marker_path: Path, work_dir: Path, dump_sha256: str, *
         except OSError:
             pass
         _remove_work_dir(work_dir)
-    why = _NO_ADMIN_LEFT_RESUMED if resumed else _NO_ADMIN_LEFT
-    _record_refused_restore(why, dump_sha256)
-    raise StoreError(why)
+    _record_refused_restore(reason, dump_sha256)
+    raise StoreError(reason)
 
 
 def last_admin_refusal(dump_path: Path, *, conninfo_str: str | None = None) -> str:
-    """For a caller that must decide before it changes anything else (the zip restore swaps files first): why a
-    same-host restore of `dump_path` would be refused by the last-administrator rule, "" when it would not. Reads
-    the live state and the dump only (scratch beside the dump, removed again).
+    """Explain a principal-loss refusal before the zip restore swaps any files, or return an empty string.
+
+    Reads the live state and the dump only (scratch beside the dump, removed again).
     A check that cannot decide raises, after recording the refusal as a security event (the caller refuses).
     """
     from .steps import _call_capture_live_state, _record_refused_restore, _remove_work_dir
@@ -1021,11 +1047,10 @@ def last_admin_refusal(dump_path: Path, *, conninfo_str: str | None = None) -> s
             live = _read_live_state(live_xml)
             pg_restore_bin = find_pg_binary("pg_restore")
             list_path, tables = _prepare_restore_load(pg_restore_bin, Path(dump_path), scratch)
-            left = _accounts_after_never_wider(
-                _dump_accounts(pg_restore_bin, Path(dump_path), list_path, tables),
-                live,
-                allow_wider=False,
-            )
+            accounts, has_service_accounts = _dump_principals(pg_restore_bin, Path(dump_path), list_path, tables)
+            if _empty_live_needs_disaster(live, accounts, has_service_accounts):
+                return _EMPTY_LIVE_REFUSAL
+            left = _accounts_after_never_wider(accounts, live, allow_wider=False)
             return _NO_ADMIN_LEFT_ZIP if _takes_admin_sign_in_to_zero(live, left) else ""
         finally:
             _remove_work_dir(scratch)

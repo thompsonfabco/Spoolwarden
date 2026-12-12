@@ -24,7 +24,12 @@ _lock = threading.Lock()
 
 
 class ReaderConfigError(ValueError):
-    """Invalid reader configuration key, value, or command."""
+    """Invalid reader configuration key, value, or command. `field`: the setting a value was refused for, when the
+    page can show the error beside it."""
+
+    def __init__(self, message: str, field: str | None = None):
+        super().__init__(message)
+        self.field = field  # setting to mark invalid in the setup page
 
 
 _SPECS: tuple[dict, ...] = (
@@ -80,6 +85,17 @@ def _clean_value(spec: dict, value):
         if isinstance(value, str) and len(value) <= spec["max_len"] and not any(c in value for c in ("\x00", "\r", "\n")):
             return value
     raise ReaderConfigError(f"{spec['id']}: invalid value")
+
+
+def _hub_ip(value: str) -> str:
+    """A saved Hub IP override: empty, or a dotted IPv4 address as the firmware reads it (four numbers 0-255, at most
+    three digits each); a remote value shadows the one set at USB setup, so anything else would lose that fallback."""
+    value = value.strip()
+    parts = value.split(".")
+    if value and not (len(parts) == 4 and all(0 < len(p) <= 3 and p.isascii() and p.isdigit() and int(p) <= 255
+                                              for p in parts)):
+        raise ReaderConfigError("hub_ip: enter an IPv4 address such as 192.168.1.20, or leave it empty", field="hub_ip")
+    return value
 
 
 def _encode_value(value) -> str:
@@ -206,6 +222,8 @@ def update(tid: str, values: dict, path: Path | None = None) -> list[dict]:
         if spec is None:
             raise ReaderConfigError(f"{str(k)[:40]}: no such setting")
         cleaned[k] = _clean_value(spec, v)
+    if "hub_ip" in cleaned:     # checked on save only: a value an older Hub saved is still read as it is
+        cleaned["hub_ip"] = _hub_ip(cleaned["hub_ip"])
     p = Path(path) if path is not None else _default_path()
     with _lock:
         rows = _read_all(p)

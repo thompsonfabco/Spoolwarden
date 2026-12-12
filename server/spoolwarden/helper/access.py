@@ -308,13 +308,8 @@ def _access_factor_revoke(op: str, req: dict, ent_tok, code, toggles: dict) -> b
         return True
     if row.restrictions:
         raise Refused(403, "restricted session cannot manage another user's factors")
-    rbac_on = bool(toggles.get("rbac"))
     fallback_allowed = _pg_setup_code_fallback_effective(toggles)
-    denied = None
-    if not rbac_on:
-        if not _is_builtin_administrator(row.role_id):
-            denied = "administrator role required"
-    elif not _pg_role_allows(row.role_id, "enterprise.users", 2):
+    if not _pg_role_allows(row.role_id, "enterprise.users", 2):
         denied = f"role {row.role_id!r} is not permitted to perform {op}"
     else:
         denied = _enterprise_subset_violation(op, req, row.role_id)
@@ -343,40 +338,43 @@ def _access_factor_revoke(op: str, req: dict, ent_tok, code, toggles: dict) -> b
 
 
 def _access_enterprise_mapped(op: str, req: dict, ent_tok, code, toggles: dict) -> bool:
-    rbac_on = bool(toggles.get("rbac"))
     fallback_allowed = _pg_setup_code_fallback_effective(toggles)
     code_always = (op in _CODE_ALWAYS_OPS or (op == "job" and req.get("name") in _CODE_ALWAYS_JOBS)
                    or (op == "session_seals_drop" and req.get("all") is True))
     if isinstance(ent_tok, str) and ent_tok.strip():
         row = _validate_helper_session(ent_tok.strip(), renew_seal=False)
-        if row is not None:
-            _own_account_violation(op, req, row)
-        if row is not None and not row.restrictions:
-            denied = _check_mapped_role(op, req, row, rbac_on, toggles=toggles)
-            if denied is None:
-                denied = _manage_floor_violation(op, req, row)
-            if denied is None:
-                _arm_recheck(op, req, row)
-                if row.sealed:
-                    _touch_seal(row.session_id)
-                _set_caller(row)
-                _tx._CALLER["session_id"] = row.session_id if row.sealed else ""
-                if row.sealed and not code_always and _fresh_or_code(row, op, req):
-                    return True
-                if not row.sealed and not fallback_allowed and not _builtin_admin_code_suffices(row, toggles):
-                    raise Refused(401, "this sign-in was not confirmed by the Hub: sign in again on this page")
-                if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
-                    if _has_admin_code_grant(req["grant_ref"], req.get("client")):
-                        return True
-                    if not isinstance(code, str) or not code.strip():
-                        raise Refused(401, "invalid or expired setup code grant", field="grant_ref")
-                if not isinstance(code, str) or not code.strip():
-                    raise Refused(403, CONFIRM_CODE, field="code")
-                _check_code(code, req.get("client"))
-                _emit_code_used(op, req, "confirm" if row.sealed else "unsealed_session")
+        if row is None:
+            raise Refused(401, "enterprise session required")
+        _own_account_violation(op, req, row)
+        if row.restrictions:
+            if not fallback_allowed:
+                raise Refused(401, "enterprise session required")
+            raise Refused(403, "restricted session cannot make this change")
+        # A setup code may confirm a permitted action. It cannot promote an authenticated caller.
+        denied = _check_mapped_role(op, req, row, toggles=toggles)
+        if denied is None:
+            denied = _manage_floor_violation(op, req, row)
+        if denied is not None:
+            raise Refused(403, denied)
+        _arm_recheck(op, req, row)
+        if row.sealed:
+            _touch_seal(row.session_id)
+        _set_caller(row)
+        _tx._CALLER["session_id"] = row.session_id if row.sealed else ""
+        if row.sealed and not code_always and _fresh_or_code(row, op, req):
+            return True
+        if not row.sealed and not fallback_allowed and not _builtin_admin_code_suffices(row, toggles):
+            raise Refused(401, "this sign-in was not confirmed by the Hub: sign in again on this page")
+        if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
+            if _has_admin_code_grant(req["grant_ref"], req.get("client")):
                 return True
-            if not code or not fallback_allowed:
-                raise Refused(403, denied)
+            if not isinstance(code, str) or not code.strip():
+                raise Refused(401, "invalid or expired setup code grant", field="grant_ref")
+        if not isinstance(code, str) or not code.strip():
+            raise Refused(403, CONFIRM_CODE, field="code")
+        _check_code(code, req.get("client"))
+        _emit_code_used(op, req, "confirm" if row.sealed else "unsealed_session")
+        return True
     if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
         if _has_admin_code_grant(req["grant_ref"], req.get("client")):
             return True
@@ -387,9 +385,7 @@ def _access_enterprise_mapped(op: str, req: dict, ent_tok, code, toggles: dict) 
     return False
 
 
-def _check_mapped_role(op: str, req: dict, row, rbac_on: bool, toggles: dict | None = None) -> str | None:
-    if not rbac_on:
-        return None if _is_builtin_administrator(row.role_id) else "administrator role required"
+def _check_mapped_role(op: str, req: dict, row, toggles: dict | None = None) -> str | None:
     fn_key, need_level = (
         _JOB_PERMISSIONS.get(req.get("name"), _ENTERPRISE_OP_PERMS["job"])
         if op == "job" else _ENTERPRISE_OP_PERMS[op]

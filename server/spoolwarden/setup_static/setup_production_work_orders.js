@@ -11,9 +11,6 @@ function permLevel(action) {
   const enterprise = S?.enterprise, user = enterprise?.user;
   if (!S?.modules?.some(m => m.name === "print_management" && m.on === true) || !user?.id ||
       user.restrictions?.length || user.must_change_password || user.mfa_enroll_required) return 0;
-  if (enterprise.rbac === false) {
-    return user.role === "administrator" ? Number(user.permissions?.[action] || 0) : 0;
-  }
   return Number(enterprise.permissions?.[action] || 0);
 }
 
@@ -83,6 +80,11 @@ export function renderAutomationPanel(slot) {
               value: scopeKindVal,
               options: ["site", "pool", "printer"].map(v => ({ value: v, label: v })),
             });
+            const owner = SW.field({
+              name: "owner_id",
+              label: SW.t("prod_owner"),
+              value: primaryLatch.owner_id || "",
+            });
             const scopeId = SW.field({
               name: "scope_id",
               label: SW.t("prod_auto_scope_id"),
@@ -99,13 +101,14 @@ export function renderAutomationPanel(slot) {
               kind: "danger",
               title: SW.t("prod_auto_disarm_title"),
               text: SW.t("prod_auto_disarm_text"),
-              fields: [scopeKind, scopeId, reason],
+              fields: [scopeKind, scopeId, owner, reason],
               confirm: SW.t("prod_auto_disarm_btn"),
               opener: e.currentTarget,
-              run: async ([sk, sid, rsn]) => {
+              run: async ([sk, sid, ownerId, rsn]) => {
                 await api("production/automation/disarm", {
                   scope_kind: sk,
                   scope_id: sid.trim(),
+                  ...(sk === "pool" && ownerId.trim() ? { owner_id: ownerId.trim() } : {}),
                   reason: rsn.trim(),
                 });
                 SW.toast(SW.t("prod_auto_disarmed_toast"), "ok");
@@ -128,6 +131,11 @@ export function renderAutomationPanel(slot) {
               label: SW.t("prod_auto_scope_kind"),
               value: "pool",
               options: ["site", "pool", "printer"].map(v => ({ value: v, label: v })),
+            });
+            const owner = SW.field({
+              name: "owner_id",
+              label: SW.t("prod_owner"),
+              value: primaryLatch.owner_id || "",
             });
             const scopeId = SW.field({
               name: "scope_id",
@@ -177,13 +185,14 @@ export function renderAutomationPanel(slot) {
               kind: "entry",
               title: SW.t("prod_auto_arm_title"),
               text: SW.t("prod_auto_arm_text") + missingQualNote,
-              fields: [scopeKind, scopeId, qualField, exclField, winStart, winEnd, revField],
+              fields: [scopeKind, scopeId, owner, qualField, exclField, winStart, winEnd, revField],
               confirm: SW.t("prod_auto_arm_btn"),
               opener: e.currentTarget,
-              run: async ([sk, sid, qid, xid, ws, we, rev]) => {
+              run: async ([sk, sid, ownerId, qid, xid, ws, we, rev]) => {
                 await api("production/automation/arm", {
                   scope_kind: sk,
                   scope_id: sid.trim(),
+                  ...(sk === "pool" && ownerId.trim() ? { owner_id: ownerId.trim() } : {}),
                   actions: ["stage", "start"],
                   qualification_id: qid.trim(),
                   exclusion_id: xid.trim(),

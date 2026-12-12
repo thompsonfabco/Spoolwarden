@@ -371,25 +371,9 @@ class IntakeStateMixin:
             pass
 
     @classmethod
-    def _rbac_denied(
-        cls,
-        user: dict,
-        method: str,
-        path: str,
-        *,
-        toggles_on: frozenset[str] | set[str] | None = None,
-    ) -> bool:
+    def _rbac_denied(cls, user: dict, method: str, path: str) -> bool:
         from ...enterprise import rbac
 
-        if toggles_on is not None:
-            if not ("multiuser_login" in toggles_on or "rbac" in toggles_on):
-                return False
-        else:
-            from ...enterprise import policy
-
-            toggles = policy.get_toggles()
-            if not (toggles.get("multiuser_login") or toggles.get("rbac")):
-                return False
         perm = rbac.route_permission(method, path)
         if perm is None:
             return True
@@ -502,7 +486,7 @@ class IntakeStateMixin:
             request.state.principal = user["principal"]
         return user, None
 
-    async def _authorize_api_user(self, request: Request, pub) -> tuple[dict | None, JSONResponse | None]:
+    async def _authorize_api_user(self, request: Request) -> tuple[dict | None, JSONResponse | None]:
         try:
             user = await anyio.to_thread.run_sync(self._session_user, request)
         except Exception as exc:  # noqa: BLE001
@@ -523,7 +507,7 @@ class IntakeStateMixin:
         rel_path = self._rel_path(request)
         if rel_path is None:
             return None, JSONResponse({"error": "forbidden", "message": "insufficient permission"}, 403)
-        denied_resp = await self._check_api_restrictions_and_rbac(request, user, rel_path, pub)
+        denied_resp = await self._check_api_restrictions_and_rbac(request, user, rel_path)
         if denied_resp is not None:
             return None, denied_resp
         request.state.user = user
@@ -532,7 +516,7 @@ class IntakeStateMixin:
         return user, None
 
     async def _check_api_restrictions_and_rbac(
-        self, request: Request, user: dict, rel_path: str, pub
+        self, request: Request, user: dict, rel_path: str
     ) -> JSONResponse | None:
         user_restrictions = tuple(user.get("restrictions") or ())
         if user_restrictions:
@@ -548,7 +532,7 @@ class IntakeStateMixin:
             return None
         try:
             denied = await anyio.to_thread.run_sync(
-                lambda: self._rbac_denied(user, request.method, rel_path, toggles_on=pub.toggles_on)
+                self._rbac_denied, user, request.method, rel_path
             )
             if denied:
                 actor = {"type": "user", "id": user["id"], "name": user["username"]}

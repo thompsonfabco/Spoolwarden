@@ -14,12 +14,19 @@ from . import battery, manual, observations, policies
 
 
 def _scope(request):
+    requested = request.query_params.get("scope")
+    if requested not in (None, "workshop"):
+        raise Refused(400, "Unknown environment scope")
+    if not getattr(request.state, "multiuser_login", False):
+        return "workshop"
     user = getattr(request.state, "principal", None)
     if user and user.type == "user" and user.id and user.session_id:
+        if requested == "workshop":
+            if user.role_id != "administrator":
+                raise Refused(403, "Workshop environment records need an administrator")
+            return "workshop"
         return "user:" + user.id
-    if getattr(request.state, "multiuser_login", False):
-        raise Refused(403, "Sign in to view drying history")
-    return "workshop"
+    raise Refused(403, "Sign in to view drying history")
 
 
 def _allowed_spools(cfg, authority):
@@ -116,7 +123,7 @@ def routes(page):
                 raise Refused(409, str(exc)) from None
             except (ValueError, TypeError) as exc:
                 raise Refused(400, str(exc)) from None
-        all_versions = observations.bindings(scope)
+        all_versions, foreign_active, mixed = observations.binding_view(scope)
         latest = {b["device"]: b for b in all_versions}
         device_id = request.query_params.get("device")
         samples, daily = [], []
@@ -124,11 +131,16 @@ def routes(page):
             if device_id not in latest:
                 raise Refused(404, "Unknown sensor")
             history = TelemetryHistory(configured_registry())
-            daily = history.daily_observations(observations.METRIC, "station:" + device_id)
-            samples = history.observations(observations.METRIC, "station:" + device_id, limit=1000)
-        return {"stations": [{"id": d["id"], "name": d["name"], "version": d.get("version")} for d in devices.values()],
+            if device_id not in mixed:
+                daily = history.daily_observations(observations.METRIC, "station:" + device_id)
+            limit = 10000 if device_id in mixed else 1000
+            recent = history.observations(observations.METRIC, "station:" + device_id, limit=limit)
+            samples = observations.scoped_evidence(recent, all_versions)[-1000:]
+        return {"stations": [{"id": d["id"], "name": d["name"], "version": d.get("version")}
+                             for d in devices.values() if d["id"] not in foreign_active],
                 "bindings": [{k: v for k, v in row.items() if k != "scope"} for row in all_versions],
-                "battery": battery.present(latest[device_id]) if device_id else None, "observations": samples, "daily": daily}
+                "battery": battery.present(latest[device_id]) if device_id and device_id not in foreign_active else None,
+                "observations": samples, "daily": daily}
 
     async def get_sensors(request, body):
         return await anyio.to_thread.run_sync(sensors, request)
@@ -142,6 +154,7 @@ def routes(page):
         from ... import audit_read, enterprise
         from .review import report
 
+        scope = _scope(request)
         enterprise_on = enterprise.is_enabled()
         decision = None
         user = getattr(request.state, "enterprise_user", None)
@@ -157,7 +170,7 @@ def routes(page):
             if enterprise_on and caller is None:
                 raise Refused(403, "Unlock the Hub to read inventory history")
             decision = audit_read.decide(user, unlocked=unlocked, module_on=enterprise_on, caller=caller)
-        return await anyio.to_thread.run_sync(report, _scope(request), request.query_params, decision, enterprise_on, can_read_spools)
+        return await anyio.to_thread.run_sync(report, scope, request.query_params, decision, enterprise_on, can_read_spools)
 
     return [("/environment/review", page.guard(review_location), "GET"),
             ("/environment/sensors", page.guard(get_sensors), "GET"),

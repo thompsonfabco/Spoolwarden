@@ -306,6 +306,9 @@ class FilamentItem:
             except ValueError:
                 pass
 
+        net = _opt_int(s_attr.get("net-grams"))     # an explicit 0 is kept; only a missing value takes the default
+        tare = _opt_int(s_attr.get("tare-grams"))
+
         return cls(
             vendor=_text("vendor", "Unknown"),
             material=_text("material", "PLA"),
@@ -314,8 +317,8 @@ class FilamentItem:
             color_family=_text("color-family", "Black"),
             color_hex=color_hex if color_hex and len(color_hex) == 6 else None,
             color_hex_source=hex_source,
-            net_grams=_opt_int(s_attr.get("net-grams")) or 1000,
-            tare_grams=_opt_int(s_attr.get("tare-grams")) or 200,
+            net_grams=1000 if net is None else net,
+            tare_grams=200 if tare is None else tare,
             density=float(s_attr.get("density", "1.24")),
             diameter=float(s_attr.get("diameter", "1.75")),
             nozzle_range=nozzle_range,

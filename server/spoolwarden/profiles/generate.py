@@ -385,6 +385,10 @@ def build_all(*, filaments: list[dict], models: list[str], store: Store, library
                     problems.append(f"{line.line_id}: Orca parent not re-checked ({e.__class__.__name__}: {e})")
     problems.extend(lines_mod.problems(ls))
     printers = _printers(models, problems)
+    if groups and not models and not (orca is not None and orca.printers):
+        # RTA-X0061: lines with filaments, but nothing to build them for (an Orca-only setup builds for its printers)
+        problems.append("no Bambu Lab printer is known to the Hub, so no Bambu Studio presets were built; "
+                        "add the printer: sudo spoolwarden printer add")
 
     presets: list[dict] = []
     manifest_lines: dict[str, dict] = {}

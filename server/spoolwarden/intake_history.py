@@ -56,6 +56,8 @@ FIELDS = ("vendor", "name", "material", "color_hex", "net", "tare", "density", "
 IDENTITY = ("vendor", "name", "material", "color_hex")
 ID = re.compile(r"[0-9a-f]{12}")
 READ_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# the answer for a record id the Hub does not have (never was, or pruned); the CLI names the id it was given
+NO_RECORD = "That record is not in Recently added. Only the newest additions are kept."
 _LOCK = threading.RLock()                   # the history folder: new records, pruning
 _RECORD_LOCKS: dict[str, threading.Lock] = {}
 
@@ -64,7 +66,7 @@ def _record_lock(rid: str) -> threading.Lock:
     """One lock per record for a change (apply, undo, a proposal): a slow Spoolman holds only that record, never the
     list, a record's view or a photo (their files are written atomically, so a read needs no lock)."""
     if not isinstance(rid, str) or not ID.fullmatch(rid):
-        raise HistoryError(404, "not_found", "no such intake record")
+        raise HistoryError(404, "not_found", NO_RECORD)
     with _LOCK:
         return _RECORD_LOCKS.setdefault(rid, threading.Lock())
 
@@ -94,7 +96,7 @@ def _now() -> str:
 
 def _dir(rid: str) -> Path:
     if not isinstance(rid, str) or not ID.fullmatch(rid):
-        raise HistoryError(404, "not_found", "no such intake record")
+        raise HistoryError(404, "not_found", NO_RECORD)
     return _root() / rid
 
 
@@ -120,7 +122,7 @@ def _load(rid: str) -> dict:
     d = _dir(rid)
     rec = _read_record(d / "record.json")
     if not isinstance(rec, dict):
-        raise HistoryError(404, "not_found", "no such intake record")
+        raise HistoryError(404, "not_found", NO_RECORD)
     return rec
 
 

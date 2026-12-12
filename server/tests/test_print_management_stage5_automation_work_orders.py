@@ -200,7 +200,7 @@ def test_at019_two_barrier_disarm_race(monkeypatch):
         "spoolwarden.plugins.print_management.dispatch.production_dispatch.record_outcome",
         lambda tx, cid, gen, w, outcome, detail: outcomes.append((outcome, detail)) or {"outcome": outcome, "detail": detail},
     )
-    automation.record_disarm("pool", "pool-1", 1)
+    automation.record_disarm("pool", "pool-1", 1, owner_id="user-op-1")
     res2 = dispatch.execute_command(printers, cmd_id, worker_id="w1")
     assert res2["outcome"] == "rejected"
     assert "disarmed" in res2["detail"]["reason"]
@@ -235,29 +235,36 @@ def test_at019_two_barrier_disarm_race(monkeypatch):
 def test_at086_disarm_allowed_during_drain_and_records_epoch(monkeypatch):
     automation.clear_disarm_epochs()
     seen_drain = []
+    seen_owners = []
 
     def _cap(cap, *, during_drain=False):
         seen_drain.append((cap, during_drain))
 
     monkeypatch.setattr(service, "require_capability", _cap)
     monkeypatch.setattr("spoolwarden.plugins.print_management.automation.store.get", lambda name="service": _FakeStore())
-    monkeypatch.setattr(
-        "spoolwarden.plugins.print_management.automation.production_automation.disarm",
-        lambda tx, *, scope_kind, scope_id, reason: {
+    def _disarm(_tx, *, scope_kind, scope_id, reason, owner_id):
+        seen_owners.append(owner_id)
+        return {
             "outcome": "ok",
+            "owner_id": "workshop-a",
             "scope_kind": scope_kind,
             "scope_id": scope_id,
             "armed": False,
             "latch_generation": 4,
             "cancelled_commands": [],
             "admitted_commands": [{"command_id": str(uuid4()), "state": "send_admitted"}],
-        },
+        }
+
+    monkeypatch.setattr(automation.production_automation, "disarm", _disarm)
+    res = automation.disarm_scope(
+        _FAKE_PROOF, scope_kind="pool", scope_id="pool-a", reason="operator stop", owner_id="workshop-a",
     )
-    res = automation.disarm_scope(_FAKE_PROOF, scope_kind="pool", scope_id="pool-a", reason="operator stop")
     assert res["armed"] is False
     assert seen_drain == [("auto_start", True)]
-    assert automation.is_disarmed([("pool", "pool-a")], 4) is True
-    assert automation.is_disarmed([("pool", "pool-a")], 5) is False
+    assert seen_owners == ["workshop-a"]
+    assert automation.is_disarmed([("pool", "pool-a")], 4, owner_id="workshop-a") is True
+    assert automation.is_disarmed([("pool", "pool-a")], 5, owner_id="workshop-a") is False
+    assert automation.is_disarmed([("pool", "pool-a")], 4, owner_id="workshop-b") is False
 
     # Covering scope (printer gen=1) disarmed after pool grant (gen=3, armed_at <= disarmed_at) -> True.
     automation.clear_disarm_epochs()
@@ -794,7 +801,7 @@ def test_pg_at019_three_barriers_real_postgres(pg_store, pg_role_conn, tmp_path,
 
         def start(self, att_id, *, review, pre_send_check):
             del att_id, review
-            automation.record_disarm("pool", "pool-at019", armed2["latch_generation"])
+            automation.record_disarm("pool", "pool-at019", armed2["latch_generation"], owner_id=admin_id)
             pre_send_check()
             socket_writes.append("sent-2")
             return {"started": True}
@@ -1045,8 +1052,103 @@ def test_pg_at086_operator_disarm_assigned_pool_denied_arm_and_foreign_plus_rest
     owner.execute("UPDATE production.control SET recovery_hold=true, admission_open=false WHERE singleton")
     owner.execute("SELECT production.fence_managed_recovery()")
     assert owner.execute(
-        "SELECT armed FROM production.automation_latch WHERE scope_kind='pool' AND scope_id='pool-foreign'"
+        "SELECT armed FROM production.automation_latch WHERE scope_kind='pool' AND pool_id='pool-foreign' AND owner_id=%s",
+        (admin_id,),
     ).fetchone() == (False,)
+
+
+def test_x0039_fast_disarm_matches_the_owner_of_the_grant():
+    automation.clear_disarm_epochs()
+    try:
+        now = datetime.now(timezone.utc)
+        automation.record_disarm("pool", "default", 4, now, owner_id="workshop-one")
+        scope = ("pool", "default")
+        assert automation.is_disarmed([scope], 4, grant_scope=scope, armed_at=now, owner_id="workshop-one")
+        assert not automation.is_disarmed([scope], 4, grant_scope=scope, armed_at=now, owner_id="workshop-two")
+    finally:
+        automation.clear_disarm_epochs()
+
+
+def test_pg_x0039_owners_keep_independent_latches_for_the_same_pool(pg_store, pg_role_conn, tmp_path, monkeypatch):
+    owner, epoch = _pg_setup_env(pg_role_conn, tmp_path, monkeypatch)
+    first_id, first_token = _pg_login(owner, pg_role_conn, "x0039-owner-one", "administrator")
+    second_id, second_token = _pg_login(owner, pg_role_conn, "x0039-owner-two", "administrator")
+    operator_id, operator_token = _pg_login(owner, pg_role_conn, "x0039-operator", "operator", aal=1)
+    pool = "x0039-default"
+    second_attempt = _pg_seed_automated_attempt(owner, pg_store, second_id, pool_id=pool, initial_phase="not_started")
+    for printer, identity in (("x0039-p1", first_id), ("x0039-p2", second_id)):
+        owner.execute(
+            "INSERT INTO production.printer_profile(printer_id, owner_id, project_id, pool_id, registry_generation, revision) "
+            "VALUES(%s, %s, '', %s, 1, 1)",
+            (printer, identity, pool),
+        )
+
+    now = datetime.now(timezone.utc)
+    grants = {}
+    for token, identity in ((first_token, first_id), (second_token, second_id)):
+        with pg_store["service"].write.user(token, expected_user_id=identity) as (tx, _):
+            armed = production_automation.arm(
+                tx, scope_kind="pool", scope_id=pool, owner_id=identity, actions=["stage"],
+                window_start=now - timedelta(minutes=1), window_end=now + timedelta(hours=1), policy_revision=1,
+            )
+        assert armed["outcome"] == "ok"
+        assert (armed["owner_id"], armed["scope_id"]) == (identity, pool)
+        grants[identity] = armed
+    assert grants[first_id]["grant_id"] != grants[second_id]["grant_id"]
+
+    def enqueue(tx, grant):
+        return production_automation.enqueue_automated_command(
+            tx, attempt_id=second_attempt["attempt_id"], action="stage", attempt_revision=second_attempt["attempt_revision"],
+            operation_key=uuid4(), epoch=epoch, grant_id=grant["grant_id"], latch_generation=grant["latch_generation"],
+        )
+
+    with pg_store["service"].write.task("production_automation") as tx:
+        assert enqueue(tx, grants[first_id]) == {"outcome": "denied"}
+        accepted = enqueue(tx, grants[second_id])
+        assert accepted["outcome"] == "ok"
+
+    with pg_store["service"].write.user(operator_token, expected_user_id=operator_id) as (tx, _):
+        unexpected = production_automation.disarm(
+            tx, scope_kind="pool", scope_id=pool, owner_id=second_id, reason="outside assigned scope"
+        )
+        assert unexpected == {"outcome": "denied"}
+
+    # The first owner's label is later reused in a second project. The emergency
+    # stop must still target the existing latch and its original project.
+    owner.execute(
+        "INSERT INTO production.scope_domain(department_key,site_key,project_scope) "
+        "VALUES('x0039-new-dept','x0039-new-site','x0039-new-project')"
+    )
+    owner.execute(
+        "INSERT INTO production.scope_project_map(owner_id,project_key,department_key,site_key,project_scope) "
+        "VALUES(%s,'second-project','x0039-new-dept','x0039-new-site','x0039-new-project')", (first_id,),
+    )
+    owner.execute(
+        "INSERT INTO production.scope_pool_map(owner_id,project_key,pool_id,pool_scope) "
+        "VALUES(%s,'second-project',%s,'x0039-new-pool')", (first_id, pool),
+    )
+    with pg_store["service"].write.user(first_token, expected_user_id=first_id) as (tx, _):
+        unresolved = production_automation.disarm(tx, scope_kind="pool", scope_id=pool, reason="select an owner")
+        assert unresolved == {"outcome": "conflict"}
+        disarmed = production_automation.disarm(
+            tx, scope_kind="pool", scope_id=pool, owner_id=first_id, reason="stop first owner"
+        )
+        assert disarmed["outcome"] == "ok"
+    assert owner.execute(
+        "SELECT armed, active_grant_id::text FROM production.automation_latch "
+        "WHERE scope_kind='pool' AND owner_id=%s AND pool_id=%s", (second_id, pool),
+    ).fetchone() == (True, grants[second_id]["grant_id"])
+    assert owner.execute(
+        "SELECT revoked_at IS NOT NULL FROM production.automation_grant WHERE grant_id=%s", (grants[first_id]["grant_id"],),
+    ).fetchone() == (True,)
+    assert owner.execute(
+        "SELECT state FROM production.command_intent WHERE command_id=%s", (accepted["command_id"],),
+    ).fetchone() == ("pending",)
+    with pg_store["service"].read.user(second_token, consistency="fresh") as (tx, _):
+        status = production_automation.latch_status(tx, scope_kind="pool", scope_id=pool)
+    assert {(row["owner_id"], row["scope_id"], row["armed"]) for row in status["latches"]} >= {
+        (second_id, pool, True),
+    }
 
 
 def test_pg_at021_run_inspection_immutability_correction_and_plate_rework(pg_store, pg_role_conn, tmp_path, monkeypatch):
@@ -1278,7 +1380,7 @@ def test_pg_pm503_end_to_end_fault_matrix_via_execute_command(pg_store, pg_role_
         def start(self, att_id, *, review, pre_send_check):
             del att_id, review
             if fault_mode == "post_admit_disarm_race":
-                automation.record_disarm("pool", seeded["pool_id"], armed["latch_generation"])
+                automation.record_disarm("pool", seeded["pool_id"], armed["latch_generation"], owner_id=admin_id)
             pre_send_check()
             socket_writes.append("sent")
             return {"started": True}
@@ -1288,7 +1390,7 @@ def test_pg_pm503_end_to_end_fault_matrix_via_execute_command(pg_store, pg_role_
         plan = external_exclusion.FaultPlan(mode=fault_mode, inject_pre_send=True)
         hook = external_exclusion.build_fault_pre_send_hook(plan)
     elif fault_mode == "post_admit_disarm_race":
-        hook = lambda: automation.record_disarm("pool", seeded["pool_id"], armed["latch_generation"])
+        hook = lambda: automation.record_disarm("pool", seeded["pool_id"], armed["latch_generation"], owner_id=admin_id)
 
     printers = SimpleNamespace(production_dispatch_port=lambda pid: _FaultPort())
     res = dispatch.execute_command(printers, enq["command_id"], worker_id="w-503", pre_send_hook=hook)

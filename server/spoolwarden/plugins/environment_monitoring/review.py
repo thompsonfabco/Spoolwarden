@@ -94,8 +94,12 @@ def report(scope, params, decision, enterprise_on, can_read_spools=True):
     history = TelemetryHistory(configured_registry(cfg))
     allowed = [device] if device else sources
     try:
-        samples = history.projection_evidence(observations.METRIC, {"station:" + d for d in allowed}, start, end)
-        contacts = history.projection_evidence(CONTACT, {"contact:" + d for d in allowed}, start, end)
+        samples = observations.scoped_evidence(
+            history.projection_evidence(observations.METRIC, {"station:" + d for d in allowed}, start, end), versions,
+        )
+        contacts = observations.scoped_evidence(
+            history.projection_evidence(CONTACT, {"contact:" + d for d in allowed}, start, end), versions,
+        )
     except ValueError as exc:
         raise Refused(422, str(exc)) from None
     policy_data = policies._load(policies.path_for(scope, authority))

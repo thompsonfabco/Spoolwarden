@@ -256,6 +256,9 @@ def build(cfg: dict | None = None, *, host: str | None = None, this_device: str 
     out["devices"] = _safe("the devices", lambda: devices(cfg, this_device, out["version"], paired, readers), [])
     out["records_kept"] = records_kept(cfg)
     out["console"] = {"screens": dict(CONSOLE_SCREENS)}
+    from . import demo, languages
+    out["demo"] = _safe("the demo state", demo.is_on, False)
+    out["language"] = languages.hub_code()
     page = hub_page(host)
     if page:
         out["hub_page"] = page

@@ -2,11 +2,13 @@
 import logging
 
 import pytest
+from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from spoolwarden import config, pairing
+from spoolwarden import config, inventory_migration, pairing, setup_page
 from spoolwarden.api import create_app
 from spoolwarden.bridge import family, registry
+from spoolwarden.inventory_client import InventoryError
 
 CODE = "12345678"
 SERIAL = "01P00A111111111"
@@ -51,10 +53,30 @@ class Fam:
         return None
 
 
-def _client(bambu=True, klipper=True, token=True):
+class Spools:
+    def __init__(self, locations=()):
+        self.rows = {sid: {"id": sid, "location": loc} for sid, loc in enumerate(locations, 1)}
+        self.fail_id = None
+        self.writes = []
+
+    def get(self, path):
+        assert path == "spool"
+        return [dict(row) for row in self.rows.values()]
+
+    def patch(self, path, body):
+        sid = int(path.split("/")[-1])
+        if self.fail_id == sid:
+            raise InventoryError("synthetic inventory interruption")
+        self.rows[sid].update(body)
+        self.writes.append(sid)
+        return dict(self.rows[sid])
+
+
+def _client(bambu=True, klipper=True, token=True, *, inventory=None):
     b, k = (Fam() if bambu else None), (Fam() if klipper else None)
     on = frozenset({"server"} | ({"printers"} if bambu else set()) | ({"klipper"} if klipper else set()))
-    app = create_app(object(), printers=family.Printers(bambu=b, klipper=k), camera_hub=object(), mapper=object(),
+    app = create_app(inventory if inventory is not None else Spools(), printers=family.Printers(bambu=b, klipper=k),
+                     camera_hub=object(), mapper=object(),
                      enabled_modules=on)
     c = TestClient(app)
     if token:
@@ -95,6 +117,67 @@ def test_a_taken_name_gets_a_suffix_as_the_setup_page():
     registry.upsert(registry.Printer("01P00A222222222", "Garage", "C12", "10.0.0.6", CODE, True))
     c, _, _ = _client()
     assert c.patch(f"/api/printers/{SERIAL}", json={"name": "Garage"}).json()["printer"]["name"] == "Garage 2"
+
+
+def test_rename_retries_the_original_spool_moves_without_touching_other_locations(monkeypatch):
+    _bambu()
+    sm = Spools(("Shop P1S – AMS A1", "Shop P1S – AMS HT-A", "Shop P1S Annex – AMS A1",
+                 "Shop P1S – AMS rack notes", "Shelf"))
+    sm.fail_id = 2
+    c, manager, _ = _client(inventory=sm)
+    monkeypatch.setattr("spoolwarden.setup_page.app.setup_serial", lambda host: SERIAL)
+    def check_setup_code(req):
+        assert req["op"] == "check" and req["code"] == CODE
+        return {"ok": True}
+    page = setup_page.SetupPage(printers=family.Printers(bambu=manager), helper=check_setup_code,
+                               hosts=lambda: {"workshop-hub"})
+    page.inventory_client = sm
+    setup = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
+    origin = {"Origin": "https://workshop-hub:8710"}
+    readd = {"address": "10.0.0.8", "access_code": CODE, "name": "Re-added", "code": CODE}
+    route = f"/api/printers/{SERIAL}"
+    reply = c.patch(route, json={"name": "Garage"})
+    assert reply.status_code == 409, reply.text
+    assert registry.load()[SERIAL].name == "Shop P1S"
+    assert sm.rows[1]["location"] == "Garage – AMS A1"
+    assert sm.rows[2]["location"] == "Shop P1S – AMS HT-A"
+    by_location = registry.usage_slot_locations(registry.load()[SERIAL], sm.get("spool"), sm)
+    assert by_location["Shop P1S – AMS A1"][0]["id"] == 1
+    assert c.patch(route, json={"name": "Other"}).status_code == 409
+    assert c.delete(route).status_code == 409
+    assert setup.post(f"/setup/api/printers/{SERIAL}/forget", headers=origin, json={"code": CODE}).status_code == 409
+    assert setup.post("/setup/api/printers", headers=origin, json=readd).status_code == 409
+    assert "unfinished printer rename" in inventory_migration.import_refusals(config.load())
+    sm.fail_id = None
+    assert c.patch(route, json={"name": "Garage"}).status_code == 200
+    assert c.patch(route, json={"name": "Garage"}).status_code == 200
+    assert registry.load()[SERIAL].name == "Garage"
+    assert sm.writes == [1, 2]
+    assert [row["location"] for row in sm.rows.values()] == [
+        "Garage – AMS A1", "Garage – AMS HT-A", "Shop P1S Annex – AMS A1",
+        "Shop P1S – AMS rack notes", "Shelf",
+    ]
+    reply = setup.post("/setup/api/printers", headers=origin, json={**readd, "name": ""})
+    assert reply.status_code == 200, reply.text
+    assert registry.load()[SERIAL].name == "Garage"
+    assert registry.load()[SERIAL].ip == "10.0.0.8"
+    assert sm.writes == [1, 2]
+    reply = setup.post("/setup/api/printers", headers=origin, json=readd)
+    assert reply.status_code == 200, reply.text
+    assert registry.load()[SERIAL].name == "Re-added"
+    assert sm.rows[1]["location"] == "Re-added – AMS A1"
+    assert sm.rows[2]["location"] == "Re-added – AMS HT-A"
+    assert sm.writes == [1, 2, 1, 2]
+
+
+def test_rename_refuses_an_unrelated_spool_at_a_destination_slot():
+    _bambu()
+    sm = Spools(("Shop P1S – AMS A1", "Garage – AMS A1"))
+    c, _, _ = _client(inventory=sm)
+    reply = c.patch(f"/api/printers/{SERIAL}", json={"name": "Garage"})
+    assert reply.status_code == 409, reply.text
+    assert registry.load()[SERIAL].name == "Shop P1S"
+    assert sm.writes == []
 
 
 def test_access_code_replaces_it_clears_the_pin_and_waits():

@@ -636,13 +636,7 @@ def authorize(token: str, client: str | None = None) -> tuple[str, str | None] |
                     _write("devices.json", devs)
                 elif dirty:
                     _write("devices.json", devs)
-                # a device paired as "station" before scopes existed is scoped too
-                if d.get("scope") or device_type(d) == "station":
-                    result = (d["id"], d.get("scope") or "station")
-                elif d.get("role") in (WEB_ROLE, VIEWER_ROLE, HA_CONTROL_ROLE):
-                    result = (d["id"], d["role"])
-                else:
-                    result = (d["id"], None)
+                result = (d["id"], _authorization_scope(d))
                 log.debug("pairing token verified: device_id=%s kind=%s", result[0], result[1] or "phone")
                 break
     if result is None:
@@ -650,6 +644,66 @@ def authorize(token: str, client: str | None = None) -> tuple[str, str | None] |
     if emit_args is not None:
         event_sink.emit(*emit_args)
     return result
+
+
+def _authorization_scope(device: dict) -> str | None:
+    if device.get("scope") or device_type(device) == "station":
+        return device.get("scope") or "station"
+    if device.get("role") in (WEB_ROLE, VIEWER_ROLE, HA_CONTROL_ROLE):
+        return device["role"]
+    return None
+
+
+def _pc_sync_bindings(now: float) -> list[dict]:
+    return [
+        row for row in _read(_PC_SYNC_BINDINGS)
+        if isinstance(row, dict)
+        and isinstance(row.get("session"), str)
+        and isinstance(row.get("at"), (int, float))
+        and now - _PC_SYNC_BINDING_TTL < row["at"] <= now
+    ]
+
+
+def remember_pc_sync_binding(session_id: str, device_id: str) -> None:
+    """Remember a link only after the caller verified both the session and the device credential."""
+    if not session_id:
+        return
+    digest = _hash(session_id)
+    now = time.time()
+    with _locked():
+        if not any(d["id"] == device_id and d.get("claimed") is not None for d in _load_devices()):
+            return
+        rows = _pc_sync_bindings(now)
+        existing = next((row for row in rows if row["session"] == digest), None)
+        if existing is None and len(rows) >= _PC_SYNC_BINDING_LIMIT:
+            return
+        if existing is not None:
+            # A copied session presented with two different paired credentials has
+            # no device identity usable by a session-only request.
+            if existing.get("device") == device_id:
+                return
+            device_id = None
+            rows.remove(existing)
+        rows.append({"session": digest, "device": device_id, "at": now})
+        _write(_PC_SYNC_BINDINGS, rows)
+
+
+def pc_sync_binding(session_id: str, legacy_owner: str | None) -> tuple[str, str | None] | None:
+    """Resolve an already verified compatibility binding and check that its pairing still exists."""
+    if not session_id:
+        return None
+    digest = _hash(session_id)
+    with _locked():
+        binding = next((row for row in _pc_sync_bindings(time.time()) if row["session"] == digest), None)
+        if not binding or not binding.get("device"):
+            return None
+        for device in _load_devices():
+            if device["id"] != binding["device"] or device.get("claimed") is None:
+                continue
+            scope = _authorization_scope(device)
+            if scope == PC_SYNC_SCOPE or (scope is None and device["id"] == legacy_owner):
+                return device["id"], scope
+    return None
 
 
 def check(token: str) -> str | None:
@@ -675,6 +729,11 @@ def revoke(device_id: str) -> bool:
         event_sink.emit(*args)
     return True
 
+
+PC_SYNC_SCOPE = "pc-sync"  # Server-issued device scope for the PC sync API.
+_PC_SYNC_BINDINGS = "pc-sync-bindings.json"  # State file for recently verified compatibility bindings.
+_PC_SYNC_BINDING_TTL = 7 * 24 * 60 * 60  # Keep a verified compatibility binding for a week.
+_PC_SYNC_BINDING_LIMIT = 256  # Maximum number of retained compatibility bindings.
 
 WEB_ROLE = "web"     # the web unit's pairing: the kit API's web-only routes (GET /api/intake/orders) serve it
 VIEWER_ROLE = "viewer"  # read-only integration pairing (Home Assistant)

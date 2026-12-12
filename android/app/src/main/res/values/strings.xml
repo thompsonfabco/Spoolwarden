@@ -380,6 +380,9 @@
     <string name="features_name_environment_monitoring">Environment monitoring</string>
     <string name="features_line_environment_monitoring">Storage observations and manual drying history.</string>
     <string name="env_drying_title">Manual drying history</string>
+    <string name="env_scope">Environment records</string>
+    <string name="env_scope_personal">My records</string>
+    <string name="env_scope_workshop">Workshop records</string>
     <string name="env_temp_unknown">Unknown temperature</string>
     <string name="env_temp_setpoint">Setpoint</string>
     <string name="env_temp_measured">Measured</string>
@@ -7408,7 +7411,7 @@
     <string name="ent_toggle_setup_code_fallback">Setup code fallback</string>
     <string name="ent_toggle_setup_code_fallback_hint">Allow the 8-digit setup code when no user session is active.</string>
     <string name="ent_toggle_rbac">Role-based access control</string>
-    <string name="ent_toggle_rbac_hint">Enforce per-section read and write permissions by role.</string>
+    <string name="ent_toggle_rbac_hint">Assigned roles always control what signed-in users can read and change. With multi-user sign-in off, turning this on applies device-role checks where supported.</string>
     <string name="ent_toggle_local_accounts">Local accounts</string>
     <string name="ent_toggle_local_accounts_hint">Allow local usernames and passwords stored on this Hub.</string>
     <string name="ent_toggle_ldap_sso">LDAP / LDAPS sign-in</string>
@@ -7506,6 +7509,14 @@
     <string name="ent_saml_save">Save SAML settings</string>
     <string name="ent_saml_saved">SAML settings saved.</string>
     <string name="ent_saml_imported">Metadata imported.</string>
+    <string name="ent_saml_cert_kept">A certificate is stored. Leave this box empty to keep it.</string>
+    <string name="ent_saml_cert_remove">Remove certificate</string>
+    <string name="ent_saml_cert_remove_title">Remove the IdP certificate?</string>
+    <string name="ent_saml_cert_remove_text">SAML sign-ins fail until a new certificate is added.</string>
+    <string name="ent_saml_cert_removed">Certificate removed.</string>
+    <string name="ent_saml_sp_key_btn">Generate SP signing key</string>
+    <string name="ent_saml_sp_key_text">Creates the key this Hub uses to sign SAML requests. A stored key is replaced.</string>
+    <string name="ent_saml_sp_key_done">SP signing key generated.</string>
     <string name="ent_certs_title">Certificates</string>
     <string name="ent_cert_subject">Subject</string>
     <string name="ent_cert_issuer">Issuer</string>
@@ -7550,6 +7561,11 @@
     <string name="ent_signin_password_change_required">You must change your password before signing in.</string>
     <string name="ent_signin_second_step_required">This account needs a second sign-in step (multi-factor). The app cannot complete it yet. Finish it on the Hub web page.</string>
     <string name="ent_signin_setup_required">This account must finish setup (change password or enrol multi-factor) on the Hub web page before it can sign in here.</string>
+    <string name="ent_signin_code_prompt">Enter the 6-digit code from your authenticator app, or one of your recovery codes.</string>
+    <string name="ent_signin_code_label">Code</string>
+    <string name="ent_signin_code_submit">Verify code</string>
+    <string name="ent_signin_code_error_empty">Enter the code.</string>
+    <string name="ent_signin_password_changed">Password changed. Sign in with your new password.</string>
     <string name="ent_client_login_title">Allow this sign-in?</string>
     <!-- 1=client 2=host 3=port 4=user -->
     <string name="ent_client_login_ask">A program on this computer (%1$s, %2$s port %3$s) asks to sign in as %4$s.</string>
@@ -7611,6 +7627,7 @@
     <string name="ent_mfa_idp_handled">MFA: handled by your identity provider</string>
     <string name="ent_mfa_enrol_code">Enrollment code (from an administrator)</string>
     <string name="ent_mfa_enrol_code_text">A first enrollment needs a one-time code from an administrator.</string>
+    <string name="ent_mfa_current_code_text">Enter a code from your authenticator app to enroll again.</string>
     <string name="ent_my_pw_title">Change Password</string>
     <string name="ent_pw_current">Current password</string>
     <string name="ent_pw_new">New password</string>

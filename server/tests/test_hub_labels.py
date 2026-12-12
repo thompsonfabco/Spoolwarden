@@ -183,11 +183,14 @@ def test_a_recently_added_record_offers_print_labels_for_its_spools_in_every_loo
 const out = {{}};
 document.documentElement.setAttribute("data-look", {look!r});
 const vw = document.documentElement.clientWidth;
+const ids = {ids!r};
+const recordFor = (id) => $('main [data-key="' + CSS.escape("record:" + id) + '"]');
 for (const name of ["cloud", "hand"]) {{
-  location.hash = "#recent/" + {ids!r}[name];
-  await until(() => $(".recent__bar"), "the record " + name);
-  await sleep(500);
-  const b = $(".recent__print");
+  location.hash = "#recent/" + ids[name];
+  const b = await until(() => {{
+    const button = recordFor(ids[name])?.querySelector(".recent__print");
+    return shown(button) && !button.disabled ? button : null;
+  }}, "Print labels for the record " + name);
   OPENED.length = 0;
   b.click();
   out[name] = {{ text: text(b), shown: shown(b), asked: labelsAsked(), overflow: document.documentElement.scrollWidth > vw }};
@@ -203,11 +206,13 @@ window.fetch = async (u, i) => {{
   return new Response(text, {{ status: r.status, headers: r.headers }});
 }};
 location.hash = "#recent";
-await sleep(300);
-location.hash = "#recent/" + {ids!r}["long"];
-await until(() => $(".recent__bar"), "the record without numbers");
-await sleep(500);
-out.noNumber = {{ button: !!$(".recent__print"), title: text($(".detail__title")) }};
+await until(() => shown($(".coll--recent")), "the recent records list");
+location.hash = "#recent/" + ids.long;
+const noNumber = await until(() => {{
+  const record = recordFor(ids.long);
+  return record?.querySelector(".recent__bar") ? record : null;
+}}, "the record without numbers");
+out.noNumber = {{ button: !!$(".recent__print", noNumber), title: text($(".detail__title", noNumber)) }};
 return out;
 """, width=width)
     assert page["cloud"]["text"] == "Print labels" and page["cloud"]["shown"] and len(spools["cloud"]) == 2

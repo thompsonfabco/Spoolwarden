@@ -137,7 +137,7 @@ def cmd_pair(
         pr = pairing.issue(
             device_hint="pc" if slicer_sync else "station" if weigh_station else "home-assistant" if home_assistant else "",
             role=(pairing.HA_CONTROL_ROLE if control else pairing.VIEWER_ROLE) if home_assistant else None,
-            scope="station" if weigh_station else None,
+            scope="station" if weigh_station else pairing.PC_SYNC_SCOPE if slicer_sync else None,
         )
     except pairing.PairingError as e:
         unreadable = isinstance(e, pairing.CertUnreadable) or not context._is_root()

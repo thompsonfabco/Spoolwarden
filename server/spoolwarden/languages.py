@@ -209,6 +209,17 @@ def status() -> dict:
     return _build_status(entries, hub, removed)
 
 
+def hub_code() -> str | None:
+    """The Hub's own language code, the `language` of `GET /api/info` and `GET /api/hub`; None when the state cannot be
+    read (an older Hub's answer: the apps keep their own choice)."""
+    try:
+        code = status().get("hub")
+    except Exception:  # noqa: BLE001 - one unreadable file must not take the info answer down
+        log.warning("cannot read the Hub language", exc_info=True)
+        return None
+    return code if isinstance(code, str) and code else None
+
+
 def _find_entry(entries: list[dict], code: str) -> dict | None:
     for entry in entries:
         if entry["code"] == code:

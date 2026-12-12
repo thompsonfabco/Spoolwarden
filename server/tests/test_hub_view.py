@@ -34,7 +34,8 @@ def get(**kw):
 def test_the_answer_has_exactly_the_contracts_keys():
     r = get(host="hub.local", getting_started={"done": 4, "total": 8, "hidden": False, "finished": False})
     assert set(r) == {"name", "version", "update_available", "checks", "getting_started", "features", "catalog",
-                      "backup", "reader", "devices", "records_kept", "console", "hub_page"} | (
+                      "backup", "reader", "devices", "records_kept", "console", "hub_page",
+                      "demo", "language"} | (                      # the app's demo notice and Hub language (RTA-X0163)
         {"newest"} if "newest" in r else set())
     assert r["name"] == "Workshop" and r["version"] == updates.current_version()
     assert r["getting_started"] == {"done": 4, "total": 8, "hidden": False, "finished": False}

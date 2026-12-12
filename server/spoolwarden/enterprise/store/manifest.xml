@@ -1098,6 +1098,8 @@
     <function schema="api" name="production_review_submission" args="uuid,text,text" owner="sw_owner" execute="sw_service_w"/>
     <function schema="api" name="production_inspect_attempt" args="uuid,bigint,integer,integer,text,uuid" owner="sw_owner" execute="sw_service_w"/>
     <function schema="api" name="production_manual_control_eligible" args="text,uuid,bigint,uuid,boolean,uuid" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="production" name="setup_control_observation" args="uuid,text,bigint,uuid" owner="sw_owner" execute="sw_ctx"/>
+    <function schema="ctx" name="production_setup_control_proof" args="uuid,text,uuid" owner="sw_ctx" execute="sw_service_r"/>
     <function schema="production" name="consume_start_readiness" args="uuid,uuid,uuid" owner="sw_owner" execute=""/>
     <function schema="ctx" name="production_readiness_actor" args="text,text" owner="sw_ctx" execute="sw_owner"/>
     <function schema="api" name="production_reviewed_stations" args="text[]" owner="sw_owner" execute="sw_service_w"/>
@@ -1222,6 +1224,8 @@
     <function schema="api" name="production_exclusion_qualify" args="text,uuid,text,boolean,boolean,boolean,jsonb,text,text" owner="sw_owner" execute="sw_service_w"/>
     <function schema="api" name="production_automation_arm" args="text,text,text[],timestamptz,timestamptz,bigint,uuid,uuid,text" owner="sw_owner" execute="sw_service_w"/>
     <function schema="api" name="production_automation_disarm" args="text,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_automation_arm" args="text,text,text[],timestamptz,timestamptz,bigint,uuid,uuid,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_automation_disarm" args="text,text,text,text" owner="sw_owner" execute="sw_service_w"/>
     <function schema="api" name="production_enqueue_automated_command" args="uuid,text,bigint,uuid,uuid,uuid,uuid,bigint,bigint,uuid,bigint" owner="sw_owner" execute="sw_service_w"/>
     <function schema="api" name="production_work_order_create" args="text,text,integer,integer,timestamptz,integer,text,text" owner="sw_owner" execute="sw_service_w"/>
     <function schema="api" name="production_work_order_update" args="uuid,bigint,text,integer,timestamptz,integer,text,text" owner="sw_owner" execute="sw_service_w"/>

@@ -146,24 +146,34 @@ def _page_client(**cookies):
     return c
 
 
-def test_the_hub_page_feeds_read_in_the_signed_in_users_context(contexts):
-    users.create_user("vu", "viewer", password=VIEWER_PW)
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+def test_the_hub_page_feeds_read_in_the_signed_in_users_context(monkeypatch):
+    viewer = users.create_user("vu", "viewer", password=VIEWER_PW)
+    admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     _audit_events()
-    vtok, _ = enterprise_seal.mint_test_session(users.get_by_username("vu"), kind="browser", auth_method="local")
-    atok, _ = enterprise_seal.mint_test_session(users.get_by_username("boss"), kind="browser", auth_method="local")
+    vtok, _ = enterprise_seal.mint_test_session(viewer, kind="browser", auth_method="local")
+    atok, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local")
+    contexts = []
+    real = events_repo.read
+
+    def spy(tx, *args, **kwargs):
+        tx.cur.execute("SELECT ctx.kind(), ctx.user_id()")
+        kind, user_id = tx.cur.fetchone()
+        contexts.append((tx.context_kind, kind, user_id))
+        return real(tx, *args, **kwargs)
+
+    monkeypatch.setattr(events_repo, "read", spy)
     for url in ("/setup/api/activity", "/setup/api/events"):
-        # with role-based access off, the Setup Console's API is the administrators' (setup_page's multi-user guard,
-        # as before the database): a viewer is refused before any read; a viewer's feed without the security events
-        # is proven on the kit API above
+        # With the switch off, the assigned viewer role still grants ordinary activity reads.
         contexts.clear()
         r = _page_client(**{sessions.SESSION_COOKIE: vtok}).get(url)
-        assert r.status_code == 403 and "administrator role required" in r.text, (url, r.text)
-        assert not contexts, (url, contexts)
+        assert r.status_code == 200 and "spool.moved" in r.text, (url, r.text)
+        assert not _security_in(r.text), (url, r.text)
+        assert contexts and set(contexts) == {("user", "user", viewer["id"])}, (url, contexts)
+        contexts.clear()
         r = _page_client(**{sessions.SESSION_COOKIE: atok}).get(url)
         assert r.status_code == 200 and "auth.login_failed" in r.text, (url, r.text)
-        assert contexts and set(contexts) == {"user"}, (url, contexts)
+        assert contexts and set(contexts) == {("user", "user", admin["id"])}, (url, contexts)
 
 
 def test_the_hub_page_unlocked_with_the_code_reads_in_its_grants_context(contexts):

@@ -72,6 +72,16 @@ function upload(path, file, code, progress, onXhr) {
   });
 }
 
+const BACKUP_MARK = [0x46, 0x4b, 0x45, 0x4e, 0x43, 0x31, 0, 0];     // the first bytes of an encrypted backup ("FKENC1" and two zero bytes)
+
+// Whether the chosen file starts with the encrypted-backup mark; the summary the Hub sends back carries no `encrypted` key
+async function isEncryptedBackup(file) {
+  try {
+    const lead = new Uint8Array(await file.slice(0, BACKUP_MARK.length).arrayBuffer());
+    return lead.length === BACKUP_MARK.length && BACKUP_MARK.every((b, i) => lead[i] === b);
+  } catch { return false; }
+}
+
 const bkHead = (col, label, prio) => h("div", { class: "coll__cell", role: "columnheader", "data-col": col, "data-prio": prio }, label);
 const bkCell = (col, prio, key, ...kids) => h("div", { class: "coll__cell", role: "cell", "data-col": col, "data-prio": prio },
   key ? h("span", { class: "coll__key", "aria-hidden": "true" }, key) : null, ...kids);
@@ -283,7 +293,9 @@ function restoreSteps() {
       SW.setProgress(bar, 0);
       let s;
       try {
-        s = await upload("restore/upload", file._control.files[0], theCode(), (share) => SW.setProgress(bar, share, Math.round(share * 100) + " %"), (x) => { activeXhr = x; });
+        const chosen = file._control.files[0], encrypted = await isEncryptedBackup(chosen);     // the Hub's summary does not say it
+        s = await upload("restore/upload", chosen, theCode(), (share) => SW.setProgress(bar, share, Math.round(share * 100) + " %"), (x) => { activeXhr = x; });
+        if (encrypted) s = { ...s, encrypted: true };
       } catch (e) {
         if (e.locked) throw e;
         if (e.aborted) SW.result(rbox, null);

@@ -3,8 +3,8 @@ import { h, api, S, coded, theCode, say, working, pill, boxFor } from "./setup_c
 import { change, asking, destroy, entryField, secretSlot, holdSecret } from "./setup_form_kit.js";
 import { entFmtTime } from "./setup_enterprise_auth.js";
 
-const SW = globalThis.SW;
-const ENT_OIDC_DEFAULT_SCOPES = ["openid", "pro" + "file", "email", "groups"].join(" ");
+const SW = globalThis.SW;     // the page's shared widget and text helpers
+const ENT_OIDC_DEFAULT_SCOPES = ["openid", "pro" + "file", "email", "groups"].join(" ");     // the scopes asked for when the field is left blank
 
 function entGroupRulesEditor(initialRules) {
   const rules = Array.isArray(initialRules)
@@ -72,16 +72,24 @@ function buildSamlCard(saml) {
   const samlBox = boxFor("ent:saml");
   const idpEntity = SW.field({ label: SW.t("ent_saml_idp_entity"), name: "idp_entity_id", mono: true, value: saml.idp_entity_id || "" });
   const ssoUrl = SW.field({ label: SW.t("ent_saml_sso_url"), name: "idp_sso_url", mono: true, value: saml.idp_sso_url || "" });
-  const certPem = SW.field({ label: SW.t("ent_saml_cert"), name: "idp_cert_pem", type: "textarea", mono: true, optional: true, value: saml.idp_cert_pem || "" });
+  const certPem = SW.field({ label: SW.t("ent_saml_cert"), name: "idp_cert_pem", type: "textarea", mono: true, optional: true, hint: saml.idp_cert_set ? SW.t("ent_saml_cert_kept") : undefined });
   const metaXml = SW.field({ label: SW.t("ent_saml_metadata_xml"), name: "metadata_xml", type: "textarea", mono: true, optional: true });
   const samlSave = SW.btn(SW.t("ent_saml_save"), { cls: "btn--primary", run: () => {
     const pem = certPem._control.value.trim();
-    change(samlBox, "enterprise/saml", { idp_entity_id: idpEntity._control.value.trim(), idp_sso_url: ssoUrl._control.value.trim(), idp_cert_pem: pem, idp_cert: pem }, () => say(samlBox, SW.t("ent_saml_saved"), true));
+    const body = { idp_entity_id: idpEntity._control.value.trim(), idp_sso_url: ssoUrl._control.value.trim() };
+    if (pem) { body.idp_cert_pem = pem; body.idp_cert = pem; }     // a blank box sends no certificate: the stored one stays (an empty one would clear it)
+    change(samlBox, "enterprise/saml", body, () => say(samlBox, SW.t("ent_saml_saved"), true));
   } });
   const samlImport = SW.btn(SW.t("ent_saml_import"), { cls: "btn--ghost", run: () => change(samlBox, "enterprise/saml/idp-metadata", { metadata_xml: metaXml._control.value }, () => { metaXml._control.value = ""; say(samlBox, SW.t("ent_saml_imported"), true); }) });
+  const certRemove = saml.idp_cert_set ? SW.btn(SW.t("ent_saml_cert_remove"), { cls: "danger", run: () => asking(samlBox, "enterprise/saml",
+    { title: SW.t("ent_saml_cert_remove_title"), text: SW.t("ent_saml_cert_remove_text"), confirm: SW.t("ent_saml_cert_remove") },
+    () => ({ idp_cert_pem: "" }), () => { certPem._control.value = ""; say(samlBox, SW.t("ent_saml_cert_removed"), true); }) }) : null;
+  const spKeyBtn = SW.btn(SW.t("ent_saml_sp_key_btn"), { cls: "btn--ghost", run: () => asking(samlBox, "enterprise/saml/sp-key",
+    { title: SW.t("ent_saml_sp_key_btn"), text: SW.t("ent_saml_sp_key_text"), confirm: SW.t("ent_saml_sp_key_btn") }, () => ({}),
+    () => say(samlBox, SW.t("ent_saml_sp_key_done"), true)) });
   const spDownload = h("a", { class: "btn btn--ghost", href: "/auth/saml/metadata.xml", download: "sp-metadata.xml", textContent: SW.t("ent_saml_sp_download") });
   return h("section", { class: "card" }, h("h2", {}, SW.t("ent_saml_title")), h("div", { class: "ent__form" }, idpEntity, ssoUrl, certPem, metaXml),
-    h("div", { class: "ent__actions" }, samlSave, samlImport, spDownload), samlBox);
+    h("div", { class: "ent__actions" }, samlSave, samlImport, spKeyBtn, spDownload, certRemove), samlBox);
 }
 
 export function entSsoPanel(data, out) {

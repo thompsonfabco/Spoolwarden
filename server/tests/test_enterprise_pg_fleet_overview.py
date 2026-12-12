@@ -105,7 +105,7 @@ def test_scoped_fleet_paging_status_and_runs(pg_store, pg_role_conn):
         assert browser.get(path).status_code == 403
 
 
-def test_rbac_off_setup_state_exposes_only_authenticated_admin_fleet_access(pg_store, pg_role_conn):
+def test_rbac_off_setup_state_exposes_authenticated_role_fleet_access(pg_store, pg_role_conn):
     with pg_store["helper"].write.helper() as tx:
         pol = policy.load_policy(tx=tx, apply_break_glass=False)
         pol["toggles"].update(multiuser_login=True, local_accounts=True, rbac=False, setup_code_fallback=False)
@@ -123,8 +123,11 @@ def test_rbac_off_setup_state_exposes_only_authenticated_admin_fleet_access(pg_s
         assert browser.get("/setup/api/state").json()["enterprise"]["user"] is None
         browser.cookies.set(sessions.SESSION_COOKIE, admin)
         state = browser.get("/setup/api/state").json()["enterprise"]
-        assert state["rbac"] is False and state["permissions"] is None
+        assert state["rbac"] is False and state["permissions"]["production.fleet.view"] >= 1
         assert state["user"]["role"] == "administrator" and state["user"]["permissions"]["production.fleet.view"] >= 1
         assert browser.get(path).status_code == 200
         browser.cookies.set(sessions.SESSION_COOKIE, operator)
-        assert browser.get(path).status_code == 403
+        state = browser.get("/setup/api/state").json()["enterprise"]
+        assert state["rbac"] is False and state["user"]["role"] == "operator"
+        assert state["permissions"]["production.fleet.view"] >= 1
+        assert browser.get(path).status_code == 200

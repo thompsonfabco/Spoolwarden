@@ -2,9 +2,27 @@ import { displayTemperature } from "./setup_display_units.js";
 import { environmentReview } from "./setup_environment_review.js";
 import { environmentSensors } from "./setup_environment_sensors.js";
 import { environmentPolicies } from "./setup_environment_policies.js";
-import { api, hubText, needCode, theCode } from "./setup_core.js";
+import { api, getState, hubText, needCode, theCode } from "./setup_core.js";
 
 export function environmentCard() {
+  const { h, t, field } = globalThis.SW;
+  const panels = h("div");
+  function render(workshop) {
+    const request = (path, ...args) => api(workshop ? path + (path.includes("?") ? "&" : "?") + "scope=workshop" : path, ...args);
+    panels.replaceChildren(environmentHistory(request), environmentPolicies(request), environmentSensors(request), environmentReview(request));
+  }
+  const owner = getState()?.enterprise_user?.role === "administrator";
+  const scope = owner ? field({ label: t("env_scope"), type: "select", options: [
+    { value: "personal", label: t("env_scope_personal") }, { value: "workshop", label: t("env_scope_workshop") },
+  ] }) : null;
+  if (scope) scope._control.addEventListener("change", () => render(scope._control.value === "workshop"));
+  render(false);
+  return h("section", { class: "card", "data-widget": "environment" },
+    h("h2", {}, t("layout_environment")), scope, panels,
+    h("a", { class: "btn", href: "#features/environment_monitoring" }, t("layout_environment_settings")));
+}
+
+function environmentHistory(request) {
   const { h, t } = globalThis.SW;
   const list = h("div");
   const message = h("p", { role: "status" });
@@ -33,7 +51,7 @@ export function environmentCard() {
     needCode(async () => {
       history.inert = true;
       try {
-        await api("environment/drying", { ...change, authority, code: theCode() });
+        await request("environment/drying", { ...change, authority, code: theCode() });
         session = null;
         await load();
       } catch (e) {
@@ -80,7 +98,7 @@ export function environmentCard() {
   async function load() {
     const mine = ++requested;
     try {
-      const result = await api("environment/drying?offset=" + offset);
+      const result = await request("environment/drying?offset=" + offset);
       if (mine !== requested) return;
       authority = result.authority;
       begin.disabled = false;
@@ -99,7 +117,5 @@ export function environmentCard() {
   }
   begin.disabled = true;
   history.addEventListener("toggle", () => { if (history.open) load(); });
-  return h("section", { class: "card", "data-widget": "environment" },
-    h("h2", {}, t("layout_environment")), history, environmentPolicies(), environmentSensors(), environmentReview(),
-    h("a", { class: "btn", href: "#features/environment_monitoring" }, t("layout_environment_settings")));
+  return history;
 }

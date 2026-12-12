@@ -1224,6 +1224,92 @@ def test_round12_intake_rbac_enforced_when_multiuser_on_rbac_off():
     assert r.status_code == 403
 
 
+@pytest.mark.parametrize("rbac_on", [False, True])
+def test_x0245_signed_in_role_checks_match_for_intake_history_and_helper(rbac_on, fake_inventory, monkeypatch):
+    from spoolwarden import setup_code
+    from spoolwarden.helper import _jobs
+    from spoolwarden.web import intake
+
+    def idle_units(action, *_):
+        assert action in {"list-units", "list-jobs", "show"}
+        return "inactive\n" if action == "show" else ""
+
+    monkeypatch.setattr(_jobs, "_asked", idle_units)
+    _enable_enterprise_policy(multiuser_login=True, rbac=rbac_on)
+    rbac.create_role("settings_delegate", "Settings Delegate", {}, {"system.settings": rbac.RW})
+    operator = users.create_user("x0245_operator", "operator", password="Pq2-harbor-maple-73")
+    no_history = users.create_user("x0245_sync", "sync", password="Pq2-harbor-maple-73")
+    delegate = users.create_user("x0245_delegate", "settings_delegate", password="Pq2-harbor-maple-73")
+    enterprise_seal.enrol_totp(delegate["id"])
+    delegate_token, _ = enterprise_seal.mint_test_session(delegate, seal=True)
+    operator_token, _ = enterprise_seal.mint_test_session(operator)
+    no_history_token, _ = enterprise_seal.mint_test_session(no_history)
+    setup_code.write("13572468")
+    policy.set_setup_code_fallback_break_glass(True)
+
+    class Tools:
+        def cfg(self):
+            return config.load()
+
+    web_app = Starlette(routes=intake.IntakeApp(
+        Tools(), public_url=None, lan_cidrs=["127.0.0.0/8"], push=False, host_ok=lambda _r: True,
+    ).routes())
+    web = TestClient(web_app, client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
+    setup = _make_real_helper_setup_client()
+    kit = _make_api_client(fake_inventory)
+    for token, status in ((operator_token, 200), (no_history_token, 403)):
+        setup.cookies.set(sessions.SESSION_COOKIE, token)
+        web.cookies.set(sessions.SESSION_COOKIE, token)
+        assert setup.get("/setup/api/intake/history").status_code == status
+        assert kit.get("/api/intake/history", headers={"Authorization": "Bearer " + token}).status_code == status
+        assert web.get("/intake/api/history").status_code == status
+
+    origin = {"Origin": "https://workshop-hub:8710"}
+    route = "/setup/api/settings/general"
+    setup.cookies.set(sessions.SESSION_COOKIE, delegate_token)
+    reply = setup.post(route, headers=origin, json={"key": "server_name", "value": "Delegated Workshop"})
+    assert reply.status_code == 200, reply.text
+    assert config.load()["server_name"] == "Delegated Workshop"
+    setup.cookies.set(sessions.SESSION_COOKIE, no_history_token)
+    body = {"key": "server_name", "value": "Forbidden Workshop", "code": "13572468"}
+    assert setup.post(route, headers=origin, json=body).status_code == 403
+    root_reply = setup_helper.handle({
+        **body, "op": "general", "enterprise_session": no_history_token, "client": "loopback",
+    })
+    assert root_reply["status"] == 403 and not root_reply.get("ok")
+    assert config.load()["server_name"] == "Delegated Workshop"
+
+
+def test_x0245_rbac_off_jobs_and_ldap_sync_use_mapped_delegation(monkeypatch):
+    _enable_enterprise_policy(multiuser_login=True, rbac=False)
+    rbac.create_role("jobs_sso_delegate", "Jobs and SSO Delegate", {},
+                     {"system.backups": rbac.RW, "enterprise.sso": rbac.RW})
+    delegate = users.create_user("x0245_jobs_sso", "jobs_sso_delegate", password="Pq2-harbor-maple-73")
+    viewer = users.create_user("x0245_jobs_viewer", "viewer", password="Pq2-harbor-maple-73")
+    delegate_token, _ = enterprise_seal.mint_test_session(delegate, aal=2)
+    viewer_token, _ = enterprise_seal.mint_test_session(viewer, aal=2)
+    helper_calls = []
+    def helper_call(req):
+        helper_calls.append(req["op"])
+        return {"ok": True}
+    def ldap_check(pol, *, credential):
+        raise setup_page.Refused(409, "LDAP fixture reached the directory preflight")
+    monkeypatch.setattr(scheduler, "ldap_sync_check", ldap_check)
+    page = setup_page.SetupPage(helper=helper_call, hosts=lambda: {"workshop-hub"})
+    setup = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234),
+                       base_url="https://workshop-hub:8710")
+    headers = {"Origin": "https://workshop-hub:8710"}
+    setup.cookies.set(sessions.SESSION_COOKIE, viewer_token)
+    assert setup.post("/setup/api/job", headers=headers, json={"name": "backup"}).status_code == 403
+    assert setup.post("/setup/api/enterprise/ldap/sync", headers=headers, json={}).status_code == 403
+    assert helper_calls == []
+    setup.cookies.set(sessions.SESSION_COOKIE, delegate_token)
+    assert setup.post("/setup/api/job", headers=headers, json={"name": "backup"}).status_code == 200
+    assert helper_calls == ["job"]
+    ldap = setup.post("/setup/api/enterprise/ldap/sync", headers=headers, json={})
+    assert ldap.status_code == 409 and "directory preflight" in ldap.json()["error"]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows: no owners; the lock is taken without safe_fs or the "
                                                     "owner table (perms.apply runs on POSIX only)")
 def test_round12_locked_file_chowns_state_lock_when_root(monkeypatch):
@@ -1241,14 +1327,14 @@ def test_round12_locked_file_chowns_state_lock_when_root(monkeypatch):
     assert perms.get("state/enterprise/audit-spool").owner == config.KIT_USER
 
 
-def test_round12_setup_state_redacts_for_non_admin_when_rbac_off_and_allowlist_paths():
+def test_round12_setup_state_redacts_ungranted_sections_when_rbac_off_and_allowlist_paths():
     pol = _enable_enterprise_policy(multiuser_login=True, rbac=False)
     cfg = config.load()
     cfg["web"] = {"public_url": "https://hub.example.com"}
     cfg["station"] = {"url": "http://192.168.1.50:8711"}
     config.save(cfg)
 
-    u_view = users.create_user("viewer_setup_r12", "viewer", password="correct-horse-battery-1")
+    u_view = users.create_user("viewer_setup_r12", "sync", password="correct-horse-battery-1")
     tok_view, _ = enterprise_seal.mint_test_session(u_view, kind="browser", auth_method="local")
     sc = _make_setup_client()
     sc.cookies.set("__Host-fk_session", tok_view)
@@ -1261,6 +1347,8 @@ def test_round12_setup_state_redacts_for_non_admin_when_rbac_off_and_allowlist_p
     assert data["printers_redacted"] is True
     assert data["web"]["public_url"] == ""
     assert data["station"]["url"] == ""
+    assert data["enterprise"]["restricted"] is False
+    assert data["summaries"]["recent"] is None
 
     pol["network"]["admin_allowlist"] = ["10.99.0.0/24"]
     policy.save_policy(pol)

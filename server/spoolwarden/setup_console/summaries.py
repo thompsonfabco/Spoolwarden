@@ -78,7 +78,10 @@ def _flash() -> str | None:
 
 def _updates() -> str:
     st = updates.summary()
-    return f"{st['latest']} is available" if st["newer"] else f"{st['installed']} · up to date"
+    if st["newer"]:
+        return f"{st['latest']} is available"
+    # no saved check (or an unreadable one) is not a check that found nothing newer
+    return f"{st['installed']} · up to date" if st["latest"] else f"{st['installed']} · not checked yet"
 
 
 def _enterprise(cfg: dict) -> str | None:

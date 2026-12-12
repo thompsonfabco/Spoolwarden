@@ -16,9 +16,6 @@ function permLevel(action) {
   const enterprise = S?.enterprise, user = enterprise?.user;
   if (!S?.modules?.some(m => m.name === "print_management" && m.on === true) || !user?.id ||
       user.restrictions?.length || user.must_change_password || user.mfa_enroll_required) return 0;
-  if (enterprise.rbac === false) {
-    return user.role === "administrator" ? Number(user.permissions?.[action] || 0) : 0;
-  }
   return Number(enterprise.permissions?.[action] || 0);
 }
 
@@ -261,6 +258,26 @@ async function openStartModal(job, plate, attempt, opener, onCommand) {
   });
 }
 
+async function controlPayload(attempt, action) {
+  const id = attempt.attempt_id || attempt.id;
+  const revision = Number(attempt.revision);
+  const proof = await api(`production/attempts/${encodeURIComponent(id)}/control-proof?action=${action}`);
+  if (!Number.isSafeInteger(revision) || revision < 1 || proof?.attempt_id !== id ||
+      proof.revision !== revision || proof.state !== attempt.state || !proof.observation_id) {
+    return null;
+  }
+  const payload = { revision, observation_id: proof.observation_id };
+  if (action === "resume") {
+    if (!proof.circuit_id || !Number.isSafeInteger(proof.circuit_revision) || proof.circuit_revision < 1) {
+      return null;
+    }
+    Object.assign(payload, {
+      confirm_intervention: true, circuit_id: proof.circuit_id, circuit_revision: proof.circuit_revision,
+    });
+  }
+  return payload;
+}
+
 async function openResumeModal(attempt, opener, onCommand) {
   const confirmCheck = SW.check({ name: "confirm_intervention", label: SW.t("prod_resume_confirm_check") });
   await SW.ask({
@@ -275,10 +292,12 @@ async function openResumeModal(attempt, opener, onCommand) {
         SW.result(result, "bad", SW.t("prod_resume_confirm_required"));
         return false;
       }
-      const res = await api(`production/attempts/${encodeURIComponent(attempt.attempt_id || attempt.id)}/resume`, {
-        revision: Number(attempt.revision || 1),
-        confirm_intervention: true,
-      });
+      const payload = await controlPayload(attempt, "resume");
+      if (!payload) {
+        SW.result(result, "bad", SW.t("prod_stale"));
+        return false;
+      }
+      const res = await api(`production/attempts/${encodeURIComponent(attempt.attempt_id || attempt.id)}/resume`, payload);
       if (res && (res.command_id || res.id)) await onCommand(res.command_id || res.id, res);
     },
   });
@@ -434,21 +453,30 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
   const jobId = job.id || job.job_id;
   const attemptCmd = (job.commands || []).find(c => c.attempt_id === attemptId);
   const latestCmdId = attemptCmd?.command_id || attemptCmd?.id || attempt.latest_command_id;
+  let dispatching = false;
   item.append(
     h("div", {}, h("span", { class: "mono" }, attemptId), " ", stateBadge(attempt.state), " · ", stamp(attempt.updated_at || attempt.created_at)),
   );
 
-  async function dispatchAction(action, extraBody = {}) {
+  async function dispatchAction(action) {
+    if (dispatching) return;
+    dispatching = true;
     try {
-      const res = await api(`production/attempts/${encodeURIComponent(attemptId)}/${action}`, {
-        revision: Number(attempt.revision || 1),
-        ...extraBody,
-      });
+      const payload = action === "stage"
+        ? { revision: Number(attempt.revision || 1) }
+        : await controlPayload(attempt, action);
+      if (!payload) {
+        SW.toast(SW.t("prod_stale"), "bad");
+        return;
+      }
+      const res = await api(`production/attempts/${encodeURIComponent(attemptId)}/${action}`, payload);
       const cmdId = res?.command_id || res?.id;
       if (cmdId) location.hash = link({ view: "job", id: jobId, command: cmdId });
       else await reload();
     } catch (e) {
       SW.toast(hubText(e.message), "bad");
+    } finally {
+      dispatching = false;
     }
   }
 

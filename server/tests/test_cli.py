@@ -297,8 +297,12 @@ def _printers_session(monkeypatch, lines, code="ACCESS1234"):
 ADD = "a\nb\n"           # the Printers screen's add, a Bambu Lab printer
 
 
-def test_printers_add_rename_remove(capsys, monkeypatch):
+def test_printers_add_rename_remove(capsys, monkeypatch, fake_inventory):
     from spoolwarden.bridge import registry
+    cfg = config.load()
+    modules.native_settings(cfg)
+    assert cfg["inventory_url"] == fake_inventory
+    config.save(cfg)
     # 11 Printers; a add, b Bambu: address, (Access Code), name, serial, model
     assert _printers_session(monkeypatch, "11\n" + ADD + "10.0.0.5\nOffice\nSER1\n\nq\nq\n") == 0
     p = registry.load()["SER1"]

@@ -27,6 +27,9 @@ internal object ApiEndpoints {
     val INFO = listOf("api", "info")
     val AUTH_LOGIN = listOf("api", "auth", "login")
     val AUTH_EXCHANGE = listOf("api", "auth", "exchange")
+    val AUTH_MFA_VERIFY = listOf("api", "auth", "mfa", "verify") // finishes a NEED sign-in with a typed code
+    val AUTH_CHANGE_PASSWORD = listOf("api", "auth", "change-password") // allowed for a change_password session
+    val AUTH_LOGOUT = listOf("api", "auth", "logout") // ends the session the bearer names
     val PAIR = listOf("api", "pair")
     val APP_APK = listOf("app.apk")
 

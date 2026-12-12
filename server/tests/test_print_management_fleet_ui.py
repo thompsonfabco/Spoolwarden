@@ -12,17 +12,17 @@ def test_production_views_keyboard_and_theme(hub, tmp_path, look):
     script = """
     await until(() => window.S && window.api, "Hub ready");
     window.S.modules.push({name:"print_management", on:true});
-    window.S.enterprise = {user:{id:"operator"},permissions:{"production.fleet.view":1}};
+    const ordinary = {rbac:false,user:{id:"operator",role:"operator"},permissions:{"production.fleet.view":1}};
+    window.S.enterprise = ordinary;
     const {fleetVisible} = await import("/setup/setup_production.js");
-    const ordinary = window.S.enterprise;
-    const user = {id:"admin",role:"administrator",permissions:{"production.fleet.view":2}};
-    window.S.enterprise = {rbac:false,permissions:null,user};
+    const operatorCanRead = fleetVisible();
+    window.S.enterprise = {...ordinary,user:{id:"admin",role:"administrator"},permissions:{"production.fleet.view":2}};
     const adminCanRead = fleetVisible();
-    window.S.enterprise.user = {...user,role:"operator"};
-    const deniedOperator = !fleetVisible();
-    window.S.enterprise.user = {...user,restrictions:["change_password"]};
+    window.S.enterprise = {...ordinary,user:{id:"viewer",role:"viewer"},permissions:{}};
+    const deniedUnmapped = !fleetVisible();
+    window.S.enterprise = {...ordinary,user:{...ordinary.user,restrictions:["change_password"]}};
     const deniedRestricted = !fleetVisible();
-    window.S.enterprise.user = null;
+    window.S.enterprise = {...ordinary,user:null};
     const deniedAnonymous = !fleetVisible();
     window.S.enterprise = ordinary;
     const rawApi = window.api;
@@ -55,10 +55,10 @@ def test_production_views_keyboard_and_theme(hub, tmp_path, look):
     window.S.enterprise.permissions = {};
     location.hash = "#production?status=offline";
     await until(() => document.querySelector('[data-production] p[role="status"]'), "permission state");
-    return {adminCanRead, deniedOperator, deniedRestricted, deniedAnonymous, keyboard, visible, themes, noCommands, overflow:pageOverflow, requested, denied:document.querySelector('[data-production]').textContent};
+    return {operatorCanRead, adminCanRead, deniedUnmapped, deniedRestricted, deniedAnonymous, keyboard, visible, themes, noCommands, overflow:pageOverflow, requested, denied:document.querySelector('[data-production]').textContent};
     """
     result = _drive(hub, tmp_path, script, width=390, look=look)
-    assert all(result[key] for key in ("adminCanRead", "deniedOperator", "deniedRestricted", "deniedAnonymous"))
+    assert all(result[key] for key in ("operatorCanRead", "adminCanRead", "deniedUnmapped", "deniedRestricted", "deniedAnonymous"))
     assert result["keyboard"] and result["noCommands"]
     assert result["themes"] == [{"scheme": s, "noMotion": True, "detail": True} for s in ("light", "dark")]
     assert result["overflow"] <= 1

@@ -171,7 +171,7 @@ def test_lines_is_a_table_with_the_parents_and_filaments_under_each_row(env, cap
     lines = out.splitlines()
     assert rc == 0 and lines[0].split() == ["ID", "LINE", "MATERIAL", "PRESETS"]
     assert lines[1].startswith(LID) and lines[2].startswith("  parents: Bambu Studio ")
-    assert " Orca Slicer " in " ".join(lines[2:4]) and "  filaments: " in out
+    assert " Orca Slicer " in " ".join(lines[2:4]) and "  filament ids: " in out
 
 
 def test_lines_with_none_yet_says_where_they_come_from(capsys):

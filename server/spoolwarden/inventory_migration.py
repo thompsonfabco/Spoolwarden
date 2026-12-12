@@ -1434,6 +1434,13 @@ def _revert(raw: dict, units: list[str], *, saved: bool, moved: list[Path], stop
         _systemctl("start", *units)
 
 
+def _require_no_slot_rename() -> None:
+    try:
+        registry.require_no_slot_rename()
+    except registry.RenameBlocked as exc:
+        raise MigrationError(str(exc)) from None
+
+
 def cutover(staged: Staged, raw: dict, candidate: dict, *, units: list[str], policy: takeover.Policy | None,
             step, reenable_source: bool = True) -> None:
     """2.5 steps 2-4: install the units (not enabled), stop the Hub units, disable the managed Spoolman, rename the
@@ -1449,6 +1456,7 @@ def cutover(staged: Staged, raw: dict, candidate: dict, *, units: list[str], pol
     moved: list[Path] = []
     stopped = source_stopped = saved = False
     try:
+        _require_no_slot_rename()
         apply.execute([*actions, apply.Action("daemon_reload")])
         if config.load_raw() != raw:
             raise MigrationError("Hub settings changed during migration. No cutover was made.")
@@ -1790,6 +1798,7 @@ def import_into_empty(staged: Staged, *, units: list[str], step) -> str | None:
     meta_aside: Path | None = None  # the hard link that keeps the previous meta file
     store_aside: Path | None = None  # the hard link that keeps the previous (empty) store
     try:
+        _require_no_slot_rename()
         stopped = True
         _systemctl("stop", *units)
         if _store_state(target) == "records":
@@ -1849,6 +1858,7 @@ def import_refusals(cfg: dict) -> str | None:
     if "enterprise" in modules.enabled(cfg) and not backup.password_set():
         return "set a backup password before importing into an Enterprise Hub"
     try:
+        _require_no_slot_rename()
         if _store_state(native_db()) == "records":
             return "the inventory already holds records, so nothing can be imported into it"
     except MigrationError as exc:

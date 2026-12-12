@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -32,10 +33,21 @@ def _publish(fw: Path, image: bytes, *, manifest_of: bytes | None = None) -> Non
     (fw / "ota.pub").write_text("-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----\n")
 
 
+def _python_shim(folder: Path) -> Path:
+    """A folder whose `python3` is this test's own interpreter: the step's manifest check runs `python3`, which on a
+    Windows test box is the Microsoft Store alias that only prints an install hint."""
+    folder.mkdir(parents=True, exist_ok=True)
+    shim = folder / "python3"
+    shim.write_text(f'#!/usr/bin/env bash\nexec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8", newline="\n")
+    shim.chmod(0o755)
+    return folder
+
+
 def _ship(fw: Path, dest: Path) -> subprocess.CompletedProcess:
     dest.mkdir(parents=True, exist_ok=True)
+    path = f"{_python_shim(dest.parent / 'py-shim')}{os.pathsep}{os.environ.get('PATH', '')}"
     return subprocess.run([git_bash(), str(OTA_FILES), str(fw), str(dest)], capture_output=True, text=True,
-                          stdin=subprocess.DEVNULL, timeout=60)
+                          stdin=subprocess.DEVNULL, timeout=60, env={**os.environ, "PATH": path})
 
 
 @pytest.fixture

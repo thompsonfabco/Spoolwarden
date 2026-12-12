@@ -260,7 +260,7 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
                     return self._db_unavailable_json()
                 raise
             if pub is not None and "multiuser_login" in pub.toggles_on:
-                user, denied = await self._authorize_api_user(request, pub)
+                user, denied = await self._authorize_api_user(request)
                 if denied is not None:
                     return denied
             try:

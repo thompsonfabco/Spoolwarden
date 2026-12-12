@@ -500,6 +500,58 @@ def test_allow_wider_and_disaster_mode(pg_cluster, pg_db, pg_role_conn, tmp_path
         assert int(cur.fetchone()[0]) == 2
 
 
+@pytest.mark.parametrize("with_user", [True, False], ids=["user-and-service-account", "service-account-only"])
+def test_fresh_enterprise_target_requires_explicit_disaster(
+    pg_cluster, pg_db, pg_template_db, pg_role_conn, tmp_path, with_user
+):
+    import psycopg
+    import sw_pg
+    from psycopg import sql
+
+    owner = pg_role_conn("sw_owner")
+    _seed_policy(owner, toggles_on=["multiuser_login", "local_accounts"])
+    if with_user:
+        _seed_local_user(owner, user_id="usr_rec00000000001", username="recovered", role_id="administrator")
+    _seed_service_account(owner, sa_id="sa_rec000000000001", name="recovery-bot", role_id="operator", token_seed=b"rec")
+    _release(owner)
+    dump = tmp_path / "recovery.dump"
+    _dump_as_backup(pg_role_conn, dump)
+
+    target_db = f"{pg_db}_recovery"
+    sw_pg._clone_database(pg_cluster, pg_template_db, target_db, psycopg, sql)
+    try:
+        target = pg_role_conn("sw_owner", dbname=target_db)
+        seeded = _seed_policy(target, toggles_on=["local_accounts"], reason="unrestored target")
+        _release(target)
+
+        target_ci = _conninfo(pg_cluster, target_db)
+        marker = tmp_path / "recovery-pending.xml"
+        work = tmp_path / "recovery-work"
+        assert "--disaster" in restore.last_admin_refusal(dump, conninfo_str=target_ci)
+        for allow_wider in (False, True):
+            with pytest.raises(StoreError, match="Verify this is the intended fresh Enterprise host"):
+                restore.run(dump, allow_wider=allow_wider, target_conninfo=target_ci, marker_path=marker, work_dir=work)
+            assert not marker.exists() and not work.exists()
+            assert not restore._has_restore_pending_row(target_ci)
+        target = pg_role_conn("sw_owner", dbname=target_db)
+        with target.cursor() as cur:
+            cur.execute("SELECT version, reason FROM policy.document ORDER BY version DESC LIMIT 1")
+            assert cur.fetchone() == (seeded, "unrestored target")
+            cur.execute("SELECT (SELECT count(*) FROM identity.app_user), (SELECT count(*) FROM identity.service_account)")
+            assert cur.fetchone() == (0, 0)
+        _release(target)
+
+        result = restore.run(dump, disaster=True, target_conninfo=target_ci, marker_path=marker, work_dir=work)
+        assert result.ok and result.mode == "disaster"
+        with pg_role_conn("sw_owner", dbname=target_db) as target, target.cursor() as cur:
+            cur.execute("SELECT username FROM identity.app_user")
+            assert cur.fetchall() == ([("recovered",)] if with_user else [])
+            cur.execute("SELECT name, active FROM identity.service_account")
+            assert cur.fetchall() == [("recovery-bot", False)]
+    finally:
+        sw_pg._drop_database(pg_cluster, target_db, psycopg, sql)
+
+
 # ---------------------------------------------------------------- backup.py / backup_io.py / backup.sh tests (cross-platform)
 
 

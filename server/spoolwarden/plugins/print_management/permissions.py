@@ -64,6 +64,7 @@ _ROUTE_RULES = (
     ("POST", re.compile(r"/plates/[^/]+/assign"), "production.assignment.manage", 2),
     ("POST", re.compile(r"/plates/[^/]+/unassign"), "production.assignment.manage", 2),
     ("GET", re.compile(r"/plates/[^/]+/candidates"), "production.assignment.manage", 1),
+    ("GET", re.compile(r"/attempts/[^/]+/control-proof"), "production.jobs.view", 1),
     ("POST", re.compile(r"/attempts/[^/]+/stage"), "production.execution.stage", 2),
     ("POST", re.compile(r"/attempts/[^/]+/start"), "production.execution.start", 2),
     ("POST", re.compile(r"/attempts/[^/]+/resume"), "production.execution.start", 2),

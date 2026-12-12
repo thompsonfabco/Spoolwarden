@@ -22,7 +22,7 @@ import os
 import re
 import threading
 from copy import deepcopy
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 
 from .. import config, demo, event_sink, hostaddr, safe_fs
@@ -42,6 +42,9 @@ FAMILIES = ("bambu", "klipper")
 SERIAL = re.compile(r"[A-Za-z0-9_-]{1,64}")      # also names the camera's runtime directory
 ACCESS_CODE = re.compile(r"[A-Za-z0-9]{1,32}")
 NAME_MAX = 64                                     # the longest printer name the API accepts
+_RENAME_FILE = "printer-slot-rename.json"         # durable intent across inventory and registry writes
+_RENAME_MAX_BYTES = 2 << 20                      # bound the local recovery record read
+_SLOT_LABEL = re.compile(r"[A-Za-z0-9-]{1,16}")   # same label form as the Bambu slot API
 BAD_SERIAL = "the serial number may only have letters, digits, - and _ (at most 64)"
 BAD_ACCESS_CODE = ("the Access Code is the letters and digits shown on the printer's screen "
                    "(at most 32, no spaces or symbols)")
@@ -94,8 +97,7 @@ class Printer:
 
 def display_name(p: Printer) -> str:
     """The printer's name everywhere it is shown or joined on (Spoolman slot locations "<name> – AMS <label>",
-    usage's spool lookup, the status join): the registry name, else the serial. Renaming a printer therefore
-    moves its slot locations: spools already "in" it keep the old location text (see README)."""
+    usage's spool lookup, the status join): the registry name, else the serial."""
     return p.name or p.serial
 
 
@@ -133,6 +135,10 @@ class RegistryError(Exception):
 
 class DuplicatePrinter(RegistryError):
     """That Klipper host and port is already added: the message names the entry."""
+
+
+class RenameBlocked(RegistryError):
+    """A slot move cannot safely complete. Retrying the same rename can resume a pending move."""
 
 
 _FIELDS = {"name", "model", "ip", "access_code", "configured", "cert_fp", "family", "host", "port", "api_key"}
@@ -383,6 +389,7 @@ def remove(serial: str, *, actor=None) -> bool:
         printers = _read()
         if serial not in printers:
             return False
+        _check_reset_allowed(serial)
         old = printers[serial]
         del printers[serial]
         _write(printers)
@@ -394,14 +401,177 @@ def remove(serial: str, *, actor=None) -> bool:
     return True
 
 
-def rename(serial: str, name: str, *, actor=None) -> bool:
-    with _locked():
+def _rename_path():
+    return config.paths().state / _RENAME_FILE
+
+
+def _pending_slot_rename():
+    try:
+        return json.loads(safe_fs.read_bytes(_rename_path(), max_bytes=_RENAME_MAX_BYTES))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise RenameBlocked("The unfinished printer rename could not be read.") from e
+
+
+def slot_rename_pending(serial: str) -> bool:
+    plan = _pending_slot_rename()
+    return bool(plan and plan["serial"] == serial)
+
+
+def require_no_slot_rename() -> None:
+    if _pending_slot_rename() is not None:
+        raise RenameBlocked("Retry the unfinished printer rename before replacing the inventory.")
+
+
+def _check_reset_allowed(serial: str) -> None:
+    if slot_rename_pending(serial):
+        raise RenameBlocked("Retry the unfinished printer rename before forgetting or adding this printer again.")
+
+
+@contextmanager
+def _slot_rename_lease(active: bool):
+    from .. import work_admission
+
+    try:
+        with (work_admission.lease(work_admission.printer_lock()) if active else nullcontext()):
+            yield
+    except work_admission.WorkBusy as e:
+        raise RenameBlocked("Inventory maintenance is in progress. Retry the printer rename when it is done.") from e
+
+
+def _slot_prefix(name: str) -> str:
+    from . import status
+    return status.location(name, "")
+
+
+def _slot_suffix(location: str, prefix: str) -> str | None:
+    if location.startswith(prefix) and _SLOT_LABEL.fullmatch(location[len(prefix):]):
+        return location[len(prefix):]
+    return None
+
+
+def _move_plan(serial: str, old: str, new: str, rows: list[dict], authority: str | None) -> dict:
+    old_prefix, new_prefix = _slot_prefix(old), _slot_prefix(new)
+    moves = []
+    for row in rows:
+        location = str(row.get("location") or "")
+        if _slot_suffix(location, new_prefix) is not None:
+            raise RenameBlocked("A spool already uses a slot under that printer name. Move it before renaming.")
+        if (label := _slot_suffix(location, old_prefix)) is not None:
+            moves.append([row["id"], location, new_prefix + label])
+    return {"serial": serial, "old": old, "new": new, "authority": authority, "moves": moves}
+
+
+def _move_slot_locations(p: Printer, name: str, printers: dict[str, Printer], sm) -> bool:
+    """Keep the source and destination stable until every originally selected spool has moved."""
+    from ..inventory_identity import client_authority
+    from ..inventory_port import inventory_provider
+
+    old = display_name(p)
+    plan = _pending_slot_rename()
+    if plan is None and old == name:
+        return False
+    if any(other.configured and other.serial != p.serial and display_name(other).casefold() == old.casefold()
+           for other in printers.values()):
+        raise RenameBlocked("Two printers share the old name. Resolve that conflict before moving their spools.")
+    inventory = inventory_provider(sm)
+    authority = client_authority(sm)
+    if plan is not None and (plan["serial"] != p.serial or plan["new"] != name
+                             or old not in (plan["old"], plan["new"])):
+        raise RenameBlocked("Retry the unfinished printer rename before starting another.")
+    if plan is not None and plan["authority"] != authority:
+        raise RenameBlocked("The inventory changed during the unfinished printer rename.")
+    rows = inventory.list_spools()
+    if plan is None:
+        plan = _move_plan(p.serial, old, name, rows, authority)
+        if not plan["moves"]:
+            return False
+        data = json.dumps(plan).encode("utf-8")
+        if len(data) > _RENAME_MAX_BYTES:
+            raise RenameBlocked("There are too many spool locations to rename in one operation.")
+        _write_atomic(_rename_path(), data, 0o600, state_owned=True)
+    here = {row["id"]: row.get("location") for row in rows}
+    moved_ids = {sid for sid, _, _ in plan["moves"]}
+    target_prefix = _slot_prefix(name)
+    if any(sid not in moved_ids and _slot_suffix(str(location or ""), target_prefix) is not None
+           for sid, location in here.items()):
+        raise RenameBlocked("A spool now uses a destination slot. Move it and retry the printer rename.")
+    for sid, previous, target in plan["moves"]:
+        if here.get(sid) == previous:
+            inventory.update_spool(sid, {"location": target})
+    return True
+
+
+def usage_slot_locations(p: Printer, rows: list[dict], sm) -> dict[str, list[dict]]:
+    """Join the two locations only for a recorded spool while a recoverable rename is pending."""
+    from ..inventory_identity import client_authority
+
+    plan = _pending_slot_rename()
+    alternate = {}
+    if plan and plan["serial"] == p.serial and plan["authority"] == client_authority(sm):
+        name = display_name(p)
+        if name == plan["old"]:
+            alternate = {sid: (after, before) for sid, before, after in plan["moves"]}
+        elif name == plan["new"]:
+            alternate = {sid: (before, after) for sid, before, after in plan["moves"]}
+    spools: dict[str, list[dict]] = {}
+    for row in rows:
+        location = str(row.get("location") or "")
+        other, current = alternate.get(row.get("id"), (None, None))
+        spools.setdefault(current if location == other else location, []).append(row)
+    return spools
+
+
+@contextmanager
+def _name_change_lock(inventory_client):
+    from .. import inventory
+
+    move_slots = inventory_client is not None
+    if move_slots:
+        demo.stop()
+    with _slot_rename_lease(move_slots), (inventory._LOCK if move_slots else nullcontext()), _locked():
+        yield
+
+
+def _prepare_slot_rename(p: Printer, name: str, printers: dict[str, Printer], inventory_client) -> bool:
+    from ..inventory_client import InventoryError
+
+    try:
+        return _move_slot_locations(p, name, printers, inventory_client)
+    except InventoryError as e:
+        raise RenameBlocked("The inventory could not finish moving the printer slots. Retry the same name.") from e
+
+
+def _replacement_name(p: Printer, name: str, printers: dict[str, Printer], inventory_client) -> tuple[str, bool]:
+    """An explicit name on credential repair has the same slot-location semantics as Rename."""
+    current = display_name(p)
+    target = current if name == current else _free_name(name, printers, p.serial)
+    if _prepare_slot_rename(p, target, printers, inventory_client):
+        return target, True
+    return p.name if target == current else target, False
+
+
+def _write_after_slot_rename(printers: dict[str, Printer], pending: bool) -> None:
+    _write(printers)
+    if pending:
+        safe_fs.unlink(_rename_path(), missing_ok=True)
+
+
+def rename(serial: str, name: str, *, actor=None, inventory_client=None) -> bool:
+    with _name_change_lock(inventory_client):
         printers = _read()
         if serial not in printers:
             return False
+        if inventory_client is None:
+            _check_reset_allowed(serial)
         p = printers[serial]
-        p.name = _free_name(name, printers, serial)
-        _write(printers)
+        name = _free_name(name, printers, serial)
+        pending = False
+        if p.family == "bambu" and p.configured and inventory_client is not None:
+            pending = _prepare_slot_rename(p, name, printers, inventory_client)
+        p.name = name
+        _write_after_slot_rename(printers, pending)
         if p.configured and (actor is not None or event_sink._actor.get() is not None):
             event_sink.emit("printer.changed", {"type": "printer", "id": serial, "name": display_name(p)},
                             {"family": p.family, "names": "name"}, actor=actor)
@@ -449,11 +619,14 @@ class AlreadyConfigured(RegistryError):
     pass
 
 
-def set_code(serial: str, code: str, name: str | None = None, replace: bool = False, *, actor=None) -> Printer:
+def set_code(serial: str, code: str, name: str | None = None, replace: bool = False, *, actor=None,
+             inventory_client=None) -> Printer:
     """Atomically configure `serial` with an Access Code (creating the entry if needed). A printer that is
-    already configured raises AlreadyConfigured unless `replace`; the name only changes when one is given. Clears
+    already configured raises AlreadyConfigured unless `replace`. An explicit name with an inventory
+    client first moves the configured printer's slot locations. Clears
     the TLS pin: the next connection pins the leaf the printer presents then."""
-    with _locked():
+    given = (name or "").strip()
+    with _name_change_lock(inventory_client if replace and given else None):
         printers = _read()
         p = printers.get(serial) or Printer(serial=serial)
         if p.family != "bambu":
@@ -461,16 +634,16 @@ def set_code(serial: str, code: str, name: str | None = None, replace: bool = Fa
         if p.configured and not replace:
             raise AlreadyConfigured(serial)
         first = not p.configured
+        pending = False
+        if first:
+            p.name = _free_name(given or p.name or serial, printers, serial)
+        elif given and inventory_client is not None:
+            p.name, pending = _replacement_name(p, given, printers, inventory_client)
         p.access_code = code
         p.configured = True
         p.cert_fp = ""          # adding the printer again with its code = trust the leaf it presents next
-        given = (name or "").strip()
-        same = bool(given) and not first and given == p.name     # the stored name given again is a kept name
-        p.name = given or p.name or serial
-        if (given and not same) or first or p.name == serial:   # a kept name is left alone, even if an older entry shares it
-            p.name = _free_name(p.name, printers, serial)
         printers[serial] = p
-        _write(printers)
+        _write_after_slot_rename(printers, pending)
         if actor is not None or event_sink._actor.get() is not None:
             event_sink.emit("printer.added" if first else "printer.changed",
                             {"type": "printer", "id": serial, "name": display_name(p)},
@@ -478,18 +651,25 @@ def set_code(serial: str, code: str, name: str | None = None, replace: bool = Fa
         return p
 
 
-def add_bambu(serial: str, name: str, model: str, ip: str, code: str, *, actor=None) -> Printer:
-    """Add (or add again) a configured Bambu printer as a fresh entry (clears the TLS pin). The name is made unique
-    ("name 2" ...) against the other printers; the printer's own current name never counts as taken."""
-    with _locked():
+def add_bambu(serial: str, name: str, model: str, ip: str, code: str, *, actor=None, inventory_client=None) -> Printer:
+    """Add a Bambu printer with a unique name, or refresh an existing entry's connection and clear its TLS pin.
+    A configured entry changes its name only through an explicit, inventory-aware rename."""
+    given = (name or "").strip()
+    with _name_change_lock(inventory_client if given else None):
         printers = _read()
-        name = (name or "").strip() or serial
         old = printers.get(serial)
-        if old is None or not old.configured or name != old.name:   # an entry added before keeps its stored name
-            name = _free_name(name, printers, serial)
+        pending = False
+        if old is not None and old.configured:
+            if given and inventory_client is not None:
+                name, pending = _replacement_name(old, given, printers, inventory_client)
+            else:
+                _check_reset_allowed(serial)
+                name = old.name
+        else:
+            name = _free_name(given or serial, printers, serial)
         p = Printer(serial, name, model, ip, code, True)
         printers[serial] = p
-        _write(printers)
+        _write_after_slot_rename(printers, pending)
         if actor is not None or event_sink._actor.get() is not None:
             event_sink.emit("printer.added" if (old is None or not old.configured) else "printer.changed",
                             {"type": "printer", "id": serial, "name": display_name(p)},

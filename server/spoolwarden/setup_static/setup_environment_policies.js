@@ -1,6 +1,6 @@
 import { api, hubText, needCode, theCode } from "./setup_core.js";
 
-export function environmentPolicies() {
+export function environmentPolicies(request = api) {
   const { h, t } = globalThis.SW;
   const rows = h("div"), message = h("p", { role: "status" });
   const panel = h("details", { class: "environment__history" }, h("summary", {}, t("env_policy_title")), rows, message);
@@ -62,7 +62,7 @@ export function environmentPolicies() {
   }
 
   async function load() {
-    try { paint(await api("environment/policies")); message.textContent = ""; }
+    try { paint(await request("environment/policies")); message.textContent = ""; }
     catch (e) { data = null; rows.replaceChildren(); message.textContent = hubText(e.message); }
   }
   function save(body) {
@@ -70,7 +70,7 @@ export function environmentPolicies() {
     needCode(async () => {
       panel.inert = true;
       try {
-        paint(await api("environment/policies", { ...body, authority: data.authority, revision: data.revision, code: theCode() }));
+        paint(await request("environment/policies", { ...body, authority: data.authority, revision: data.revision, code: theCode() }));
         message.textContent = t("env_policy_saved");
       } catch (e) {
         if (e.locked) throw e;

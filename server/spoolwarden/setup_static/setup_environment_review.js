@@ -1,6 +1,6 @@
 import { api, hubText, needCode, theCode } from "./setup_core.js";
 
-export function environmentReview() {
+export function environmentReview(request = api) {
   const { h, t, field } = globalThis.SW;
   const box = h("div"), output = h("div", { role: "status" });
   const panel = h("details", { class: "environment__history" }, h("summary", {}, t("env_review_title")), box, output);
@@ -9,7 +9,7 @@ export function environmentReview() {
   async function load() {
     const mine = ++generation;
     try {
-      const [sensors, policy] = await Promise.all([api("environment/sensors"), api("environment/policies")]);
+      const [sensors, policy] = await Promise.all([request("environment/sensors"), request("environment/policies")]);
       if (mine !== generation) return;
       const devices = [...new Set(sensors.bindings.map(row => row.device))];
       const materials = [...new Set(policy.thresholds.map(row => row.material))];
@@ -25,7 +25,7 @@ export function environmentReview() {
         const params = new URLSearchParams({ authority: policy.authority, device: device._control.value,
           material: material._control.value, variant: variant._control.value.trim(), spool_id: spool._control.value.trim(), days: days._control.value });
         try {
-          const result = await api("environment/review?" + params);
+          const result = await request("environment/review?" + params);
           if (mine !== generation) return;
           const children = [h("p", {}, t("env_coverage", { pct: result.coverage_pct, known: result.observed_seconds,
             unknown: result.unknown_seconds, above: result.above_seconds })),
@@ -47,7 +47,7 @@ export function environmentReview() {
           if (result.drying_reminder === "inspect_spool") {
             children.push(h("button", { type: "button", class: "btn", on: { click: () => needCode(async () => {
               try {
-                await api("environment/policies", { action: "ack_drying", spool_id: Number(params.get("spool_id")),
+                await request("environment/policies", { action: "ack_drying", spool_id: Number(params.get("spool_id")),
                   authority: policy.authority, revision: policy.revision, code: theCode() });
                 await load(); output.replaceChildren(h("p", {}, t("env_advice_acknowledged")));
               } catch (e) { if (e.locked) throw e; output.textContent = hubText(e.message); }

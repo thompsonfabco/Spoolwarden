@@ -519,9 +519,12 @@ def _prepare_and_verify_restore(
                 "Nothing was changed.")
             return None
         m.import_report = report
-    why = refusal(m) or bio.enterprise_restore_unfinished(
-        "enterprise" in _modules_here(), has_dump=m.enterprise_db is not None,
-    )
+    enterprise_on = "enterprise" in _modules_here()
+    has_dump = m.enterprise_db is not None
+    why = refusal(m) or bio.enterprise_restore_unfinished(enterprise_on, has_dump=has_dump)
+    if not why and has_dump and not enterprise_on:
+        # An Enterprise database provisioned during apply is too late for the pre-restore access checks.
+        why = "set up Enterprise on this Hub before restoring a backup that contains an Enterprise database"
     if not why and m.native_inventory:
         image = dec_dir / "check-native.db"
         try:
@@ -531,7 +534,7 @@ def _prepare_and_verify_restore(
                 verify_snapshot(db)
         except (OSError, ValueError, bio.SqliteError) as exc:
             why = f"the native inventory snapshot could not be verified ({exc})"
-    if not why and m.enterprise_db is not None and "enterprise" in _modules_here():
+    if not why and has_dump:
         try:
             with bio.open_zip(work_zip) as zf:
                 bio.extract_member(zf, "enterprise/spoolwarden.dump", dec_dir / "check.dump")

@@ -183,14 +183,17 @@ def find_hub(host: str, ports=None, timeout: float = 10) -> tuple[int, str, str]
 
 class Client:
     def __init__(self, cfg: dict, token: str | None, timeout: float = 60,
-                 log: Callable[[str], None] | None = None):
+                 log: Callable[[str], None] | None = None, *, pc_token: str | None = None):
         self.host = cfg["host"]
         self.port = int(cfg.get("port") or DEFAULT_PORT)
         self.fp = str(cfg["fp"]).lower()
         self.ips = [ip for ip in (cfg.get("ips") or []) if ip]
         if token is not None and not _TOKEN.match(token):
             raise ValueError("the stored token is not valid; run 'spoolwarden-sync pair' again")
+        if pc_token is not None and not _TOKEN.match(pc_token):
+            raise ValueError("the stored PC token is not valid; run 'spoolwarden-sync pair' again")
         self._token = token
+        self._pc_token = pc_token if pc_token != token else None
         self.timeout = timeout
         self._good: str | None = None
         self._log = log
@@ -226,6 +229,8 @@ class Client:
                 headers["Content-Type"] = ctype
             if auth and self._token:
                 headers["Authorization"] = f"Bearer {self._token}"
+                if self._pc_token is not None and path.startswith("/api/sync/"):
+                    headers["X-Spoolwarden-PC"] = self._pc_token
             try:
                 conn.request(method, path, body=body, headers=headers)
                 resp = conn.getresponse()
@@ -325,6 +330,10 @@ class Client:
 
     def state(self) -> dict:
         return self._request("GET", "/api/sync/state")
+
+    def pairing_state(self) -> dict:
+        """Confirm the paired identity before Enterprise user login."""
+        return self._request("GET", "/api/sync/state?pairing=1")
 
     def upload(self, kind: str, data: bytes, user_id: str | None = None, partial: str | None = None,
                fresh: bool = False) -> dict:

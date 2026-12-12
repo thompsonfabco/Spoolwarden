@@ -184,7 +184,8 @@ def test_the_job_runs_the_modules_config_command_then_restarts(fake_reader, tmp_
     cfg = set_up(url, tmp_path=tmp_path, saved=want)
     run = Run(data)
     assert cmd_intake.cmd_local_intake_share(run=run, wait=lambda c: healthy(c)) == 0
-    assert run.calls == [["runuser", "-u", "spoolwarden-vision", "--", "/opt/spoolwarden-vision/.venv/bin/spoolwarden-vision",
+    assert run.calls == [["runuser", "-u", "spoolwarden-vision", "--", "env", "SPOOLWARDEN_VISION_STATE_DIR=/var/lib/spoolwarden-vision",
+                          "/opt/spoolwarden-vision/.venv/bin/spoolwarden-vision",
                           "config", "--feedback-opt-in", flag],
                          ["systemctl", "restart", "spoolwarden-vision.service"]]
     out = capsys.readouterr().out

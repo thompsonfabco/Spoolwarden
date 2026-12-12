@@ -1317,6 +1317,8 @@ def _apply_settlement_plan(
 
 def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
     """Settle one ended job (`{subtask, plate, mapping}`) at `pct` %: deduct and log; returns the new entries."""
+    from .. import inventory
+
     name = job.get('subtask') or ''
     p = registry.load().get(serial)
     pname = registry.display_name(p) if p is not None else serial
@@ -1351,14 +1353,6 @@ def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
     stamp = smap.updated
     hw = hardware.load()
     start = job.get('slots') if isinstance(job.get('slots'), dict) else {}
-    spools: dict[str, list[dict]] = {}
-    spool_error = None
-    try:
-        for s in inventory_provider(sm).list_spools() or []:
-            spools.setdefault(str(s.get('location') or ''), []).append(s)
-    except InventoryError as e:
-        log.warning("usage: printer %s: cannot list spools: %s", serial, e)
-        spool_error = 'spoolman_unreachable'
     mapping_ = job.get('mapping') if isinstance(job.get('mapping'), list) else []
     plan, changed = _plan_settlement(serial, name, fils, mapping_, pct, smap, p.model or None, start, hw)
     if changed:
@@ -1366,9 +1360,21 @@ def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
         if smap.suspect:
             mapping.request_remap(serial)
     observe = not smap.calibrated or smap.observe
-    out, deducted = _apply_settlement_plan(
-        serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe,
-    )
+    with inventory._LOCK:
+        p = registry.load().get(serial)
+        if p is None:
+            return fail('file_not_found')
+        spools = {}
+        spool_error = None
+        try:
+            rows = inventory_provider(sm).list_spools() or []
+            spools = registry.usage_slot_locations(p, rows, sm)
+        except (InventoryError, registry.RenameBlocked) as e:
+            log.warning("usage: printer %s: cannot list spools: %s", serial, e)
+            spool_error = 'spoolman_unreachable'
+        out, deducted = _apply_settlement_plan(
+            serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe,
+        )
     log.info("usage: printer %s: job %r settled from %s (%d entries%s)", serial, name, path, len(out),
              ', observe mode' if observe else '')
     if deducted:

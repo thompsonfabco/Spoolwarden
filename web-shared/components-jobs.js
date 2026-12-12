@@ -57,7 +57,7 @@ export function create(o) {
     "aria-label": t("job_log_show"), on: { click: () => (collapsed() ? open(true) : logShown(log.hidden)) } }, icon("chevron"));
   const hide = iconBtn("close", t("job_hide"), { run: () => (phone() ? strip.setAttribute("data-collapsed", "") : (strip.hidden = true, chip.setAttribute("aria-expanded", "false"))) });
   const close = iconBtn("close", t("job_close"), { run: () => { strip.hidden = chip.hidden = true; const t1 = $("main h1"); if (t1) t1.focus({ preventScroll: true }); } });
-  const lost = E("p", "job__lost", shape("s-triangle"), t("job_lost_touch"));
+  const lost = h("p", { class: "job__lost", hidden: true }, shape("s-triangle"), t("job_lost_touch"));
   const log = h("pre", { class: "job__log", id: "job-log", tabindex: "0", "aria-label": t("job_log_label"), hidden: true });
   const whole = btn(t("job_show_whole_log"), { run: () => wholeLog() }), box = h("div", { class: "result result--block", role: "status" });
   const foot = E("div", "job__foot", whole, E("p", "job__note muted", t("job_hidden_note")), box);
@@ -107,6 +107,7 @@ export function create(o) {
 
   // ----- following a job (8.4 "Behaviour") -----
   let from = 0, name = null, live = false, text = "", stepKey = "", stepAt = 0, ended = false, onceEnd = null;
+  let pendingName = null;       // a job known from the action or running state, before its first job answer
   function view(r) {
     const ttl = titleOf(r.name), failed = !r.running && (r.lost || r.exit !== 0), st = r.running ? "running" : failed ? "failed" : "done";
     const s = r.step, key = s ? "s" + s.index : "n", counted = !!s;
@@ -126,12 +127,13 @@ export function create(o) {
     catch (e) {
       // a release without this route answers 404: reload
       if (e.status === 404) { location.reload(); return; }
-      if (e.unreachable && name && RESTARTS.has(name)) { restart(null, true); return; }
+      if (e.unreachable && RESTARTS.has(name || pendingName)) { restart(null, true); return; }
       if (last) paint({ ...last, lost: true });
       setTimeout(tick, JOB_POLL_MS);
       return;
     }
     if (o.version() && r.version !== o.version()) { remember(r.version); location.reload(); return; }   // the new release's own page
+    if (r.name || !r.running) pendingName = null;
     if (r.next < from || (name && r.name && r.name !== name)) {    // another job started over
       from = 0; text = ""; log.textContent = ""; name = r.name; stepKey = "";
       begin(r);
@@ -166,11 +168,17 @@ export function create(o) {
     if (o.onEnd) o.onEnd(r, ttl);
     if (onceEnd) { const f = onceEnd; onceEnd = null; f({ state: ok ? "done" : "failed" }); }
   }
-  // follow(fresh): fresh starts a log from the top (a job just started)
-  function follow(fresh) {
-    if (fresh) { from = 0; name = null; text = ""; log.textContent = ""; stepKey = ""; ended = false; last = null; }
+  // A fresh follow starts a log from the top; expected is the job name when the caller knows it.
+  function follow(fresh, expected) {
+    const idle = !live && !restartTimer;
+    const newJob = fresh || (idle && expected && (ended || (name && expected !== name)));
+    if (newJob) {
+      from = 0; name = null; text = ""; log.textContent = ""; stepKey = ""; ended = false; last = null;
+      lost.hidden = true;
+    }
     if (fresh) { strip.hidden = false; strip.removeAttribute("data-collapsed"); }
-    if (live) return;
+    if (fresh || idle) pendingName = expected || null;
+    if (!idle) return;
     live = true;
     tick();
   }
@@ -235,7 +243,7 @@ export function create(o) {
     for (const f of backs.splice(0)) f();
     if (o.onBack) o.onBack();
     // the strip hides after 5 s unless a job is shown again
-    if (wasJob && name && !ended) { live = true; tick(); }
+    if (wasJob && (name || pendingName) && !ended && !live) { live = true; tick(); }
     setTimeout(() => { if (strip.dataset.state === "done" && title.textContent === t("restart_back")) strip.hidden = true; }, JOB_BACK_HIDE_MS);
   }
   // after a reload for a new version: "Spoolwarden is now 0.6.0." (and that the code is asked again)

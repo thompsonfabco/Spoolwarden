@@ -491,3 +491,24 @@ def test_browser_sign_in_exchanges_the_code_with_the_redirect_it_was_minted_for(
     assert seen["code"] == "c0de" and seen["verifier"]
     assert seen["redirect_uri"] and seen["redirect_uri"].startswith("http://127.0.0.1:")
     assert seen["redirect_uri"].endswith("/callback")
+
+
+def test_paired_pc_proof_travels_with_the_user_only_on_sync_routes(tmp_path):
+    from sw_sync import __main__ as cli
+
+    cert, key, fp = make_cert(tmp_path / "cert")
+    with TlsServer(cert, key) as hub:
+        dirs = _paired_dirs(tmp_path, hub, fp)
+        cfg = store.load_config(dirs)
+        paired_token = store.load_token(dirs)
+        assert paired_token and paired_token != USER_TOKEN
+        sync = cli._sync_client(dirs, cfg, USER_TOKEN)
+        sync.state()
+        sync.info()
+
+    sync_request, info_request = hub.requests
+    assert sync_request["path"] == "/api/sync/state"
+    assert sync_request["auth"] == f"Bearer {USER_TOKEN}"
+    assert sync_request["pc"] == paired_token
+    assert info_request["path"] == "/api/info"
+    assert info_request["pc"] is None

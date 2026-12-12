@@ -72,6 +72,19 @@ _MUTATING_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
 
 
 _ORIG_STORE_REPLY_EVENTS = helper.tx.store_reply_events
+_SUMMARY_READ_PERMISSIONS = {  # Minimum read permissions for live values in the Setup navigation summaries.
+    "overview": ("spools.inventory",),
+    "printers": ("printers.manage",),
+    "recent": ("recent.intake",),
+    "devices": ("devices.paired", "devices.readers"),
+    "presets": ("presets.manage",),
+    "features": ("system.features",),
+    "settings": ("system.settings",),
+    "flash": ("devices.flash",),
+    "updates": ("system.updates",),
+    "logs": ("system.logs",),
+    "enterprise": ("enterprise.sso",),
+}
 
 
 def _store_reply_events(reply):
@@ -81,15 +94,14 @@ def _store_reply_events(reply):
     return helper.tx.store_reply_events(reply)
 
 
-def enterprise_restricted(multiuser: bool, rbac_on: bool, pub_user: dict | None) -> bool:
+def enterprise_restricted(multiuser: bool, pub_user: dict | None) -> bool:
     """Whether the Hub state reply is the held-back one: under multi-user login, the sign-in page (no user), a session
-    with a restriction, a password change or a factor enrolment to do, or (RBAC off) a user who is no administrator."""
+    with a restriction, a password change or a factor enrolment to do."""
     return bool(multiuser) and (
         pub_user is None
         or bool(tuple(pub_user.get("restrictions") or ()))
         or bool(pub_user.get("must_change_password"))
         or bool(pub_user.get("mfa_enroll_required"))
-        or (not rbac_on and (pub_user.get("role") or "").strip().lower() != "administrator")
     )
 
 
@@ -108,7 +120,8 @@ class SetupPage:
     ):
         self.printers = printers
         self.mapper = mapper
-        self.spoolman, self.camera_hub = spoolman, camera_hub
+        self.inventory_client = self.spoolman = spoolman
+        self.camera_hub = camera_hub
         self.history = {"exports": [], "event_undo": False, "activity": False, "report": False}
         self.families = frozenset(families if families is not None else ({"bambu"} if printers is not None else ()))
         if printers is None:
@@ -545,7 +558,6 @@ class SetupPage:
         principal,
         *,
         path: str,
-        rbac_on: bool,
         write: bool | str,
         is_auth_route: bool,
         is_state_read: bool,
@@ -562,27 +574,16 @@ class SetupPage:
                 if code == "mfa_enroll_required":
                     return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, 403)
                 return JSONResponse({"error": code, code: True}, 403)
-        if not is_auth_route and not is_state_read:
-            if rbac_on:
-                if not (request.method == "POST" and path == "/setup/api/job"):
-                    if not await anyio.to_thread.run_sync(self._rbac_allowed, user, request.method, path):
-                        actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
-                        await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
-                        return JSONResponse({"error": "insufficient permission"}, 403)
-                    step_up = await anyio.to_thread.run_sync(self._step_up_check, request.method, path, principal)
-                    if step_up is not None:
-                        from ..enterprise.auth import signin
-                        return JSONResponse(signin.step_up_body(step_up), 403, headers={"Cache-Control": "no-store"})
-            elif path.startswith("/setup/api/"):
-                if (user.get("role") or "").strip().lower() != "administrator":
-                    actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
-                    await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
-                    return JSONResponse({"error": "administrator role required"}, 403)
-                if not (request.method == "POST" and path == "/setup/api/job"):
-                    step_up = await anyio.to_thread.run_sync(self._step_up_check, request.method, path, principal)
-                    if step_up is not None:
-                        from ..enterprise.auth import signin
-                        return JSONResponse(signin.step_up_body(step_up), 403, headers={"Cache-Control": "no-store"})
+        # Job admission checks its operation-specific permission at the root helper.
+        if not is_auth_route and not is_state_read and not (request.method == "POST" and path == "/setup/api/job"):
+            if not await anyio.to_thread.run_sync(self._rbac_allowed, user, request.method, path):
+                actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
+                await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
+                return JSONResponse({"error": "insufficient permission"}, 403)
+            step_up = await anyio.to_thread.run_sync(self._step_up_check, request.method, path, principal)
+            if step_up is not None:
+                from ..enterprise.auth import signin
+                return JSONResponse(signin.step_up_body(step_up), 403, headers={"Cache-Control": "no-store"})
         if (
             (user.get("role") or "").strip().lower() == "administrator"
             and user.get("auth_method") == "local"
@@ -622,7 +623,6 @@ class SetupPage:
         toggles = _toggles_from_public(pub) if pub is not None else {}
         multiuser = ent_on and bool(toggles.get("multiuser_login"))
         request.state.multiuser_login = multiuser
-        rbac_on = ent_on and bool(toggles.get("rbac"))
         code_fallback = (
             await anyio.to_thread.run_sync(_fallback_effective_from_public, pub, toggles)
             if multiuser and pub is not None
@@ -666,7 +666,7 @@ class SetupPage:
             # read only for a caller who may send it; the setup code paths below need the body for the code
             denied = await self._authorize_multiuser_user(
                 request, user, principal,
-                path=path, rbac_on=rbac_on, write=write,
+                path=path, write=write,
                 is_auth_route=is_auth_route, is_state_read=is_state_read, is_enterprise_get=is_enterprise_get,
             )
             if denied is not None:
@@ -933,13 +933,13 @@ class SetupPage:
         multiuser = ent_on and bool(toggles.get("multiuser_login"))
         rbac_on = ent_on and bool(toggles.get("rbac"))
         pub_user = {k: v for k, v in user.items() if k != "_session"} if isinstance(user, dict) else None
-        restricted = enterprise_restricted(multiuser, rbac_on, pub_user)
+        restricted = enterprise_restricted(multiuser, pub_user)
         if restricted:
             unlocked = False
         permissions = None
-        if rbac_on and pub_user is not None:
+        if multiuser and pub_user is not None:
             role_id = pub_user.get("role") or ""
-            permissions = rbac.effective_permissions(role_id) if role_id else pub_user.get("permissions")
+            permissions = rbac.effective_permissions(role_id) if role_id else {}
         printers_unlocked = unlocked
         if restricted:
             readers, readers_error = [], None
@@ -949,7 +949,7 @@ class SetupPage:
             backup_last = None
             printers_unlocked = False
         else:
-            rbac_filter = multiuser and rbac_on and pub_user is not None
+            rbac_filter = permissions is not None
             role_id = (pub_user.get("role") or "") if rbac_filter else ""
             if not rbac_filter or rbac.allows(role_id, "devices.readers", rbac.RO):
                 try:
@@ -969,6 +969,8 @@ class SetupPage:
             if rbac_filter and not rbac.allows(role_id, "printers.manage", rbac.RO):
                 printers_unlocked = False
         from ..setup_console import jobs
+        settings_visible = not restricted and (permissions is None or permissions.get("system.settings", rbac.NA) >= rbac.RO)
+        inventory_visible = not restricted and (permissions is None or permissions.get("spools.inventory", rbac.NA) >= rbac.RO)
         return {
             "server_name": cfg["server_name"],
             "address": setup_code.page_url(cfg),
@@ -1001,8 +1003,8 @@ class SetupPage:
                 }
                 for n, m in modules.MODULES.items()
             ],
-            "anthropic": {"set": False if restricted else _present(cli.KEY_FILE), "ai_intake": "ai_intake" in on},
-            "passphrase": {"set": False if restricted else _present(cli.WEB_PASSPHRASE), "web": "web" in on},
+            "anthropic": {"set": settings_visible and _present(cli.KEY_FILE), "ai_intake": "ai_intake" in on},
+            "passphrase": {"set": settings_visible and _present(cli.WEB_PASSPHRASE), "web": "web" in on},
             "reader_install_pending": getting_started.reader_install_pending(cfg),
             "history": self.history,
             "local_intake_token": {"set": _present("local_intake_token"), "on": "local_intake" in on},
@@ -1022,7 +1024,7 @@ class SetupPage:
             "station": {"url": station_url},
             "apply": jobs.view(0, with_text=False),
             "backup": {"last": backup_last},
-            "cloud_reads": {"used": 0, "limit": 0} if restricted else {"used": cli._reads_today(), "limit": cfg["reads_per_day"]},
+            "cloud_reads": {"used": cli._reads_today(), "limit": cfg["reads_per_day"]} if inventory_visible else {"used": 0, "limit": 0},
         }
 
     def _device_rows(self, cfg: dict) -> list[dict]:
@@ -1050,6 +1052,11 @@ class SetupPage:
             out["summaries"] = dict.fromkeys(summaries.SECTIONS)
             return out
         out["summaries"] = summaries.build(out, getattr(self, "overview_cache", None) and self.overview_cache.value)
+        permissions = (out.get("enterprise") or {}).get("permissions")
+        if permissions is not None:
+            for section, actions in _SUMMARY_READ_PERMISSIONS.items():
+                if not any(permissions.get(action, rbac.NA) >= rbac.RO for action in actions):
+                    out["summaries"][section] = None
         return out
 
     async def state(self, request: Request, body: dict):
@@ -1182,7 +1189,7 @@ class SetupPage:
         manager = self._manager()
 
         def run() -> dict:
-            r = bambu_add_by_address(body, allow_replace=True)
+            r = bambu_add_by_address(body, allow_replace=True, inventory_client=self.inventory_client)
             manager.sync()
             return r
         r = await anyio.to_thread.run_sync(run)
@@ -1258,8 +1265,11 @@ class SetupPage:
         def run() -> tuple[bool, str]:
             from .. import moonraker_takeover
             p = self._entry(serial)
-            with moonraker_takeover.registering(proof):
-                gone = registry.remove(serial)
+            try:
+                with moonraker_takeover.registering(proof):
+                    gone = registry.remove(serial)
+            except registry.RenameBlocked as e:
+                raise Refused(409, str(e)) from None
             if gone and p.family in ("bambu", "klipper"):
                 from ..bridge import auto_slot
                 auto_slot.default_store().drop_printer(serial)
@@ -1328,7 +1338,8 @@ class SetupPage:
 
         def run() -> dict:
             try:
-                pr = pairing.issue(device_hint=KINDS[kind], role=role, scope="station" if kind == "station" else None)
+                scope = "station" if kind == "station" else pairing.PC_SYNC_SCOPE if kind == "pc" else None
+                pr = pairing.issue(device_hint=KINDS[kind], role=role, scope=scope)
             except pairing.PairingError as e:
                 raise Refused(503, str(e)) from None
             fp = pairing.fingerprint((config.paths().etc / "cert.pem").read_bytes())
@@ -1416,7 +1427,7 @@ def opt_text(body: dict, key: str, limit: int = 64) -> str:
     return v.strip()
 
 
-def bambu_add_by_address(body: dict, *, allow_replace: bool = True) -> dict:
+def bambu_add_by_address(body: dict, *, allow_replace: bool = True, inventory_client=None) -> dict:
     ip = hostaddr.clean(body.get("address", body.get("ip")))
     problem = hostaddr.form_error(ip)
     if problem:
@@ -1444,7 +1455,12 @@ def bambu_add_by_address(body: dict, *, allow_replace: bool = True) -> dict:
     old = registry.load().get(serial)
     if not allow_replace and old is not None and old.configured:
         raise AlreadySetUpError(serial)
-    registry.add_bambu(serial, name or (old.name if old else ""), model or (old.model if old else ""), ip, access)
+    name_or_discovered = name or (old.name if old is not None and not old.configured else "")
+    try:
+        registry.add_bambu(serial, name_or_discovered, model or (old.model if old else ""), ip, access,
+                           inventory_client=inventory_client)
+    except registry.RenameBlocked as e:
+        raise Refused(409, str(e), field="name") from None
     return {"serial": serial, "replaced": old is not None and old.configured, "note": note}
 
 

@@ -199,7 +199,7 @@ def routes(page) -> list[tuple]:
             if enterprise.is_enabled():
                 toggles = await anyio.to_thread.run_sync(policy.get_toggles)
                 fn_key = _JOB_PERMISSIONS.get(name, "system.features")
-                if toggles.get("multiuser_login") and toggles.get("rbac"):
+                if toggles.get("multiuser_login"):
                     role = str(user.get("role") or "")
                     if not await anyio.to_thread.run_sync(rbac.allows, role, fn_key, rbac.RW):
                         raise Refused(403, "insufficient permission")

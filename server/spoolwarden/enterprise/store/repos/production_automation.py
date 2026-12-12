@@ -55,10 +55,11 @@ def arm(
     qualification_id=None,
     exclusion_id=None,
     job_class: str = DEFAULT_JOB_CLASS,
+    owner_id: str | None = None,
 ):
     """Arm delegated automation for a bounded scope, action set, and time window."""
     tx.cur.execute(
-        "SELECT api.production_automation_arm(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        "SELECT api.production_automation_arm(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (
             scope_kind,
             scope_id,
@@ -69,16 +70,17 @@ def arm(
             qualification_id,
             exclusion_id,
             job_class,
+            owner_id,
         ),
     )
     return tx.cur.fetchone()[0]
 
 
-def disarm(tx, *, scope_kind: str, scope_id: str, reason: str):
+def disarm(tx, *, scope_kind: str, scope_id: str, reason: str, owner_id: str | None = None):
     """Disarm an automation scope, revoke its active grant, and cancel unadmitted commands."""
     tx.cur.execute(
-        "SELECT api.production_automation_disarm(%s,%s,%s)",
-        (scope_kind, scope_id, reason),
+        "SELECT api.production_automation_disarm(%s,%s,%s,%s)",
+        (scope_kind, scope_id, reason, owner_id),
     )
     return tx.cur.fetchone()[0]
 

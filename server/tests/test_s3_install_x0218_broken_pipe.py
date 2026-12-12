@@ -10,7 +10,21 @@ import pytest
 from spoolwarden import output
 
 
-@pytest.mark.skipif(not hasattr(os, "pipe"), reason="needs a pipe")
+class _GoneReader(io.StringIO):
+    """A stream whose reader went away: every write raises BrokenPipeError, as a closed pipe does on POSIX."""
+
+    def write(self, s):
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+def test_x0218_a_broken_pipe_ends_the_command_with_failed_and_no_traceback():
+    with pytest.raises(SystemExit) as ended:
+        output._write(_GoneReader(), ["a line nobody reads"])
+    assert ended.value.code == output.FAILED
+
+
+@pytest.mark.skipif(not hasattr(os, "pipe") or os.name == "nt",
+                    reason="a closed pipe is EPIPE on POSIX; Windows reports it as EINVAL")
 def test_x0218_a_reader_that_went_away_ends_the_command_without_a_traceback():
     r, w = os.pipe()
     os.close(r)

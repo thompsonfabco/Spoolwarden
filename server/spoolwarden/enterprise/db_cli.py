@@ -68,8 +68,8 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
     db_res.add_argument("--allow-wider", action="store_true",
                         help="skip never-wider account, credential and service-account rules (policy and roles stay carried)")
     db_res.add_argument("--disaster", action="store_true",
-                        help="disaster mode: do not read the live database; the dump's state stands, every service-account "
-                             "key and the SCIM token are invalidated, no pre-restore dump is taken")
+                        help="explicit disaster recovery mode for a verified fresh host: use the dump's access policy, "
+                             "invalidate service-account keys and SCIM, and skip the pre-restore dump")
     db_res_grp = db_res.add_mutually_exclusive_group()
     db_res_grp.add_argument("--resume", action="store_true",
                             help="resume an interrupted restore from its last safe step")

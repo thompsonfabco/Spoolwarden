@@ -117,7 +117,7 @@ def _paint_in(lines: list[str], text: str, token: str) -> list[str]:
 def _history_error(e, rid: str | None = None) -> int:
     from .. import intake_history
 
-    if rid is not None and e.code == "not_found" and str(e) == "no such intake record":
+    if rid is not None and e.code == "not_found" and str(e) == intake_history.NO_RECORD:
         output.error(
             f'"{rid}" is not a record in Recently added; only the newest {intake_history.keep()} are kept.',
             "use an ID from spoolwarden recent.",

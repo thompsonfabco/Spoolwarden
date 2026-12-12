@@ -518,6 +518,26 @@ def test_db_restore_dispatches_all_modes(monkeypatch, capsys, tmp_path):
                          "expect_sha256": None}
 
 
+def test_db_restore_requires_an_explicit_flag_to_select_disaster_mode(monkeypatch, capsys, tmp_path):
+    from spoolwarden.enterprise.store import restore
+
+    dump = tmp_path / "recovery.dump"
+    dump.write_bytes(b"PGDMP")
+    modes = []
+
+    def fake_run(_dump, *, disaster, **_kwargs):
+        modes.append(disaster)
+        return RestoreResult(ok=True, mode="disaster" if disaster else "same_host", restore_id="rst_1")
+
+    monkeypatch.setattr(restore, "run", fake_run)
+    cmd = ["enterprise", "db", "restore", str(dump), "-y", "--json"]
+    rc, out, _err = _run_cli(monkeypatch, capsys, cmd)
+    assert rc == 0 and json.loads(out)["mode"] == "same_host"
+    rc, out, _err = _run_cli(monkeypatch, capsys, cmd + ["--disaster"])
+    assert rc == 0 and json.loads(out)["mode"] == "disaster"
+    assert modes == [False, True]
+
+
 # ---------------------------------------------------------------- 4. db upgrade (§7.6)
 
 def test_db_upgrade_live_sequence_and_drop_old(monkeypatch, tmp_path):

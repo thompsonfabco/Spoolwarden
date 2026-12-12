@@ -287,15 +287,9 @@ async def ldap_sync(ctx: EnterpriseRouteCtx, request: Request, body: dict):
     demo.stop()
     caller = getattr(request.state, "enterprise_user", None)
     if caller is not None:
-        rbac_on = (await anyio.to_thread.run_sync(policy.get_toggles)).get("rbac")
-        if rbac_on:
-            allowed = await anyio.to_thread.run_sync(
-                lambda: rbac.allows(caller.get("role", ""), "enterprise.sso", rbac.RW)
-            )
-            if not allowed:
-                raise Refused(403, "enterprise.sso RW permission required")
-        elif (caller.get("role") or "").strip().lower() != "administrator":
-            raise Refused(403, "Administrator role required")
+        allowed = await anyio.to_thread.run_sync(rbac.allows, caller.get("role", ""), "enterprise.sso", rbac.RW)
+        if not allowed:
+            raise Refused(403, "enterprise.sso RW permission required")
     confirm = _bool_field(body, "confirm") is True
     from ...enterprise import scheduler
     pol = await anyio.to_thread.run_sync(policy.load_policy)

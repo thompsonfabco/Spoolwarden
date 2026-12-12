@@ -41,15 +41,14 @@ def test_x0133_unrestricted_state_keeps_the_summaries(monkeypatch):
     assert page._state(unlocked=True, user=ADMIN)["summaries"] == {"recent": "Newest: spool 9, just now"}
 
 
-@pytest.mark.parametrize("multiuser,rbac_on,user,want", [
-    (True, False, None, True),                                                  # the sign-in page
-    (True, False, {"role": "operator"}, True),                                  # rbac off: a non-admin is held out
-    (True, True, {"role": "operator", "restrictions": ["enrol_phr"]}, True),    # a restricted session
-    (True, True, {"role": "operator", "must_change_password": True}, True),
-    (True, True, {"role": "operator", "mfa_enroll_required": True}, True),
-    (True, False, ADMIN, False),
-    (True, True, {"role": "operator"}, False),
-    (False, False, None, False),                                                # no multi-user login: not restricted
+@pytest.mark.parametrize("multiuser,user,want", [
+    (True, None, True),                                                # the sign-in page
+    (True, {"role": "operator", "restrictions": ["enrol_phr"]}, True),  # a restricted session
+    (True, {"role": "operator", "must_change_password": True}, True),
+    (True, {"role": "operator", "mfa_enroll_required": True}, True),
+    (True, ADMIN, False),
+    (True, {"role": "operator"}, False),
+    (False, None, False),                                              # no multi-user login
 ])
-def test_x0133_the_restriction_rule(multiuser, rbac_on, user, want):
-    assert setup_app.enterprise_restricted(multiuser, rbac_on, user) is want
+def test_x0133_the_restriction_rule(multiuser, user, want):
+    assert setup_app.enterprise_restricted(multiuser, user) is want

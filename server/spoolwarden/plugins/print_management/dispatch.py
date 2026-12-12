@@ -186,6 +186,7 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
                     latch_generation,
                     grant_scope=grant_scope,
                     armed_at=claim.get("armed_at"),
+                    owner_id=claim.get("owner_id"),
                 ):
                     raise ports.PreSendAborted("automation disarmed before send")
                 exclusion_mode = (

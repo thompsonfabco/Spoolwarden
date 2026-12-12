@@ -36,6 +36,8 @@ OFFLINE = "the printer is offline; check that it is on and on the network"
 CERT_CHANGED = camera.CERT_CHANGED
 MAX_IMPORT_BYTES = 5 * 1024 * 1024
 _UNSET = object()
+# the inventory's own 404 sentence ("No spool with ID 999 found."): the kind and id of the record it does not have
+_NOT_FOUND_RE = re.compile(r"No ([a-z_]+) with ID (\d+) found\.?")
 
 
 class BadRequest(ValueError):
@@ -241,7 +243,7 @@ def _to_response(e: Exception) -> JSONResponse:
             return _err(503, "spoolman_unreachable",
                         "The inventory does not answer; check the Hub's inventory service: sudo spoolwarden status")
         if e.status == 404:
-            return _err(404, "not_found", f"not found in the inventory: {e}")
+            return _err(404, "not_found", _not_found_text(e))
         return _err(502, "spoolman_error", str(e))
     bridge = _bridge_error(e)
     if bridge is not None:
@@ -258,6 +260,18 @@ def _to_response(e: Exception) -> JSONResponse:
         )
     log.error("internal error", exc_info=e)
     return _err(500, "internal", "internal error")
+
+
+def _not_found_text(e: SpoolmanError) -> str:
+    """The sentence of an inventory 404: the record it names when the inventory said which, never the raw transport
+    line (method, path and body) the client builds from the refusal."""
+    said = e.body.get("message") if isinstance(e.body, dict) else None
+    named = _NOT_FOUND_RE.fullmatch(said.strip()) if isinstance(said, str) else None
+    if named:
+        return f"{named[1].capitalize()} {named[2]} is not in the inventory."
+    if str(e).startswith("spoolman "):
+        return "Not found in the inventory."
+    return f"not found in the inventory: {e}"
 
 
 def _module_off(module: str) -> JSONResponse:
@@ -909,7 +923,86 @@ def _security_alerts_denied(request: Request, body) -> JSONResponse | None:
     )
 
 
+_PC_SYNC_PATHS = frozenset({
+    "/api/sync/state", "/api/sync/live", "/api/sync/system", "/api/sync/rebuild",
+    "/api/sync/build", "/api/sync/installed", "/api/sync/heartbeat",
+})  # Exact endpoints which accept a scoped PC proof.
+_PC_SYNC_HEADER = "x-spoolwarden-pc"  # Paired PC bearer token accompanying an Enterprise user token.
+_PC_REPAIR = "pc_repair_required"  # A request without a provable, still-paired PC identity.
+_PC_LOGIN = "pc_login_required"  # A proved PC still needs a separately authorized user.
+
+
+def _pc_multiuser() -> bool:
+    if "enterprise" not in modules.enabled(config.load()):
+        return False
+    from .. import enterprise
+    from ..enterprise.store import break_glass
+    from ..enterprise.store.errors import StoreUnavailable
+
+    try:
+        return bool(enterprise.policy.get_toggles().get("multiuser_login"))
+    except StoreUnavailable:
+        if break_glass.is_active():
+            return False
+        raise
+
+
+def _pc_pairing_probe(request: Request) -> bool:
+    return (request.method in ("GET", "HEAD") and request.scope["path"] == "/api/sync/state"
+            and request.query_params.multi_items() == [("pairing", "1")])
+
+
+def _pc_repair():
+    return _err(401, _PC_REPAIR, "The Hub cannot verify this PC. Get a new PC pairing link on the Hub and run spoolwarden-sync pair.")
+
+
+def _pc_login():
+    return _err(401, _PC_LOGIN, "This Hub requires a separate user sign-in. Run spoolwarden-sync login.")
+
+
+def _pc_proof_device(token: str) -> tuple[str, str | None] | None:
+    from ..profiles import builds
+
+    got = pairing.authorize(token)
+    if got is not None and (got[1] == pairing.PC_SYNC_SCOPE or (got[1] is None and got[0] == builds.owner())):
+        return got
+    return None
+
+
+async def _pc_device_denied(device: tuple[str, str | None]) -> JSONResponse | None:
+    if isinstance(get_providers().authorization, DefaultAuthorizationProvider):
+        return None
+    device_id, scope = device
+    profile, _principal = await run_in_threadpool(_device_caller, device_id, scope)
+    caller = {**(profile or {"type": "device", "id": device_id}), "scope": scope, "paired": True}
+    return await _check_custom_authz(caller, denied_status=403)
+
+
+async def _pc_user_device(request: Request, session_id: str) -> tuple[str | None, JSONResponse | None]:
+    proofs = request.headers.getlist(_PC_SYNC_HEADER)
+    if proofs:
+        if len(proofs) != 1 or not proofs[0].strip() or len(proofs[0]) > 128:
+            return None, _pc_repair()
+        device = await run_in_threadpool(_pc_proof_device, proofs[0].strip())
+    else:
+        from ..profiles import builds
+
+        legacy_owner = await run_in_threadpool(builds.owner)
+        device = await run_in_threadpool(pairing.pc_sync_binding, session_id, legacy_owner)
+
+    if device is None:
+        return None, _pc_repair()
+    denied = await _pc_device_denied(device)
+    if denied is not None:
+        return None, denied
+    if proofs and session_id:
+        await run_in_threadpool(pairing.remember_pc_sync_binding, session_id, device[0])
+    return device[0], None
+
+
 async def _check_device_scope(request: Request, device: str, scope: str, path: str) -> JSONResponse | None:
+    if scope == pairing.PC_SYNC_SCOPE and path not in _PC_SYNC_PATHS:
+        return _err(403, "forbidden", "the PC pairing token is for the sync routes only")
     if await run_in_threadpool(_legacy_device_tokens_disabled, device, scope):
         return _err(403, "legacy_tokens_disabled", "Enterprise multi-user mode requires user authentication")
     if scope == "station" and not path.startswith(STATION_PREFIX):
@@ -993,7 +1086,7 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
         return await fn(request)
 
 
-async def _handle_service_account_auth(request: Request, fn, raw_tok: str, path: str):
+async def _handle_service_account_auth(request: Request, fn, raw_tok: str, path: str, *, pc_sync: bool = False):
     from .. import enterprise
     from ..enterprise.auth import signin
     from ..setup_page import SetupPage
@@ -1025,6 +1118,8 @@ async def _handle_service_account_auth(request: Request, fn, raw_tok: str, path:
     step_up = await run_in_threadpool(_step_up_denied, sa_principal, request.method, path)
     if step_up is not None:
         return JSONResponse(signin.step_up_body(step_up), status_code=403, headers={"Cache-Control": "no-store"})
+    if pc_sync:
+        return _pc_login()
     request.state.user = sa_user
     request.state.device = f"service:{sa['id']}"
     request.state.token = raw_tok
@@ -1032,7 +1127,7 @@ async def _handle_service_account_auth(request: Request, fn, raw_tok: str, path:
         return await fn(request)
 
 
-async def _handle_user_auth(request: Request, fn, raw_tok: str, path: str):
+async def _handle_user_auth(request: Request, fn, raw_tok: str, path: str, *, pc_sync: bool = False):
     from .. import enterprise
     from ..enterprise.auth import restrictions as ent_restrictions
     from ..enterprise.auth import signin
@@ -1044,6 +1139,8 @@ async def _handle_user_auth(request: Request, fn, raw_tok: str, path: str):
             status_code=401,
         )
     if user is None:
+        if pc_sync:
+            return _pc_repair()
         log_refused(request, "an unknown or revoked token")
         return _err(401, "unauthorized", "pair this phone with the server first (missing or revoked token)")
     denied_authz = await _check_custom_authz({**user, "type": user.get("type") or "user"}, denied_status=403)
@@ -1076,13 +1173,19 @@ async def _handle_user_auth(request: Request, fn, raw_tok: str, path: str):
     if step_up is not None:
         return JSONResponse(signin.step_up_body(step_up), status_code=403, headers={"Cache-Control": "no-store"})
     request.state.user = user
-    request.state.device = f"user:{user['id']}"
+    if pc_sync:
+        device, device_denied = await _pc_user_device(request, str(user.get("session_id") or ""))
+        if device_denied is not None:
+            return device_denied
+        request.state.device = device
+    else:
+        request.state.device = f"user:{user['id']}"
     request.state.token = raw_tok
     with event_sink.acting(actor):
         return await fn(request)
 
 
-async def _handle_provider_auth(request: Request, fn, caller: dict, path: str):
+async def _handle_provider_auth(request: Request, fn, caller: dict, path: str, *, pc_sync: bool = False):
     from .. import enterprise
     from ..enterprise.auth import restrictions as ent_restrictions
     from ..enterprise.auth import signin
@@ -1126,7 +1229,15 @@ async def _handle_provider_auth(request: Request, fn, caller: dict, path: str):
         if step_up is not None:
             return JSONResponse(signin.step_up_body(step_up), status_code=403, headers={"Cache-Control": "no-store"})
     request.state.user = None if ctype == "device" else caller
-    request.state.device = caller.get("device") or (cid if ctype == "device" else f"{ctype}:{cid}" if cid else ctype)
+    if pc_sync:
+        if ctype != "user":
+            return _pc_repair()
+        device, device_denied = await _pc_user_device(request, "")
+        if device_denied is not None:
+            return device_denied
+        request.state.device = device
+    else:
+        request.state.device = caller.get("device") or (cid if ctype == "device" else f"{ctype}:{cid}" if cid else ctype)
     with event_sink.acting(actor):
         return await fn(request)
 
@@ -1136,13 +1247,18 @@ def _authed(fn):
     async def wrapper(request: Request):
         providers = get_providers()
         path = request.scope["path"]
+        sync_route = path in _PC_SYNC_PATHS
+        pc_sync = sync_route and await run_in_threadpool(_pc_multiuser)
         if not isinstance(providers.auth, DefaultAuthProvider):
             caller = await run_in_threadpool(providers.auth.authenticate_request, request)
             if caller is not None:
                 denied_authz = await _check_custom_authz(caller, denied_status=403)
                 if denied_authz is not None:
                     return denied_authz
-                return await _handle_provider_auth(request, fn, caller, path)
+                provider_sync = pc_sync or (
+                    sync_route and caller.get("type") != "device" and "enterprise" in modules.enabled(config.load())
+                )
+                return await _handle_provider_auth(request, fn, caller, path, pc_sync=provider_sync)
         header = request.headers.get("authorization", "")
         scheme, _, tok = header.partition(" ")
         raw_tok = tok.strip() if scheme.lower() == "bearer" and tok.strip() else None
@@ -1150,11 +1266,27 @@ def _authed(fn):
         if raw_tok:
             got = await run_in_threadpool(pairing.authorize, raw_tok, request.headers.get("x-spoolwarden-client"))
         if got is not None:
+            if pc_sync:
+                # A pairing confirmation reveals only the verified device ID and
+                # sign-in requirement. All actual sync work needs both proofs.
+                if got[1] != pairing.PC_SYNC_SCOPE:
+                    from ..profiles import builds
+
+                    if got[1] is not None or got[0] != await run_in_threadpool(builds.owner):
+                        return _pc_repair()
+                if _pc_pairing_probe(request):
+                    denied = await _pc_device_denied(got)
+                    if denied is not None:
+                        return denied
+                    return JSONResponse({"you": got[0], "login_required": True}, headers={"Cache-Control": "no-store"})
+                return _pc_login()
             return await _handle_device_auth(request, fn, got[0], got[1], path)
         if raw_tok:
             if raw_tok.startswith("fka_"):
-                return await _handle_service_account_auth(request, fn, raw_tok, path)
-            return await _handle_user_auth(request, fn, raw_tok, path)
+                return await _handle_service_account_auth(request, fn, raw_tok, path, pc_sync=pc_sync)
+            return await _handle_user_auth(request, fn, raw_tok, path, pc_sync=sync_route)
+        if pc_sync:
+            return _pc_repair()
         return _err(401, "unauthorized", "pair this phone with the server first (missing or revoked token)")
 
     return _handle(wrapper)

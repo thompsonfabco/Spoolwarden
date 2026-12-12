@@ -112,10 +112,11 @@ def delete_waiting(cfg: dict) -> int:
 
 
 def config_command(on: bool) -> list[str]:
-    """The module's own configuration command, run as its service user. No endpoint, ever."""
+    """The module's own configuration command, run as its service user, with the module's state dir named as its
+    service unit names it (without it the reader's CLI writes to its root-owned prefix and fails). No endpoint, ever."""
     name, prefix, user, _ = lii.installed_identity()
-    return ["runuser", "-u", user, "--", f"{prefix}/.venv/bin/{name}", "config",
-            "--feedback-opt-in", "true" if on else "false"]
+    return ["runuser", "-u", user, "--", "env", f"SPOOLWARDEN_VISION_STATE_DIR=/var/lib/{name}",
+            f"{prefix}/.venv/bin/{name}", "config", "--feedback-opt-in", "true" if on else "false"]
 
 
 def restart_command() -> list[str]:

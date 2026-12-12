@@ -81,7 +81,7 @@ bool parseSlots(const char* json, std::vector<SlotEntry>& out) {
   JsonDocument filter;
   JsonObject f = filter[0].to<JsonObject>();
   f["label"] = true;
-  f["present"] = true; f["type"] = true; f["spool"] = true;
+  f["present"] = true; f["type"] = true; f["spool"] = true; f["can_unload"] = true;
   JsonDocument doc;
   if (!parseArray(json, doc, filter)) return false;
   std::vector<SlotEntry> list;
@@ -94,6 +94,8 @@ bool parseSlots(const char* json, std::vector<SlotEntry>& out) {
     JsonVariantConst pr = s["present"];
     if (pr.is<bool>()) e.present = pr.as<bool>() ? PRESENT_YES : PRESENT_NO;
     e.type = cut(text(s["type"]));
+    JsonVariantConst cu = s["can_unload"];
+    if (cu.is<bool>()) e.canUnload = cu.as<bool>();
     e.spool = cut(spoolText(s["spool"]));
     if (s["spool"].is<JsonObjectConst>()) {
       JsonVariantConst rg = s["spool"]["remaining_g"];

@@ -127,9 +127,19 @@ def test_an_allowed_legacy_device_gets_the_policy_role_least_by_default(sm):
     dev = _device()
     _toggles(multiuser_login=True, rbac=True, allow_legacy_device_tokens=True)
     assert policy.load_policy()["devices"]["legacy_role"] == "device"
-    c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
+    cfg = config.load()
+    config.save({**cfg, "modules": {**cfg["modules"], "presets": True}})
+    on = modules.enabled(config.load())
+    assert "presets" in on
+    c = TestClient(create_app(sm=sm, enabled_modules=on), raise_server_exceptions=False)
     assert c.patch("/api/spools/1", headers=_h(dev), json={"remaining_weight": 500}).status_code == 404  # the phone app's
-    assert c.get("/api/sync/state", headers=_h(dev)).status_code not in (401, 403)   # the PC sync keeps working
+    unpaired_sync = c.get("/api/sync/state", headers=_h(dev))
+    assert unpaired_sync.status_code == 401 and unpaired_sync.json()["error"] == "pc_repair_required"
+    pc = _device(scope=pairing.PC_SYNC_SCOPE)
+    sync_user = _user_token("paired-sync", "sync", OP_PW)
+    paired_sync = c.get("/api/sync/state", headers={**_h(sync_user), "X-Spoolwarden-PC": pc})
+    assert paired_sync.status_code == 200, paired_sync.text
+    assert paired_sync.json()["you"] == pairing.check(pc)
     r = c.delete("/api/pair", headers=_h(dev))                                     # no administration
     assert r.status_code == 403 and r.json()["message"] == "permission denied: devices.paired required", r.text
     _device_roles(legacy_role="viewer")
@@ -294,7 +304,7 @@ def _callers() -> dict[str, str | None]:
     }
 
 
-def _walk(sm, monkeypatch, callers: dict) -> tuple[list, list]:
+def _walk(sm, monkeypatch, callers: dict, *, paired_sync_only: bool = False) -> tuple[list, list]:
     """Every (method, route) of the kit API with every caller, the decision stubbed to record and refuse. Returns the
     (caller, method, route) that reached the decision and those a handler answered without it."""
     app = create_app(sm=sm)
@@ -309,6 +319,8 @@ def _walk(sm, monkeypatch, callers: dict) -> tuple[list, list]:
                      for m in (r.methods or ()) if m != "HEAD"})
     assert len(routes) > 100
     consulted, bypassed = [], []
+    device_callers = {"legacy", "web", "intake", "station", "cli", "ha-viewer", "ha-control"}
+    sync_routes = set(_calls(PC_SYNC_CALLS))
     for name, tok in callers.items():
         for method, template in routes:
             if (method, template) in PUBLIC:
@@ -318,7 +330,11 @@ def _walk(sm, monkeypatch, callers: dict) -> tuple[list, list]:
             seen.clear()
             r = c.request(method, _example(template), headers=_h(tok) if tok else {})
             body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-            if seen:
+            if paired_sync_only and name in device_callers and (method, template) in sync_routes:
+                assert not seen and (r.status_code, body.get("error")) == (401, "pc_repair_required"), (
+                    name, method, template, r.status_code,
+                )
+            elif seen:
                 assert r.status_code == 403 and body.get("message") == "permission denied: recorded required", \
                     (name, method, template, r.status_code)
                 consulted.append((name, method, template))
@@ -333,14 +349,16 @@ def test_every_route_reaches_the_role_decision_for_every_caller(sm, monkeypatch)
     users.create_user("boss", "administrator", password=ADMIN_PW)
     callers = _callers()
     _toggles(multiuser_login=True, rbac=True, allow_legacy_device_tokens=True)
-    consulted, bypassed = _walk(sm, monkeypatch, callers)
+    consulted, bypassed = _walk(sm, monkeypatch, callers, paired_sync_only=True)
     assert bypassed == [], bypassed
     by = {name: {(m, t) for n, m, t in consulted if n == name} for name in callers}
     every = {(m, t) for _, m, t in consulted}
     # user sessions and service accounts: every non-public route but the web unit's own
     web_only = {(m, t) for m, t in every if t.startswith(api.WEB_ONLY_PREFIX) or t in api.WEB_ONLY_PATHS}
-    for name in ("user:viewer", "user:operator", "user:administrator", "service", "legacy", "cli"):
+    for name in ("user:viewer", "user:operator", "user:administrator", "service"):
         assert by[name] == every - web_only, name
+    for name in ("legacy", "cli"):
+        assert by[name] == every - web_only - set(_calls(PC_SYNC_CALLS)), name
     # the web unit: its own routes, but printer changes from the public address are off here
     assert by["web"] == {(m, t) for m, t in every
                          if (api._web_may(m, _example(t)) or api._enterprise_web_may(m, _example(t)))
@@ -411,12 +429,29 @@ def test_route_keys(method, path, expected):
 
 
 def test_the_sync_role_keeps_the_pc_sync_and_loses_preset_writes(sm):
-    """The built-in sync role (PC sync service accounts) could create lines, accept updates and restore presets."""
+    """The sync role retains single-user service access within its permissions and current PC ownership."""
+    from spoolwarden.profiles import builds
     tok, _ = service_accounts.create_service_account("pc", "sync", expires_in_days=30)
     # a service account is checked against the caller's address: a real one, not the test client's host name
-    c = TestClient(create_app(sm=sm), raise_server_exceptions=False, client=("127.0.0.1", 50000))
-    assert c.get("/api/sync/state", headers=_h(tok)).status_code not in (401, 403)
-    assert c.post("/api/sync/heartbeat", headers=_h(tok), json={}).status_code not in (401, 403)
+    cfg = config.load()
+    config.save({**cfg, "modules": {**cfg["modules"], "presets": True}})
+    on = modules.enabled(config.load())
+    assert "presets" in on
+    c = TestClient(create_app(sm=sm, enabled_modules=on), raise_server_exceptions=False, client=("127.0.0.1", 50000))
+    heartbeat = {"outcome": "studio_running"}
+    state = c.get("/api/sync/state", headers=_h(tok))
+    assert state.status_code == 200, state.text
+    assert state.json()["you"].startswith("service:")
+    sent = c.post("/api/sync/heartbeat", headers=_h(tok), json=heartbeat)
+    assert sent.status_code == 200 and sent.json() == {"ok": True}, sent.text
+    owner = pairing.check(_device(scope=pairing.PC_SYNC_SCOPE))
+    builds._write_json(builds._live() / "meta.json", {"owner": owner})
+    foreign = c.post("/api/sync/heartbeat", headers=_h(tok), json=heartbeat)
+    assert foreign.status_code == 409 and foreign.json()["error"] == "other_pc"
+    users.create_user("sync-mode-admin", "administrator", password=ADMIN_PW)
+    _toggles(multiuser_login=True)
+    missing_user = c.get("/api/sync/state", headers=_h(tok))
+    assert missing_user.status_code == 401 and missing_user.json()["error"] == "pc_login_required"
     for path in ("/api/profiles/lines", "/api/profiles/updates/accept", "/api/profiles/restore-deleted"):
         r = c.post(path, headers=_h(tok), json={})
         assert r.status_code == 403 and "presets.manage" in r.json()["message"], (path, r.text)
@@ -702,9 +737,22 @@ def test_every_real_call_of_each_device_passes_its_default_role(sm, toggles):
     _toggles(**toggles)
     c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
     refused, let_through = [], []
+    multiuser = toggles.get("multiuser_login", False)
+    sync_routes = set(_calls(PC_SYNC_CALLS))
+    pc = _device(scope=pairing.PC_SYNC_SCOPE)
+    sync_headers = (
+        {**_h(_user_token("pc-contract", "sync", OP_PW)), "X-Spoolwarden-PC": pc} if multiuser else _h(pc)
+    )
+    for method, path in sorted(sync_routes):
+        r = c.request(method, path, headers=sync_headers, json={} if method != "GET" else None)
+        if _refused_by_role(r) or r.status_code == 405:
+            refused.append(("pc", method, path, r.status_code, r.text[:80]))
     for name, (tok, calls, forbidden) in devices.items():
         for method, path in calls:
             r = c.request(method, path, headers=_h(tok), json={} if method != "GET" else None)
+            if multiuser and name == "phone" and (method, path) in sync_routes:
+                assert (r.status_code, r.json().get("error")) == (401, "pc_repair_required"), (method, path, r.text)
+                continue
             if _refused_by_role(r) or r.status_code == 405:     # 405: the list names a method the route has not
                 refused.append((name, method, path, r.status_code, r.text[:80]))
         for method, path in forbidden:

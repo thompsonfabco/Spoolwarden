@@ -81,8 +81,11 @@ def _run(request, proof, body, *, prefix="/api/production/v1/"):
         _fields(
             body,
             {"scope_kind", "scope_id", "actions", "window_start", "window_end", "policy_revision"},
-            {"qualification_id", "exclusion_id", "job_class"},
+            {"qualification_id", "exclusion_id", "job_class", "owner_id"},
         )
+        owner_id = _text(body["owner_id"], 160).strip() if "owner_id" in body else None
+        if owner_id == "":
+            raise ValueError
         scope_kind = body["scope_kind"]
         if scope_kind not in _SCOPE_KINDS:
             raise ValueError
@@ -113,11 +116,15 @@ def _run(request, proof, body, *, prefix="/api/production/v1/"):
             qualification_id=qualification_id,
             exclusion_id=exclusion_id,
             job_class=job_class,
+            **({"owner_id": owner_id} if owner_id is not None else {}),
         )
         return _outcome_reply(result)
 
     if resource == "automation/disarm":
-        _fields(body, {"scope_kind", "scope_id", "reason"})
+        _fields(body, {"scope_kind", "scope_id", "reason"}, {"owner_id"})
+        owner_id = _text(body["owner_id"], 160).strip() if "owner_id" in body else None
+        if owner_id == "":
+            raise ValueError
         scope_kind = body["scope_kind"]
         if scope_kind not in _SCOPE_KINDS:
             raise ValueError
@@ -125,7 +132,10 @@ def _run(request, proof, body, *, prefix="/api/production/v1/"):
         reason = _text(body["reason"], 512).strip()
         if not scope_id or not reason:
             raise ValueError
-        result = automation.disarm_scope(proof, scope_kind=scope_kind, scope_id=scope_id, reason=reason)
+        result = automation.disarm_scope(
+            proof, scope_kind=scope_kind, scope_id=scope_id, reason=reason,
+            **({"owner_id": owner_id} if owner_id is not None else {}),
+        )
         return _outcome_reply(result)
 
     if resource.startswith("fleet/") and resource.endswith("/exclusion-qualification"):

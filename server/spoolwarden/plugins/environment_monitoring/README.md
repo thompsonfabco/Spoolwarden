@@ -34,3 +34,15 @@ Qualification of a genuine SHT40-AD1B-R2 on the selected CH572D board requires a
 - Measure fresh and aged cell voltage under sleep, sensor conversion and radio transmission, with current traces, resets, detector settling, trip and clear thresholds, hysteresis and repeatability. Record ambient temperature and cell chemistry. A binary low flag does not establish voltage, remaining runtime or a discharge curve.
 - Collect timestamped over-the-air captures in the intended closed storage location. Record actual measurement cadence, repeated advertisements, receiver outages, packet loss, two-receiver overlap and both device restarts. For encrypted enrollment, verify receiver binding, counter persistence, rejected downgrade and failed MIC, plus rekey and restore behavior on the actual devices.
 - Run the existing telemetry qualifier on representative target storage and capture actual input rate, retained rows, limits, latency and recovery. Exercise interrupted power on disposable hardware and verify retained history against acknowledged writes. Testbox throughput and a clean reopen cover separate software properties.
+
+## Workshop history in multi-user mode
+
+Workshop readings, drying sessions and policies keep their workshop owner when multi-user sign-in is enabled.
+Administrators can switch to **Workshop records** in the Environment card and can re-enrol existing workshop sensors there.
+The default view remains **My records**. Re-enrolment starts a new calibration epoch and keeps earlier observations
+under their existing owner. Disabling multi-user sign-in makes the normal Home workshop view available again;
+personal records stay in their own scopes and return when their owners sign in again.
+
+Environment management is exclusive to Hub Setup. Re-enrolment keeps the existing owner, and reassignment is
+outside the scope of the card. If a historical device has evidence under more than one scope, the Hub shows
+only observations from that scope's enrolled revisions and omits per-device daily totals that could mix scopes.

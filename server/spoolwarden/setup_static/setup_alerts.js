@@ -3,12 +3,12 @@ import { h, api, theCode, say, hubText } from "./setup_core.js";
 import { axt } from "./setup_alertbar.js";
 import { sbox, requiredField, setGroup, setRefusal, wireGroup } from "./setup_settings_ui.js";
 
-const SW = globalThis.SW;
-const SW_ALERTS = globalThis.SW_ALERTS;
+const SW = globalThis.SW; // the shared components of the Hub page
+const SW_ALERTS = globalThis.SW_ALERTS; // the alerts helpers (notifications, device state) of the shared components
 
-const ALERT_TYPES = ["runout", "paused", "failed", "printer_error", "finished", "storage", "running_low", "humidity", "device_down", "setup_code", "admin_login_lost"];
+const ALERT_TYPES = ["runout", "paused", "failed", "printer_error", "finished", "storage", "running_low", "humidity", "device_down", "setup_code", "admin_login_lost"]; // the alert types the page lists, in order
 export const loadAlerts = () => api("alerts");
-export const ALERTS_GROUP = ["alerts", "settings_group_alerts", "warning", (d) => alertsGroup(d), "alerts"];
+export const ALERTS_GROUP = ["alerts", "settings_group_alerts", "warning", (d) => alertsGroup(d), "alerts"]; // the Alerts group as the settings page registers it
 const alertsOnCount = (al) => (al.types || []).filter((x) => x.on).length;
 export const alertsState = (al) => axt("settings_alerts_summary", { count: alertsOnCount(al), total: (al.types || []).length });
 
@@ -119,9 +119,9 @@ export function alertsGroup({ al }) {
         return alertsRange(1, max)(v);
       } }),
     requiredField({ name: "storage_bad_percent", type: "number", mono: true, label: axt("alerts_storage_bad_pct"), unit: axt("settings_alerts_storage_unit"),
-      value: String(bad), check: alertsRange(2, 99) }),
+      value: String(bad), check: alertsRange(2, 100) }),
     requiredField({ name: "humidity_high_pct", type: "number", mono: true, label: axt("alerts_humidity_high_pct"), unit: axt("alerts_humidity_unit"),
-      value: String(hum), check: alertsRange(1, 99) }),
+      value: String(hum), check: alertsRange(10, 95) }),
   ];
   el = setGroup("alerts", { desc: axt("settings_alerts_desc"), save: axt("settings_alerts_save"),
     badges: [SW.status("note", { small: true, cls: "alerts__count", text: alertsState(al) })],

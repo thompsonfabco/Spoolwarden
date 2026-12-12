@@ -14,7 +14,7 @@ int buildActionItems(const ReaderState& st, ActionItem* out, int maxItems) {
   int n = 0;
   if (n < maxItems) out[n++] = {"Spool info", ACT_ID_INFO};
   if (st.lastUid.length() && n < maxItems) out[n++] = {"Re-send last tag", ACT_ID_RESEND};
-  if (n < maxItems) out[n++] = {"Unload slot", ACT_ID_UNLOAD};
+  if (unloadOffered(st.curSlot()) && n < maxItems) out[n++] = {"Unload slot", ACT_ID_UNLOAD};
   if (st.updateReady && n < maxItems) out[n++] = {"Update FW", ACT_ID_UPDATE};
   if (n < maxItems) out[n++] = {"Status", ACT_ID_STATUS};
   if (n < maxItems) out[n++] = {"Back", ACT_ID_BACK};

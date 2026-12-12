@@ -14,7 +14,7 @@ from ...rule_execution import ActionExecutor
 from . import admission_anchor, control_gate, dispatch, service
 
 _DISARM_LOCK = threading.Lock()  # Guards in-process fast-path disarm epoch table.
-_DISARM_EPOCHS: dict[tuple[str, str], tuple[int, datetime]] = {}  # Map of (scope_kind, scope_id) -> (highest disarmed latch_generation, disarmed_at_utc).
+_DISARM_EPOCHS: dict[tuple[str | None, str, str], tuple[int, datetime]] = {}  # Disarm generation and time by owner and scope.
 _TASK_AUTOMATION = "production_automation"  # PostgreSQL task for automated command enqueue and rule audit.
 _RECOMPUTE_WAKEUPS: deque[dict[str, Any]] = deque(maxlen=256)  # Bounded in-process wakeup buffer for schedule recomputation intents.
 _EPOCH_ZERO_UTC = datetime.min.replace(tzinfo=timezone.utc)  # Sentinel timestamp before any disarm event.
@@ -42,9 +42,11 @@ def record_disarm(
     scope_id: str,
     latch_generation: int,
     disarmed_at: datetime | None = None,
+    *,
+    owner_id: str | None = None,
 ) -> None:
-    """Record an in-process disarm signal for (scope_kind, scope_id) at latch_generation and timestamp."""
-    key = (scope_kind, scope_id)
+    """Record the in-process disarm generation and time for one owner and scope."""
+    key = (owner_id, scope_kind, scope_id)
     ts = _coerce_utc(disarmed_at) or datetime.now(timezone.utc)
     with _DISARM_LOCK:
         prev_gen, prev_ts = _DISARM_EPOCHS.get(key, (0, _EPOCH_ZERO_UTC))
@@ -64,6 +66,7 @@ def is_disarmed(
     *,
     grant_scope: tuple[str | None, str | None] | None = None,
     armed_at: datetime | str | None = None,
+    owner_id: str | None = None,
 ) -> bool:
     """Return True if the grant scope or any covering scope has recorded a matching disarm."""
     if latch_generation is None:
@@ -77,16 +80,17 @@ def is_disarmed(
     )
     with _DISARM_LOCK:
         if has_grant_scope:
-            gen, _ = _DISARM_EPOCHS.get((str(grant_scope[0]), str(grant_scope[1])), (0, _EPOCH_ZERO_UTC))
+            gen, _ = _DISARM_EPOCHS.get((owner_id, str(grant_scope[0]), str(grant_scope[1])), (0, _EPOCH_ZERO_UTC))
             if gen >= latch_generation:
                 return True
         else:
-            for key in scope_keys:
-                gen, _ = _DISARM_EPOCHS.get(key, (0, _EPOCH_ZERO_UTC))
+            for kind, label in scope_keys:
+                gen, _ = _DISARM_EPOCHS.get((owner_id, kind, label), (0, _EPOCH_ZERO_UTC))
                 if gen >= latch_generation:
                     return True
         if armed_utc is not None:
-            for key in scope_keys:
+            for kind, label in scope_keys:
+                key = (owner_id, kind, label)
                 if key in _DISARM_EPOCHS:
                     _, disarmed_at = _DISARM_EPOCHS[key]
                     if disarmed_at >= armed_utc:
@@ -106,6 +110,7 @@ def arm_scope(
     qualification_id: UUID | None = None,
     exclusion_id: UUID | None = None,
     job_class: str = "standard",
+    owner_id: str | None = None,
 ) -> dict[str, Any]:
     """Arm delegated automation for a bounded scope, action set, and time window."""
     service.require_capability("auto_start")
@@ -122,10 +127,11 @@ def arm_scope(
             qualification_id=qualification_id,
             exclusion_id=exclusion_id,
             job_class=job_class,
+            owner_id=owner_id,
         )
 
 
-def disarm_scope(proof, *, scope_kind: str, scope_id: str, reason: str) -> dict[str, Any]:
+def disarm_scope(proof, *, scope_kind: str, scope_id: str, reason: str, owner_id: str | None = None) -> dict[str, Any]:
     """Disarm an automation scope (allowed during drain), fence unadmitted commands, and signal fast disarm."""
     service.require_capability("auto_start", during_drain=True)
     token, actor = proof
@@ -135,9 +141,13 @@ def disarm_scope(proof, *, scope_kind: str, scope_id: str, reason: str) -> dict[
             scope_kind=scope_kind,
             scope_id=scope_id,
             reason=reason,
+            owner_id=owner_id,
         )
     if isinstance(result, dict) and result.get("outcome") == "ok" and result.get("latch_generation") is not None:
-        record_disarm(scope_kind, scope_id, int(result["latch_generation"]))
+        record_disarm(
+            scope_kind, scope_id, int(result["latch_generation"]), _coerce_utc(result.get("disarmed_at")),
+            owner_id=result.get("owner_id"),
+        )
     return result
 
 

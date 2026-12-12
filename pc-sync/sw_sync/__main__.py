@@ -27,10 +27,8 @@ BUSY_PAIR = "A sync run is in progress; try again in a minute. Nothing was chang
 APP = "spoolwarden-sync"  # the program's name (its command and exe)
 SW_SYNC_CLI = True  # marks this module as the CLI when it runs as the frozen exe's `__main__` script (config_gui._cli)
 LEGACY_REFUSED = "legacy_tokens_disabled"  # the Hub's 403 code: multi-user login refuses device tokens
-MULTIUSER_PAIR_HELP = ("This Hub has Enterprise multi-user login on, and in that mode it does not accept a PC "
-                       "pairing link yet. A Hub admin can let paired devices in with 'sudo spoolwarden "
-                       "enterprise devices --legacy allow'; then pair again, and sign in with "
-                       f"'{APP} login'.")  # what to do when that 403 answers a new pairing (RTA-X0397)
+MULTIUSER_PAIR_HELP = ("Update the Hub for scoped PC pairing, then make a fresh link with "
+                       "'sudo spoolwarden pair --slicer-sync'. Pair and sign in separately.")  # Pairing guidance for older Hubs.
 OLD_APP = "filament-kit-sync"  # the program's name before the rename: its exe, or its folder in ~/.local/opt
 ROLLED_BACK_LOCK = ".rolled-back.lock"  # in this build's folder: held while it decides to stand aside (POSIX)
 SHOW_LINK_ENV = ("SPOOLWARDEN_SYNC_SHOW_LINK", "FKSYNC_SHOW_LINK")  # either set to 1 shows the pasted link (new name, old)
@@ -128,6 +126,19 @@ def _pairing_refused(e: Exception) -> bool:
     return isinstance(e, client.CertChanged) or (isinstance(e, client.ApiError) and e.status < 500)
 
 
+def _probe_pair(c: client.Client, info: dict) -> dict:
+    if (info.get("enterprise") or {}).get("login_required"):
+        return c.pairing_state()
+    return c.state()
+
+
+def _sync_client(dirs: store.AppDirs, cfg: dict, token: str, **kwargs) -> client.Client:
+    device_token = store.load_token(dirs)
+    if device_token and device_token != token:
+        kwargs["pc_token"] = device_token
+    return client.Client(cfg, token, **kwargs)
+
+
 def _settle_pair(dirs: store.AppDirs, cfg: dict, token: str, echo) -> tuple[dict, str | None]:
     """A new pairing on trial: (the pairing to run with). Proven, the old one goes; refused, the old one comes back. Still
     not reached (Offline, a 5xx): raises like any request of the run, and the next run tries again."""
@@ -135,7 +146,7 @@ def _settle_pair(dirs: store.AppDirs, cfg: dict, token: str, echo) -> tuple[dict
         return cfg, token
     try:
         info = (c := client.Client(cfg, token, timeout=20)).info()
-        st = c.state()
+        st = _probe_pair(c, info)
     except (client.CertChanged, client.ApiError) as e:
         if not _pairing_refused(e):
             raise
@@ -144,6 +155,7 @@ def _settle_pair(dirs: store.AppDirs, cfg: dict, token: str, echo) -> tuple[dict
         return store.load_config(dirs), store.load_token(dirs)
     cfg["device"] = st.get("you")
     store.save_config(dirs, cfg)
+    store.clear_user_session(dirs)  # The new pairing may point to a different Hub.
     store.drop_pair_aside(dirs)
     store.log(dirs, f"paired with {info.get('name', 'the Hub')} at {_at(cfg['host'], cfg['port'])} (device {cfg['device']})")
     return cfg, token
@@ -170,7 +182,7 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
     c = client.Client(cfg, token, timeout=20)
     try:
         info = c.info()
-        st = c.state()
+        st = _probe_pair(c, info)
     except (client.CertChanged, client.ApiError, client.Offline) as e:
         if _pairing_refused(e):
             store.restore_pair_aside(dirs)
@@ -178,7 +190,7 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
                 _out(f"The new link did not work ({e}); your previous pairing is unchanged.")
             else:
                 _out(f"Not paired: {e}")
-            if isinstance(e, client.ApiError) and e.status == 401:
+            if isinstance(e, client.ApiError) and e.status == 401 and e.code != "pc_repair_required":
                 _out("The link has expired or was already used: run 'sudo spoolwarden pair --slicer-sync' again for a new one.")
             elif isinstance(e, client.ApiError) and e.status == 403 and e.code == LEGACY_REFUSED:
                 _out(MULTIUSER_PAIR_HELP)
@@ -188,11 +200,13 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
             _out(f"Saved, but not confirmed yet: {e}. It is tried again within 10 minutes; if the Hub refuses it, your "
                  "previous pairing comes back.")
         else:
+            store.clear_user_session(dirs)
             store.drop_pair_aside(dirs)
             _out(f"Saved, but not confirmed yet: {e}. It is tried again within 10 minutes.")
         return 1
     cfg["device"] = st.get("you")
     store.save_config(dirs, cfg)
+    store.clear_user_session(dirs)  # The new pairing may point to a different Hub.
     store.drop_pair_aside(dirs)
     store.log(dirs, f"paired with {info.get('name', 'the Hub')} at {_at(cfg['host'], cfg['port'])} "
                     f"(device {cfg['device']})")
@@ -200,6 +214,8 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
          "The sync runs every 10 minutes and waits while Bambu Studio is open (and Orca Slicer, when the Hub "
          "makes Orca Slicer presets) "
          "('spoolwarden-sync status' shows a wait).")
+    if st.get("login_required"):
+        _out(f"This Hub requires a separate user sign-in. Run '{APP} login'.")
     owner = st.get("owner")
     if cfg.get("role") == "secondary":
         _out("Role:            secondary (pull-only; will not upload or request rebuilds).")
@@ -319,7 +335,7 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                     if orca is None:
                         return _fail(dirs, echo, bambu_err.message, "no_studio", cfg, token, role=role)
                     others, on = [], False
-                c = client.Client(cfg, token, log=lambda m: store.log(dirs, m))
+                c = _sync_client(dirs, cfg, token, log=lambda m: store.log(dirs, m))
                 outcome = sync.run_once(c, folders, dirs, running=studio.running, now=time.time(), echo=echo,
                                         orca=orca, orca_running=studio.orca_running, others=others,
                                         secondaries=on, change_reason=why, role=role)
@@ -327,6 +343,10 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                 return _fail(dirs, echo, e.message, "no_studio", cfg, token, role=role)
             except client.ApiError as e:
                 if e.status == 401:
+                    if e.code == "pc_login_required":
+                        return _fail(dirs, echo, f"this Hub requires a user sign-in; run '{APP} login'", "refused", role=role)
+                    if e.code == "pc_repair_required":
+                        return _fail(dirs, echo, f"the Hub cannot verify this PC; run '{APP} pair'", "refused", role=role)
                     if e.code == "session_expired":
                         store.clear_user_session(dirs)
                         return _fail(dirs, echo, f"your session has expired; run '{APP} login'",
@@ -458,7 +478,7 @@ def _fail(dirs: store.AppDirs, echo, msg: str, kind: str, cfg: dict | None = Non
     _remember_error(dirs, kind, msg)
     outcome = sync.REPORTED_FAILURES.get(kind)
     if outcome and role != "secondary" and cfg and cfg.get("host") and token:
-        sync.report_failure(dirs, client.Client(cfg, token, timeout=10), outcome, role=role)
+        sync.report_failure(dirs, _sync_client(dirs, cfg, token, timeout=10), outcome, role=role)
     return 1
 
 
@@ -861,7 +881,7 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
             if not cfg.get("host") or not cfg.get("fp") or not token:
                 _out("This PC is not paired.")
                 return 1
-            cl = client.Client(cfg, token)
+            cl = _sync_client(dirs, cfg, token)
             stamp, targets = negotiate(cl.export_state())
             if target is None:
                 for key, row in sorted(targets.items()):

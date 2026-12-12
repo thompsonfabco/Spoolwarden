@@ -282,7 +282,7 @@ def routes(page) -> list[tuple]:
                     raise Refused(400, "no settings to change")
                 return {"settings": reader_config.update(tid, values)}
             except reader_config.ReaderConfigError as e:
-                raise Refused(400, str(e)) from None
+                raise Refused(400, str(e), **({"field": e.field} if e.field else {})) from None
         if not row["page"]:
             raise Refused(404, "this device has no settings")
         values = {k: v for k, v in body.items() if k != "code"}

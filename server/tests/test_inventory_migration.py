@@ -512,6 +512,33 @@ def test_the_lock_is_taken_in_a_folder_the_service_user_already_owns(native, own
         assert owners[str(lock)] == (4242, 4343)
 
 
+def test_unfinished_printer_rename_preserves_updater_rollback_pointer(native, monkeypatch):
+    from spoolwarden import update_migration as um, updates, work_admission
+
+    raw = {"modules": {"server": True}}  # Installed before the backend selector existed.
+    monkeypatch.setattr(config, "load_raw", lambda: raw)
+    monkeypatch.setattr(config, "load", lambda: raw)
+    updates.store().mkdir(exist_ok=True)
+    updates._write_state(previous=um.FROM_VERSION)
+    rename_path = mig.registry._rename_path()
+    rename_path.write_text('{"serial":"P1","moves":[[19,"Old","New"]]}', encoding="utf-8")
+
+    monkeypatch.setattr(um, "leases", lambda: work_admission.lease(work_admission.printer_lock(), exclusive=True))
+    monkeypatch.setattr(mig, "cleanup_at_start", lambda cfg: [])
+    monkeypatch.setattr(um, "pick_source", lambda cfg: object())
+    monkeypatch.setattr(mig, "capture", lambda source, answers: object())
+    monkeypatch.setattr(mig, "stage", lambda snapshot: object())
+    monkeypatch.setattr(um, "listener_policy", lambda *args: None)
+    monkeypatch.setattr(um, "candidate", lambda *args: {})
+    monkeypatch.setattr(mig, "cutover", lambda *args, **kwargs: mig._require_no_slot_rename())
+
+    with pytest.raises(um.UpdateMigrationError, match="unfinished printer rename"):
+        um.run(um.Flags(), out=lambda text: None)
+    assert updates._read_state()["previous"] == um.FROM_VERSION
+    assert rename_path.is_file()
+    assert not native.exists()
+
+
 @pytest.mark.skipif(os.name != "posix" or not os.path.isdir("/proc/self/fd"), reason="POSIX ownership")
 def test_no_file_in_the_native_folder_is_root_s_after_the_migration_steps(cut, native, owners, tmp_path):
     from spoolwarden import update_migration as um
