@@ -222,14 +222,14 @@ def _printer_screen(ui, serial: str) -> None:
 def _printer_do_auth_or_remove(p, letter: str) -> bool:
     name, serial = registry.display_name(p), p.serial
     if letter == "k" and p.family == "klipper":
-        key = secret_input.ask(f"Moonraker API key for {name}: ").strip()
+        key = _secret(f"Moonraker API key for {name}: ").strip()
         if key:
             registry.set_api_key(serial, key)
             output.out(f"Stored the API key of {name}.")
         else:
             output.out("Unchanged.")
     elif letter == "k":
-        code = secret_input.ask(f"New Access Code for {name} {ACCESS_WHERE}: ").strip()
+        code = _secret(f"New Access Code for {name} {ACCESS_WHERE}: ").strip()
         problem = registry.check_fields(serial, code) if code else None
         if not code:
             output.out("Unchanged.")
@@ -285,7 +285,7 @@ def _printer_do(p, letter: str) -> bool:
             registry.configure_klipper(serial)
             output.out(f"Using {name}.")
             return False
-        code = secret_input.ask(f"Access Code of {name} {ACCESS_WHERE}: ").strip()
+        code = _secret(f"Access Code of {name} {ACCESS_WHERE}: ").strip()
         problem = registry.check_fields(serial, code) if code else None
         if not code:
             output.out("No Access Code entered; nothing added.")
@@ -331,7 +331,7 @@ def _printer_address_change(p) -> None:
         registry.set_address(p.serial, host, int(port.strip()) if (port or "").strip().isdigit() else None)
         output.out(f"Changed the address of {name}.")
         return
-    code = secret_input.ask(f"Access Code of {name} {ACCESS_WHERE}: ").strip()
+    code = _secret(f"Access Code of {name} {ACCESS_WHERE}: ").strip()
     if not code:
         output.out("No Access Code entered; nothing changed.")
         return
