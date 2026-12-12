@@ -19,6 +19,7 @@ import subprocess
 from typing import Any, Callable
 
 from .core.registry import ContributionRegistry
+from .inventory_client import names_as_text
 from .release import REPO
 from .spoolman import Spoolman, SpoolmanError
 
@@ -161,9 +162,9 @@ class CompatibleClient(Spoolman):
         from . import demo
 
         if demo.is_on():
-            return self._demo(method, path, body)
+            return names_as_text(self._demo(method, path, body))
         try:
-            return self._transport(method, path, body)
+            return names_as_text(self._transport(method, path, body))     # a number name reads as text, as the Hub's own client does
         except SpoolmanError:
             raise
         except Exception:

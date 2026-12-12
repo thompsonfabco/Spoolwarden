@@ -390,7 +390,7 @@ class NativeInventory:
 
     def export_rows(self, kind):
         """Read all records, including archived spools, under one SQLite statement snapshot."""
-        return self._rows({"spools": "spool", "filaments": "filament"}[kind])
+        return (names_as_text(row) for row in self._rows({"spools": "spool", "filaments": "filament"}[kind]))
 
     def list_spools(self, *, archived=False):
         return names_as_text(self._list("spool", "" if archived else "WHERE COALESCE(json_extract(doc,'$.archived'),0)=0"))
@@ -431,7 +431,7 @@ class NativeInventory:
         finally:
             if owned:
                 self.db.rollback()
-        return [_document(kind, row[0]) for row in rows], total
+        return names_as_text([_document(kind, row[0]) for row in rows]), total
 
     def lookup(self, name):
         """The values in use for a lookup route (`location`, `material`, `lot-number`), each once, in the order the
