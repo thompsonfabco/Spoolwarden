@@ -142,8 +142,9 @@ def routes(page) -> list[tuple]:
                 await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))
                 page.audit(request, "encrypted backup uploaded for a restore")
                 return {"ok": True, "needs_password": True, "sha256": r["sha256"]}
-            summary = {k: r[k] for k in ("kit", "host", "created", "modules", "files", "spoolman", "size", "sha256",
-                                         "other_host", "replaces_data", "etc_files", "host_files") if k in r}
+            summary = {k: r[k] for k in ("kit", "host", "created", "modules", "files", "spoolman", "native_inventory",
+                                         "size", "sha256", "other_host", "replaces_data", "etc_files", "host_files")
+                       if k in r}
             # pinned by root: the server's own copy is of no further use, and root does not touch this folder
             await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))
         except BaseException:
@@ -163,8 +164,8 @@ def routes(page) -> list[tuple]:
             if e.status == 400 and "code" not in e.extra:
                 raise Refused(400, e.message, code="wrong_password", **e.extra) from None
             raise
-        summary = {k: r[k] for k in ("kit", "host", "created", "modules", "files", "spoolman", "size", "sha256",
-                                     "other_host", "replaces_data", "etc_files", "host_files") if k in r}
+        summary = {k: r[k] for k in ("kit", "host", "created", "modules", "files", "spoolman", "native_inventory",
+                                     "size", "sha256", "other_host", "replaces_data", "etc_files", "host_files") if k in r}
         page.audit(request, "encrypted backup opened for a restore")
         return {"ok": True, **summary}
 
