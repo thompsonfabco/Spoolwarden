@@ -331,10 +331,10 @@ def test_rf076_another_accounts_revoke_never_reserves_a_try_on_it(monkeypatch):
                       assurance=Assurance(amr=("pwd", "otp"), aal=2, phishing_resistant=False,
                                           auth_time=datetime.now(timezone.utc)),
                       session_id="s", permissions={"enterprise.users": 2})
-    try:
+    # the helper refuses it for want of the setup code (403), and that refusal reserved no try on the target
+    with pytest.raises(helper_client.HelperRefused) as refused:
         signin.revoke_credential(admin, target["id"], cred_id, {"enterprise_session": tok, "code": "123456"}, _ctx())
-    except Exception:  # noqa: BLE001 - the revoke's own outcome is not what is checked here
-        pass
+    assert refused.value.status == 403, refused.value
     assert reserved == []
 
 
