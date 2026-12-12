@@ -125,7 +125,7 @@ class _ConfigSaveMixin:
             from ..helper import ops_storage
             from ..helper.protocol import Refused
             try:
-                ops_storage._rewrite_listener_policy(new, now.get(_ITEMS["printer_edits"].key), bool(self.staged["printer_edits"]))
+                ops_storage._rewrite_listener_policy(new)
             except Refused as e:
                 self.ui.error(str(e))
                 self.rc = self.rc or output.FAILED

@@ -160,12 +160,22 @@ GENERAL = {
 PRINTER_EDITS_KEY = "inventory_printer_edits"     # the D7 switch: its saved value reaches the listener through the policy file
 
 
-def _rewrite_listener_policy(cfg: dict, before, now: bool) -> None:
-    """After the D7 switch changes, run (as root) the action that rewrites the listener's policy file; nothing when the
-    effective value did not change or the native listener is not set up."""
+def _policy_differs(cfg: dict) -> bool:
+    """True when the native listener is set up and its policy file does not say what the saved D7 switch says. Compared
+    with the file, not with the value before the save: a save repeated after one whose rewrite did not happen (the
+    first answered 500) must still rewrite it."""
+    from spoolwarden import moonraker_takeover as takeover
+    if takeover.for_config(cfg) is None:
+        return False
+    return takeover.read_printer_edits(takeover.POLICY) != takeover.printer_edits(cfg)
+
+
+def _rewrite_listener_policy(cfg: dict) -> None:
+    """After the D7 switch is saved on the command line (root): run the action that rewrites the listener's policy file;
+    nothing when the file already says what the settings say or the native listener is not set up. The page's helper
+    cannot write that file (it is outside its unit's writable folders): it starts the apply job instead."""
     from spoolwarden import apply, moonraker_takeover as takeover
-    was = takeover.printer_edits({} if before is None else {PRINTER_EDITS_KEY: before})
-    if was == takeover.printer_edits({PRINTER_EDITS_KEY: now}):
+    if not _policy_differs(cfg):
         return
     action = takeover.printer_edits_action(cfg)
     if action is None:
@@ -255,12 +265,12 @@ def _general(req: dict) -> dict:
         return {"key": key, "dry_run": True}
     config.save(cfg)
     _emit_settings_changed(group="general", names=key, **setting_changes({key: before}, {key: value}))
+    if key == PRINTER_EDITS_KEY and _policy_differs(cfg):
+        then = "apply"          # the apply job rewrites the listener's policy file as root
     if then == "apply":
         _jobs._start_apply(checked=True)
     elif then == "restart":
         _restart_kit()
-    if key == PRINTER_EDITS_KEY:
-        _rewrite_listener_policy(cfg, before, value)
     out = {"key": key, "restarts": then == "restart", "applies": then == "apply"}
     if key == SHARE_KEY and (before is True) != value:
         _jobs._start_job("local_intake_share", checked=True)
@@ -303,8 +313,8 @@ def _general_group(req: dict) -> dict:
         return {"keys": list(checked), "dry_run": True}
     config.save(cfg)
     _emit_settings_changed(group="general", names=",".join(sorted(checked)), **setting_changes(before, checked))
-    if PRINTER_EDITS_KEY in checked:
-        _rewrite_listener_policy(cfg, before[PRINTER_EDITS_KEY], checked[PRINTER_EDITS_KEY])
+    if PRINTER_EDITS_KEY in checked and _policy_differs(cfg):
+        applies = True          # the apply job rewrites the listener's policy file as root
     if applies:
         _jobs._start_apply(checked=True)
     if restarts:
