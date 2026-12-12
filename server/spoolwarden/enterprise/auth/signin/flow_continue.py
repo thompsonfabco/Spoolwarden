@@ -734,7 +734,8 @@ def exchange_pkce(
                 "code": code.strip(),
                 "code_verifier": code_verifier,
                 "client_ip": client.client_ip,
-                "user_agent": client.user_agent,
+                # the helper takes at most 512 characters and stores no more; a longer browser string is clipped here
+                "user_agent": (client.user_agent or "")[:512],
             }
             if redirect_uri is not None:
                 payload["redirect_uri"] = redirect_uri
