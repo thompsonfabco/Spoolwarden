@@ -902,15 +902,19 @@ READY = {
   await until('the preview again', () => $('.add__result-row'));
 """,
     "preview_problems": r"""
-  await waitPage(); await newFilament('Elegoo', 'PLA Red', 'PLA', '');
+  // a problem only the Hub finds: an opened spool weighing less than its empty spool (a blank tare is no problem
+  // since X0064, and the page itself refuses a tare of 0 or less)
+  await waitPage(); const card = await newFilament('Elegoo', 'PLA Red', 'PLA', '160');
+  $('.toggle__input', card).click();                                                    // opened
+  typeIn(field('Weight with spool', card).querySelector('input'), '100');
   need('the card is ready for Preview', text('.add__bar-text') === '1 spool · not previewed');
   $('.add__bar-btn').click();
-  await until('the problem at its field', () => { const f = field('Empty spool weight'); return f && !f.querySelector('.field__error').hidden; });
-  need('the sentence is at the field, which has the focus', field('Empty spool weight').querySelector('.field__error').textContent.includes('tare') && document.activeElement === field('Empty spool weight').querySelector('input'));
+  await until('the problem at its field', () => { const f = field('Weight with spool'); return f && !f.querySelector('.field__error').hidden; });
+  need('the sentence is at the field, which has the focus', field('Weight with spool').querySelector('.field__error').textContent.includes('above the spool') && document.activeElement === field('Weight with spool').querySelector('input'));
   need('the bar says what to do', text('.add__bar-text') === 'The Hub found problems. Fix them and preview again.');
   need('no results beside the problems', !$('.add__result-row'));
-  typeIn(field('Empty spool weight').querySelector('input'), '160');
-  need('an edit clears the sentence', field('Empty spool weight').querySelector('.field__error').hidden);
+  typeIn(field('Weight with spool').querySelector('input'), '1200');
+  need('an edit clears the sentence', field('Weight with spool').querySelector('.field__error').hidden);
 """,
     "added": r"""
   const stamp = String(Date.now());                          // each pass of the run adds a brand and a filament of its own
