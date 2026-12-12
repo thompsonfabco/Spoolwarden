@@ -1069,7 +1069,9 @@ Not in it: the program itself, the downloaded releases, the logs, the Slicer pre
 earlier Filament Catalog versions. Those come back by themselves.
 
 **Keep the zip somewhere safe.** It holds every secret Spoolwarden has: the Anthropic key, the printers' Access Codes and
-the certificate's private key. The zip is not encrypted.
+the certificate's private key. The zip is not encrypted unless a backup password is set (on the Hub page under
+**Settings**, **Backups and restore**, or with `sudo spoolwarden backup password`): then every new backup is encrypted
+with it, and a restore asks for it.
 
 **Make one.** On the Hub page, open **Settings**, then **Backups and restore**, and tap **Back up now**. **Show the backups**
 lists them (the nightly ones too, the newest first) and **Download** saves one as
