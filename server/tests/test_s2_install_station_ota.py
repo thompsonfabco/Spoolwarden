@@ -14,8 +14,8 @@ from spoolwarden import apply, config, hostlayout, modules, updates
 from spoolwarden.profiles import statexml
 from spoolwarden.station import ota_apply
 
-ROOT = Path(__file__).resolve().parents[2]
-SYSTEMD = ROOT / "install" / "systemd"
+ROOT = Path(__file__).resolve().parents[2]      # the repository root
+SYSTEMD = ROOT / "install" / "systemd"        # where the shipped unit files are
 PATH_UNIT = hostlayout.STATION_OTA_PATH                      # the path unit's file name
 SERVICE_UNIT = hostlayout.STATION_OTA_UNIT                   # the root service's file name
 

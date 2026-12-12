@@ -10,7 +10,7 @@ import pytest
 from spoolwarden import apply, config, hostlayout
 from spoolwarden.apply import executor
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[2]      # the repository root
 
 
 @pytest.fixture

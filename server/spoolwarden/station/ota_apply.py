@@ -22,7 +22,7 @@ from .. import config, hostlayout, logging_cfg
 from ..profiles import statexml
 from . import pair_apply
 
-log = logging.getLogger("intake-station")
+log = logging.getLogger("intake-station")      # the station's log name, as pair_apply uses it
 MAX_BYTES = 4096                    # a request is a few lines; anything larger is not one
 REQUEST_FILE = "request.xml"        # the name ota.py writes and the path unit watches
 RESULT_FILE = "result.xml"          # the answer the station reads
