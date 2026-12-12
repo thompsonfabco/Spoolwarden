@@ -38,9 +38,21 @@ def _run(cmd: list[str]) -> int:
     return subprocess.run(cmd, check=False).returncode
 
 
+def _gone(name: str, dfd: int | None) -> bool:
+    """Nothing is left at `name` (relative to the open folder `dfd`, or a whole path without one)."""
+    try:
+        os.stat(name, follow_symlinks=False, **({"dir_fd": dfd} if dfd is not None else {}))
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def read_request(path: Path) -> dict:
     """The checked request: {"action": "update"|"restart"}. The file is removed in every case. Raises
-    FileNotFoundError when there is none, pair_apply.DropError for one that is not a plain request."""
+    FileNotFoundError when there is none, pair_apply.DropError for one that is not a plain request or that could not be
+    removed."""
     dfd = pair_apply._open_folder(path)
     name = path.name if dfd is not None else str(path)
     try:
@@ -60,6 +72,10 @@ def read_request(path: Path) -> dict:
         finally:
             os.close(fd)
             pair_apply._remove(name, dfd)
+        # the path unit starts this service again for as long as the file is there: a request that stays would be done
+        # again on every start, so one that could not be removed is not done at all
+        if not _gone(name, dfd):
+            raise pair_apply.DropError("the request could not be removed, so it was not done")
     finally:
         if dfd is not None:
             os.close(dfd)
