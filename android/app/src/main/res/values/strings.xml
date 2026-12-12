@@ -7301,7 +7301,7 @@
     <string name="analytics_cost_title">Cost and waste</string>
     <!-- 1=cost 2=waste 3=percent -->
     <string name="analytics_cost_summary">Estimated filament cost: %1$s. Unfinished prints: %2$s (%3$s%%).</string>
-    <string name="analytics_cost_empty">No spool prices are recorded yet. Add a price to a spool to track print cost and waste.</string>
+    <string name="analytics_cost_empty">No print cost yet. Cost and waste show here once prints use spools that have a price; add a price to any spool that has none.</string>
     <string name="analytics_col_cost">Cost</string>
     <string name="analytics_col_waste">Waste</string>
     <!-- 1=amount -->

@@ -5815,7 +5815,7 @@
   "alerts_type_admin_login_lost": "No administrator can sign in any more",
   "analytics_cost_title": "Cost and waste",
   "analytics_cost_summary": "Estimated filament cost: {cost}. Unfinished prints: {waste} ({percent}%).",
-  "analytics_cost_empty": "No spool prices are recorded yet. Add a price to a spool to track print cost and waste.",
+  "analytics_cost_empty": "No print cost yet. Cost and waste show here once prints use spools that have a price; add a price to any spool that has none.",
   "analytics_col_cost": "Cost",
   "analytics_col_waste": "Waste",
   "analytics_currency_amount": "${amount}",
