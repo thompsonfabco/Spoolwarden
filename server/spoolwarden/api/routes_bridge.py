@@ -163,6 +163,7 @@ async def map_start(request: Request):
 async def map_stop(request: Request):
     ctx = get_ctx(request)
     serial = request.path_params["id"]
+    await run_in_threadpool(_known, serial)         # a printer that is not there is 404, not an ok
     await run_in_threadpool(_bambu_only, serial)
     await run_in_threadpool(
         _audited,
