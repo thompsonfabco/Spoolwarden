@@ -259,14 +259,14 @@ def _general(req: dict) -> dict:
         raise Refused(400, f"{key} {why}", field="value")
     before = general_value(cfg, key)
     _set_nested(cfg, key, value)
+    if key == PRINTER_EDITS_KEY and _policy_differs(cfg):
+        then = "apply"          # the apply job rewrites the listener's policy file as root
     if then == "apply" and (err := _plan_error(cfg)):
         raise Refused(400, err)
     if req.get("dry_run") is True:
         return {"key": key, "dry_run": True}
     config.save(cfg)
     _emit_settings_changed(group="general", names=key, **setting_changes({key: before}, {key: value}))
-    if key == PRINTER_EDITS_KEY and _policy_differs(cfg):
-        then = "apply"          # the apply job rewrites the listener's policy file as root
     if then == "apply":
         _jobs._start_apply(checked=True)
     elif then == "restart":
@@ -306,6 +306,8 @@ def _general_group(req: dict) -> dict:
     for key, value in checked.items():
         _set_nested(cfg, key, value)
     applies = any(GENERAL[k][1] == "apply" for k in checked)
+    if PRINTER_EDITS_KEY in checked and _policy_differs(cfg):
+        applies = True          # the apply job rewrites the listener's policy file as root
     restarts = any(GENERAL[k][1] == "restart" for k in checked)
     if applies and (err := _plan_error(cfg)):
         raise Refused(400, f"nothing was changed: {err}")
@@ -313,8 +315,6 @@ def _general_group(req: dict) -> dict:
         return {"keys": list(checked), "dry_run": True}
     config.save(cfg)
     _emit_settings_changed(group="general", names=",".join(sorted(checked)), **setting_changes(before, checked))
-    if PRINTER_EDITS_KEY in checked and _policy_differs(cfg):
-        applies = True          # the apply job rewrites the listener's policy file as root
     if applies:
         _jobs._start_apply(checked=True)
     if restarts:

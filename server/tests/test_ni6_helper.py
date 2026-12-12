@@ -42,8 +42,18 @@ def seen(env, tmp_path, monkeypatch):  # noqa: F811
     return ran
 
 
-def test_the_key_is_a_general_setting_with_no_full_apply():
+def test_the_key_applies_only_when_the_listeners_policy_file_must_follow():
     assert ops_storage.GENERAL[KEY][1] is None       # the apply runs only when the listener's policy file must follow
+
+
+def test_a_change_the_apply_would_refuse_is_not_saved(seen, monkeypatch):
+    """The apply a D7 change starts is checked first, like every other setting that applies (nothing is saved)."""
+    monkeypatch.setattr(ops_storage, "_plan_error", lambda cfg: "the plan is refused")
+    for call in (lambda: ops_storage._general({"key": KEY, "value": False}),
+                 lambda: ops_storage._general_group({"values": {KEY: False}})):
+        with pytest.raises(Exception, match="the plan is refused"):
+            call()
+    assert config.load().get(KEY, True) is True and seen == []
 
 
 def test_a_change_saves_the_key_and_rewrites_the_policy_once(seen):
