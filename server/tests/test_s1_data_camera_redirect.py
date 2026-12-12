@@ -25,7 +25,7 @@ def test_a_redirecting_stream_url_is_not_followed():
         return Response(b"--frame\r\n\r\n" + b"\xff\xd8" + b"x" * 20 + b"\xff\xd9", media_type="image/jpeg")
 
     async def outer(request):
-        return RedirectResponse(f"{target.url}/inner", status_code=302)
+        return RedirectResponse(f"{target.url}/inner".replace("127.0.0.1", "localhost"), status_code=302)   # another host name
 
     target = serving.start(Starlette(routes=[Route("/inner", inner)]))
     front = serving.start(Starlette(routes=[Route("/webcam/", outer)]))
@@ -39,3 +39,24 @@ def test_a_redirecting_stream_url_is_not_followed():
         src.stop()
         front.stop(5)
         target.stop(5)
+
+
+def test_a_redirect_to_the_same_host_is_followed():
+    async def inner(request):
+        return Response(b"--frame\r\n\r\n" + b"\xff\xd8" + b"x" * 20 + b"\xff\xd9", media_type="image/jpeg")
+
+    async def outer(request):
+        return RedirectResponse("/inner", status_code=301)       # a trailing-slash style hop on the printer's own host
+
+    front = serving.start(Starlette(routes=[Route("/webcam/", outer), Route("/inner", inner)]))
+    p = registry.Printer("k1", family="klipper", host="127.0.0.1", configured=True)
+    src = camera.HttpMjpegSource(p, None, f"{front.url}/webcam/")
+    src.start()
+    try:
+        deadline = time.monotonic() + 5
+        while src.frame()[1] is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert src.frame()[1] is not None
+    finally:
+        src.stop()
+        front.stop(5)

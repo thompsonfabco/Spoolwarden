@@ -34,6 +34,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable
@@ -575,9 +576,18 @@ class MjpegSource:
 SOI, EOI = b"\xff\xd8", b"\xff\xd9"     # JPEG start / end of image
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **kw):
-        return None     # the 3xx then reaches the reader as an HTTPError (an OSError): the stream retries later
+class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to http(s) on the host the stream URL named (the printer); any other target ends the
+    attempt as an HTTPError (an OSError): the stream retries later."""
+
+    def __init__(self, host: str):
+        self.host = host            # the host of the validated stream URL
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlsplit(newurl)
+        if target.scheme not in ("http", "https") or (target.hostname or "").lower() != self.host:
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class HttpMjpegSource:
@@ -631,7 +641,7 @@ class HttpMjpegSource:
             return self.seq, self._frame
 
     def _run(self) -> None:
-        opener = urllib.request.build_opener(_NoRedirect)     # the Hub reads the address it was given, never a redirect's
+        opener = urllib.request.build_opener(_SameHostRedirect((urllib.parse.urlsplit(self.url).hostname or "").lower()))
         delay = BACKOFF[0]
         while not self._stop.is_set():
             try:
