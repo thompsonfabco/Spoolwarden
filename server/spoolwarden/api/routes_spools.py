@@ -24,6 +24,7 @@ from .middleware import (
     _feed_caller,
     _json,
     _opt,
+    log_refused,
 )
 from .router import route
 from .routes_core import _number
@@ -36,8 +37,10 @@ async def pair(request: Request):
     try:
         token = await run_in_threadpool(pairing.redeem_code, code)
     except pairing.CodeSpent as e:
+        log_refused(request, "a spent pairing code")
         return _err(401, "code_expired", str(e))
     except pairing.PairingError as e:
+        log_refused(request, "a pairing code")
         return _err(401, "unauthorized", str(e))
     dev_id = await run_in_threadpool(pairing.check, token)
     role = await run_in_threadpool(pairing.role_of, dev_id) if dev_id else None

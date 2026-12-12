@@ -50,6 +50,22 @@ def _err(status: int, error: str, message: str, **extra) -> JSONResponse:
     return JSONResponse({"error": error, "message": message, **extra}, status_code=status)
 
 
+def _peer(request) -> str:
+    """The caller's address for a log line: an IP address, or "?" when the peer is none (never raw header text)."""
+    host = getattr(getattr(request, "client", None), "host", "") or ""
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return "?"
+
+
+def log_refused(request, what: str) -> None:
+    """One warning in the Hub's log for a refused pairing code or token: what was refused and from where (never the
+    code or the token)."""
+    log.warning("refused %s from %s on %s %s", what, _peer(request), getattr(request, "method", "?"),
+                getattr(getattr(request, "url", None), "path", "?"))
+
+
 def _http_error(e: HTTPException) -> JSONResponse:
     code = {404: "not_found", 405: "method_not_allowed"}.get(e.status_code, "bad_request")
     log.debug("http error status=%d code=%s", e.status_code, code)
@@ -982,6 +998,7 @@ async def _handle_service_account_auth(request: Request, fn, raw_tok: str, path:
     client_ip = await run_in_threadpool(SetupPage._effective_client_ip, request)
     sa, sa_principal = await run_in_threadpool(_verify_service_account_token, raw_tok, client_ip)
     if sa is None:
+        log_refused(request, "an unknown or revoked service account token")
         return _err(401, "unauthorized", "invalid or revoked service account token")
     sa_user = {**sa, "type": sa.get("type") or "service", "username": sa.get("name") or sa["id"]}
     denied_authz = await _check_custom_authz(sa_user, denied_status=403)
@@ -1024,6 +1041,7 @@ async def _handle_user_auth(request: Request, fn, raw_tok: str, path: str):
             status_code=401,
         )
     if user is None:
+        log_refused(request, "an unknown or revoked token")
         return _err(401, "unauthorized", "pair this phone with the server first (missing or revoked token)")
     denied_authz = await _check_custom_authz({**user, "type": user.get("type") or "user"}, denied_status=403)
     if denied_authz is not None:
