@@ -53,8 +53,7 @@ def ingest(device, payload, *, now=None):
             raise IngressDenied()
         if not isinstance(payload, dict) or set(payload) != {"epoch", "firmware", "sequence", "sample_age_s", "low"}:
             raise ValueError("Invalid detector report")
-        if payload["epoch"] != binding["epoch"] or payload["firmware"] != binding["firmware"]:
-            raise ValueError("Detector enrollment changed")
+        observations.check_identity(binding, payload, "Detector enrollment changed")
         low, seq = payload["low"], payload["sequence"]
         age = observations._number(payload["sample_age_s"])
         if type(low) is not int or low not in (0, 1) or type(seq) is not int or not 0 <= seq < 2**63 or not 0 <= age <= policy["fresh_s"]:

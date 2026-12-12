@@ -22,8 +22,7 @@ def ingest(device, payload, history):
             raise IngressDenied()
         if not isinstance(payload, dict) or set(payload) != {"epoch", "firmware", "sequence", "sample_age_s", "transition"}:
             raise ValueError("Invalid switch transition")
-        if payload["epoch"] != binding["epoch"] or payload["firmware"] != binding["firmware"]:
-            raise ValueError("Switch enrollment changed")
+        observations.check_identity(binding, payload, "Switch enrollment changed")
         seq, transition = payload["sequence"], payload["transition"]
         age = observations._number(payload["sample_age_s"])
         observed = time.time()-age

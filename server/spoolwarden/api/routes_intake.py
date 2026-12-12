@@ -391,7 +391,7 @@ async def station_return(request: Request):
 
 async def station_telemetry(request: Request):
     """Accept only explicitly provisioned metrics from an authenticated station."""
-    from ..telemetry_ingress import IngressDenied, IngressLimited
+    from ..telemetry_ingress import IngressConflict, IngressDenied, IngressLimited
 
     device = getattr(request.state, "paired_device_id", None)
     if getattr(request.state, "paired_device_scope", None) != "station" or not device:
@@ -408,6 +408,8 @@ async def station_telemetry(request: Request):
         return _err(403, "forbidden", "station metric is not provisioned")
     except IngressLimited:
         return _err(429, "rate_limited", "station measurements are arriving too frequently")
+    except IngressConflict as e:
+        return _err(409, e.code, "the report does not match the enrolled sensor")
     except (ValueError, TypeError, KeyError):
         raise BadRequest("invalid station measurements") from None
     return JSONResponse({"accepted": count})

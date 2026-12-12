@@ -107,12 +107,20 @@ def derive(temp_c, rh, quality):
             "absolute_humidity_g_m3": round(216.7 * 6.112 * math.exp(factor) * rh / 100 / (temp_c + 273.15), 4)}
 
 
+def check_identity(binding, payload, message):
+    """Refuse a report whose epoch or firmware differs from the enrolled sensor, with a typed reason."""
+    from ...telemetry_ingress import IngressConflict
+    if payload["epoch"] != binding["epoch"]:
+        raise IngressConflict("sensor_identity_changed", message)
+    if payload["firmware"] != binding["firmware"]:
+        raise IngressConflict("firmware_changed", message)
+
+
 def normalize(binding, payload, *, received):
     allowed = {"epoch", "sequence", "temperature_c", "humidity_pct", "sample_age_s", "quality", "firmware"}
     if not isinstance(payload, dict) or set(payload) != allowed:
         raise ValueError("Invalid environmental observation")
-    if payload["epoch"] != binding["epoch"] or payload["firmware"] != binding["firmware"]:
-        raise ValueError("Sensor identity or firmware changed")
+    check_identity(binding, payload, "Sensor identity or firmware changed")
     seq = payload["sequence"]
     if type(seq) is not int or not 0 <= seq < 2**63:
         raise ValueError("Invalid environmental observation sequence")

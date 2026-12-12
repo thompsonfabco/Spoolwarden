@@ -27,6 +27,14 @@ class IngressDenied(Exception):
     """No explicit policy permits this measurement."""
 
 
+class IngressConflict(ValueError):
+    """The report does not match the enrolled sensor; `code` is the stable public reason."""
+
+    def __init__(self, code, message=None):
+        super().__init__(message or code)
+        self.code = code  # Stable error code the station route answers with (409).
+
+
 class IngressLimited(Exception):
     """The bounded shared ingestion budget is exhausted."""
 
