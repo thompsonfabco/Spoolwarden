@@ -157,6 +157,16 @@ def safe_name(name) -> bool:
     return name.split(".")[0].upper().rstrip() not in _RESERVED
 
 
+def unsafe_names_problem(line_id: str, names, app: str = "") -> str:
+    """One build problem for the presets of a line that cannot be file names on the PC and were skipped (RTA-X0235):
+    their count and the first name, shortened (such a name is often far too long to show whole)."""
+    first = sorted(names)[0]
+    shown = first if len(first) <= 80 else first[:60] + "..." + first[-17:]
+    what = f"{len(names)} {app + ' ' if app else ''}preset{'s' if len(names) != 1 else ''}"
+    return (f"{line_id}: {what} cannot be a file name on the PC, such as {shown!r} (check the vendor and line "
+            "name); skipped")
+
+
 def preset_name(line: Line, printer: str, nozzle: str) -> str:
     return f"{line.vendor} {line.product} @{printer} {nozzle} nozzle"
 
@@ -472,8 +482,8 @@ def _build_line(line: Line, fs: list[dict], ids: list[int], *, printers, store: 
                 continue
             plan.append((printer, chamber, nozzle, preset_name(line, printer, nozzle)))
             planned.add(plan[-1][3].casefold())
-    for name in sorted(unsafe):                 # only these presets are skipped; the PC would refuse the whole zip
-        problems.append(f"{name!r} cannot be a file name on the PC (check the vendor and line name); skipped")
+    if unsafe:                                  # only these presets are skipped; the PC would refuse the whole zip
+        problems.append(unsafe_names_problem(line.line_id, unsafe))
 
     # an existing preset of the same name made in the app (not installed by us): keep its filament_id
     # (only for a line created in this run: a saved line's filament_id never changes). A line created in this run
@@ -847,6 +857,7 @@ def _build_orca_line(line: Line, fs: list[dict], ids: list[int], *, t: OrcaTarge
     bad = values.unsupported_nozzles(entry)
 
     plan = []
+    unsafe: set[str] = set()
     for p in t.printers:
         if p.bambu:
             if line.bambu_parent is None:
@@ -872,10 +883,12 @@ def _build_orca_line(line: Line, fs: list[dict], ids: list[int], *, t: OrcaTarge
             name = orca_preset_name(line, p, nozzle)
             name = live_by_cf.get(name.casefold(), name)     # the owner's spelling: never a case twin
             if not safe_name(name):
-                problems.append(f"{name!r} cannot be a file name on the PC (check the vendor and line name); skipped")
+                unsafe.add(name)
                 continue
             plan.append((p, nozzle, name))
             planned.add(name.casefold())
+    if unsafe:                                  # skipped, said once per line (RTA-X0235)
+        problems.append(unsafe_names_problem(line.line_id, unsafe, "Orca Slicer"))
 
     rows = []
     before = t.deleted_before or set()
