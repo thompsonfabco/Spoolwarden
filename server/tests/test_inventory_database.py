@@ -719,3 +719,123 @@ def test_station_receipt_maintenance_requires_reviewed_existing_store(tmp_path):
     with closing(sqlite3.connect(path)) as db:
         verify_snapshot(db, expected_version=2)
         assert NativeInventory(db).get_spool(3) == before
+
+
+
+def test_station_effect_upgrade_preserves_v2_receipts_and_freezes_v3_evidence(tmp_path):
+    from contextlib import closing
+    from spoolwarden.inventory_database import (station_snapshot_digest, upgrade_station_effects,
+                                               verify_snapshot, snapshot_header_version)
+    authority = "a"*64
+    with closing(sqlite3.connect(tmp_path / "live.db")) as db:
+        inv = _station_store(db)
+        old_args = dict(uid="a:b:c:d", spool_id=9,
+                        expected_digest=station_snapshot_digest(inv.get_spool(9)), remaining_g=700)
+        old = inv.station_weight_receipt("station-a", "old", authority, **old_args)
+        upgrade_station_effects(db)
+        upgrade_station_effects(db)
+        verify_snapshot(db, expected_version=3)
+        assert inv.station_weight_receipt("station-a", "old", authority, **old_args) == old
+        assert inv.station_effects(authority) == {"effects": [], "next": None}
+        args = {**old_args, "expected_digest": station_snapshot_digest(inv.get_spool(9)),
+                "remaining_g": 650}
+        receipt = inv.station_weight_receipt("station-a", "new", authority, **args)
+        first = inv.station_effects(authority)["effects"]
+        assert len(first) == 1 and first[0]["kind"] == "audit_weighed"
+        assert first[0]["payload"]["before"]["remaining_weight"] == 700
+        assert first[0]["payload"]["after"]["remaining_weight"] == 650
+        assert first[0]["state"] == "pending"
+        assert "nfc_id" not in json.dumps(first) and "a:b:c:d" not in json.dumps(first)
+        inv.record_usage(9, 5)
+        assert inv.station_weight_receipt("station-a", "new", authority, **args) == receipt
+        assert inv.get_spool(9)["remaining_weight"] == 645
+        assert inv.station_effects(authority)["effects"] == first
+        assert inv.station_effects("b"*64)["effects"] == []
+        with closing(sqlite3.connect(tmp_path / "backup.db")) as backup:
+            db.backup(backup)
+            verify_snapshot(backup, expected_version=3)
+            assert NativeInventory(backup).station_effects(authority)["effects"] == first
+    with (tmp_path / "backup.db").open("rb") as fh:
+        assert snapshot_header_version(fh.read(100)) == 3
+
+
+def test_station_effect_create_is_atomic_and_only_profile_queue_can_be_acknowledged():
+    from contextlib import closing
+    from spoolwarden.inventory_database import (station_snapshot_digest, upgrade_station_receipts,
+                                               upgrade_station_effects)
+    from spoolwarden.inventory_client import InventoryError
+    authority = "a"*64
+    with closing(sqlite3.connect(":memory:")) as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+        with pytest.raises(ValueError, match="v2"):
+            upgrade_station_effects(db)
+        upgrade_station_receipts(db)
+        upgrade_station_effects(db)
+        inv = NativeInventory(db)
+        context = {"item": {"vendor": "Maker", "name": "Blue", "material": "PLA"},
+                   "read_id": "read-1", "gross_g": 755}
+        args = dict(uid="a:b:c:d", expected_digest=station_snapshot_digest(inv.station_catalog()),
+                    plan=_creation_plan(), intent_digest="b"*64, context=context)
+        def deny(code, table, *rest):
+            return sqlite3.SQLITE_DENY if code == sqlite3.SQLITE_INSERT and table == "station_action_effect" else sqlite3.SQLITE_OK
+        db.set_authorizer(deny)
+        with pytest.raises(sqlite3.DatabaseError):
+            inv.station_create_receipt("station-a", "create", authority, **args)
+        db.set_authorizer(None)
+        assert inv.list_vendors() == inv.list_filaments() == inv.list_spools() == []
+        assert inv.station_receipt("station-a", "create", authority) is None
+        assert inv.station_effects(authority)["effects"] == []
+        result = inv.station_create_receipt("station-a", "create", authority, **args)
+        first = inv.station_effects(authority, limit=2)
+        second = inv.station_effects(authority, after=first["next"], limit=2)
+        effects = first["effects"] + second["effects"]
+        assert [e["kind"] for e in effects] == ["audit_added", "intake_history", "profile_lines", "profile_rebuild"]
+        assert effects[1]["payload"]["read_id"] == "read-1"
+        assert effects[1]["payload"]["gross_g"] == 755
+        assert effects[1]["payload"]["item"] == context["item"]
+        assert effects[1]["payload"]["after"]["id"] == result["spool_id"]
+        assert "nfc_id" not in json.dumps(effects) and "a:b:c:d" not in json.dumps(effects)
+        assert inv.station_create_receipt("station-a", "create", authority, **args) == result
+        assert inv.station_effects(authority)["effects"] == effects
+        seq = effects[-1]["seq"]
+        with pytest.raises(InventoryError):
+            inv.acknowledge_profile_requests(authority, [seq, effects[0]["seq"]])
+        assert inv.station_effects(authority, kind="profile_rebuild", pending=True)["effects"] == [effects[-1]]
+        with pytest.raises(InventoryError):
+            inv.acknowledge_profile_requests("c"*64, [seq])
+        assert inv.acknowledge_profile_requests(authority, [seq]) == {"queued": 1}
+        assert inv.acknowledge_profile_requests(authority, [seq]) == {"queued": 1}
+        assert inv.station_effects(authority, kind="profile_rebuild", pending=True)["effects"] == []
+        assert len(inv.station_effects(authority, pending=True)["effects"]) == 3
+        assert inv.station_receipt("station-a", "create", authority) == result
+
+
+@pytest.mark.parametrize("remaining, expected", [
+    (None, ["audit_returned", "printer_return"]),
+    (600, ["audit_weighed", "audit_returned", "printer_return"]),
+])
+def test_station_return_effects_preserve_checkout_evidence(remaining, expected):
+    from contextlib import closing
+    from spoolwarden import inventory
+    from spoolwarden.inventory_database import station_snapshot_digest, upgrade_station_effects
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        inv = _station_store(db)
+        upgrade_station_effects(db)
+        spool = inv.get_spool(9)
+        inv.update_spool(9, {"location": "Printer", "extra": {**spool["extra"],
+                              **inventory.prev_extra("Shelf", "2026-01-01T00:00:00Z")}})
+        args = {"uid": "a:b:c:d", "spool_id": 9,
+                "expected_digest": station_snapshot_digest(inv.get_spool(9)),
+                "catalog_digest": station_snapshot_digest(inv.station_catalog()), "intent_digest": "b"*64,
+                "plan": {"location": "Shelf", "remaining_g": remaining}}
+        receipt = inv.station_return_receipt("station-a", "return", "a"*64, **args)
+        effects = inv.station_effects("a"*64)["effects"]
+        assert receipt["outcome"] == "effects_pending"
+        assert [e["kind"] for e in effects] == expected
+        payload = effects[-1]["payload"]
+        assert payload["before"]["location"] == "Printer" and payload["before"]["home"] == "Shelf"
+        assert payload["after"]["location"] == "Shelf"
+        assert payload["after"]["remaining_weight"] == (745 if remaining is None else remaining)
+        assert inv.station_return_receipt("station-a", "return", "a"*64, **args) == receipt
+        assert inv.station_effects("a"*64)["effects"] == effects

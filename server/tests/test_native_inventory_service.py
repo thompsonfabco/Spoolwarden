@@ -538,3 +538,78 @@ def test_station_pending_listing_is_private_bounded_and_generation_scoped(tmp_pa
         assert remote.get(route + query).status_code == 403
     with TestClient(create_app(path, moonraker_only=True), base_url="http://localhost") as printer:
         assert printer.get(route + query).status_code == 404
+
+
+
+def test_station_effect_routes_and_profile_queue_retry(tmp_path, monkeypatch):
+    from spoolwarden import station_effects
+    from spoolwarden.inventory_database import (NativeInventory, station_snapshot_digest,
+                                               upgrade_station_receipts, upgrade_station_effects)
+    from spoolwarden.inventory_client import InventoryError
+    from spoolwarden.profiles import builds
+
+    path = tmp_path / "inventory.db"
+    authority = "a"*64
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+        upgrade_station_receipts(db)
+        upgrade_station_effects(db)
+        inv = NativeInventory(db)
+        plan = {"vendor": {"values": {"name": "Maker", "empty_spool_weight": 155}},
+                "filament": {"values": {"name": "Blue", "material": "PLA", "density": 1.24,
+                                        "diameter": 1.75, "weight": 1000, "spool_weight": 155,
+                                        "comment": "", "extra": {}}},
+                "spool": {"initial_weight": 1000, "spool_weight": 155, "remaining_weight": 600,
+                          "location": "Shelf", "comment": ""}, "sealed": False}
+        for action, uid in [("one", "a:b:c:d"), ("two", "1:2:3:4")]:
+            result = inv.station_create_receipt("station-a", action, authority, uid=uid,
+                expected_digest=station_snapshot_digest(inv.station_catalog()), plan=plan, intent_digest="b"*64,
+                context={"item": {"vendor": "Maker", "name": "Blue", "material": "PLA"},
+                         "read_id": None, "gross_g": 755})
+            assert result["outcome"] == "effects_pending"
+    route = NATIVE_API + "station-effects"
+    query = "?authority=" + authority
+    with TestClient(create_app(path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        assert local.get(route + query).status_code == 200
+        assert local.get(route + query).headers["cache-control"] == "no-store"
+        assert len(local.get(route + query + "&limit=1").json()["effects"]) == 1
+        assert local.get(route + query + "&limit=51").status_code == 422
+        assert local.get(route + query + "&kind=unknown").status_code == 422
+        assert local.get(route + query, headers={"origin": "http://localhost"}).status_code == 403
+        assert local.get(route + "?authority=" + "c"*64).json()["effects"] == []
+        capability = local.get(NATIVE_API + "station-actions/status").json()
+        assert capability["version"] == 3
+        rows = local.get(route + query + "&kind=profile_rebuild&pending=true").json()["effects"]
+        assert len(rows) == 2
+        body = {"authority": authority, "store": "c"*64, "sequences": [rows[0]["seq"]]}
+        assert local.post(route + "/profile-queued", json=body).status_code == 409
+
+        class Transport:
+            def get(self, suffix):
+                response = local.get(NATIVE_API + suffix)
+                if not response.is_success:
+                    raise InventoryError("test request failed", status=response.status_code)
+                return response.json()
+
+            def post(self, suffix, data):
+                response = local.post(NATIVE_API + suffix, json=data)
+                if not response.is_success:
+                    raise InventoryError("test request failed", status=response.status_code)
+                return response.json()
+
+        calls = []
+        monkeypatch.setattr(station_effects, "receipt_authority", lambda _: authority)
+        def fail(_):
+            raise OSError("queue unavailable")
+        monkeypatch.setattr(builds, "request_rebuild", fail)
+        assert station_effects.queue_profile_rebuilds(Transport()) == 0
+        assert local.get(route + query + "&kind=profile_rebuild&pending=true").json()["effects"] == rows
+        monkeypatch.setattr(builds, "request_rebuild", calls.append)
+        assert station_effects.queue_profile_rebuilds(Transport()) == 2
+        assert len(calls) == 1
+        assert station_effects.queue_profile_rebuilds(Transport()) == 0
+        assert len(calls) == 1
+        assert local.get(route + query + "&kind=profile_rebuild&pending=true").json()["effects"] == []
+        assert len(local.get(route + query + "&pending=true").json()["effects"]) == 6
+    with TestClient(create_app(path), base_url="http://localhost", client=("192.0.2.1", 4000)) as remote:
+        assert remote.get(route + query).status_code == 403

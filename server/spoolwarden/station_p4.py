@@ -240,7 +240,7 @@ def fence_missing_action(client, device, action_id):
             raise Refused(503, "Native inventory generation unavailable")
         try:
             capability = client.get("station-actions")
-            if (not isinstance(capability, dict) or capability.get("version") != 2
+            if (not isinstance(capability, dict) or capability.get("version") not in (2, 3)
                     or not isinstance(capability.get("store"), str) or not DIGEST.fullmatch(capability["store"])):
                 raise Refused(503, "Native station receipt service unavailable")
             result = client.post(f"station-actions/{device}/{action_id}/fence",
@@ -258,6 +258,7 @@ class WeightTarget:
     store: str
     expected_digest: str
     record: dict | None
+    version: int = 2
 
 
 @dataclass(frozen=True)
@@ -295,6 +296,7 @@ class WeightCommit:
     target: WeightTarget
     remaining: float | None
     prepared: PreparedReview | None = None
+    context: dict | None = None
 
 
 def validate_profile(body):
@@ -761,7 +763,14 @@ class Sessions:
                 if (held is None or any(sample[k] != held[k] for k in ("epoch", "placement_id", "unit", "gross_g"))
                         or sample["sample_sequence"] < held["sample_sequence"]):
                     raise Refused(409, "Weight or placement changed. Reweigh.")
-            job = WeightCommit(device, action, digest, s.uid, s.target, s.hold.remaining, s.hold.prepared)
+            context = None
+            if s.target.version == 3 and s.hold.prepared and s.hold.prepared.kind == "create":
+                from .inventory_database import EFFECT_ITEM_FIELDS
+
+                item = s.item or {}
+                context = {"item": {k: deepcopy(item[k]) for k in EFFECT_ITEM_FIELDS if k in item},
+                           "read_id": item.get("read_id"), "gross_g": sample["gross_g"]}
+            job = WeightCommit(device, action, digest, s.uid, s.target, s.hold.remaining, s.hold.prepared, context)
             s.sequence, s.last_action, s.last_digest = seq, action, digest
             s.pending_action, s.pending_digest = action, digest
             s.advance("saving", "Checking save")

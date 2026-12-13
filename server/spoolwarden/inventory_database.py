@@ -20,6 +20,9 @@ from .spoolman import SpoolmanError
 # Version 1 remains the default for imports and new installations. Version 2 is
 # explicitly enabled only after the station transaction and recovery rollout.
 RECEIPT_VERSION = 2
+EFFECTS_VERSION = 3
+RECEIPT_VERSIONS = (RECEIPT_VERSION, EFFECTS_VERSION)
+NATIVE_VERSIONS = (1, *RECEIPT_VERSIONS)
 RECEIPT_TABLE = (
     "CREATE TABLE station_action_receipt("
     "device TEXT NOT NULL, action_id TEXT NOT NULL, authority TEXT NOT NULL, "
@@ -30,6 +33,21 @@ RECEIPT_TABLE = (
     "(outcome='effects_pending' AND spool_id IS NOT NULL AND spool_id>0)))"
 )
 _RECEIPT_COLUMNS = ("device", "action_id", "authority", "request_sha256", "outcome", "spool_id", "message")
+EFFECT_KINDS = ("audit_added", "audit_weighed", "audit_returned", "intake_history",
+                "profile_lines", "profile_rebuild", "printer_return")
+EFFECT_TABLE = (
+    "CREATE TABLE station_action_effect("
+    "seq INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, action_id TEXT NOT NULL, "
+    "kind TEXT NOT NULL CHECK(kind IN (" + ",".join("'" + kind + "'" for kind in EFFECT_KINDS) + ")), "
+    "payload TEXT NOT NULL CHECK(length(payload)<=16384), "
+    "state TEXT NOT NULL CHECK(state IN ('pending','done')), "
+    "UNIQUE(device,action_id,kind), "
+    "FOREIGN KEY(device,action_id) REFERENCES station_action_receipt(device,action_id))"
+)
+_EFFECT_COLUMNS = ("seq", "device", "action_id", "kind", "payload", "state")
+EFFECT_ITEM_FIELDS = ("vendor", "name", "material", "color_hex", "net", "tare", "density",
+                      "nozzle", "bed", "nozzle_range", "bed_range", "price_per_kg", "line",
+                      "bambu_parent")
 _RECEIPT_LIMIT = 100_000
 _STATION_CATALOG_ROWS = 20_000
 _STATION_CATALOG_BYTES = 4 * 1024 * 1024
@@ -40,7 +58,7 @@ def snapshot_header_version(header):
     if len(header) < 100 or header[:16] != b"SQLite format 3\x00":
         raise ValueError("invalid native inventory header")
     version = int.from_bytes(header[60:64], "big")
-    if version not in (1, RECEIPT_VERSION):
+    if version not in NATIVE_VERSIONS:
         raise ValueError("unsupported native inventory version")
     return version
 
@@ -50,13 +68,18 @@ def verify_snapshot(db, *, expected_version=None):
     tables = {"vendor": ("id", "payload"), "filament": ("id", "vendor_id", "payload"),
               "spool": ("id", "filament_id", "payload")}
     version, = db.execute("PRAGMA user_version").fetchone()
-    if version not in (1, RECEIPT_VERSION) or (expected_version is not None and version != expected_version):
+    if version not in NATIVE_VERSIONS or (expected_version is not None and version != expected_version):
         raise ValueError("unsupported or mismatched native inventory version")
-    if version == RECEIPT_VERSION:
+    if version in RECEIPT_VERSIONS:
         tables["station_action_receipt"] = _RECEIPT_COLUMNS
         definition = db.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name='station_action_receipt'").fetchone()
         if definition != (RECEIPT_TABLE,):
             raise ValueError("unexpected station receipt constraints")
+    if version == EFFECTS_VERSION:
+        tables["station_action_effect"] = _EFFECT_COLUMNS
+        definition = db.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name='station_action_effect'").fetchone()
+        if definition != (EFFECT_TABLE,):
+            raise ValueError("unexpected station effect constraints")
     schema = set(db.execute("SELECT type,name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'"))
     if schema != {("table", name) for name in tables}:
         raise ValueError("unexpected native inventory schema")
@@ -83,6 +106,26 @@ def upgrade_station_receipts(db):
             db.execute(RECEIPT_TABLE)
             db.execute(f"PRAGMA user_version={RECEIPT_VERSION}")
         verify_snapshot(db, expected_version=RECEIPT_VERSION)
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def upgrade_station_effects(db):
+    """Explicit v2 to v3 upgrade; existing receipts have no fabricated effect data."""
+    if db.in_transaction:
+        raise ValueError("effect migration requires its own transaction")
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        version, = db.execute("PRAGMA user_version").fetchone()
+        if version not in RECEIPT_VERSIONS:
+            raise ValueError("enable v2 station receipts before station effects")
+        verify_snapshot(db, expected_version=version)
+        if version == RECEIPT_VERSION:
+            db.execute(EFFECT_TABLE)
+            db.execute(f"PRAGMA user_version={EFFECTS_VERSION}")
+        verify_snapshot(db, expected_version=EFFECTS_VERSION)
         db.commit()
     except BaseException:
         db.rollback()
@@ -174,6 +217,42 @@ def _station_add_shape(plan):
         raise ValueError("invalid station creation plan") from exc
     if len(encoded) > 16 * 1024:
         raise ValueError("station creation plan too large")
+
+
+def _station_create_context(context):
+    if (not isinstance(context, dict) or set(context) != {"item", "read_id", "gross_g"}
+            or not isinstance(context["item"], dict) or set(context["item"]) - set(EFFECT_ITEM_FIELDS)):
+        raise ValueError("invalid station follow-up context")
+    read_id, gross = context["read_id"], context["gross_g"]
+    if read_id is not None and (not isinstance(read_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", read_id)):
+        raise ValueError("invalid station read identity")
+    if type(gross) not in (int, float) or not 20 <= gross <= 4500:
+        raise ValueError("invalid station gross weight")
+    for value in context["item"].values():
+        if value is None:
+            continue
+        if isinstance(value, str) and len(value) <= 1024 and "\x00" not in value:
+            continue
+        if type(value) in (int, float) and abs(value) <= 10**9 and math.isfinite(value):
+            continue
+        raise ValueError("invalid station follow-up item value")
+    if len(json.dumps(context, ensure_ascii=True, allow_nan=False)) > 8192:
+        raise ValueError("station follow-up context too large")
+
+
+def _effect_snapshot(spool):
+    """Only the committed business evidence needed by follow-up owners, not NFC or arbitrary extras."""
+    from .inventory.queries import prev_entry
+
+    if spool is None:
+        return None
+    filament = spool["filament"]
+    home, since = prev_entry(spool)
+    return {**{k: spool.get(k) for k in ("id", "registered", "remaining_weight", "initial_weight",
+                                        "spool_weight", "location", "archived")},
+            "home": home, "since": since, "filament_id": filament["id"],
+            "vendor": (filament.get("vendor") or {}).get("name"),
+            "name": filament.get("name"), "material": filament.get("material")}
 
 
 def _receipt_view(action_id, row):
@@ -520,7 +599,7 @@ class NativeInventory:
     """Semantic inventory operations on a dedicated, caller-owned connection."""
 
     def __init__(self, db, *, compat=False):
-        if db.in_transaction or db.execute("PRAGMA user_version").fetchone()[0] not in (1, RECEIPT_VERSION):
+        if db.in_transaction or db.execute("PRAGMA user_version").fetchone()[0] not in NATIVE_VERSIONS:
             raise ValueError("expected a migrated inventory database")
         db.execute("PRAGMA foreign_keys=ON")
         self.db = db
@@ -693,8 +772,56 @@ class NativeInventory:
         return self._get(kind, key)
 
     def _require_receipts(self):
-        if self.db.execute("PRAGMA user_version").fetchone() != (RECEIPT_VERSION,):
+        version, = self.db.execute("PRAGMA user_version").fetchone()
+        if version not in RECEIPT_VERSIONS:
             raise InventoryError("station receipts are not provisioned", status=503)
+        return version
+
+    def _require_effects(self):
+        if self._require_receipts() != EFFECTS_VERSION:
+            raise InventoryError("station effects are not provisioned", status=503)
+
+    def station_effects(self, authority, *, limit=50, after=0, kind=None, pending=False):
+        """Private, bounded effect inspection; authority comes from the selected native inventory."""
+        _receipt_digest(authority)
+        self._require_effects()
+        if type(limit) is not int or not 1 <= limit <= 50 or type(after) is not int or not 0 <= after < 2**63:
+            raise ValueError("invalid station effect page")
+        if kind is not None and kind not in EFFECT_KINDS:
+            raise ValueError("invalid station effect kind")
+        terms, params = ["r.authority=?", "e.seq>?"], [authority, after]
+        if kind is not None:
+            terms.append("e.kind=?")
+            params.append(kind)
+        if pending:
+            terms.append("e.state='pending'")
+        rows = self.db.execute(
+            "SELECT e.seq,e.device,e.action_id,e.kind,e.payload,e.state,r.spool_id "
+            "FROM station_action_effect e JOIN station_action_receipt r USING(device,action_id) "
+            "WHERE " + " AND ".join(terms) + " ORDER BY e.seq LIMIT ?", (*params, limit + 1)).fetchall()
+        page = rows[:limit]
+        return {"effects": [{"seq": seq, "device": device, "action_id": action, "kind": effect,
+                             "payload": json.loads(payload), "state": state, "spool_id": spool_id}
+                            for seq, device, action, effect, payload, state, spool_id in page],
+                "next": page[-1][0] if len(rows) > limit else None}
+
+    def acknowledge_profile_requests(self, authority, sequences):
+        """Acknowledge durable queue requests, not completion of the asynchronous profile build."""
+        _receipt_digest(authority)
+        if (not isinstance(sequences, list) or not 1 <= len(sequences) <= 50
+                or any(type(seq) is not int or not 1 <= seq < 2**63 for seq in sequences)
+                or len(set(sequences)) != len(sequences)):
+            raise ValueError("invalid station effect acknowledgement")
+        with self._write():
+            self._require_effects()
+            for seq in sequences:
+                row = self.db.execute(
+                    "SELECT e.kind,r.authority FROM station_action_effect e "
+                    "JOIN station_action_receipt r USING(device,action_id) WHERE e.seq=?", (seq,)).fetchone()
+                if row != ("profile_rebuild", authority):
+                    raise InventoryError("station effect identity changed", status=409)
+                self.db.execute("UPDATE station_action_effect SET state='done' WHERE seq=?", (seq,))
+        return {"queued": len(sequences)}
 
     def station_receipt(self, device, action_id, authority):
         """Recover a result only for its owner and the selected inventory generation."""
@@ -759,15 +886,19 @@ class NativeInventory:
             if owned:
                 self.db.rollback()
 
-    def station_create_receipt(self, device, action_id, authority, *, uid, expected_digest, plan, intent_digest):
+    def station_create_receipt(self, device, action_id, authority, *, uid, expected_digest, plan, intent_digest, context=None):
         """Create a reviewed spool, its catalog records, tag and receipt together."""
         uid = _station_uid(uid)
         _receipt_digest(expected_digest)
         _receipt_digest(intent_digest)
         _station_add_shape(plan)
-        fingerprint = station_snapshot_digest(["create", authority, uid, expected_digest, plan, intent_digest])
-        return self._station_action(device, action_id, authority, fingerprint,
-                                    lambda: self._apply_station_create(uid, expected_digest, plan))
+        parts = ["create", authority, uid, expected_digest, plan, intent_digest]
+        if context is not None:
+            _station_create_context(context)
+            parts.append(context)
+        return self._station_action(device, action_id, authority, station_snapshot_digest(parts),
+                                    lambda: self._apply_station_create(uid, expected_digest, plan),
+                                    kind="create", context=context)
 
     def _apply_station_create(self, uid, expected_digest, plan):
         from . import tags
@@ -804,7 +935,7 @@ class NativeInventory:
         if (tags.stored(created) != uid or created["remaining_weight"] != plan["spool"]["remaining_weight"]
                 or not 1 <= created["id"] <= 2**31 - 1):
             raise InventoryError("station creation changed during storage", status=409)
-        return "effects_pending", created["id"], "Spool saved and tagged; follow-up pending."
+        return "effects_pending", created["id"], "Spool saved and tagged; follow-up pending.", None, created
 
     def station_weight_receipt(self, device, action_id, authority, *, uid, spool_id,
                                expected_digest, remaining_g, intent_digest=None):
@@ -823,13 +954,14 @@ class NativeInventory:
             _receipt_digest(intent_digest)
         fingerprint = station_snapshot_digest([authority, uid, spool_id, expected_digest, float(remaining_g), intent_digest])
         return self._station_action(device, action_id, authority, fingerprint,
-                                    lambda: self._apply_station_weight(uid, spool_id, expected_digest, remaining_g))
+                                    lambda: self._apply_station_weight(uid, spool_id, expected_digest, remaining_g),
+                                    kind="weight")
 
-    def _station_action(self, device, action_id, authority, fingerprint, apply):
+    def _station_action(self, device, action_id, authority, fingerprint, apply, *, kind, context=None, weighed_return=False):
         key = _receipt_key(device, action_id)
         _receipt_digest(authority)
         with self._write():
-            self._require_receipts()
+            version = self._require_receipts()
             row = self.db.execute(
                 "SELECT request_sha256,outcome,spool_id,message FROM station_action_receipt "
                 "WHERE device=? AND action_id=?", key).fetchone()
@@ -837,9 +969,34 @@ class NativeInventory:
                 if row[0] != fingerprint:
                     raise InventoryError("station action payload changed", status=409)
                 return _receipt_view(action_id, row[1:])
+            if kind == "create" and (version == EFFECTS_VERSION) != (context is not None):
+                raise InventoryError("station effect context does not match the native schema", status=409)
             self._receipt_capacity()
-            outcome, sid, message = apply()
-            return self._insert_station_receipt(key, authority, fingerprint, outcome, sid, message)
+            applied = apply()
+            outcome, sid, message = applied[:3]
+            receipt = self._insert_station_receipt(key, authority, fingerprint, outcome, sid, message)
+            if version == EFFECTS_VERSION and outcome == "effects_pending":
+                self._insert_station_effects(key, kind, applied[3], applied[4], context, weighed_return)
+            return receipt
+
+    def _insert_station_effects(self, key, kind, before, after, context, weighed_return):
+        evidence = {"before": _effect_snapshot(before), "after": _effect_snapshot(after)}
+        if kind == "create":
+            effects = [("audit_added", evidence),
+                       ("intake_history", {**evidence, **context}),
+                       ("profile_lines", {"item": context["item"], "filament_id": evidence["after"]["filament_id"]}),
+                       ("profile_rebuild", {})]
+        elif kind == "weight":
+            effects = [("audit_weighed", evidence)]
+        else:
+            effects = ([("audit_weighed", evidence)] if weighed_return else []) + [
+                ("audit_returned", evidence), ("printer_return", evidence)]
+        for effect, payload in effects:
+            encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+            if len(encoded) > 16384:
+                raise ValueError("station effect evidence too large")
+            self.db.execute("INSERT INTO station_action_effect(device,action_id,kind,payload,state) VALUES (?,?,?,?,'pending')",
+                            (*key, effect, encoded))
 
     def _receipt_capacity(self):
         # Never evict receipts to make room: a device can still be recovering one.
@@ -891,7 +1048,8 @@ class NativeInventory:
                                                catalog_digest, plan, intent_digest])
         return self._station_action(device, action_id, authority, fingerprint,
                                     lambda: self._apply_station_return(uid, spool_id, expected_digest,
-                                                                       catalog_digest, plan))
+                                                                       catalog_digest, plan),
+                                    kind="return", weighed_return=remaining is not None)
 
     def _station_spool(self, uid, spool_id, expected_digest):
         # All reads and the write use the same BEGIN IMMEDIATE transaction.
@@ -931,7 +1089,7 @@ class NativeInventory:
         expected_weight = spool.get("remaining_weight") if remaining is None else remaining
         if checked_out(final) or final.get("location") != plan["location"] or final.get("remaining_weight") != expected_weight:
             raise InventoryError("reviewed return changed during storage", status=409)
-        return "effects_pending", spool_id, "Returned to storage; printer and audit follow-up pending."
+        return "effects_pending", spool_id, "Returned to storage; printer and audit follow-up pending.", spool, final
 
     def _apply_station_weight(self, uid, spool_id, expected_digest, remaining_g):
         from .inventory.queries import checked_out
@@ -944,7 +1102,7 @@ class NativeInventory:
         final = self._save("spool", {"remaining_weight": remaining_g}, spool_id)
         if final["remaining_weight"] != remaining_g:
             raise InventoryError("reviewed weight changed during storage", status=409)
-        return "effects_pending", spool_id, "Weight saved; follow-up pending."
+        return "effects_pending", spool_id, "Weight saved; follow-up pending.", spool, final
 
     def create_vendor(self, body):
         with self._write():

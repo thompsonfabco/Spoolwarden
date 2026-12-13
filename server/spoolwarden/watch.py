@@ -665,6 +665,7 @@ class Loop:
         self.rule_journal = None  # optional Hub-owned operational intent journal
         self.hardware_readers = None  # trusted module polling registry
         self.maintenance = None  # trusted periodic feature tasks
+        self.station_effects = None  # bounded native station follow-up processing
         self.production_health = None  # Optional health publisher on installations without printer families.
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -702,7 +703,8 @@ class Loop:
                  ("hardware", self._check_hardware),
                  ("production health", lambda: self.production_health() if self.production_health else None),
                  ("rules", lambda: self.rule_journal.poll() if self.rule_journal else None),
-                 ("maintenance", lambda: self.maintenance.tick() if self.maintenance else None)]
+                 ("maintenance", lambda: self.maintenance.tick() if self.maintenance else None),
+                 ("station effects", lambda: self.station_effects() if self.station_effects else None)]
         for name, step in steps:
             try:
                 step()

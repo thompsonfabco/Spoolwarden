@@ -28,7 +28,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
-                                 verify_snapshot)
+                                 verify_snapshot, EFFECTS_VERSION)
 from . import http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover, tags
 from .inventory_client import InventoryError
 from .spoolman import EXTRA_FIELDS, SpoolmanError
@@ -417,8 +417,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return JSONResponse({"version": version, "store": _store_identity(database)},
                                 headers={"Cache-Control": "no-store"})
         if method == "GET" and operation == ["station-actions"]:
-            inventory._require_receipts()
-            return JSONResponse({"version": 2, "store": _store_identity(database)},
+            version = inventory._require_receipts()
+            return JSONResponse({"version": version, "store": _store_identity(database)},
                                 headers={"Cache-Control": "no-store"})
         if method == "GET" and operation == ["station-actions", "catalog"]:
             store = _store_identity(database)
@@ -437,11 +437,13 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
         if method != "POST" or len(operation) != 3:
             raise InventoryError("unsupported station action operation", status=405)
-        if set(body) == {"authority", "store", "uid", "expected_digest", "plan", "intent_digest"}:
+        if set(body) in ({"authority", "store", "uid", "expected_digest", "plan", "intent_digest"},
+                         {"authority", "store", "uid", "expected_digest", "plan", "intent_digest", "context"}):
             if body["store"] != _store_identity(database):
                 raise InventoryError("inventory store changed", status=409)
             result = inventory.station_create_receipt(operation[1], operation[2], body["authority"], uid=body["uid"],
-                         expected_digest=body["expected_digest"], plan=body["plan"], intent_digest=body["intent_digest"])
+                         expected_digest=body["expected_digest"], plan=body["plan"], intent_digest=body["intent_digest"],
+                         context=body.get("context"))
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
         if set(body) == {"authority", "store", "uid", "spool_id", "expected_digest",
                          "catalog_digest", "plan", "intent_digest"}:
@@ -468,6 +470,30 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             remaining_g=body["remaining_g"], intent_digest=body["intent_digest"])
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
+    def station_effect(inventory, request, method, operation, body):
+        if request.client is None or request.client.host != "127.0.0.1" or "origin" in request.headers:
+            raise InventoryError("station effect access requires the local Hub", status=403)
+        if method == "GET" and operation == ["station-effects"]:
+            params = request.query_params
+            if (len(params.multi_items()) != len(params) or "authority" not in params
+                    or set(params) - {"authority", "limit", "after", "kind", "pending"}):
+                raise InventoryError("invalid station effect listing query", status=422)
+            limit, after = params.get("limit", "50"), params.get("after", "0")
+            pending = params.get("pending", "false")
+            if not re.fullmatch(r"[0-9]{1,2}", limit) or not re.fullmatch(r"[0-9]{1,19}", after) or pending not in ("true", "false"):
+                raise InventoryError("invalid station effect listing query", status=422)
+            result = inventory.station_effects(params["authority"], limit=int(limit), after=int(after),
+                                               kind=params.get("kind"), pending=pending == "true")
+        elif method == "POST" and operation == ["station-effects", "profile-queued"]:
+            if request.url.query or set(body) != {"authority", "store", "sequences"}:
+                raise InventoryError("invalid station effect acknowledgement", status=422)
+            if body["store"] != _store_identity(database):
+                raise InventoryError("inventory store changed", status=409)
+            result = inventory.acknowledge_profile_requests(body["authority"], body["sequences"])
+        else:
+            raise InventoryError("unsupported station effect operation", status=405)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
     def dispatch(request, body):
         if moonraker_only and not legacy:
             operation = ["spool", str(request.path_params["spool_id"])]
@@ -482,6 +508,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             inventory = NativeInventory(db)
             if operation[0] == "station-actions" and not moonraker_only and not legacy:
                 return station_action(inventory, request, method, operation, body)
+            if operation[0] == "station-effects" and not moonraker_only and not legacy:
+                return station_effect(inventory, request, method, operation, body)
             if operation[0] == "station-receipts" and len(operation) in (1, 3) and not moonraker_only and not legacy:
                 # The Hub's native client is loopback-only; neither a browser
                 # origin nor a compatibility listener may recover receipts.
@@ -878,12 +906,14 @@ def _check_meta(path):
     inventory_meta.open_meta(path).close()
 
 
-def upgrade_existing_receipts(database, expected_store):
+def upgrade_existing_receipts(database, expected_store, *, target=2):
     """Maintenance subprocess run as the inventory owner, under the parent's leases."""
     import os
     from . import safe_fs
-    from .inventory_database import upgrade_station_receipts
+    from .inventory_database import upgrade_station_receipts, upgrade_station_effects
 
+    if target not in (2, EFFECTS_VERSION):
+        raise ValueError("unsupported station migration")
     fd = safe_fs.open_read(database)
     try:
         st = os.fstat(fd)
@@ -895,8 +925,11 @@ def upgrade_existing_receipts(database, expected_store):
         with closing(sqlite3.connect(database.absolute().as_uri() + "?mode=rw", uri=True, timeout=10)) as db:
             if _store_identity(database) != expected_store:
                 raise ValueError("inventory store identity changed")
-            upgrade_station_receipts(db)
-            verify_snapshot(db, expected_version=2)
+            if target == EFFECTS_VERSION:
+                upgrade_station_effects(db)
+            else:
+                upgrade_station_receipts(db)
+            verify_snapshot(db, expected_version=target)
     finally:
         os.close(fd)
 
@@ -908,7 +941,9 @@ def main():
     parser.add_argument("database", type=Path, nargs="?")
     parser.add_argument("--init-empty", action="store_true",
                         help="create the empty store and meta file that are missing, then exit")
-    parser.add_argument("--upgrade-station-receipts", action="store_true", help=argparse.SUPPRESS)
+    upgrade = parser.add_mutually_exclusive_group()
+    upgrade.add_argument("--upgrade-station-receipts", action="store_true", help=argparse.SUPPRESS)
+    upgrade.add_argument("--upgrade-station-effects", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--expected-store", help=argparse.SUPPRESS)
     parser.add_argument("--db", type=Path, default=DEFAULT_DATABASE, help="the store for initialization or maintenance")
     parser.add_argument("--meta", type=Path, help="the meta file (default: beside the store)")
@@ -923,11 +958,12 @@ def main():
     parser.add_argument("--server-key", type=Path)
     parser.add_argument("--client-ca", type=Path, help="dedicated CA for authorized Moonraker clients")
     args = parser.parse_args()
-    if args.upgrade_station_receipts:
+    if args.upgrade_station_receipts or args.upgrade_station_effects:
         if args.init_empty or args.database is not None or not args.expected_store or not re.fullmatch(r"[0-9a-f]{64}", args.expected_store):
             parser.error("maintenance requires the reviewed store identity")
         try:
-            upgrade_existing_receipts(args.db, args.expected_store)
+            upgrade_existing_receipts(args.db, args.expected_store,
+                                      target=EFFECTS_VERSION if args.upgrade_station_effects else 2)
         except (ValueError, OSError, sqlite3.Error) as exc:
             print(f"station receipt migration failed: {type(exc).__name__}", file=sys.stderr)
             sys.exit(1)

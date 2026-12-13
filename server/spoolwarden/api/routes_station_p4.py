@@ -93,15 +93,15 @@ def lookup_target(client, uid):
         return station_flow.tag_info(client, uid)
     record = inventory.by_tag(client, uid)
     result = station_flow.tag_view(uid, record)
-    if (not isinstance(capability, dict) or capability.get("version") != 2
+    if (not isinstance(capability, dict) or capability.get("version") not in (2, 3)
             or not isinstance(capability.get("store"), str) or not DIGEST.fullmatch(capability["store"])
             or receipt_authority(client) != authority):
         return result
     if record is None:
-        result["weight_target"] = WeightTarget(authority, capability["store"], "", None)
+        result["weight_target"] = WeightTarget(authority, capability["store"], "", None, capability["version"])
     elif (not record.get("archived") and type(record.get("id")) is int and 1 <= record["id"] <= 2**31 - 1
           and getattr(record, "authority", None) == authority):
-        result["weight_target"] = WeightTarget(authority, capability["store"], station_snapshot_digest(record), dict(record))
+        result["weight_target"] = WeightTarget(authority, capability["store"], station_snapshot_digest(record), dict(record), capability["version"])
     return result
 
 
@@ -302,6 +302,8 @@ def submit_weight(client, job):
             body["plan"] = job.prepared.plan
             if job.prepared.kind == "create":
                 body["expected_digest"] = job.prepared.catalog_digest
+                if job.context is not None:
+                    body["context"] = job.context
             else:
                 body.update(spool_id=job.target.record["id"], expected_digest=job.target.expected_digest,
                             catalog_digest=job.prepared.catalog_digest)

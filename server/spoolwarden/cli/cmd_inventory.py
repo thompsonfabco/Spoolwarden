@@ -255,23 +255,39 @@ def _station_schema_status(client):
     from ..inventory_client import InventoryError
 
     value = client.get("station-actions/status")
-    if (not isinstance(value, dict) or type(value.get("version")) is not int or value["version"] not in (1, 2)
+    if (not isinstance(value, dict) or type(value.get("version")) is not int or value["version"] not in (1, 2, 3)
             or not isinstance(value.get("store"), str) or not DIGEST.fullmatch(value["store"])):
         raise InventoryError("native station schema status unavailable", status=503)
     return value
 
 
-def _migrate_station_store(path, store):
+def _run_station_schema_upgrade(path, store, flag):
     import subprocess
     import sys
 
     # The service account, not root, owns the SQLite database and its sidecars.
     subprocess.run(["runuser", "-u", inventory_migration.USER, "--", sys.executable, "-m",
-                    "spoolwarden.native_inventory_service", "--upgrade-station-receipts",
+                    "spoolwarden.native_inventory_service", flag,
                     "--db", str(path), "--expected-store", store], check=True, timeout=120)
 
 
+def _migrate_station_store(path, store):
+    _run_station_schema_upgrade(path, store, "--upgrade-station-receipts")
+
+
+def _migrate_station_effects(path, store):
+    _run_station_schema_upgrade(path, store, "--upgrade-station-effects")
+
+
 def enable_station_receipts(client):
+    return _enable_station_schema(client, target=2, migrate=_migrate_station_store)
+
+
+def enable_station_effects(client):
+    return _enable_station_schema(client, target=3, migrate=_migrate_station_effects)
+
+
+def _enable_station_schema(client, *, target, migrate):
     from .. import backup, inventory
     from ..backup.assurance import inspect_retained
     from ..backup.policy import native_db
@@ -282,8 +298,10 @@ def enable_station_receipts(client):
         if authority is None:
             raise Refused(503, "The selected inventory must be the local native service")
         status = _station_schema_status(client)
-        if status["version"] == 2:
-            return {"version": 2, "already_enabled": True}
+        if status["version"] >= target:
+            return {"version": status["version"], "already_enabled": True}
+        if target == 3 and status["version"] != 2:
+            raise Refused(409, "Enable station receipts before enabling station effects")
         archive = backup.create()
         assurance = inspect_retained(archive.name, drill=True)
         if (assurance.get("integrity") != "verified" or assurance.get("drill") != "isolated"
@@ -291,13 +309,13 @@ def enable_station_receipts(client):
             raise Refused(503, "Pre-migration backup verification failed; inventory unchanged")
         if receipt_authority(client) != authority or _station_schema_status(client) != status:
             raise Refused(409, "Inventory changed after backup; migration refused")
-        _migrate_station_store(native_db(), status["store"])
-        if receipt_authority(client) != authority or _station_schema_status(client) != {"version": 2, "store": status["store"]}:
+        migrate(native_db(), status["store"])
+        if receipt_authority(client) != authority or _station_schema_status(client) != {"version": target, "store": status["store"]}:
             raise Refused(503, "Migration outcome unresolved; retain the verified backup")
-        return {"version": 2, "already_enabled": False, "backup": archive.name}
+        return {"version": target, "already_enabled": False, "backup": archive.name}
 
 
-def cmd_station_enable(yes: bool) -> int:
+def cmd_station_enable(yes: bool, *, effects=False) -> int:
     import subprocess
     from .. import backup, work_admission
     from ..inventory_client import InventoryError
@@ -308,22 +326,46 @@ def cmd_station_enable(yes: bool) -> int:
     if demo.is_on():
         output.error("Station receipt migration is unavailable in demo mode.")
         return output.FAILED
+    feature = "effects" if effects else "receipts"
     if (rc := output.confirm(
-            "Enable native station receipts? A verified backup is retained first. Older releases cannot open "
+            f"Enable native station {feature}? A verified backup is retained first. Older releases cannot open "
             "the upgraded database. Stop printing before continuing. Type upgrade to proceed:",
-            yes=yes, doing="enabling station receipts", word="upgrade",
-            rerun="sudo spoolwarden inventory enable-station-receipts --yes")) is not None:
+            yes=yes, doing=f"enabling station {feature}", word="upgrade",
+            rerun=f"sudo spoolwarden inventory enable-station-{feature} --yes")) is not None:
         return rc
     try:
-        result = enable_station_receipts(_client())
+        result = (enable_station_effects if effects else enable_station_receipts)(_client())
     except (Refused, InventoryError, backup.BackupError, work_admission.WorkBusy, OSError, ValueError,
             subprocess.SubprocessError) as exc:
         output.error(f"Station receipt migration not confirmed: {type(exc).__name__}. Check the inventory and retained backups.")
         return output.FAILED
-    context._hub_audit("native station receipt schema enabled")
+    context._hub_audit(f"native station {feature} schema enabled")
     output.emit(result)
-    output.result("Native station receipts are enabled." if result["already_enabled"] else
-                  f"Native station receipts enabled; verified backup: {result['backup']}")
+    output.result(f"Native station {feature} are enabled." if result["already_enabled"] else
+                  f"Native station {feature} enabled; verified backup: {result['backup']}")
+    return 0
+
+
+def cmd_station_effects(limit: int, after: int) -> int:
+    from ..station_effects import effect_page
+    from ..station_p4 import Refused
+
+    if not context._require_root():
+        return output.NEEDS_SUDO
+    try:
+        page = effect_page(_client(), limit=limit, after=after)
+    except (Refused, ValueError, OSError) as exc:
+        output.error(str(exc))
+        return output.FAILED
+    # Do not dump stored label evidence into console logs.
+    rows = [{k: row[k] for k in ("seq", "device", "action_id", "kind", "state", "spool_id")} for row in page["effects"]]
+    output.emit({"effects": rows, "next": page["next"]})
+    for row in rows:
+        output.out(f"{row['seq']}  {row['device']}/{row['action_id']}  spool #{row['spool_id']}  {row['kind']}  {row['state']}")
+    if not rows:
+        output.out("No station effects on this page.")
+    if page["next"] is not None:
+        output.note(f"Next page: sudo spoolwarden inventory station-effects --after {page['next']}")
     return 0
 
 
@@ -416,6 +458,12 @@ COMMANDS: tuple[CommandSpec, ...] = (   # the inventory commands this module reg
     CommandSpec(path=("inventory", "report"), help="the newest import report", handler=lambda _a, **_kw: cmd_report()),
     CommandSpec(path=("inventory", "enable-station-receipts"), help="enable station receipts after a verified backup (root)",
                 args=(YES,), requires_root=True, handler=lambda a, **_kw: cmd_station_enable(a.yes)),
+    CommandSpec(path=("inventory", "enable-station-effects"), help="enable durable station effects after a verified backup (root)",
+                args=(YES,), requires_root=True, handler=lambda a, **_kw: cmd_station_enable(a.yes, effects=True)),
+    CommandSpec(path=("inventory", "station-effects"), help="list recorded station effect states (root)",
+                args=(ArgSpec(("--limit",), {"type": int, "default": 50, "help": "page size (1-50)"}),
+                      ArgSpec(("--after",), {"type": int, "default": 0, "help": "previous effect sequence"})),
+                requires_root=True, handler=lambda a, **_kw: cmd_station_effects(a.limit, a.after)),
     CommandSpec(path=("inventory", "station-pending"), help="list durable station receipts with pending follow-up (root)",
                 args=(ArgSpec(("--limit",), {"type": int, "default": 50, "help": "page size (1-100)"}),
                       ArgSpec(("--after",), {"help": "the previous page's device/action cursor"})),

@@ -191,6 +191,8 @@ def event_parts(sm, manager=None, klipper=None, mapper=None, *, ctx=None):
         loop.hardware_readers = ctx.hardware_readers
         loop.rule_journal = ctx.rule_journal
         loop.maintenance = MaintenanceLoop()
+        from .station_effects import queue_profile_rebuilds
+        loop.station_effects = lambda: queue_profile_rebuilds(sm)
     return watcher, loop
 
 
