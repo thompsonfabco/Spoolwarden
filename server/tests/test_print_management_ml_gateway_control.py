@@ -83,3 +83,50 @@ def test_x0026_a_gateway_command_built_from_the_status_read_passes_the_send_admi
             circuit if action == "resume" else None, 1 if action == "resume" else None,
         )
     assert admission["state"] == "send_admitted", admission
+
+
+@pytest.mark.parametrize(("action", "state"), [("pause", "running"), ("resume", "paused")])
+def test_x0026_a_bound_service_account_command_through_the_route_passes_the_send_admission(pg_store, pg_role_conn, action,
+                                                                                           state):
+    """The gateway command route's own code (body check, binding, client policy, scoped write as the service account)
+    with the status the service account reads: the command reaches the send admission. The HTTP layer in front of it
+    (token middleware, body read) is not part of this test."""
+    from datetime import datetime, timedelta, timezone
+
+    from spoolwarden.plugins.print_management.companion.auth import PrincipalProof
+    from test_print_management_dispatch import _CONFIG_DIGEST, _record_run_observation, _seed_dispatch_station
+
+    db, root = pg_role_conn("sw_owner", autocommit=True), pg_role_conn("postgres", autocommit=True)
+    uid, _operator, _viewer, _foreign, _, attempt, printer, circuit, _, epoch = _seed_dispatch_station(
+        db, pg_store, initial_phase=state,
+    )
+    endpoint = _bind_gateway_endpoint(db, root, uid, printer)
+    sa_id, token = f"sa_ml{uuid4().hex[:12]}", hashlib.sha256(uuid4().bytes).digest()  # the client-side token hash
+    db.execute("INSERT INTO identity.service_account(id, owner_id, name, role_id, token_hash, active, expires_at, created_by) "
+               "VALUES(%s, %s, %s, 'administrator', %s, true, %s, %s)",
+               (sa_id, uid, sa_id, hashlib.sha256(token).digest(), datetime.now(timezone.utc) + timedelta(days=1), uid))
+    with pg_store["helper"].write.helper() as tx:
+        bound = production_gateway_clients.upsert_binding(
+            tx, service_account_id=sa_id, owner_id=uid, client_kind="native_slicer", allowed_endpoints=(endpoint,),
+            allowed_projects=("",), allowed_operations=("status", "control"), require_mtls=False)
+    assert bound["outcome"] == "ok", bound
+    _record_run_observation(db, pg_store, attempt, printer, phase=state)
+    with pg_store["service"].read.service_account(token, "127.0.0.1", consistency="fresh") as (tx, _):
+        block = production_gateway_status.status_context(tx, endpoint)["attempt"]
+    assert block is not None and block["observation_id"], block
+
+    body = {"action": action, "attempt_id": block["attempt_id"], "attempt_revision": block["attempt_revision"],
+            "operation_key": str(uuid4()), "observation_id": block["observation_id"]}
+    if action == "resume":
+        body.update(confirm_intervention=True, circuit_id=str(circuit), circuit_revision=1)
+    principal = PrincipalProof(token, "service_account", sa_id, uid, "127.0.0.1", False)
+    status, res = commands.dispatch_gateway_command(principal, endpoint, commands.validate_command_payload(body),
+                                                    epoch_fn=lambda: str(epoch))
+    assert status == 202, res
+    with pg_store["service"].write.task("production_dispatch") as tx:
+        lease = production_dispatch.claim(tx, res["command_id"], "ml-worker", epoch)
+        admission = production_dispatch.admit_send(
+            tx, res["command_id"], lease["lease_generation"], "ml-worker", epoch, _CONFIG_DIGEST,
+            circuit if action == "resume" else None, 1 if action == "resume" else None,
+        )
+    assert admission["state"] == "send_admitted", admission
