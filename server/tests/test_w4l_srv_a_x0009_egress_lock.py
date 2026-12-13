@@ -55,12 +55,15 @@ def test_x0009_egress_keeps_a_save_committed_while_it_waited(pg_helper_env, monk
     assert stored["sessions"]["client_abs_s"] == 1234          # the other save is not overwritten
 
 
-def test_x0009_egress_proxy_is_root_only(pg_helper_env, monkeypatch, capsys):
-    """Its save opens the helper's database role, which only root may use: without root it asks for sudo and saves
-    nothing (as `enterprise devices`)."""
-    monkeypatch.setattr(apply, "refresh_enterprise_egress", lambda: False)
+def test_x0009_egress_proxy_is_root_only(monkeypatch, capsys):
+    """Its save opens the helper's database role, which only root may use: without root it asks for sudo before it
+    reads or saves the policy or rewrites the egress (as `enterprise devices`)."""
+    def must_not_run(*a, **kw):
+        raise AssertionError("the policy or the egress was touched without root")
+    monkeypatch.setattr(apply, "refresh_enterprise_egress", must_not_run)
+    monkeypatch.setattr(policy, "load_policy", must_not_run)
+    monkeypatch.setattr(policy, "save_policy", must_not_run)
     monkeypatch.setattr(cli.context, "_is_root", lambda: False)
-    before = _stored(pg_helper_env)
+    monkeypatch.setattr(cli.context, "_invoked", [])                  # what an earlier test's main() left would name its command
     rc = enterprise_ops._enterprise_egress(types.SimpleNamespace(proxy=PROXY, no_proxy=False), policy)
-    assert rc != 0 and "sudo spoolwarden enterprise egress" in capsys.readouterr().err
-    assert _stored(pg_helper_env) == before
+    assert rc == 3 and "sudo spoolwarden enterprise egress" in capsys.readouterr().err
