@@ -144,6 +144,8 @@ def _read_all(p: Path) -> dict[str, dict]:
                 continue
             try:
                 val = _clean_value(spec, s_el.get("value"))
+                if sid == "hub_ip":     # one an older Hub saved before the check is not served: the reader keeps its own
+                    val = _hub_ip(val)
             except ReaderConfigError:
                 continue
             if val != spec["value"]:
@@ -222,7 +224,7 @@ def update(tid: str, values: dict, path: Path | None = None) -> list[dict]:
         if spec is None:
             raise ReaderConfigError(f"{str(k)[:40]}: no such setting")
         cleaned[k] = _clean_value(spec, v)
-    if "hub_ip" in cleaned:     # checked on save only: a value an older Hub saved is still read as it is
+    if "hub_ip" in cleaned:     # checked on save with a field error, and on read (_read_all)
         cleaned["hub_ip"] = _hub_ip(cleaned["hub_ip"])
     p = Path(path) if path is not None else _default_path()
     with _lock:

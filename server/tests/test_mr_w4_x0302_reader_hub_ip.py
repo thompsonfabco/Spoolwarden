@@ -3,8 +3,8 @@
 The reader's firmware reads the override as an IPv4 address only (`reader/lib/reader_core/src/hub_address.cpp`
 `isIpv4`) and a remote value shadows the address set at USB setup (`reader/src/hub_client.cpp`), so a host name saved
 on the Hub was dropped silently and the reader lost its fallback address. A save now refuses anything else, naming the
-field; what the firmware takes (empty, or four numbers 0-255) is kept as before, and a value saved by an older Hub is
-still read as it is."""
+field; what the firmware takes (empty, or four numbers 0-255) is kept as before. A value an older Hub saved before the
+check is not served either: the reader gets no override and keeps the address set at USB setup."""
 from __future__ import annotations
 
 import pytest
@@ -38,17 +38,29 @@ def test_an_ipv4_address_or_nothing_is_saved_as_before(tmp_path, good, stored):
     assert reader_config.effective(TID, path=p)["hub_ip"] == stored
 
 
-def test_a_value_an_older_hub_saved_is_still_read(tmp_path):
-    p = tmp_path / "reader-config.xml"
+def _older_hub_file(p, value):
     p.write_text('<?xml version="1.0" encoding="utf-8"?>\n<reader-config version="1"><reader id="r1" config-version="3" '
-                 'ota-now="0" reboot-now="0"><setting id="hub_ip" value="hub.local" /></reader></reader-config>',
+                 f'ota-now="0" reboot-now="0"><setting id="hub_ip" value="{value}" /></reader></reader-config>',
                  encoding="utf-8")
-    assert reader_config.effective(TID, path=p)["hub_ip"] == "hub.local"
-    # another setting saves without touching it; clearing it is allowed
-    reader_config.update(TID, {"dim_after_s": 90}, path=p)
-    assert reader_config.effective(TID, path=p)["hub_ip"] == "hub.local"
-    reader_config.update(TID, {"hub_ip": ""}, path=p)
+
+
+@pytest.mark.parametrize("bad", ["hub.local", "fe80::1", "192.168.1.256"])
+def test_a_value_an_older_hub_saved_is_not_served(tmp_path, bad):
+    p = tmp_path / "reader-config.xml"
+    _older_hub_file(p, bad)
     assert reader_config.effective(TID, path=p)["hub_ip"] == ""
+    assert {s["id"]: s["value"] for s in reader_config.listing(TID, path=p)}["hub_ip"] == ""
+    # another setting saves and the value is gone for good; setting an address is allowed
+    reader_config.update(TID, {"dim_after_s": 90}, path=p)
+    assert "hub_ip" not in p.read_text(encoding="utf-8")
+    reader_config.update(TID, {"hub_ip": "192.168.1.20"}, path=p)
+    assert reader_config.effective(TID, path=p)["hub_ip"] == "192.168.1.20"
+
+
+def test_an_ipv4_address_an_older_hub_saved_is_served_as_before(tmp_path):
+    p = tmp_path / "reader-config.xml"
+    _older_hub_file(p, "10.0.0.5")
+    assert reader_config.effective(TID, path=p)["hub_ip"] == "10.0.0.5"
 
 
 def test_the_devices_page_gets_a_field_error(tmp_path, monkeypatch):
