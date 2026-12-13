@@ -1,6 +1,6 @@
 """MR-AT-X0222: the Features drawer names what a switch takes along by the features' plain names, not their internal keys
-(RTA-X0222). Real Hub page and routes (the Hub's own preview answer, whose sentence names the keys); nothing is armed.
-Client part only: the Hub's sentence (modules.change_note) still names keys for the CLI, where they are the command words."""
+(RTA-X0222). Real Hub page and routes (the Hub's own preview answer); nothing is armed. The page builds its own
+sentence; the Hub's (modules.change_note, for the CLI) gives each plain name with its key, the command word."""
 from __future__ import annotations
 
 from test_hub_page_audit import hub_app  # noqa: F401

@@ -1021,7 +1021,7 @@ def _pc_pairing_probe(request: Request) -> bool:
 
 
 # the 401 message on a PC Sync route asked without a token (RTA-X0215)
-_PC_UNPAIRED = ("pair this PC with the Hub first (missing or revoked token): get a PC pairing link on the Hub "
+_PC_UNPAIRED = ("pair this PC with the Hub first (no token was sent): get a PC pairing link on the Hub "
                 "(sudo spoolwarden pair --slicer-sync) and run spoolwarden-sync pair")
 
 
