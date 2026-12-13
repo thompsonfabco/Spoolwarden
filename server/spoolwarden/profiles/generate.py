@@ -169,15 +169,13 @@ def unsafe_names_problem(line_id: str, names, app: str = "") -> str:
 
 
 def unsafe_why(name: str) -> str:
-    """Which rule of safe_name `name` breaks, in words (the first one found)."""
-    if len(name) + len(".json") > MAX_FILE_NAME:
-        return f"longer than {MAX_FILE_NAME} characters with .json"
+    """Every rule of safe_name `name` breaks, in words."""
     bad = _BAD_CHARS.search(name)
-    if bad:
-        return f"a character the PC cannot use: {bad.group()!r}"
-    if not name or name.startswith(".") or name[0] == " " or name[-1] in " .":
-        return "starts with a dot or space, or ends with one"
-    return "a name Windows keeps for a device"
+    why = [f"longer than {MAX_FILE_NAME} characters with .json" if len(name) + len(".json") > MAX_FILE_NAME else "",
+           f"a character the PC cannot use: {bad.group()!r}" if bad else "",
+           "starts with a dot or space, or ends with one"
+           if not name or name.startswith(".") or name[0] == " " or name[-1] in " ." else ""]
+    return ", ".join(w for w in why if w) or "a name Windows keeps for a device"
 
 
 def preset_name(line: Line, printer: str, nozzle: str) -> str:

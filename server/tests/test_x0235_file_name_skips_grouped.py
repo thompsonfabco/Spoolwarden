@@ -47,5 +47,10 @@ def test_the_count_is_the_number_skipped(tmp_path):
 
 
 def test_the_rule_is_named_when_a_character_is_the_cause():
-    p = G.unsafe_names_problem("l1", {"A" * 90 + ":" + "B" * 30})   # the bad character falls in the shortened part
+    p = G.unsafe_names_problem("l1", {"A" * 90 + ":" + "B" * 30})   # the bad character falls in the cut part
     assert "':'" in p and "a character the PC cannot use" in p
+
+
+def test_every_rule_a_name_breaks_is_named():
+    p = G.unsafe_names_problem("l1", {"A" * 250 + ":"})        # too long and a bad character
+    assert f"longer than {G.MAX_FILE_NAME} characters" in p and "':'" in p
