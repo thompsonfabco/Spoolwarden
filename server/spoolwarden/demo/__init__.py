@@ -202,10 +202,19 @@ def state() -> dict:
     return {"demo": is_on()}
 
 
-def available(on) -> bool:
-    """Whether `start()` can switch the demo on with the modules `on`: this version mounts it (`MOUNTABLE`) and
-    Enterprise is off (`DisabledInEnterprise`). The page's `demo_available`: no demo button where it would be refused."""
-    return bool(MOUNTABLE) and "enterprise" not in on
+def available(on, *, page_route: bool, spoolman=None, registry_load=None) -> bool:
+    """The page's `demo_available`: "Try the demo" would work from the setup page now. Its route (`POST
+    /setup/api/demo`) is mounted (`page_route`), this version can mount the demo (`MOUNTABLE`), Enterprise is off
+    (`DisabledInEnterprise`) and the Hub is empty (`NotEmpty`; one that cannot tell counts as not empty), or the demo
+    is on already. The emptiness read (Spoolman, printers) is made only when the rest holds."""
+    if not (page_route and MOUNTABLE) or "enterprise" in on:
+        return False
+    if is_on():
+        return True
+    try:
+        return real_data(spoolman, registry_load) is None
+    except CannotTell:
+        return False
 
 
 def _now(now: datetime | None) -> str:

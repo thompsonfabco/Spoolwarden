@@ -123,6 +123,7 @@ class SetupPage:
         self.inventory_client = self.spoolman = spoolman
         self.camera_hub = camera_hub
         self.history = {"exports": [], "event_undo": False, "activity": False, "report": False}
+        self.demo_route = False     # whether routes() mounts the page's demo switch (POST /setup/api/demo), RTA-X0168
         self.families = frozenset(families if families is not None else ({"bambu"} if printers is not None else ()))
         if printers is None:
             self.families = frozenset()
@@ -180,6 +181,7 @@ class SetupPage:
             "activity": any(p == "/activity" and m == "GET" for p, _, m in table),
             "report": {"/report", "/report/download"} <= {p for p, _, m in table if m == "POST"},
         }
+        self.demo_route = any(p == "/demo" and m == "POST" for p, _, m in table)
         existing_keys = {("/setup/api" + p, str(m).upper()) for p, _, m in table}
         existing_keys.add(("/setup/api/plugins/manifest", "GET"))
         extra_plugin_routes = plugin_hub_routes(self, existing_keys=existing_keys)
@@ -1026,7 +1028,7 @@ class SetupPage:
             "backup": {"last": backup_last},
             "cloud_reads": {"used": cli._reads_today(), "limit": cfg["reads_per_day"]} if inventory_visible else {"used": 0, "limit": 0},
             **demo.state(),
-            "demo_available": demo.available(on),
+            "demo_available": demo.available(on, page_route=self.demo_route, spoolman=self.inventory_client),
         }
 
     def _device_rows(self, cfg: dict) -> list[dict]:
