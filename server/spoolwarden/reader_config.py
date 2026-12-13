@@ -32,8 +32,8 @@ class ReaderConfigError(ValueError):
         self.field = field  # setting to mark invalid in the setup page
 
 
-_SPECS: tuple[dict, ...] = (
-    {"id": "default_printer", "label": "Default printer", "kind": "text", "value": "", "max_len": 32},
+_SPECS: tuple[dict, ...] = (  # every reader setting: id, label, kind, default value and its limits
+    {"id": "default_printer", "label": "Default printer", "kind": "text", "value": "", "max_len": 64},
     {"id": "buzzer_enabled", "label": "Buzzer enabled", "kind": "switch", "value": True},
     {"id": "buzzer_low", "label": "Low-volume buzzer", "kind": "switch", "value": False},
     {"id": "auto_ota", "label": "Automatic firmware updates", "kind": "switch", "value": True},
