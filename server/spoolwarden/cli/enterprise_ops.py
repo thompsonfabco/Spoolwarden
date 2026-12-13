@@ -95,6 +95,7 @@ def _enterprise_db_reachable() -> bool:
 
 
 def _enterprise_devices(args) -> int:
+    from ..enterprise.store.repos import policy as policy_repo
     from ..enterprise import policy, rbac
     from ..enterprise.store import get as get_store
 
@@ -120,6 +121,7 @@ def _enterprise_devices(args) -> int:
         parsed_changes.append((kind, role))
     try:
         with get_store("helper").write.helper() as tx:
+            policy_repo.lock_saves(tx)       # before the read this save builds on (RTA-X0009)
             pol = policy.load_policy(tx=tx, apply_break_glass=False)
             for kind, role in parsed_changes:
                 if rbac.get_role(role, tx=tx) is None:

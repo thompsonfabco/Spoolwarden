@@ -128,6 +128,20 @@ def history(tx: Tx, *, limit: int = 50) -> list[PolicyDocumentRecord]:
     return [_row_to_policy(r) for r in tx.cur.fetchall()]
 
 
+# The key of the transaction-level advisory lock every policy save takes before it reads the version it builds on (one
+# fixed key for all of them: "policy save"). It ends with the transaction (commit or rollback), so it needs no
+# privilege beyond pg_advisory_xact_lock(bigint), which sw_helper_w and sw_owner hold (bootstrap.sql), and is never
+# a hard lock (RTA-X0009).
+POLICY_SAVE_LOCK = "sw.policy_save"
+
+
+def lock_saves(tx: Tx) -> None:
+    """Take the policy save lock for this transaction: a second save waits here until the first one has committed or
+    rolled back, then reads the version that one stored. Taken again in the same transaction it is a no-op wait.
+    Handle: HW."""
+    tx.cur.execute("SELECT pg_catalog.pg_advisory_xact_lock(hashtextextended(%s, 0))", (POLICY_SAVE_LOCK,))
+
+
 def append_version(
     tx: Tx,
     *,
@@ -142,7 +156,9 @@ def append_version(
     actor_name: str,
     reason: str,
 ) -> int:
-    """Append a new immutable policy document version and its derived tables in one tx. Handle: HW."""
+    """Append a new immutable policy document version and its derived tables in one tx. Handle: HW. Takes the policy
+    save lock (a writer that did not take it before its read still cannot append past one that compares)."""
+    lock_saves(tx)
     return _insert_version(
         tx.cur,
         document=document,

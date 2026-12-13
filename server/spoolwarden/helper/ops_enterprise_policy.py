@@ -354,6 +354,9 @@ def _enterprise_policy_set(req: dict) -> dict:
     actor = _caller_actor()
     actor_type = "user" if actor.get("type") == "user" else "cli"
     with _stale_form_answer(updates, actor), _helper_write_tx() as tx:
+        # the policy save lock first, before any read: the version compared below and the policy merged over are
+        # what this save stores over, with or without an active built-in administrator to lock (RTA-X0009)
+        _repos().policy.lock_saves(tx)
         _repos().users.lock_active_builtin_admins(tx)
         locked_users = [_user_rec_dict(u) for u in _repos().users.list_users(tx, include_inactive=False)]
         locked_cur = _pg_load_policy(tx)

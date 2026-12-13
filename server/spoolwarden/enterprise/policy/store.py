@@ -202,6 +202,7 @@ def save_policy(
     typed_cols, source_settings, group_rules, device_roles = _extract_pg_rows(pol)
 
     def _run(wtx: Any) -> dict:
+        policy_repo.lock_saves(wtx)     # RTA-X0009: before the stored version is read below and appended to
         if break_glass.is_active():
             stored = policy_repo.current(wtx)
             stored_on = set(stored.toggles_on) if stored is not None else set()

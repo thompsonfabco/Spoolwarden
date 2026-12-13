@@ -808,6 +808,7 @@ def _cmd_policy_set(
     from . import policy, users
     from .auth import helper_client
     from .store import get as get_store
+    from .store.repos import policy as policy_repo
     from .store.errors import ConstraintViolation, StoreError
 
     setting = args.setting
@@ -826,6 +827,7 @@ def _cmd_policy_set(
         try:
             helper_client.require_root("setting the Enterprise policy")     # the helper's role is root's only
             with get_store("helper").write.helper() as tx:
+                policy_repo.lock_saves(tx)   # before the read this save builds on (RTA-X0009)
                 # the stored policy: break-glass's overlay (login and RBAC off) is never saved as the policy
                 pol = policy.load_policy(tx=tx, apply_break_glass=False)
                 current_toggles = dict(pol.get("toggles") or {})
