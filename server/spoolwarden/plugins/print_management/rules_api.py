@@ -23,24 +23,35 @@ def _assignment_enabled() -> bool:
         raise
 
 
-class _StaleRevision(Exception):
-    """A publish whose draft has a lower revision number than the revision of the same rule (same logical id) that is
-    published now: its transaction is rolled back (RTA-X0028). Not refused, because a draft records no base revision:
-    a draft numbered above the published revision but made from an older one, and a draft older than a revision that
-    was published and has since been superseded by another rule."""
+def _stale_draft(tx, rule_id, expected_rev):
+    """Whether the draft about to be published is numbered below the revision of the same rule (same logical id) that
+    is published now (RTA-X0028). Not refused, because a draft records no base revision: a draft numbered above the
+    published revision but made from an older one, and a draft older than a revision that was published and has since
+    been superseded by another rule.
 
-
-def _published_later(published):
-    """Whether the rule's currently published revision is newer than the one just published. Read after the publish
-    statement in a separate transaction under the Hub's own dispatch task, so a publish committed meanwhile is seen and
-    the caller needs no right beyond publishing; that read holds published revisions only (ids, numbers, digests),
-    never definitions, and nothing of it reaches the caller."""
-    with store.get("service").write.task("production_dispatch") as ttx:
-        snap = production_assignment.recompute_policy_snapshot(ttx)
+    Read in the publishing transaction, on its own connection, right before the publish statement: the draft through
+    the publish right, the published revisions (ids, numbers, digests, no definitions) under the Hub's own dispatch
+    task inside a savepoint that is rolled back, which restores the caller's context. The caller needs no right beyond
+    publishing and gets nothing of what was read. A newer revision committed between this read and the publish
+    statement is not seen."""
+    draft = production_assignment.rule_get(tx, rule_id, "publish")
+    if (draft.get("outcome") != "ok" or draft["rule_set"]["status"] != "draft"
+            or int(draft["rule_set"]["revision"]) != expected_rev):
+        return False   # the publish statement answers not found, denied or conflict itself
+    logical, revision = str(draft["rule_set"]["logical_id"]), int(draft["rule_set"]["revision"])
+    tx.cur.execute("SAVEPOINT sw_rule_stale")
+    try:
+        tx.cur.execute("SELECT ctx.begin_task('production_dispatch')")
+        if tx.cur.fetchone()[0] is not True:
+            raise store.StoreError("published rules unreadable")
+        snap = production_assignment.recompute_policy_snapshot(tx)
+    finally:
+        tx.cur.execute("ROLLBACK TO SAVEPOINT sw_rule_stale")
+        tx.cur.execute("RELEASE SAVEPOINT sw_rule_stale")
     if not isinstance(snap, dict) or snap.get("outcome") != "ok":
         raise store.StoreError("published rules unreadable")
-    return any(str(r.get("logical_id")) == str(published["logical_id"])
-               and int(r.get("revision") or 0) > int(published["revision"]) for r in snap.get("rules") or [])
+    return any(str(r.get("logical_id")) == logical and int(r.get("revision") or 0) > revision
+               for r in snap.get("rules") or [])
 
 
 def _run(request, proof, body):
@@ -64,16 +75,12 @@ def _run(request, proof, body):
         _fields(body, {"expected_revision"})
         rule_id = _uuid(request.path_params["id"])
         expected_rev = _int(body["expected_revision"], 1, 2**63 - 1)
-        try:
-            with store.get("service").write.user(proof[0], expected_user_id=proof[1]) as (tx, user):
-                if not user or user.user_id != proof[1]:
-                    raise store.PermissionDenied("session unavailable")
-                res = production_assignment.rule_publish(tx, rule_id, expected_rev)
-                if res.get("outcome") == "ok" and _published_later(res):
-                    raise _StaleRevision   # rolls the publish back
-                return _result(res)
-        except _StaleRevision:
-            return _reply({"error": "stale_revision"}, 409)
+        with store.get("service").write.user(proof[0], expected_user_id=proof[1]) as (tx, user):
+            if not user or user.user_id != proof[1]:
+                raise store.PermissionDenied("session unavailable")
+            if _stale_draft(tx, rule_id, expected_rev):
+                return _reply({"error": "stale_revision"}, 409)
+            return _result(production_assignment.rule_publish(tx, rule_id, expected_rev))
 
     if path.endswith("/simulate"):
         if request.query_params:

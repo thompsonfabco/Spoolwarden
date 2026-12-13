@@ -1,4 +1,5 @@
-"""Publishing a rule built on an older revision than one already published is refused (RTA-X0028)."""
+"""Publishing a rule draft numbered below the rule's currently published revision is refused; what is not refused is
+pinned; the check takes no second database connection (RTA-X0028)."""
 from __future__ import annotations
 
 from uuid import uuid4
@@ -167,3 +168,25 @@ def test_x0028_the_check_reads_no_rule_list(pg_store, pg_role_conn, tmp_path, mo
         assert _publish(client, headers, newer).status_code == 200
         assert _publish(client, headers, older).status_code == 409
         assert _published(owner, uid) == [(logical, 3)]
+
+
+def test_x0028_a_publish_needs_no_second_write_connection(pg_store, pg_role_conn, tmp_path, monkeypatch):
+    """With three other service writes open, one write connection is left: the publish and its check run on it and
+    succeed as on a Hub without the check."""
+    import contextlib
+    import time
+
+    from starlette.testclient import TestClient
+
+    owner, uid, headers, app = _rules_app(pg_role_conn, tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        draft = _draft(client, headers, uid)
+        with contextlib.ExitStack() as held:
+            for _ in range(3):
+                held.enter_context(pg_store["service"].write.task("production_dispatch"))
+            started = time.monotonic()
+            res = _publish(client, headers, draft)
+            took = time.monotonic() - started
+        assert res.status_code == 200, res.text
+        assert took < 1.5, took
+        assert _published(owner, uid) == [(draft["logical_id"], 1)]
