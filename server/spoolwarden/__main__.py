@@ -191,8 +191,15 @@ def event_parts(sm, manager=None, klipper=None, mapper=None, *, ctx=None):
         loop.hardware_readers = ctx.hardware_readers
         loop.rule_journal = ctx.rule_journal
         loop.maintenance = MaintenanceLoop()
-        from .station_effects import queue_profile_rebuilds
-        loop.station_effects = lambda: queue_profile_rebuilds(sm)
+        from .station_effects import queue_profile_rebuilds, reconcile_profile_lines
+        profile_cursor = 0
+
+        def process_station_effects():
+            nonlocal profile_cursor
+            _, profile_cursor = reconcile_profile_lines(sm, after=profile_cursor)
+            queue_profile_rebuilds(sm)
+
+        loop.station_effects = process_station_effects
     return watcher, loop
 
 

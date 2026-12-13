@@ -807,6 +807,13 @@ class NativeInventory:
 
     def acknowledge_profile_requests(self, authority, sequences):
         """Acknowledge durable queue requests, not completion of the asynchronous profile build."""
+        return {"queued": self._acknowledge_station_effects(authority, sequences, "profile_rebuild")}
+
+    def acknowledge_profile_lines(self, authority, sequences):
+        """Acknowledge persisted line reconciliation and its follow-up rebuild request."""
+        return {"reconciled": self._acknowledge_station_effects(authority, sequences, "profile_lines")}
+
+    def _acknowledge_station_effects(self, authority, sequences, kind):
         _receipt_digest(authority)
         if (not isinstance(sequences, list) or not 1 <= len(sequences) <= 50
                 or any(type(seq) is not int or not 1 <= seq < 2**63 for seq in sequences)
@@ -818,10 +825,10 @@ class NativeInventory:
                 row = self.db.execute(
                     "SELECT e.kind,r.authority FROM station_action_effect e "
                     "JOIN station_action_receipt r USING(device,action_id) WHERE e.seq=?", (seq,)).fetchone()
-                if row != ("profile_rebuild", authority):
+                if row != (kind, authority):
                     raise InventoryError("station effect identity changed", status=409)
                 self.db.execute("UPDATE station_action_effect SET state='done' WHERE seq=?", (seq,))
-        return {"queued": len(sequences)}
+        return len(sequences)
 
     def station_receipt(self, device, action_id, authority):
         """Recover a result only for its owner and the selected inventory generation."""

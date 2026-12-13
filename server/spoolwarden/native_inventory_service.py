@@ -484,12 +484,15 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 raise InventoryError("invalid station effect listing query", status=422)
             result = inventory.station_effects(params["authority"], limit=int(limit), after=int(after),
                                                kind=params.get("kind"), pending=pending == "true")
-        elif method == "POST" and operation == ["station-effects", "profile-queued"]:
+        elif method == "POST" and operation in (["station-effects", "profile-queued"],
+                                                ["station-effects", "profile-lines-reconciled"]):
             if request.url.query or set(body) != {"authority", "store", "sequences"}:
                 raise InventoryError("invalid station effect acknowledgement", status=422)
             if body["store"] != _store_identity(database):
                 raise InventoryError("inventory store changed", status=409)
-            result = inventory.acknowledge_profile_requests(body["authority"], body["sequences"])
+            acknowledge = (inventory.acknowledge_profile_requests if operation[1] == "profile-queued"
+                           else inventory.acknowledge_profile_lines)
+            result = acknowledge(body["authority"], body["sequences"])
         else:
             raise InventoryError("unsupported station effect operation", status=405)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
