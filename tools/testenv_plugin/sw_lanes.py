@@ -32,6 +32,7 @@ BROWSER_LANE = (
     "test_mr_at_x0383_enterprise_capacity.py",
     "test_mr_at_x0386_restore_preview_failure.py",
     "test_mr_at_x0392_changed_certificate.py",
+    "test_mr_at_x0392_real_tls_reader.py",
     "test_mr_at_w3b_inventory_screens.py",
     "test_mr_at_w3b_layout.py",
     "test_mr_at_w3b_overview_devices_tile.py",
@@ -67,6 +68,7 @@ BROWSER_LANE = (
     "test_mr_at_x0130_live_refresh_order.py",
     "test_mr_at_x0132_lineage_order.py",
     "test_mr_at_x0149_mfa_token_entry.py",
+    "test_mr_at_x0158_phone_presets_failure.py",
     "test_mr_at_x0168_demo_not_mounted.py",
     "test_mr_at_x0185_features_pending_apply.py",
     "test_mr_at_x0194_export_validate_toast.py",
@@ -86,6 +88,7 @@ BROWSER_LANE = (
     "test_mr_at_x0388_unlock_sign_in_needed.py",
     "test_mr_at_x0391_activity_links.py",
     "test_mr_at_x0394_form_error_summary.py",
+    "test_mr_at_x0396_restart_late_hang.py",
 )
 
 
