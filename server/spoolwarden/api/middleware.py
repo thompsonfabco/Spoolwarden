@@ -1096,7 +1096,10 @@ async def _handle_service_account_auth(request: Request, fn, raw_tok: str, path:
     if sa is None:
         log_refused(request, "an unknown or revoked service account token")
         # RTA-X0176: `code` tells a client this token itself is no longer valid (re-enrol), unlike a route's own 401
-        # or a 403 for one printer; `error` stays as before
+        # or a 403 for one printer; `error` stays as before. With Enterprise off no token is checked at all (it may
+        # work again once Enterprise is back on): the plain answer, as v0.8.2 gave
+        if not await run_in_threadpool(lambda: "enterprise" in modules.enabled(config.load())):
+            return _err(401, "unauthorized", "invalid or revoked service account token")
         return _err(401, "unauthorized", "invalid or revoked service account token", code="token_invalid")
     sa_user = {**sa, "type": sa.get("type") or "service", "username": sa.get("name") or sa["id"]}
     denied_authz = await _check_custom_authz(sa_user, denied_status=403)
