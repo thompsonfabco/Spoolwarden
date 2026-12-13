@@ -25,6 +25,13 @@
     <string name="prod_online">Online</string>
     <string name="prod_offline">Offline</string>
     <string name="prod_stale">Stale</string>
+    <!-- 1=action 2=job 3=attempt -->
+    <string name="prod_control_label">%1$s: job %2$s, attempt %3$s</string>
+    <!-- 1=job 2=attempt -->
+    <string name="prod_control_names">Job %1$s, attempt %2$s.</string>
+    <!-- 1=job 2=attempt -->
+    <string name="prod_control_changed">The print of job %1$s, attempt %2$s, changed since this page showed it. Nothing was sent. Refresh and try again.</string>
+    <string name="prod_control_old_hub">This Hub is too old to pause, resume or cancel a print from this page. Nothing was sent. Update the Hub.</string>
     <string name="prod_unsupported">Unsupported</string>
     <string name="prod_unknown">Unknown</string>
     <string name="prod_idle">Idle</string>
