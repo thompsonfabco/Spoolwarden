@@ -614,7 +614,7 @@ def test_station_effect_routes_and_profile_queue_retry(tmp_path, monkeypatch):
 
         from spoolwarden.profiles import lines
 
-        monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
+        monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
         monkeypatch.setattr(builds, "system_store", lambda: None)
         line_rows = local.get(route + query + "&kind=profile_lines&pending=true").json()["effects"]
         assert len(line_rows) == 2
@@ -624,8 +624,9 @@ def test_station_effect_routes_and_profile_queue_retry(tmp_path, monkeypatch):
                           json={**line_body, "sequences": [rows[0]["seq"]]}).status_code == 409
         assert local.post(route + "/profile-lines-reconciled",
                           json={**line_body, "store": "c"*64}).status_code == 409
+        # Native write middleware rejects browser requests before endpoint authorization.
         assert local.post(route + "/profile-lines-reconciled", json=line_body,
-                          headers={"origin": "http://localhost"}).status_code == 403
+                          headers={"origin": "http://localhost"}).status_code == 415
 
         monkeypatch.setattr(builds, "request_rebuild", fail)
         assert station_effects.reconcile_profile_lines(Transport()) == (0, 0)
@@ -651,3 +652,4 @@ def test_station_effect_routes_and_profile_queue_retry(tmp_path, monkeypatch):
         assert len(local.get(NATIVE_API + "spool").json()) == 2
     with TestClient(create_app(path), base_url="http://localhost", client=("192.0.2.1", 4000)) as remote:
         assert remote.get(route + query).status_code == 403
+        assert remote.post(route + "/profile-lines-reconciled", json=line_body).status_code == 403
