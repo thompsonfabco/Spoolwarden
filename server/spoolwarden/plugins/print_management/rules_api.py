@@ -44,15 +44,7 @@ def _stale_draft(tx, rule_id, expected_rev):
             or int(draft["rule_set"]["revision"]) != expected_rev):
         return False   # the publish statement answers not found, denied or conflict itself
     logical, revision = str(draft["rule_set"]["logical_id"]), int(draft["rule_set"]["revision"])
-    tx.cur.execute("SAVEPOINT sw_rule_stale")
-    try:
-        tx.cur.execute("SELECT ctx.begin_task('production_dispatch')")
-        if tx.cur.fetchone()[0] is not True:
-            raise store.StoreError("published rules unreadable")
-        snap = production_assignment.recompute_policy_snapshot(tx)
-    finally:
-        tx.cur.execute("ROLLBACK TO SAVEPOINT sw_rule_stale")
-        tx.cur.execute("RELEASE SAVEPOINT sw_rule_stale")
+    snap = production_assignment.published_rules_in_tx(tx)
     if not isinstance(snap, dict) or snap.get("outcome") != "ok":
         raise store.StoreError("published rules unreadable")
     return any(str(r.get("logical_id")) == logical and int(r.get("revision") or 0) > revision
