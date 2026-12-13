@@ -382,19 +382,29 @@ def change_note(name: str, turned_on: bool, others) -> list[str]:
             else f"Turned off {name}; that also turns off: {listed}."]
 
 
-# what a switch-off keeps where it is more than "settings and data stay" (apply/plan.py: an off module's units are
-# disabled; Enterprise's cluster is stopped, not dropped; Remote access removes only the router route it made)
+# what a switch-off keeps, per module: the stable text key the page translates and the English sentence after the
+# module's title (apply/plan.py: an off module's units are disabled; Enterprise's cluster is stopped, not dropped;
+# Remote access removes only the router route it made); a module not listed keeps its settings and data
 _KEPT = {
-    "enterprise": "the Enterprise database (users, roles, policy and audit history) is kept and stopped, not deleted",
-    "remote": "its settings, nginx and the certificates stay; only the router route this Hub made is removed",
+    "enterprise": ("module_kept_enterprise", "the Enterprise database (users, roles, policy and audit history) is kept "
+                                             "and stopped, not deleted; turning it back on uses it again."),
+    "remote": ("module_kept_remote", "its settings, nginx and the certificates stay; only the router route this Hub "
+                                     "made is removed; turning it back on uses them again."),
 }
+# what every module not in _KEPT keeps: its key and sentence
+_KEPT_OTHER = ("module_kept_settings", "its settings and data stay on the Hub; turning it back on uses them again.")
 
 
-def kept_note(names) -> list[str]:
-    """One line per module in `names` (registry order) saying what stays on the Hub when it is turned off: the
-    feature preview's `kept`, shown in the Turn-off drawer (RTA-X0226)."""
-    return [f"{m.title}: {_KEPT.get(n, 'its settings and data stay on the Hub')}; turning it back on uses them again."
-            for n, m in MODULES.items() if n in names]
+def kept_note(names) -> list[dict]:
+    """One entry per module in `names` (registry order) saying what stays on the Hub when it is turned off: the
+    feature preview's `kept`, shown in the Turn-off drawer (RTA-X0226). `key` is stable for the page to translate;
+    `text` is the English sentence with the module's title."""
+    out = []
+    for n, m in MODULES.items():
+        if n in names:
+            key, rest = _KEPT.get(n, _KEPT_OTHER)
+            out.append({"module": n, "key": key, "text": f"{m.title}: {rest}"})
+    return out
 
 
 def toggle(on, name: str) -> tuple[frozenset[str], list[str]]:
