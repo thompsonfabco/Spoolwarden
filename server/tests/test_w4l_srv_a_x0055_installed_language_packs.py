@@ -56,6 +56,7 @@ def _run_step(tmp_path: Path, here: Path, res: Path) -> Path:
     return opt / "resources" / "strings"
 
 
+# the skip for the tests that run install.sh's step: they need bash and coreutils `install`, as the Linux installer does
 posix_only = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None or shutil.which("install") is None,
                                 reason="runs install.sh's step with bash and coreutils install (Linux installer)")
 
