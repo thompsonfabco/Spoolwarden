@@ -2867,6 +2867,8 @@
   "presets_missing_title": "Fehlt eine Produktlinie?",
   "presets_never_built": "Noch keine Presets erstellt",
   "presets_not_installed": "Noch nicht auf deinem PC installiert",
+  "presets_pc_failure": "Slicer Sync ist fehlgeschlagen: {text}",
+  "presets_pc_failure_at": "Slicer Sync ist fehlgeschlagen ({time}): {text}",
   "presets_status_unavailable": "Status der Slicer-Presets ist derzeit nicht verfügbar.",
   "presets_sync_not_set_up": "Slicer Sync ist nicht eingerichtet",
   "presets_result_build_requested": "Erstellung angefordert. Der Hub erstellt die Presets innerhalb von ein bis zwei Minuten.",

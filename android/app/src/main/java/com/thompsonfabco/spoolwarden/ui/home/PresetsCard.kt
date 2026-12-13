@@ -76,6 +76,14 @@ fun presetLines(s: ProfileStatus, r: Resources, time: (String?) -> String): List
         s.pc == null -> PresetLine(r.getString(R.string.presets_sync_not_set_up), mark = PresetMark.NotSetUp, row = PresetRow.OnPc)
         else -> PresetLine(r.getString(R.string.presets_not_installed), mark = PresetMark.NotYet, row = PresetRow.OnPc)
     }
+    // the sync PC's failure (RTA-X0158): with the time it reported it; the Hub's own flag has no time
+    s.pc?.failure?.takeIf { it.text.isNotBlank() }?.let { f ->
+        out += PresetLine(
+            if (f.at.isNullOrBlank()) r.getString(R.string.presets_pc_failure, f.text)
+            else r.getString(R.string.presets_pc_failure_at, time(f.at), f.text),
+            error = true, row = PresetRow.OnPc,
+        )
+    }
     return out
 }
 

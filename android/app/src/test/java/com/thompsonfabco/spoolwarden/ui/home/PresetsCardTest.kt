@@ -3,6 +3,7 @@ package com.thompsonfabco.spoolwarden.ui.home
 import com.thompsonfabco.spoolwarden.net.BuildAttempt
 import com.thompsonfabco.spoolwarden.net.BuildInfo
 import com.thompsonfabco.spoolwarden.net.InstalledInfo
+import com.thompsonfabco.spoolwarden.net.PcFailure
 import com.thompsonfabco.spoolwarden.net.PcInfo
 import com.thompsonfabco.spoolwarden.net.ProfileStatus
 import com.thompsonfabco.spoolwarden.net.UpdatesInfo
@@ -50,6 +51,33 @@ class PresetsCardTest {
             ),
             presetLines(s, res, fmt),
         )
+    }
+
+    @Test fun aPcFailureIsShownWithItsTimeInErrorColour() {
+        val s = ProfileStatus(
+            lines = 12, presets = 96, build = build, lastAttempt = BuildAttempt("2026-11-02T01:02:03Z", ok = true),
+            installed = InstalledInfo("s1", "2026-11-02T01:05:00Z"),
+            pc = PcInfo("pc-1", null, PcFailure("error_crash", "see its log on the PC", "2026-12-13T07:05:00Z")),
+        )
+        assertEquals(
+            PresetLine("Slicer Sync failed (<2026-12-13T07:05:00Z>): see its log on the PC", error = true, row = PresetRow.OnPc),
+            presetLines(s, res, fmt).last(),
+        )
+    }
+
+    @Test fun theHubsOwnEmptyBuildFlagIsShownWithoutATime() {
+        val s = ProfileStatus(
+            lines = 1, presets = 0, build = build.copy(presets = 0), installed = null,
+            pc = PcInfo("pc-1", null, PcFailure("empty_build", "the current build has no presets", null)),
+        )
+        val lines = presetLines(s, res, fmt)
+        assertEquals(PresetLine("Slicer Sync failed: the current build has no presets", error = true, row = PresetRow.OnPc), lines.last())
+        assertEquals("no time slot is filled for a failure without a time", 0, lines.count { "<null>" in it.text || "<>" in it.text })
+    }
+
+    @Test fun noFailureNoLine() {
+        val s = ProfileStatus(build = build, installed = InstalledInfo("s1", null), pc = PcInfo("pc-1", null))
+        assertEquals(0, presetLines(s, res, fmt).count { it.error })
     }
 
     @Test fun nothingBuiltAndNoPcSync() {

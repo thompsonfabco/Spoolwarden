@@ -3484,6 +3484,10 @@
     <string name="presets_missing_title">Missing a product line?</string>
     <string name="presets_never_built">No presets built yet</string>
     <string name="presets_not_installed">Not installed on your PC yet</string>
+    <!-- 1=text -->
+    <string name="presets_pc_failure">Slicer Sync failed: %1$s</string>
+    <!-- 1=time 2=text -->
+    <string name="presets_pc_failure_at">Slicer Sync failed (%1$s): %2$s</string>
     <string name="presets_status_unavailable">Slicer preset status is not available right now.</string>
     <string name="presets_sync_not_set_up">Slicer Sync is not set up</string>
     <string name="presets_result_build_requested">Build requested. The Hub builds the presets within a minute or two.</string>

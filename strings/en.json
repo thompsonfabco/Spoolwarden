@@ -2867,6 +2867,8 @@
   "presets_missing_title": "Missing a product line?",
   "presets_never_built": "No presets built yet",
   "presets_not_installed": "Not installed on your PC yet",
+  "presets_pc_failure": "Slicer Sync failed: {text}",
+  "presets_pc_failure_at": "Slicer Sync failed ({time}): {text}",
   "presets_status_unavailable": "Slicer preset status is not available right now.",
   "presets_sync_not_set_up": "Slicer Sync is not set up",
   "presets_result_build_requested": "Build requested. The Hub builds the presets within a minute or two.",

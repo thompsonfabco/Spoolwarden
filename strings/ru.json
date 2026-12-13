@@ -3013,6 +3013,8 @@
   "presets_missing_title": "Не хватает линейки?",
   "presets_never_built": "Пресеты ещё не собраны",
   "presets_not_installed": "Ещё не установлено на ваш ПК",
+  "presets_pc_failure": "Сбой Slicer Sync: {text}",
+  "presets_pc_failure_at": "Сбой Slicer Sync ({time}): {text}",
   "presets_status_unavailable": "Статус пресетов слайсера сейчас недоступен.",
   "presets_sync_not_set_up": "Slicer Sync не настроен",
   "presets_result_build_requested": "Сборка запрошена. Хаб соберёт пресеты в течение пары минут.",

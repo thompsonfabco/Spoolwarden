@@ -144,6 +144,27 @@ class ApiProfilesTest {
         assertEquals("Bearer tok-9", r.headers["Authorization"])
     }
 
+    @Test fun profileStatusReadsThePcFailure() = runBlocking {
+        json(
+            """{"lines":1,"presets":0,"pc":{"device_id":"pc-1","last_upload":null,
+            "failure":{"class":"error_no_studio","text":"open Bambu Studio once on that PC","at":"2026-12-13T07:05:00Z"}}}""",
+        )
+        val f = api.profileStatus().pc!!.failure!!
+        assertEquals("error_no_studio", f.kind)
+        assertEquals("open Bambu Studio once on that PC", f.text)
+        assertEquals("2026-12-13T07:05:00Z", f.at)
+        take()
+        json("""{"pc":{"device_id":"pc-1","failure":{"class":"empty_build","text":"no presets","at":null}}}""")
+        val own = api.profileStatus().pc!!.failure!!
+        assertEquals("empty_build", own.kind)
+        assertNull("the Hub's own flag has no time", own.at)
+        take()
+        json("""{"pc":{"device_id":"pc-1"}}""")
+        assertNull("no failure key: no failure", api.profileStatus().pc!!.failure)
+        take()
+        Unit
+    }
+
     @Test fun profileStatusBeforeAnyBuildOrSync() = runBlocking {
         json(
             """{"lines":0,"presets":0,"build":null,"last_attempt":{"at":"2026-11-02T01:00:00Z","ok":false,

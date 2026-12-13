@@ -3,7 +3,7 @@
  *
  * What lives here:
  * - Preset build, PC sync, and library status ([BuildInfo], [BuildAttempt], [InstalledInfo], [UpdatesInfo],
- *   [PcInfo], [LibraryInfo], [ProfileStatus]).
+ *   [PcInfo], [PcFailure], [LibraryInfo], [ProfileStatus]).
  * - Preset updates & lines ([PresetUpdate], [PresetUpdates], [AcceptedUpdates], [ProfileLine],
  *   [UncoveredFilament], [BuildRequested], [Proposal], [ParentList], [OrcaParentList]).
  * - Owner's local catalog entries ([LocalEntryResult], [LocalEntry], [LocalLibrary], [EntryProblem]).
@@ -48,11 +48,24 @@ data class UpdatesInfo(
     @Serializable(with = LenientInt::class) val accepted: Int = 0,
 )
 
-/** The paired PC that syncs Bambu Studio. */
+/** The paired PC that syncs Bambu Studio; [failure] is its last failure, null while there is none. */
 @Serializable
 data class PcInfo(
     @SerialName("device_id") val deviceId: String = "",
     @Serializable(with = LenientText::class) @SerialName("last_upload") val lastUpload: String? = null,
+    val failure: PcFailure? = null, // the sync PC's last failure (`pc.failure`); null: none
+)
+
+/**
+ * A failure of the sync PC's Slicer Sync (`pc.failure`): [kind] its class (`empty_build`, `error_no_studio`, `error_server`,
+ * `error_crash` or a newer one), [text] the Hub's sentence to show as is, [at] when the PC reported it; null when the Hub
+ * flagged it itself (no time is shown then).
+ */
+@Serializable
+data class PcFailure(
+    @SerialName("class") val kind: String = "", // the failure class, e.g. `empty_build`
+    val text: String = "", // the Hub's sentence for it, shown as is
+    @Serializable(with = LenientText::class) val at: String? = null, // ISO time the PC reported it; null: the Hub's own flag
 )
 
 /** The spec library: [source] `bundled` or `updated`; [local] the owner's own additions. */
