@@ -1034,12 +1034,17 @@ def telemetry_snapshot():
 
 @contextlib.contextmanager
 def production_artifact_snapshot(state_dir=None):
-    """Hold the production artifact snapshot lock while capturing DB and state tree."""
-    from . import config
+    """Hold the production artifact snapshot lock while capturing DB and state tree. Only where production artifacts can
+    be: Print management is on or its folder is already there (the lock makes the folder, which a Home Hub never has)."""
+    from . import config, modules
     from .plugins.print_management.artifact_snapshot import snapshot_lock
 
     state = config.paths().state if state_dir is None else Path(state_dir)
-    if exists(state):
+    try:
+        pm_on = "print_management" in modules.enabled(config.load())
+    except Exception:  # noqa: BLE001 - settings that cannot be read: take the lock as before
+        pm_on = True
+    if exists(state) and (pm_on or exists(state / "production")):
         with snapshot_lock(state):
             yield
     else:
