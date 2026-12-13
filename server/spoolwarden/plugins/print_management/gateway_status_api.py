@@ -67,7 +67,7 @@ def _authorized_client(proof, endpoint):
 
 
 def _active_attempt(proof, endpoint):
-    """The endpoint's active attempt as {attempt_id, attempt_revision, state}, or None."""
+    """The endpoint's active attempt as {attempt_id, attempt_revision, state, observation_id, job_id}, or None."""
     def read(tx, _actor=None):
         context = production_gateway_status.status_context(tx, endpoint)
         return context.get("attempt") if context else None

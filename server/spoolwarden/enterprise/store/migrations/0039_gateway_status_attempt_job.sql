@@ -1,5 +1,6 @@
 -- kind: expand
--- RTA-X0083 (D29, D31): the gateway status attempt block names the job its attempt belongs to (job_id).
+-- RTA-X0083: the gateway status attempt block names the job its attempt belongs to (job_id), so a client that
+-- pauses, resumes or cancels a named job can check that the printer's current attempt is that job.
 -- Replaces only ctx.production_gateway_status_context(uuid) from 0034; the body is unchanged apart from the
 -- added key, so the owner, SECURITY DEFINER, search_path, scoping and execute rights stay as they were.
 

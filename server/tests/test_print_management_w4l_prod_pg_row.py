@@ -1,4 +1,4 @@
-"""RTA-X0083 (D29, D31): the status `attempt` block names the attempt's job (migration 0039)."""
+"""RTA-X0083: the status `attempt` block names the attempt's job, so a client can tie a control call to it (0039)."""
 from __future__ import annotations
 
 import hashlib
