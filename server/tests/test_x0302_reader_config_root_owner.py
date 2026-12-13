@@ -15,7 +15,7 @@ import pytest
 
 from spoolwarden import config, envnames, reader_config
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX owners and modes")
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX owners and modes")  # owners: POSIX only
 ROOT = hasattr(os, "geteuid") and os.geteuid() == 0     # a real root run can check real owners
 HUB_UID = 54322                                         # the Hub's service user in the root test (any other uid)
 TID = "r1"                                              # a reader id in the token store's id form
