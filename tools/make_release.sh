@@ -32,7 +32,7 @@ name="spoolwarden-$version"
 stage_root="$dist/stage"
 stage="$stage_root/$name"
 rm -rf "$stage_root"
-mkdir -p "$stage/install/systemd" "$stage/install/avahi" "$stage/install/remote" "$stage/install/panel" "$stage/install/reader"
+mkdir -p "$stage/install/strings" "$stage/install/systemd" "$stage/install/avahi" "$stage/install/remote" "$stage/install/panel" "$stage/install/reader"
 
 # ---------- wheel ----------
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1 ;; *) windows=0 ;; esac
@@ -96,6 +96,7 @@ cp install/migrate_preflight.py "$stage/install/"   # the update-time migration 
 cp install/systemd/*.service install/systemd/*.timer install/systemd/*.path install/systemd/*.socket "$stage/install/systemd/"
 cp install/avahi/filament-kit.service "$stage/install/avahi/"
 cp install/remote/* "$stage/install/remote/"
+cp strings/languages.xml strings/*.json "$stage/install/strings/"
 cp station/panel/firmware/intake-panel.bin station/panel/firmware/intake-panel-program.bin station/panel/firmware/VERSION "$stage/install/panel/"
 cp reader/firmware/printer-station.bin reader/firmware/VERSION "$stage/install/reader/"
 # the signed OTA image, its manifest and the public key (firmware.bin, manifest.json, ota.pub), when they were
