@@ -1,8 +1,8 @@
 """Bounded, station-owned P4 workflow projections.
 
-This first integration supports inspection and label review. No inventory action
-is authorized until the inventory service can commit the action and its receipt
-in the same transaction. The legacy station endpoints are unchanged.
+Inspection and label review are session-scoped. Inventory writes require an
+explicitly provisioned native store with atomic action receipts. The legacy
+station endpoints are unchanged.
 """
 from __future__ import annotations
 
@@ -28,7 +28,9 @@ MAX_JOBS = 2
 SESSION_TTL = 600
 GRANT_TTL = 30
 PHRASE_TTL = 60
+MIC_TTL = 60
 HOLD_TTL = 30
+MIN_RECORDING_PCM = 3_200
 MAX_PCM = 320_000
 ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -254,6 +256,7 @@ class Session:
     max_photos: int
     seen: float
     audio: bool = False
+    microphone: bool = False
     firmware: str = ""
     session_id: str = field(default_factory=new_id)
     flow_id: str = field(default_factory=new_id)
@@ -272,6 +275,8 @@ class Session:
     phrase_id: str = ""
     phrase_text: str = ""
     phrase_until: float = 0
+    mic_id: str = ""
+    mic_until: float = 0
     last_action: str = ""
     last_digest: str = ""
     target: WeightTarget | None = None
@@ -307,6 +312,8 @@ class Session:
             projection.update(photo_id=self.grant, capture_ms=5000)
         if self.phrase_id:
             projection["phrase_id"] = self.phrase_id
+        if self.mic_id:
+            projection["request_id"] = self.mic_id
         if self.stage in ("ready", "return_check") and self.hold:
             projection["confirmation_id"] = self.hold.confirmation
             if self.hold.id:
@@ -328,6 +335,8 @@ class Session:
         self.phrase_until = 0
         self.hold = None
         self.revision += 1
+        self.mic_id = new_id() if self.microphone and self.stage == "review" else ""
+        self.mic_until = self.seen + MIC_TTL if self.mic_id else 0
 
     def say(self, text, now):
         if self.audio:
@@ -370,6 +379,7 @@ class Sessions:
         self.jobs: set[str] = set()
         self.uploads = threading.BoundedSemaphore(MAX_JOBS)
         self.speech_slots = threading.BoundedSemaphore(1)
+        self.microphone_slots = threading.BoundedSemaphore(1)
         self.review_slots = threading.BoundedSemaphore(MAX_JOBS)
         self.update_slots = threading.BoundedSemaphore(2)
 
@@ -390,17 +400,23 @@ class Sessions:
             s.advance(message="Capture expired. Retake the photo.")
         if s.hold and s.seen > s.hold.until:
             s.advance("weigh", "Weight review expired. Reweigh.")
+        if s.mic_id and s.seen > s.mic_until:
+            s.advance()
         if s.phrase_id and s.seen > s.phrase_until:
-            s.phrase_id = s.phrase_text = ""
-            s.phrase_until = 0
-            s.revision += 1
+            if s.mic_id:
+                s.advance()
+            else:
+                s.phrase_id = s.phrase_text = ""
+                s.phrase_until = 0
+                s.revision += 1
         return s
 
-    def start_session(self, device, body):
+    def start_session(self, device, body, *, microphone_available=False):
         check_version(body)
         if (body.get("profile") != "crowpanel-p4-5-v1" or body.get("subtype") != "intake-station-p4"
                 or not identifier(body.get("boot_nonce")) or type(body.get("usb")) is not bool
                 or type(body.get("audio")) is not bool
+                or type(body.get("microphone", False)) is not bool
                 or not isinstance(body.get("firmware"), str)
                 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,31}", body["firmware"])
                 or not integer(body.get("max_photos"), 1, MAX_PHOTOS)
@@ -417,7 +433,9 @@ class Sessions:
             if current is not None and current.stage in ("saving", "uncertain"):
                 raise Refused(409, "Resolve the pending station action first")
             s = Session(device, body["boot_nonce"], body["usb"], min(MAX_PHOTO, body["max_photo_bytes"]),
-                        body["max_photos"], self.clock(), audio=body["audio"], firmware=body["firmware"])
+                        body["max_photos"], self.clock(), audio=body["audio"],
+                        microphone=microphone_available and body["audio"] and body.get("microphone", False),
+                        firmware=body["firmware"])
             self.entries[device] = s
             return s.snapshot()
 
@@ -673,6 +691,47 @@ class Sessions:
                 raise Refused(404, "Speech phrase expired or unavailable")
             return s.phrase_text
 
+    def _microphone_grant(self, device, session_id, mic_id, flow, revision):
+        s = self._get(device, session_id)
+        if (s.stage != "review" or not s.microphone or not s.mic_id or s.mic_id != mic_id
+                or s.flow_id != flow or s.revision != revision):
+            raise Refused(409, "Recording grant expired or already used")
+        return s
+
+    def check_microphone(self, device, session_id, mic_id, flow, revision):
+        with self.lock:
+            self._microphone_grant(device, session_id, mic_id, flow, revision)
+
+    def begin_microphone(self, device, session_id, mic_id, flow, revision):
+        with self.lock:
+            s = self._microphone_grant(device, session_id, mic_id, flow, revision)
+            s.advance(message="Recognizing voice correction")
+            s.mic_id = ""
+            s.mic_until = 0
+            return s.revision
+
+    def finish_microphone(self, device, session_id, flow, revision, correction):
+        with self.lock:
+            s = self._get(device, session_id)
+            if s.stage != "review" or s.flow_id != flow or s.revision != revision or s.mic_id:
+                raise Refused(409, "Label review changed. Record again.")
+            if correction is None:
+                s.advance(message="No supported correction heard. Use touch or try again.")
+            else:
+                field, value = correction
+                if field not in ("name", "vendor", "material"):
+                    raise Refused(422, "Unsupported voice correction")
+                self._review(s, "correct", {"field": field, "value": value})
+                s.message = "Voice correction applied. Review the label."
+            return s.snapshot()
+
+    def abandon_microphone(self, device, session_id, flow, revision):
+        with self.lock:
+            s = self.entries.get(device)
+            if s is not None and (s.session_id, s.flow_id, s.revision) == (session_id, flow, revision):
+                s.seen = self.clock()
+                s.advance(message="Voice correction interrupted. Use touch or try again.")
+
     def photo_limit(self, device, session_id, photo_id, flow, revision):
         with self.lock:
             s = self._get(device, session_id)
@@ -712,6 +771,7 @@ class Sessions:
                 s.say("Spool found. Place it on the scale." if result["known"] else
                       "New spool. Capture label photos." if s.usb else "New spool. Use the phone.", self.clock())
             else:
+                s.seen = self.clock()
                 s.item = dict(result["item"])
                 s.describe_item()
                 s.advance("review", "Review the recognized label")

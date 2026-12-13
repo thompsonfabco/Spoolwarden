@@ -357,6 +357,7 @@ void ui_refresh(void) {
         BUTTON(0,BACK,"Back",true); BUTTON(1,VENDOR,"Brand",true);
         BUTTON(2,MATERIAL,"Material",true); BUTTON(3,NAME,"Name",true);
         BUTTON(4,TARE,"Tare (g)",true);
+        BUTTON(5,ACT_PHONE,"Use phone",v.active);
     } else if (v.p.stage==IDLE) {
         if (v.uid[0]) {
             strcpy(heading,v.legacy?"Tag lookup":"Scanned tag");

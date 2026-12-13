@@ -1002,3 +1002,64 @@ def test_p4_ota_route_requires_paired_idle_session_and_binds_image(sm, monkeypat
     assert _p4_event(c, a, start, "nfc", {"uid": UID}).status_code == 200
     assert c.get(root + "manifest.json", headers=a).status_code == 409
     assert len(seen) == 3
+
+def test_p4_local_voice_review_route(sm, monkeypatch):
+    import hashlib
+    import io
+    from PIL import Image
+    from spoolwarden.api import routes_station_p4 as routes
+
+    monkeypatch.setattr(routes.stt, "available", lambda: True)
+    c = client(sm, FakeClaude(read_reply()))
+    a, b = ({"Authorization": f"Bearer {pairing.redeem_code(pairing.issue(name, scope='station').code)}"}
+            for name in ("P4 voice one", "P4 voice two"))
+    start = c.post("/api/station/p4/v1/session", headers=a, json={
+        "version": {"major": 1}, "profile": "crowpanel-p4-5-v1", "subtype": "intake-station-p4",
+        "firmware": "0.1.0-dev", "boot_nonce": "voice", "usb": True, "audio": True, "microphone": True,
+        "max_photo_bytes": 2097152, "max_photos": 8}).json()
+    other = _p4_open(c, b).json()
+    assert _p4_event(c, a, start, "nfc", {"uid": UID}).status_code == 200
+    camera = _p4_poll(c, a, start).json()
+    assert "request_id" not in camera["projection"]
+    grant = _p4_event(c, a, camera, "capture", {}, seq=2).json()
+    image = io.BytesIO()
+    Image.new("RGB", (32, 32), "white").save(image, format="JPEG")
+    data = image.getvalue()
+    headers = {**a, "X-Session": grant["session_id"], "X-Flow": grant["flow_id"],
+               "X-Revision": str(grant["revision"]), "X-SHA256": hashlib.sha256(data).hexdigest(),
+               "Content-Type": "image/jpeg"}
+    photo = c.put("/api/station/p4/v1/photos/" + grant["projection"]["photo_id"], headers=headers, content=data)
+    assert photo.status_code == 200
+    assert _p4_event(c, a, photo.json(), "recognize", {}, seq=3).status_code == 200
+    review = _p4_poll(c, a, start).json()
+    path = "/api/station/p4/v1/speech/" + review["projection"]["request_id"]
+    headers = {**a, "X-Session": review["session_id"], "X-Flow": review["flow_id"],
+               "X-Revision": str(review["revision"]), "Content-Type": "application/octet-stream"}
+    heard = []
+    def recognize(data):
+        heard.append(len(data))
+        return ("name", "Ocean Blue")
+    monkeypatch.setattr(routes.stt, "correction", recognize)
+    pcm = b"\x01\x00" * 1600
+    assert c.put(path, headers={**headers, **b, "X-Session": other["session_id"]}, content=pcm).status_code == 409
+    assert c.put(path, headers=headers, content=b"x").status_code == 422
+    assert c.put(path, headers=headers, content=b"\x00" * 320002).status_code == 413
+    assert not heard
+    out = c.put(path, headers=headers, content=pcm)
+    assert out.status_code == 200, out.text
+    updated = out.json()
+    assert updated["projection"]["title"] == "Ocean Blue"
+    assert updated["projection"]["stage"] == "review"
+    assert "confirm_save" not in updated["projection"]["actions"]
+    assert heard == [3200]
+    assert c.put(path, headers=headers, content=pcm).status_code == 409
+    assert c.get(f"/api/station/tag/{UID}", headers=a).json()["known"] is False
+    new_path = "/api/station/p4/v1/speech/" + updated["projection"]["request_id"]
+    headers["X-Revision"] = str(updated["revision"])
+    def revoke_during_recognition(data):
+        device, _ = pairing.authorize(a["Authorization"].split()[1])
+        assert pairing.revoke(device)
+        return ("name", "Must not apply")
+    monkeypatch.setattr(routes.stt, "correction", revoke_during_recognition)
+    assert c.put(new_path, headers=headers, content=pcm).status_code == 403
+    assert _p4_poll(c, a, updated).status_code == 401

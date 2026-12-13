@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
@@ -19,6 +20,7 @@ void audio_stop(void);
 
 // A press enables the PDM receiver. Release copies the recording and erases
 // the staging buffer. Cancel, insufficient capacity or input error discards it.
+bool audio_microphone_ready(void);
 esp_err_t audio_ptt_start(void);
 size_t audio_ptt_finish(int16_t *out, size_t capacity_samples);
 void audio_ptt_cancel(void);

@@ -28,6 +28,7 @@ bool board_nfc_ambiguous(void) { return ambiguous; }
 void board_nfc_start(void (*cb)(const uint8_t *, size_t)) { assert(cb == tag); }
 void audio_stop(void) {}
 void audio_ptt_cancel(void) {}
+bool audio_microphone_ready(void) { return false; }
 void ws_capture_cancel(void) {}
 // A forbidden side effect must not quietly succeed in a test.
 esp_err_t ws_capture(void) { abort(); }
@@ -60,6 +61,7 @@ int net_json(const char *method, const char *path, const char *body, char *out, 
     if (!strcmp(path, SESSION)) {
         cJSON *o = cJSON_Parse(body);
         assert(o && !strcmp(STR(o,"profile"), WS_BOARD) && !strcmp(STR(o,"subtype"), "intake-station-p4"));
+        assert(cJSON_IsFalse(FIELD(o,"microphone")));
         cJSON_Delete(o);
         if (r.status == 404) expect("GET", "/api/station/hello", NULL, 200, "{\"ok\":true}");
     } else assert(!body && !strcmp(method, "GET"));
@@ -70,6 +72,13 @@ int net_json(const char *method, const char *path, const char *body, char *out, 
 int net_request(const char *method, const char *path, const char *mime, const void *body,
                 size_t size, const char *headers, net_sink_t emit, void *ctx, size_t cap) {
     request_t r = consume(method, path);
+    if (r.type && !strcmp(r.type,"pcm")) {
+        assert(!strcmp(method,"PUT") && !strcmp(mime,"application/octet-stream"));
+        assert(body && size==3200 && cap==WS_MAX_JSON);
+        assert(!strcmp(headers,"X-Session: S\r\nX-Flow: F\r\nX-Revision: 2\r\n"));
+        const uint8_t *pcm=body;
+        for (size_t i=0;i<size;i++) assert(pcm[i]==(i%2?0:1));
+    } else {
     assert(!strcmp(headers,"X-Session: S\r\n") && cap == WS_MAX_JSON);
     if (r.type) {
         assert(body && !strcmp(mime,"application/json") && size == strlen(body));
@@ -94,6 +103,7 @@ int net_request(const char *method, const char *path, const char *mime, const vo
         }
         cJSON_Delete(o);
     } else assert(!body && !size && !strcmp(method,"GET"));
+    }
     if (r.response && r.status == 200) {
         size_t n = strlen(r.response);
         assert(emit(r.response,n/2,ctx) && emit(r.response+n/2,n-n/2,ctx));
@@ -250,6 +260,29 @@ static void test_session_conflict_recovery(void) {
     assert(!strcmp(v.p.session,"new-session") && !v.uid[0]);
     blocked_save();
 }
+static void test_microphone_upload(void) {
+    start(200);
+    v.audio=true;
+    expect("POST", EVENTS, "nfc", 200,
+           VIEW(2, "F", "\"stage\":\"review\",\"actions\":[\"correct\",\"accept\",\"reject\"],\"request_id\":\"M\""));
+    scan();
+    uint8_t pcm[3200];
+    for (size_t i=0;i<sizeof pcm;i++) pcm[i]=(i%2?0:1);
+    command_t cmd={.op=ACT_PTT,.generation=v.generation,.revision=1,.data=pcm,.number=sizeof pcm};
+    strcpy(cmd.text,"M");
+    action(&cmd); // No HTTP request for a stale revision.
+    cmd.revision=2;
+    strcpy(cmd.text,"wrong");
+    action(&cmd); // No HTTP request for a different recording grant.
+    strcpy(cmd.text,"M");
+    expect("PUT", WS_BASE "/speech/M", "pcm", 200,
+           VIEW(3, "F", "\"stage\":\"review\",\"actions\":[\"correct\",\"accept\",\"reject\"],\"request_id\":\"N\",\"title\":\"Ocean Blue\""));
+    action(&cmd);
+    assert(!expected.path && v.p.stage==REVIEW && !strcmp(v.p.mic,"N"));
+    assert(!strcmp(v.p.title,"Ocean Blue") && !v.p.can_confirm && !posts && !writes);
+    action(&cmd); // The consumed grant cannot be uploaded again.
+    assert(!posts && !writes);
+}
 static void test_access(void) {
     start(404);
     assert(v.legacy && !v.active);
@@ -271,6 +304,7 @@ int main(void) {
     test_recovery();
     test_interlocks();
     test_session_conflict_recovery();
+    test_microphone_upload();
     test_access();
     free(reply);
     puts("Station controller confirmation, recovery, interlocks and legacy access passed");

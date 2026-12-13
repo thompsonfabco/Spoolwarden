@@ -260,6 +260,11 @@ void audio_stop(void)
     xSemaphoreGive(lock);
 }
 
+bool audio_microphone_ready(void)
+{
+    return worker && rx;
+}
+
 esp_err_t audio_ptt_start(void)
 {
     if (!worker || !rx) return ESP_ERR_NOT_SUPPORTED;

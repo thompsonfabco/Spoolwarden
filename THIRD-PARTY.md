@@ -77,6 +77,13 @@ For the station's speech (`station` extra in the same venv):
 | onnxruntime | MIT |
 | Piper voice model, downloaded at install time | see [Speech voice](#speech-voice) |
 
+For optional local P4 microphone corrections (`station-stt` extra; not installed by default):
+
+| Component | Licence |
+|---|---|
+| Vosk API 0.3.45 (Alpha Cephei) | Apache-2.0 |
+| vosk-model-small-en-us-0.15, optionally installed by the Hub administrator, not bundled | Apache-2.0 |
+
 For the Enterprise module (`enterprise` extra in the same venv, all GPL-3.0-or-later compatible):
 
 | Component | Licence |

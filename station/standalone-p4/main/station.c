@@ -270,8 +270,9 @@ static void hello(void) {
     snprintf(hello_body,sizeof hello_body,
         "{\"version\":{\"major\":1,\"minor\":0},\"profile\":\"" WS_BOARD "\","
         "\"subtype\":\"intake-station-p4\",\"firmware\":\"%s\",\"boot_nonce\":\"%s\","
-        "\"max_photo_bytes\":%u,\"max_photos\":8,\"audio\":%s,\"usb\":%s}",
+        "\"max_photo_bytes\":%u,\"max_photos\":8,\"audio\":%s,\"microphone\":%s,\"usb\":%s}",
         esp_app_get_description()->version,nonce,WS_MAX_PHOTO,v.audio?"true":"false",
+        v.audio && audio_microphone_ready()?"true":"false",
 #ifdef CONFIG_WS_USB_BENCH
         "true"
 #else
@@ -551,8 +552,11 @@ static void action(command_t *c) {
     case ACT_PTT:
         if (v.active && v.audio && c->data && c->number && c->number<=320000 &&
             v.p.mic[0] && !strcmp(v.p.mic,c->text)) {
-            char path[128]; snprintf(path,sizeof path,WS_BASE "/speech/%s",v.p.mic);
-            apply(exchange("PUT",path,"application/octet-stream",c->data,c->number,NULL),false);
+            char path[128],extra[192];
+            snprintf(path,sizeof path,WS_BASE "/speech/%s",v.p.mic);
+            snprintf(extra,sizeof extra,"X-Flow: %s\r\nX-Revision: %lu\r\n",
+                     v.p.flow,(unsigned long)v.p.revision);
+            apply(exchange("PUT",path,"application/octet-stream",c->data,c->number,extra),false);
         }
         break;
     case ACT_CANCEL:

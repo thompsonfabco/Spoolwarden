@@ -12,13 +12,13 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
-from .. import config, demo, http_body, inventory, inventory_identity, station_flow, storage, voice_state
+from .. import config, demo, http_body, inventory, inventory_identity, pairing, station_flow, storage, voice_state
 from ..inventory.mutations import station_add_plan, station_return_plan
 from ..inventory_database import station_snapshot_digest
 from ..inventory_client import InventoryError
-from ..station import speech, voice
+from ..station import speech, stt, voice
 from .. import station_p4_ota
-from ..station_p4 import MAX_JSON, MAX_PHOTO, MAX_PCM, DIGEST, Refused, PreparedReview, WeightTarget, identifier, parse, short, validate_photo, receipt_authority, checked_receipt
+from ..station_p4 import MAX_JSON, MAX_PHOTO, MAX_PCM, MIN_RECORDING_PCM, DIGEST, Refused, PreparedReview, WeightTarget, identifier, parse, short, validate_photo, receipt_authority, checked_receipt
 from .context import get_ctx
 from .middleware import _err
 from .router import route
@@ -65,7 +65,9 @@ def unsigned(value, name):
 @station_only
 async def open_session(request, device):
     ctx = get_ctx(request)
-    return reply(ctx.p4_sessions.start_session(device, await control(request)))
+    body = await control(request)
+    microphone = body.get("microphone") is True and await run_in_threadpool(stt.available)
+    return reply(ctx.p4_sessions.start_session(device, body, microphone_available=microphone))
 
 
 @station_only
@@ -238,6 +240,47 @@ async def phrase(request, device):
         book.speech_slots.release()
 
 
+@station_only
+async def microphone(request, device):
+    book = get_ctx(request).p4_sessions
+    sid, mid = session_id(request), request.path_params["request_id"]
+    flow = request.headers.get("X-Flow", "")
+    revision = unsigned(request.headers.get("X-Revision"), "revision")
+    length = unsigned(request.headers.get("Content-Length"), "content length")
+    if request.headers.get("Content-Type", "").lower() != "application/octet-stream":
+        raise Refused(422, "Mono 16 kHz PCM recording required")
+    if length > MAX_PCM:
+        raise Refused(413, "Recording exceeds ten seconds")
+    if length < MIN_RECORDING_PCM or length % 2:
+        raise Refused(422, "Invalid recording length")
+    book.check_microphone(device, sid, mid, flow, revision)
+    if not await run_in_threadpool(stt.available):
+        raise Refused(503, "Local speech recognition unavailable")
+    if not book.microphone_slots.acquire(blocking=False):
+        raise Refused(429, "Speech recognition busy")
+    claim = None
+    try:
+        data = await http_body.read_bytes(request, MAX_PCM)
+        if len(data) != length:
+            raise Refused(422, "Recording length mismatch")
+        claim = book.begin_microphone(device, sid, mid, flow, revision)
+        try:
+            correction = await run_in_threadpool(stt.correction, data)
+        except stt.Unavailable:
+            raise Refused(503, "Local speech recognition unavailable") from None
+        # Recheck the original native token after the slow, local inference.
+        token = request.headers.get("Authorization", "").partition(" ")[2].strip()
+        if await run_in_threadpool(pairing.authorize, token) != (device, "station"):
+            raise Refused(403, "Station credential revoked")
+        if demo.is_on():
+            raise Refused(409, "Station unavailable in demo mode")
+        return reply(book.finish_microphone(device, sid, flow, claim, correction))
+    finally:
+        if claim is not None:
+            book.abandon_microphone(device, sid, flow, claim)
+        book.microphone_slots.release()
+
+
 def submit_weight(client, job):
     # Generation rotation takes the same cross-process inventory lock. The
     # native listener separately holds the maintenance admission lease.
@@ -371,6 +414,7 @@ ROUTES = (
     route("POST", BASE + "/events", event, body_limit=MAX_JSON),
     route("PUT", BASE + "/photos/{photo_id}", photo, body_limit=MAX_PHOTO),
     route("GET", BASE + "/speech/{phrase_id}", phrase),
+    route("PUT", BASE + "/speech/{request_id}", microphone, body_limit=MAX_PCM),
     route("POST", BASE + "/actions", action, body_limit=MAX_JSON),
     route("GET", BASE + "/actions/{action_id}", receipt),
     route("GET", BASE + "/update/manifest.json", update_manifest),
