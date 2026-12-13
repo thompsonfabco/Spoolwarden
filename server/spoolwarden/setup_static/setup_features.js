@@ -33,6 +33,15 @@ const featureLine = (m) => cataloguedText("features_line_" + m.name, m.descripti
 const needsOf = (m) => m.needs.map((n) => (S.modules.some((x) => x.name === n) ? featureName(n) : n)).join(", ");
 
 // the Hub's sentences about what a switch takes along name the internal keys (web, local_intake): say them in the plain names
+// what each feature a switch-off turns off keeps (X0226): the Hub names a text key per feature, said here in the page's words
+// with the feature's title; a key the page does not know is said in the Hub's English, and an older Hub sends no `kept`
+const KEPT_KEYS = new Set(["module_kept_enterprise", "module_kept_remote", "module_kept_settings"]); // the keys this page has words for
+function keptLines(p) {
+  if (!Array.isArray(p.kept)) return [];
+  return p.kept.filter((k) => k && (KEPT_KEYS.has(k.key) || k.text)).map((k) =>
+    h("p", { class: "muted", "data-kept": k.module || "", textContent: KEPT_KEYS.has(k.key) ? SW.t(k.key, { title: featureName(k.module) }) : String(k.text) }));
+}
+
 function featureNotes(p) {
   if (!p.name || !p.notes.length || !Array.isArray(p.after)) return p.notes;
   const was = S.modules.filter((m) => m.on).map((m) => m.name), now = new Set(p.after);
@@ -225,6 +234,7 @@ async function previewDrawer(o) {
     const more = moreAsked ? await moreAsked : null;
     body.replaceChildren(...[
       ...featureNotes(p).map((n) => h("p", { class: "muted", textContent: n })),
+      ...keptLines(p),
       more,
       h("p", {}, h("span", { class: "features__after", textContent: SW.t("features_drawer_afterwards") }), " ",
         p.after.length ? p.after.map(featureName).join(", ") : SW.t("features_drawer_nothing")),

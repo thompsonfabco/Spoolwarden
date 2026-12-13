@@ -1370,6 +1370,12 @@
     <string name="common_field_label">%1$s:</string>
     <string name="common_field_state">State</string>
     <string name="features_col_what">What it does</string>
+    <!-- 1=title -->
+    <string name="module_kept_enterprise">%1$s: the Enterprise database (users, roles, policy and audit history) is kept and stopped, not deleted; turning it back on uses it again.</string>
+    <!-- 1=title -->
+    <string name="module_kept_remote">%1$s: its settings, nginx and the certificates stay; only the router route this Hub made is removed; turning it back on uses them again.</string>
+    <!-- 1=title -->
+    <string name="module_kept_settings">%1$s: its settings and data stay on the Hub; turning it back on uses them again.</string>
     <string name="features_drawer_afterwards">On afterwards:</string>
     <string name="features_drawer_apply">Apply</string>
     <string name="features_drawer_loading">Reading what changes.</string>
