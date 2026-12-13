@@ -1095,7 +1095,9 @@ async def _handle_service_account_auth(request: Request, fn, raw_tok: str, path:
     sa, sa_principal = await run_in_threadpool(_verify_service_account_token, raw_tok, client_ip)
     if sa is None:
         log_refused(request, "an unknown or revoked service account token")
-        return _err(401, "unauthorized", "invalid or revoked service account token")
+        # RTA-X0176: `code` tells a client this token itself is no longer valid (re-enrol), unlike a route's own 401
+        # or a 403 for one printer; `error` stays as before
+        return _err(401, "unauthorized", "invalid or revoked service account token", code="token_invalid")
     sa_user = {**sa, "type": sa.get("type") or "service", "username": sa.get("name") or sa["id"]}
     denied_authz = await _check_custom_authz(sa_user, denied_status=403)
     if denied_authz is not None:
