@@ -6,6 +6,7 @@ the same failure (`pc_failure`, absent when there is none)."""
 from __future__ import annotations
 
 import pytest
+import test_builds as TB
 import test_generate as TG
 from test_api_profiles import ISO, auth, built, c, put_zip, sm, token  # noqa: F401  (c, sm are fixtures)
 from test_builds import zip_of
@@ -81,3 +82,45 @@ def test_phone_web_view_hub_flag_has_no_time(c, sm):  # noqa: F811
     built(c, tok, sm)
     assert presets.status(sm)["pc_failure"] == {"class": "empty_build", "text": builds.PC_FAILURES["empty_build"],
                                                 "at": None}
+
+
+def _failure(c, tok):  # noqa: F811
+    return c.get("/api/profiles/status", headers=auth(tok)).json()["pc"].get("failure")
+
+
+def test_an_install_report_after_the_failure_clears_it(c, sm):  # noqa: F811
+    """A lost "it works again" heartbeat leaves no stale failure: the PC's later install of the current build clears
+    it, as an upload or install ends a slicer wait."""
+    tok = _sync_pc(c, sm)
+    stamp = builds.current()["stamp"]
+    assert c.post("/api/sync/heartbeat", json={"outcome": "error_crash"}, headers=auth(tok)).status_code == 200
+    assert _failure(c, tok)["class"] == "error_crash"
+    TB.tick()
+    assert c.post("/api/sync/installed", json={"stamp": stamp}, headers=auth(tok)).status_code == 200
+    assert _failure(c, tok) is None
+
+
+def test_an_install_of_an_older_build_keeps_a_newer_failure(c, sm):  # noqa: F811
+    tok = _sync_pc(c, sm)
+    old = builds.current()["stamp"]
+    TB.tick()
+    builds.request_rebuild("again")
+    assert builds.run_build(sm, now=TG.NOW + 60)["ok"]
+    new = builds.current()["stamp"]
+    assert new != old
+    assert c.post("/api/sync/heartbeat", json={"outcome": "error_server"}, headers=auth(tok)).status_code == 200
+    TB.tick()
+    assert c.post("/api/sync/installed", json={"stamp": old}, headers=auth(tok)).status_code == 200
+    assert _failure(c, tok)["class"] == "error_server"
+    TB.tick()
+    assert c.post("/api/sync/installed", json={"stamp": new}, headers=auth(tok)).status_code == 200
+    assert _failure(c, tok) is None
+
+
+def test_an_install_before_the_failure_keeps_it(c, sm):  # noqa: F811
+    tok = _sync_pc(c, sm)
+    stamp = builds.current()["stamp"]
+    assert c.post("/api/sync/installed", json={"stamp": stamp}, headers=auth(tok)).status_code == 200
+    TB.tick()
+    assert c.post("/api/sync/heartbeat", json={"outcome": "empty_build"}, headers=auth(tok)).status_code == 200
+    assert _failure(c, tok)["class"] == "empty_build"

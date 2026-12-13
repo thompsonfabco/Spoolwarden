@@ -14,7 +14,7 @@ State, all under `state/profiles/`:
                              target (Task 6) a flat orca/<name>.json|.info tree; SLICER.json + held/ (each
                              preset new / same / update against the slicer, and the slicer's own copies:
                              profiles.updates; never sent to the PC)
-  updates.json               {accepted: {base, orca}}: the updates the owner accepted (`profiles apply-updates`)
+  updates.json               {accepted: {base, orca}}: the updates the owner accepted (`presets accept-updates`)
   builds/*.tmp               a build or upload in progress; removed by the next build
   current.json               the last good build {stamp, created, live_hash, presets, problems} (+ orca_live_hash
                              with the Orca target)
@@ -1404,11 +1404,18 @@ def _empty_build() -> dict | None:
 
 
 def _pc_failure(device_id: str | None) -> dict | None:
-    """The sync PC's own reported failure; else the Hub's flag for a current build with no preset (RTA-X0158)."""
+    """The sync PC's own reported failure; else the Hub's flag for a current build with no preset (RTA-X0158). A
+    later install report of the current build ends the failure too (its own heartbeat may be lost), as it ends a
+    slicer wait; an install of an older build does not."""
     hb = _state_obj(_dir() / HEARTBEAT)
     text = PC_FAILURES.get(hb.get("outcome"))
     at = hb.get("at")
     if text is None or hb.get("device_id") != device_id or not isinstance(at, (int, float)) or isinstance(at, bool):
+        return _empty_build()
+    inst, cur = _installed() or {}, current() or {}
+    done = inst.get("at")
+    if inst.get("stamp") == cur.get("stamp") and isinstance(done, (int, float)) and not isinstance(done, bool) \
+            and done > at:
         return _empty_build()
     return {"class": hb["outcome"], "text": text, "at": at}
 
