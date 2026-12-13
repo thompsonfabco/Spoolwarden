@@ -355,7 +355,7 @@ def station_reach(devs: list[dict], url: str | None) -> dict[str, bool]:
     someone uses it, so "last seen" alone makes an idle one look dead; this asks it instead (its `GET /state`, which every
     station version has). Empty when no station address is set or the station pairing is not exactly one (which
     pairing the address belongs to would be a guess)."""
-    ids = [d["id"] for d in devs if d.get("type") == "station"]
+    ids = [d["id"] for d in devs if d.get("type") == "station" and d.get("transport") != "p4"]
     if not url or len(ids) != 1:
         return {}
     now = time.monotonic()

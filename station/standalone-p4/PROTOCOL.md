@@ -44,6 +44,12 @@ Use opaque identifiers of 1–64 ASCII letters, digits, underscore or hyphen. Op
 
 The stage names are `idle`, `lookup`, `camera`, `recognizing`, `review`, `weigh`, `ready`, `return_check`, `saving`, `uncertain`, `partial`, `done`, `phone` and `error`. Optional fields include `message`, `photo_count`, `capture_ms`, `photo_id`, `request_id` and `phrase_id`. The default photo limit is 2 MiB. The Hub can negotiate up to 3 MiB per JPEG at session start. It holds up to eight originals. Enforce ownership, ordinal, generation, expiry, hash, length and decoded size server-side. A capture grant is single use.
 
+## Hub device management and speech preferences
+
+The authenticated session handshake registers the outbound-only P4 transport on the station's existing pairing. An established inbound Linux station credential cannot be converted to P4; use a separate pairing. Registered embedded devices remain visible when offline. Live status comes from authenticated sessions, with a 45-second presence window; it does not contain tag IDs, images, session grants or inventory records. The Hub does not probe an embedded device's IP address, expose a legacy station page, compare firmware against the Hub's version or issue a remote restart.
+
+The existing Hub Voice group controls speech, model, speaker, speed and volume for both transports. A P4-only installation does not require a legacy station URL. Hub volume scales PCM before the station applies its local volume. The Hub requires FFmpeg plus a configured speech engine. Select an online idle embedded station on Devices to queue the fixed test phrase; a queued response is not proof of playback. Embedded OTA still requires local approval. Revoking a device in the Hub clears its volatile session and leaves durable inventory receipts intact.
+
 ## Optional local microphone corrections
 
 The Hub offers `request_id` only during label review when the client reports an available microphone and the local recognizer is configured. Install the optional `station-stt` extra in the Hub's Python environment. Set `SPOOLWARDEN_P4_STT_MODEL` in the Hub service environment to an administrator-installed, absolute Vosk model directory (for example, `vosk-model-small-en-us-0.15` from https://alphacephei.com/vosk/models). Keep it read-only to the service. No model or recording is downloaded or sent to a cloud provider. Removing the setting and restarting disables input.

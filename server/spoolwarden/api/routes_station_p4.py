@@ -18,7 +18,7 @@ from ..inventory_database import station_snapshot_digest
 from ..inventory_client import InventoryError
 from ..station import speech, stt, voice
 from .. import station_p4_ota
-from ..station_p4 import MAX_JSON, MAX_PHOTO, MAX_PCM, MIN_RECORDING_PCM, DIGEST, Refused, PreparedReview, WeightTarget, identifier, parse, short, validate_photo, receipt_authority, checked_receipt
+from ..station_p4 import MAX_JSON, MAX_PHOTO, MAX_PCM, MIN_RECORDING_PCM, DIGEST, Refused, PreparedReview, WeightTarget, identifier, parse, short, validate_photo, receipt_authority, checked_receipt, validate_profile
 from .context import get_ctx
 from .middleware import _err
 from .router import route
@@ -66,6 +66,9 @@ def unsigned(value, name):
 async def open_session(request, device):
     ctx = get_ctx(request)
     body = await control(request)
+    validate_profile(body)
+    if not await run_in_threadpool(pairing.record_p4_station, device, body["firmware"]):
+        raise Refused(409, "Pair this embedded station with its own station credential")
     microphone = body.get("microphone") is True and await run_in_threadpool(stt.available)
     return reply(ctx.p4_sessions.start_session(device, body, microphone_available=microphone))
 
@@ -219,7 +222,7 @@ def synthesize_phrase(text):
         raise Refused(503, "Speech engine unavailable") from None
     if not 0 < len(data) <= MAX_PCM or len(data) % 2:
         raise Refused(503, "Speech engine returned invalid audio")
-    return data
+    return speech.scale_p4_pcm(data, opts["volume"])
 
 
 @station_only
@@ -232,6 +235,9 @@ async def phrase(request, device):
     try:
         data = await run_in_threadpool(synthesize_phrase, text)
         book.phrase(device, sid, pid)  # stale or replaced flow cannot receive old audio
+        token = request.headers.get("Authorization", "").partition(" ")[2].strip()
+        if await run_in_threadpool(pairing.authorize, token) != (device, "station"):
+            raise Refused(403, "Station credential revoked")
         if demo.is_on():
             raise Refused(409, "Station unavailable in demo mode")
         return Response(data or b"", status_code=200 if data else 204,

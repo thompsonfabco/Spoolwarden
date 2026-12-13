@@ -131,12 +131,17 @@ def rows() -> list[dict]:
     for d in devs:
         built_in = d["name"] in BUILT_IN_DEVICES
         kind = _kind_of(d, built_in)
-        row = {"id": d["id"], "name": d["name"], "kind": kind, **_judge(kind, d.get("version")),
+        embedded = d.get("transport") == "p4"
+        version = ({"version": d.get("version"), "out_of_date": False}
+                   if embedded else _judge(kind, d.get("version")))
+        row = {"id": d["id"], "name": d["name"], "kind": kind, **version,
                "paired": _fmt_time(d.get("paired")), "last_seen": _fmt_time(d.get("last_seen")),
-               "built_in": built_in, "page": kind == "station"}
+               "built_in": built_in, "page": kind == "station" and not embedded}
+        if embedded:
+            row["transport"] = "p4"
         if d["id"] in reach:
             row["reachable"] = reach[d["id"]]
-        if kind == "station":       # how its panel is connected
+        if kind == "station" and not embedded:       # how its panel is connected
             panel = station_client.station_panel(_station_url(cfg))      # the station's own /state; nothing when it is silent
             if panel:
                 row["panel"] = panel_setup.TEXT_DEVICES_WIFI if panel == "wifi" else panel_setup.TEXT_DEVICES_USB
@@ -157,7 +162,7 @@ def _station_for(device_id: str) -> str:
     one station pairing (as `station_reach` has it)."""
     from ..setup_page import Refused
     devs = _pairings()
-    stations = [d for d in devs if _kind_of(d, False) == "station"]
+    stations = [d for d in devs if _kind_of(d, False) == "station" and d.get("transport") != "p4"]
     if not any(d["id"] == device_id for d in stations):
         raise Refused(404, "no such Weigh Station")
     url = _station_url(config.load())
@@ -207,11 +212,21 @@ def clean_status(v, depth: int = 0):
 def routes(page) -> list[tuple]:
     from ..setup_page import Refused, _host_of
 
+    book = getattr(page, "p4_sessions", None)
+
+    def present_rows():
+        found = rows()
+        presence = book.statuses() if book is not None else {}
+        for row in found:
+            if row.get("transport") == "p4":
+                row["reachable"] = presence.get(row["id"], {}).get("online", False)
+        return found
+
     async def listing(request, body):
-        return {"devices": await anyio.to_thread.run_sync(rows)}
+        return {"devices": await anyio.to_thread.run_sync(present_rows)}
 
     def find(device_id: str) -> dict:
-        row = next((r for r in rows() if r["id"] == device_id), None)
+        row = next((r for r in present_rows() if r["id"] == device_id), None)
         if row is None:
             raise Refused(404, "no such device")
         return row
@@ -219,7 +234,11 @@ def routes(page) -> list[tuple]:
     def detail(device_id: str, hub_host: str) -> dict:
         row = find(device_id)
         out: dict = {"device": row, "photo": False}
-        if row["page"]:
+        if row.get("transport") == "p4":
+            status = (book.statuses().get(device_id) if book is not None else None) or {"online": False}
+            out["status"] = {"transport": "CrowPanel P4", **status}
+            out["voice_test_available"] = bool(status.get("online") and status.get("speaker") and status.get("stage") == "idle")
+        elif row["page"]:
             url = _station_for(device_id)
             try:
                 out["own_page"] = own_page(station_client.station_endpoint(url), hub_host)
@@ -341,6 +360,8 @@ def routes(page) -> list[tuple]:
 
     def trigger_ota(device_id: str, body: dict) -> dict:
         row = find(device_id)
+        if row.get("transport") == "p4":
+            raise Refused(409, "Approve signed updates on the CrowPanel itself")
         if row["kind"] == "station":
             ver = body.get("version") if isinstance(body, dict) else None
             try:
@@ -363,6 +384,8 @@ def routes(page) -> list[tuple]:
 
     def trigger_restart(device_id: str) -> dict:
         row = find(device_id)
+        if row.get("transport") == "p4":
+            raise Refused(409, "Restart the CrowPanel locally")
         if row["kind"] == "station":
             try:
                 return station_client.restart_station(_station_for(device_id))
@@ -382,9 +405,34 @@ def routes(page) -> list[tuple]:
         page.audit(request, f"Device {device_id} restart triggered")
         return out
 
+    def queue_test(device_id):
+        from .. import voice_state
+        from ..station import speech
+        from ..station_p4 import Refused as P4Refused
+        row = find(device_id)
+        if row.get("transport") != "p4" or book is None:
+            raise Refused(404, "No such embedded station")
+        values = voice_state.values(config.load())
+        if not values["speech"] or not values["volume"]:
+            raise Refused(409, "Speaking is switched off.", code="off")
+        try:
+            book.queue_voice_test(device_id, speech.SENTENCE)
+        except P4Refused as exc:
+            raise Refused(exc.status, str(exc)) from None
+        return {"queued": True}
+
+    async def voice_test(request, body):
+        if demo.is_on():
+            raise Refused(409, demo.NOT_IN_DEMO, code=demo.NOT_IN_DEMO_CODE)
+        device_id = request.path_params["id"]
+        result = await anyio.to_thread.run_sync(queue_test, device_id)
+        page.audit(request, f"Embedded station {device_id} voice test queued")
+        return result
+
     return [("/devices", page.guard(listing), "GET"), ("/device/{id}", page.guard(one), "GET"),
             ("/device/{id}/photo", page.guard(photo_route), "GET"),
             ("/device/{id}/settings", page.guard(settings, write=True), "POST"),
             ("/device/{id}/open", page.guard(open_route, write=True), "POST"),
             ("/device/{id}/ota", page.guard(ota_route, write=True), "POST"),
-            ("/device/{id}/restart", page.guard(restart_route, write=True), "POST")]
+            ("/device/{id}/restart", page.guard(restart_route, write=True), "POST"),
+            ("/device/{id}/voice-test", page.guard(voice_test, write=True), "POST")]

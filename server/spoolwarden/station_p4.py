@@ -26,6 +26,7 @@ MAX_PHOTOS = 8
 MAX_SESSIONS = 8
 MAX_JOBS = 2
 SESSION_TTL = 600
+PRESENCE_TTL = 45
 GRANT_TTL = 30
 PHRASE_TTL = 60
 MIC_TTL = 60
@@ -247,6 +248,19 @@ class WeightCommit:
     prepared: PreparedReview | None = None
 
 
+def validate_profile(body):
+    check_version(body)
+    if (body.get("profile") != "crowpanel-p4-5-v1" or body.get("subtype") != "intake-station-p4"
+            or not identifier(body.get("boot_nonce")) or type(body.get("usb")) is not bool
+            or type(body.get("audio")) is not bool
+            or type(body.get("microphone", False)) is not bool
+            or not isinstance(body.get("firmware"), str)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]{1,31}", body["firmware"])
+            or not integer(body.get("max_photos"), 1, MAX_PHOTOS)
+            or not integer(body.get("max_photo_bytes"), 1, 3 * 1024 * 1024)):
+        raise Refused(422, "Invalid station profile or limits")
+
+
 @dataclass
 class Session:
     device: str
@@ -412,16 +426,7 @@ class Sessions:
         return s
 
     def start_session(self, device, body, *, microphone_available=False):
-        check_version(body)
-        if (body.get("profile") != "crowpanel-p4-5-v1" or body.get("subtype") != "intake-station-p4"
-                or not identifier(body.get("boot_nonce")) or type(body.get("usb")) is not bool
-                or type(body.get("audio")) is not bool
-                or type(body.get("microphone", False)) is not bool
-                or not isinstance(body.get("firmware"), str)
-                or not re.fullmatch(r"[A-Za-z0-9_.-]{1,31}", body["firmware"])
-                or not integer(body.get("max_photos"), 1, MAX_PHOTOS)
-                or not integer(body.get("max_photo_bytes"), 1, 3 * 1024 * 1024)):
-            raise Refused(422, "Invalid station profile or limits")
+        validate_profile(body)
         with self.lock:
             self._prune()
             if device not in self.entries and len(self.entries) >= MAX_SESSIONS:
@@ -438,6 +443,36 @@ class Sessions:
                         firmware=body["firmware"])
             self.entries[device] = s
             return s.snapshot()
+
+    def statuses(self):
+        """Bounded transport diagnostics; never expose session grants or spool data."""
+        with self.lock:
+            self._prune()
+            now = self.clock()
+            return {
+                device: {"online": now - s.seen <= PRESENCE_TTL,
+                         "stage": s.stage, "usb_profile": "usb-bench" if s.usb else "standard",
+                         "speaker": s.audio, "voice_input_enabled": s.microphone}
+                for device, s in self.entries.items()
+            }
+
+    def forget_device(self, device):
+        # Running jobs retain their own reservation until completion. The
+        # durable inventory receipt is independent of the in-memory session.
+        with self.lock:
+            self.entries.pop(device, None)
+
+    def queue_voice_test(self, device, text):
+        with self.lock:
+            self._prune()
+            now = self.clock()
+            s = self.entries.get(device)
+            if s is None or now - s.seen > PRESENCE_TTL or not s.audio:
+                raise Refused(502, "The Weigh Station did not answer.")
+            if s.stage != "idle" or s.pending_action:
+                raise Refused(409, "The Weigh Station is in use. Try again when it is idle.")
+            s.advance()
+            s.say(text, now)
 
     def update_identity(self, device):
         with self.lock:

@@ -8,11 +8,13 @@ thump; each phrase is ramped up from 0 (off) before and back down after for the 
 has no such capacitor: there 128 is silence, so phrases are padded with 128 and cut off toward 128."""
 from __future__ import annotations
 
+from array import array
 import io
 import logging
 import os
 import struct
 import subprocess
+import sys
 import threading
 import time
 import wave
@@ -129,6 +131,20 @@ def to_p4_pcm(wav):
     if p.returncode or not p.stdout or len(p.stdout) > 320_000 or len(p.stdout) % 2:
         raise ValueError("invalid P4 speech audio")
     return p.stdout
+
+
+def scale_p4_pcm(data, volume):
+    """Apply the Hub's gain to PCM16; the station retains its local volume control."""
+    if volume == 100:
+        return data
+    samples = array("h", data)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    for i, sample in enumerate(samples):
+        samples[i] = round(sample * volume / 100)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples.tobytes()
 
 
 def cutoff(sample, chip):

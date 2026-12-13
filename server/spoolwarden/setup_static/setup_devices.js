@@ -42,7 +42,7 @@ function devKindLine(d) {
 
 function devMerge(info) {
   const by = new Map((info || []).map((r) => [r.id, r]));
-  const own = S.devices.map((d) => { const r = by.get(d.id) || {}; return { ...d, kind: r.kind, version: r.version, newest: r.newest, out_of_date: !!r.out_of_date, advice: r.advice, page: !!r.page, panel: r.panel, panel_notice: r.panel_notice }; });
+  const own = S.devices.map((d) => { const r = by.get(d.id) || {}; return { ...d, kind: r.kind, version: r.version, newest: r.newest, out_of_date: !!r.out_of_date, advice: r.advice, page: !!r.page, panel: r.panel, panel_notice: r.panel_notice, ...(r.transport === "p4" ? { transport: r.transport, reachable: r.reachable } : {}) }; });
   return [...own, ...(info || []).filter((r) => r.kind === "reader")];
 }
 

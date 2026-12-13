@@ -127,7 +127,10 @@ function voiceRows(v, a) {
   const volume = slider("settings_voice_volume", 0, 100, 1, saved.volume, "");
 
   const test = SW.btn(SW.t("settings_voice_test"), { action: "voice-test", run: () => press() });
-  const rows = [speak, pick, speaker, speed, volume, h("div", { class: "voice__test" }, test, box)];
+  const testControl = a.embedded && !a.legacy
+    ? h("a", { href: "#devices", textContent: SW.t("settings_voice_test_devices") })
+    : test;
+  const rows = [speak, pick, speaker, speed, volume, h("div", { class: "voice__test" }, testControl, box)];
 
   const nowChoice = () => pick._control.value;
   const paint = () => { speaker.hidden = nowChoice() !== "many"; };

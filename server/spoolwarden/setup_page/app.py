@@ -93,7 +93,9 @@ class SetupPage:
         mapper=None,
         spoolman=None,
         camera_hub=None,
+        p4_sessions=None,
     ):
+        self.p4_sessions = p4_sessions
         self.printers = printers
         self.mapper = mapper
         self.spoolman, self.camera_hub = spoolman, camera_hub
@@ -1017,6 +1019,9 @@ class SetupPage:
     def _device_rows(self, cfg: dict) -> list[dict]:
         devs = pairing.devices()
         reach = station_reach(devs, (cfg.get("station") or {}).get("url"))
+        presence = self.p4_sessions.statuses() if self.p4_sessions is not None else {}
+        reach.update({d["id"]: presence.get(d["id"], {}).get("online", False)
+                      for d in devs if d.get("transport") == "p4"})
         return [
             {
                 "id": d["id"],
@@ -1331,6 +1336,8 @@ class SetupPage:
             raise Refused(409, "this is one of the server's own pairings (its phone web app, or its command line) reaching its API; it pairs again when next needed, so there is nothing to unpair")
         if not ENTRY.fullmatch(did) or not await anyio.to_thread.run_sync(pairing.revoke, did):
             raise Refused(404, "no such paired device")
+        if self.p4_sessions is not None:
+            self.p4_sessions.forget_device(did)
         self.audit(request, f"paired device {did} revoked")
         return {"ok": True}
 

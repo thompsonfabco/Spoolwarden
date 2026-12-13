@@ -18,7 +18,7 @@ import urllib.parse
 
 import anyio
 
-from .. import config, demo, station_client, voice_state
+from .. import config, demo, pairing, station_client, voice_state
 from ..station.page import catalogue_text
 
 log = logging.getLogger(__name__)
@@ -51,6 +51,14 @@ def station_url(cfg: dict) -> str | None:
     st = cfg.get("station")
     url = st.get("url") if isinstance(st, dict) else None
     return url if isinstance(url, str) and url.strip() else None
+
+
+def embedded_station_present() -> bool:
+    return any(d.get("transport") == "p4" for d in pairing.devices())
+
+
+def station_present(cfg: dict) -> bool:
+    return bool(station_url(cfg)) or embedded_station_present()
 
 
 def _this_computer(host: str) -> bool:
@@ -120,11 +128,14 @@ def get_voice(cfg: dict) -> dict:
     """`GET /api/voice`; `station: false` when the Hub has no Weigh Station (the rest is then left out). The values are
     voice.xml's; `voice` (the voice and engine as a person sees them), `remote` (the Weigh Station runs on another
     computer) and `speaker_range` come from the settings, read-only. The Hub page's group reads only this answer."""
-    if not station_url(cfg):
+    legacy = bool(station_url(cfg))
+    embedded = embedded_station_present()
+    if not legacy and not embedded:
         return {"station": False}
     name = voice_name(cfg)
     return {"station": True, **voice_state.values(cfg), "voice": name,
-            "remote": station_remote(cfg), "speaker_range": voice_state.speaker_range(cfg)}
+            "remote": station_remote(cfg) if legacy else True, "speaker_range": voice_state.speaker_range(cfg),
+            **({"embedded": True, "legacy": legacy} if embedded else {})}
 
 
 def check_values(body, cfg: dict) -> dict:
@@ -142,7 +153,7 @@ def save_voice(body, *, load=None) -> dict:
     command line."""
     cfg = (load or config.load)()
     new = check_values(body, cfg)
-    if not station_url(cfg):
+    if not station_present(cfg):
         raise VoiceError(409, "no_station", TEXT_VOICE_NO_STATION)
     if new:
         if not voice_state.save(new, cfg):
@@ -158,6 +169,8 @@ def play_test(cfg: dict, body) -> None:
     """`POST /api/voice/test`: the station says its one sentence. VoiceError 409 `busy` / `off`, 502 `no_answer`."""
     values = {k: v for k, v in check_values(body, cfg).items() if k != "speech"}
     if not station_url(cfg):
+        if embedded_station_present():
+            raise VoiceError(409, "choose_station", _t("settings_voice_test_devices", "Select a station on the Devices page to test its speaker."))
         raise VoiceError(409, "no_station", TEXT_VOICE_NO_STATION)
     try:
         status, code = station_client.voice_test(station_url(cfg), values)

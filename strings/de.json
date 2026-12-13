@@ -5001,6 +5001,8 @@
   "settings_voice_test": "Testen",
   "settings_voice_restarts": "Die Wiegestation startet neu, wenn die Stimme geändert wird.",
   "settings_voice_test_ok": "Auf der Wiegestation abgespielt.",
+  "settings_voice_test_devices": "Wähle auf der Geräteseite eine Station aus, um ihren Lautsprecher zu testen.",
+  "settings_voice_test_queued": "Sprachtest angefordert. Höre an der Station nach.",
   "settings_voice_test_no_answer": "Die Wiegestation hat nicht geantwortet.",
   "settings_voice_test_busy": "Die Wiegestation ist in Benutzung. Versuche es erneut, wenn sie frei ist.",
   "settings_voice_test_off": "Die Sprachausgabe ist ausgeschaltet.",

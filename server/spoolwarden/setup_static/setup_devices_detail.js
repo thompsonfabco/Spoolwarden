@@ -136,6 +136,21 @@ function devOtaActions(row) {
   return h("div", { class: "devdetail__ota" }, h("div", { class: "actions" }, otaBtn, restartBtn), res);
 }
 
+function devVoiceTest(row) {
+  const res = h("p", { class: "result", role: "status" });
+  const btn = SW.btn(SW.t("settings_voice_test"), { action: "device-voice-test", run: async () => {
+    SW.busy(btn, SW.t("common_working"));
+    try {
+      await coded(res, async () => {
+        SW.result(res, null);
+        const result = await api(`device/${encodeURIComponent(row.id)}/voice-test`, { code: theCode() });
+        if (result.queued) say(res, SW.t("settings_voice_test_queued"), true);
+      });
+    } finally { SW.idle(btn); }
+  } });
+  return h("div", { class: "actions" }, btn, res);
+}
+
 const devAddress = (d) => "#" + DEVICES + "/" + encodeURIComponent(d.id);
 
 export function devByAddress(list) {
@@ -149,6 +164,7 @@ function buildDetailKids(d, r, id) {
   const kids = [...devFacts(row)];
   if (row.kind === "reader") kids.push(devReaderLine());
   if (r.ota_capable || row.ota_capable) kids.push(devOtaActions(row));
+  if (r.voice_test_available) kids.push(devVoiceTest(row));
   if (row.page && !r.status && !r.settings) kids.push(SW.banner({ kind: "warn", inline: true, text: devT("devices_down") }));
   if (r.own_page) kids.push(devOwnPage(row, r.own_page, r.page_from));
   if (r.photo) {

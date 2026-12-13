@@ -50,7 +50,7 @@ def _view() -> dict:
     values["appearance.theme"] = config.look(cfg)       # an unknown stored value reads as Console, as the shells do
     values[share_corrections.KEY] = share_corrections.saved(cfg)       # off until it is set
     values["inventory_printer_edits"] = moonraker_takeover.printer_edits(cfg)       # as the policy reads it: absent is on, false or not a bool is off
-    return {"values": values, "station_on": "station" in on or bool(voice_tab.station_url(cfg)), "remote_on": "remote" in on, "web_on": "web" in on,
+    return {"values": values, "station_on": "station" in on or voice_tab.station_present(cfg), "remote_on": "remote" in on, "web_on": "web" in on,
             "ai_intake_on": "ai_intake" in on, "local_intake_on": "local_intake" in on,
             "local_intake_installed": local_intake_install.installed(),
             "reader_install_pending": getting_started.reader_install_pending(cfg),

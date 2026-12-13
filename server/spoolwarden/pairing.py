@@ -709,7 +709,8 @@ def devices(*, include_capabilities: bool = False) -> list[dict]:
         rows = [
             {**{k: d[k] for k in ("id", "name", "paired", "last_seen")}, "type": device_type(d),
              **({"kind": d["kind"]} if d.get("kind") else {}),
-             **({"version": d["version"]} if d.get("version") else {})}
+             **({"version": d["version"]} if d.get("version") else {}),
+             **({"transport": "p4", "version": d["p4_firmware"]} if d.get("p4_firmware") else {})}
             for d in _load_devices()
             if d.get("claimed") is not None
         ]
@@ -721,6 +722,25 @@ def devices(*, include_capabilities: bool = False) -> list[dict]:
         for row in rows:
             row["capabilities"] = list(for_device(row, capabilities))
     return rows
+
+
+def record_p4_station(device_id: str, firmware: str) -> bool:
+    """Register the outbound-only transport on its existing, claimed pairing."""
+    if not isinstance(firmware, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,31}", firmware):
+        return False
+    with _locked():
+        devs = _load_devices()
+        for d in devs:
+            if d.get("id") != device_id or d.get("claimed") is None or device_type(d) != "station":
+                continue
+            # Never repurpose an established inbound station's credential.
+            if d.get("fp") or d.get("port") or d.get("plain_reason"):
+                return False
+            if d.get("p4_firmware") != firmware:
+                d["p4_firmware"] = firmware
+                _write("devices.json", devs)
+            return True
+    return False
 
 
 def record_station_hello(device_id: str, fp, port, version, plain=None) -> bool:
@@ -746,7 +766,7 @@ def record_station_hello(device_id: str, fp, port, version, plain=None) -> bool:
     with _locked():
         devs = _load_devices()
         for d in devs:
-            if d.get("id") == device_id and device_type(d) == "station":
+            if d.get("id") == device_id and device_type(d) == "station" and not d.get("p4_firmware"):
                 if (d.get("fp"), d.get("port"), d.get("version")) != (fp, port, version):
                     d.update(fp=fp, port=port, version=version)
                 d.pop("plain_reason", None)
@@ -766,7 +786,7 @@ def _record_plain(device_id: str, port, version: str, reason: str) -> bool:
     with _locked():
         devs = _load_devices()
         for d in devs:
-            if d.get("id") == device_id and device_type(d) == "station":
+            if d.get("id") == device_id and device_type(d) == "station" and not d.get("p4_firmware"):
                 d.update(version=version, plain_reason=reason, hello_at=time.time())
                 if not d.get("fp"):
                     d["port"] = port        # the plain port; a pinned station keeps its pinned HTTPS port

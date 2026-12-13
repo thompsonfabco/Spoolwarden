@@ -5001,6 +5001,8 @@
   "settings_voice_test": "Test",
   "settings_voice_restarts": "The Weigh Station restarts when the voice changes.",
   "settings_voice_test_ok": "Played on the Weigh Station.",
+  "settings_voice_test_devices": "Select a station on the Devices page to test its speaker.",
+  "settings_voice_test_queued": "Voice test queued. Listen at the station.",
   "settings_voice_test_no_answer": "The Weigh Station did not answer.",
   "settings_voice_test_busy": "The Weigh Station is in use. Try again when it is idle.",
   "settings_voice_test_off": "Speaking is switched off.",

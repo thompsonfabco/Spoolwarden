@@ -148,6 +148,7 @@ def create_app(
             mapper=ctx.mapper if "printers" in on else None,
             spoolman=ctx.sm,
             camera_hub=ctx.camera_hub,
+            p4_sessions=ctx.p4_sessions,
             **(ctx.setup or {}),
         ),
     ]
