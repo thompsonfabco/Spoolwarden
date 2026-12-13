@@ -267,6 +267,8 @@ def _enterprise_egress(args, policy) -> int:
         return 0
     proxy = "" if getattr(args, "no_proxy", False) else getattr(args, "proxy", None)
     if proxy is not None:
+        if not context._is_root():           # the save opens the helper's database role, which only root may use
+            return output.need_sudo(context._sudo_command("sudo spoolwarden enterprise egress"))
         from ..enterprise.store import get as get_store
         from ..enterprise.store.repos import policy as policy_repo
         # the SIEM hears of the move first, outside the save's transaction (it records and may send now; the policy

@@ -9,7 +9,7 @@ import types
 
 from test_enterprise_helper_pg import pg_helper_env  # noqa: F401
 
-from spoolwarden import apply
+from spoolwarden import apply, cli
 from spoolwarden.cli import enterprise_ops
 from spoolwarden.enterprise import policy
 from spoolwarden.enterprise.store import pool
@@ -25,6 +25,7 @@ def _stored(pg_store) -> dict:
 
 def test_x0009_egress_keeps_a_save_committed_while_it_waited(pg_helper_env, monkeypatch):
     monkeypatch.setattr(apply, "refresh_enterprise_egress", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)          # the command is root's (helper database role)
     other = policy._normalize_policy(policy.DEFAULTS)
     other["toggles"]["admins_local_only"] = False
     other["sessions"]["client_abs_s"] = 1234
@@ -37,18 +38,29 @@ def test_x0009_egress_keeps_a_save_committed_while_it_waited(pg_helper_env, monk
             got["rc"] = repr(e)
 
     run = threading.Thread(target=egress, name="egress")
-    cli = pool.open_store("helper", config=pg_helper_env["helper"].config)   # a second root process
+    other_root = pool.open_store("helper", config=pg_helper_env["helper"].config)   # a second root process
     try:
-        with cli.write.helper() as tx:
+        with other_root.write.helper() as tx:
             ops_enterprise_policy._pg_save_policy(tx, other, actor_type="cli", actor_id="t", actor_name="t",
                                                   reason="other writer")
             run.start()
             run.join(1.5)                    # the command waits on the other save's lock (or reads around it)
     finally:
-        cli.close()
+        other_root.close()
         if run.ident is not None:
             run.join(30)
     assert got["rc"] == 0, got
     stored = _stored(pg_helper_env)
     assert stored["network"]["egress_proxy"] == PROXY
     assert stored["sessions"]["client_abs_s"] == 1234          # the other save is not overwritten
+
+
+def test_x0009_egress_proxy_is_root_only(pg_helper_env, monkeypatch, capsys):
+    """Its save opens the helper's database role, which only root may use: without root it asks for sudo and saves
+    nothing (as `enterprise devices`)."""
+    monkeypatch.setattr(apply, "refresh_enterprise_egress", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
+    before = _stored(pg_helper_env)
+    rc = enterprise_ops._enterprise_egress(types.SimpleNamespace(proxy=PROXY, no_proxy=False), policy)
+    assert rc != 0 and "sudo spoolwarden enterprise egress" in capsys.readouterr().err
+    assert _stored(pg_helper_env) == before
