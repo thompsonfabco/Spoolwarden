@@ -1766,6 +1766,7 @@
   "settings_backups_running": "Sicherung läuft… im Auftragsbereich verfolgen.",
   "settings_backups_save": "Backup-Einstellungen speichern",
   "settings_backups_size": "{kib} KiB",
+  "settings_backups_stalled": "Sicherungen sind angehalten: Enterprise ist an und es ist kein Sicherungspasswort gesetzt. Lege unten eines fest, um sie wieder zu starten.",
   "settings_backups_warning": "Das Zip-Archiv ist unverschlüsselt und enthält die Einrichtungsgeheimnisse (Schlüssel, Access Codes und Zertifikat). Bewahre es sicher auf.",
   "settings_catalog_back": "Zur vorherigen Version zurückkehren",
   "settings_catalog_back_body": "Die Version vor der letzten Aktualisierung wird wiederhergestellt. Deine eigenen Einträge bleiben erhalten.",

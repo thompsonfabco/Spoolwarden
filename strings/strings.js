@@ -1665,6 +1665,7 @@ window.SW_TEXT = Object.freeze({
   "settings_backups_running": "Backing up… follow it in the job panel.",
   "settings_backups_save": "Save backup settings",
   "settings_backups_size": "{kib} KiB",
+  "settings_backups_stalled": "Backups are stopped: Enterprise is on and no backup password is set. Set one below to start them again.",
   "settings_backups_warning": "The zip is not encrypted and holds the setup secrets (the keys, Access Codes and certificate). Store it somewhere safe.",
   "settings_catalog_back": "Go back to the version before",
   "settings_catalog_back_body": "The version before the last update comes back. Your own entries are kept.",

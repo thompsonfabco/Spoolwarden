@@ -384,6 +384,10 @@ function restoreSteps() {
 export function backupsGroup() {
   const feature = S.modules.find((m) => m.name === "backup"), box = boxFor("backup"), list = h("div");
   const warn = SW.banner({ kind: "warn", inline: true, text: SW.t("settings_backups_warning") });
+  // backups refused while Enterprise is on without a backup password (the list's `backups_stalled`; an older Hub sends none)
+  const stalled = SW.banner({ kind: "warn", inline: true, text: SW.t("settings_backups_stalled") });
+  stalled.classList.add("backups__stalled");
+  stalled.hidden = true;
   let said = null;
   const el = setGroup("backups", { desc: SW.t("settings_backups_desc"), badges: [badge("settings_backups_nightly", feature && feature.on ? "on" : "off")], body: [] });
   const body = el.querySelector(".group__body");
@@ -393,6 +397,7 @@ export function backupsGroup() {
       const result = said;
       said = null;
       warn.hidden = !!r.password_set;                // "the zip is not encrypted" holds only while no password is set
+      stalled.hidden = r.backups_stalled !== true;
       list.replaceChildren(passwordPane(r, async (text) => {
         said = text; await show(); const s1 = list.querySelector(".backup-password > p"); if (s1) s1.focus();
         callLoadGroup("security", { quiet: true });
@@ -425,7 +430,7 @@ export function backupsGroup() {
       }
     });
   } });
-  body.append(warn,
+  body.append(stalled, warn,
     h("div", { class: "actions" }, now), box,
     heading("settings_backups_list"), codeRead("common_list_locked", list, show),
     h("div", { "data-screen": "restore" }, heading("settings_restore_heading"), restoreSteps()));

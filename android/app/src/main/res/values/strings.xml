@@ -2139,6 +2139,7 @@
     <string name="settings_backups_save">Save backup settings</string>
     <!-- 1=kib -->
     <string name="settings_backups_size">%1$s KiB</string>
+    <string name="settings_backups_stalled">Backups are stopped: Enterprise is on and no backup password is set. Set one below to start them again.</string>
     <string name="settings_backups_warning">The zip is not encrypted and holds the setup secrets (the keys, Access Codes and certificate). Store it somewhere safe.</string>
     <string name="settings_catalog_back">Go back to the version before</string>
     <string name="settings_catalog_back_body">The version before the last update comes back. Your own entries are kept.</string>
