@@ -48,7 +48,8 @@ function featureNotes(p) {
   const named = (list) => list.map(featureName).join(", ");
   const taken = p.on ? p.after.filter((n) => !was.includes(n) && n !== p.name) : was.filter((n) => !now.has(n) && n !== p.name);
   if (!taken.length) return p.notes;
-  return [SW.t(p.on ? "features_note_on" : "features_note_off", { feature: featureName(p.name), list: named(taken) })];
+  // the Hub's first note is its taken-along sentence (modules.change_note); any after it (the missing-key note) stay
+  return [SW.t(p.on ? "features_note_on" : "features_note_off", { feature: featureName(p.name), list: named(taken) }), ...p.notes.slice(1)];
 }
 
 let featuresFilter = "all";          // the collection's filter survives a redraw
