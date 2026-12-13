@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import functools
 
+import anyio
 from starlette.requests import Request
 from starlette.routing import Route
 
-from ... import demo
+from ... import config, demo, modules
+from ..texts import say
 from . import (
     context,
     routes_audit_siem,
@@ -56,9 +58,19 @@ AUTH_ROUTE_SPECS = (
 )
 
 
+def _enterprise_on() -> bool:
+    return "enterprise" in modules.enabled(config.load())
+
+
 def _bind_console(ctx: EnterpriseRouteCtx, fn):
     @functools.wraps(fn)
     async def _handler(request, body):
+        # a Hub with Enterprise off (or never set up) has no store to ask: the documented module-off reply, as the kit
+        # API gives, not 503 ent_db_unavailable (RTA-X0001)
+        if not await anyio.to_thread.run_sync(_enterprise_on):
+            from ...setup_page import Refused
+            raise Refused(409, say("common_feature_off", feature=modules.MODULES["enterprise"].title),
+                          code="module_off", module="enterprise")
         return await fn(ctx, request, body)
 
     return _handler
