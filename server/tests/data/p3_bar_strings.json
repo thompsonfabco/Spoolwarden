@@ -466,7 +466,7 @@
    " |;."
   ]
  },
- "inventory/spoolman_client.py::_new_filament": {
+ "inventory/spoolman_client.py::_filament_values": {
   "reason": "Spoolman comment separator",
   "values": [
    " | "

@@ -51,8 +51,8 @@ The script does not upload or deploy anything.
 
 ## Stage a package on the Hub
 
-Stage the signer output under the installed configuration directory, normally
-`/etc/filament-kit/station-p4-updates/<paired-device-id>/`. Add the matching
+Stage the signer output in `station-p4-updates/<paired-device-id>/` under the
+Hub's installed configuration directory. Add the matching
 130-character lowercase public key as `public-key.hex` alongside `manifest.json` and
 `images/<sha256>.bin`. The configuration directory and feed directories and files
 must be root-owned, readable by the Hub, and not writable by group or other users.

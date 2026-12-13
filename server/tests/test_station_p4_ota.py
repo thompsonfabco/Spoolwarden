@@ -8,14 +8,13 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 
-from spoolwarden import __version__, safe_fs, station_p4_ota
+from spoolwarden import __version__, config, safe_fs, station_p4_ota
 from spoolwarden.station_p4 import Refused
 
 DEVICE = "aabbccddeeff"
 
 
-def staged_package(tmp_path, monkeypatch, profile="standard", candidate="0.1.1-dev"):
-    monkeypatch.setenv("FK_ETC", str(tmp_path))
+def staged_package(monkeypatch, profile="standard", candidate="0.1.1-dev"):
     monkeypatch.setattr(station_p4_ota, "TRUSTED_UID", os.getuid() if hasattr(os, "getuid") else 0)
     key = ec.generate_private_key(ec.SECP256R1())
     public = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint).hex()
@@ -36,7 +35,7 @@ def staged_package(tmp_path, monkeypatch, profile="standard", candidate="0.1.1-d
     manifest = "|".join([prefix, candidate, __version__, "1.0.0", str(len(image)), digest])
     rr, ss = utils.decode_dss_signature(key.sign(manifest.encode("ascii"), ec.ECDSA(hashes.SHA256())))
     envelope = {"manifest": manifest, "signature": f"{rr:064x}{ss:064x}"}
-    feed = tmp_path / "station-p4-updates" / DEVICE
+    feed = config.paths().etc / "station-p4-updates" / DEVICE
     (feed / "images").mkdir(parents=True)
     (feed / "manifest.json").write_text(json.dumps(envelope), encoding="ascii")
     (feed / "public-key.hex").write_text(public, encoding="ascii")
@@ -45,8 +44,8 @@ def staged_package(tmp_path, monkeypatch, profile="standard", candidate="0.1.1-d
 
 
 @pytest.mark.skipif(not safe_fs.supported(), reason="production Hub feed requires POSIX descriptor support")
-def test_ota_serves_only_signed_matching_station_and_image(tmp_path, monkeypatch):
-    feed, digest, image, envelope = staged_package(tmp_path, monkeypatch)
+def test_ota_serves_only_signed_matching_station_and_image(monkeypatch):
+    feed, digest, image, envelope = staged_package(monkeypatch)
     identity = ("session", 1, False, "0.1.0-dev")
     manifest = station_p4_ota.package(DEVICE, identity)
     assert json.loads(manifest) == {**envelope, "hub_version": __version__}
@@ -64,7 +63,7 @@ def test_ota_serves_only_signed_matching_station_and_image(tmp_path, monkeypatch
 
 @pytest.mark.skipif(not safe_fs.supported(), reason="production Hub feed requires POSIX descriptor support")
 def test_ota_refuses_symlinks_writable_files_and_modified_signature(tmp_path, monkeypatch):
-    feed, digest, image, envelope = staged_package(tmp_path, monkeypatch)
+    feed, digest, image, envelope = staged_package(monkeypatch)
     identity = ("session", 1, False, "0.1.0-dev")
     manifest = feed / "manifest.json"
     original = manifest.read_bytes()
