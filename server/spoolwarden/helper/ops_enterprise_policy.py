@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from contextlib import contextmanager
 
 from spoolwarden import config, demo
 from spoolwarden.core.plugins import AccessRule, OpSpec
@@ -237,6 +238,30 @@ def _pg_save_policy(tx, norm_pol: dict, *, actor_type: str, actor_id: str, actor
     )
 
 
+class _StaleForm(Exception):
+    """The form's policy version is not the stored one (RTA-X0009). Raised inside the write transaction, so it rolls
+    back, and answered by `_stale_form_answer` outside it, where the refused row is written in a transaction of its
+    own (an event queued in the rolled-back one was lost with it)."""
+
+    def __init__(self, opened: int, stored: int) -> None:
+        super().__init__(opened, stored)
+        self.opened = opened
+        self.stored = stored
+
+
+@contextmanager
+def _stale_form_answer(updates: dict, actor: dict):
+    try:
+        yield
+    except _StaleForm as e:
+        _helper_event("enterprise.policy_changed", {"type": "hub"},
+                      {"setting": ",".join(sorted(updates)), "state": "refused",
+                       "changes": f"stale form (version {e.opened}, stored {e.stored})"}, actor)
+        raise Refused(409, "The Enterprise policy was changed since this form was opened. Reload it and make your "
+                           "change again; nothing was saved.",
+                      code="policy_changed", field="policy_version", policy_version=e.stored) from None
+
+
 def _validate_admins_local_only_policy(new_pol: dict, all_users: list) -> None:
     from spoolwarden.enterprise import policy
     toggles = new_pol.get("toggles") or {}
@@ -328,7 +353,7 @@ def _enterprise_policy_set(req: dict) -> dict:
     updates, cur, norm_pol, _, fresh_bind_pw, mtls_before = _prepare_policy_update(req)
     actor = _caller_actor()
     actor_type = "user" if actor.get("type") == "user" else "cli"
-    with _helper_write_tx() as tx:
+    with _stale_form_answer(updates, actor), _helper_write_tx() as tx:
         _repos().users.lock_active_builtin_admins(tx)
         locked_users = [_user_rec_dict(u) for u in _repos().users.list_users(tx, include_inactive=False)]
         locked_cur = _pg_load_policy(tx)
@@ -338,12 +363,7 @@ def _enterprise_policy_set(req: dict) -> dict:
             doc = _repos().policy.current(tx)
             stored = doc.version if doc is not None else 0
             if stored != opened_on:
-                _helper_event("enterprise.policy_changed", {"type": "hub"},
-                              {"setting": ",".join(sorted(updates)), "state": "refused",
-                               "changes": f"stale form (version {opened_on}, stored {stored})"}, actor)
-                raise Refused(409, "The Enterprise policy was changed since this form was opened. Reload it and make "
-                                   "your change again; nothing was saved.",
-                              code="policy_changed", field="policy_version", policy_version=stored)
+                raise _StaleForm(opened_on, stored)
         if locked_cur != cur:
             # another change landed after the first read: merge over what is stored now, not over the stale copy
             pol_req = req.get("policy") if isinstance(req.get("policy"), dict) else {}
