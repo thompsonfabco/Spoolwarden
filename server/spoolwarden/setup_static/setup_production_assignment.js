@@ -177,6 +177,7 @@ export function renderAssignmentView(root, query) {
   let autoAssignOn = false;
   let publishedRule = null; // the published rule of the selected scope
   let ruleItems = []; // every rule the Hub listed, whatever its scope or owner
+  let rulesRead = false; // the rules list was read at least once (until then, and without the view right, nothing is drawn from it)
   let othersInScope = false; // other users have a published rule of the selected scope (left alone here)
 
   // the scope the page works on: an empty project and pool is the unscoped rule
@@ -207,6 +208,7 @@ export function renderAssignmentView(root, query) {
       const after = all.length ? all[all.length - 1].rule_set_id : "";
       const res = await api(`production/rules?limit=100${after ? "&after=" + encodeURIComponent(after) : ""}`);
       const items = Array.isArray(res.items) ? res.items : [];
+      if (after && items.length && items[items.length - 1].rule_set_id === after) break;   // the same page again: the list does not move on
       all.push(...items);
       if (items.length < 100 || !items[items.length - 1].rule_set_id) break;
     }
@@ -319,61 +321,72 @@ export function renderAssignmentView(root, query) {
       const items = await listAllRules();
       if (!root.isConnected) return;
       ruleItems = items;
+      rulesRead = true;
       pickRule();
       paintShadow();
-      const canSim = permLevel("production.rules.simulate") >= 2;
-      const canPub = permLevel("production.rules.publish") >= 2;
-      const list = items.length
-        ? h("ul", { class: "stack" }, items.map(r => {
-          const rid = r.rule_set_id || r.id;
-          const actions = h("div", { class: "actions" });
-          if (canSim) {
-            actions.append(SW.btn(SW.t("prod_rule_simulate"), {
-              action: "simulate-rule",
-              run: async () => {
-                const plateId = plateInput._control.value.trim();
-                if (!plateId) {
-                  SW.toast(SW.t("prod_assign_enter_plate"), "bad");
-                  return;
-                }
-                const sim = await api(`production/rules/${encodeURIComponent(rid)}/simulate`, { plate_id: plateId });
-                simSlot.replaceChildren(
-                  h("div", { class: "card" },
-                    h("h4", {}, SW.t("prod_rule_sim_title")),
-                    h("p", { class: "muted" }, SW.t("prod_rule_sim_zero_mutation")),
-                    renderCandidateList(sim, null, null)),
-                );
-              },
-            }));
-          }
-          if (canPub && r.status !== "published") {
-            actions.append(SW.btn(SW.t("prod_rule_publish"), {
-              cls: "btn--primary",
-              action: "publish-rule",
-              run: async () => {
-                await api(`production/rules/${encodeURIComponent(rid)}/publish`, {
-                  expected_revision: Number(r.revision || 1),
-                });
-                SW.toast(SW.t("prod_rule_published"), "ok");
-                await loadRules();
-              },
-            }));
-          }
-          return h("li", { class: "card", "data-rule-id": rid },
-            h("div", { class: "actions" },
-              h("strong", {}, r.name || rid),
-              SW.status(r.status === "published" ? "ok" : "note", { small: true, text: r.status || "draft" }),
-              h("span", { class: "mono muted" }, `rev ${r.revision ?? 1} · ${r.mode || "shadow"}`)),
-            actions);
-        }))
-        : h("p", {}, SW.t("prod_rule_empty"));
-      rulesSlot.replaceChildren(list);
+      renderRules();
     } catch (e) {
       if (!root.isConnected) return;
       rulesSlot.replaceChildren(h("p", { role: "status" }, hubText(e.message)));
     } finally {
       rulesSlot.setAttribute("aria-busy", "false");
     }
+  }
+
+  // the rules listed last, of the selected pool only (owner decision 2A: the same scope as the switch and new drafts); says
+  // when rules of other pools are left out
+  function renderRules() {
+    if (!rulesRead) return;
+    const pool = scopeNow().pool_id;
+    const items = ruleItems.filter(r => (r.pool_id || "") === pool);
+    const othersLeft = items.length < ruleItems.length;
+    const canSim = permLevel("production.rules.simulate") >= 2;
+    const canPub = permLevel("production.rules.publish") >= 2;
+    const list = items.length
+      ? h("ul", { class: "stack" }, items.map(r => {
+        const rid = r.rule_set_id || r.id;
+        const actions = h("div", { class: "actions" });
+        if (canSim) {
+          actions.append(SW.btn(SW.t("prod_rule_simulate"), {
+            action: "simulate-rule",
+            run: async () => {
+              const plateId = plateInput._control.value.trim();
+              if (!plateId) {
+                SW.toast(SW.t("prod_assign_enter_plate"), "bad");
+                return;
+              }
+              const sim = await api(`production/rules/${encodeURIComponent(rid)}/simulate`, { plate_id: plateId });
+              simSlot.replaceChildren(
+                h("div", { class: "card" },
+                  h("h4", {}, SW.t("prod_rule_sim_title")),
+                  h("p", { class: "muted" }, SW.t("prod_rule_sim_zero_mutation")),
+                  renderCandidateList(sim, null, null)),
+              );
+            },
+          }));
+        }
+        if (canPub && r.status !== "published") {
+          actions.append(SW.btn(SW.t("prod_rule_publish"), {
+            cls: "btn--primary",
+            action: "publish-rule",
+            run: async () => {
+              await api(`production/rules/${encodeURIComponent(rid)}/publish`, {
+                expected_revision: Number(r.revision || 1),
+              });
+              SW.toast(SW.t("prod_rule_published"), "ok");
+              await loadRules();
+            },
+          }));
+        }
+        return h("li", { class: "card", "data-rule-id": rid },
+          h("div", { class: "actions" },
+            h("strong", {}, r.name || rid),
+            SW.status(r.status === "published" ? "ok" : "note", { small: true, text: r.status || "draft" }),
+            h("span", { class: "mono muted" }, `rev ${r.revision ?? 1} · ${r.mode || "shadow"}`)),
+          actions);
+      }))
+      : h("p", {}, SW.t(othersLeft ? "prod_rule_empty_pool" : "prod_rule_empty"));
+    rulesSlot.replaceChildren(list, othersLeft ? h("p", { class: "muted" }, SW.t("prod_rule_other_pools")) : "");
   }
 
   const loadBtn = SW.btn(SW.t("prod_assign_load_candidates"), { cls: "btn--primary", action: "load-candidates", run: loadCandidates });
@@ -419,6 +432,7 @@ export function renderAssignmentView(root, query) {
     input._control.addEventListener("change", () => {
       pickRule();
       paintShadow();
+      renderRules();
     });
   }
   paintShadow();

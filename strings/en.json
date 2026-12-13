@@ -6384,6 +6384,8 @@
   "prod_rule_sim_zero_mutation": "Simulation is read-only with zero mutations or claims.",
   "prod_rule_publish": "Publish",
   "prod_rule_published": "Rule published.",
+  "prod_rule_empty_pool": "No assignment rules for this pool.",
+  "prod_rule_other_pools": "Rules of other pools are not shown. Enter a pool above to see its rules.",
   "prod_rule_empty": "No assignment rules configured.",
   "prod_rule_new_draft": "New rule draft",
   "prod_rule_name": "Rule name",
