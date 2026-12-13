@@ -59,12 +59,10 @@ def _phone_offer() -> str | None:
 
 
 def _reader_offer() -> str | None:
+    """The firmware the Hub offers readers over the air, as the apps judge them (reader_tokens.readers); an image only
+    bundled for flashing over USB is not an update the reader can get."""
     offered = reader_tokens.offered_build()
-    if offered is not None:
-        return str(offered)
-    from .. import reader_flash
-    got = reader_flash.bundled_image()
-    return str(got[1]) if got else None
+    return str(offered) if offered is not None else None
 
 
 def _offer(kind: str) -> str | None:

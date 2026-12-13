@@ -385,7 +385,7 @@ def test_x0027_attempt_controls_require_current_proof(hub, tmp_path, action, fai
       box.closest("dialog").querySelector('button[type="submit"]').click();
     } else button.click();
     if (test.failure) {
-      const message = window.SW.t("prod_stale");
+      const message = window.SW.t("prod_control_changed", {job, attempt});
       await until(() => (test.action === "resume" ? document.querySelector("dialog[open]") : document.body)
         ?.textContent.includes(message), "stale proof refusal");
     } else {

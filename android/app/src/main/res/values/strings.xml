@@ -25,6 +25,13 @@
     <string name="prod_online">Online</string>
     <string name="prod_offline">Offline</string>
     <string name="prod_stale">Stale</string>
+    <!-- 1=action 2=job 3=attempt -->
+    <string name="prod_control_label">%1$s: job %2$s, attempt %3$s</string>
+    <!-- 1=job 2=attempt -->
+    <string name="prod_control_names">Job %1$s, attempt %2$s.</string>
+    <!-- 1=job 2=attempt -->
+    <string name="prod_control_changed">The print of job %1$s, attempt %2$s, changed since this page showed it. Nothing was done. Refresh and try again.</string>
+    <string name="prod_control_old_hub">This Hub is too old to pause, resume or cancel a print from this page. Nothing was sent. Update the Hub.</string>
     <string name="prod_unsupported">Unsupported</string>
     <string name="prod_unknown">Unknown</string>
     <string name="prod_idle">Idle</string>
@@ -1733,6 +1740,10 @@
     <string name="presets_sync_link">Link it in Devices.</string>
     <string name="presets_sync_not_set">Slicer Sync is not set up.</string>
     <string name="presets_sync_ok">Slicer Sync has reported in.</string>
+    <!-- 1=text -->
+    <string name="presets_pc_problem">Slicer Sync problem: %1$s</string>
+    <!-- 1=when -->
+    <string name="presets_pc_problem_at">Reported %1$s.</string>
     <string name="presets_target_bambu">Bambu Studio</string>
     <string name="presets_target_orca">Orca Slicer</string>
     <string name="presets_updates_accept">Accept these</string>
@@ -3473,6 +3484,10 @@
     <string name="presets_missing_title">Missing a product line?</string>
     <string name="presets_never_built">No presets built yet</string>
     <string name="presets_not_installed">Not installed on your PC yet</string>
+    <!-- 1=text -->
+    <string name="presets_pc_failure">Slicer Sync failed: %1$s</string>
+    <!-- 1=time 2=text -->
+    <string name="presets_pc_failure_at">Slicer Sync failed (%1$s): %2$s</string>
     <string name="presets_status_unavailable">Slicer preset status is not available right now.</string>
     <string name="presets_sync_not_set_up">Slicer Sync is not set up</string>
     <string name="presets_result_build_requested">Build requested. The Hub builds the presets within a minute or two.</string>
@@ -7942,6 +7957,7 @@
     <string name="prod_rule_sim_zero_mutation">Simulation is read-only with zero mutations or claims.</string>
     <string name="prod_rule_publish">Publish</string>
     <string name="prod_rule_published">Rule published.</string>
+    <string name="prod_rule_stale">A newer version of this rule is already published, so nothing was published. The list now shows the current rules.</string>
     <string name="prod_rule_empty_scope">No assignment rules for this project and pool.</string>
     <!-- 1=count -->
     <string name="prod_rule_other_scopes">Rules of other projects or pools not shown: %1$d. Enter their project and pool above to see them.</string>

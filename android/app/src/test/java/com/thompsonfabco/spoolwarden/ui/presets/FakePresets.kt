@@ -5,6 +5,7 @@ import com.thompsonfabco.spoolwarden.net.BuildInfo
 import com.thompsonfabco.spoolwarden.net.BuildRequested
 import com.thompsonfabco.spoolwarden.net.OrcaParentList
 import com.thompsonfabco.spoolwarden.net.ParentList
+import com.thompsonfabco.spoolwarden.net.PcInfo
 import com.thompsonfabco.spoolwarden.net.ProfileLine
 import com.thompsonfabco.spoolwarden.net.ProfileStatus
 import com.thompsonfabco.spoolwarden.net.UncoveredFilament
@@ -29,6 +30,7 @@ internal class FakePresets : PresetsBackend {
     val created = mutableListOf<List<String>>()
     val reparented = mutableListOf<Pair<String, String>>()
     var updatesInfo: com.thompsonfabco.spoolwarden.net.UpdatesInfo? = null
+    var pc: PcInfo? = null // the sync PC in the status answer (null: Slicer Sync not set up)
     var builds = 0
     var buildOutput = "a build is requested"
     var statusCalls = 0
@@ -47,7 +49,7 @@ internal class FakePresets : PresetsBackend {
         statusFailure?.let { throw it }
         return ProfileStatus(
             lines = 6, presets = 24, build = BuildInfo("s1", "h", "2026-11-02T01:02:03Z", presets = 24),
-            lastAttempt = BuildAttempt("2026-11-02T01:02:03Z", ok = true), updates = updatesInfo,
+            lastAttempt = BuildAttempt("2026-11-02T01:02:03Z", ok = true), updates = updatesInfo, pc = pc,
         )
     }
 

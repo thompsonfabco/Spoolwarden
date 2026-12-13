@@ -247,6 +247,8 @@ def test_s3_commands_resume_perm_mtls_and_denied_mapping(monkeypatch):
         "attempt_id": ATTEMPT_ID,
         "attempt_revision": 1,
         "operation_key": OP_KEY,
+        "circuit_id": str(uuid4()),
+        "circuit_revision": 1,
     })
     user_proof = PrincipalProof(b"a" * 32, "user", "usr_1", "usr_1", "127.0.0.1", True)
     st, payload = commands.dispatch_gateway_command(

@@ -103,6 +103,10 @@ def validate_command_payload(body: dict) -> dict:
     attempt_rev = body.get("attempt_revision")
     if type(attempt_rev) is not int or attempt_rev < 1:
         raise ParserRejection(422, "invalid_attempt_revision")
+    # The send admission rejects every resume whose command names no circuit (with its revision), so one queued
+    # without it could never run: refuse it here instead of answering 202 (RTA-X0026).
+    if action == "resume" and (body.get("circuit_id") is None or body.get("circuit_revision") is None):
+        raise ParserRejection(422, "circuit_required")
     return {
         "action": action,
         "attempt_id": attempt_id,

@@ -22,7 +22,7 @@ under another file name. An install report without `written` (an older PC sync, 
 the snapshot the build as it is.
 
 The owner's accepted updates (`profiles/updates.json` {"accepted": {"base"|"orca": {name: hash}}}, written by
-`sudo spoolwarden profiles apply-updates`) hold the hash of the generated preset the owner approved
+`sudo spoolwarden presets accept-updates`) hold the hash of the generated preset the owner approved
 (`preset_hash`); an acceptance counts only while the current build's preset has that hash, so new values go back
 to pending. They are sent to the PC in the sync state (`accepted_updates`);
 the next sync writes them over the existing presets and the install report clears them. An update is pending
@@ -216,7 +216,8 @@ def accepted(profiles_dir: Path) -> dict[str, dict[str, str]]:
         if key not in _told:
             _told.add(key)
             log.warning("profiles/updates.json is in an older format (accepted names without the accepted values); "
-                        "these acceptances are dropped, accept them again with 'profiles apply-updates': %s",
+                        "these acceptances are dropped, accept them again with "
+                        "'sudo spoolwarden presets accept-updates': %s",
                         "; ".join(f"{t}: {', '.join(v)}" for t, v in sorted(old.items()) if v))
     return {t: {n: h for n, h in acc[t].items() if isinstance(n, str) and isinstance(h, str)}
             if isinstance(acc.get(t), dict) else {} for t in TREES}

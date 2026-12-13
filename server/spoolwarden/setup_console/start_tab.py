@@ -13,7 +13,8 @@ from .texts import say
 
 def _view(page) -> dict:
     v = getting_started.view(backup_done=bool(page._last_backup()))
-    if v.get("show") and v.get("total", 0) > 0 and v.get("done", 0) >= v["total"]:
+    # the demo's made-up printers and spools must not finish the Hub's real list
+    if v.get("show") and v.get("total", 0) > 0 and v.get("done", 0) >= v["total"] and not demo.is_on():
         firstrun.finish()
     return v
 

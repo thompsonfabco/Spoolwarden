@@ -61,14 +61,18 @@ def status(sm) -> dict:
             continue
         uncovered.append({"id": f["id"], "vendor": _vendor(f), "name": f.get("name"), "material": f.get("material"),
                           "lines_for_vendor": sorted(by_vendor.get(_vendor(f).casefold(), []))})
+    from .. import profiles_api
     st = builds.status()
     build = st.get("build") or {}
     installed = st.get("installed") or {}
+    failure = (st.get("pc") or {}).get("failure")
+    # RTA-X0158: the sync PC's failure as the status API gives it (`at` ISO text, null for the Hub's own flag)
+    pc_failure = {"pc_failure": profiles_api._iso_at(failure)} if isinstance(failure, dict) else {}
     return {"uncovered_filaments": uncovered, "lines": len(ls),
             "last_build": build.get("stamp"), "installed_build": installed.get("stamp"),
             "waiting_for_desktop": bool(build.get("stamp")) and build.get("stamp") != installed.get("stamp"),
             "presets": st.get("presets"), "problems": st.get("problems", []),
-            "pc_waiting": builds.pc_waiting_text(st.get("pc")),
+            "pc_waiting": builds.pc_waiting_text(st.get("pc")), **pc_failure,
             "note": "an uncovered filament joins a line by its name at the next build; add it to a line here "
                     "only when that would be the wrong line"}
 

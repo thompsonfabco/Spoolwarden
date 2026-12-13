@@ -14,7 +14,7 @@ State, all under `state/profiles/`:
                              target (Task 6) a flat orca/<name>.json|.info tree; SLICER.json + held/ (each
                              preset new / same / update against the slicer, and the slicer's own copies:
                              profiles.updates; never sent to the PC)
-  updates.json               {accepted: {base, orca}}: the updates the owner accepted (`profiles apply-updates`)
+  updates.json               {accepted: {base, orca}}: the updates the owner accepted (`presets accept-updates`)
   builds/*.tmp               a build or upload in progress; removed by the next build
   current.json               the last good build {stamp, created, live_hash, presets, problems} (+ orca_live_hash
                              with the Orca target)
@@ -1347,11 +1347,13 @@ WAITING = "studio_running"
 
 
 def record_heartbeat(device_id: str, outcome: str, waiting_since: float | None, app: str | None) -> dict:
-    """Keep the sync PC's last heartbeat {device_id, at, outcome, waiting_since, app} (pc-heartbeat.json): sent while
-    a run ends `studio_running` (at most one an hour), and once when that wait is over. No live data. Raises
+    """Keep the sync PC's last heartbeat {device_id, at, outcome, waiting_since, app, stamp} (pc-heartbeat.json): sent
+    while a run ends `studio_running` (at most one an hour), and once when that wait is over. No live data. `stamp`
+    is the build that was current then (None: none), so an install of an older build does not end a failure. Raises
     OtherPc for another device than the sync PC."""
     check_owner(device_id)
-    rec = {"device_id": device_id, "at": time.time(), "outcome": outcome, "waiting_since": waiting_since, "app": app}
+    rec = {"device_id": device_id, "at": time.time(), "outcome": outcome, "waiting_since": waiting_since, "app": app,
+           "stamp": (current() or {}).get("stamp")}
     _write_json(_dir() / HEARTBEAT, rec)
     return rec
 
@@ -1404,11 +1406,18 @@ def _empty_build() -> dict | None:
 
 
 def _pc_failure(device_id: str | None) -> dict | None:
-    """The sync PC's own reported failure; else the Hub's flag for a current build with no preset (RTA-X0158)."""
+    """The sync PC's own reported failure; else the Hub's flag for a current build with no preset (RTA-X0158). An
+    install report made after the failure ends it too (its own heartbeat may be lost), whatever build is current
+    later; an install of a build older than the one current at the failure does not."""
     hb = _state_obj(_dir() / HEARTBEAT)
     text = PC_FAILURES.get(hb.get("outcome"))
     at = hb.get("at")
     if text is None or hb.get("device_id") != device_id or not isinstance(at, (int, float)) or isinstance(at, bool):
+        return _empty_build()
+    inst = _installed() or {}
+    done, was = inst.get("at"), hb.get("stamp")
+    if isinstance(done, (int, float)) and not isinstance(done, bool) and done > at \
+            and (not isinstance(was, str) or _stamp_key(inst["stamp"]) >= _stamp_key(was)):
         return _empty_build()
     return {"class": hb["outcome"], "text": text, "at": at}
 

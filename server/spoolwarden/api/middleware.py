@@ -1020,6 +1020,11 @@ def _pc_pairing_probe(request: Request) -> bool:
             and request.query_params.multi_items() == [("pairing", "1")])
 
 
+# the 401 message on a PC Sync route asked without a token (RTA-X0215)
+_PC_UNPAIRED = ("pair this PC with the Hub first (no token was sent): get a PC pairing link on the Hub "
+                "(sudo spoolwarden pair --slicer-sync) and run spoolwarden-sync pair")
+
+
 def _pc_repair():
     return _err(401, _PC_REPAIR, "The Hub cannot verify this PC. Get a new PC pairing link on the Hub and run spoolwarden-sync pair.")
 
@@ -1366,6 +1371,8 @@ def _authed(fn):
             return await _handle_user_auth(request, fn, raw_tok, path, pc_sync=sync_route)
         if pc_sync:
             return _pc_repair()
+        if sync_route:      # RTA-X0215: a PC Sync route, words for the PC (the same 401 and body keys)
+            return _err(401, "unauthorized", _PC_UNPAIRED)
         return _err(401, "unauthorized", "pair this phone with the server first (missing or revoked token)")
 
     return _handle(wrapper)

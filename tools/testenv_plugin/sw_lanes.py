@@ -32,6 +32,7 @@ BROWSER_LANE = (
     "test_mr_at_x0383_enterprise_capacity.py",
     "test_mr_at_x0386_restore_preview_failure.py",
     "test_mr_at_x0392_changed_certificate.py",
+    "test_mr_at_x0392_real_tls_reader.py",
     "test_mr_at_w3b_inventory_screens.py",
     "test_mr_at_w3b_layout.py",
     "test_mr_at_w3b_overview_devices_tile.py",
@@ -53,6 +54,11 @@ BROWSER_LANE = (
     "test_mr_at_w4l_x0168_demo_available.py",
     "test_mr_at_w4l_x0226_turn_off_kept.py",
     "test_mr_at_w4l_x0375_backups_stalled.py",
+    "test_mr_at_ml_x0028_stale_publish.py",
+    "test_mr_at_ml_x0083_named_controls.py",
+    "test_mr_at_ml_x0158_pc_failure_shown.py",
+    "test_mr_at_ml_x0224_key_note_kept.py",
+    "test_mr_at_ml_x0382_service_logs_reached.py",
     "test_mr_at_x0059_x0154_enterprise_error.py",
     "test_mr_at_x0075_forget_while_locked.py",
     "test_mr_at_x0096_x0367_saved_reports.py",
@@ -62,6 +68,7 @@ BROWSER_LANE = (
     "test_mr_at_x0130_live_refresh_order.py",
     "test_mr_at_x0132_lineage_order.py",
     "test_mr_at_x0149_mfa_token_entry.py",
+    "test_mr_at_x0158_phone_presets_failure.py",
     "test_mr_at_x0168_demo_not_mounted.py",
     "test_mr_at_x0185_features_pending_apply.py",
     "test_mr_at_x0194_export_validate_toast.py",
@@ -81,6 +88,7 @@ BROWSER_LANE = (
     "test_mr_at_x0388_unlock_sign_in_needed.py",
     "test_mr_at_x0391_activity_links.py",
     "test_mr_at_x0394_form_error_summary.py",
+    "test_mr_at_x0396_restart_late_hang.py",
 )
 
 

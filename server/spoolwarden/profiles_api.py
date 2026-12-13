@@ -197,6 +197,8 @@ def _status_view() -> dict:
     if isinstance(v["pc"], dict) and isinstance(v["pc"].get("waiting"), dict):
         w = v["pc"]["waiting"]
         v["pc"]["waiting"] = {"since": iso(w.get("since")), "app": w.get("app"), "at": iso(w.get("at"))}
+    if isinstance(v["pc"], dict) and isinstance(v["pc"].get("failure"), dict):
+        v["pc"]["failure"] = _iso_at(v["pc"]["failure"])        # RTA-X0158: null at = the Hub's own flag
     lib = library_mod.status()
     v["library"] = {"version": lib.get("version"), "source": lib.get("source"), "local": lib.get("local"),
                     "last_check": _iso_at(lib.get("last_check"))}

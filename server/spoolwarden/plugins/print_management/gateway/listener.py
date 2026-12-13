@@ -201,6 +201,7 @@ def dispatch_native_request(
     native_enabled: bool = True,
     rate_limiter: RateLimiter = _RATE_LIMITER,
     authorize_op_fn=None,
+    status_snapshot_fn=None,
 ) -> tuple[int, dict]:
     """Execute full deny-default ingress checks and dispatch to the protocol adapter."""
     hdrs = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
@@ -265,6 +266,12 @@ def dispatch_native_request(
             return exc.status_code, {"error": exc.error_code}
         except (modules.ModuleError, store.StoreError):
             return 503, {"error": "unavailable"}
+
+    # The printer status is read only for a status operation, and only once every check above has passed.
+    if status_snapshot_fn is not None and parsed.route.operation == "status" and "snapshot" not in (adapter_ctx or {}):
+        snapshot = status_snapshot_fn()
+        if snapshot is not None:
+            adapter_ctx = {**(adapter_ctx or {}), "snapshot": snapshot}
 
     try:
         return adapter.handle_request(adapter_ctx or {}, parsed)
@@ -490,6 +497,13 @@ async def handle_native(request) -> JSONResponse:
             callback=lambda _tx, _actor: True,
         )
 
+    def _status_snapshot():
+        # The status routes answer from the frame the endpoint status route serves this caller, under that route's
+        # own check; without it they answer as an unavailable printer (RTA-X0102).
+        from .. import gateway_status_api
+
+        return gateway_status_api.native_status_frame(request, UUID(endpoint_id))
+
     status, payload = await run_in_threadpool(
         dispatch_native_request,
         profile_id=profile_id,
@@ -507,5 +521,6 @@ async def handle_native(request) -> JSONResponse:
         preserves_admission_context=ctx_data["preserves_admission_context"],
         native_enabled=bool(ep_ctx.get("native_enabled")),
         authorize_op_fn=_authorize_op,
+        status_snapshot_fn=_status_snapshot,
     )
     return _reply(payload, status)

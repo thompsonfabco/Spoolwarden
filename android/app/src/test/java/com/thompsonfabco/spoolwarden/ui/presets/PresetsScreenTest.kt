@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.Density
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.AcceptedUpdates
 import com.thompsonfabco.spoolwarden.net.ParentList
+import com.thompsonfabco.spoolwarden.net.PcFailure
+import com.thompsonfabco.spoolwarden.net.PcInfo
 import com.thompsonfabco.spoolwarden.net.PresetUpdates
 import com.thompsonfabco.spoolwarden.net.UpdatesInfo
 import com.thompsonfabco.spoolwarden.ui.home.PresetUpdatesBackend
@@ -145,6 +147,14 @@ class PresetsScreenTest {
         rule.onNodeWithText("Bambu Studio parent: none").assertExists()
         rule.onNodeWithText("Attach filaments to lines and build presets now on the Hub page or in the web app.").assertDoesNotExist()
         auditAllFour("Build presets now")
+    }
+
+    @Test fun aPcFailureSitsUnderTheOneOnYourPcLabel() {
+        api.pc = PcInfo("pc-1", null, PcFailure("error_crash", "see its log on the PC", null))
+        show()
+        rule.onNodeWithText("Not installed on your PC yet", substring = true).assertExists()
+        rule.onNodeWithText("Slicer Sync failed: see its log on the PC", substring = true).assertExists()
+        assertEquals("the On your PC label is shown once", 1, rule.onAllNodesWithText("On your PC").fetchSemanticsNodes().size)
     }
 
     @Test fun onlyBuildNowIsTheFilledButton() {

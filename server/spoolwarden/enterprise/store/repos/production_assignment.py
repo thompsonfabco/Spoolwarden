@@ -20,6 +20,21 @@ def recompute_policy_snapshot(tx, pool=None):
     return tx.cur.fetchone()[0]
 
 
+def published_rules_in_tx(tx):
+    """The published rule revisions (ids, numbers, digests; no definitions) read inside the caller's own transaction
+    and connection under the Hub's dispatch task, in a savepoint that is rolled back, which restores the caller's
+    context. None when the task context is refused (RTA-X0028)."""
+    tx.cur.execute("SAVEPOINT sw_rule_stale")
+    try:
+        tx.cur.execute("SELECT ctx.begin_task('production_dispatch')")
+        if tx.cur.fetchone()[0] is not True:
+            return None
+        return recompute_policy_snapshot(tx)
+    finally:
+        tx.cur.execute("ROLLBACK TO SAVEPOINT sw_rule_stale")
+        tx.cur.execute("RELEASE SAVEPOINT sw_rule_stale")
+
+
 def rule_create_draft(tx, logical_id, owner_id, project_key, pool_id, name, mode, definition, digest):
     """Create a validated immutable draft assignment rule revision."""
     tx.cur.execute(

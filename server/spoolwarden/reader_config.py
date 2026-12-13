@@ -32,8 +32,8 @@ class ReaderConfigError(ValueError):
         self.field = field  # setting to mark invalid in the setup page
 
 
-_SPECS: tuple[dict, ...] = (
-    {"id": "default_printer", "label": "Default printer", "kind": "text", "value": "", "max_len": 32},
+_SPECS: tuple[dict, ...] = (  # every reader setting: id, label, kind, default value and its limits
+    {"id": "default_printer", "label": "Default printer", "kind": "text", "value": "", "max_len": 64},
     {"id": "buzzer_enabled", "label": "Buzzer enabled", "kind": "switch", "value": True},
     {"id": "buzzer_low", "label": "Low-volume buzzer", "kind": "switch", "value": False},
     {"id": "auto_ota", "label": "Automatic firmware updates", "kind": "switch", "value": True},
@@ -135,6 +135,7 @@ def _read_all(p: Path) -> dict[str, dict]:
         except ValueError:
             ver = 0
         values: dict = {}
+        dropped = False
         for s_el in el:
             if s_el.tag != "setting":
                 continue
@@ -146,6 +147,12 @@ def _read_all(p: Path) -> dict[str, dict]:
                 val = _clean_value(spec, s_el.get("value"))
             except ReaderConfigError:
                 continue
+            if sid == "hub_ip":     # one an older Hub saved before the check is not served: the reader keeps its own
+                try:
+                    val = _hub_ip(val)
+                except ReaderConfigError:
+                    dropped = True
+                    continue
             if val != spec["value"]:
                 values[sid] = val
         out[tid] = {
@@ -153,8 +160,25 @@ def _read_all(p: Path) -> dict[str, dict]:
             "ota_now": (el.get("ota-now") or "0") == "1",
             "reboot_now": (el.get("reboot-now") or "0") == "1",
             "values": values,
+            **({"dropped": True} if dropped else {}),
         }
     return out
+
+
+def _load(p: Path) -> dict[str, dict]:
+    """With _lock held: the stored rows. A reader whose stored value was dropped on read (`_read_all`) gets the file
+    rewritten without it and its config_version raised once, since the firmware stores a remote config in flash only
+    when that version changes; a file that cannot be rewritten is still served without the value."""
+    rows = _read_all(p)
+    fixed = [tid for tid, entry in rows.items() if entry.pop("dropped", False)]
+    if fixed:
+        for tid in fixed:
+            rows[tid]["config_version"] = int(rows[tid].get("config_version") or 0) + 1
+        try:
+            _write_all(p, rows)
+        except ReaderConfigError as e:
+            log.warning("reader config: a dropped value could not be removed from the file (%s)", e)
+    return rows
 
 
 def _write_all(p: Path, rows: dict[str, dict]) -> None:
@@ -184,6 +208,8 @@ def _write_all(p: Path, rows: dict[str, dict]) -> None:
             os.fsync(fh.fileno())
             if hasattr(os, "fchmod"):
                 os.fchmod(fh.fileno(), 0o600)
+        from . import pairing
+        pairing.give_to_state_owner(tmp)        # run as root (a CLI command): still the Hub's file, not root's
         os.replace(tmp, p)
     except OSError as e:
         if tmp and os.path.exists(tmp):
@@ -200,7 +226,7 @@ def effective(tid: str, path: Path | None = None) -> dict:
     _check_tid(tid)
     p = Path(path) if path is not None else _default_path()
     with _lock:
-        entry = _entry(_read_all(p), tid)
+        entry = _entry(_load(p), tid)
     overrides = entry.get("values") or {}
     return {s["id"]: overrides.get(s["id"], s["value"]) for s in _SPECS}
 
@@ -222,11 +248,11 @@ def update(tid: str, values: dict, path: Path | None = None) -> list[dict]:
         if spec is None:
             raise ReaderConfigError(f"{str(k)[:40]}: no such setting")
         cleaned[k] = _clean_value(spec, v)
-    if "hub_ip" in cleaned:     # checked on save only: a value an older Hub saved is still read as it is
+    if "hub_ip" in cleaned:     # checked on save with a field error, and on read (_read_all)
         cleaned["hub_ip"] = _hub_ip(cleaned["hub_ip"])
     p = Path(path) if path is not None else _default_path()
     with _lock:
-        rows = _read_all(p)
+        rows = _load(p)
         entry = dict(_entry(rows, tid))
         merged = dict(entry.get("values") or {})
         for k, v in cleaned.items():
@@ -246,7 +272,7 @@ def reset(tid: str, path: Path | None = None) -> list[dict]:
     _check_tid(tid)
     p = Path(path) if path is not None else _default_path()
     with _lock:
-        rows = _read_all(p)
+        rows = _load(p)
         entry = dict(_entry(rows, tid))
         entry["values"] = {}
         entry["config_version"] = int(entry.get("config_version") or 0) + 1
@@ -263,7 +289,7 @@ def queue_command(tid: str, cmd: str, path: Path | None = None) -> None:
     p = Path(path) if path is not None else _default_path()
     key = "ota_now" if cmd == "ota" else "reboot_now"
     with _lock:
-        rows = _read_all(p)
+        rows = _load(p)
         entry = dict(_entry(rows, tid))
         entry[key] = True
         rows[tid] = entry
@@ -278,7 +304,7 @@ def ack_command(tid: str, cmd: str, path: Path | None = None) -> None:
     p = Path(path) if path is not None else _default_path()
     key = "ota_now" if cmd == "ota" else "reboot_now"
     with _lock:
-        rows = _read_all(p)
+        rows = _load(p)
         entry = dict(_entry(rows, tid))
         entry[key] = False
         rows[tid] = entry
@@ -290,7 +316,7 @@ def pending(tid: str, path: Path | None = None) -> dict:
     _check_tid(tid)
     p = Path(path) if path is not None else _default_path()
     with _lock:
-        entry = _entry(_read_all(p), tid)
+        entry = _entry(_load(p), tid)
     return {
         "config_version": int(entry.get("config_version") or 0),
         "ota_now": bool(entry.get("ota_now")),

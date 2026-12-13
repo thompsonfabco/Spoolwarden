@@ -3,7 +3,7 @@
  *
  * What lives here:
  * - Preset build, PC sync, and library status ([BuildInfo], [BuildAttempt], [InstalledInfo], [UpdatesInfo],
- *   [PcInfo], [LibraryInfo], [ProfileStatus]).
+ *   [PcInfo], [PcFailure], [LibraryInfo], [ProfileStatus]).
  * - Preset updates & lines ([PresetUpdate], [PresetUpdates], [AcceptedUpdates], [ProfileLine],
  *   [UncoveredFilament], [BuildRequested], [Proposal], [ParentList], [OrcaParentList]).
  * - Owner's local catalog entries ([LocalEntryResult], [LocalEntry], [LocalLibrary], [EntryProblem]).
@@ -14,9 +14,22 @@
  */
 package com.thompsonfabco.spoolwarden.net
 
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.nullable
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** The newest good build: [presets] preset files, [problems] lines skipped or reported. [created] is a server time. */
 @Serializable
@@ -48,12 +61,45 @@ data class UpdatesInfo(
     @Serializable(with = LenientInt::class) val accepted: Int = 0,
 )
 
-/** The paired PC that syncs Bambu Studio. */
+/** The paired PC that syncs Bambu Studio; [failure] is its last failure, null while there is none. */
 @Serializable
 data class PcInfo(
     @SerialName("device_id") val deviceId: String = "",
     @Serializable(with = LenientText::class) @SerialName("last_upload") val lastUpload: String? = null,
+    @Serializable(with = PcFailureOrNone::class) val failure: PcFailure? = null, // the sync PC's last failure (`pc.failure`); null: none
 )
+
+/**
+ * A failure of the sync PC's Slicer Sync (`pc.failure`): [kind] its class (`empty_build`, `error_no_studio`, `error_server`,
+ * `error_crash` or a newer one), [text] the Hub's sentence to show as is, [at] when the PC reported it; null when the Hub
+ * flagged it itself (no time is shown then).
+ */
+@Serializable
+data class PcFailure(
+    @SerialName("class") val kind: String = "", // the failure class, e.g. `empty_build`
+    val text: String = "", // the Hub's sentence for it, shown as is
+    @Serializable(with = LenientText::class) val at: String? = null, // ISO time the PC reported it; null: the Hub's own flag
+)
+
+/**
+ * `pc.failure` read so that a malformed one falls away alone (the rest of the status is still read): anything but an
+ * object with a string `text` is no failure; a `class` that is not a string reads as "", an `at` that is not a string or
+ * a number as no time.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+internal object PcFailureOrNone : KSerializer<PcFailure?> {
+    override val descriptor: SerialDescriptor = PcFailure.serializer().descriptor.nullable // the object shape, null allowed
+    override fun deserialize(decoder: Decoder): PcFailure? {
+        val o = (decoder as? JsonDecoder ?: throw SerializationException("JSON only")).decodeJsonElement() as? JsonObject ?: return null
+        val text = (o["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+        val kind = (o["class"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+        val at = (o["at"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+        return PcFailure(kind, text, at)
+    }
+    override fun serialize(encoder: Encoder, value: PcFailure?) = (encoder as JsonEncoder).encodeJsonElement(
+        if (value == null) JsonNull else buildJsonObject { put("class", value.kind); put("text", value.text); put("at", value.at) },
+    )
+}
 
 /** The spec library: [source] `bundled` or `updated`; [local] the owner's own additions. */
 @Serializable

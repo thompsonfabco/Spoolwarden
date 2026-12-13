@@ -212,6 +212,36 @@ class _Subscription(StreamingResponse):
             self._broker.release(self._user)
 
 
+def _broker(request):
+    fleet = getattr(get_ctx(request).printers, "production_fleet", None)
+    broker = getattr(fleet, "gateway", None)
+    if broker is None:
+        # A Hub without any configured provider still serves a scoped unknown snapshot.
+        if not hasattr(request.app.state, "unavailable_gateway"):
+            request.app.state.unavailable_gateway = StatusBroker()
+        broker = request.app.state.unavailable_gateway
+    return broker
+
+
+def native_status_frame(request, endpoint):
+    """The status frame `GET .../gateway/endpoints/{endpoint}/status` would serve this caller, for the native
+    listener's status routes (RTA-X0102); None when that route would not serve it (no proof, not authorized, or the
+    store is unavailable), so the native route answers as an unavailable printer. Blocking: call it off the event
+    loop."""
+    proof = _proof(request)
+    if proof is None:
+        return None
+    path = f"/api/production/v1/gateway/endpoints/{endpoint}/status"
+    try:
+        auth_res = _authorized(proof, endpoint, path)
+    except (modules.ModuleError, store.StoreError, store.PermissionDenied):
+        return None
+    if auth_res is None:
+        return None
+    binding, pool_data, physical_binding = auth_res
+    return _frame_snapshot(_broker(request), binding, pool_data, physical_binding)
+
+
 async def handle(request):
     proof = _proof(request)
     if proof is None:
@@ -239,13 +269,7 @@ async def handle(request):
             },
         )
     binding, pool_data, physical_binding = auth_res
-    fleet = getattr(get_ctx(request).printers, "production_fleet", None)
-    broker = getattr(fleet, "gateway", None)
-    if broker is None:
-        # A Hub without any configured provider still serves a scoped unknown snapshot.
-        if not hasattr(request.app.state, "unavailable_gateway"):
-            request.app.state.unavailable_gateway = StatusBroker()
-        broker = request.app.state.unavailable_gateway
+    broker = _broker(request)
     frame = _frame_snapshot(broker, binding, pool_data, physical_binding)
     if path.endswith("/status"):
         if request.query_params:

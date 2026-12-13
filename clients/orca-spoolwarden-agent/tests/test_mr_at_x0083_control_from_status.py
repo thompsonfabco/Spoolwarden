@@ -49,6 +49,14 @@ def hub_agent(tmp_path):
             agent.shutdown()
 
 
+def _assert_control_result(action, rc, res):
+    if action == "resume":
+        assert rc == agent_mod.ERR_UNSUPPORTED_CONTROL and res["error"] == "circuit_required"
+        assert res["message"] == "Orca cannot resume this print. Resume it on the Hub."
+    else:
+        assert rc == ERR_OK, res
+
+
 def _commands_sent(hub) -> int:
     return sum(1 for method, path in hub.requests if method == "POST" and path.endswith("/commands"))
 
@@ -58,7 +66,7 @@ def test_mr_at_x0083_control_sends_the_status_attempt_and_observation(hub_agent,
     hub, agent = hub_agent
     hub.status_by_endpoint["ep-a"] = _status(_attempt(state="paused" if action == "resume" else "running"))
     rc, res = getattr(agent, f"{action}_print")("ep-a")
-    assert rc == ERR_OK, res
+    _assert_control_result(action, rc, res)
     body = hub.commands[-1]
     assert (body["action"], body["attempt_id"], body["attempt_revision"], body["observation_id"]) == (
         action, ATTEMPT, REVISION, OBSERVATION)
@@ -154,7 +162,7 @@ def test_mr_at_x0083_no_job_named_acts_on_a_hub_that_names_no_job(hub_agent, act
     hub, agent = hub_agent
     hub.status_by_endpoint["ep-a"] = _status(_attempt(state="paused" if action == "resume" else "running"))
     rc, res = getattr(agent, f"{action}_print")("ep-a")
-    assert rc == ERR_OK, res
+    _assert_control_result(action, rc, res)
     assert hub.commands[-1]["attempt_id"] == ATTEMPT
 
 
@@ -178,7 +186,7 @@ def test_mr_at_x0083_the_named_job_or_no_name_acts(hub_agent, action, kwargs):
     hub, agent = hub_agent
     hub.status_by_endpoint["ep-a"] = _status(_attempt(job_id=JOB, state="paused" if action == "resume" else "running"))
     rc, res = getattr(agent, f"{action}_print")("ep-a", **kwargs)
-    assert rc == ERR_OK, res
+    _assert_control_result(action, rc, res)
     assert hub.commands[-1]["attempt_id"] == ATTEMPT and "job_id" not in hub.commands[-1]   # the Hub's parser has none
 
 
@@ -244,3 +252,45 @@ def test_mr_at_x0083_client_needs_the_observation_for_control(hub_agent, action,
         agent._client.send_command("ep-a", action, attempt_id=ATTEMPT, attempt_revision=REVISION,
                                    observation_id=observation)
     assert hub.commands == []
+
+
+def test_mr_x0026_resume_without_circuit_points_to_the_hub(hub_agent):
+    hub, agent = hub_agent
+    hub.status_by_endpoint["ep-a"] = _status(_attempt(state="paused"))
+    rc, res = agent.resume_print("ep-a")
+    _assert_control_result("resume", rc, res)
+    assert _commands_sent(hub) == 1 and hub.commands[0]["action"] == "resume"
+    assert agent.permission_state == "granted"
+
+
+def test_mr_x0026_older_hub_can_still_queue_a_resume(hub_agent):
+    hub, agent = hub_agent
+    hub.require_resume_circuit = False
+    hub.status_by_endpoint["ep-a"] = _status(_attempt(state="paused"))
+    rc, res = agent.resume_print("ep-a")
+    assert rc == ERR_OK and res["outcome"] == "queued"
+    assert _commands_sent(hub) == 1 and hub.commands[0]["action"] == "resume"
+
+
+@pytest.mark.parametrize("action,status,code", [
+    ("resume", 422, "invalid_revision"),
+    ("resume", 500, "circuit_required"),
+    ("pause", 422, "circuit_required"),
+    ("cancel", 422, "circuit_required"),
+])
+def test_mr_x0026_only_a_resume_refused_for_its_circuit_points_to_the_hub(hub_agent, monkeypatch, action, status, code):
+    hub, agent = hub_agent
+    hub.status_by_endpoint["ep-a"] = _status(_attempt(state="paused" if action == "resume" else "running"))
+    send_json = hub.RequestHandlerClass._send_json
+
+    def answer(handler, http_status, payload):
+        if handler.path.endswith("/commands"):
+            return send_json(handler, status, {"error": code})
+        return send_json(handler, http_status, payload)
+
+    monkeypatch.setattr(hub.RequestHandlerClass, "_send_json", answer)
+    rc, res = getattr(agent, f"{action}_print")("ep-a")
+    assert _commands_sent(hub) == 1 and hub.commands[0]["action"] == action
+    assert agent.permission_state == "granted"
+    assert rc == agent_mod.ERR_CONNECTION_FAILED
+    assert "message" not in res

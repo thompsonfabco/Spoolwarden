@@ -373,13 +373,18 @@ def dependents_closure(name: str, on) -> list[str]:
     return [n for n in MODULES if n in gone and n != name]
 
 
+def _plain_name(name: str) -> str:
+    """A module's plain name with the key the commands take beside it (RTA-X0222)."""
+    return f"{MODULES[name].title} ({name})" if name in MODULES else name
+
+
 def change_note(name: str, turned_on: bool, others) -> list[str]:
     """The sentence every way of switching a module prints, when it took others with it."""
     if not others:
         return []
-    listed = ", ".join(others)
-    return [f"Turned on {name}; it needs {listed}, now on too." if turned_on
-            else f"Turned off {name}; that also turns off: {listed}."]
+    listed = ", ".join(_plain_name(n) for n in others)
+    return [f"Turned on {_plain_name(name)}; it needs {listed}, now on too." if turned_on
+            else f"Turned off {_plain_name(name)}; that also turns off: {listed}."]
 
 
 # what a switch-off keeps, per module: the stable text key the page translates and the English sentence after the

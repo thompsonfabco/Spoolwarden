@@ -166,6 +166,10 @@ class _AgentMockHandler(BaseHTTPRequestHandler):
             return
         if self.path.endswith("/commands"):
             self.server.commands.append(body)
+            if (self.server.require_resume_circuit and body.get("action") == "resume"
+                    and (body.get("circuit_id") is None or body.get("circuit_revision") is None)):
+                self._send_json(422, {"error": "circuit_required"})
+                return
             self._send_json(202, {"outcome": "queued"})
             return
         if self.path.endswith("/camera"):
@@ -189,6 +193,7 @@ class _AgentMockHub(ThreadingHTTPServer):
     def __init__(self, cert_pem: Path, key_pem: Path):
         self.requests: list[tuple[str, str]] = []
         self.commands: list[dict] = []
+        self.require_resume_circuit = True  # set false only to simulate older Hubs that queued a resume
         self.status_by_endpoint: dict[str, dict] = {}
         self.hold_next_submit: bool = False
         self.next_submit_response: tuple[int, dict] | None = None

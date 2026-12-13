@@ -29,6 +29,7 @@ RESULT_FILE = "result.xml"      # the root service's answer, beside the request 
 MAX_ANSWER = 4096               # an answer is a few lines; a larger file is not one
 WORKING_LIMIT = 3900            # seconds: the root service may run 1 h (TimeoutStartSec), a "working" older is dead
 PROC_STAT = "/proc/stat"        # Linux: its `btime` line is when the system booted (seconds, as time.time())
+_request_lock = threading.Lock()    # one read-and-replace of request.xml at a time (an update and a restart merge)
 
 
 def _boot_time() -> float | None:
@@ -73,6 +74,17 @@ def _read_answer() -> dict | None:
     return d if isinstance(d, dict) else None
 
 
+def _forget_answer(shown: dict) -> None:
+    """Remove the answer just shown from the station's own folder, so the next start does not show it again; one the
+    root service replaced since it was read stays."""
+    if _read_answer() != shown:
+        return
+    try:
+        os.unlink(_ota_dir() / RESULT_FILE)
+    except OSError:
+        pass
+
+
 def _take_answer() -> None:
     """With _lock held: show the root service's answer to the update request this station waits on (a restart's
     answer, or one older than the request, is not it)."""
@@ -81,8 +93,10 @@ def _take_answer() -> None:
         return
     a = _read_answer()
     at = a.get("finished_at") if a else None
-    if not a or a.get("action") != "update" or isinstance(at, bool) or not isinstance(at, (int, float)) \
-            or at < _answer_since:
+    # a refusal names no action: it is this request's only when this process asked (not at a fresh start, 0.0)
+    refusal = a is not None and a.get("action") is None and a.get("state") == "error" and _answer_since > 0.0
+    if not a or (a.get("action") != "update" and not refusal) \
+            or isinstance(at, bool) or not isinstance(at, (int, float)) or at < _answer_since:
         return
     state, error = a.get("state"), None
     if state == "working":
@@ -103,6 +117,7 @@ def _take_answer() -> None:
     _status["error"] = error
     _status["last_result"] = "ok" if state == "done" else "error"
     _answer_since = None
+    _forget_answer(a)
 
 
 def status() -> dict:
@@ -129,13 +144,51 @@ def _is_unprivileged() -> bool:
     return hasattr(os, "geteuid") and os.geteuid() != 0
 
 
-def _write_request(action: str, target_version: str | None = None) -> None:
-    """Write an atomic OTA/restart request trigger under state dir for a root helper, or raise if unprivileged."""
-    from .. import config
+def _waiting_request(d) -> dict | None:
+    """The request in `d` the root helper has not taken yet, or None. A link is not followed."""
     from ..profiles import statexml
+    try:
+        fd = os.open(d / "request.xml", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ANSWER:
+            return None
+        raw = os.read(fd, MAX_ANSWER + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        r = statexml.loads(raw, "request")
+    except statexml.StateXmlError:
+        return None
+    return r if isinstance(r, dict) else None
+
+
+def _write_request(action: str, target_version: str | None = None) -> None:
+    """Write an atomic OTA/restart request trigger under state dir for a root helper, or raise if unprivileged. One
+    file holds one request: an update and a restart asked for before the helper takes it become one update request
+    with `restart_after`, which the helper does after the update, whatever its outcome."""
+    from .. import config
 
     d = config.paths().state / "station-ota"
-    payload = {"action": action, "target_version": target_version}
+    with _request_lock:
+        waiting = _waiting_request(d) or {}
+        restart = action == "restart" or waiting.get("action") == "restart" or waiting.get("restart_after") is True
+        if action == "restart" and waiting.get("action") == "update":
+            action = "update"
+        payload = {"action": action, "target_version": target_version}
+        if action == "update" and restart:
+            payload["restart_after"] = True
+        _put_request(d, action, payload)
+
+
+def _put_request(d, action: str, payload: dict) -> None:
+    """Replace request.xml in `d` with `payload` (written beside it, then renamed)."""
+    from ..profiles import statexml
     try:
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = d / "request.xml.tmp"
