@@ -75,6 +75,12 @@ class PresetsCardTest {
         assertEquals("no time slot is filled for a failure without a time", 0, lines.count { "<null>" in it.text || "<>" in it.text })
     }
 
+    @Test fun aWhitespaceOnlyFailureTextIsNoFailure() {
+        val s = ProfileStatus(build = build, installed = InstalledInfo("s1", null),
+            pc = PcInfo("pc-1", null, PcFailure("error_crash", " \t\n ", "2026-12-13T07:05:00Z")))
+        assertEquals(0, presetLines(s, res, fmt).count { it.error })
+    }
+
     @Test fun noFailureNoLine() {
         val s = ProfileStatus(build = build, installed = InstalledInfo("s1", null), pc = PcInfo("pc-1", null))
         assertEquals(0, presetLines(s, res, fmt).count { it.error })

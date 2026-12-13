@@ -5,7 +5,7 @@ import { whenText } from "./app-hub.js";
 
 // The sync PC's failure (RTA-X0158): with the time the PC reported it; the Hub's own flag (at null) has no time.
 function pcFailure(f) {
-  if (!f || typeof f.text !== "string" || !f.text) return null;
+  if (!f || typeof f.text !== "string" || !f.text.trim()) return null;
   return note("bad", f.at ? SW.t("presets_pc_failure_at", { time: whenText(f.at), text: f.text }) : SW.t("presets_pc_failure", { text: f.text }));
 }
 

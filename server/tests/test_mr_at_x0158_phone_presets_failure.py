@@ -55,3 +55,9 @@ def test_the_hubs_own_flag_is_shown_without_a_time(served_web, tmp_path):
 def test_no_failure_shows_no_failure_line(served_web, tmp_path):
     out = _run(served_web.url, tmp_path, '"none"')
     assert not [b for b in out["bad"] if "Slicer Sync" in b], out
+
+
+@pytest.mark.parametrize("served_web", ["all-covered"], indirect=True)
+def test_a_failure_whose_text_is_only_whitespace_shows_no_failure_line(served_web, tmp_path):
+    out = _run(served_web.url, tmp_path, '{"class": "error_crash", "text": " \\t\\n ", "at": "2026-12-13T07:05:00Z"}')
+    assert not [b for b in out["bad"] if "Slicer Sync" in b], out
