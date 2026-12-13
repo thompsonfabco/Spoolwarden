@@ -13,7 +13,7 @@ from spoolwarden import config, demo
 from spoolwarden.core.plugins import AccessRule, OpSpec
 
 from .ops_system import _restart_kit
-from .protocol import Refused, _n_flag, _n_int, _n_list, _n_raw, _n_text
+from .protocol import PEM_MAX, Refused, _n_flag, _n_int, _n_list, _n_raw, _n_text
 from .tx import (
     _CALLER,
     _caller_actor,
@@ -352,11 +352,12 @@ OP_SPECS: tuple[OpSpec, ...] = (
            _CERT_ADMIN, _cert_renew_self, "cert.changed"),
     OpSpec("cert_csr", {"cn": _n_text(253), "sans": _n_list(_n_text(253), 100), "key_type": _n_text(16)},
            _CERT_ADMIN, _cert_csr),
-    OpSpec("cert_upload", {"cert": _n_raw(), "key": _n_raw(), "chain": _n_raw()}, _CERT_ADMIN, _cert_upload, "cert.changed"),
-    OpSpec("cert_ca_bundle", {"delete": _n_flag, "bundle": _n_raw(), "ldap_bind_password": _n_raw(1024)},
+    OpSpec("cert_upload", {"cert": _n_raw(PEM_MAX), "key": _n_raw(PEM_MAX), "chain": _n_raw(PEM_MAX)}, _CERT_ADMIN,
+           _cert_upload, "cert.changed"),
+    OpSpec("cert_ca_bundle", {"delete": _n_flag, "bundle": _n_raw(PEM_MAX), "ldap_bind_password": _n_raw(1024)},
            _CERT_ADMIN, _cert_ca_bundle, "cert.changed"),
     OpSpec("cert_acme_renew", {"directory_url": _n_text(2048), "domains": _n_list(_n_text(253), 100),
-                               "email": _n_text(320), "ca_pem": _n_raw()}, _CERT_ADMIN, _cert_acme_renew, "cert.changed"),
+                               "email": _n_text(320), "ca_pem": _n_raw(PEM_MAX)}, _CERT_ADMIN, _cert_acme_renew, "cert.changed"),
     OpSpec("acme_csr", {}, AccessRule(), _acme_csr),
     OpSpec("acme_install", {"cert": _n_raw(), "chain": _n_raw()}, AccessRule(), _acme_install, "cert.changed"),
 )

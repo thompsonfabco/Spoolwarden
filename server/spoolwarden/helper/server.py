@@ -47,7 +47,7 @@ from ._jobs import (
 )
 from .access import _access
 from .protocol import (
-    MAX_REQUEST,
+    MAX_LARGE_REQUEST,
     Refused,
     _is_socket,
     _json_depth_ok,
@@ -55,6 +55,7 @@ from .protocol import (
     _read_request,
     _stdin_fd,
     normalise,
+    oversized,
 )
 from .tx import (
     _AUTHZ_RECHECK,
@@ -249,13 +250,13 @@ def main(argv: list[str] | None = None) -> int:
     reply_to = sys.stdout.buffer
     sys.stdout = sys.stderr
     fd = _stdin_fd()
-    raw = _read_request(fd) if fd is not None and _is_socket(fd) else sys.stdin.buffer.readline(MAX_REQUEST + 1)
+    raw = _read_request(fd) if fd is not None and _is_socket(fd) else sys.stdin.buffer.readline(MAX_LARGE_REQUEST + 1)
     if fd is not None and _peer_ok(fd) is False:
         log.warning("setup helper: refused a connection from a user that is neither root nor filament-kit")
         reply = {"ok": False, "status": 403, "error": "not allowed"}
     elif raw is None:
         reply = {"ok": False, "status": 408, "error": "no complete request in time"}
-    elif len(raw) > MAX_REQUEST:
+    elif oversized(raw):
         reply = {"ok": False, "status": 413, "error": "request too large"}
     elif not _json_depth_ok(raw):
         reply = {"ok": False, "status": 400, "error": "request nested too deeply"}

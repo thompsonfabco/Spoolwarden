@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import stat
@@ -14,6 +15,15 @@ from spoolwarden import setup_code
 from spoolwarden.core.constants import BodyLimit, FileMode
 
 MAX_REQUEST = min(16 * 1024, BodyLimit.SMALL_JSON)
+PEM_MAX = 256 * 1024    # one PEM field the certificate ops take (the page's declared _MAX_PEM_BYTES, RTA-X0165)
+# the ops that may send a request line above MAX_REQUEST, and their own cap: their PEM fields as JSON (newline escapes
+# included) plus the envelope; every other op keeps MAX_REQUEST
+OP_REQUEST_CAPS = {
+    "cert_upload": 3 * PEM_MAX + 128 * 1024,       # certificate, key and chain
+    "cert_ca_bundle": PEM_MAX + 64 * 1024,
+    "cert_acme_renew": PEM_MAX + 64 * 1024,
+}
+MAX_LARGE_REQUEST = max(OP_REQUEST_CAPS.values())  # the most a request line may be read to, for any op
 READ_TIMEOUT = 5.0
 MAX_DEPTH = 12          # nesting of objects and lists in a request (F-121): deeper is refused before it is read
 SOCKET_MODE = FileMode.SECRET_FILE
@@ -247,18 +257,19 @@ def _peer_ok(fd: int) -> bool | None:
 
 def _read_request(fd: int) -> bytes | None:
     """One line from the socket `fd` within READ_TIMEOUT seconds in all; None when it does not come in time. More
-    than MAX_REQUEST bytes come back as they are (the caller refuses them)."""
+    than MAX_LARGE_REQUEST bytes come back as they are (the caller refuses them, and `oversized` any line above its
+    op's cap)."""
     s = socket.socket(fileno=os.dup(fd))
-    data = b""
+    data = bytearray()
     end = time.monotonic() + READ_TIMEOUT
     try:
-        while b"\n" not in data and len(data) <= MAX_REQUEST:
+        while b"\n" not in data and len(data) <= MAX_LARGE_REQUEST:
             left = end - time.monotonic()
             if left <= 0:
                 return None
             s.settimeout(left)
             try:
-                chunk = s.recv(4096)
+                chunk = s.recv(65536)
             except (TimeoutError, socket.timeout):
                 return None
             if not chunk:
@@ -266,7 +277,24 @@ def _read_request(fd: int) -> bytes | None:
             data += chunk
     finally:
         s.close()
+    data = bytes(data)
     return data.split(b"\n", 1)[0] if b"\n" in data else data
+
+
+def oversized(raw: bytes) -> bool:
+    """True when the request line is larger than its op may send: MAX_REQUEST for every op, up to OP_REQUEST_CAPS for
+    the certificate ops (their PEM fields). A large line that is not a JSON object naming one of those ops is
+    oversized; it is read with the depth check first (F-121)."""
+    if len(raw) <= MAX_REQUEST:
+        return False
+    if len(raw) > MAX_LARGE_REQUEST or not _json_depth_ok(raw):
+        return True
+    try:
+        req = json.loads(raw)
+    except (ValueError, RecursionError):
+        return True
+    op = req.get("op") if isinstance(req, dict) else None
+    return not isinstance(op, str) or len(raw) > OP_REQUEST_CAPS.get(op, MAX_REQUEST)
 
 
 def _json_depth_ok(raw: bytes) -> bool:

@@ -50,6 +50,8 @@ ROUTE_SPECS = (
 # routes whose body may exceed the page's default cap, by (path, method)
 BODY_LIMITS = {
     ("/enterprise/saml/idp-metadata", "POST"): routes_sso.IDP_METADATA_BODY_LIMIT,
+    ("/enterprise/certs/upload", "POST"): routes_certs.CERT_UPLOAD_BODY_LIMIT,
+    ("/enterprise/certs/ca", "POST"): routes_certs.CA_BUNDLE_BODY_LIMIT,
 }
 
 AUTH_ROUTE_SPECS = (
