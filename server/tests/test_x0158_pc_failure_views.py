@@ -124,3 +124,34 @@ def test_an_install_before_the_failure_keeps_it(c, sm):  # noqa: F811
     TB.tick()
     assert c.post("/api/sync/heartbeat", json={"outcome": "empty_build"}, headers=auth(tok)).status_code == 200
     assert _failure(c, tok)["class"] == "empty_build"
+
+
+def test_a_cleared_failure_stays_cleared_when_a_newer_build_exists(c, sm):  # noqa: F811
+    tok = _sync_pc(c, sm)
+    assert c.post("/api/sync/heartbeat", json={"outcome": "error_crash"}, headers=auth(tok)).status_code == 200
+    TB.tick()
+    assert c.post("/api/sync/installed", json={"stamp": builds.current()["stamp"]}, headers=auth(tok)).status_code == 200
+    assert _failure(c, tok) is None
+    TB.tick()
+    assert put_zip(c, tok, "live", zip_of({"base/y.json": "{}"})).status_code == 200
+    assert builds.run_build(sm, now=TG.NOW + 60)["ok"]
+    assert _failure(c, tok) is None
+
+
+def test_a_crash_reported_after_an_install_shows(c, sm):  # noqa: F811
+    """A run that installs and then fails: the failure is newer than the install report, so it shows."""
+    tok = _sync_pc(c, sm)
+    assert c.post("/api/sync/installed", json={"stamp": builds.current()["stamp"]}, headers=auth(tok)).status_code == 200
+    TB.tick()
+    assert c.post("/api/sync/heartbeat", json={"outcome": "error_crash"}, headers=auth(tok)).status_code == 200
+    assert _failure(c, tok)["class"] == "error_crash"
+
+
+def test_another_pcs_install_report_is_refused_and_keeps_the_failure(c, sm):  # noqa: F811
+    tok = _sync_pc(c, sm)
+    assert c.post("/api/sync/heartbeat", json={"outcome": "error_crash"}, headers=auth(tok)).status_code == 200
+    TB.tick()
+    other = token()
+    r = c.post("/api/sync/installed", json={"stamp": builds.current()["stamp"]}, headers=auth(other))
+    assert r.status_code == 409
+    assert _failure(c, tok)["class"] == "error_crash"
