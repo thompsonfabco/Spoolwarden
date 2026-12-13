@@ -4,7 +4,9 @@ path unit when the station has left an update or restart request (ota.py `_write
 The request sits in a folder the station's service user owns, so it is read as pair_apply reads a pairing: the folder is
 opened without following a link, and the file is opened and removed relative to that open folder; a plain file of at most
 MAX_BYTES, read once and removed before anything else happens. Only two things are ever done: `update` (the same update
-the command line runs) and `restart` (the station's unit). Nothing else the file says is used. The answer goes to
+the command line runs) and `restart` (the station's unit); an update request with `restart_after` also restarts the
+station's unit once the update's answer is written, whatever the update's outcome (a restart asked for while the update
+waited). Nothing else the file says is used. The answer goes to
 `result.xml` in the same folder (state `working`, then `done` or `error`), written through the open folder and never
 through a link the station's user may have put there, for the station to show as the state of its request.
 """
@@ -51,9 +53,9 @@ def _gone(name: str, dfd: int | None) -> bool:
 
 
 def read_request(path: Path) -> dict:
-    """The checked request: {"action": "update"|"restart"}. The file is removed in every case. Raises
-    FileNotFoundError when there is none, pair_apply.DropError for one that is not a plain request or that could not be
-    removed."""
+    """The checked request: {"action": "update"|"restart", "restart_after": bool}. The file is removed in every case.
+    Raises FileNotFoundError when there is none, pair_apply.DropError for one that is not a plain request or that could
+    not be removed."""
     dfd = pair_apply._open_folder(path)
     name = path.name if dfd is not None else str(path)
     try:
@@ -89,7 +91,7 @@ def read_request(path: Path) -> dict:
         raise pair_apply.DropError("the request asks for something other than an update or a restart")
     if d.get("target_version") is not None:
         raise pair_apply.DropError("target_version pinning is not supported")
-    return {"action": action}
+    return {"action": action, "restart_after": action == "update" and d.get("restart_after") is True}
 
 
 def write_result(folder: Path, action: str | None, state: str, error: str | None = None) -> None:
@@ -157,10 +159,19 @@ def main() -> int:
     if why is not None:
         log.error("station ota %s failed: %s", action, why)
         write_result(folder, action, "error", why)
-        return 1
-    log.info("station ota %s done", action)
-    write_result(folder, action, "done")
-    return 0
+    else:
+        log.info("station ota %s done", action)
+        write_result(folder, action, "done")
+    if req.get("restart_after"):        # after the answer, so the station that starts again reads it
+        try:
+            restart_why = _do("restart")
+        except Exception as e:  # noqa: BLE001 - the answer says it, never a crash
+            restart_why = f"{type(e).__name__}: {e}"
+        if restart_why is not None:
+            log.error("station ota restart after the update failed: %s", restart_why)
+            why = f"{why or 'the update was done'}; the restart failed: {restart_why}"[:300]
+            write_result(folder, action, "error", why)
+    return 0 if why is None else 1
 
 
 if __name__ == "__main__":

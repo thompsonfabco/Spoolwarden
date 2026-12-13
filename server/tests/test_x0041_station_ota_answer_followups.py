@@ -4,12 +4,17 @@ Three faults around the request file station-ota/request.xml and the answer in r
 - a restart asked for while an update request waits replaced that request, so the update was lost;
 - an answer the root service writes for a request it refused (no `action`) left the station "queued" for ever;
 - the last answer on file was shown again after every start of the station, so an error from long ago came back.
-Now a restart leaves a waiting update request in place (the update restarts the station anyway), a refusal newer than
-the request ends it as an error, and an answer that was shown once is not shown again after the next start."""
+Now a restart asked for while an update request waits is added to that request: the root service does the update,
+writes its answer, then restarts the station whatever the update's outcome. A refusal newer than the request ends it
+as an error (a refusal found at a fresh start cannot be tied to an update and is not shown), and an answer that was
+shown once is not shown again after the next start."""
 from __future__ import annotations
 
 import time
 
+import pytest
+
+from spoolwarden import hostlayout, updates
 from spoolwarden.profiles import statexml
 from spoolwarden.station import ota, ota_apply
 
@@ -29,8 +34,90 @@ def test_a_restart_while_an_update_request_waits_keeps_the_update(station):
     code, body = ota.trigger_restart()
     assert code == 202 and body["queued"] is True and body["restarting"] is False
     request = statexml.loads((station / "request.xml").read_bytes(), "request")
-    assert request["action"] == "update"
+    assert request["action"] == "update" and request["restart_after"] is True
     assert ota.status()["state"] == "queued"
+
+
+def _boom(cfg):
+    raise RuntimeError("disk full")
+
+
+@pytest.mark.parametrize("outcome,rc,state", [
+    (lambda cfg: 0, 0, "done"),          # no update available, or one applied: the command line answers 0 either way
+    (lambda cfg: 1, 1, "error"),         # a failed update, or another job busy (`update` answers 1 for both)
+    (_boom, 1, "error"),                 # anything the update raises
+])
+def test_the_restart_asked_for_while_an_update_waited_happens_after_every_outcome(station, monkeypatch, outcome, rc,
+                                                                                  state):
+    monkeypatch.setattr(updates, "update", outcome)
+    ran = []
+
+    def run(cmd):
+        answer = statexml.loads((station / "result.xml").read_bytes(), "result")
+        ran.append((cmd, answer["state"]))                      # what the station will read when it starts again
+        return 0
+    monkeypatch.setattr(ota_apply, "_run", run)
+    _queue_update()
+    assert ota.trigger_restart()[0] == 202
+    assert ota_apply.main() == rc
+    assert ran == [(["systemctl", "restart", hostlayout.STATION_UNIT], state)]
+    answer = statexml.loads((station / "result.xml").read_bytes(), "result")
+    assert answer["action"] == "update" and answer["state"] == state
+
+
+def test_the_restart_happens_when_the_update_finds_a_printer_busy(station, monkeypatch):
+    monkeypatch.setattr(updates, "_require_root", lambda: True)
+    monkeypatch.setattr(updates, "_installed", lambda: True)
+
+    def busy(cfg):
+        raise updates.Busy("p1")
+    monkeypatch.setattr(updates, "settings", busy)
+    ran = []
+    monkeypatch.setattr(ota_apply, "_run", lambda cmd: ran.append(cmd) or 0)
+    _queue_update()
+    ota.trigger_restart()
+    assert ota_apply.main() == 1
+    assert ran == [["systemctl", "restart", hostlayout.STATION_UNIT]]
+
+
+def test_an_update_asked_for_while_a_restart_waits_keeps_the_restart(station):
+    assert ota.trigger_restart()[0] == 202
+    _queue_update()
+    request = statexml.loads((station / "request.xml").read_bytes(), "request")
+    assert request["action"] == "update" and request["restart_after"] is True
+
+
+def test_the_waiting_request_is_read_from_the_file_so_a_station_restart_loses_nothing(station):
+    _queue_update()
+    _fresh_start()                                              # the station's process started again meanwhile
+    assert ota.trigger_restart()[0] == 202
+    request = statexml.loads((station / "request.xml").read_bytes(), "request")
+    assert request["action"] == "update" and request["restart_after"] is True
+
+
+def test_an_update_alone_does_not_restart_the_station(station, monkeypatch):
+    monkeypatch.setattr(updates, "update", lambda cfg: 0)
+    ran = []
+    monkeypatch.setattr(ota_apply, "_run", lambda cmd: ran.append(cmd) or 0)
+    _queue_update()
+    assert ota_apply.main() == 0 and ran == []
+
+
+def test_a_restart_that_fails_after_the_update_is_answered_as_an_error(station, monkeypatch):
+    monkeypatch.setattr(updates, "update", lambda cfg: 0)
+    monkeypatch.setattr(ota_apply, "_run", lambda cmd: 5)
+    _queue_update()
+    ota.trigger_restart()
+    assert ota_apply.main() == 1
+    answer = statexml.loads((station / "result.xml").read_bytes(), "result")
+    assert answer["action"] == "update" and answer["state"] == "error" and "restart" in answer["error"]
+
+
+def test_a_refused_restart_is_not_shown_as_a_failed_update_after_the_next_start(station):
+    _answer(station, "error", action=None, error="the request could not be removed, so it was not done")
+    _fresh_start()
+    s = ota.status()
+    assert s["state"] == "idle" and s["error"] is None and s["last_result"] is None
 
 
 def test_a_restart_with_no_update_waiting_is_still_asked_for(station):
