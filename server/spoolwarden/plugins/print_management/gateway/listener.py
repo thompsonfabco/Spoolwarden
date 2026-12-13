@@ -490,6 +490,16 @@ async def handle_native(request) -> JSONResponse:
             callback=lambda _tx, _actor: True,
         )
 
+    adapter_ctx = {"endpoint_profile": ep_profile}
+    if request.method in ("GET", "HEAD"):
+        # The status routes answer from the frame the endpoint status route serves this caller, under that route's
+        # own check; without it they answer as an unavailable printer (RTA-X0102).
+        from .. import gateway_status_api
+
+        snapshot = await gateway_status_api.native_status_frame(request, UUID(endpoint_id))
+        if snapshot is not None:
+            adapter_ctx["snapshot"] = snapshot
+
     status, payload = await run_in_threadpool(
         dispatch_native_request,
         profile_id=profile_id,
@@ -503,7 +513,7 @@ async def handle_native(request) -> JSONResponse:
         allowed_host=ep_ctx.get("allowed_host"),
         binding_meta=ctx_data["binding_meta"],
         profile_tls_mode=ctx_data["profile_tls_mode"],
-        adapter_ctx={"endpoint_profile": ep_profile},
+        adapter_ctx=adapter_ctx,
         preserves_admission_context=ctx_data["preserves_admission_context"],
         native_enabled=bool(ep_ctx.get("native_enabled")),
         authorize_op_fn=_authorize_op,
