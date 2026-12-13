@@ -133,6 +133,13 @@ def password_set() -> bool:
     return read_password() is not None
 
 
+def backups_stalled() -> bool:
+    """Every backup is refused now (by hand and nightly): Enterprise is on and no backup password is set, the rule of
+    archive.create and nightly_encrypt. The backups list's `backups_stalled`, so the page can say why none is written."""
+    from .archive import _modules_here
+    return "enterprise" in _modules_here() and not password_set()
+
+
 def enterprise_backup_note(before, after) -> list[str]:
     """The note for a change that turns Enterprise on while no backup password is set: a backup is refused while
     Enterprise is on without one (archive.create, the nightly unit), so the page and the command line say it then."""

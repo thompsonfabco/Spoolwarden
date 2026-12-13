@@ -51,10 +51,12 @@ def _backup_password_remove(req: dict) -> dict:
 
 def _backup_list(req: dict) -> dict:
     from spoolwarden import backup
+    from spoolwarden.backup import policy as backup_policy
     rows = [{"name": e.name, "download": e.download, "size": e.size, "kind": e.kind, "encrypted": e.encrypted,
              "at": time.strftime("%Y-%m-%d %H:%M", time.localtime(e.at))} for e in backup.listing()]
     return {"backups": rows, "keep_days": backup.keep_days(config.load()),
-            "folder": str(backup.backups_dir()), "password_set": backup.password_set()}
+            "folder": str(backup.backups_dir()), "password_set": backup.password_set(),
+            "backups_stalled": backup_policy.backups_stalled()}
 
 
 def _backup_last(req: dict | None = None) -> dict:
