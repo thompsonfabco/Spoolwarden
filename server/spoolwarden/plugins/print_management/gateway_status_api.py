@@ -223,16 +223,17 @@ def _broker(request):
     return broker
 
 
-async def native_status_frame(request, endpoint):
+def native_status_frame(request, endpoint):
     """The status frame `GET .../gateway/endpoints/{endpoint}/status` would serve this caller, for the native
     listener's status routes (RTA-X0102); None when that route would not serve it (no proof, not authorized, or the
-    store is unavailable), so the native route answers as an unavailable printer."""
+    store is unavailable), so the native route answers as an unavailable printer. Blocking: call it off the event
+    loop."""
     proof = _proof(request)
     if proof is None:
         return None
     path = f"/api/production/v1/gateway/endpoints/{endpoint}/status"
     try:
-        auth_res = await run_in_threadpool(_authorized, proof, endpoint, path)
+        auth_res = _authorized(proof, endpoint, path)
     except (modules.ModuleError, store.StoreError, store.PermissionDenied):
         return None
     if auth_res is None:

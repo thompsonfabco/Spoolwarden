@@ -104,3 +104,25 @@ def test_x0102_the_service_account_proof_is_the_status_route_proof():
     proof = gateway_status_api._proof(req)
     assert proof is not None and proof.kind == "service_account" and proof.subject == "sa_ml_1"
     assert isinstance(companion_auth.proof(req), PrincipalProof)
+
+
+def test_x0102_a_native_read_that_is_not_a_status_route_does_not_read_the_status(native_endpoint):
+    broker = _Broker()
+    req = _native_request(broker, path="/server/files/list")
+    req.path_params = {"profile_id": "orca-moonraker", "id": _ENDPOINT}
+    asyncio.run(listener.handle_native(req))
+    assert native_endpoint.seen == [] and broker.asked == []
+
+
+def test_x0102_the_status_is_read_only_after_the_operation_is_allowed(native_endpoint, monkeypatch):
+    """A caller the per-operation check refuses costs no status read."""
+    from spoolwarden.enterprise import store
+
+    def _refuse(*_a, **_kw):
+        raise store.PermissionDenied("no status right")
+
+    monkeypatch.setattr(companion_auth, "scoped_tx", _refuse)
+    broker = _Broker()
+    resp = asyncio.run(listener.handle_native(_native_request(broker)))
+    assert resp.status_code == 403
+    assert native_endpoint.seen == [] and broker.asked == []
