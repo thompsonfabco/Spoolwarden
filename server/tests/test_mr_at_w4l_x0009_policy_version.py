@@ -1,0 +1,68 @@
+"""MR-AT-W4L-X0009: the Enterprise policy form sends back the policy version it was opened with, and when the Hub answers
+409 `policy_changed` (another save came first) the page reads the overview again, shows the policy as it is now and says so,
+and never saves over it (RTA-X0009; contract in lane srv-a's report: `policy_version` in GET enterprise/overview, in the
+toggles save; after a save the page reads the version again from the overview, as other saves change it too). A Hub that sends no version is saved as before. Real Hub page. Transport controls: Enterprise
+on in the state answer, and the Enterprise routes (whose real answers need PostgreSQL) answered as the contract says."""
+from __future__ import annotations
+
+from test_hub_page_audit import hub_app  # noqa: F401
+from test_hub_presets_ui import T, hub  # noqa: F401
+from w2c01_lib import drive
+
+# transport controls: Enterprise on; the overview answers with version %V1% until a save was sent and %V2% (and 12 sessions a
+# user) after it (the page reads the overview more than once on opening); the toggles save answers %SAVE% ("stale": 409 policy_changed, "ok": saved as version 9)
+ARM = """
+window.__patch["GET /setup/api/state"] = (j) => ({ ...j, modules: [...(j.modules || []).filter((m) => m.name !== "enterprise"), { name: "enterprise", on: true }] });
+window.__patch["POST /setup/api/state"] = window.__patch["GET /setup/api/state"];
+let posted = false;
+const overview = (version, sessions) => ({ toggles: {}, policy: { sessions: { client_abs_s: 7776000, max_sessions_per_user: sessions }, password: {}, devices: {}, webauthn: {} },
+  rbac: { builtin_roles: { administrator: {}, sync: {} } }, ...(version === null ? {} : { policy_version: version }) });
+window.__fake["GET /setup/api/enterprise/overview"] = () => ({ json: posted ? overview(%V2%, 12) : overview(%V1%, 10) });
+window.__fake["POST /setup/api/enterprise/toggles"] = () => (posted = true, "%SAVE%" === "stale"
+  ? { status: 409, json: { error: "The Enterprise policy was changed since this form was opened. Reload it and make your change again; nothing was saved.", code: "policy_changed", field: "policy_version" } }
+  : { json: { ok: true, ...(%V1% === null ? {} : { policy_version: 9 }) } });
+"""
+
+# the page script: opens the overview, presses the policy card's Save %PRESSES% times, and reads back the saves, the reads,
+# the sessions field and the card's text
+DRIVE = """
+location.hash = "#enterprise/overview";
+await pageUp();
+await unlockWithCode();
+const card = () => $$("section.card").find((s) => s.querySelector("h2")?.textContent.trim() === T("ent_policy_title") && s.querySelector("input[name=max_sessions_per_user]"));
+await until(card, "the policy card");
+await sleep(300);
+let readsAtSave = calls("enterprise/overview").length;
+for (let i = 0; i < %PRESSES%; i++) {
+  const before = calls("enterprise/toggles").length;
+  btnIn(card(), T("common_save_changes")).click();
+  await until(() => calls("enterprise/toggles").length > before, "the save");
+  await sleep(1500);
+}
+return { saves: calls("enterprise/toggles").filter((c) => c.key === "POST /setup/api/enterprise/toggles").map((c) => JSON.parse(c.body)),
+  reads: calls("enterprise/overview").length - readsAtSave, sessions: card().querySelector("input[name=max_sessions_per_user]").value, text: card().innerText };
+"""
+
+
+def _run(hub, tmp_path, name, v1, v2, save, presses):
+    arm = ARM.replace("%V1%", v1).replace("%V2%", v2).replace("%SAVE%", save)
+    return drive(hub + "#enterprise/overview", tmp_path, name, DRIVE.replace("%PRESSES%", str(presses)), arm)
+
+
+def test_a_stale_save_reads_the_policy_again_and_saves_nothing_over_it(hub, tmp_path):
+    out = _run(hub, tmp_path, "w4lx0009stale", "7", "8", "stale", 1)
+    assert [s.get("policy_version") for s in out["saves"]] == [7], "the save did not send the version it was opened with: " + str(out["saves"])
+    assert out["reads"] >= 1, "the overview was not read again after the refusal"
+    assert out["sessions"] == "12", "the form does not show the policy as it is now"
+    assert T("ent_policy_changed") in out["text"], "the page does not say the policy was changed: " + out["text"][-300:]
+
+
+def test_after_a_save_the_next_save_sends_the_version_read_again(hub, tmp_path):
+    # the save's reply says 9, the overview read after it says 8: the overview is the one to send (lane srv-a contract)
+    out = _run(hub, tmp_path, "w4lx0009chain", "7", "8", "ok", 2)
+    assert [s.get("policy_version") for s in out["saves"]] == [7, 8], out["saves"]
+
+
+def test_a_hub_without_versions_saves_as_before(hub, tmp_path):
+    out = _run(hub, tmp_path, "w4lx0009old", "null", "null", "ok", 1)
+    assert len(out["saves"]) == 1 and "policy_version" not in out["saves"][0], out["saves"]
