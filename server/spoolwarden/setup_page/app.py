@@ -1091,7 +1091,9 @@ class SetupPage:
             {"key": k, "prompt": modules._SETTING_PROMPTS[k].rstrip(": ")}
             for k in modules.missing_settings(chosen, cfg) if k != "station.allow"
         ]
-        return {"name": name, "on": name in chosen, "notes": notes, "after": [n for n in modules.MODULES if n in chosen], "needs": needs, "refused": None}
+        kept = modules.kept_note(set(on) - set(chosen))   # what each feature this switches off leaves on the Hub
+        return {"name": name, "on": name in chosen, "notes": notes, "after": [n for n in modules.MODULES if n in chosen], "needs": needs, "refused": None,
+                "kept": kept}
 
     async def apply_get(self, request: Request, body: dict):
         from ..setup_console import jobs

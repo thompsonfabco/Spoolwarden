@@ -382,6 +382,21 @@ def change_note(name: str, turned_on: bool, others) -> list[str]:
             else f"Turned off {name}; that also turns off: {listed}."]
 
 
+# what a switch-off keeps where it is more than "settings and data stay" (apply/plan.py: an off module's units are
+# disabled; Enterprise's cluster is stopped, not dropped; Remote access removes only the router route it made)
+_KEPT = {
+    "enterprise": "the Enterprise database (users, roles, policy and audit history) is kept and stopped, not deleted",
+    "remote": "its settings, nginx and the certificates stay; only the router route this Hub made is removed",
+}
+
+
+def kept_note(names) -> list[str]:
+    """One line per module in `names` (registry order) saying what stays on the Hub when it is turned off: the
+    feature preview's `kept`, shown in the Turn-off drawer (RTA-X0226)."""
+    return [f"{m.title}: {_KEPT.get(n, 'its settings and data stay on the Hub')}; turning it back on uses them again."
+            for n, m in MODULES.items() if n in names]
+
+
 def toggle(on, name: str) -> tuple[frozenset[str], list[str]]:
     """Flip `name`. On: its needs go on too; off: whatever needs it goes off. Returns (new set, messages)."""
     if name not in MODULES:
