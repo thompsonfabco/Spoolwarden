@@ -64,7 +64,8 @@ def test_x0026_command_route_forwards_the_observation_and_confirmation(monkeypat
     principal = PrincipalProof(b"a" * 32, "user", "usr_1", "usr_1", "127.0.0.1", True)
     observation = str(uuid4())
     status, _ = commands.dispatch_gateway_command(
-        principal, _ENDPOINT, _cmd("resume", observation_id=observation, confirm_intervention=True), epoch_fn=lambda: str(uuid4())
+        principal, _ENDPOINT, _cmd("resume", observation_id=observation, confirm_intervention=True, circuit_id=str(uuid4()),
+                                   circuit_revision=1), epoch_fn=lambda: str(uuid4())
     )
     assert status == 202
     assert seen["observation_id"] == observation and seen["confirm_intervention"] is True
