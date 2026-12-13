@@ -6370,6 +6370,7 @@
   "prod_assign_shadow_title": "Shadow-Prüfung und Vergleich der Übersteuerungen",
   "prod_assign_shadow_note": "Die Shadow-Auswertung hält Vergleiche fest, ohne Reservierungen zu ändern.",
   "prod_assign_human_choice": "Manuelle Auswahl",
+  "prod_assign_scope_others": "Andere Benutzer haben eine eigene Regel für dieses Projekt und diesen Pool. Dieser Schalter ändert nur deine.",
   "prod_assign_never_auto_start": "Mit auto_assign werden nur Kandidaten ausgewählt; auto_start bleibt ausgeschaltet.",
   "prod_assign_enter_plate": "Plattennummer eingeben, um Zuweisungskandidaten zu bewerten.",
   "prod_assign_load_candidates": "Kandidaten laden",

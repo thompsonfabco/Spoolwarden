@@ -176,7 +176,8 @@ export function renderAssignmentView(root, query) {
   let lastShadow = { recommended: null, chosen: null, reason: "" };
   let autoAssignOn = false;
   let publishedRule = null; // the published rule of the selected scope
-  let ruleItems = []; // every rule the Hub listed, whatever its scope
+  let ruleItems = []; // every rule the Hub listed, whatever its scope or owner
+  let othersInScope = false; // other users have a published rule of the selected scope (left alone here)
 
   // the scope the page works on: an empty project and pool is the unscoped rule
   const projectInput = SW.field({ name: "project_key", label: SW.t("prod_project"), optional: true, mono: true });
@@ -189,11 +190,27 @@ export function renderAssignmentView(root, query) {
     return { ...(sc.project_key ? { project_key: sc.project_key } : {}), ...(sc.pool_id ? { pool_id: sc.pool_id } : {}) };
   };
 
-  // the published rule of the selected scope, from the rules listed last
+  // the signed-in user's own published rule of the selected scope, from the rules listed last. A published rule is unique per
+  // owner, project and pool, and a manager lists every owner's rules: another user's rule is never the one switched here
   function pickRule() {
-    const sc = scopeNow();
-    publishedRule = ruleItems.find(r => r.status === "published" && (r.project_key || "") === sc.project_key && (r.pool_id || "") === sc.pool_id) || null;
+    const sc = scopeNow(), me = S?.enterprise?.user?.id || null;
+    const inScope = ruleItems.filter(r => r.status === "published" && (r.project_key || "") === sc.project_key && (r.pool_id || "") === sc.pool_id);
+    publishedRule = (me && inScope.find(r => r.owner_id === me)) || null;
+    othersInScope = inScope.some(r => r !== publishedRule);
     autoAssignOn = publishedRule?.mode === "auto_assign";
+  }
+
+  // every rule the Hub lists, page by page (it gives at most 100 a page, in rule_set_id order, and pages by `after`)
+  async function listAllRules() {
+    const all = [];
+    for (let page = 0; page < 100; page++) {
+      const after = all.length ? all[all.length - 1].rule_set_id : "";
+      const res = await api(`production/rules?limit=100${after ? "&after=" + encodeURIComponent(after) : ""}`);
+      const items = Array.isArray(res.items) ? res.items : [];
+      all.push(...items);
+      if (items.length < 100 || !items[items.length - 1].rule_set_id) break;
+    }
+    return all;
   }
 
   async function persistAutoAssignMode(targetMode) {
@@ -248,8 +265,8 @@ export function renderAssignmentView(root, query) {
           toggle._control.checked = autoAssignOn;
           return;
         }
-        autoAssignOn = wantOn;
-        SW.toast(SW.t(autoAssignOn ? "prod_assign_auto_on" : "prod_assign_auto_off"), "ok");
+        // the switch now shows what the Hub listed after the save (loadRules), for the scope selected by then
+        SW.toast(SW.t(wantOn ? "prod_assign_auto_on" : "prod_assign_auto_off"), "ok");
       } catch (e) {
         toggle._control.checked = autoAssignOn;
         SW.toast(hubText(e.message), "bad");
@@ -263,6 +280,7 @@ export function renderAssignmentView(root, query) {
         h("dt", {}, SW.t("prod_assign_human_choice")), h("dd", { class: "mono" }, lastShadow.chosen || SW.t("common_unknown")),
         lastShadow.reason ? [h("dt", {}, SW.t("prod_assign_override_reason")), h("dd", {}, lastShadow.reason)] : null),
       toggle,
+      othersInScope ? h("p", { class: "muted" }, SW.t("prod_assign_scope_others")) : null,
       h("p", { class: "muted" }, SW.t("prod_assign_never_auto_start")),
     );
   }
@@ -298,9 +316,8 @@ export function renderAssignmentView(root, query) {
     }
     rulesSlot.setAttribute("aria-busy", "true");
     try {
-      const res = await api("production/rules");
+      const items = await listAllRules();
       if (!root.isConnected) return;
-      const items = Array.isArray(res.items) ? res.items : [];
       ruleItems = items;
       pickRule();
       paintShadow();

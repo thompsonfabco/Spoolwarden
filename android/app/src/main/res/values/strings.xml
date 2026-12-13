@@ -7925,6 +7925,7 @@
     <string name="prod_assign_shadow_title">Shadow audit &amp; override comparison</string>
     <string name="prod_assign_shadow_note">Shadow evaluation records comparisons without mutating claims.</string>
     <string name="prod_assign_human_choice">Human choice</string>
+    <string name="prod_assign_scope_others">Other users have their own rule for this project and pool. This switch changes only yours.</string>
     <string name="prod_assign_never_auto_start">Enabling auto_assign only selects candidates; auto_start remains disabled.</string>
     <string name="prod_assign_enter_plate">Enter a plate ID to evaluate assignment candidates.</string>
     <string name="prod_assign_load_candidates">Load candidates</string>

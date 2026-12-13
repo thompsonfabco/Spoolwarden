@@ -5939,6 +5939,7 @@ window.SW_TEXT = Object.freeze({
   "prod_assign_shadow_title": "Shadow audit & override comparison",
   "prod_assign_shadow_note": "Shadow evaluation records comparisons without mutating claims.",
   "prod_assign_human_choice": "Human choice",
+  "prod_assign_scope_others": "Other users have their own rule for this project and pool. This switch changes only yours.",
   "prod_assign_never_auto_start": "Enabling auto_assign only selects candidates; auto_start remains disabled.",
   "prod_assign_enter_plate": "Enter a plate ID to evaluate assignment candidates.",
   "prod_assign_load_candidates": "Load candidates",
