@@ -165,6 +165,27 @@ class ApiProfilesTest {
         Unit
     }
 
+    @Test fun aMalformedPcFailureFallsAwayAndTheRestOfTheStatusIsRead() = runBlocking {
+        for (bad in listOf("\"broken\"", "[]", "5", """{"class":"error_crash","text":5}""",
+                """{"class":"error_crash","text":{"a":1}}""", """{"class":"error_crash","text":null}""", """{"class":"error_crash"}""")) {
+            json("""{"lines":3,"presets":12,"pc":{"device_id":"pc-1","last_upload":"2026-11-02T00:59:00Z","failure":$bad}}""")
+            val s = api.profileStatus()
+            assertEquals(bad, 12, s.presets)
+            assertEquals(bad, "pc-1", s.pc!!.deviceId)
+            assertEquals(bad, "2026-11-02T00:59:00Z", s.pc!!.lastUpload)
+            assertNull(bad, s.pc!!.failure)
+            take()
+        }
+        // a wrong class or time alone keeps the failure: its text is what is shown
+        json("""{"pc":{"device_id":"pc-1","failure":{"class":null,"text":"see its log on the PC","at":{"x":1}}}}""")
+        val f = api.profileStatus().pc!!.failure!!
+        assertEquals("", f.kind)
+        assertEquals("see its log on the PC", f.text)
+        assertNull(f.at)
+        take()
+        Unit
+    }
+
     @Test fun profileStatusBeforeAnyBuildOrSync() = runBlocking {
         json(
             """{"lines":0,"presets":0,"build":null,"last_attempt":{"at":"2026-11-02T01:00:00Z","ok":false,

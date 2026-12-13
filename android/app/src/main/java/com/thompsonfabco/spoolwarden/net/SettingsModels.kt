@@ -14,9 +14,22 @@
  */
 package com.thompsonfabco.spoolwarden.net
 
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.nullable
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** The newest good build: [presets] preset files, [problems] lines skipped or reported. [created] is a server time. */
 @Serializable
@@ -53,7 +66,7 @@ data class UpdatesInfo(
 data class PcInfo(
     @SerialName("device_id") val deviceId: String = "",
     @Serializable(with = LenientText::class) @SerialName("last_upload") val lastUpload: String? = null,
-    val failure: PcFailure? = null, // the sync PC's last failure (`pc.failure`); null: none
+    @Serializable(with = PcFailureOrNone::class) val failure: PcFailure? = null, // the sync PC's last failure (`pc.failure`); null: none
 )
 
 /**
@@ -67,6 +80,26 @@ data class PcFailure(
     val text: String = "", // the Hub's sentence for it, shown as is
     @Serializable(with = LenientText::class) val at: String? = null, // ISO time the PC reported it; null: the Hub's own flag
 )
+
+/**
+ * `pc.failure` read so that a malformed one falls away alone (the rest of the status is still read): anything but an
+ * object with a string `text` is no failure; a `class` that is not a string reads as "", an `at` that is not a string or
+ * a number as no time.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+internal object PcFailureOrNone : KSerializer<PcFailure?> {
+    override val descriptor: SerialDescriptor = PcFailure.serializer().descriptor.nullable // the object shape, null allowed
+    override fun deserialize(decoder: Decoder): PcFailure? {
+        val o = (decoder as? JsonDecoder ?: throw SerializationException("JSON only")).decodeJsonElement() as? JsonObject ?: return null
+        val text = (o["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+        val kind = (o["class"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+        val at = (o["at"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+        return PcFailure(kind, text, at)
+    }
+    override fun serialize(encoder: Encoder, value: PcFailure?) = (encoder as JsonEncoder).encodeJsonElement(
+        if (value == null) JsonNull else buildJsonObject { put("class", value.kind); put("text", value.text); put("at", value.at) },
+    )
+}
 
 /** The spec library: [source] `bundled` or `updated`; [local] the owner's own additions. */
 @Serializable
