@@ -737,6 +737,8 @@ def words(ev: dict) -> tuple[str, str]:
 _ACTION = {"print.runout": "printer", "print.paused": "printer", "print.failed": "printer", "printer.error": "printer",
            "print.finished": "printer", "printer.offline": "printer", "storage.low": "storage-use",
            "spool.low": "running-low", "device.down": "devices"}
+# where an activity event's action goes (RTA-X0391): a printer that is still there, a place every interface knows
+_ACTIVITY_ACTION = {"printer.added": "printer", "printer.changed": "printer"}
 ACTION_LABELS = {"printer": "alert_open_printer", "storage-use": "alert_show_storage",
                  "running-low": "alert_show_low", "devices": "alert_open_devices"}
 
@@ -747,7 +749,7 @@ def action_of(ev: dict) -> dict | None:
     if ev.get("kind") == "humidity.high":
         place = "printer" if sub.get("type") == "printer" else "devices"
         return {"place": place, "id": sub.get("id") or ""}
-    place = _ACTION.get(ev.get("kind", ""))
+    place = _ACTION.get(ev.get("kind", "")) or _ACTIVITY_ACTION.get(ev.get("kind", ""))
     if place is None:
         return None
     return {"place": place, "id": "" if place == "storage-use" else (sub.get("id") or "")}
