@@ -184,14 +184,46 @@ function entOverviewPanel(data, out) {
       allow_passwordless: !!waAllowPasswordless._control.checked,
       device_bound_roles: waDeviceBoundRoles._control.value.split(",").map((s) => s.trim()).filter(Boolean),
     } });
+  // the policy version this form shows (X0009): sent with each save so a save made elsewhere in between is refused, not
+  // overwritten; a Hub that sends none is saved as before
+  const versionOf = (d) => (d && Number.isInteger(d.policy_version) ? d.policy_version : null);
+  let policyVersion = versionOf(data);
+  const versioned = (body) => (policyVersion === null ? body : { ...body, policy_version: policyVersion });
+  // after this form's own save (reply `r`): the form shows what that save stored, so it keeps the version the reply names.
+  // The overview is read again; when it names another version, someone saved in between: the form is rebuilt from that
+  // read and the card says so (true), so a newer version is never sent with this form's older values. A failed read
+  // keeps the stored version (a later save is then refused if the policy moved on)
+  const saved = async (r, targetBox) => {
+    if (policyVersion === null) return false;
+    const mine = versionOf(r);
+    const fresh = await api("enterprise/overview").catch((e) => { if (e && e.locked) throw e; return null; });
+    const now = versionOf(fresh);
+    if (now !== null && now !== mine) {
+      if (out.isConnected) entOverviewPanel(fresh, out);
+      if (mine === null) return false;     // the reply named no version: the form simply shows the policy as read
+      say(targetBox, SW.t("ent_policy_changed_after_save"), false);
+      return true;
+    }
+    policyVersion = mine ?? policyVersion;
+    return false;
+  };
+  // another save came first: the form is read again and shows the policy as it is now, and the card says why
+  const reloadChanged = async (targetBox) => {
+    const fresh = await api("enterprise/overview");
+    if (!out.isConnected) return;
+    entOverviewPanel(fresh, out);
+    say(targetBox, SW.t("ent_policy_changed"), false);
+  };
+  const changedElsewhere = (e) => e && e.status === 409 && e.data && e.data.code === "policy_changed";
   const saveEnterprisePolicy = (targetBox, okKey) => needCode(async () => {
     working(targetBox, SW.t("common_saving"));
     const body = { toggles: collectToggles(), policy: collectPolicy(), code: theCode() };
     try {
-      await api("enterprise/toggles", body);
-      say(targetBox, SW.t(okKey), true);
+      const r = await api("enterprise/toggles", versioned(body));
+      if (!(await saved(r, targetBox))) say(targetBox, SW.t(okKey), true);
     } catch (e) {
       if (e && e.locked) { SW.result(targetBox, null); throw e; }
+      if (changedElsewhere(e)) { await reloadChanged(targetBox); return; }
       if (e && e.status === 409 && e.data && e.data.code === "webauthn_rp_id_in_use") {
         SW.result(targetBox, null);
         const confirmed = await SW.ask({
@@ -203,10 +235,11 @@ function entOverviewPanel(data, out) {
         if (!confirmed) return;
         working(targetBox, SW.t("common_saving"));
         try {
-          await api("enterprise/toggles", { ...body, retire_passkeys: true });
-          say(targetBox, SW.t(okKey), true);
+          const r2 = await api("enterprise/toggles", versioned({ ...body, retire_passkeys: true }));
+          if (!(await saved(r2, targetBox))) say(targetBox, SW.t(okKey), true);
         } catch (e2) {
           if (e2 && e2.locked) { SW.result(targetBox, null); throw e2; }
+          if (changedElsewhere(e2)) { await reloadChanged(targetBox); return; }
           say(targetBox, e2.message, false);
         }
         return;

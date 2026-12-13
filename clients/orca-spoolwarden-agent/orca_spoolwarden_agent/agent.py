@@ -37,8 +37,53 @@ STARTED_STATES = frozenset({
     "created",
 })  # Hub states and outcomes confirming print execution started
 
+NO_ATTEMPT_MESSAGE = (
+    "The Hub shows no print on this printer that Orca can control. Use the Hub to control it."
+)  # refusal text when the status has no attempt this agent may see (RTA-X0083)
+OLD_HUB_MESSAGE = (
+    "This Hub is too old for Orca to control prints. Update the Hub."
+)  # refusal text when the status has no `attempt` key at all, as a 0.8.1 Hub answers (RTA-X0083)
+NOT_OBSERVED_MESSAGE = (
+    "The Hub has not seen this print running yet. Try again in a moment, or use the Hub."
+)  # refusal text when the attempt has no run observation yet (RTA-X0083)
+ATTEMPT_CHANGED_MESSAGE = (
+    "The print on this printer changed since Orca showed it. Refresh and try again."
+)  # refusal text when the caller's attempt is no longer the Hub's current one (RTA-X0083)
+JOB_UNCONFIRMED_MESSAGE = (
+    "This Hub cannot confirm which job is printing. Update the Hub, or send the command without naming a job."
+)  # refusal text when a command names a job and the status `attempt` has no job_id to check it (RTA-X0083, D32)
+
 _PLACEHOLDER_PIN_RE = re.compile(r"^[0-9]{8}$")  # 8-digit preset placeholder password pattern to reject
 _VALID_TOKEN_RE = re.compile(r"^[!-~]{12,512}$")  # printable ASCII service-account token pattern
+
+
+def _uuid_text(value: object) -> str | None:
+    """`value` as a canonical UUID string, or None when it is not one."""
+    if value is None:
+        return None
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError:
+        return None
+
+
+def _control_attempt(snapshot: object) -> tuple[tuple[str, int, str] | None, str]:
+    """The (attempt_id, attempt_revision, observation_id) a pause, resume or cancel names, read from the endpoint
+    status `attempt` block, or (None, plain refusal text). The block is null when no attempt is active or the
+    caller may not see its project (RTA-X0083); a Hub whose status has no `attempt` key is too old to name it."""
+    if isinstance(snapshot, dict) and "attempt" not in snapshot:
+        return None, OLD_HUB_MESSAGE
+    block = snapshot.get("attempt") if isinstance(snapshot, dict) else None
+    if not isinstance(block, dict):
+        return None, NO_ATTEMPT_MESSAGE
+    attempt_id = _uuid_text(block.get("attempt_id"))
+    revision = block.get("attempt_revision")
+    if attempt_id is None or type(revision) is not int or revision < 1:
+        return None, NO_ATTEMPT_MESSAGE
+    observation_id = _uuid_text(block.get("observation_id"))
+    if observation_id is None:
+        return None, NOT_OBSERVED_MESSAGE
+    return (attempt_id, revision, observation_id), ""
 
 
 def validate_credential(secret: str) -> str:
@@ -290,14 +335,30 @@ class SpoolwardenOrcaAgent:
         self._canceled_uploads.add(upload_id)
         return {"upload_id": upload_id, "canceled": True, "printer_canceled": False}
 
+    def pause_print(self, endpoint_id: str, *, attempt_id: str | None = None, attempt_revision: int | None = None,
+                    job_id: str | None = None) -> tuple[int, dict]:
+        """Pause the print the Hub's status shows on this endpoint (see _control_print)."""
+        return self._control_print(endpoint_id, "pause", attempt_id, attempt_revision, job_id)
+
+    def resume_print(self, endpoint_id: str, *, attempt_id: str | None = None, attempt_revision: int | None = None,
+                     job_id: str | None = None) -> tuple[int, dict]:
+        """Resume the paused print the Hub's status shows; resume confirms the intervention (see _control_print)."""
+        return self._control_print(endpoint_id, "resume", attempt_id, attempt_revision, job_id)
+
     def cancel_print(self, endpoint_id: str, *, attempt_id: str | None = None, attempt_revision: int | None = None,
                      job_id: str | None = None) -> tuple[int, dict]:
-        """Explicitly request physical print cancellation via the typed Hub command endpoint. The command names the
-        gateway attempt and its current revision; a job id is not an attempt id, so without a known attempt the
-        cancel is refused here and nothing is sent (fail closed)."""
-        if not attempt_id or attempt_revision is None:
-            return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id,
-                                         "message": "the Hub's attempt for this print is not known; cancel on the Hub"}
+        """Explicitly request physical print cancellation via the typed Hub command endpoint (see _control_print)."""
+        return self._control_print(endpoint_id, "cancel", attempt_id, attempt_revision, job_id)
+
+    def _control_print(self, endpoint_id: str, action: str, attempt_id: str | None, attempt_revision: int | None,
+                       job_id: str | None) -> tuple[int, dict]:
+        """Send pause, resume or cancel for the attempt the endpoint status shows, read right before the send: its
+        attempt id, current revision and run observation id (RTA-X0083). A job id is not an attempt id; with no
+        attempt in the status, or no observation yet, the command is refused here and nothing is sent. A caller that
+        names an attempt (and revision), or a job, gets a refusal when the Hub's current attempt is a different one
+        (D29); a revision without its attempt id is refused too. The job is checked against the block's `job_id`;
+        when the Hub does not serve it (0.8.2) or serves null, a command that names a job is refused (D32). A command
+        that names nothing acts on the current attempt. A Hub 409 (the print changed after the read) is a refusal."""
         with self._lock:
             if self._permission_state != "granted" or self._client is None:
                 return ERR_PERMISSION_DENIED, {"error": self._permission_state}
@@ -307,14 +368,42 @@ class SpoolwardenOrcaAgent:
         except ValueError as exc:   # not a usable endpoint id: refused before any request (RTA-X0267)
             return ERR_CONNECTION_FAILED, {"error": "invalid_endpoint", "message": str(exc)}
         try:
-            res = http_client.send_command(endpoint_id, "cancel", attempt_id=attempt_id,
-                                           attempt_revision=attempt_revision)
-            return ERR_OK, res
-        except ValueError as exc:   # not a gateway attempt id / revision: refused before any request
-            return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id, "message": str(exc)}
-        except AgentAuthRefused as exc:   # refused for this cancel only; the agent stays usable (RTA-X0176, X0267)
+            snapshot = http_client.get_status(endpoint_id)
+        except AgentAuthRefused as exc:   # refused for this command only; the agent stays usable (RTA-X0176)
             return ERR_PERMISSION_DENIED, {"error": exc.code, "message": exc.message}
+        except ValueError as exc:   # the status answer was not JSON
+            return ERR_CONNECTION_FAILED, {"error": "bad_response", "message": str(exc)}
         except (OSError, ssl.SSLError, AgentHttpError) as exc:
+            return ERR_CONNECTION_FAILED, {"error": str(exc)}
+        ids, refusal = _control_attempt(snapshot)
+        if ids is None:
+            return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id, "message": refusal}
+        shown_job = _uuid_text(snapshot["attempt"].get("job_id"))   # None: this Hub does not name the job
+        if ((attempt_id is not None and _uuid_text(attempt_id) != ids[0])
+                or (attempt_revision is not None and (attempt_id is None or attempt_revision != ids[1]))):
+            return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id,
+                                         "message": ATTEMPT_CHANGED_MESSAGE}
+        if job_id is not None and shown_job is None:   # D32: the job cannot be confirmed, so it is not acted on
+            return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id,
+                                         "message": JOB_UNCONFIRMED_MESSAGE}
+        if job_id is not None and _uuid_text(job_id) != shown_job:
+            return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id,
+                                         "message": ATTEMPT_CHANGED_MESSAGE}
+        try:
+            res = http_client.send_command(endpoint_id, action, attempt_id=ids[0], attempt_revision=ids[1],
+                                           observation_id=ids[2],
+                                           confirm_intervention=True if action == "resume" else None)
+            return ERR_OK, res
+        except ValueError as exc:   # not a gateway attempt id / revision / observation: refused before any request
+            return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id, "message": str(exc)}
+        except AgentAuthRefused as exc:   # refused for this command only; the agent stays usable (RTA-X0176, X0267)
+            return ERR_PERMISSION_DENIED, {"error": exc.code, "message": exc.message}
+        except AgentHttpError as exc:
+            if exc.status == 409:   # the attempt or its revision moved on between the status read and the send
+                return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id,
+                                             "message": ATTEMPT_CHANGED_MESSAGE}
+            return ERR_CONNECTION_FAILED, {"error": str(exc)}
+        except (OSError, ssl.SSLError) as exc:
             return ERR_CONNECTION_FAILED, {"error": str(exc)}
 
     # --- Raw G-code / motion / heating overrides (AT-062) ---------------------------------------

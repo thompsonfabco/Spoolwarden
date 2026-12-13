@@ -101,7 +101,7 @@ def _kinds() -> dict[str, Kind]:
     add("usage.undone", "info", ("printer", "job", "spool", "grams", "entry", "ended", "inventory_authority", "spool_registered"))
     add("record.changed", "info", ("record", "what"), choices=(("what", ("revised", "undone")),))
     add("auth.login", "info", ("method", "ip", "surface"))
-    add("auth.login_failed", "warn", ("username", "method", "ip", "reason"))
+    add("auth.login_failed", "warn", ("username", "method", "ip", "reason", "suppressed"))  # suppressed: RTA-X0176
     add("auth.logout", "info", ("surface",))
     add("auth.denied", "warn", ("method", "path", "required", "ip", "user"))     # user: whom the web unit names
     add("auth.mfa_enrolled", "info", ("username", "method"))

@@ -1370,6 +1370,12 @@
     <string name="common_field_label">%1$s:</string>
     <string name="common_field_state">State</string>
     <string name="features_col_what">What it does</string>
+    <!-- 1=title -->
+    <string name="module_kept_enterprise">%1$s: the Enterprise database (users, roles, policy and audit history) is kept and stopped, not deleted; turning it back on uses it again.</string>
+    <!-- 1=title -->
+    <string name="module_kept_remote">%1$s: its settings, nginx and the certificates stay; only the router route this Hub made is removed; turning it back on uses them again.</string>
+    <!-- 1=title -->
+    <string name="module_kept_settings">%1$s: its settings and data stay on the Hub; turning it back on uses them again.</string>
     <string name="features_drawer_afterwards">On afterwards:</string>
     <string name="features_drawer_apply">Apply</string>
     <string name="features_drawer_loading">Reading what changes.</string>
@@ -1378,6 +1384,7 @@
     <string name="features_note_on">Turned on %1$s; it needs %2$s, now on too.</string>
     <!-- 1=feature 2=list -->
     <string name="features_note_off">Turned off %1$s; that also turns off: %2$s.</string>
+    <string name="features_enterprise_backup_password">Enterprise is on, so backups stop until a backup password is set. Set one now.</string>
     <!-- 1=feature -->
     <string name="features_drawer_off">Turn off %1$s?</string>
     <!-- 1=feature -->
@@ -2138,6 +2145,7 @@
     <string name="settings_backups_save">Save backup settings</string>
     <!-- 1=kib -->
     <string name="settings_backups_size">%1$s KiB</string>
+    <string name="settings_backups_stalled">Backups are stopped: Enterprise is on and no backup password is set. Set one below to start them again.</string>
     <string name="settings_backups_warning">The zip is not encrypted and holds the setup secrets (the keys, Access Codes and certificate). Store it somewhere safe.</string>
     <string name="settings_catalog_back">Go back to the version before</string>
     <string name="settings_catalog_back_body">The version before the last update comes back. Your own entries are kept.</string>
@@ -7595,6 +7603,8 @@
     <string name="ent_toggle_mtls_enabled">Mutual TLS (mTLS)</string>
     <string name="ent_toggle_mtls_enabled_hint">Verify client certificates against the trusted CA.</string>
     <string name="ent_policy_title">Sessions &amp; Password Policy</string>
+    <string name="ent_policy_changed">Someone else saved the Enterprise policy since this page was opened. Nothing was saved: the form now shows the policy as it is. Make your change again.</string>
+    <string name="ent_policy_changed_after_save">Your change was saved, but someone else changed the Enterprise policy right after it. The form now shows the policy as it is; check it before you save again.</string>
     <string name="ent_policy_saved">Policy settings saved.</string>
     <!-- 1=min -->
     <string name="ent_policy_error_int">Enter a whole number of at least %1$s.</string>
@@ -7923,6 +7933,7 @@
     <string name="prod_assign_shadow_title">Shadow audit &amp; override comparison</string>
     <string name="prod_assign_shadow_note">Shadow evaluation records comparisons without mutating claims.</string>
     <string name="prod_assign_human_choice">Human choice</string>
+    <string name="prod_assign_scope_others">Other users have their own rule for this project and pool. This switch changes only yours.</string>
     <string name="prod_assign_never_auto_start">Enabling auto_assign only selects candidates; auto_start remains disabled.</string>
     <string name="prod_assign_enter_plate">Enter a plate ID to evaluate assignment candidates.</string>
     <string name="prod_assign_load_candidates">Load candidates</string>
@@ -7931,6 +7942,11 @@
     <string name="prod_rule_sim_zero_mutation">Simulation is read-only with zero mutations or claims.</string>
     <string name="prod_rule_publish">Publish</string>
     <string name="prod_rule_published">Rule published.</string>
+    <string name="prod_rule_empty_scope">No assignment rules for this project and pool.</string>
+    <!-- 1=count -->
+    <string name="prod_rule_other_scopes">Rules of other projects or pools not shown: %1$d. Enter their project and pool above to see them.</string>
+    <!-- 1=owner -->
+    <string name="prod_rule_owner">Owner: %1$s</string>
     <string name="prod_rule_empty">No assignment rules configured.</string>
     <string name="prod_rule_new_draft">New rule draft</string>
     <string name="prod_rule_name">Rule name</string>

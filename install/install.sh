@@ -631,6 +631,15 @@ if [ -d "$OPT/resources" ]; then
 fi
 install -d -m 755 "$OPT/resources"
 cp -R "$RES/systemd" "$RES/avahi" "$RES/remote" "$OPT/resources/"
+# The language packs (languages.xml and the *.json packs): the wheel has no strings/ folder, so languages.py reads them
+# from here. The release carries them in install/strings; a source checkout (RES is the script's own folder) has them
+# at the top. A release without them installs none: the folder above an unpacked release is not looked at.
+STRINGS_SRC=""
+if [ -d "$RES/strings" ]; then STRINGS_SRC="$RES/strings"; elif [ "$RES" = "$HERE" ]; then STRINGS_SRC="$HERE/../strings"; fi
+if [ -n "$STRINGS_SRC" ] && [ -f "$STRINGS_SRC/languages.xml" ]; then
+    install -d -m 755 "$OPT/resources/strings"
+    install -m 644 "$STRINGS_SRC/languages.xml" "$STRINGS_SRC"/*.json "$OPT/resources/strings/"
+fi
 # 0.4.0's setup job unit is gone (apply-run with it): an upgrade removes the file it left behind.
 OLD_APPLY_UNIT="${SPOOLWARDEN_SYSTEMD_DIR:-${FK_SYSTEMD_DIR:-/etc/systemd/system}}/filament-kit-setup-apply.service"
 if [ -e "$OLD_APPLY_UNIT" ]; then

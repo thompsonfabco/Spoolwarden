@@ -307,6 +307,8 @@ def test_restore_pending_error_gives_resume_or_abandon_message(monkeypatch, caps
 
     fake_store = SimpleNamespace(write=SimpleNamespace(helper=helper))
     monkeypatch.setattr(store_mod, "get", lambda proc="helper": fake_store)
+    from spoolwarden.enterprise.store.repos import policy as policy_repo
+    monkeypatch.setattr(policy_repo, "lock_saves", lambda tx: None)     # the fake transaction has no database
     monkeypatch.setattr(policy, "load_policy", lambda **kw: (_ for _ in ()).throw(RestorePendingError("step=loaded")))
     rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "enable-local-accounts", "--yes"])
     assert rc == 1
@@ -807,6 +809,9 @@ def test_policy_set_admins_local_only_validates_and_saves(monkeypatch, capsys):
         yield _Tx()
 
     monkeypatch.setattr(store_mod, "get", lambda proc="helper": SimpleNamespace(write=SimpleNamespace(helper=helper)))
+    from spoolwarden.enterprise.store.repos import policy as policy_repo
+    locked: list = []
+    monkeypatch.setattr(policy_repo, "lock_saves", locked.append)       # RTA-X0009: the save lock, before the read
     monkeypatch.setattr(policy, "load_policy", lambda **kw: {"toggles": {"local_accounts": True, "admins_local_only": False}})
     monkeypatch.setattr(users, "list_users", lambda **kw: [{"id": "usr_1", "source": "local", "role": "administrator", "active": True}])
     monkeypatch.setattr(policy, "validate_policy_change", lambda pol, us, **kw: None)
@@ -818,6 +823,7 @@ def test_policy_set_admins_local_only_validates_and_saves(monkeypatch, capsys):
     assert rc == 0
     assert json.loads(out)["value"] is True
     assert saved_pols[-1]["toggles"]["admins_local_only"] is True
+    assert len(locked) == 1 and isinstance(locked[0], _Tx)
     assert audited[-1][0] == "enterprise.policy_changed"
     assert audited[-1][1]["setting"] == "admins_local_only"
     assert audited[-1][1]["state"] == "on"

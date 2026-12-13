@@ -4,7 +4,7 @@ import { later } from "./setup_regions.js";
 
 const SW = globalThis.SW; // The Hub's active theme, language and accessible status components.
 const VALID_RULE_MODES = ["manual", "recommend", "shadow", "auto_assign"]; // Canonical Stage 4 rule modes.
-const DEFAULT_RULE_DEF = {
+const DEFAULT_RULE_DEF = { // the typed rule definition a new draft starts from
   schema_version: 1,
   hard_filters: [{ field: "qualified_profile", op: "bool", value: true }],
   weights: {
@@ -175,7 +175,48 @@ export function renderAssignmentView(root, query) {
 
   let lastShadow = { recommended: null, chosen: null, reason: "" };
   let autoAssignOn = false;
-  let publishedRule = null;
+  let publishedRule = null; // the published rule of the selected scope
+  let ruleItems = []; // every rule the Hub listed, whatever its scope or owner
+  let rulesRead = false; // the rules list was read at least once (until then, and without the view right, nothing is drawn from it)
+  let othersInScope = false; // other users have a published rule of the selected scope (left alone here)
+
+  // the scope the page works on: an empty project and pool is the unscoped rule
+  const projectInput = SW.field({ name: "project_key", label: SW.t("prod_project"), optional: true, mono: true });
+  const poolInput = SW.field({ name: "pool_id", label: SW.t("prod_pool"), optional: true, mono: true });
+  const scopeCard = h("div", { class: "card stack" }, projectInput, poolInput);
+  const scopeNow = () => ({ project_key: projectInput._control.value.trim(), pool_id: poolInput._control.value.trim() });
+  // the fields of a rule request that name the scope (project_key and pool_id as the Hub reads them; empty is left out)
+  const scopeBody = () => {
+    const sc = scopeNow();
+    return { ...(sc.project_key ? { project_key: sc.project_key } : {}), ...(sc.pool_id ? { pool_id: sc.pool_id } : {}) };
+  };
+
+  // whether rule `r` is of scope `sc` (project and pool, empty = none), the scope of the switch, new drafts and the list
+  const ofScope = (r, sc) => (r.project_key || "") === sc.project_key && (r.pool_id || "") === sc.pool_id;
+
+  // the signed-in user's own published rule of the selected scope, from the rules listed last. A published rule is unique per
+  // owner, project and pool, and a manager lists every owner's rules: another user's rule is never the one switched here
+  function pickRule() {
+    const sc = scopeNow(), me = S?.enterprise?.user?.id || null;
+    const inScope = ruleItems.filter(r => r.status === "published" && ofScope(r, sc));
+    publishedRule = (me && inScope.find(r => r.owner_id === me)) || null;
+    othersInScope = inScope.some(r => r !== publishedRule);
+    autoAssignOn = publishedRule?.mode === "auto_assign";
+  }
+
+  // every rule the Hub lists, page by page (it gives at most 100 a page, in rule_set_id order, and pages by `after`)
+  async function listAllRules() {
+    const all = [];
+    for (let page = 0; page < 100; page++) {
+      const after = all.length ? all[all.length - 1].rule_set_id : "";
+      const res = await api(`production/rules?limit=100${after ? "&after=" + encodeURIComponent(after) : ""}`);
+      const items = Array.isArray(res.items) ? res.items : [];
+      if (after && items.length && items[items.length - 1].rule_set_id === after) break;   // the same page again: the list does not move on
+      all.push(...items);
+      if (items.length < 100 || !items[items.length - 1].rule_set_id) break;
+    }
+    return all;
+  }
 
   async function persistAutoAssignMode(targetMode) {
     if (permLevel("production.rules.publish") < 2) return false;
@@ -187,6 +228,8 @@ export function renderAssignmentView(root, query) {
       mode: targetMode,
       definition: baseDef,
       ...(publishedRule?.logical_id ? { logical_id: publishedRule.logical_id } : {}),
+      ...(publishedRule?.owner_id ? { owner_id: publishedRule.owner_id } : {}),
+      ...scopeBody(),
     });
     const draftId = draft.rule_set_id || draft.id;
     if (draftId) {
@@ -207,6 +250,7 @@ export function renderAssignmentView(root, query) {
       value: autoAssignOn,
       disabled: !canPublish,
     });
+    toggle._control.checked = autoAssignOn; // a checkbox field takes `value` as text, so the switch is set to the mode of the selected rule here
     if (!canPublish && toggle._control) toggle._control.disabled = true;
     toggle._control.addEventListener("change", async () => {
       if (!canPublish) {
@@ -226,8 +270,8 @@ export function renderAssignmentView(root, query) {
           toggle._control.checked = autoAssignOn;
           return;
         }
-        autoAssignOn = wantOn;
-        SW.toast(SW.t(autoAssignOn ? "prod_assign_auto_on" : "prod_assign_auto_off"), "ok");
+        // the switch now shows what the Hub listed after the save (loadRules), for the scope selected by then
+        SW.toast(SW.t(wantOn ? "prod_assign_auto_on" : "prod_assign_auto_off"), "ok");
       } catch (e) {
         toggle._control.checked = autoAssignOn;
         SW.toast(hubText(e.message), "bad");
@@ -241,6 +285,7 @@ export function renderAssignmentView(root, query) {
         h("dt", {}, SW.t("prod_assign_human_choice")), h("dd", { class: "mono" }, lastShadow.chosen || SW.t("common_unknown")),
         lastShadow.reason ? [h("dt", {}, SW.t("prod_assign_override_reason")), h("dd", {}, lastShadow.reason)] : null),
       toggle,
+      othersInScope ? h("p", { class: "muted" }, SW.t("prod_assign_scope_others")) : null,
       h("p", { class: "muted" }, SW.t("prod_assign_never_auto_start")),
     );
   }
@@ -276,65 +321,78 @@ export function renderAssignmentView(root, query) {
     }
     rulesSlot.setAttribute("aria-busy", "true");
     try {
-      const res = await api("production/rules");
+      const items = await listAllRules();
       if (!root.isConnected) return;
-      const items = Array.isArray(res.items) ? res.items : [];
-      publishedRule = items.find(r => r.status === "published") || null;
-      autoAssignOn = publishedRule?.mode === "auto_assign";
+      ruleItems = items;
+      rulesRead = true;
+      pickRule();
       paintShadow();
-      const canSim = permLevel("production.rules.simulate") >= 2;
-      const canPub = permLevel("production.rules.publish") >= 2;
-      const list = items.length
-        ? h("ul", { class: "stack" }, items.map(r => {
-          const rid = r.rule_set_id || r.id;
-          const actions = h("div", { class: "actions" });
-          if (canSim) {
-            actions.append(SW.btn(SW.t("prod_rule_simulate"), {
-              action: "simulate-rule",
-              run: async () => {
-                const plateId = plateInput._control.value.trim();
-                if (!plateId) {
-                  SW.toast(SW.t("prod_assign_enter_plate"), "bad");
-                  return;
-                }
-                const sim = await api(`production/rules/${encodeURIComponent(rid)}/simulate`, { plate_id: plateId });
-                simSlot.replaceChildren(
-                  h("div", { class: "card" },
-                    h("h4", {}, SW.t("prod_rule_sim_title")),
-                    h("p", { class: "muted" }, SW.t("prod_rule_sim_zero_mutation")),
-                    renderCandidateList(sim, null, null)),
-                );
-              },
-            }));
-          }
-          if (canPub && r.status !== "published") {
-            actions.append(SW.btn(SW.t("prod_rule_publish"), {
-              cls: "btn--primary",
-              action: "publish-rule",
-              run: async () => {
-                await api(`production/rules/${encodeURIComponent(rid)}/publish`, {
-                  expected_revision: Number(r.revision || 1),
-                });
-                SW.toast(SW.t("prod_rule_published"), "ok");
-                await loadRules();
-              },
-            }));
-          }
-          return h("li", { class: "card", "data-rule-id": rid },
-            h("div", { class: "actions" },
-              h("strong", {}, r.name || rid),
-              SW.status(r.status === "published" ? "ok" : "note", { small: true, text: r.status || "draft" }),
-              h("span", { class: "mono muted" }, `rev ${r.revision ?? 1} · ${r.mode || "shadow"}`)),
-            actions);
-        }))
-        : h("p", {}, SW.t("prod_rule_empty"));
-      rulesSlot.replaceChildren(list);
+      renderRules();
     } catch (e) {
       if (!root.isConnected) return;
       rulesSlot.replaceChildren(h("p", { role: "status" }, hubText(e.message)));
     } finally {
       rulesSlot.setAttribute("aria-busy", "false");
     }
+  }
+
+  // the rules listed last, of the selected scope only (owner decision 2A: the project and pool of the switch and new drafts),
+  // so a rule of another project or pool is neither shown nor published from here; says how many are left out. Other users'
+  // rules of the scope (a manager sees them) name their owner
+  function renderRules() {
+    if (!rulesRead) return;
+    const sc = scopeNow(), me = S?.enterprise?.user?.id || null;
+    const items = ruleItems.filter(r => ofScope(r, sc));
+    const leftOut = ruleItems.length - items.length;
+    const canSim = permLevel("production.rules.simulate") >= 2;
+    const canPub = permLevel("production.rules.publish") >= 2;
+    const list = items.length
+      ? h("ul", { class: "stack" }, items.map(r => {
+        const rid = r.rule_set_id || r.id;
+        const actions = h("div", { class: "actions" });
+        if (canSim) {
+          actions.append(SW.btn(SW.t("prod_rule_simulate"), {
+            action: "simulate-rule",
+            run: async () => {
+              const plateId = plateInput._control.value.trim();
+              if (!plateId) {
+                SW.toast(SW.t("prod_assign_enter_plate"), "bad");
+                return;
+              }
+              const sim = await api(`production/rules/${encodeURIComponent(rid)}/simulate`, { plate_id: plateId });
+              simSlot.replaceChildren(
+                h("div", { class: "card" },
+                  h("h4", {}, SW.t("prod_rule_sim_title")),
+                  h("p", { class: "muted" }, SW.t("prod_rule_sim_zero_mutation")),
+                  renderCandidateList(sim, null, null)),
+              );
+            },
+          }));
+        }
+        if (canPub && r.status !== "published") {
+          actions.append(SW.btn(SW.t("prod_rule_publish"), {
+            cls: "btn--primary",
+            action: "publish-rule",
+            run: async () => {
+              if (!ofScope(r, scopeNow())) return;      // the scope changed under the row: the list is drawn again for it
+              await api(`production/rules/${encodeURIComponent(rid)}/publish`, {
+                expected_revision: Number(r.revision || 1),
+              });
+              SW.toast(SW.t("prod_rule_published"), "ok");
+              await loadRules();
+            },
+          }));
+        }
+        return h("li", { class: "card", "data-rule-id": rid },
+          h("div", { class: "actions" },
+            h("strong", {}, r.name || rid),
+            SW.status(r.status === "published" ? "ok" : "note", { small: true, text: r.status || "draft" }),
+            h("span", { class: "mono muted" }, `rev ${r.revision ?? 1} · ${r.mode || "shadow"}`),
+            r.owner_id && r.owner_id !== me ? h("span", { class: "muted", "data-owner": r.owner_id }, SW.t("prod_rule_owner", { owner: r.owner_id })) : null),
+          actions);
+      }))
+      : h("p", {}, SW.t(leftOut ? "prod_rule_empty_scope" : "prod_rule_empty"));
+    rulesSlot.replaceChildren(list, leftOut ? h("p", { class: "muted" }, SW.t("prod_rule_other_scopes", { count: leftOut })) : "");
   }
 
   const loadBtn = SW.btn(SW.t("prod_assign_load_candidates"), { cls: "btn--primary", action: "load-candidates", run: loadCandidates });
@@ -367,7 +425,7 @@ export function renderAssignmentView(root, query) {
           run: async ([name, mode, defText]) => {
             const parsed = JSON.parse(defText);
             const definition = { ...parsed, schema_version: parsed.schema_version ?? 1, mode };
-            await api("production/rules", { name: name.trim(), mode, definition });
+            await api("production/rules", { name: name.trim(), mode, definition, ...scopeBody() });
             SW.toast(SW.t("prod_rule_draft_saved"), "ok");
             await loadRules();
           },
@@ -376,10 +434,18 @@ export function renderAssignmentView(root, query) {
     })
     : null;
 
+  for (const input of [projectInput, poolInput]) {
+    input._control.addEventListener("change", () => {
+      pickRule();
+      paintShadow();
+      renderRules();
+    });
+  }
   paintShadow();
   root.append(
     h("h2", {}, SW.t("prod_nav_assignment")),
     h("div", { class: "card stack" }, plateInput, h("div", { class: "actions" }, loadBtn), candidateSlot),
+    scopeCard,
     shadowSlot,
     h("div", { class: "card stack" },
       h("div", { class: "actions" }, h("h3", {}, SW.t("prod_rule_editor_title")), newDraftBtn),

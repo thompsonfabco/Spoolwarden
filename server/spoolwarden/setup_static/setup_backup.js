@@ -133,14 +133,58 @@ function backupList(r) {
   return table;
 }
 
-// The backup password: typed twice, never shown again; the Hub keeps it where only root reads it. `said(text)` reads the list
-// again and says the result in the new pane
-function passwordPane(r, said, result) {
-  const set = !!r.password_set, res = sbox(), state = h("p", { class: "muted", tabindex: "-1", textContent: bkT(set ? "settings_backups_password_is_set" : "settings_backups_password_none") });
+// The two fields of the backup password form: typed twice (the second must match the first)
+function passwordFields(set) {
   const one = SW.field({ row: true, type: "secret", name: "backup_password", label: bkT(set ? "settings_backups_password_new_change" : "settings_backups_password_new"),
     hint: bkT("settings_backups_password_hint"), attrs: { autocomplete: "new-password", minlength: "10" }, check: (x) => (x.length >= 10 ? null : bkT("settings_backups_password_short")) });
   const two = SW.field({ row: true, type: "secret", name: "backup_password_again", label: bkT("settings_backups_password_again"), attrs: { autocomplete: "new-password" },
     check: (x) => (x === one._control.value ? null : bkT("settings_backups_password_mismatch")) });
+  return [one, two];
+}
+
+// Sends the first field's password to the Hub; true when it was set, else the reason is said in `res` (or on the field) and false.
+// A locked page throws, for the caller's code prompt.
+async function sendPassword(res, one) {
+  try { await api("backups/password", { password: one._control.value, code: theCode() }); } catch (x) {
+    if (x.locked) { SW.result(res, null); throw x; }
+    const code = x.data && x.data.code;
+    const err = x.data && x.data.error;
+    if (code === "too_short" || err === "too_short") {
+      const text = err && err !== "too_short" && err !== "bad origin" ? hubText(err) : bkT("settings_backups_password_short");
+      SW.result(res, null); SW.fieldError(one, text); one._control.focus(); return false;
+    }
+    say(res, hubText((err && err !== "bad origin" ? err : "") || x.message), false);
+    return false;
+  }
+  return true;
+}
+
+// Turning Enterprise on while no backup password is set (backups are refused then): asks for one, with the Backups page's
+// own form, and says it was set. Nothing is asked when a password is set already; a read that fails falls back to `notes`.
+export async function offerBackupPassword(opener, notes = []) {
+  let set = true;
+  try { set = !!(await api("backups/list", { code: theCode() })).password_set; } catch {
+    if (notes.length) SW.toast(notes.join(" "));
+    return false;
+  }
+  if (set) return false;
+  const [one, two] = passwordFields(false);
+  const saved = await SW.ask({ kind: "entry", opener, fields: [one, two], title: bkT("settings_backups_password_set"), confirm: bkT("settings_backups_password_set"),
+    text: SW.t("features_enterprise_backup_password"), body: SW.banner({ kind: "warn", inline: true, text: bkT("settings_backups_password_warning") }),
+    run: async (_values, { result }) => {
+      let ok = false;
+      await needCode(async () => { ok = await sendPassword(result, one); });
+      return ok;
+    } });
+  if (saved) SW.toast(bkT("settings_backups_password_saved"));
+  return !!saved;
+}
+
+// The backup password: typed twice, never shown again; the Hub keeps it where only root reads it. `said(text)` reads the list
+// again and says the result in the new pane
+function passwordPane(r, said, result) {
+  const set = !!r.password_set, res = sbox(), state = h("p", { class: "muted", tabindex: "-1", textContent: bkT(set ? "settings_backups_password_is_set" : "settings_backups_password_none") });
+  const [one, two] = passwordFields(set);
   const form = h("form", { id: "set-backups-password", novalidate: true });
   const submitBtn = h("button", { class: "btn btn--primary", type: "submit", textContent: bkT(set ? "settings_backups_password_change" : "settings_backups_password_set") });
   let saving = false;
@@ -154,17 +198,7 @@ function passwordPane(r, said, result) {
       SW.busy(submitBtn, SW.t("common_saving"));
       working(res, SW.t("common_saving"));
       try {
-        try { await api("backups/password", { password: one._control.value, code: theCode() }); } catch (x) {
-          if (x.locked) { SW.result(res, null); throw x; }
-          const code = x.data && x.data.code;
-          const err = x.data && x.data.error;
-          if (code === "too_short" || err === "too_short") {
-            const text = err && err !== "too_short" && err !== "bad origin" ? hubText(err) : bkT("settings_backups_password_short");
-            SW.result(res, null); SW.fieldError(one, text); one._control.focus(); return;
-          }
-          say(res, hubText((err && err !== "bad origin" ? err : "") || x.message), false);
-          return;
-        }
+        if (!(await sendPassword(res, one))) return;
         one._control.value = two._control.value = "";
         await said(bkT("settings_backups_password_saved"));
       } finally {
@@ -350,6 +384,10 @@ function restoreSteps() {
 export function backupsGroup() {
   const feature = S.modules.find((m) => m.name === "backup"), box = boxFor("backup"), list = h("div");
   const warn = SW.banner({ kind: "warn", inline: true, text: SW.t("settings_backups_warning") });
+  // backups refused while Enterprise is on without a backup password (the list's `backups_stalled`; an older Hub sends none)
+  const stalled = SW.banner({ kind: "warn", inline: true, text: SW.t("settings_backups_stalled") });
+  stalled.classList.add("backups__stalled");
+  stalled.hidden = true;
   let said = null;
   const el = setGroup("backups", { desc: SW.t("settings_backups_desc"), badges: [badge("settings_backups_nightly", feature && feature.on ? "on" : "off")], body: [] });
   const body = el.querySelector(".group__body");
@@ -359,6 +397,7 @@ export function backupsGroup() {
       const result = said;
       said = null;
       warn.hidden = !!r.password_set;                // "the zip is not encrypted" holds only while no password is set
+      stalled.hidden = r.backups_stalled !== true;
       list.replaceChildren(passwordPane(r, async (text) => {
         said = text; await show(); const s1 = list.querySelector(".backup-password > p"); if (s1) s1.focus();
         callLoadGroup("security", { quiet: true });
@@ -391,7 +430,7 @@ export function backupsGroup() {
       }
     });
   } });
-  body.append(warn,
+  body.append(warn, stalled,
     h("div", { class: "actions" }, now), box,
     heading("settings_backups_list"), codeRead("common_list_locked", list, show),
     h("div", { "data-screen": "restore" }, heading("settings_restore_heading"), restoreSteps()));

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from contextlib import contextmanager
 
 from spoolwarden import config, demo
 from spoolwarden.core.plugins import AccessRule, OpSpec
@@ -11,7 +12,7 @@ from spoolwarden.core.plugins import AccessRule, OpSpec
 from . import _jobs
 from .ops_enterprise_secrets import _dt_ts
 from .ops_system import _restart_kit
-from .protocol import Refused, _n_choice, _n_flag, _n_obj, _n_raw, _n_text, _text
+from .protocol import Refused, _n_choice, _n_flag, _n_int, _n_obj, _n_raw, _n_text, _text
 from .tx import (
     _CALLER,
     _caller_actor,
@@ -237,6 +238,30 @@ def _pg_save_policy(tx, norm_pol: dict, *, actor_type: str, actor_id: str, actor
     )
 
 
+class _StaleForm(Exception):
+    """The form's policy version is not the stored one (RTA-X0009). Raised inside the write transaction, so it rolls
+    back, and answered by `_stale_form_answer` outside it, where the refused row is written in a transaction of its
+    own (an event queued in the rolled-back one was lost with it)."""
+
+    def __init__(self, opened: int, stored: int) -> None:
+        super().__init__(opened, stored)
+        self.opened = opened
+        self.stored = stored
+
+
+@contextmanager
+def _stale_form_answer(updates: dict, actor: dict):
+    try:
+        yield
+    except _StaleForm as e:
+        _helper_event("enterprise.policy_changed", {"type": "hub"},
+                      {"setting": ",".join(sorted(updates)), "state": "refused",
+                       "changes": f"stale form (version {e.opened}, stored {e.stored})"}, actor)
+        raise Refused(409, "The Enterprise policy was changed since this form was opened. Reload it and make your "
+                           "change again; nothing was saved.",
+                      code="policy_changed", field="policy_version", policy_version=e.stored) from None
+
+
 def _validate_admins_local_only_policy(new_pol: dict, all_users: list) -> None:
     from spoolwarden.enterprise import policy
     toggles = new_pol.get("toggles") or {}
@@ -322,13 +347,26 @@ def _merge_validated(req: dict, updates: dict, pol_req: dict, cur: dict, all_use
 def _enterprise_policy_set(req: dict) -> dict:
     from spoolwarden.enterprise import policy, secrets_store, siem
     from spoolwarden.enterprise.store import break_glass
+    opened_on = req.get("policy_version")
+    if opened_on is not None and opened_on < 0:
+        raise Refused(400, "policy_version must be a whole number of 0 or more", field="policy_version")
     updates, cur, norm_pol, _, fresh_bind_pw, mtls_before = _prepare_policy_update(req)
     actor = _caller_actor()
     actor_type = "user" if actor.get("type") == "user" else "cli"
-    with _helper_write_tx() as tx:
+    with _stale_form_answer(updates, actor), _helper_write_tx() as tx:
+        # the policy save lock first, before any read: the version compared below and the policy merged over are
+        # what this save stores over, with or without an active built-in administrator to lock (RTA-X0009)
+        _repos().policy.lock_saves(tx)
         _repos().users.lock_active_builtin_admins(tx)
         locked_users = [_user_rec_dict(u) for u in _repos().users.list_users(tx, include_inactive=False)]
         locked_cur = _pg_load_policy(tx)
+        if opened_on is not None:
+            # the form says which version it showed (RTA-X0009): a save on an older one would put back what another
+            # change set since, so it is refused and nothing is saved; without the field the merge below stands
+            doc = _repos().policy.current(tx)
+            stored = doc.version if doc is not None else 0
+            if stored != opened_on:
+                raise _StaleForm(opened_on, stored)
         if locked_cur != cur:
             # another change landed after the first read: merge over what is stored now, not over the stale copy
             pol_req = req.get("policy") if isinstance(req.get("policy"), dict) else {}
@@ -395,7 +433,7 @@ def _enterprise_policy_set(req: dict) -> dict:
                         )
                 for uid in affected_uids:
                     _repos().sessions.clear_seals(tx, user_id=uid)
-        _pg_save_policy(tx, norm_pol, actor_type=actor_type, actor_id=str(actor.get("id") or ""),
+        saved_version = _pg_save_policy(tx, norm_pol, actor_type=actor_type, actor_id=str(actor.get("id") or ""),
                         actor_name=str(actor.get("name") or ""), reason=",".join(sorted(updates)))
         if fresh_bind_pw:
             enc = secrets_store.encrypt_secret("ldap_bind_pw", fresh_bind_pw)
@@ -407,7 +445,7 @@ def _enterprise_policy_set(req: dict) -> dict:
     if bool((norm_pol.get("toggles") or {}).get("mtls_enabled")) != mtls_before:
         _restart_kit()
     _apply_for_egress(cur, norm_pol)
-    return {"policy": norm_pol}
+    return {"policy": norm_pol, "policy_version": saved_version}
 
 
 def _roles_in_use_pg(tx) -> set[str]:
@@ -524,6 +562,7 @@ OP_SPECS: tuple[OpSpec, ...] = (
                                "acme", "network", "devices", "step_up", "sso", "service_accounts", "webauthn")},
         "ldap_bind_password": _n_raw(1024),
         "retire_passkeys": _n_flag,
+        "policy_version": _n_int,
     }, _POL_RW, _enterprise_policy_set, "enterprise.policy_changed"),
     OpSpec("enterprise_role_op", {
         "action": _n_choice("list", "create", "update", "delete"), "id": _n_text(64), "role_id": _n_text(64),

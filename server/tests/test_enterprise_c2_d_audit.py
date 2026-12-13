@@ -120,6 +120,7 @@ def test_f065_the_command_line_egress_change_is_announced_too(monkeypatch):
     said = []
     monkeypatch.setattr(siem_pump, "notice", lambda *a, **kw: said.append(a))
     monkeypatch.setattr(apply, "refresh_enterprise_egress", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)          # `enterprise egress --proxy` is root's
     args = types.SimpleNamespace(proxy="192.0.2.1:3128", no_proxy=False)
     assert enterprise_ops._enterprise_egress(args, policy) == 0
     assert said and "network.egress_proxy" in (said[0][2] or "")

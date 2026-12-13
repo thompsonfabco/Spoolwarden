@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_cli import _dirs, _link, _main, paths, srv  # noqa: F401  (paths, srv are fixtures)
-from test_sync import STAMP, FakeClient, _hashes, _synced_state, env  # noqa: F401  (env is a fixture)
+from test_sync import STAMP, FakeClient, _build_zip, _hashes, _synced_state, env  # noqa: F401  (env is a fixture)
 
 from sw_sync import __main__ as cli
 from sw_sync import client, installer, store, sync, sync_io
@@ -26,16 +26,162 @@ def _empty_build(live_hash):
 
 # ---------- RTA-X0158: a preset-less build is not reported as a success ----------
 
+def _empty_client(folders):
+    live = _hashes(folders)[0]
+    build = {"stamp": STAMP, "live_hash": live, "created": 1, "presets": 0, "problems": 0}
+    return FakeClient(_synced_state(folders, build=build), _empty_build(live))
+
+
 def test_empty_build_is_refused_with_its_own_code_and_exits_1(env):  # noqa: F811
     folders, dirs = env
-    live = _hashes(folders)[0]
-    c = FakeClient(_synced_state(folders, build={"stamp": STAMP, "live_hash": live, "created": 1,
-                                                 "presets": 0, "problems": 0}), _empty_build(live))
+    c = _empty_client(folders)
     assert sync.run_once(c, folders, dirs, running=lambda: False, now=1_000_000.0) == "refused"
     last = sync_io.load_state(dirs)["last"]
     assert last["code"] == "empty_build"
     assert "no presets for the slicers on this PC" in last["detail"]
     assert cli._exit_code(dirs, "refused") == 1
+
+
+def test_empty_build_reports_hourly_and_clears_once_on_install(env, monkeypatch):  # noqa: F811
+    folders, dirs = env
+    c = _empty_client(folders)
+    reports = []
+    monkeypatch.setattr(c, "heartbeat", lambda *args: reports.append(args))
+
+    def run(seconds):
+        return sync.run_once(c, folders, dirs, running=lambda: False, now=1_000_000.0 + seconds)
+
+    assert run(0) == "refused"
+    assert reports == [("empty_build", None, None)]
+    assert run(3599) == "refused"
+    assert len(reports) == 1
+    assert run(3600) == "refused"
+    assert reports == [("empty_build", None, None)] * 2
+
+    c.st["build"]["stamp"] = "20261102-010204"  # previous zip now mismatches
+    assert run(3601) == "refused"
+    assert "code" not in sync_io.load_state(dirs)["last"]
+    c.st["build"]["live_hash"] = "older"
+    assert run(3602) == "rebuild_requested"
+    assert run(3603) == "waiting"
+    assert len(reports) == 2
+
+    _offer_new_build(c)
+    assert run(3604) == "installed"
+    assert reports[2:] == [("installed", None, None)]
+    assert "code" not in sync_io.load_state(dirs)["last"]
+    c.st["live_hash"] = _hashes(folders)[0]
+    assert run(3605) == "up_to_date"
+    assert len(reports) == 3
+
+
+def _offer_new_build(c):
+    stamp = "20261102-010205"
+    c.st["build"].update(stamp=stamp, live_hash=c.st["live_hash"], presets=1)
+    c.st["accepted_updates"] = {"stamp": stamp, "base": ["Acme PLA @BBL H2D"]}
+    c.zip = _build_zip(stamp=stamp, live_hash=c.st["live_hash"])
+
+
+@pytest.mark.parametrize("intermediate", [None, "studio_running", "error_server"])
+def test_empty_build_recovery_retries_after_offline_post(env, intermediate):  # noqa: F811
+    folders, dirs = env
+    c = _empty_client(folders)
+
+    def run(seconds):
+        return sync.run_once(c, folders, dirs, running=lambda: False, now=1_000_000.0 + seconds)
+
+    assert run(0) == "refused"
+    _offer_new_build(c)
+    c.fail["heartbeat"] = client.Offline("hub: down")
+    if intermediate == "studio_running":
+        for now in (1_000_001.0, 1_000_061.0):
+            assert sync.run_once(c, folders, dirs, running=lambda: True, now=now) == "studio_running"
+    elif intermediate == "error_server":
+        sync.report_failure(dirs, c, intermediate)
+        sync.report_failure(dirs, c, intermediate)
+    assert run(62) == "installed"
+    assert sync_io.load_state(dirs)["heartbeat"]["empty_build_pending"] == "installed"
+    del c.fail["heartbeat"]
+    c.st["live_hash"] = _hashes(folders)[0]
+    assert run(63) == "up_to_date"
+    assert run(64) == "up_to_date"
+    expected = ["empty_build"] + ([intermediate] if intermediate else []) + ["installed", "up_to_date"]
+    assert [call[1] for call in c.calls if call[0] == "heartbeat"] == expected
+    assert "empty_build_pending" not in sync_io.load_state(dirs)["heartbeat"]
+
+
+@pytest.mark.parametrize("interrupted", ["installed", "upload"])
+def test_empty_build_recovery_survives_interrupted_install_report(env, interrupted):  # noqa: F811
+    folders, dirs = env
+    c = _empty_client(folders)
+
+    def run(seconds):
+        return sync.run_once(c, folders, dirs, running=lambda: False, now=1_000_000.0 + seconds)
+
+    assert run(0) == "refused"
+    _offer_new_build(c)
+    c.fail[interrupted] = client.Offline("hub: down")
+    with pytest.raises(client.Offline):
+        run(1)
+    assert sync_io.load_state(dirs)["heartbeat"]["empty_build_pending"] == "installed"
+    del c.fail[interrupted]
+    c.st["live_hash"] = _hashes(folders)[0]
+    assert run(600) == "uploaded"
+    assert run(1200) == "up_to_date"
+    assert [call[1] for call in c.calls if call[0] == "heartbeat"] == ["empty_build", "uploaded"]
+    assert "empty_build_pending" not in sync_io.load_state(dirs)["heartbeat"]
+
+
+def test_empty_build_rework_forbidden_recovery_retries_hourly(env):  # noqa: F811
+    folders, dirs = env
+    c = _empty_client(folders)
+
+    def run(seconds):
+        return sync.run_once(c, folders, dirs, running=lambda: False, now=1_000_000.0 + seconds)
+
+    assert run(0) == "refused"
+    _offer_new_build(c)
+    c.fail["heartbeat"] = client.ApiError(403, "forbidden", "heartbeat denied")
+    assert run(1) == "installed"
+    c.st["live_hash"] = _hashes(folders)[0]
+    for seconds in (601, 1201, 3600):
+        assert run(seconds) == "up_to_date"
+    assert [call[1] for call in c.calls if call[0] == "heartbeat"] == ["empty_build", "installed"]
+    assert run(3601) == "up_to_date"
+    assert run(4201) == "up_to_date"
+    assert c.calls.count(("heartbeat", "up_to_date")) == 1
+    del c.fail["heartbeat"]
+    assert run(7201) == "up_to_date"
+    assert run(10801) == "up_to_date"
+    assert c.calls.count(("heartbeat", "up_to_date")) == 2
+
+
+def test_empty_build_rework_deleted_build_clears_once(env):  # noqa: F811
+    folders, dirs = env
+    c = _empty_client(folders)
+    assert sync.run_once(c, folders, dirs, running=lambda: False, now=1_000_000.0) == "refused"
+    c.st["build"] = None
+    for now in (1_000_600.0, 1_001_200.0, 1_004_200.0):
+        assert sync.run_once(c, folders, dirs, running=lambda: False, now=now) == "no_build"
+    assert [call[1] for call in c.calls if call[0] == "heartbeat"] == ["empty_build", "no_build"]
+
+
+def test_empty_build_on_secondary_stays_local(env):  # noqa: F811
+    folders, dirs = env
+    c = _empty_client(folders)
+    assert sync.run_once(c, folders, dirs, running=lambda: False, now=1_000_000.0, role="secondary") == "refused"
+    assert sync_io.load_state(dirs)["last"]["code"] == "empty_build"
+    assert not any(call[0] == "heartbeat" for call in c.calls)
+
+
+def test_empty_build_heartbeat_failure_preserves_refusal_and_throttle(env):  # noqa: F811
+    folders, dirs = env
+    c = _empty_client(folders)
+    c.fail["heartbeat"] = client.Offline("hub: down")
+    for now in (1_000_000.0, 1_000_060.0):
+        assert sync.run_once(c, folders, dirs, running=lambda: False, now=now) == "refused"
+        assert cli._exit_code(dirs, "refused") == 1
+    assert c.calls.count(("heartbeat", "empty_build")) == 1
 
 
 def test_a_refusal_that_heals_itself_still_exits_0(env):  # noqa: F811

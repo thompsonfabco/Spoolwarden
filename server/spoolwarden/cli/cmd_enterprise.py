@@ -87,12 +87,14 @@ def _emergency_unlock(args, sessions, users) -> int:
 
 def _enable_local_accounts(args, policy) -> int:
     from ..enterprise.store import get as get_store
+    from ..enterprise.store.repos import policy as policy_repo
 
     stop = context._confirm("Turn local account sign-in back on, so a local administrator can sign in?", "turning local accounts on", yes=getattr(args, "yes", False))
     if stop is not None:
         return stop
     try:
         with get_store("helper").write.helper() as tx:
+            policy_repo.lock_saves(tx)       # before the read this save builds on (RTA-X0009)
             pol = policy.load_policy(tx=tx, apply_break_glass=False)
             pol["toggles"]["local_accounts"] = True
             saved = policy.save_policy(pol, tx=tx)
@@ -173,12 +175,14 @@ def _rotate_master_key(args, users) -> int:
 
 def _clear_allowlist(args, policy) -> int:
     from ..enterprise.store import get as get_store
+    from ..enterprise.store.repos import policy as policy_repo
 
     stop = context._confirm("Clear the enterprise admin IP allowlist?", "clearing the admin allowlist", yes=getattr(args, "yes", False))
     if stop is not None:
         return stop
     try:
         with get_store("helper").write.helper() as tx:
+            policy_repo.lock_saves(tx)       # before the read this save builds on (RTA-X0009)
             pol = policy.load_policy(tx=tx, apply_break_glass=False)
             was = list(pol.setdefault("network", {}).get("admin_allowlist") or [])
             pol["network"]["admin_allowlist"] = []

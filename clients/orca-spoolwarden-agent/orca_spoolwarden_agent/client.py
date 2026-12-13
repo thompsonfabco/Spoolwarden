@@ -16,6 +16,7 @@ from pathlib import Path
 from .tls import build_strict_ssl_context, validate_https_origin, validate_wss_url
 
 ALLOWED_TYPED_COMMANDS = frozenset({"start", "pause", "resume", "cancel"})  # typed print control actions only
+OBSERVED_COMMANDS = frozenset({"pause", "resume", "cancel"})  # actions the Hub admits only with an observation_id
 USER_AGENT = "orca-spoolwarden-agent/0.1.0"  # HTTP/WSS client identifier sent to Hub
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"  # RFC 6455 WebSocket Sec-WebSocket-Accept GUID
 DEFAULT_MAX_FRAME_BYTES = 1024 * 1024  # 1 MiB maximum WebSocket frame payload cap
@@ -152,7 +153,8 @@ class SpoolwardenHttpClient:
         config_revision: int | None = None,
     ) -> dict:
         """Send a typed control command (`start`, `pause`, `resume`, `cancel`) to the Hub, for the gateway attempt
-        `attempt_id` at its current `attempt_revision`; both come from the Hub and are never made up here."""
+        `attempt_id` at its current `attempt_revision`; both come from the Hub and are never made up here. Pause,
+        resume and cancel also need `observation_id`, the attempt's run observation from the Hub's status."""
         if action not in ALLOWED_TYPED_COMMANDS:
             raise ValueError(f"unsupported command action {action!r}")
         try:
@@ -161,6 +163,13 @@ class SpoolwardenHttpClient:
             raise ValueError("attempt_id must be the gateway attempt's UUID") from None
         if type(attempt_revision) is not int or attempt_revision < 1:
             raise ValueError("attempt_revision must be the attempt's current revision (an integer from 1)")
+        if action in OBSERVED_COMMANDS:   # the Hub refuses these without the run observation (RTA-X0083)
+            try:
+                observation_id = str(uuid.UUID(str(observation_id))) if observation_id is not None else None
+            except ValueError:
+                observation_id = None
+            if observation_id is None:
+                raise ValueError(f"{action} needs the observation_id of the attempt's run, from the Hub's status")
         payload: dict[str, object] = {
             "action": action,
             "attempt_id": attempt,

@@ -123,6 +123,7 @@ class SetupPage:
         self.inventory_client = self.spoolman = spoolman
         self.camera_hub = camera_hub
         self.history = {"exports": [], "event_undo": False, "activity": False, "report": False}
+        self.demo_route = False     # whether routes() mounts the page's demo switch (POST /setup/api/demo), RTA-X0168
         self.families = frozenset(families if families is not None else ({"bambu"} if printers is not None else ()))
         if printers is None:
             self.families = frozenset()
@@ -180,6 +181,7 @@ class SetupPage:
             "activity": any(p == "/activity" and m == "GET" for p, _, m in table),
             "report": {"/report", "/report/download"} <= {p for p, _, m in table if m == "POST"},
         }
+        self.demo_route = any(p == "/demo" and m == "POST" for p, _, m in table)
         existing_keys = {("/setup/api" + p, str(m).upper()) for p, _, m in table}
         existing_keys.add(("/setup/api/plugins/manifest", "GET"))
         extra_plugin_routes = plugin_hub_routes(self, existing_keys=existing_keys)
@@ -1025,6 +1027,8 @@ class SetupPage:
             "apply": jobs.view(0, with_text=False),
             "backup": {"last": backup_last},
             "cloud_reads": {"used": cli._reads_today(), "limit": cfg["reads_per_day"]} if inventory_visible else {"used": 0, "limit": 0},
+            **demo.state(),
+            "demo_available": demo.available(on, page_route=self.demo_route, inventory=self.inventory_client),
         }
 
     def _device_rows(self, cfg: dict) -> list[dict]:
@@ -1082,6 +1086,9 @@ class SetupPage:
                 "code": "server_module",
             }
         chosen, notes = modules.toggle(on, name)
+        if "ai_intake" in chosen - on and not _present("anthropic_key"):   # RTA-X0224: warned, not refused
+            notes = [*notes, "No Anthropic API key is set: Cloud reads no labels until you set one in Settings, "
+                             "Label Reader."]
         conflict = hubport.remote_conflict(cfg) if name == "remote" and name in chosen else None
         if conflict:
             return {"name": name, "on": False, "notes": [], "after": sorted(on), "needs": [], "refused": conflict, "code": "remote_443"}
@@ -1089,7 +1096,9 @@ class SetupPage:
             {"key": k, "prompt": modules._SETTING_PROMPTS[k].rstrip(": ")}
             for k in modules.missing_settings(chosen, cfg) if k != "station.allow"
         ]
-        return {"name": name, "on": name in chosen, "notes": notes, "after": [n for n in modules.MODULES if n in chosen], "needs": needs, "refused": None}
+        kept = modules.kept_note(set(on) - set(chosen))   # what each feature this switches off leaves on the Hub
+        return {"name": name, "on": name in chosen, "notes": notes, "after": [n for n in modules.MODULES if n in chosen], "needs": needs, "refused": None,
+                "kept": kept}
 
     async def apply_get(self, request: Request, body: dict):
         from ..setup_console import jobs

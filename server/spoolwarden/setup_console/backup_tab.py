@@ -44,7 +44,8 @@ def routes(page) -> list[tuple]:
     async def listing(request, body):
         r = await page._helper({"op": "backup_list", "code": body.get("code", "")})
         return {"backups": r["backups"], "keep_days": r["keep_days"], "folder": r["folder"],
-                "password_set": bool(r.get("password_set", False))}
+                "password_set": bool(r.get("password_set", False)),
+                "backups_stalled": bool(r.get("backups_stalled", False))}
 
     async def download(request, body):
         not_in_demo()

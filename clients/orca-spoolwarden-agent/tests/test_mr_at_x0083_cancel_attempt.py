@@ -21,6 +21,8 @@ from test_orca_agent_contract import _AgentMockHub, _make_ca_and_leaf  # noqa: E
 
 ATTEMPT = "6f1c2b4e-8a0d-4c55-9a51-3e2f7d9b0c11"  # the gateway attempt of the running print
 REVISION = 3  # its current revision
+OBSERVATION = "0b7e9a52-3c1d-4f6e-8a2b-9d4c5e6f7a81"  # its run observation, from the Hub's status
+JOB = "3e8f1a26-7c4b-4d95-b0a2-6f1e9c8d7b53"  # the Hub job the attempt prints (status `attempt.job_id`)
 
 
 @pytest.fixture
@@ -38,10 +40,14 @@ def _commands_sent(hub) -> int:
 
 def test_mr_at_x0083_cancel_sends_the_gateway_attempt_and_revision(hub_agent):
     hub, agent = hub_agent
-    rc, _ = agent.cancel_print("ep-a", attempt_id=ATTEMPT, attempt_revision=REVISION, job_id="j-1")
+    hub.status_by_endpoint["ep-a"] = {"state": "printing", "attempt": {
+        "attempt_id": ATTEMPT, "attempt_revision": REVISION, "state": "running", "observation_id": OBSERVATION,
+        "job_id": JOB}}
+    rc, _ = agent.cancel_print("ep-a", attempt_id=ATTEMPT, attempt_revision=REVISION, job_id=JOB)
     assert rc == ERR_OK
     body = hub.commands[-1]
     assert (body["action"], body["attempt_id"], body["attempt_revision"]) == ("cancel", ATTEMPT, REVISION)
+    assert body["observation_id"] == OBSERVATION and "confirm_intervention" not in body
 
 
 @pytest.mark.parametrize("kwargs", [

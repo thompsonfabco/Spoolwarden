@@ -408,8 +408,8 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `presets lines` | Filament lines and their parents | Product lines |
 | `presets set-parent <line> <parent> [--orca]` | Set the Bambu Studio or Orca Slicer parent | Set parent |
 | `presets restore-deleted` | Bring back presets deleted in Bambu Studio | Bring back deleted presets |
-| `presets updates (--line ID \| --all)` | Show what would be accepted (changes nothing) | Show what would change |
-| `presets accept-updates (--line ID \| --all)` | Accept updates (asks) | Accept these |
+| `presets updates [--line ID \| --all]` | Show what would be accepted (changes nothing) | Show what would change |
+| `presets accept-updates [--line ID \| --all]` | Accept updates (asks) | Accept these |
 | `features` (same as `features list`) | Features, on or off | Features |
 | `features menu [--numbered] [--raw]` | The Features checklist | Features |
 | `features on <feature> [--hub ADDRESS]` / `features off <feature>` | Switch one feature (`--hub` when switching on the Weigh Station without the Hub service) | Turn on / Turn off |

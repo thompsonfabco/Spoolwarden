@@ -141,7 +141,7 @@ class _AgentMockHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"endpoints": [{"id": "ep-a"}, {"id": "ep-b"}]})      # the Hub names the key "id"
             return
         if self.path.endswith("/status"):
-            ep_id = self.path.split("/")[5]
+            ep_id = self.path.split("/")[-2]   # the segment before /status (index 5 was "endpoints")
             self._send_json(200, self.server.status_by_endpoint.get(ep_id, {"state": "offline", "stale": True}))
             return
         if self.path.endswith("/camera"):
@@ -518,6 +518,9 @@ def test_stage3_quarantine_statusbroker_wss_accept_and_reinstall_clears_client(t
                 rc, _ = agent.start_print("ep-a", {"artifact_id": "art-q"})
                 assert rc == ERR_APPROVAL_HELD
 
+            hub.status_by_endpoint["ep-a"] = {"state": "printing", "attempt": {   # the attempt cancel reads (X0083)
+                "attempt_id": "11111111-1111-1111-1111-111111111111", "attempt_revision": 2, "state": "running",
+                "observation_id": "22222222-2222-2222-2222-222222222222"}}
             rc_cancel, _ = agent.cancel_print("ep-a", attempt_id="11111111-1111-1111-1111-111111111111",
                                               attempt_revision=2)
             assert rc_cancel == ERR_OK

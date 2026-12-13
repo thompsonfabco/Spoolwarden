@@ -31,6 +31,16 @@ STALE_WHY = (" (the Hub no longer builds them: their product line or printer was
 REPORTED_FAILURES = {"no_studio": "error_no_studio", "server": "error_server", "crash": "error_crash"}
 
 
+def _heartbeat_attempt(previous: dict, outcome: str, now: float) -> dict:
+    """Throttle by attempt, but remember an empty build until the Hub receives a replacement."""
+    attempt = {"at": now, "outcome": outcome}
+    if outcome != "empty_build" and (previous.get("outcome") == "empty_build" or previous.get("empty_build_pending")):
+        attempt["empty_build_pending"] = previous.get("empty_build_pending") or "waiting"
+        if previous.get("recovery_retry_at"):
+            attempt["recovery_retry_at"] = previous["recovery_retry_at"]
+    return attempt
+
+
 def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> None:
     """Tell the server once per failure kind, and again at most hourly; never changes the run."""
     if role == "secondary":
@@ -39,12 +49,16 @@ def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> 
     hb = st.get("heartbeat") or {}
     if hb.get("outcome") == outcome and time.time() - float(hb.get("at") or 0) < HEARTBEAT_EVERY:
         return
-    st["heartbeat"] = {"at": time.time(), "outcome": outcome}
+    st["heartbeat"] = _heartbeat_attempt(hb, outcome, time.time())
     sync_io.save_state(dirs, st)
     try:
         c.heartbeat(outcome)
     except Exception as e:  # noqa: BLE001 - it failed already; this is only the news
         store.log(dirs, f"heartbeat not sent: {type(e).__name__}")
+    else:
+        if st["heartbeat"].pop("empty_build_pending", None):
+            st["heartbeat"].pop("recovery_retry_at", None)
+            sync_io.save_state(dirs, st)
 
 
 class Run:
@@ -111,8 +125,15 @@ class Run:
         else:
             if self.st.pop("waiting", None) is not None:
                 self.save()
-            told = (self.st.get("heartbeat") or {}).get("outcome")
-            if told == "studio_running" or told in REPORTED_FAILURES.values():
+            hb = self.st.get("heartbeat") or {}
+            told = hb.get("outcome")
+            if outcome == "refused" and code == "empty_build":
+                self._heartbeat(code, None, None)
+            elif told == "empty_build" or hb.get("empty_build_pending"):
+                installed = hb.get("empty_build_pending") == "installed" and outcome in ("installed", "uploaded", "up_to_date")
+                if (outcome == "no_build" or installed) and self.now >= (hb.get("recovery_retry_at") or 0):
+                    self._heartbeat(outcome, None, None)
+            elif told == "studio_running" or told in REPORTED_FAILURES.values():
                 self._heartbeat(outcome, None, None)
         return outcome
 
@@ -134,20 +155,28 @@ class Run:
             return
         hb = self.st.get("heartbeat") or {}
         if (
-            outcome == "studio_running"
+            outcome in ("studio_running", "empty_build")
             and hb.get("outcome") == outcome
             and self.now - float(hb.get("at") or 0) < HEARTBEAT_EVERY
         ):
             return
-        self.st["heartbeat"] = {"at": self.now, "outcome": outcome}
+        self.st["heartbeat"] = _heartbeat_attempt(hb, outcome, self.now)
         self.save()
         try:
             self.c.heartbeat(outcome, since, app)
         except ApiError as e:
+            # A rejected recovery should not repeat on every poll as the sync outcome changes.
+            if outcome != "studio_running" and self.st["heartbeat"].get("empty_build_pending"):
+                self.st["heartbeat"]["recovery_retry_at"] = self.now + HEARTBEAT_EVERY
+                self.save()
             why = "the server does not take heartbeats (update Spoolwarden on the Hub)" if e.status == 404 else str(e)
             store.log(self.d, f"heartbeat not sent: {why}")
         except (Offline, CertChanged) as e:
             store.log(self.d, f"heartbeat not sent: {e}")
+        else:
+            if self.st["heartbeat"].pop("empty_build_pending", None):
+                self.st["heartbeat"].pop("recovery_retry_at", None)
+                self.save()
 
     def _needs_upload(self, kind: str, here: str, server_hash) -> bool:
         if server_hash == here:
@@ -449,6 +478,10 @@ class Run:
             else:
                 self.st.pop("local_accepted", None)
         else:
+            # Save recovery with the local install before the report or live upload can go offline.
+            hb = self.st.get("heartbeat") or {}
+            if hb.get("outcome") == "empty_build" or hb.get("empty_build_pending"):
+                hb["empty_build_pending"] = "installed"
             self.st["report"], self.st["report_trees"], self.st["report_written"] = stamp, trees, written
             if self.f is not None:
                 self.st["live_owed"] = True

@@ -4,6 +4,7 @@ import { later } from "./setup_regions.js";
 import { change, asking } from "./setup_form_kit.js";
 import { hubJobs, followApply } from "./setup_tabs.js";
 import { corrWarn } from "./setup_corrections.js";
+import { offerBackupPassword } from "./setup_backup.js";
 
 const SW = globalThis.SW;
 let refreshHook = async () => {};
@@ -32,6 +33,15 @@ const featureLine = (m) => cataloguedText("features_line_" + m.name, m.descripti
 const needsOf = (m) => m.needs.map((n) => (S.modules.some((x) => x.name === n) ? featureName(n) : n)).join(", ");
 
 // the Hub's sentences about what a switch takes along name the internal keys (web, local_intake): say them in the plain names
+// what each feature a switch-off turns off keeps (X0226): the Hub names a text key per feature, said here in the page's words
+// with the feature's title; a key the page does not know is said in the Hub's English, and an older Hub sends no `kept`
+const KEPT_KEYS = new Set(["module_kept_enterprise", "module_kept_remote", "module_kept_settings"]); // the keys this page has words for
+function keptLines(p) {
+  if (!Array.isArray(p.kept)) return [];
+  return p.kept.filter((k) => k && (KEPT_KEYS.has(k.key) || k.text)).map((k) =>
+    h("p", { class: "muted", "data-kept": k.module || "", textContent: KEPT_KEYS.has(k.key) ? SW.t(k.key, { title: featureName(k.module) }) : String(k.text) }));
+}
+
 function featureNotes(p) {
   if (!p.name || !p.notes.length || !Array.isArray(p.after)) return p.notes;
   const was = S.modules.filter((m) => m.on).map((m) => m.name), now = new Set(p.after);
@@ -224,6 +234,7 @@ async function previewDrawer(o) {
     const more = moreAsked ? await moreAsked : null;
     body.replaceChildren(...[
       ...featureNotes(p).map((n) => h("p", { class: "muted", textContent: n })),
+      ...keptLines(p),
       more,
       h("p", {}, h("span", { class: "features__after", textContent: SW.t("features_drawer_afterwards") }), " ",
         p.after.length ? p.after.map(featureName).join(", ") : SW.t("features_drawer_nothing")),
@@ -258,13 +269,19 @@ async function featureSaved(opener, turningOnReader = false) {
 
 function featureDrawer(m, opener) {
   const title = SW.t(m.on ? "features_drawer_off" : "features_drawer_on", { feature: featureName(m.name) });
-  const turningOnReader = m.name === READER_FEATURE && !m.on;
+  const turningOnReader = m.name === READER_FEATURE && !m.on, turningOnEnterprise = m.name === "enterprise" && !m.on;
   return previewDrawer({ title, place: m.name, opener, path: "modules", body: { name: m.name, on: !m.on },
     read: () => api(`modules/preview?name=${encodeURIComponent(m.name)}`),
     more: m.name === READER_FEATURE && m.on ? corrWarn : null,       // setup_corrections.js: corrections waiting go with the reader
     // the one refusal of switching the server module off is known by the module (or its code), not by its English words
     refusal: (p) => (p.code === "server_module" || (m.name === "server" && m.on) ? SW.t("features_drawer_refused_server") : hubText(p.refused)) })
-    .then((r) => (r ? featureSaved(opener, turningOnReader) : null));
+    .then(async (r) => {
+      if (!r) return null;
+      await featureSaved(opener, turningOnReader);
+      // Enterprise on without a backup password stops the backups: ask for one now (the reply's notes say it too)
+      if (turningOnEnterprise) await offerBackupPassword(opener.isConnected ? opener : document.activeElement, r.notes || []);
+      return null;
+    });
 }
 
 // the setup's drawer; resolves true once the change was saved (the choice card then stays on the new setup)

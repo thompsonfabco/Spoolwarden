@@ -277,6 +277,12 @@ def acme_routes(ctx: EnterpriseRouteCtx) -> list[Route]:
     return [Route("/.well-known/acme-challenge/{token}", acme_challenge, methods=["GET"])]
 
 
+# the body of the certificate upload (certificate, key, chain): their declared PEM sizes plus room for the JSON
+# escapes; the page's default 16 KiB refused a typical chain (RTA-X0165)
+CERT_UPLOAD_BODY_LIMIT = 3 * _MAX_PEM_BYTES + 128 * 1024
+# the body of the CA bundle save: one PEM field plus room for the JSON escapes and the LDAP bind password (RTA-X0165)
+CA_BUNDLE_BODY_LIMIT = _MAX_PEM_BYTES + 64 * 1024
+
 ROUTE_SPECS = (
     ("/enterprise/certs", certs_get, "GET", False),
     ("/enterprise/certs/renew", certs_renew, "POST", True),

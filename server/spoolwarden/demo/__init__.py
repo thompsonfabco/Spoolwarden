@@ -202,6 +202,21 @@ def state() -> dict:
     return {"demo": is_on()}
 
 
+def available(on, *, page_route: bool, inventory=None, registry_load=None) -> bool:
+    """The page's `demo_available`: "Try the demo" would work from the setup page now. Its route (`POST
+    /setup/api/demo`) is mounted (`page_route`), this version can mount the demo (`MOUNTABLE`), Enterprise is off
+    (`DisabledInEnterprise`) and the Hub is empty (`NotEmpty`; one that cannot tell counts as not empty), or the demo
+    is on already. The emptiness read (inventory, printers) is made only when the rest holds."""
+    if not (page_route and MOUNTABLE) or "enterprise" in on:
+        return False
+    if is_on():
+        return True
+    try:
+        return real_data(inventory, registry_load) is None
+    except CannotTell:
+        return False
+
+
 def _now(now: datetime | None) -> str:
     return (now or datetime.now(timezone.utc)).astimezone().isoformat(timespec="seconds")
 

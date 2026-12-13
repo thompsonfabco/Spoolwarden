@@ -585,7 +585,7 @@ def test_make_release_tarball_passes_extract_and_the_sums_check(tmp_path, key):
     src = tmp_path / "src"
     skip = shutil.ignore_patterns(".venv", "*.egg-info", "build", "dist", "__pycache__", ".pytest_cache")
     for part in ("tools", "install", "server", "station/panel/firmware", "reader/firmware",
-                 "printer-pack"):
+                 "printer-pack", "strings"):
         shutil.copytree(ROOT / part, src / part, ignore=skip)
     for f in ("LICENSE", "THIRD-PARTY.md"):
         shutil.copy(ROOT / f, src / f)
@@ -643,6 +643,11 @@ def test_make_release_tarball_passes_extract_and_the_sums_check(tmp_path, key):
     assert not (root / "install" / "spoolman.sh").exists()       # the native release ships no installer for the dropped inventory module
     units = {p.name for p in (ROOT / "install/systemd").iterdir()}
     assert {p.name for p in (root / "install/systemd").iterdir()} == units
+    packs = root / "install/strings"
+    expected = {"languages.xml"} | {p.name for p in (ROOT / "strings").glob("*.json")}
+    assert {p.name for p in packs.iterdir()} == expected
+    for name in expected:
+        assert (packs / name).read_bytes() == (ROOT / "strings" / name).read_bytes(), name
     assert b"\r\n" not in (root / "install.sh").read_bytes()
     assert not (root / "app").exists()
     from spoolwarden.bridge import hardware
