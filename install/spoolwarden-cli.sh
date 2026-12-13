@@ -145,7 +145,7 @@ esac
 # add`, `remove` and `role` write the root-owned client list; the other `inventory` commands read as the user below.
 if [ "${1:-}" = inventory ]; then
     case "${2:-}" in
-        import | reconcile-station | enable-station-receipts) run_as_root "$@" ;;
+        import | reconcile-station | enable-station-receipts | station-pending) run_as_root "$@" ;;
         old-data) [ "${3:-}" = remove ] && run_as_root "$@" ;;
         api-clients)
             case "${3:-}" in

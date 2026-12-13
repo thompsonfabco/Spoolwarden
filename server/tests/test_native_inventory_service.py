@@ -497,3 +497,44 @@ def test_station_fence_route_restricts_peers_and_preserves_rejected_receipt(tmp_
         assert remote.post(route, json=body).status_code == 403
     with TestClient(create_app(path, moonraker_only=True), base_url="http://localhost") as printer:
         assert printer.post(route, json=body).status_code == 404
+
+def test_station_pending_listing_is_private_bounded_and_generation_scoped(tmp_path):
+    from spoolwarden.inventory_database import NativeInventory, station_snapshot_digest, upgrade_station_receipts
+
+    path = tmp_path / "inventory.db"
+    route = NATIVE_API + "station-receipts"
+    authority = "a"*64
+    query = "?authority=" + authority
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[{"id": 2, "weight": 1000}],
+                         spools=[{"id": 3, "filament_id": 2, "initial_weight": 1000,
+                                  "remaining_weight": 800, "extra": {"nfc_id": json.dumps("a:b:c:d")}}])
+    with TestClient(create_app(path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        assert local.get(route + query).status_code == 503
+    with closing(sqlite3.connect(path)) as db:
+        upgrade_station_receipts(db)
+        inv = NativeInventory(db)
+        def write(device, action, generation, grams):
+            return inv.station_weight_receipt(device, action, generation, uid="a:b:c:d", spool_id=3,
+                        expected_digest=station_snapshot_digest(inv.get_spool(3)), remaining_g=grams)
+        second = write("b"*12, "b-action", authority, 750)
+        first = write("a"*12, "a-action", authority, 700)
+        write("c"*12, "old-generation", "b"*64, 650)
+        inv.station_fence_receipt("a"*12, "fenced", authority)
+    with TestClient(create_app(path), base_url="http://localhost", client=("127.0.0.1", 4000)) as local:
+        page = local.get(route + query + "&limit=1")
+        cursor = "a"*12 + "/a-action"
+        assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
+        assert page.json() == {"receipts": [{"device": "a"*12, **first}], "next": cursor}
+        next_page = local.get(route + query + "&limit=1&after=" + cursor)
+        assert next_page.json() == {"receipts": [{"device": "b"*12, **second}], "next": None}
+        assert local.get(route + query + "&after=" + "b"*12 + "/b-action").json() == {"receipts": [], "next": None}
+        for suffix in ("&limit=0", "&limit=101", "&limit=1&limit=2", "&after=invalid", "&after=a/b/c", "&extra=1"):
+            assert local.get(route + query + suffix).status_code == 422
+        assert local.get(route + query, headers={"Origin": "https://other.example"}).status_code == 403
+        assert local.post(route + query, json={}).status_code == 405
+        assert local.get(NATIVE_API + "spool/3").json()["remaining_weight"] == 650
+    with TestClient(create_app(path), base_url="http://localhost", client=("192.0.2.1", 4000)) as remote:
+        assert remote.get(route + query).status_code == 403
+    with TestClient(create_app(path, moonraker_only=True), base_url="http://localhost") as printer:
+        assert printer.get(route + query).status_code == 404

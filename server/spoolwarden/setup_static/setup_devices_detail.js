@@ -1,5 +1,5 @@
 // Device detail dialog: facts, station status, settings form, OTA/restart, and own page.
-import { h, api, needCode, coded, theCode, say, hubText } from "./setup_core.js";
+import { h, api, needCode, coded, theCode, say, hubText, hubError } from "./setup_core.js";
 import { fill } from "./setup_regions.js";
 import { kvRow, isDirtyForm } from "./setup_form_kit.js";
 import { devT, devKindKey, devRetry } from "./setup_devices_ui.js";
@@ -151,6 +151,99 @@ function devVoiceTest(row) {
   return h("div", { class: "actions" }, btn, res);
 }
 
+async function phoneJpeg(file, limit) {
+  if (!file || file.size > 20 * 1024 * 1024) throw new Error(SW.t("station_phone_photo_invalid"));
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 1920 / bitmap.width, 1920 / bitmap.height,
+      Math.sqrt(1920 * 1080 / (bitmap.width * bitmap.height)));
+    const canvas = h("canvas");
+    canvas.width = Math.max(1, Math.floor(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.floor(bitmap.height * scale));
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.85, 0.65, 0.45]) {
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+      if (blob && blob.size <= limit) return blob;
+    }
+    throw new Error(SW.t("station_phone_photo_invalid"));
+  } finally { bitmap.close(); }
+}
+
+function devHandoff(row) {
+  const path = `device/${encodeURIComponent(row.id)}/handoff`;
+  const controls = h("div"), res = h("p", { class: "result", role: "status" });
+  let snap = null, busy = false;
+  const run = (work) => {
+    if (busy) return;
+    busy = true;
+    return coded(res, async () => {
+      SW.result(res, null);
+      try {
+        snap = await work();
+        draw();
+      } finally { busy = false; }
+    }, () => { busy = false; });
+  };
+  const send = (action, extra = {}) => run(() => api(path, {
+    action, flow_id: snap.flow_id, revision: snap.revision, ...extra, code: theCode(),
+  }));
+  const refresh = () => run(() => api(path, { action: "view", code: theCode() }));
+  const button = (key, action, fn) => SW.btn(SW.t(key), { action, run: fn });
+  const upload = (file) => run(async () => {
+    const blob = await phoneJpeg(file, snap.max_photo_bytes);
+    const response = await fetch("/setup/api/" + path + "/photo", {
+      method: "POST", credentials: "same-origin", body: blob,
+      signal: AbortSignal.timeout(30000),
+      headers: { "Content-Type": "image/jpeg", "X-Setup-Code": theCode(),
+        "X-Flow": snap.flow_id, "X-Revision": String(snap.revision) },
+    });
+    const result = await response.json();
+    if (!response.ok) throw hubError(response.status, result);
+    return result;
+  });
+  function draw() {
+    if (!snap) {
+      controls.replaceChildren(button("station_phone_continue", "station-handoff-open", refresh));
+      return;
+    }
+    if (snap.stage === "resumed" || snap.stage === "cancelled") {
+      controls.replaceChildren(h("p", { textContent: SW.t(snap.stage === "resumed" ? "station_phone_resumed" : "station_phone_cancelled") }));
+      return;
+    }
+    const kids = [h("h3", { textContent: snap.title }), h("p", { textContent: snap.details || snap.message || "" })];
+    if (snap.details && snap.message) kids.push(h("p", { textContent: snap.message }));
+    if (snap.stage === "camera") {
+      kids.push(h("p", { textContent: SW.t("station_phone_photo_count", { count: snap.photo_count, max: snap.max_photos }) }));
+      if (snap.photo_count < snap.max_photos) {
+        const file = h("input", { type: "file", accept: "image/*", capture: "environment", "aria-label": SW.t("station_phone_photo") });
+        const add = button("station_phone_photo", "station-handoff-photo", () => upload(file.files[0]));
+        kids.push(file, add);
+      }
+      if (snap.photo_count) kids.push(h("div", { class: "actions" },
+        button("station_phone_remove", "station-handoff-remove", () => send("remove_last")),
+        button("station_phone_recognize", "station-handoff-recognize", () => send("recognize"))));
+    } else if (snap.stage === "review") {
+      const field = SW.field({ type: "select", label: SW.t("station_phone_field"), value: "name",
+        options: ["name", "vendor", "material", "tare"].map((key) => ({ value: key, label: SW.t("station_phone_" + key) })) });
+      const value = SW.field({ type: "text", label: SW.t("station_phone_value"), value: String(snap.item.name ?? "") });
+      field._control.addEventListener("change", () => { value._control.value = String(snap.item[field._control.value] ?? ""); });
+      kids.push(field, value, h("div", { class: "actions" },
+        button("station_phone_correct", "station-handoff-correct", () => send("correct", { field: field._control.value, value: value._control.value })),
+        button("station_phone_retake", "station-handoff-retake", () => send("retake"))));
+    }
+    const actions = [button("station_phone_refresh", "station-handoff-refresh", refresh)];
+    if (snap.stage !== "recognizing") actions.push(button("station_phone_resume", "station-handoff-resume", () => send("resume")));
+    actions.push(button("common_cancel", "station-handoff-cancel", () => send("cancel")));
+    kids.push(h("div", { class: "actions" }, ...actions));
+    controls.replaceChildren(...kids);
+  }
+  draw();
+  return h("div", { class: "group" }, controls, res);
+}
+
 const devAddress = (d) => "#" + DEVICES + "/" + encodeURIComponent(d.id);
 
 export function devByAddress(list) {
@@ -165,6 +258,7 @@ function buildDetailKids(d, r, id) {
   if (row.kind === "reader") kids.push(devReaderLine());
   if (r.ota_capable || row.ota_capable) kids.push(devOtaActions(row));
   if (r.voice_test_available) kids.push(devVoiceTest(row));
+  if (r.handoff_available) kids.push(devHandoff(row));
   if (row.page && !r.status && !r.settings) kids.push(SW.banner({ kind: "warn", inline: true, text: devT("devices_down") }));
   if (r.own_page) kids.push(devOwnPage(row, r.own_page, r.page_from));
   if (r.photo) {

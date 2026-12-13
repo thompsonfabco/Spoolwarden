@@ -384,7 +384,8 @@ void ui_refresh(void) {
         if (!locked) BUTTON(0,ACT_CANCEL,v.p.stage==DONE || v.p.stage==PARTIAL?"Close":"Cancel",true);
         if (*desc) BUTTON(4,DETAIL_OPEN,"Full details",true);
         if (v.p.mic[0] && v.audio && v.active && !locked && !v.capturing) BUTTON(5,TALK,"Hold to talk",true);
-        else if (!locked && v.active && !v.capturing && v.p.stage!=DONE && v.p.stage!=PARTIAL)
+        else if (v.active && !v.capturing && (v.p.stage==CAMERA || v.p.stage==REVIEW ||
+                 v.p.stage==WEIGH || v.p.stage==READY))
             BUTTON(5,ACT_PHONE,"Use phone",true);
         switch (v.p.stage) {
         case CAMERA:

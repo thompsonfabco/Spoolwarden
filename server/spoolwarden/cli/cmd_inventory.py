@@ -327,6 +327,29 @@ def cmd_station_enable(yes: bool) -> int:
     return 0
 
 
+def cmd_station_pending(limit: int, after: str | None) -> int:
+    from ..station_p4 import Refused, pending_station_receipts
+
+    if not context._require_root():
+        return output.NEEDS_SUDO
+    if demo.is_on():
+        output.error("Pending station receipts are unavailable in demo mode.")
+        return output.FAILED
+    try:
+        page = pending_station_receipts(_client(), limit=limit, after=after)
+    except (Refused, ValueError, OSError) as exc:
+        output.error(str(exc))
+        return output.FAILED
+    output.emit(page)
+    if not page["receipts"]:
+        output.out("No pending station receipts on this page.")
+    for row in page["receipts"]:
+        output.out(f"{row['device']}/{row['action_id']}  spool #{row['spool_id']}  {row['outcome']}")
+    if page["next"]:
+        output.note(f"Next page: sudo spoolwarden inventory station-pending --after {page['next']}")
+    return 0
+
+
 def cmd_station_reconcile(device: str, action_id: str, yes: bool) -> int:
     """After checking the physical spool and current inventory, close an unresolved station action."""
     import re
@@ -393,6 +416,10 @@ COMMANDS: tuple[CommandSpec, ...] = (   # the inventory commands this module reg
     CommandSpec(path=("inventory", "report"), help="the newest import report", handler=lambda _a, **_kw: cmd_report()),
     CommandSpec(path=("inventory", "enable-station-receipts"), help="enable station receipts after a verified backup (root)",
                 args=(YES,), requires_root=True, handler=lambda a, **_kw: cmd_station_enable(a.yes)),
+    CommandSpec(path=("inventory", "station-pending"), help="list durable station receipts with pending follow-up (root)",
+                args=(ArgSpec(("--limit",), {"type": int, "default": 50, "help": "page size (1-100)"}),
+                      ArgSpec(("--after",), {"help": "the previous page's device/action cursor"})),
+                requires_root=True, handler=lambda a, **_kw: cmd_station_pending(a.limit, a.after)),
     CommandSpec(path=("inventory", "reconcile-station"), help="close a missing station action after checking inventory (root)",
                 args=(ArgSpec(("device",), {"help": "paired station ID"}),
                       ArgSpec(("action_id",), {"help": "exact action ID shown by the station"}), YES),

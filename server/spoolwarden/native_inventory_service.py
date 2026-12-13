@@ -482,7 +482,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             inventory = NativeInventory(db)
             if operation[0] == "station-actions" and not moonraker_only and not legacy:
                 return station_action(inventory, request, method, operation, body)
-            if len(operation) == 3 and operation[0] == "station-receipts" and not moonraker_only and not legacy:
+            if operation[0] == "station-receipts" and len(operation) in (1, 3) and not moonraker_only and not legacy:
                 # The Hub's native client is loopback-only; neither a browser
                 # origin nor a compatibility listener may recover receipts.
                 if request.client is None or request.client.host != "127.0.0.1" or "origin" in request.headers:
@@ -490,6 +490,18 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 if method != "GET":
                     raise InventoryError("station receipts are read-only", status=405)
                 authority = request.query_params.get("authority")
+                if len(operation) == 1:
+                    params = request.query_params
+                    if (authority is None or len(params.multi_items()) != len(params)
+                            or set(params) - {"authority", "limit", "after"}):
+                        raise InventoryError("invalid station receipt listing query", status=422)
+                    raw_limit = params.get("limit", "50")
+                    if not re.fullmatch(r"[0-9]{1,3}", raw_limit):
+                        raise InventoryError("invalid station receipt page size", status=422)
+                    cursor = params.get("after")
+                    after = cursor.split("/") if cursor is not None else None
+                    result = inventory.station_pending_receipts(authority, limit=int(raw_limit), after=after)
+                    return JSONResponse(result, headers={"Cache-Control": "no-store"})
                 if len(request.query_params.multi_items()) != 1 or authority is None:
                     raise InventoryError("inventory generation is required", status=422)
                 result = inventory.station_receipt(operation[1], operation[2], authority)

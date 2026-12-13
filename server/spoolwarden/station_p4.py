@@ -23,6 +23,7 @@ from .inventory.mutations import weighed_remaining
 MAX_JSON = 16 * 1024
 MAX_PHOTO = 2 * 1024 * 1024
 MAX_PHOTOS = 8
+MAX_STAGED_PHOTOS = 96 * 1024 * 1024
 MAX_SESSIONS = 8
 MAX_JOBS = 2
 SESSION_TTL = 600
@@ -178,6 +179,54 @@ def checked_receipt(result, action_id):
 
 
 
+def pending_station_receipts(client, *, limit=50, after=None):
+    """Read one current-generation page; never claim delivery or alter receipts."""
+    from urllib.parse import urlencode
+    from .inventory_client import InventoryError
+
+    if not integer(limit, 1, 100):
+        raise Refused(422, "Invalid station receipt page size")
+
+    def cursor_key(value):
+        parts = value.split("/") if isinstance(value, str) else []
+        if len(parts) != 2 or not re.fullmatch(r"[a-f0-9]{12}", parts[0]) or not identifier(parts[1]):
+            raise Refused(422, "Invalid station receipt cursor")
+        return tuple(parts)
+
+    previous = cursor_key(after) if after is not None else ("", "")
+    authority = receipt_authority(client)
+    if not isinstance(authority, str) or not DIGEST.fullmatch(authority):
+        raise Refused(503, "Native inventory generation unavailable")
+    params = {"authority": authority, "limit": limit}
+    if after is not None:
+        params["after"] = after
+    try:
+        value = client.get("station-receipts?" + urlencode(params))
+    except InventoryError as exc:
+        raise Refused(503, "Native pending station receipts unavailable") from None
+    if receipt_authority(client) != authority:
+        raise Refused(409, "Inventory generation changed during receipt listing")
+    if (not isinstance(value, dict) or set(value) != {"receipts", "next"}
+            or not isinstance(value["receipts"], list) or len(value["receipts"]) > limit):
+        raise Refused(503, "Invalid pending receipt page")
+    rows = []
+    for row in value["receipts"]:
+        if not isinstance(row, dict) or not isinstance(row.get("device"), str) or not isinstance(row.get("action_id"), str):
+            raise Refused(503, "Invalid pending receipt")
+        key = cursor_key(row["device"] + "/" + row["action_id"])
+        if key <= previous:
+            raise Refused(503, "Invalid pending receipt order")
+        previous = key
+        checked = checked_receipt(row, row["action_id"])
+        if checked["outcome"] != "effects_pending":
+            raise Refused(503, "Invalid pending receipt outcome")
+        rows.append({"device": key[0], **checked})
+    next_page = value["next"]
+    if next_page is not None and (len(rows) != limit or cursor_key(next_page) != previous):
+        raise Refused(503, "Invalid pending receipt page cursor")
+    return {"receipts": rows, "next": next_page}
+
+
 def fence_missing_action(client, device, action_id):
     """Local operator operation: preserve an existing receipt or atomically fence a missing one."""
     from . import inventory
@@ -277,6 +326,7 @@ class Session:
     revision: int = 1
     sequence: int = 0
     stage: str = "idle"
+    phone_stage: str = ""
     uid: str = ""
     title: str = "Scan a spool tag"
     details: str = ""
@@ -315,7 +365,7 @@ class Session:
             actions = actions + ["confirm_weighed_return" if returning else "confirm_save"]
         if self.stage == "return_check" and self.hold:
             actions = actions + ["confirm_unweighed_return"]
-        if self.stage in ("camera", "review", "weigh", "ready", "error"):
+        if self.stage in ("camera", "review", "weigh", "ready") and not self.pending_action:
             actions = actions + ["phone"]
         projection = {
             "stage": self.stage, "title": short(self.title, 99), "details": short(self.details, 319),
@@ -341,6 +391,8 @@ class Session:
     def advance(self, stage=None, message=None):
         if stage is not None:
             self.stage = stage
+            if stage != "phone":
+                self.phone_stage = ""
         if message is not None:
             self.message = message
         self.grant = ""
@@ -390,7 +442,7 @@ class Sessions:
         self.clock = clock
         self.lock = threading.Lock()
         self.entries: dict[str, Session] = {}
-        self.jobs: set[str] = set()
+        self.jobs: dict[str, Job] = {}
         self.uploads = threading.BoundedSemaphore(MAX_JOBS)
         self.speech_slots = threading.BoundedSemaphore(1)
         self.microphone_slots = threading.BoundedSemaphore(1)
@@ -492,9 +544,13 @@ class Sessions:
     def _job(self, s, kind):
         if len(self.jobs) >= MAX_JOBS:
             raise Refused(429, "Station service busy")
-        s.advance("lookup" if kind == "lookup" else "recognizing", "")
+        if s.stage == "phone" and kind == "recognize":
+            s.phone_stage = "recognizing"
+            s.advance(message="Reading phone label photos")
+        else:
+            s.advance("lookup" if kind == "lookup" else "recognizing", "")
         job = Job(new_id(), s.device, s.session_id, s.flow_id, s.revision, kind, s.uid, tuple(s.photos))
-        self.jobs.add(job.key)
+        self.jobs[job.key] = job
         return job
 
     def _start_lookup(self, s, payload):
@@ -546,8 +602,13 @@ class Sessions:
                     raise Refused(422, "Invalid tare") from None
                 if not number(value, 0, 4500):
                     raise Refused(422, "Invalid tare")
-            elif not value.strip() or len(value.encode("utf-8")) > 127:
-                raise Refused(422, "Invalid label text")
+            else:
+                try:
+                    valid = bool(value.strip()) and "\x00" not in value and len(value.encode("utf-8")) <= 127
+                except UnicodeError:
+                    valid = False
+                if not valid:
+                    raise Refused(422, "Invalid label text")
             s.item[key] = value
             s.describe_item()
             s.advance(message="")
@@ -593,8 +654,9 @@ class Sessions:
             s.clear()
         elif kind == "nfc" and s.stage in ("idle", "error", "done"):
             return self._start_lookup(s, payload)
-        elif kind == "phone" and s.stage in ("camera", "review", "weigh", "ready", "error"):
-            s.advance("phone", "Use the Hub or phone to manage this spool. Cancel and scan again when finished.")
+        elif kind == "phone" and s.stage in ("camera", "review", "weigh", "ready") and not s.pending_action:
+            s.phone_stage = "weigh" if s.spool else "review" if s.item else "camera"
+            s.advance("phone", "Open this station on the Hub Devices page. Choose Continue intake.")
         elif s.stage == "camera":
             return self._camera(s, kind)
         elif s.stage == "review":
@@ -783,23 +845,126 @@ class Sessions:
         with self.lock:
             s = self._get(device, session_id)
             self._check_grant(s, photo_id, flow, revision)
-            if len(data) > s.max_bytes:
-                raise Refused(413, "Photo exceeds negotiated limit")
-            s.photos.append(data)
+            self._append_photo(s, data)
             s.advance(message="")
             return s.snapshot()
+
+    def _append_photo(self, s, data):
+        if not data or len(data) > s.max_bytes:
+            raise Refused(413, "Photo exceeds negotiated limit")
+        if len(s.photos) >= s.max_photos:
+            raise Refused(409, "Photo limit reached")
+        # A canceled flow may still be referenced by an admitted recognition job.
+        staged = {id(photo): len(photo) for entry in self.entries.values() for photo in entry.photos}
+        for job in self.jobs.values():
+            staged.update({id(photo): len(photo) for photo in job.photos})
+        if sum(staged.values()) + len(data) > MAX_STAGED_PHOTOS:
+            raise Refused(429, "Station photo storage busy")
+        s.photos.append(data)
+
+    def _phone_session(self, device, flow=None, revision=None):
+        self._prune()
+        s = self.entries.get(device)
+        if (s is None or self.clock() - s.seen > PRESENCE_TTL or s.stage != "phone" or s.pending_action):
+            raise Refused(409, "Select Use phone on the online station first")
+        if flow is not None and (s.flow_id != flow or s.revision != revision):
+            raise Refused(409, "Station review changed. Refresh the phone view.")
+        return s
+
+    @staticmethod
+    def _phone_view(s):
+        out = {"stage": s.phone_stage, "flow_id": s.flow_id, "revision": s.revision,
+               "title": short(s.title, 99), "details": short(s.details, 319),
+               "message": short(s.message, 255), "photo_count": len(s.photos),
+               "max_photos": s.max_photos, "max_photo_bytes": s.max_bytes}
+        if s.phone_stage == "review" and s.item:
+            out["item"] = {key: short(s.item.get(key), 127) if key != "tare" else s.item.get(key)
+                           for key in ("name", "vendor", "material", "tare")}
+        return out
+
+    def phone_view(self, device):
+        with self.lock:
+            return self._phone_view(self._phone_session(device))
+
+    def phone_photo_limit(self, device, flow, revision):
+        if not identifier(flow) or not integer(revision, 1):
+            raise Refused(422, "Invalid phone review identity")
+        with self.lock:
+            s = self._phone_session(device, flow, revision)
+            if s.phone_stage != "camera" or len(s.photos) >= s.max_photos:
+                raise Refused(409, "Phone capture unavailable")
+            return s.max_bytes
+
+    def phone_photo(self, device, flow, revision, data):
+        if not identifier(flow) or not integer(revision, 1):
+            raise Refused(422, "Invalid phone review identity")
+        with self.lock:
+            s = self._phone_session(device, flow, revision)
+            if s.phone_stage != "camera":
+                raise Refused(409, "Phone capture unavailable")
+            self._append_photo(s, data)
+            s.advance(message="")
+            return self._phone_view(s)
+
+    def phone_command(self, device, body):
+        kind = body.get("action")
+        flow, revision = body.get("flow_id"), body.get("revision")
+        if (not isinstance(kind, str) or not identifier(flow) or not integer(revision, 1)
+                or set(body) != ({"action", "flow_id", "revision", "field", "value"} if kind == "correct"
+                                 else {"action", "flow_id", "revision"})):
+            raise Refused(422, "Invalid phone command")
+        with self.lock:
+            s = self._phone_session(device, flow, revision)
+            if kind == "cancel":
+                s.clear()
+                return {"stage": "cancelled"}, None
+            if kind == "resume" and s.phone_stage in ("camera", "review", "weigh"):
+                stage = s.phone_stage
+                if stage == "review":
+                    s.describe_item()
+                elif stage == "weigh" and s.spool:
+                    s.details = "\n".join(str(v) for v in (s.spool.get("vendor"), s.spool.get("material"),
+                                                          s.spool.get("location")) if v)
+                s.advance(stage, "Review and confirm on the station." if stage == "review" else
+                          "Place the spool on the scale." if stage == "weigh" else "Capture label photos")
+                return {"stage": "resumed"}, None
+            if kind == "remove_last" and s.phone_stage == "camera" and s.photos:
+                s.photos.pop()
+                s.advance(message="")
+            elif kind == "recognize" and s.phone_stage == "camera" and s.photos:
+                job = self._job(s, "recognize")
+                return self._phone_view(s), job
+            elif kind == "retake" and s.phone_stage == "review":
+                s.item = None
+                s.photos.clear()
+                s.phone_stage = "camera"
+                s.advance(message="Retake label photos")
+            elif kind == "correct" and s.phone_stage == "review":
+                self._review(s, kind, {"field": body.get("field"), "value": body.get("value")})
+            else:
+                raise Refused(409, "Phone action unavailable")
+            return self._phone_view(s), None
 
     def finish(self, job, result=None, error=None):
         with self.lock:
             if job.key not in self.jobs:
                 return
-            self.jobs.remove(job.key)
+            del self.jobs[job.key]
             self._prune()
             s = self.entries.get(job.device)
             if (s is None or (s.session_id, s.flow_id, s.revision) !=
                     (job.session_id, job.flow_id, job.revision)):
                 return
-            if error:
+            if s.stage == "phone" and s.phone_stage == "recognizing":
+                if error or self.clock() - s.seen > PRESENCE_TTL:
+                    s.phone_stage = "camera"
+                    s.advance(message=error or "Station went offline. Read the label again.")
+                else:
+                    s.item = dict(result["item"])
+                    s.describe_item()
+                    s.phone_stage = "review"
+                    s.advance(message="Review the recognized label")
+            elif error:
                 s.advance("camera" if job.kind == "recognize" else "error", error)
             elif job.kind == "lookup":
                 self._finish_lookup(s, result)

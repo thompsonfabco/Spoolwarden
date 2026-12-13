@@ -707,6 +707,27 @@ class NativeInventory:
             (*key, authority)).fetchone()
         return None if row is None else _receipt_view(action_id, row)
 
+    def station_pending_receipts(self, authority, *, limit=50, after=None):
+        """List immutable pending-effect receipts, including unpaired device IDs."""
+        _receipt_digest(authority)
+        self._require_receipts()
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("invalid station receipt page size")
+        params = [authority]
+        where = "authority=? AND outcome='effects_pending'"
+        if after is not None:
+            if not isinstance(after, (tuple, list)) or len(after) != 2:
+                raise ValueError("invalid station receipt cursor")
+            params.extend(_receipt_key(*after))
+            where += " AND (device,action_id) > (?,?)"
+        rows = self.db.execute(
+            "SELECT device,action_id,outcome,spool_id,message FROM station_action_receipt "
+            "WHERE " + where + " ORDER BY device,action_id LIMIT ?", (*params, limit + 1)).fetchall()
+        page = rows[:limit]
+        cursor = "/".join(page[-1][:2]) if len(rows) > limit else None
+        return {"receipts": [{"device": row[0], **_receipt_view(row[1], row[2:])} for row in page],
+                "next": cursor}
+
     def station_catalog(self):
         """One bounded snapshot of the fields relevant to new-spool placement.
 

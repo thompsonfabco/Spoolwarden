@@ -238,6 +238,7 @@ def routes(page) -> list[tuple]:
             status = (book.statuses().get(device_id) if book is not None else None) or {"online": False}
             out["status"] = {"transport": "CrowPanel P4", **status}
             out["voice_test_available"] = bool(status.get("online") and status.get("speaker") and status.get("stage") == "idle")
+            out["handoff_available"] = bool(status.get("online") and status.get("stage") == "phone")
         elif row["page"]:
             url = _station_for(device_id)
             try:
@@ -429,10 +430,63 @@ def routes(page) -> list[tuple]:
         page.audit(request, f"Embedded station {device_id} voice test queued")
         return result
 
+    def embedded_device(device_id):
+        if book is None or not any(d["id"] == device_id and d.get("transport") == "p4" for d in pairing.devices()):
+            raise Refused(404, "No such embedded station")
+        return device_id
+
+    async def handoff(request, body):
+        from ..api.routes_station_p4 import JobResponse
+        from ..api.context import get_ctx
+        from ..station_p4 import Refused as P4Refused
+        if demo.is_on():
+            raise Refused(409, demo.NOT_IN_DEMO, code=demo.NOT_IN_DEMO_CODE)
+        device_id = await anyio.to_thread.run_sync(embedded_device, request.path_params["id"])
+        command = {k: v for k, v in body.items() if k != "code"}
+        try:
+            if command == {"action": "view"}:
+                return await anyio.to_thread.run_sync(book.phone_view, device_id)
+            value, job = await anyio.to_thread.run_sync(book.phone_command, device_id, command)
+        except P4Refused as exc:
+            raise Refused(exc.status, str(exc)) from None
+        page.audit(request, f"Embedded station {device_id} phone {command['action']}")
+        return JobResponse(value, get_ctx(request), job) if job is not None else value
+
+    async def handoff_photo(request, body):
+        from .. import http_body
+        from ..station_p4 import Refused as P4Refused, validate_photo
+        if demo.is_on():
+            raise Refused(409, demo.NOT_IN_DEMO, code=demo.NOT_IN_DEMO_CODE)
+        device_id = await anyio.to_thread.run_sync(embedded_device, request.path_params["id"])
+        flow = request.headers.get("X-Flow", "")
+        raw_revision = request.headers.get("X-Revision", "")
+        if not re.fullmatch(r"[0-9]{1,10}", raw_revision) or request.headers.get("Content-Type", "").lower() != "image/jpeg":
+            raise Refused(422, "JPEG and review identity required")
+        revision = int(raw_revision)
+        try:
+            limit = book.phone_photo_limit(device_id, flow, revision)
+            if not book.uploads.acquire(blocking=False):
+                raise Refused(429, "Too many concurrent uploads")
+            try:
+                data = await http_body.read_bytes(request, limit)
+                await anyio.to_thread.run_sync(validate_photo, data)
+                await anyio.to_thread.run_sync(embedded_device, device_id)
+                value = book.phone_photo(device_id, flow, revision, data)
+            finally:
+                book.uploads.release()
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except P4Refused as exc:
+            raise Refused(exc.status, str(exc)) from None
+        page.audit(request, f"Embedded station {device_id} phone photo added")
+        return value
+
     return [("/devices", page.guard(listing), "GET"), ("/device/{id}", page.guard(one), "GET"),
             ("/device/{id}/photo", page.guard(photo_route), "GET"),
             ("/device/{id}/settings", page.guard(settings, write=True), "POST"),
             ("/device/{id}/open", page.guard(open_route, write=True), "POST"),
             ("/device/{id}/ota", page.guard(ota_route, write=True), "POST"),
             ("/device/{id}/restart", page.guard(restart_route, write=True), "POST"),
-            ("/device/{id}/voice-test", page.guard(voice_test, write=True), "POST")]
+            ("/device/{id}/voice-test", page.guard(voice_test, write=True), "POST"),
+            ("/device/{id}/handoff", page.guard(handoff, write=True), "POST"),
+            ("/device/{id}/handoff/photo", page.guard(handoff_photo, write=True, raw=True), "POST")]
