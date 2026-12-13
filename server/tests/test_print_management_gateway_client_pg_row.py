@@ -72,7 +72,8 @@ def test_x0011_x0083_a_bound_service_account_reads_the_status_context_and_its_en
                          (observations[kind], attempt, proof, "d" * 64, uuid4(), uuid4(), age))
     finally:
         root.execute("RESET session_replication_role")
-    expected = {"attempt_id": attempt, "attempt_revision": 4, "state": "running", "observation_id": observations["new"]}
+    expected = {"attempt_id": attempt, "attempt_revision": 4, "state": "running", "observation_id": observations["new"],
+                "job_id": None}  # 0039: the fixture attempt has no plate row, so it names no job
     with pg_store["service"].read.service_account(tok_bound, "127.0.0.1", consistency="fresh") as (tx, _):
         assert production_gateway_status.status_context(tx, endpoints["mine"])["attempt"] == expected
     with pg_store["service"].read.user(hashlib.sha256(user_token.encode()).digest(), consistency="fresh") as (tx, _):
