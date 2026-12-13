@@ -6390,6 +6390,7 @@
   "prod_rule_sim_zero_mutation": "Die Simulation ist schreibgeschützt: keine Änderungen und keine Reservierungen.",
   "prod_rule_publish": "Veröffentlichen",
   "prod_rule_published": "Regel veröffentlicht.",
+  "prod_rule_stale": "Eine neuere Version dieser Regel ist bereits veröffentlicht, daher wurde nichts veröffentlicht. Die Liste zeigt jetzt die aktuellen Regeln.",
   "prod_rule_empty_scope": "Keine Zuweisungsregeln für dieses Projekt und diesen Pool.",
   "prod_rule_other_scopes": "Nicht angezeigte Regeln anderer Projekte oder Pools: {count}. Geben Sie oben deren Projekt und Pool ein, um sie zu sehen.",
   "prod_rule_owner": "Besitzer: {owner}",

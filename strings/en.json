@@ -6390,6 +6390,7 @@
   "prod_rule_sim_zero_mutation": "Simulation is read-only with zero mutations or claims.",
   "prod_rule_publish": "Publish",
   "prod_rule_published": "Rule published.",
+  "prod_rule_stale": "A newer version of this rule is already published, so nothing was published. The list now shows the current rules.",
   "prod_rule_empty_scope": "No assignment rules for this project and pool.",
   "prod_rule_other_scopes": "Rules of other projects or pools not shown: {count}. Enter their project and pool above to see them.",
   "prod_rule_owner": "Owner: {owner}",
