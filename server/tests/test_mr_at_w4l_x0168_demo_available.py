@@ -1,6 +1,6 @@
 """MR-AT-W4L-X0168: "Try the demo" is offered only where the Hub says a demo can start: the setup state's `demo_available`
-(lane srv-a). With `false` the Getting started card, its first-run sample option and Settings > General offer no demo; with
-`true`, or from an older Hub that sends no flag, they do as before, and pressing it calls the route lane srv-a's contract
+(lane srv-a). With `false`, or with no flag (the contract: a missing key means false), the Getting started card, its
+first-run sample option and Settings > General offer no demo; with `true` they do, and pressing it calls the route lane srv-a's contract
 names (`POST /setup/api/demo`, `on: true`) (RTA-X0168). Real Hub page. Transport controls: the state answer's
 `demo_available`, and the demo route answering as a mounted one would."""
 from __future__ import annotations
@@ -49,7 +49,11 @@ def test_no_demo_is_offered_when_the_hub_says_none_can_start(hub, tmp_path):
     assert out == {"start": False, "settings": False}, out
 
 
-def test_the_demo_is_offered_when_available_or_the_hub_does_not_say(hub, tmp_path):
-    for name, flag in (("w4lx0168on", "true"), ("w4lx0168old", "null")):
-        out = _run(hub, tmp_path, name, flag)
-        assert out == {"start": True, "settings": True, "route": "POST /setup/api/demo", "on": True}, (flag, out)
+def test_no_demo_is_offered_when_the_state_has_no_flag(hub, tmp_path):
+    out = _run(hub, tmp_path, "w4lx0168none", "null")
+    assert out == {"start": False, "settings": False}, out
+
+
+def test_the_demo_is_offered_when_available(hub, tmp_path):
+    out = _run(hub, tmp_path, "w4lx0168on", "true")
+    assert out == {"start": True, "settings": True, "route": "POST /setup/api/demo", "on": True}, out

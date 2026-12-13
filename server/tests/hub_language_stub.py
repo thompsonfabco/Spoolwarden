@@ -6,7 +6,9 @@ What it assumes of those steps is the contract of the languages routes and nothi
   POST languages/{code}/remove   (unlocked) -> {"removed": true}
   POST settings/language {hub}   (unlocked) -> {"hub": code}
   POST demo {on}                 (unlocked) -> {"demo": bool}, or 409 {"error": <sentence>, "code": "not_empty"}
-  GET  state                     -> the real answer with `demo: bool`
+  GET  state                     -> the real answer with `demo: bool` and `demo_available: bool` (the stub mounts the demo
+                                    route, so true unless a test sets it; a Hub with data still refuses in words, as when
+                                    data came after the state was read)
 The browser steers it through POST /stub/set (a JSON patch; {"reset": true} first for a fresh state) and reads GET /stub/calls."""
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ def lang_state(**over):
                           {"code": "de", "name": "Deutsch", "reviewed": False, "installed": True, "complete": 62}],
             "available": [{"code": "de", "name": "Deutsch", "reviewed": False, "complete": 62},
                           {"code": "ru", "name": "Русский", "reviewed": False, "complete": 8}],
-            "problem": None, "demo": False, "not_empty": False, "install_error": None, **over}
+            "problem": None, "demo": False, "demo_available": True, "not_empty": False, "install_error": None, **over}
 
 
 class LangStub(StubHub):
@@ -70,6 +72,7 @@ class LangStub(StubHub):
         data = json.loads(b"".join(m.get("body", b"") for m in got if m["type"] == "http.response.body"))
         if start["status"] == 200:
             data["demo"] = bool(self.state["demo"])
+            data["demo_available"] = bool(self.state["demo_available"])
         return await self.reply(send, start["status"], data)
 
     async def route2(self, name, method, scope, receive, send):

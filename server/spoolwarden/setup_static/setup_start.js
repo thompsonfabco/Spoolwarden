@@ -323,7 +323,7 @@ const ACTION_KEYS = {
 
     function demoRow() {
       const S = getState();
-      if (S && (S.demo || S.demo_available === false)) return null;      // no demo can start here: none is offered (an older Hub sends no flag)
+      if (S && (S.demo || S.demo_available !== true)) return null;      // no demo can start here (no flag counts as none): none is offered
       const box = el("div", { class: "result result--block", role: "status" });
       const go = button(t("start_demo_try"), { cls: "btn--ghost btn--small start__demo-go", action: "start-demo", run: sampleRun(box) });
       return el("div", { class: "start__demo" }, el("span", { class: "muted", textContent: t("start_demo_lead") }), go, box);
@@ -337,7 +337,7 @@ const ACTION_KEYS = {
       const box = el("div", { class: "result result--block", role: "status" });
       const kids = f.options.map((o) => {
         if (o.id === "add") return el("a", { class: "btn btn--primary btn--small", "data-action": "first-run-add", href: webAppHref(o.target, options), textContent: o.line });
-        if (o.id === "sample") return S && (S.demo || S.demo_available === false) ? null : button(o.line, { cls: "btn--ghost btn--small", action: "first-run-sample", run: sampleRun(box) });
+        if (o.id === "sample") return S && (S.demo || S.demo_available !== true) ? null : button(o.line, { cls: "btn--ghost btn--small", action: "first-run-sample", run: sampleRun(box) });
         return null;
       });
       return el("div", { class: "start__first" }, ...kids, box);
