@@ -5,8 +5,8 @@ The request sits in a folder the station's service user owns, so it is read as p
 opened without following a link, and the file is opened and removed relative to that open folder; a plain file of at most
 MAX_BYTES, read once and removed before anything else happens. Only two things are ever done: `update` (the same update
 the command line runs) and `restart` (the station's unit); an update request with `restart_after` also restarts the
-station's unit once the update's answer is written, whatever the update's outcome (a restart asked for while the update
-waited). Nothing else the file says is used. The answer goes to
+station's unit after the update, whatever its outcome, and only then writes the answer (a restart asked for while the
+update waited). Nothing else the file says is used. The answer goes to
 `result.xml` in the same folder (state `working`, then `done` or `error`), written through the open folder and never
 through a link the station's user may have put there, for the station to show as the state of its request.
 """
@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import logging
 import os
+import signal
 import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from .. import config, hostlayout, logging_cfg
@@ -131,6 +133,28 @@ def _do(action: str) -> str | None:
     return None if rc == 0 else f"update exited with code {rc}"
 
 
+@contextmanager
+def _finishing():
+    """While the requested restart and the answer are done, a SIGTERM or SIGHUP (a stop, or one the restart itself
+    brings) no longer ends this run: each is done once, and systemd's kill after its stop timeout still ends it."""
+    def _later(signum, frame):
+        log.warning("station ota: signal %s while finishing; the restart and the answer are done first", signum)
+    old = {}
+    for name in ("SIGTERM", "SIGHUP"):
+        sig = getattr(signal, name, None)       # no SIGHUP on Windows
+        if sig is None:
+            continue
+        try:
+            old[sig] = signal.signal(sig, _later)
+        except ValueError:              # not the main thread
+            pass
+    try:
+        yield
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+
+
 def main() -> int:
     try:
         cfg = config.load()
@@ -156,23 +180,24 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001 - whatever the update raised is the answer, never a crash with no result
         log.exception("station ota %s failed", action)
         why = f"{type(e).__name__}: {e}"[:300]
-    if why is not None:
-        log.error("station ota %s failed: %s", action, why)
-        write_result(folder, action, "error", why)
-    else:
-        log.info("station ota %s done", action)
-        write_result(folder, action, "done")
-    if req.get("restart_after"):        # after the answer, so the station that starts again reads it
-        try:
-            restart_why = _do("restart")
-        except Exception as e:  # noqa: BLE001 - the answer says it, never a crash
-            restart_why = f"{type(e).__name__}: {e}"
-        if restart_why is not None:
-            log.error("station ota restart after the update failed: %s", restart_why)
-            why = f"{why or 'the update was done'}; the restart failed: {restart_why}"[:300]
+    except SystemExit as e:     # a stop (SIGTERM, SIGHUP, the unit's time limit) through the update's own handler
+        why = f"the {action} was stopped (exit {e.code})"
+    with _finishing():
+        if req.get("restart_after"):    # before the answer: a station the install restarted meanwhile reads "working"
+            try:
+                restart_why = _do("restart")
+            except (Exception, SystemExit) as e:  # noqa: BLE001 - the answer says it, never a crash
+                restart_why = f"{type(e).__name__}: {e}"
+            if restart_why is not None:
+                log.error("station ota restart after the %s failed: %s", action, restart_why)
+                why = f"{why or 'the update was done'}; the restart failed: {restart_why}"[:300]
+        if why is not None:
+            log.error("station ota %s failed: %s", action, why)
             write_result(folder, action, "error", why)
+        else:
+            log.info("station ota %s done", action)
+            write_result(folder, action, "done")
     return 0 if why is None else 1
-
 
 if __name__ == "__main__":
     sys.exit(main())

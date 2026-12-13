@@ -5,11 +5,15 @@ Three faults around the request file station-ota/request.xml and the answer in r
 - an answer the root service writes for a request it refused (no `action`) left the station "queued" for ever;
 - the last answer on file was shown again after every start of the station, so an error from long ago came back.
 Now a restart asked for while an update request waits is added to that request: the root service does the update,
-writes its answer, then restarts the station whatever the update's outcome. A refusal newer than the request ends it
+restarts the station whatever the update's outcome (also when the update is stopped by a signal), then writes its
+answer, so a station that the install restarted in between cannot take and remove the answer before the last restart. A refusal newer than the request ends it
 as an error (a refusal found at a fresh start cannot be tied to an update and is not shown), and an answer that was
 shown once is not shown again after the next start."""
 from __future__ import annotations
 
+import os
+import signal
+import sys
 import time
 
 import pytest
@@ -46,6 +50,7 @@ def _boom(cfg):
     (lambda cfg: 0, 0, "done"),          # no update available, or one applied: the command line answers 0 either way
     (lambda cfg: 1, 1, "error"),         # a failed update, or another job busy (`update` answers 1 for both)
     (_boom, 1, "error"),                 # anything the update raises
+    (lambda cfg: sys.exit(143), 1, "error"),    # SIGTERM through the update's own handler, or the unit's time limit
 ])
 def test_the_restart_asked_for_while_an_update_waited_happens_after_every_outcome(station, monkeypatch, outcome, rc,
                                                                                   state):
@@ -54,15 +59,59 @@ def test_the_restart_asked_for_while_an_update_waited_happens_after_every_outcom
 
     def run(cmd):
         answer = statexml.loads((station / "result.xml").read_bytes(), "result")
-        ran.append((cmd, answer["state"]))                      # what the station will read when it starts again
+        ran.append((cmd, answer["state"]))                      # still "working": the answer comes after it
         return 0
     monkeypatch.setattr(ota_apply, "_run", run)
     _queue_update()
     assert ota.trigger_restart()[0] == 202
     assert ota_apply.main() == rc
-    assert ran == [(["systemctl", "restart", hostlayout.STATION_UNIT], state)]
+    assert ran == [(["systemctl", "restart", hostlayout.STATION_UNIT], "working")]
     answer = statexml.loads((station / "result.xml").read_bytes(), "result")
     assert answer["action"] == "update" and answer["state"] == state
+
+
+def test_a_station_the_install_restarted_cannot_take_the_answer_before_the_last_restart(station, monkeypatch):
+    def install_restarts_the_station(cfg):
+        _fresh_start()                                          # the install stopped and started the station
+        assert ota.status()["state"] == "updating"
+        return 0
+    monkeypatch.setattr(updates, "update", install_restarts_the_station)
+
+    def restart(cmd):
+        assert ota.status()["state"] == "updating"              # the station polls before it is restarted again
+        _fresh_start()
+        return 0
+    monkeypatch.setattr(ota_apply, "_run", restart)
+    _queue_update()
+    ota.trigger_restart()
+    assert ota_apply.main() == 0
+    s = ota.status()                                            # the station after the last restart
+    assert s["state"] == "idle" and s["last_result"] == "ok"
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGTERM") or sys.platform == "win32", reason="POSIX signals")
+def test_a_sigterm_during_the_restart_neither_loops_nor_loses_the_answer(station, monkeypatch):
+    monkeypatch.setattr(updates, "update", lambda cfg: 0)
+    ran = []
+
+    def restart(cmd):
+        ran.append(cmd)
+        os.kill(os.getpid(), signal.SIGTERM)                    # the stop reaches the root service mid-restart
+        return 0
+    monkeypatch.setattr(ota_apply, "_run", restart)
+
+    def stop(signum, frame):                                    # as the update's handler: a stop raises SystemExit
+        raise SystemExit(128 + signum)
+    before = signal.signal(signal.SIGTERM, stop)
+    try:
+        _queue_update()
+        ota.trigger_restart()
+        assert ota_apply.main() == 0
+        assert ran == [["systemctl", "restart", hostlayout.STATION_UNIT]]
+        assert statexml.loads((station / "result.xml").read_bytes(), "result")["state"] == "done"
+        assert signal.getsignal(signal.SIGTERM) is stop             # put back as it was
+    finally:
+        signal.signal(signal.SIGTERM, before)
 
 
 def test_the_restart_happens_when_the_update_finds_a_printer_busy(station, monkeypatch):
