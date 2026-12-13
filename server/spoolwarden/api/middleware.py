@@ -656,10 +656,14 @@ def _verify_enterprise_token(token: str, *, touch: bool = True) -> tuple[dict | 
     )
 
 
-def _verify_service_account_token(token: str, client_ip: str) -> tuple[dict | None, object | None]:
-    """Verify an Enterprise ``fka_`` service account Bearer token and resolve a Principal."""
+def _check_service_account_token(token: str, client_ip: str) -> tuple[dict | None, object | None, str | None]:
+    """`_verify_service_account_token` plus, on a refusal, an internal reason code for the log and the audit event
+    (never for the caller, RTA-X0176 decision 3A): `enterprise_off`, `verifier_unavailable`, `rejected_no_address`
+    (the store refused it and the Hub could not read the caller's address, so no address list could match), or
+    `rejected` (the store's one check refused it: unknown, inactive or revoked, expired, disabled, owner gone or role
+    too wide, or an address outside the account's list are not told apart there)."""
     if "enterprise" not in modules.enabled(config.load()):
-        return None, None
+        return None, None, "enterprise_off"
     from .. import enterprise
     from ..enterprise.auth.types import Principal, inet_or_none
 
@@ -668,14 +672,30 @@ def _verify_service_account_token(token: str, client_ip: str) -> tuple[dict | No
         try:
             from ..enterprise import service_accounts as sa_mod
         except ImportError:
-            return None, None
-    sa = sa_mod.verify_token(token, client_ip=inet_or_none(client_ip) or "")
+            return None, None, "verifier_unavailable"
+    caller_ip = inet_or_none(client_ip)
+    sa = sa_mod.verify_token(token, client_ip=caller_ip or "")
     if sa is None:
-        return None, None
+        return None, None, "rejected" if caller_ip else "rejected_no_address"
     role_id = str(sa.get("role") or "")
     perms = enterprise.rbac.effective_permissions(role_id) if role_id else {}
     principal = Principal.from_service_account(str(sa["id"]), role_id, perms)
+    return sa, principal, None
+
+
+def _verify_service_account_token(token: str, client_ip: str) -> tuple[dict | None, object | None]:
+    """Verify an Enterprise ``fka_`` service account Bearer token and resolve a Principal."""
+    sa, principal, _reason = _check_service_account_token(token, client_ip)
     return sa, principal
+
+
+def _emit_service_account_refused(client_ip: str, reason: str) -> None:
+    """The audit event of a refused `fka_` token: its internal reason code, never the token (RTA-X0176)."""
+    try:
+        event_sink.emit("auth.login_failed", {"type": "hub", "id": "service_account"},
+                        {"username": "", "method": "service_account", "ip": client_ip, "reason": reason})
+    except Exception:  # noqa: BLE001 - the refusal stands without its event
+        pass
 
 
 _LEGACY_KINDS = frozenset({"legacy", "ha"})
@@ -1092,15 +1112,12 @@ async def _handle_service_account_auth(request: Request, fn, raw_tok: str, path:
     from ..setup_page import SetupPage
 
     client_ip = await run_in_threadpool(SetupPage._effective_client_ip, request)
-    sa, sa_principal = await run_in_threadpool(_verify_service_account_token, raw_tok, client_ip)
+    sa, sa_principal, reason = await run_in_threadpool(_check_service_account_token, raw_tok, client_ip)
     if sa is None:
-        log_refused(request, "an unknown or revoked service account token")
-        # RTA-X0176: `code` tells a client this token itself is no longer valid (re-enrol), unlike a route's own 401
-        # or a 403 for one printer; `error` stays as before. With Enterprise off no token is checked at all (it may
-        # work again once Enterprise is back on): the plain answer, as v0.8.2 gave
-        if not await run_in_threadpool(lambda: "enterprise" in modules.enabled(config.load())):
-            return _err(401, "unauthorized", "invalid or revoked service account token")
-        return _err(401, "unauthorized", "invalid or revoked service account token", code="token_invalid")
+        # RTA-X0176 (decision 3A): the cause goes to the log and the audit event only; every caller gets v0.8.2's answer
+        log_refused(request, f"an unknown or revoked service account token (reason: {reason})")
+        await run_in_threadpool(_emit_service_account_refused, client_ip, reason)
+        return _err(401, "unauthorized", "invalid or revoked service account token")
     sa_user = {**sa, "type": sa.get("type") or "service", "username": sa.get("name") or sa["id"]}
     denied_authz = await _check_custom_authz(sa_user, denied_status=403)
     if denied_authz is not None:
