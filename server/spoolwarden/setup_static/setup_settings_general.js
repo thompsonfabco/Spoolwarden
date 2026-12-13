@@ -193,6 +193,9 @@ function setDemoRow() {
   const holder = h("div", { class: "settings__choice" }), box = boxFor("settings:demo");
   const paint = () => {
     const on = !!(S && S.demo);
+    // no demo can start on this Hub (`demo_available` false; an older Hub sends no flag): the row is not offered
+    if (!on && S && S.demo_available === false) { holder.replaceChildren(); holder.hidden = true; return; }
+    holder.hidden = false;
     const act = on ? SW.btn(setT("settings_demo_leave"), { cls: "btn--ghost", action: "settings-leave-demo", run: () => startDemoLeave(() => { if (holder.isConnected) paint(); say(box, setT("settings_demo_off"), true); }) })
       : SW.btn(setT("settings_demo_try"), { cls: "btn--primary", action: "settings-try-demo", run: async () => {
         working(box, SW.t("common_working"));
