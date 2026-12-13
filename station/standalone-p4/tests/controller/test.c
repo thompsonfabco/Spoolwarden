@@ -107,7 +107,7 @@ static void boot(void) {
     now_ms = 100;
     epoch = 1;
     connected = network_started = true;
-    ambiguous = fail_commit = journal_ok = false;
+    ambiguous = fail_commit = journal_ok = refresh_snapshot = false;
     pending_id[0] = staged[0] = bound_hold[0] = bound_confirm[0] = 0;
     poll_at = sequence = 0;
     backoff = 1;
@@ -215,6 +215,41 @@ static void test_interlocks(void) {
     touch(ACT_COMMIT);
     assert(!journal_ok && !posts && !*durable && writes == 1);
 }
+static void test_session_conflict_recovery(void) {
+    start(200);
+    expect("POST", EVENTS, "nfc", 200, weighing);
+    scan();
+    app_scale_report(empty,sizeof empty);
+    now_ms += 10;
+    app_scale_report(loaded,sizeof loaded);
+    now_ms += 25;
+    expect("POST", EVENTS, "weigh", 409, "{}");
+    touch(ACT_WEIGH);
+    assert(v.active && !v.p.can_confirm && !v.p.can_weigh && !weight.held);
+    blocked_save();
+    now_ms += 10000;
+    // Even an unchanged Hub revision must restore the authoritative view.
+    expect("GET", EVENTS "?after=0&wait=0", NULL, 200, weighing);
+    tick();
+    assert(!expected.path && v.p.can_weigh && !v.p.can_confirm && !weight.held);
+    blocked_save();
+
+    prepare_save();
+    now_ms += 1001;
+    expect("GET", EVENTS "?after=3&wait=0", NULL, 409, "{}");
+    tick();
+    assert(!expected.path && !v.active && !weight.held && !v.p.can_confirm);
+    blocked_save();
+    now_ms += 10000;
+    expect("POST", SESSION, NULL, 200,
+           "{\"version\":{\"major\":1},\"session_id\":\"new-session\","
+           "\"revision\":1,\"cursor\":1,\"flow_id\":\"new-flow\","
+           "\"projection\":{\"stage\":\"idle\",\"actions\":[]}}");
+    tick();
+    assert(!expected.path && v.active && v.p.stage==IDLE);
+    assert(!strcmp(v.p.session,"new-session") && !v.uid[0]);
+    blocked_save();
+}
 static void test_access(void) {
     start(404);
     assert(v.legacy && !v.active);
@@ -235,6 +270,7 @@ static void test_access(void) {
 int main(void) {
     test_recovery();
     test_interlocks();
+    test_session_conflict_recovery();
     test_access();
     free(reply);
     puts("Station controller confirmation, recovery, interlocks and legacy access passed");

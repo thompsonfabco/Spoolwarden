@@ -32,7 +32,7 @@ static view_t v, published;
 static uint16_t *preview;
 static char *reply;
 static char pending_id[WS_ID], last_phrase[WS_ID], grant[WS_ID];
-static bool local_test, auto_read, network_started, journal_ok;
+static bool local_test, auto_read, network_started, journal_ok, refresh_snapshot;
 static uint32_t sequence, capture_gen, armed_capture, image_serial, session_epoch;
 static char bound_hold[WS_ID], bound_confirm[WS_ID];
 static uint32_t bound_revision;
@@ -134,7 +134,7 @@ static void invalidate(bool release) {
 }
 static void offline(const char *why) {
     invalidate(v.uid[0]!=0);
-    v.active=false; v.legacy=false;
+    v.active=false; v.legacy=false; refresh_snapshot=false;
     v.uid[0]=v.next[0]=0;
     v.p=(projection_t){.min_g=20};
     notice(why);
@@ -183,6 +183,7 @@ static bool apply(int status,bool opening) {
         if (status==409 || status==422 || status==429) {
             if (status==409) {
                 invalidate(false);
+                refresh_snapshot=true;
                 v.p.can_confirm=false; v.p.can_weigh=false;
                 v.p.can_return=false; v.p.can_capture=false; v.p.can_recognize=false;
             }
@@ -204,7 +205,7 @@ static bool apply(int status,bool opening) {
         bound_hold[0]=bound_confirm[0]=0;
         portENTER_CRITICAL(&weight_lock); weight.held=false; portEXIT_CRITICAL(&weight_lock);
     }
-    v.p=p; v.active=true; v.legacy=false; v.notice[0]=0;
+    v.p=p; v.active=true; v.legacy=false; refresh_snapshot=false; v.notice[0]=0;
     backoff=1; poll_at=app_now()+1000;
     return true;
 }
@@ -459,9 +460,14 @@ static void tick(void) {
         if (!v.active) hello();
         else {
             char path[128];
-            snprintf(path,sizeof path,WS_BASE "/events?after=%lu&wait=0",(unsigned long)v.p.cursor);
+            snprintf(path,sizeof path,WS_BASE "/events?after=%lu&wait=0",
+                     refresh_snapshot?0UL:(unsigned long)v.p.cursor);
             int code=exchange("GET",path,NULL,NULL,0,NULL);
-            if (code!=204) apply(code,false);
+            if (code==409) {
+                // A poll conflict means this session or cursor is no longer usable.
+                offline("Hub session expired. Reconnecting; scan again.");
+                retry_later();
+            } else if (code!=204) apply(code,false);
         }
     }
 }
