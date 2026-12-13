@@ -49,8 +49,9 @@ class LanguageError(Exception):
 
 
 def _strings_dir() -> Path:
-    """FK_STRINGS_DIR; else a source checkout's strings/ folder; else, on a Hub installed from the wheel (which has no
-    such folder), the copy install.sh puts in the program folder's resources (RTA-X0055)."""
+    """The strings-folder variable (SPOOLWARDEN_STRINGS_DIR); else a source checkout's strings/ folder; else, on a Hub
+    installed from the wheel (which has no such folder), the copy install.sh puts in the program folder's resources
+    (RTA-X0055)."""
     raw = env_for_old("FK_STRINGS_DIR") or os.environ.get("FK_STRINGS_DIR")
     if raw:
         base = Path(raw)

@@ -42,7 +42,7 @@ def test_x0168_the_page_route_is_not_mounted_so_the_state_says_no(app, owned, hu
     asked = hub()
     st = _state(app)
     assert st["demo_available"] is False and st["demo"] is False
-    assert asked == []                         # no Spoolman read for a route that is not there
+    assert asked == []                         # no inventory read for a route that is not there
 
 
 def test_x0168_an_empty_hub_with_the_route_can_start_it(hub):

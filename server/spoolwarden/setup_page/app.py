@@ -1028,7 +1028,7 @@ class SetupPage:
             "backup": {"last": backup_last},
             "cloud_reads": {"used": cli._reads_today(), "limit": cfg["reads_per_day"]} if inventory_visible else {"used": 0, "limit": 0},
             **demo.state(),
-            "demo_available": demo.available(on, page_route=self.demo_route, spoolman=self.inventory_client),
+            "demo_available": demo.available(on, page_route=self.demo_route, inventory=self.inventory_client),
         }
 
     def _device_rows(self, cfg: dict) -> list[dict]:
