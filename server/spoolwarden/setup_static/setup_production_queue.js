@@ -258,10 +258,26 @@ async function openStartModal(job, plate, attempt, opener, onCommand) {
   });
 }
 
+// RTA-X0083: pause, resume and cancel name the job and attempt; the page names the attempt in every call and an attempt's
+// job never changes, so the proof's attempt, revision and state are the named-job check. Why nothing was sent, in words.
+const jobName = (job) => job.name || job.id || job.job_id;
+const controlLabel = (actionKey, job, attemptId) => SW.t("prod_control_label", { action: SW.t(actionKey), job: jobName(job), attempt: attemptId });
+const controlChanged = (job, attemptId) => SW.t("prod_control_changed", { job: jobName(job), attempt: attemptId });
+// a refused control: a Hub with no control-proof route (404 without the Hub's not_found) is too old; a 409, or an attempt
+// the Hub no longer has, is a print that moved on; anything else is the Hub's own answer
+function controlRefusal(e, job, attemptId) {
+  if (e && e.oldHub) return SW.t("prod_control_old_hub");
+  if (e && (e.status === 409 || (e.status === 404 && e.data && e.data.error === "not_found"))) return controlChanged(job, attemptId);
+  return hubText(e.message);
+}
+
 async function controlPayload(attempt, action) {
   const id = attempt.attempt_id || attempt.id;
   const revision = Number(attempt.revision);
-  const proof = await api(`production/attempts/${encodeURIComponent(id)}/control-proof?action=${action}`);
+  const proof = await api(`production/attempts/${encodeURIComponent(id)}/control-proof?action=${action}`).catch((e) => {
+    if (e && (e.status === 404 || e.status === 405) && !(e.data && e.data.error === "not_found")) e.oldHub = true;
+    throw e;
+  });
   if (!Number.isSafeInteger(revision) || revision < 1 || proof?.attempt_id !== id ||
       proof.revision !== revision || proof.state !== attempt.state || !proof.observation_id) {
     return null;
@@ -278,13 +294,14 @@ async function controlPayload(attempt, action) {
   return payload;
 }
 
-async function openResumeModal(attempt, opener, onCommand) {
+async function openResumeModal(job, attempt, opener, onCommand) {
+  const attemptId = attempt.attempt_id || attempt.id;
   const confirmCheck = SW.check({ name: "confirm_intervention", label: SW.t("prod_resume_confirm_check") });
   await SW.ask({
     kind: "entry",
     title: SW.t("prod_resume_title"),
     text: SW.t("prod_resume_text"),
-    body: confirmCheck,
+    body: h("div", {}, h("p", {}, SW.t("prod_control_names", { job: jobName(job), attempt: attemptId })), confirmCheck),
     confirm: SW.t("prod_action_resume"),
     opener,
     run: async (_vals, { result }) => {
@@ -292,12 +309,19 @@ async function openResumeModal(attempt, opener, onCommand) {
         SW.result(result, "bad", SW.t("prod_resume_confirm_required"));
         return false;
       }
-      const payload = await controlPayload(attempt, "resume");
-      if (!payload) {
-        SW.result(result, "bad", SW.t("prod_stale"));
+      let res;
+      try {
+        const payload = await controlPayload(attempt, "resume");
+        if (!payload) {
+          SW.result(result, "bad", controlChanged(job, attemptId));
+          return false;
+        }
+        res = await api(`production/attempts/${encodeURIComponent(attemptId)}/resume`, payload);
+      } catch (e) {
+        if (e && e.locked) throw e;
+        SW.result(result, "bad", controlRefusal(e, job, attemptId));
         return false;
       }
-      const res = await api(`production/attempts/${encodeURIComponent(attempt.attempt_id || attempt.id)}/resume`, payload);
       if (res && (res.command_id || res.id)) await onCommand(res.command_id || res.id, res);
     },
   });
@@ -466,7 +490,7 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
         ? { revision: Number(attempt.revision || 1) }
         : await controlPayload(attempt, action);
       if (!payload) {
-        SW.toast(SW.t("prod_stale"), "bad");
+        SW.toast(action === "stage" ? SW.t("prod_stale") : controlChanged(job, attemptId), "bad");
         return;
       }
       const res = await api(`production/attempts/${encodeURIComponent(attemptId)}/${action}`, payload);
@@ -474,7 +498,7 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
       if (cmdId) location.hash = link({ view: "job", id: jobId, command: cmdId });
       else await reload();
     } catch (e) {
-      SW.toast(hubText(e.message), "bad");
+      SW.toast(action === "stage" ? hubText(e.message) : controlRefusal(e, job, attemptId), "bad");
     } finally {
       dispatching = false;
     }
@@ -515,12 +539,14 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
         }),
       }));
       if (attempt.state === "paused") {
-        actions.append(SW.btn(SW.t("prod_action_resume"), {
+        const resume = SW.btn(SW.t("prod_action_resume"), {
           action: "resume",
-          run: e => openResumeModal(attempt, e.currentTarget, cmdId => {
+          run: e => openResumeModal(job, attempt, e.currentTarget, cmdId => {
             location.hash = link({ view: "job", id: jobId, command: cmdId });
           }),
-        }));
+        });
+        resume.setAttribute("aria-label", controlLabel("prod_action_resume", job, attemptId));
+        actions.append(resume);
       }
     } else {
       const disabledStart = SW.btn(SW.t("prod_action_start"), { cls: "btn--primary", action: "start" });
@@ -529,10 +555,11 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
       actions.append(disabledStart, permNote("production.execution.start"));
     }
     if (permLevel("production.execution.pause_cancel") >= 2) {
-      actions.append(
-        SW.btn(SW.t("prod_action_pause"), { action: "pause", run: () => dispatchAction("pause") }),
-        SW.btn(SW.t("prod_action_cancel"), { cls: "btn--danger", action: "cancel", run: () => dispatchAction("cancel") }),
-      );
+      const pause = SW.btn(SW.t("prod_action_pause"), { action: "pause", run: () => dispatchAction("pause") });
+      const cancel = SW.btn(SW.t("prod_action_cancel"), { cls: "btn--danger", action: "cancel", run: () => dispatchAction("cancel") });
+      pause.setAttribute("aria-label", controlLabel("prod_action_pause", job, attemptId));
+      cancel.setAttribute("aria-label", controlLabel("prod_action_cancel", job, attemptId));
+      actions.append(pause, cancel);
     }
     item.append(actions);
   }
