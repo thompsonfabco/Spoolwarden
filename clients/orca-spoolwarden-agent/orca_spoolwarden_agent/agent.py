@@ -352,8 +352,9 @@ class SpoolwardenOrcaAgent:
         """Send pause, resume or cancel for the attempt the endpoint status shows, read right before the send: its
         attempt id, current revision and run observation id (RTA-X0083). A job id is not an attempt id; with no
         attempt in the status, or no observation yet, the command is refused here and nothing is sent. A caller that
-        names an attempt (and revision) gets a refusal when the Hub's current attempt is a different one. A job id
-        alone cannot be checked: the status `attempt` block names no job yet."""
+        names an attempt (and revision), or a job, gets a refusal when the Hub's current attempt is a different one
+        (D29). The job is checked against the block's `job_id`; a Hub that does not serve it (0.8.2) cannot tie the
+        attempt to a job, so there a job id alone is not checked."""
         with self._lock:
             if self._permission_state != "granted" or self._client is None:
                 return ERR_PERMISSION_DENIED, {"error": self._permission_state}
@@ -373,8 +374,10 @@ class SpoolwardenOrcaAgent:
         ids, refusal = _control_attempt(snapshot)
         if ids is None:
             return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id, "message": refusal}
+        shown_job = _uuid_text(snapshot["attempt"].get("job_id"))   # None: this Hub does not name the job
         if ((attempt_id is not None and _uuid_text(attempt_id) != ids[0])
-                or (attempt_revision is not None and attempt_revision != ids[1])):
+                or (attempt_revision is not None and attempt_revision != ids[1])
+                or (job_id is not None and shown_job is not None and _uuid_text(job_id) != shown_job)):
             return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id,
                                          "message": ATTEMPT_CHANGED_MESSAGE}
         try:

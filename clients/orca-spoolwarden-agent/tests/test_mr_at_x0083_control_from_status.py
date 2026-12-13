@@ -122,13 +122,48 @@ def test_mr_at_x0083_a_named_attempt_is_not_swapped_for_the_next_one(hub_agent, 
     assert hub.commands == []
 
 
-def test_mr_at_x0083_a_job_id_alone_cannot_be_checked_yet(hub_agent):
-    """The status `attempt` block names no job, so a call that names only a job id acts on the current attempt (D29:
-    do not guess). Needs the server to add `attempt.job_id`; then this case must refuse another job's attempt."""
+JOB = "3e8f1a26-7c4b-4d95-b0a2-6f1e9c8d7b53"  # the Hub job (submit receipt `job_id`) the first attempt prints
+OTHER_JOB = "c5b2e7d4-1f3a-4a68-9e0b-2d7c6f5a4e81"  # another job, whose attempt replaced the first
+
+
+def test_mr_at_x0083_a_job_id_alone_cannot_be_checked_on_a_hub_that_names_no_job(hub_agent):
+    """A Hub whose `attempt` block has no `job_id` (0.8.2) cannot tie the attempt to a job, so a call that names only
+    a job id acts on the current attempt (D29: do not guess)."""
     hub, agent = hub_agent
     hub.status_by_endpoint["ep-a"] = _status(_attempt(attempt_id=OTHER))
     rc, _ = agent.cancel_print("ep-a", job_id="j-1")
     assert rc == ERR_OK and hub.commands[-1]["attempt_id"] == OTHER
+
+
+@pytest.mark.parametrize("action", ["pause", "resume", "cancel"])
+@pytest.mark.parametrize("job_id", [JOB, "j-1"])
+def test_mr_at_x0083_a_named_job_is_not_swapped_for_another_job(hub_agent, action, job_id):
+    """D29: the status shows another job's attempt; a command naming the first job must not reach it."""
+    hub, agent = hub_agent
+    hub.status_by_endpoint["ep-a"] = _status(_attempt(attempt_id=OTHER, job_id=OTHER_JOB,
+                                                      state="paused" if action == "resume" else "running"))
+    rc, res = getattr(agent, f"{action}_print")("ep-a", job_id=job_id)
+    assert rc == ERR_ATTEMPT_UNKNOWN and res["error"] == "attempt_unknown"
+    assert res["message"] == agent_mod.ATTEMPT_CHANGED_MESSAGE
+    assert hub.commands == []
+
+
+@pytest.mark.parametrize("action", ["pause", "resume", "cancel"])
+@pytest.mark.parametrize("kwargs", [{"job_id": JOB}, {"job_id": JOB.upper()}, {},
+                                    {"job_id": JOB, "attempt_id": ATTEMPT}])
+def test_mr_at_x0083_the_named_job_or_no_name_acts(hub_agent, action, kwargs):
+    hub, agent = hub_agent
+    hub.status_by_endpoint["ep-a"] = _status(_attempt(job_id=JOB, state="paused" if action == "resume" else "running"))
+    rc, res = getattr(agent, f"{action}_print")("ep-a", **kwargs)
+    assert rc == ERR_OK, res
+    assert hub.commands[-1]["attempt_id"] == ATTEMPT and "job_id" not in hub.commands[-1]   # the Hub's parser has none
+
+
+def test_mr_at_x0083_a_null_job_id_is_not_checked(hub_agent):
+    hub, agent = hub_agent
+    hub.status_by_endpoint["ep-a"] = _status(_attempt(job_id=None))
+    rc, _ = agent.cancel_print("ep-a", job_id=JOB)
+    assert rc == ERR_OK and hub.commands[-1]["attempt_id"] == ATTEMPT
 
 
 @pytest.mark.parametrize("action", ["pause", "resume", "cancel"])
