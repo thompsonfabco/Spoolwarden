@@ -1,6 +1,13 @@
 // Slicer presets tab: build status, uncovered filaments, line creation, and slicer updates.
 import { SW, act, answer, api, disabled, fill, h, hubGroup, isHubGone, needsHub, note, put, clear, failed, resultLine } from "./app-core.js";
 import { catalogGroup } from "./app-settings-groups.js";
+import { whenText } from "./app-hub.js";
+
+// The sync PC's failure (RTA-X0158): with the time the PC reported it; the Hub's own flag (at null) has no time.
+function pcFailure(f) {
+  if (!f || typeof f.text !== "string" || !f.text) return null;
+  return note("bad", f.at ? SW.t("presets_pc_failure_at", { time: whenText(f.at), text: f.text }) : SW.t("presets_pc_failure", { text: f.text }));
+}
 
 function lineCard(f, load) {
   const addRes = resultLine(), newRes = resultLine(), lines = f.lines_for_vendor, material = f.material || "";
@@ -72,7 +79,7 @@ export function presetsTab() {
       const status = group(SW.t("presets_build_title"),
         h("dl", { class: "kv" }, kvRow(SW.t("presets_field_last_build"), when(st.last_build)), kvRow(SW.t("updates_installed"), when(st.installed_build)),
           kvRow(SW.t("presets_lines_label"), SW.t("presets_built_lines", { count: st.lines }))),
-        st.waiting_for_desktop ? note("warn", SW.t("presets_waiting")) : null, ...(st.problems || []).map((p) => note("bad", String(p))),
+        st.waiting_for_desktop ? note("warn", SW.t("presets_waiting")) : null, pcFailure(st.pc_failure), ...(st.problems || []).map((p) => note("bad", String(p))),
         st.note ? h("p", { class: "muted", textContent: st.note }) : null, buildBtn, gen.el);
       const own = catalogGroup();
       if (!st.uncovered_filaments.length) return [status, note("ok", SW.t("presets_all_done")), own];
