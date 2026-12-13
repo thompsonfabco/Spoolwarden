@@ -221,31 +221,35 @@ private fun StatusPanel(s: PresetsUiState, vm: PresetsViewModel, now: Long, onPa
             !s.statusLoaded -> SwSkeletonRows(2)
             status == null ->
                 Text(stringResource(presetsUnavailableText(s.statusOff)), style = MaterialTheme.typography.bodyMedium, color = colors.muted)
-            else -> presetLines(status, resources) { presetAge(resources, it, now) }.forEach { line ->
-                val label = stringResource(
-                    when (line.row) {
-                        PresetRow.Built -> R.string.presets_field_built
-                        PresetRow.LastBuild -> R.string.presets_field_last_build
-                        PresetRow.OnPc -> R.string.presets_field_on_pc
-                    },
-                )
-                Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
-                    Text(label, color = colors.muted, style = MaterialTheme.typography.bodySmall)
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(SpoolwardenTheme.space.s2),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        line.mark?.let { mark ->
-                            SwIcon(
-                                mark.shape, null, size = SwIconSize.Small,
-                                tint = when (mark) {
-                                    PresetMark.NotYet -> colors.warn
-                                    PresetMark.Installed -> colors.ok
-                                    PresetMark.NotSetUp -> colors.muted
-                                },
-                            )
+            else -> presetLines(status, resources) { presetAge(resources, it, now) }.let { all ->
+                all.forEachIndexed { i, line ->
+                    // a row's label once: a line in the same row as the one before it (the PC's failure) goes under it
+                    val labelled = i == 0 || all[i - 1].row != line.row
+                    val label = stringResource(
+                        when (line.row) {
+                            PresetRow.Built -> R.string.presets_field_built
+                            PresetRow.LastBuild -> R.string.presets_field_last_build
+                            PresetRow.OnPc -> R.string.presets_field_on_pc
+                        },
+                    )
+                    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+                        if (labelled) Text(label, color = colors.muted, style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(SpoolwardenTheme.space.s2),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            line.mark?.let { mark ->
+                                SwIcon(
+                                    mark.shape, null, size = SwIconSize.Small,
+                                    tint = when (mark) {
+                                        PresetMark.NotYet -> colors.warn
+                                        PresetMark.Installed -> colors.ok
+                                        PresetMark.NotSetUp -> colors.muted
+                                    },
+                                )
+                            }
+                            Text(line.text, style = MaterialTheme.typography.bodyMedium, color = if (line.error) colors.bad else colors.text)
                         }
-                        Text(line.text, style = MaterialTheme.typography.bodyMedium, color = if (line.error) colors.bad else colors.text)
                     }
                 }
             }
