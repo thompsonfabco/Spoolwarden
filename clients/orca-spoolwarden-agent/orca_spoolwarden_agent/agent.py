@@ -17,7 +17,7 @@ from .tls import validate_https_origin
 AGENT_ID = "spoolwarden"  # unique PrinterAgentBase identifier for Spoolwarden
 ERR_OK = 0  # success return code for native Orca agent methods
 ERR_UNSUPPORTED_GCODE = -7010  # return code when raw G-code execution is requested
-ERR_UNSUPPORTED_CONTROL = -7020  # return code when raw motion or heater control is requested
+ERR_UNSUPPORTED_CONTROL = -7020  # unsupported motion/heater control or resume requiring a circuit
 ERR_APPROVAL_HELD = -7030  # non-zero return code when print start is held for Hub approval
 ERR_PERMISSION_DENIED = -7040  # non-zero return code when plugin network permission is denied or needs re-enroll
 ERR_CONNECTION_FAILED = -7050  # non-zero return code when TLS or Hub connection fails
@@ -46,6 +46,9 @@ OLD_HUB_MESSAGE = (
 NOT_OBSERVED_MESSAGE = (
     "The Hub has not seen this print running yet. Try again in a moment, or use the Hub."
 )  # refusal text when the attempt has no run observation yet (RTA-X0083)
+RESUME_ON_HUB_MESSAGE = (
+    "Orca cannot resume this print. Resume it on the Hub."
+)  # the Hub needs circuit details the agent cannot supply for a resume (RTA-X0026)
 ATTEMPT_CHANGED_MESSAGE = (
     "The print on this printer changed since Orca showed it. Refresh and try again."
 )  # refusal text when the caller's attempt is no longer the Hub's current one (RTA-X0083)
@@ -358,7 +361,8 @@ class SpoolwardenOrcaAgent:
         names an attempt (and revision), or a job, gets a refusal when the Hub's current attempt is a different one
         (D29); a revision without its attempt id is refused too. The job is checked against the block's `job_id`;
         when the Hub does not serve it (0.8.2) or serves null, a command that names a job is refused (D32). A command
-        that names nothing acts on the current attempt. A Hub 409 (the print changed after the read) is a refusal."""
+        that names nothing acts on the current attempt. A Hub 409 (the print changed after the read) is a refusal.
+        A 422 circuit_required on resume directs the user to the Hub. Older Hubs may accept the same request."""
         with self._lock:
             if self._permission_state != "granted" or self._client is None:
                 return ERR_PERMISSION_DENIED, {"error": self._permission_state}
@@ -399,6 +403,8 @@ class SpoolwardenOrcaAgent:
         except AgentAuthRefused as exc:   # refused for this command only; the agent stays usable (RTA-X0176, X0267)
             return ERR_PERMISSION_DENIED, {"error": exc.code, "message": exc.message}
         except AgentHttpError as exc:
+            if action == "resume" and exc.status == 422 and exc.code == "circuit_required":
+                return ERR_UNSUPPORTED_CONTROL, {"error": exc.code, "message": RESUME_ON_HUB_MESSAGE}
             if exc.status == 409:   # the attempt or its revision moved on between the status read and the send
                 return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id,
                                              "message": ATTEMPT_CHANGED_MESSAGE}
