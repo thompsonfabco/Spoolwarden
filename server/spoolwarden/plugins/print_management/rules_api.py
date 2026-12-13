@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 
 from starlette.concurrency import run_in_threadpool
 
@@ -11,6 +12,10 @@ from ...enterprise.store.repos import production_assignment
 from . import assignment_engine, assignment_rules, service
 from .jobs_api import _control_fields, _fields, _int, _result, _text, _uuid
 from .private_api import _proof, _reply, _scoped
+
+# One rule publish at a time in this Hub: two publishes at once deadlock on the production control row (each holds
+# it shared, then sequences its event), and a stale check and its publish are not split by another publish here.
+_PUBLISH_LOCK = threading.Lock()
 
 
 def _assignment_enabled() -> bool:
@@ -32,8 +37,8 @@ def _stale_draft(tx, rule_id, expected_rev):
     Read in the publishing transaction, on its own connection, right before the publish statement: the draft through
     the publish right, the published revisions (ids, numbers, digests, no definitions) under the Hub's own dispatch
     task inside a savepoint that is rolled back, which restores the caller's context. The caller needs no right beyond
-    publishing and gets nothing of what was read. A newer revision committed between this read and the publish
-    statement is not seen."""
+    publishing and gets nothing of what was read. Publishes of this Hub wait for each other (_PUBLISH_LOCK), so none
+    of them lands between this read and the publish statement; another process publishing in that gap is not seen."""
     draft = production_assignment.rule_get(tx, rule_id, "publish")
     if (draft.get("outcome") != "ok" or draft["rule_set"]["status"] != "draft"
             or int(draft["rule_set"]["revision"]) != expected_rev):
@@ -75,7 +80,7 @@ def _run(request, proof, body):
         _fields(body, {"expected_revision"})
         rule_id = _uuid(request.path_params["id"])
         expected_rev = _int(body["expected_revision"], 1, 2**63 - 1)
-        with store.get("service").write.user(proof[0], expected_user_id=proof[1]) as (tx, user):
+        with _PUBLISH_LOCK, store.get("service").write.user(proof[0], expected_user_id=proof[1]) as (tx, user):
             if not user or user.user_id != proof[1]:
                 raise store.PermissionDenied("session unavailable")
             if _stale_draft(tx, rule_id, expected_rev):

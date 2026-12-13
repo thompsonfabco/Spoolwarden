@@ -1,5 +1,5 @@
 """Publishing a rule draft numbered below the rule's currently published revision is refused; what is not refused is
-pinned; the check takes no second database connection (RTA-X0028)."""
+pinned; the check takes no second database connection, and publishes at once wait for each other (RTA-X0028)."""
 from __future__ import annotations
 
 from uuid import uuid4
@@ -190,3 +190,27 @@ def test_x0028_a_publish_needs_no_second_write_connection(pg_store, pg_role_conn
         assert res.status_code == 200, res.text
         assert took < 1.5, took
         assert _published(owner, uid) == [(draft["logical_id"], 1)]
+
+
+def test_x0028_four_rules_published_at_once_all_succeed(pg_store, pg_role_conn, tmp_path, monkeypatch):
+    """Four users publish their own rule at the same time and all succeed: publishes wait for each other instead of
+    deadlocking on the production control row (which failed some of them with 503 on a Hub without the check too),
+    and none takes a second write connection."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from starlette.testclient import TestClient
+    from test_print_management_ownership import _login
+
+    owner, uid, headers, app = _rules_app(pg_role_conn, tmp_path, monkeypatch)
+    users = [(uid, headers)]
+    with owner.transaction(), owner.cursor() as cur:
+        for n in range(3):
+            other, tok = _login(cur, f"ml-pub-{n}-{uuid4().hex[:6]}", "administrator")
+            users.append((other, {"Authorization": f"Bearer {tok}"}))
+    with TestClient(app) as client:
+        drafts = [(_draft(client, hdr, who), hdr) for who, hdr in users]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda d: _publish(client, d[1], d[0]), drafts))
+        assert [r.status_code for r in results] == [200, 200, 200, 200], [r.text for r in results]
+        for (who, _hdr), (draft, _h) in zip(users, drafts):
+            assert _published(owner, who) == [(draft["logical_id"], 1)]
