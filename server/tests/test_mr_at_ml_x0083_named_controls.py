@@ -45,6 +45,9 @@ window.api = async (path, payload) => {
     calls.push(path);
     if (path.includes("control-proof?")) {
       if (test.fault === "old_hub") throw window.hubError(404, {detail:"Not Found"});
+      if (test.fault === "405") throw window.hubError(405, {detail:"Method Not Allowed"});
+      if (test.fault === "not_found") throw window.hubError(404, {error:"not_found"});
+      if (test.fault === "403") throw window.hubError(403, {error:"the print_management module is disabled"});
       return proof;
     }
     if (test.fault === "409") throw window.hubError(409, {error:"conflict"});
@@ -68,7 +71,7 @@ const said = await until(() => {
   const where = test.action === "resume" ? document.querySelector("dialog[open]") : document.body;
   return where && test.expect.every((t) => where.textContent.includes(t)) ? where.textContent : null;
 }, "the page's answer");
-return {label, dialogText, calls, said: said.length};
+return {label, dialogText, calls, said};
 """
 
 
@@ -92,9 +95,25 @@ def test_each_control_names_its_job_and_attempt(hub, tmp_path, action):
     assert out["calls"] == [f"production/attempts/{ATTEMPT}/control-proof?action={action}"], "nothing is sent"
 
 
+@pytest.mark.parametrize("fault", ["old_hub", "405"])
+@pytest.mark.parametrize("action", ["pause", "cancel", "resume"])
+def test_a_hub_without_the_control_proof_is_named_too_old(hub, tmp_path, action, fault):
+    out = _run(hub, tmp_path, action, fault, [_texts("prod_control_old_hub")])
+    assert out["calls"] == [f"production/attempts/{ATTEMPT}/control-proof?action={action}"], "nothing is sent"
+
+
+@pytest.mark.parametrize("action", ["pause", "cancel", "resume"])
+def test_a_current_hubs_not_found_proof_is_a_print_that_moved_on_not_an_old_hub(hub, tmp_path, action):
+    out = _run(hub, tmp_path, action, "not_found", [_texts("prod_control_changed", job=NAME, attempt=ATTEMPT)])
+    assert _texts("prod_control_old_hub") not in out["said"], "a current Hub's not_found was named as an old Hub"
+    assert out["calls"] == [f"production/attempts/{ATTEMPT}/control-proof?action={action}"], "nothing is sent"
+
+
 @pytest.mark.parametrize("action", ["pause", "resume"])
-def test_a_hub_without_the_control_proof_is_named_too_old(hub, tmp_path, action):
-    out = _run(hub, tmp_path, action, "old_hub", [_texts("prod_control_old_hub")])
+def test_a_refused_proof_shows_the_hubs_own_answer(hub, tmp_path, action):
+    out = _run(hub, tmp_path, action, "403", ["print_management module is disabled"])
+    assert _texts("prod_control_old_hub") not in out["said"], "a refusal of a current Hub was named as an old Hub"
+    assert _texts("prod_control_changed", job=NAME, attempt=ATTEMPT) not in out["said"], out["said"]
     assert out["calls"] == [f"production/attempts/{ATTEMPT}/control-proof?action={action}"], "nothing is sent"
 
 

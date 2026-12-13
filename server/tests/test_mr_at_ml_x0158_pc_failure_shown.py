@@ -47,8 +47,9 @@ def test_a_reported_failure_is_shown_with_its_time(hub, tmp_path, cls):
     assert out["cls"] == cls and out["time"] == AT and out["failed"], out
 
 
-def test_the_hubs_own_flag_is_shown_without_a_time(hub, tmp_path):
-    pc = {"last_upload": AT, "failure": {"class": "empty_build", "text": "the current build has no presets", "at": None}}
+@pytest.mark.parametrize("at", [None, 1765609500])  # the Hub's own flag; a Hub that still sends epoch seconds
+def test_the_hubs_own_flag_is_shown_without_a_time(hub, tmp_path, at):
+    pc = {"last_upload": AT, "failure": {"class": "empty_build", "text": "the current build has no presets", "at": at}}
     out = _run(hub, tmp_path, "mlx0158null", pc)
     assert out["line"] and "the current build has no presets" in out["line"], out
     assert out["time"] is None, out
