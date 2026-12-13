@@ -95,7 +95,7 @@ def test_orders_needs_the_claude_reader():
     with pytest.raises(modules.ModuleError, match=r"orders needs ai_intake \(order matching needs the Claude reader\)"):
         modules.validate({**NATIVE, "modules": {**base, "local_intake": True}, "orders": {"file": "/x.json"}})
     on, notes = modules.toggle(frozenset({"server", "local_intake"}), "orders")
-    assert "ai_intake" in on and "it needs ai_intake, now on too" in notes[0]
+    assert "ai_intake" in on and "(ai_intake), now on too" in notes[0]
     assert modules.needs_of("orders") == ["ai_intake", "order matching needs the Claude reader"]
     on = frozenset({"server", "ai_intake", "local_intake", "orders"})
     assert "orders" in modules.toggle(on, "local_intake")[0]               # the local reader is not what it needs
