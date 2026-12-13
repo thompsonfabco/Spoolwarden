@@ -1740,6 +1740,10 @@
     <string name="presets_sync_link">Link it in Devices.</string>
     <string name="presets_sync_not_set">Slicer Sync is not set up.</string>
     <string name="presets_sync_ok">Slicer Sync has reported in.</string>
+    <!-- 1=text -->
+    <string name="presets_pc_failure">Slicer Sync problem: %1$s</string>
+    <!-- 1=when -->
+    <string name="presets_pc_failure_at">Reported %1$s.</string>
     <string name="presets_target_bambu">Bambu Studio</string>
     <string name="presets_target_orca">Orca Slicer</string>
     <string name="presets_updates_accept">Accept these</string>

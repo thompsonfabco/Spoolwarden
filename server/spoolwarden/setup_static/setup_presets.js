@@ -149,6 +149,16 @@ function lineageControl(box) {
   return h("div", { class: "row" }, target, SW.btn(SW.t("presets_lineage_title"), { run: () => needCode(choose) }));
 }
 
+// RTA-X0158: the sync PC's failure, `pc.failure` {class, text, at}: the Hub's sentence as is (any class), with the time of
+// the PC's report (ISO 8601 UTC) when there is one; `at` null is the Hub's own flag, said without a time
+function pcFailureLine(pc) {
+  const f = pc && pc.failure;
+  if (!f || typeof f.text !== "string" || !f.text) return null;
+  const d = typeof f.at === "string" ? new Date(f.at) : null, ok = d && !Number.isNaN(d.getTime());
+  return h("p", { "data-pc-failure": String(f.class || "") }, SW.status("failed", { text: SW.t("presets_pc_failure", { text: f.text }) }),
+    ok ? [" ", h("time", { datetime: f.at, textContent: SW.t("presets_pc_failure_at", { when: d.toLocaleString() }) })] : null);
+}
+
 function buildCard(v) {
   const box = boxFor("presets"), a = v.last_attempt, b = v.build;
   return card(SW.t("presets_build_title"),
@@ -156,6 +166,7 @@ function buildCard(v) {
       : SW.t("presets_build_summary", { stamp: b.stamp, presets: v.presets, orca: v.orca_presets, count: b.problems || 0 })) : SW.t("presets_build_none")),
     a && !a.ok ? h("p", {}, SW.status("failed", { text: SW.t("presets_build_failed", { error: a.error }) })) : null,
     v.waiting_text ? h("p", {}, SW.status("note", { text: v.waiting_text })) : null,
+    pcFailureLine(v.pc),
     v.pc ? h("p", {}, SW.status("ok"), " ", SW.t("presets_sync_ok"))
       : h("p", {}, SW.status("note", { text: SW.t("status_not_configured") }), " ", SW.t("presets_sync_not_set"), " ", h("a", { href: "#devices" }, SW.t("presets_sync_link"))),
     v.problems.length ? h("ul", { class: "problems" }, ...v.problems.map((p) => h("li", {}, SW.status("failed", { text: p })))) : null,

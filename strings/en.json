@@ -1459,6 +1459,8 @@
   "presets_sync_link": "Link it in Devices.",
   "presets_sync_not_set": "Slicer Sync is not set up.",
   "presets_sync_ok": "Slicer Sync has reported in.",
+  "presets_pc_failure": "Slicer Sync problem: {text}",
+  "presets_pc_failure_at": "Reported {when}.",
   "presets_target_bambu": "Bambu Studio",
   "presets_target_orca": "Orca Slicer",
   "presets_updates_accept": "Accept these",

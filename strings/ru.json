@@ -1507,6 +1507,8 @@
   "presets_sync_link": "Привяжите в разделе «Устройства».",
   "presets_sync_not_set": "Slicer Sync не настроен.",
   "presets_sync_ok": "Slicer Sync вышел на связь.",
+  "presets_pc_failure": "Проблема Slicer Sync: {text}",
+  "presets_pc_failure_at": "Сообщено {when}.",
   "presets_target_bambu": "Bambu Studio",
   "presets_target_orca": "Orca Slicer",
   "presets_updates_accept": "Принять эти",
