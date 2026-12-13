@@ -335,7 +335,9 @@ def _profile_rows() -> Iterator[Row]:
         if wait:
             yield Row(INFO, wait, key="slicer-presets.sync-waiting")
         if pc.get("failure"):
-            yield Row(INFO, f"Slicer Sync at {cli._fmt_time(pc['failure']['at'])}: {pc['failure']['text']}", key="slicer-presets.sync-failure")
+            f = pc["failure"]   # `at` is None for the Hub's own flag (RTA-X0158): no run time to name
+            when = f" at {cli._fmt_time(f['at'])}" if f.get("at") is not None else ""
+            yield Row(INFO, f"Slicer Sync{when}: {f['text']}", key="slicer-presets.sync-failure")
     else:
         yield Row(INFO, "Slicer Sync: not set up (see README: Pair your PC)", key="slicer-presets.sync")
 

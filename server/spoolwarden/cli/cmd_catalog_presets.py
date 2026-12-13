@@ -295,6 +295,8 @@ def cmd_profiles_status() -> int:
     pc = v["pc"]
     if pc:
         output.out(f"Slicer Sync: last reported {_when(pc['last_upload'])}." if pc.get("last_upload") else "Slicer Sync: set up, nothing reported yet.")
+        if isinstance(pc.get("failure"), dict):     # RTA-X0158: the PC's reported failure or the Hub's empty-build flag
+            output.out_lines(output.status_row("needs a look", f"Slicer Sync: {pc['failure']['text']}"))
     else:
         output.out_lines(output.status_row("needs a look", "Slicer Sync: not set up.", "sudo spoolwarden pair --slicer-sync"))
     up = v["updates"]
