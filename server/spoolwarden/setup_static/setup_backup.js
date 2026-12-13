@@ -430,7 +430,7 @@ export function backupsGroup() {
       }
     });
   } });
-  body.append(stalled, warn,
+  body.append(warn, stalled,
     h("div", { class: "actions" }, now), box,
     heading("settings_backups_list"), codeRead("common_list_locked", list, show),
     h("div", { "data-screen": "restore" }, heading("settings_restore_heading"), restoreSteps()));
