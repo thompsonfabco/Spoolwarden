@@ -29,7 +29,7 @@ class _Store:
 
 
 def test_the_revoke_command_deactivates_the_account_then_the_binding(monkeypatch, capsys):
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     fake, calls = _Store(), []
     monkeypatch.setattr(identity.store, "get", lambda name="service": fake)
     monkeypatch.setattr(identity.service_accounts, "_require_root", lambda what: None)

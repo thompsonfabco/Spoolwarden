@@ -19,7 +19,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     enterprise_seal.fast_scrypt(monkeypatch)
@@ -28,9 +28,8 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
     helper_client.set_transport(None)
 
 
-def test_revoked_token_says_token_invalid_and_a_role_refusal_does_not(spoolman_url):
-    sm = InventoryClient(spoolman_url)
-    sm.ensure_fields()
+def test_revoked_token_says_token_invalid_and_a_role_refusal_does_not():
+    sm = InventoryClient("http://127.0.0.1:9")    # never reached: both answers come before any inventory call
     pol = policy.load_policy()
     pol["toggles"]["rbac"] = True
     policy.save_policy(pol)

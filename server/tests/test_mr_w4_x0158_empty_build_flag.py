@@ -82,7 +82,7 @@ def test_a_heartbeat_with_the_class_shows_the_same_words(env):  # noqa: F811
 
 
 def test_status_prints_it_without_a_time(env, monkeypatch, capsys):  # noqa: F811
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     c = config.load()
     c["modules"] = {n: n in {"presets", "library"} for n in modules.MODULES}
     config.save(c)
