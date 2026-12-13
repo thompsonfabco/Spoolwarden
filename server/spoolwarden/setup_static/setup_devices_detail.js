@@ -218,8 +218,9 @@ function devHandoff(row) {
     if (snap.stage === "camera") {
       kids.push(h("p", { textContent: SW.t("station_phone_photo_count", { count: snap.photo_count, max: snap.max_photos }) }));
       if (snap.photo_count < snap.max_photos) {
-        const file = h("input", { type: "file", accept: "image/*", capture: "environment", "aria-label": SW.t("station_phone_photo") });
-        const add = button("station_phone_photo", "station-handoff-photo", () => upload(file.files[0]));
+        const file = SW.field({ type: "file", accept: "image/*", label: SW.t("station_phone_photo"),
+          attrs: { capture: "environment" } });
+        const add = button("station_phone_photo", "station-handoff-photo", () => upload(file._control.files[0]));
         kids.push(file, add);
       }
       if (snap.photo_count) kids.push(h("div", { class: "actions" },

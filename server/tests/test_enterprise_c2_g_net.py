@@ -204,7 +204,7 @@ def test_the_timer_run_says_nothing_when_nothing_changed(monkeypatch, capsys):
 # importlib, getattr) can open a connection.
 NET = ("socket", "ssl", "asyncio", "smtplib", "ftplib", "poplib", "imaplib", "telnetlib", "http.client",
        "urllib.request", "xmlrpc.client", "httpx", "requests", "aiohttp", "ldap3", "websockets", "paho", "selectors",
-       "urllib3", "anthropic", "mcp", "pywebpush", "uvicorn", "zeroconf")
+       "urllib3", "anthropic", "mcp", "pywebpush", "uvicorn", "zeroconf", "vosk")
 # Every third-party package spoolwarden imports, with what it is; a new one fails until it is placed here (the
 # network-capable ones are in NET as well, so they meet the rules below)
 THIRD_PARTY = {
@@ -217,6 +217,7 @@ THIRD_PARTY = {
     "ldap3": "network: LDAP, through egress.ldap_*",
     "lxml": "XML", "mcp": "network: the connector (web unit)", "mcp_types": "the connector's types", "nfc": "the NFC "
     "reader (USB)", "packaging": "version numbers", "paho": "network: printers' MQTT", "piper": "speech",
+    "vosk": "network-capable optional recognizer; used with explicit administrator-installed local model only",
     "psycopg": "PostgreSQL driver for the Enterprise store",
     "psycopg_pool": "PostgreSQL connection pool for the Enterprise store",
     "pydantic": "the connector's models", "pywebpush": "network: web push", "segno": "QR codes", "serial": "USB "
@@ -262,6 +263,7 @@ ENTERPRISE_PER_FILE = {
 # is Enterprise egress, whose filter refuses exactly what these need (Spoolman on 127.0.0.1, printers on the LAN).
 # Reviewed network uses outside the Enterprise egress wrapper, with their destination or purpose.
 OUTSIDE = {
+    "station/stt.py": "Vosk model path and optional package availability; explicit local model, no download mode",
     "operations_assurance.py": "opt-in Hub diagnostics for the configured inventory endpoint",
     "webhook_transport.py": "validated HTTPS webhook delivery to a public destination pinned after DNS resolution",
     "webhooks.py": "HTTPException classification for outbound webhook delivery",

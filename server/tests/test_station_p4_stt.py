@@ -115,3 +115,20 @@ def test_adapter_uses_only_explicit_local_model_and_pcm(monkeypatch, tmp_path):
     pcm = b"\x00\x01" * 4000
     assert stt.correction(pcm) == ("name", "ocean blue")
     assert b"".join(calls) == pcm
+
+def test_model_constructor_never_uses_name_or_language_download(monkeypatch, tmp_path):
+    import sys
+    from types import SimpleNamespace
+
+    calls = []
+    model = object()
+    def make_model(**kwargs):
+        calls.append(kwargs)
+        return model
+    monkeypatch.setitem(sys.modules, "vosk", SimpleNamespace(Model=make_model, SetLogLevel=lambda _: None))
+    stt._model.cache_clear()
+    try:
+        assert stt._model(tmp_path) is model
+        assert calls == [{"model_path": str(tmp_path)}]
+    finally:
+        stt._model.cache_clear()

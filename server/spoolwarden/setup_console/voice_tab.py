@@ -170,7 +170,7 @@ def play_test(cfg: dict, body) -> None:
     values = {k: v for k, v in check_values(body, cfg).items() if k != "speech"}
     if not station_url(cfg):
         if embedded_station_present():
-            raise VoiceError(409, "choose_station", _t("settings_voice_test_devices", "Select a station on the Devices page to test its speaker."))
+            raise VoiceError(409, "choose_station", _t("settings_voice_test_devices", "Select a Weigh Station on the Devices page to test its speaker."))
         raise VoiceError(409, "no_station", TEXT_VOICE_NO_STATION)
     try:
         status, code = station_client.voice_test(station_url(cfg), values)

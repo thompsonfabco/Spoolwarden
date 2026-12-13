@@ -412,7 +412,7 @@ def routes(page) -> list[tuple]:
         from ..station_p4 import Refused as P4Refused
         row = find(device_id)
         if row.get("transport") != "p4" or book is None:
-            raise Refused(404, "No such embedded station")
+            raise Refused(404, "No such embedded Weigh Station")
         values = voice_state.values(config.load())
         if not values["speech"] or not values["volume"]:
             raise Refused(409, "Speaking is switched off.", code="off")
@@ -427,12 +427,12 @@ def routes(page) -> list[tuple]:
             raise Refused(409, demo.NOT_IN_DEMO, code=demo.NOT_IN_DEMO_CODE)
         device_id = request.path_params["id"]
         result = await anyio.to_thread.run_sync(queue_test, device_id)
-        page.audit(request, f"Embedded station {device_id} voice test queued")
+        page.audit(request, f"Embedded Weigh Station {device_id} voice test queued")
         return result
 
     def embedded_device(device_id):
         if book is None or not any(d["id"] == device_id and d.get("transport") == "p4" for d in pairing.devices()):
-            raise Refused(404, "No such embedded station")
+            raise Refused(404, "No such embedded Weigh Station")
         return device_id
 
     async def handoff(request, body):
@@ -449,7 +449,7 @@ def routes(page) -> list[tuple]:
             value, job = await anyio.to_thread.run_sync(book.phone_command, device_id, command)
         except P4Refused as exc:
             raise Refused(exc.status, str(exc)) from None
-        page.audit(request, f"Embedded station {device_id} phone {command['action']}")
+        page.audit(request, f"Embedded Weigh Station {device_id} phone {command['action']}")
         return JobResponse(value, get_ctx(request), job) if job is not None else value
 
     async def handoff_photo(request, body):
@@ -478,7 +478,7 @@ def routes(page) -> list[tuple]:
             raise Refused(413, http_body.too_large_text()) from None
         except P4Refused as exc:
             raise Refused(exc.status, str(exc)) from None
-        page.audit(request, f"Embedded station {device_id} phone photo added")
+        page.audit(request, f"Embedded Weigh Station {device_id} phone photo added")
         return value
 
     return [("/devices", page.guard(listing), "GET"), ("/device/{id}", page.guard(one), "GET"),

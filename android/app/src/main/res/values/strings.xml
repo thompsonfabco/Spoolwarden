@@ -6309,6 +6309,27 @@
     <string name="settings_voice_test">Test</string>
     <string name="settings_voice_restarts">The Weigh Station restarts when the voice changes.</string>
     <string name="settings_voice_test_ok">Played on the Weigh Station.</string>
+    <string name="settings_voice_test_devices">Select a Weigh Station on the Devices page to test its speaker.</string>
+    <string name="settings_voice_test_queued">Voice test queued. Listen at the station.</string>
+    <string name="station_phone_continue">Continue intake</string>
+    <string name="station_phone_photo">Photo</string>
+    <string name="station_phone_remove">Remove last photo</string>
+    <string name="station_phone_recognize">Recognize label</string>
+    <string name="station_phone_field">Correction field</string>
+    <string name="station_phone_name">Name</string>
+    <string name="station_phone_vendor">Manufacturer</string>
+    <string name="station_phone_material">Material</string>
+    <string name="station_phone_tare">Tare (g)</string>
+    <string name="station_phone_value">Value</string>
+    <string name="station_phone_correct">Apply correction</string>
+    <string name="station_phone_retake">Retake photos</string>
+    <string name="station_phone_refresh">Refresh review</string>
+    <string name="station_phone_resume">Return to station</string>
+    <string name="station_phone_resumed">Continue on the station.</string>
+    <string name="station_phone_cancelled">Intake canceled.</string>
+    <!-- 1=count 2=max -->
+    <string name="station_phone_photo_count">Photos: %1$d / %2$s</string>
+    <string name="station_phone_photo_invalid">Select a readable photo within the upload limit.</string>
     <string name="settings_voice_test_no_answer">The Weigh Station did not answer.</string>
     <string name="settings_voice_test_busy">The Weigh Station is in use. Try again when it is idle.</string>
     <string name="settings_voice_test_off">Speaking is switched off.</string>

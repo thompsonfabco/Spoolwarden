@@ -330,10 +330,10 @@ class _FakePage:
     def audit(self, request, message: str):
         self.audits.append(message)
 
-    def guard(self, fn, write: bool = False):
+    def guard(self, fn, write: bool = False, raw: bool = False):
         async def endpoint(request):
-            raw = await request.body()
-            body = json.loads(raw) if write and raw else {}
+            data = await request.body()
+            body = {"code": request.headers.get("x-setup-code", "")} if raw else json.loads(data) if write and data else {}
             try:
                 return JSONResponse(await fn(request, body))
             except Refused as e:
