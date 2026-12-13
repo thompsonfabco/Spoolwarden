@@ -7,9 +7,12 @@ import logging
 import math
 import re
 import sys
+import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -689,11 +692,56 @@ def _verify_service_account_token(token: str, client_ip: str) -> tuple[dict | No
     return sa, principal
 
 
-def _emit_service_account_refused(client_ip: str, reason: str) -> None:
-    """The audit event of a refused `fka_` token: its internal reason code, never the token (RTA-X0176)."""
+REFUSAL_EVENT_GAP = 300.0   # s: at most one refused-`fka_` audit event per caller address and reason (sign-in IP window)
+REFUSAL_EVENT_KEYS = 128    # address-and-reason pairs remembered for that gap; while all are live, new ones write nothing
+_refusal_seen: OrderedDict = OrderedDict()  # (address, reason) -> [time of its last event, refusals held back since]
+_refusal_held = [0]         # refusals held back while the table was full, or of entries forgotten with a count
+_refusal_lock = threading.Lock()  # guards _refusal_seen and _refusal_held
+
+
+def _refusal_due(ip: str, reason: str) -> int | None:
+    """None when this refusal's audit event and log line are held back (counted for a later one), else how many were
+    held back to report with it: this pair's own since its last event, plus those held back while the table was full.
+    Unauthenticated input: one event per address and reason per REFUSAL_EVENT_GAP, in a table of at most
+    REFUSAL_EVENT_KEYS pairs, so a flood of refused tokens cannot grow the audit store (RTA-X0176)."""
+    now = time.monotonic()
+    key = (ip, reason)
+    with _refusal_lock:
+        entry = _refusal_seen.get(key)
+        if entry is not None and now - entry[0] < REFUSAL_EVENT_GAP:
+            entry[1] += 1
+            return None
+        if entry is None:
+            while len(_refusal_seen) >= REFUSAL_EVENT_KEYS:     # full: forget expired pairs, oldest event first
+                at, held = next(iter(_refusal_seen.values()))
+                if now - at < REFUSAL_EVENT_GAP:
+                    _refusal_held[0] += 1                       # every pair is live: no event for a new one
+                    return None
+                _refusal_seen.popitem(last=False)
+                _refusal_held[0] += held
+        own = entry[1] if entry is not None else 0
+        _refusal_seen[key] = [now, 0]
+        _refusal_seen.move_to_end(key)
+        held, _refusal_held[0] = own + _refusal_held[0], 0
+        return held
+
+
+def _peer_ip(client_ip: str) -> str:
+    """`client_ip` as a canonical address, or "" when it is none (one throttle entry for every unreadable caller)."""
     try:
-        event_sink.emit("auth.login_failed", {"type": "hub", "id": "service_account"},
-                        {"username": "", "method": "service_account", "ip": client_ip, "reason": reason})
+        return str(ipaddress.ip_address(str(client_ip or "").split("%", 1)[0]))
+    except ValueError:
+        return ""
+
+
+def _emit_service_account_refused(client_ip: str, reason: str, held: int = 0) -> None:
+    """The audit event of a refused `fka_` token: its internal reason code and how many refusals were held back
+    before it (`suppressed`), never the token (RTA-X0176)."""
+    data = {"username": "", "method": "service_account", "ip": client_ip, "reason": reason}
+    if held:
+        data["suppressed"] = held
+    try:
+        event_sink.emit("auth.login_failed", {"type": "hub", "id": "service_account"}, data)
     except Exception:  # noqa: BLE001 - the refusal stands without its event
         pass
 
@@ -1114,10 +1162,19 @@ async def _handle_service_account_auth(request: Request, fn, raw_tok: str, path:
     client_ip = await run_in_threadpool(SetupPage._effective_client_ip, request)
     sa, sa_principal, reason = await run_in_threadpool(_check_service_account_token, raw_tok, client_ip)
     if sa is None:
-        # RTA-X0176 (decision 3A): the cause goes to the log and the audit event only; every caller gets v0.8.2's answer
-        log_refused(request, f"an unknown or revoked service account token (reason: {reason})")
-        await run_in_threadpool(_emit_service_account_refused, client_ip, reason)
-        return _err(401, "unauthorized", "invalid or revoked service account token")
+        # RTA-X0176 (decision 3A): the cause goes to the log and the audit event only; every caller gets v0.8.2's answer.
+        # Throttled per address and reason; the event is written after the answer went out, so its cost shows in no
+        # answer's timing
+        refused = _err(401, "unauthorized", "invalid or revoked service account token")
+        event_ip = _peer_ip(client_ip)
+        held = _refusal_due(event_ip, reason)
+        if held is None:
+            log.debug("refused service account token from %s held back (reason: %s)", event_ip or "?", reason)
+            return refused
+        log_refused(request, f"an unknown or revoked service account token (reason: {reason}"
+                             + (f", {held} more held back" if held else "") + ")")
+        refused.background = BackgroundTask(run_in_threadpool, _emit_service_account_refused, event_ip, reason, held)
+        return refused
     sa_user = {**sa, "type": sa.get("type") or "service", "username": sa.get("name") or sa["id"]}
     denied_authz = await _check_custom_authz(sa_user, denied_status=403)
     if denied_authz is not None:
