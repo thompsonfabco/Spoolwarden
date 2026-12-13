@@ -216,7 +216,8 @@ def accepted(profiles_dir: Path) -> dict[str, dict[str, str]]:
         if key not in _told:
             _told.add(key)
             log.warning("profiles/updates.json is in an older format (accepted names without the accepted values); "
-                        "these acceptances are dropped, accept them again with 'profiles apply-updates': %s",
+                        "these acceptances are dropped, accept them again with "
+                        "'sudo spoolwarden presets accept-updates': %s",
                         "; ".join(f"{t}: {', '.join(v)}" for t, v in sorted(old.items()) if v))
     return {t: {n: h for n, h in acc[t].items() if isinstance(n, str) and isinstance(h, str)}
             if isinstance(acc.get(t), dict) else {} for t in TREES}

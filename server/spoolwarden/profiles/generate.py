@@ -504,7 +504,7 @@ def _build_line(line: Line, fs: list[dict], ids: list[int], *, printers, store: 
             continue
         problems.append(f"your preset {name} has filament_id {fid}; line keeps {line.filament_id}, "
                         "the generated preset is listed as an update (yours is never replaced unless you "
-                        "accept it: profiles apply-updates)")
+                        "accept it: sudo spoolwarden presets accept-updates)")
 
     rows = []
     gone = inapp.Deleted(snapshot=snap_names, live=seen_live, before=deleted_before, reset=reset)
