@@ -1,0 +1,31 @@
+"""MR-AT-ML-X0224: the Features drawer keeps the Hub's note that no Anthropic API key is set when the switch also takes
+another feature along (RTA-X0224). Turning on Order history takes Label Reader: Cloud with it; the page said the
+taken-along sentence in plain names and dropped every other note of the Hub's preview, the missing-key note included.
+Real Hub page and routes (the Hub's own preview answer); nothing is armed or applied."""
+from __future__ import annotations
+
+from test_hub_page_audit import hub_app  # noqa: F401
+from test_hub_presets_ui import T, hub  # noqa: F401
+from w2c01_lib import drive
+
+NOTE = "No Anthropic API key is set"  # the start of the Hub's missing-key note
+
+# the page script: presses Turn on of Order history (which needs Cloud) and reads the drawer
+DRIVE = """
+location.hash = "#features";
+await pageUp();
+const name = (n) => { const x = SW.t("features_name_" + n); return x !== "features_name_" + n ? x : S.modules.find((m) => m.name === n).title; };
+const mod = (n) => S.modules.find((m) => m.name === n);
+if (!mod("orders") || mod("orders").on || !mod("ai_intake") || mod("ai_intake").on) return { none: true };
+const row = await until(() => $('.coll--features .coll__item[data-key="orders"]'), "the Order history row");
+row.querySelector("button").click();
+const dlg = await until(() => { const d = $("dialog[open].dialog--drawer"); return d && d.querySelector('[data-action="confirm"]') && !/Reading what changes/.test(d.textContent) ? d : null; }, "the drawer's notes");
+return { text: dlg.textContent, feature: name("orders"), taken: name("ai_intake") };
+"""
+
+
+def test_the_missing_key_note_stays_when_cloud_is_taken_along(hub, tmp_path):
+    out = drive(hub, tmp_path, "mlx0224", DRIVE)
+    assert not out.get("none"), "the test Hub has Order history or Cloud on already"
+    assert T("features_note_on", feature=out["feature"], list=out["taken"]) in out["text"], "the taken-along sentence"
+    assert NOTE in out["text"], "the drawer dropped the Hub's missing-key note"

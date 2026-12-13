@@ -53,6 +53,8 @@ BROWSER_LANE = (
     "test_mr_at_w4l_x0168_demo_available.py",
     "test_mr_at_w4l_x0226_turn_off_kept.py",
     "test_mr_at_w4l_x0375_backups_stalled.py",
+    "test_mr_at_ml_x0224_key_note_kept.py",
+    "test_mr_at_ml_x0382_service_logs_reached.py",
     "test_mr_at_x0059_x0154_enterprise_error.py",
     "test_mr_at_x0075_forget_while_locked.py",
     "test_mr_at_x0096_x0367_saved_reports.py",
