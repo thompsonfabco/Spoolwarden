@@ -267,19 +267,28 @@ def _enterprise_egress(args, policy) -> int:
         return 0
     proxy = "" if getattr(args, "no_proxy", False) else getattr(args, "proxy", None)
     if proxy is not None:
-        pol = policy.load_policy(apply_break_glass=False)
-        before = copy.deepcopy(pol)
-        pol.setdefault("network", {})["egress_proxy"] = proxy
+        from ..enterprise.store import get as get_store
+        from ..enterprise.store.repos import policy as policy_repo
+        # the SIEM hears of the move first, outside the save's transaction (it records and may send now; the policy
+        # save lock is not held over that)
+        ahead = policy.load_policy(apply_break_glass=False)
+        planned = copy.deepcopy(ahead)
+        planned.setdefault("network", {})["egress_proxy"] = proxy
         try:
             from ..enterprise import siem
-            siem.notice_delivery_change(before, policy._normalize_policy(pol))
+            siem.notice_delivery_change(ahead, policy._normalize_policy(planned))
         except policy.PolicyError:
             pass
         try:
-            saved = policy.save_policy(pol)
+            with get_store("helper").write.helper() as tx:
+                policy_repo.lock_saves(tx)       # before the read this save builds on (RTA-X0009)
+                pol = policy.load_policy(tx=tx, apply_break_glass=False)
+                pol.setdefault("network", {})["egress_proxy"] = proxy
+                saved = policy.save_policy(pol, tx=tx)
         except policy.PolicyError as e:
             _err_line(f"{e}; nothing was changed")
             return 1
+        policy.remember_network_policy(saved)
         _enterprise_audit("enterprise.policy_changed", {"setting": "egress_proxy", "state": "set" if saved["network"]["egress_proxy"] else "cleared"})
     try:
         changed = apply.refresh_enterprise_egress()
