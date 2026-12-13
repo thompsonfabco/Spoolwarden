@@ -1086,6 +1086,9 @@ class SetupPage:
                 "code": "server_module",
             }
         chosen, notes = modules.toggle(on, name)
+        if "ai_intake" in chosen - on and not _present("anthropic_key"):   # RTA-X0224: warned, not refused
+            notes = [*notes, "No Anthropic API key is set: Cloud reads no labels until you set one in Settings, "
+                             "Label Reader."]
         conflict = hubport.remote_conflict(cfg) if name == "remote" and name in chosen else None
         if conflict:
             return {"name": name, "on": False, "notes": [], "after": sorted(on), "needs": [], "refused": conflict, "code": "remote_443"}
