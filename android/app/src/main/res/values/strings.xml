@@ -7604,6 +7604,7 @@
     <string name="ent_toggle_mtls_enabled_hint">Verify client certificates against the trusted CA.</string>
     <string name="ent_policy_title">Sessions &amp; Password Policy</string>
     <string name="ent_policy_changed">Someone else saved the Enterprise policy since this page was opened. Nothing was saved: the form now shows the policy as it is. Make your change again.</string>
+    <string name="ent_policy_changed_after_save">Your change was saved, but someone else changed the Enterprise policy right after it. The form now shows the policy as it is; check it before you save again.</string>
     <string name="ent_policy_saved">Policy settings saved.</string>
     <!-- 1=min -->
     <string name="ent_policy_error_int">Enter a whole number of at least %1$s.</string>

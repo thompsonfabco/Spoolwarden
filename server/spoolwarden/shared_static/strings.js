@@ -5653,6 +5653,7 @@ window.SW_TEXT = Object.freeze({
   "ent_toggle_mtls_enabled_hint": "Verify client certificates against the trusted CA.",
   "ent_policy_title": "Sessions & Password Policy",
   "ent_policy_changed": "Someone else saved the Enterprise policy since this page was opened. Nothing was saved: the form now shows the policy as it is. Make your change again.",
+  "ent_policy_changed_after_save": "Your change was saved, but someone else changed the Enterprise policy right after it. The form now shows the policy as it is; check it before you save again.",
   "ent_policy_saved": "Policy settings saved.",
   "ent_policy_error_int": "Enter a whole number of at least {min}.",
   "ent_pol_client_abs_s": "Client session lifetime (seconds)",

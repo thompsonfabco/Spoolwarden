@@ -6084,6 +6084,7 @@
   "ent_toggle_mtls_enabled_hint": "Client-Zertifikate gegen die vertrauenswürdige CA prüfen.",
   "ent_policy_title": "Sitzungs- & Passwortrichtlinie",
   "ent_policy_changed": "Jemand anderes hat die Enterprise-Richtlinie gespeichert, seit diese Seite geöffnet wurde. Es wurde nichts gespeichert: Das Formular zeigt jetzt die aktuelle Richtlinie. Nehmen Sie Ihre Änderung erneut vor.",
+  "ent_policy_changed_after_save": "Ihre Änderung wurde gespeichert, aber jemand anderes hat die Enterprise-Richtlinie direkt danach geändert. Das Formular zeigt jetzt die aktuelle Richtlinie; prüfen Sie sie, bevor Sie erneut speichern.",
   "ent_policy_saved": "Richtlinieneinstellungen gespeichert.",
   "ent_policy_error_int": "Geben Sie eine ganze Zahl von mindestens {min} ein.",
   "ent_pol_client_abs_s": "Client-Sitzungsdauer (Sekunden)",
