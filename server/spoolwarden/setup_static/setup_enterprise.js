@@ -184,14 +184,31 @@ function entOverviewPanel(data, out) {
       allow_passwordless: !!waAllowPasswordless._control.checked,
       device_bound_roles: waDeviceBoundRoles._control.value.split(",").map((s) => s.trim()).filter(Boolean),
     } });
+  // the policy version this form shows (X0009): sent with each save so a save made elsewhere in between is refused, not
+  // overwritten; a Hub that sends none is saved as before. After a save the version is read again from the overview,
+  // never taken from the save's reply: other saves (SIEM, the CLI, the Hub itself) change it too
+  const versionOf = (d) => (d && Number.isInteger(d.policy_version) ? d.policy_version : null);
+  let policyVersion = versionOf(data);
+  const versioned = (body) => (policyVersion === null ? body : { ...body, policy_version: policyVersion });
+  const saved = async () => { if (policyVersion !== null) policyVersion = versionOf(await api("enterprise/overview").catch(() => null)); };
+  // another save came first: the form is read again and shows the policy as it is now, and the card says why
+  const reloadChanged = async (targetBox) => {
+    const fresh = await api("enterprise/overview");
+    if (!out.isConnected) return;
+    entOverviewPanel(fresh, out);
+    say(targetBox, SW.t("ent_policy_changed"), false);
+  };
+  const changedElsewhere = (e) => e && e.status === 409 && e.data && e.data.code === "policy_changed";
   const saveEnterprisePolicy = (targetBox, okKey) => needCode(async () => {
     working(targetBox, SW.t("common_saving"));
     const body = { toggles: collectToggles(), policy: collectPolicy(), code: theCode() };
     try {
-      await api("enterprise/toggles", body);
+      await api("enterprise/toggles", versioned(body));
+      await saved();
       say(targetBox, SW.t(okKey), true);
     } catch (e) {
       if (e && e.locked) { SW.result(targetBox, null); throw e; }
+      if (changedElsewhere(e)) { await reloadChanged(targetBox); return; }
       if (e && e.status === 409 && e.data && e.data.code === "webauthn_rp_id_in_use") {
         SW.result(targetBox, null);
         const confirmed = await SW.ask({
@@ -203,10 +220,12 @@ function entOverviewPanel(data, out) {
         if (!confirmed) return;
         working(targetBox, SW.t("common_saving"));
         try {
-          await api("enterprise/toggles", { ...body, retire_passkeys: true });
+          await api("enterprise/toggles", versioned({ ...body, retire_passkeys: true }));
+          await saved();
           say(targetBox, SW.t(okKey), true);
         } catch (e2) {
           if (e2 && e2.locked) { SW.result(targetBox, null); throw e2; }
+          if (changedElsewhere(e2)) { await reloadChanged(targetBox); return; }
           say(targetBox, e2.message, false);
         }
         return;
