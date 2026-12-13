@@ -36,7 +36,8 @@ const addr = await until(() => $('input[name="local_intake.url"]'), "the reader 
 typeInto(addr, %s);
 $('[data-action="test-reader"]').click();
 const trust = await until(() => $('[data-action="trust-reader-cert"]'), "the Trust button");
-const r = { text: $("main").textContent.includes(%s), main: $("main").textContent };
+const said = !!(await maybe(() => $("main").textContent.includes(%s), 300));   // the text may follow the button
+const r = { text: said, main: $("main").textContent };
 trust.click();
 const ok = await until(() => $('dialog[open] [data-action="confirm"]'), "the trust dialog");
 ok.click();
