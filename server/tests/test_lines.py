@@ -620,3 +620,45 @@ def test_text_problem(value, problem):
 
 def test_text_problem_at_allowed_when_asked():
     assert lines.text_problem("a@b", at_ok=True) is None
+
+
+def test_station_profile_line_retry_preserves_owner_parent_and_current_product(lib):
+    from spoolwarden.station_effects import _reconcile_profile_line
+    from spoolwarden.station_p4 import Refused
+
+    filament = _fil(41, "PLA Matte Blue", vendor="Acme", line="PLA Matte")
+    item = {"vendor": "Acme", "name": "PLA Matte Blue", "material": "PLA",
+            "line": "PLA Matte", "bambu_parent": "Station parent"}
+    row = {"payload": {"filament_id": 41, "item": item}}
+
+    class Client:
+        def get(self, path):
+            assert path == "filament/41"
+            return filament
+
+    client = Client()
+    lid = lines.line_id_for("Acme", "PLA Matte")
+    _reconcile_profile_line(client, row, lib, None)
+    original = lines.load()[lid]
+    assert original.filaments == [41]
+    assert (original.bambu_parent, original.parent_source) == ("Station parent", "user")
+    _reconcile_profile_line(client, row, lib, None)
+    assert lines.load()[lid] == original
+
+    lines.set_parent_saved(lid, "Owner parent")
+    owner = lines.load()[lid]
+    with pytest.raises(Refused):
+        _reconcile_profile_line(client, row, lib, None)
+    assert lines.load()[lid] == owner
+
+    filament["extra"]["line"] = json.dumps("New owner line")
+    with pytest.raises(Refused):
+        _reconcile_profile_line(client, row, lib, None)
+    assert lines.load()[lid] == owner
+    assert lines.line_id_for("Acme", "New owner line") not in lines.load()
+
+    # A malformed effect must not interrupt delivery of other effects or save a partial line.
+    item["line"] = 3
+    with pytest.raises(Refused):
+        _reconcile_profile_line(client, row, lib, None)
+    assert lines.load()[lid] == owner

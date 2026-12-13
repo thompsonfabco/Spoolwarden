@@ -88,6 +88,7 @@ def queue_profile_rebuilds(client):
             log.warning("Station profile requests remain pending: %s", type(exc).__name__)
             return 0
 
+
 def _reconcile_profile_line(client, row, lib, system):
     from .profiles import lines
 
@@ -100,10 +101,10 @@ def _reconcile_profile_line(client, row, lib, system):
     if (not isinstance(filament, dict) or filament.get("id") != fid or filament.get("archived")
             or not isinstance(filament.get("vendor"), dict)):
         raise Refused(409, "Station filament unavailable")
-    parent = item.get("bambu_parent")
-    if parent is not None and lines.text_problem(parent):
-        raise Refused(503, "Invalid station profile parent")
-    parent = (parent or "").strip()
+    for field in ("line", "bambu_parent"):
+        if item.get(field) is not None and lines.text_problem(item[field]):
+            raise Refused(503, "Invalid station profile evidence")
+    parent = (item.get("bambu_parent") or "").strip()
     # The builder owns grouping. Do not wait for its line lock while holding
     # the inventory generation lease.
     with lines.locked(wait=False):
@@ -116,9 +117,11 @@ def _reconcile_profile_line(client, row, lib, system):
             wanted = (item.get("line") or "").strip() or lines.product_of(
                 {"name": item["name"], "vendor": {"name": item["vendor"]}, "extra": {}}, lib) or item["material"]
             line = saved[lid]
+            current = (filament["vendor"].get("name"), filament.get("name"), filament.get("material"))
+            intended = (item["vendor"], item["name"], item["material"])
             if (lines.line_id_for(item["vendor"], wanted) != lid
-                    or filament["vendor"].get("name") != item["vendor"]
-                    or filament.get("name") != item["name"] or filament.get("material") != item["material"]):
+                    or any(not isinstance(have, str) or have.strip().casefold() != want.strip().casefold()
+                           for have, want in zip(current, intended))):
                 raise Refused(409, "Station product line changed")
             if line.parent_source == "user" and line.bambu_parent != parent:
                 raise Refused(409, "Station parent conflicts with a current owner choice")
