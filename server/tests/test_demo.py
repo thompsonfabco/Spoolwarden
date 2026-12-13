@@ -115,6 +115,8 @@ def test_start_makes_the_folder_and_nothing_else(env):
     assert demo.is_on() and demo.state() == {"demo": True}
     assert sorted(p.name for p in (env / "state").iterdir()) == sorted(before + ["demo"])
     assert {p.name for p in (env / "state" / "demo").iterdir()} == {"demo.xml", "inventory.xml", "usage.xml"}
+    if os.name == "posix":
+        assert (demo.folder() / demo.MARKER).stat().st_mode & 0o777 == 0o644
     assert demo.started() is not None
     assert on() == {"demo": True}                      # already on: a plain yes
 

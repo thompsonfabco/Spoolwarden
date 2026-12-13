@@ -13,10 +13,14 @@
 # testenv.ps1 -Only server
 # Every parallel run hands out tests with --dist=worksteal, as testenv.sh does: an idle worker takes queued tests from a busy one.
 # -PytestArgs go to every pytest run after the recipe's own, separated by commas as -Only is (-PytestArgs "-k,test_x"). Every run
-# passes --durations=60 first, so its 60 slowest test phases are listed; a --durations of your own comes later and wins. Each run
+# passes --durations=60 first, so its 60 slowest test phases are listed; a --durations of your own comes later and wins.
+# The recipe owns --basetemp and --junitxml; select the roots with the environment settings below. Each run
 # writes a junit XML (<suite>.xml, server-audit.xml) to SPOOLWARDEN_TESTENV_RESULTS, by default results\ in the run folder under
-# %LOCALAPPDATA%\filament-kit, which is kept when the rest of the run folder goes; the summary's last line names it. Each run
+# %LOCALAPPDATA%\filament-kit, separate from the scratch directory. Relative result paths are relative to the invocation
+# directory. Use a fresh explicit results folder for each run; existing XML and concurrent writers are refused. Each run
 # prints its clock time at start and at end.
+# SPOOLWARDEN_TEST_ROOT takes an existing scratch folder or "off" for the cache. Otherwise use SPOOLWARDEN_TEST_RAMDIR,
+# then a trusted Dev Drive at T:\fk when confirmed. Scratch allocation failures fall back to the cache.
 # Enterprise PostgreSQL store tests skip on Windows unless SPOOLWARDEN_PG_BIN (or the old FK_PG_BIN) points to a local PostgreSQL 16-18 bin folder.
 #
 # It reuses a venv under %LOCALAPPDATA%\filament-kit while server\pyproject.toml, pc-sync\pyproject.toml and the Python version
@@ -29,7 +33,7 @@ param(
 )
 # The harness's settings were renamed; a runner or runbook that still sets an old name would get the defaults silently.
 $OldPrefix = 'FK'                           # the prefix the harness settings had before the rename
-Get-ChildItem Env: | Where-Object { $_.Name -match "^$($OldPrefix)_(TESTENV_|TEST_RAMDIR$|TEST_VENV$|SUITE_TIMEOUT$|PG_CLONE_|E2E_)" } | ForEach-Object {
+Get-ChildItem Env: | Where-Object { $_.Name -match "^$($OldPrefix)_(TESTENV_|TEST_RAMDIR$|TEST_ROOT$|TEST_VENV$|SUITE_TIMEOUT$|PG_CLONE_|E2E_)" } | ForEach-Object {
     Write-Warning "$($_.Name) is an old name and is ignored; set SPOOLWARDEN_$($_.Name.Substring($OldPrefix.Length + 1)) instead"
 }
 
@@ -38,6 +42,17 @@ $ErrorActionPreference = "Stop"
 $Only = @($Only | ForEach-Object { $_ -split "," })
 $PytestArgs = @($PytestArgs | ForEach-Object { $_ -split "," } | Where-Object { $_ -ne "" })
 $root = Split-Path -Parent $PSScriptRoot
+# The suite name also becomes a directory and report filename; it must not escape either root.
+if (-not $Only.Count) { throw "At least one test suite is required" }
+foreach ($suite in $Only) {
+    if ($suite -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]*$' -or -not (Test-Path -LiteralPath (Join-Path $root $suite) -PathType Container)) {
+        throw "Unknown test suite: $suite"
+    }
+}
+if (@($Only | Group-Object).Count -ne $Only.Count) { throw "Duplicate test suites are not supported" }
+if ($PytestArgs -match '^(--basetemp|--junit-?xml)(=|$)' -or $PytestArgs -contains '--') {
+    throw "Use SPOOLWARDEN_TEST_ROOT and SPOOLWARDEN_TESTENV_RESULTS, not pytest's scratch/report options"
+}
 $cache = Join-Path $env:LOCALAPPDATA "filament-kit"
 New-Item -ItemType Directory -Force $cache | Out-Null
 
@@ -45,43 +60,70 @@ $python = @(if (Get-Command py -ErrorAction SilentlyContinue) { @("py", "-3") } 
 $pyExe = $python[0]
 $pyArgs = @($python | Select-Object -Skip 1)
 $version = & $pyExe @pyArgs --version
+if ($LASTEXITCODE -ne 0 -or $version -notmatch '^Python 3\.') { throw "Could not run Python 3: $pyExe" }
 $text = (Get-Content -Raw (Join-Path $root "server\pyproject.toml")) + (Get-Content -Raw (Join-Path $root "server\spoolwarden\enterprise-requirements.txt")) + (Get-Content -Raw (Join-Path $root "pc-sync\pyproject.toml")) + $version
 $sha = [System.Security.Cryptography.SHA256]::Create()
 $hash = -join ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($text)) | Select-Object -First 8 | ForEach-Object { $_.ToString("x2") })
 $venv = Join-Path $cache "venv-$hash"
 $env:PIP_CACHE_DIR = Join-Path $cache "pip"
 
-if (-not (Test-Path (Join-Path $venv ".done"))) {
-    # One build per venv at a time: a second run waits here, then finds .done and skips. The venv is built where it stays
-    # (a venv holds its own path in its scripts, so it cannot be built elsewhere and renamed).
-    $lock = New-Object System.Threading.Mutex($false, "Global\spoolwarden-testenv-$hash")
-    $held = $false
+# All processes sharing this cache use the same on-disk lock, including across login sessions.
+# Hold it only while checking/building the venv; the suite itself runs without the lock.
+$lockPath = "$venv.lock"
+$lock = $null
+$deadline = [DateTime]::UtcNow.AddMinutes(15)
+while (-not $lock) {
     try {
-        try { $held = $lock.WaitOne() } catch [System.Threading.AbandonedMutexException] { $held = $true }     # the last holder died: take over
-        if (-not (Test-Path (Join-Path $venv ".done"))) {
-            Write-Host "==> building the test venv ($venv)"
-            if (Test-Path $venv) { Remove-Item -Recurse -Force $venv }
-            # from a copy: pip leaves build\ in what it builds
-            $src = Join-Path $cache ("src-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
-            New-Item -ItemType Directory $src | Out-Null
-            Copy-Item -Recurse (Join-Path $root "server") $src
-            Copy-Item -Recurse (Join-Path $root "pc-sync") $src
-            & $pyExe @pyArgs -m venv $venv
-            # the enterprise extra first, from the hashed file `modules apply` installs: the SAML and LDAP tests need it
-            & (Join-Path $venv "Scripts\python.exe") -m pip install -q --require-hashes --only-binary :all: -r "$src\server\spoolwarden\enterprise-requirements.txt"
-            $built = $LASTEXITCODE
-            if ($built -eq 0) {
-                & (Join-Path $venv "Scripts\python.exe") -m pip install -q "$src\server[test,web,enterprise]" "$src\pc-sync[test]"
-                $built = $LASTEXITCODE
-            }
-            Remove-Item -Recurse -Force $src
-            if ($built -ne 0) { Write-Error "could not build the test venv" }
-            New-Item -ItemType File (Join-Path $venv ".done") | Out-Null
-        }
-    } finally {
-        if ($held) { $lock.ReleaseMutex() }
-        $lock.Dispose()
+        $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    } catch {
+        $reason = $_.Exception.GetBaseException()
+        # Retry only Win32 sharing/lock violations, not permission, disk or other I/O errors.
+        if ($reason -isnot [IO.IOException] -or ($reason.HResult -band 0xffff) -notin @(32, 33)) { throw }
+        if ([DateTime]::UtcNow -ge $deadline) { throw "Timed out waiting for test venv lock: $lockPath" }
+        Start-Sleep -Milliseconds 250
     }
+}
+try {
+    if (-not (Test-Path -LiteralPath (Join-Path $venv '.done') -PathType Leaf)) {
+        # Released launchers use only this named mutex. Coordinate with them on a cold cache,
+        # then recheck the marker in case a released launcher finished while we waited.
+        $mutex = New-Object System.Threading.Mutex($false, "Global\spoolwarden-testenv-$hash")
+        $held = $false
+        try {
+            $remaining = $deadline - [DateTime]::UtcNow
+            if ($remaining -gt [TimeSpan]::Zero) {
+                try { $held = $mutex.WaitOne($remaining) }
+                catch [System.Threading.AbandonedMutexException] { $held = $true }
+            }
+            if (-not $held) { throw "Timed out waiting for the test venv mutex: $venv" }
+            if (-not (Test-Path -LiteralPath (Join-Path $venv '.done') -PathType Leaf)) {
+                Write-Host "==> building the test venv ($venv)"
+                if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+                # from a copy: pip leaves build\ in what it builds
+                $src = Join-Path $cache ("src-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+                New-Item -ItemType Directory -Path $src | Out-Null
+                try {
+                    Copy-Item -Recurse -LiteralPath (Join-Path $root "server") -Destination $src
+                    Copy-Item -Recurse -LiteralPath (Join-Path $root "pc-sync") -Destination $src
+                    & $pyExe @pyArgs -m venv $venv
+                    if ($LASTEXITCODE -ne 0) { throw "Could not create the test venv" }
+                    # The SAML and LDAP tests need the hashed enterprise extra.
+                    & (Join-Path $venv "Scripts\python.exe") -m pip install -q --require-hashes --only-binary :all: -r "$src\server\spoolwarden\enterprise-requirements.txt"
+                    if ($LASTEXITCODE -ne 0) { throw "Could not install the enterprise test requirements" }
+                    & (Join-Path $venv "Scripts\python.exe") -m pip install -q "$src\server[test,web,enterprise]" "$src\pc-sync[test]"
+                    if ($LASTEXITCODE -ne 0) { throw "Could not install the test packages" }
+                } finally {
+                    Remove-Item -LiteralPath $src -Recurse -Force
+                }
+                New-Item -ItemType File -Path (Join-Path $venv '.done') | Out-Null
+            }
+        } finally {
+            if ($held) { $mutex.ReleaseMutex() }
+            $mutex.Dispose()
+        }
+    }
+} finally {
+    $lock.Dispose()
 }
 
 # Tests that run a shell script need Git's bash. A plain `bash` on Windows can be WSL's, which can't read these paths.
@@ -102,26 +144,36 @@ if ($pgBinRaw) {
 $env:PYTHONPATH = (Join-Path $root "server") + ";" + (Join-Path $root "pc-sync") + ";" + (Join-Path $root "tools\testenv_plugin")
 $env:PYTHONDONTWRITEBYTECODE = "1"
 $py = Join-Path $venv "Scripts\python.exe"
-$runName = "run-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
+# The CLI groups unbroken 32-digit hex tokens for display. Keep scratch paths literal in diagnostics.
+$runName = "run-" + [guid]::NewGuid().ToString("D")
 $keep = Join-Path $cache $runName
-New-Item -ItemType Directory $keep | Out-Null
-$run = $keep
-# SPOOLWARDEN_TEST_RAMDIR names a RAM disk of the test box's own (for example R:\): the run folder, every --basetemp and %TEMP%,
-# where sw_pg makes each worker's throwaway PostgreSQL cluster, then live in memory; the junit XML stays under $cache so it
-# outlives the run. Unset or missing: as before.
-if ($env:SPOOLWARDEN_TEST_RAMDIR) {
-    if (Test-Path -PathType Container $env:SPOOLWARDEN_TEST_RAMDIR) {
-        $run = Join-Path $env:SPOOLWARDEN_TEST_RAMDIR $runName
-        New-Item -ItemType Directory $run | Out-Null
-        $env:TEMP = Join-Path $run "temp"
-        $env:TMP = $env:TEMP
-        New-Item -ItemType Directory $env:TEMP | Out-Null
-    } else {
-        Write-Host "note: SPOOLWARDEN_TEST_RAMDIR=$($env:SPOOLWARDEN_TEST_RAMDIR) does not exist; the run stays in $cache"
+$workName = $runName -replace '^run-', 'work-'
+# Explicit root (including off) wins over RAMDIR; either setting disables auto-detection.
+# Missing or unwritable selected roots fall straight back to the cache, never to a lower-priority override.
+$devRoot = "T:\fk"
+$testRoot = if ($env:SPOOLWARDEN_TEST_ROOT) { $env:SPOOLWARDEN_TEST_ROOT } elseif ($env:SPOOLWARDEN_TEST_RAMDIR) { $env:SPOOLWARDEN_TEST_RAMDIR } else { "" }
+if (-not $testRoot) {
+    try {
+        $probe = & (Join-Path $env:SystemRoot "System32\fsutil.exe") devdrv query T: 2>$null
+        # Only opt in automatically when trust is positively established. Localized or unknown output uses the cache.
+        if ($LASTEXITCODE -eq 0 -and ($probe -match '^\s*This is a trusted developer volume\.?\s*$')) {
+            New-Item -ItemType Directory -Force -Path $devRoot | Out-Null
+            $item = Get-Item -LiteralPath $devRoot -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Automatic test root is a reparse point" }
+            $testRoot = $devRoot
+        } else {
+            Write-Host "note: trusted Dev Drive T: not confirmed; using the cache (set SPOOLWARDEN_TEST_ROOT to override)"
+        }
+    } catch {
+        Write-Warning "Dev Drive unavailable; using the cache: $_"
     }
 }
-$results = if ($env:SPOOLWARDEN_TESTENV_RESULTS) { $env:SPOOLWARDEN_TESTENV_RESULTS } else { Join-Path $keep "results" }
-New-Item -ItemType Directory -Force $results | Out-Null
+if (-not $testRoot -or $testRoot -eq 'off') { $testRoot = $cache }
+$run = $null
+$resultsLock = $null
+$oldTemp = $env:TEMP
+$oldTmp = $env:TMP
+$oldTmpDir = $env:TMPDIR  # Python checks TMPDIR before TEMP and TMP.
 $summary = @()
 $failed = $false
 # Invoke-Pytest NAME PYTEST-ARGS...: one pytest run, with its junit XML, the 60 slowest phases and its clock times; its exit code
@@ -130,35 +182,93 @@ function Invoke-Pytest {
     $runArgs = @($args | Select-Object -Skip 1)
     Write-Host ("==> {0} start {1:HH:mm:ss}" -f $name, (Get-Date))
     # Out-Host: pytest's lines go to the console as they come, not into the return value
-    & $py -m pytest -q -rfEs -p no:cacheprovider --durations=60 "--junitxml=$results\$name.xml" @runArgs @PytestArgs | Out-Host
+    & $py -m pytest -q -rfEs -p no:cacheprovider --durations=60 @runArgs @PytestArgs "--basetemp=$run\$name" "--junitxml=$results\$name.xml" | Out-Host
     $code = $LASTEXITCODE
     Write-Host ("==> {0} end {1:HH:mm:ss}, exit {2}" -f $name, (Get-Date), $code)
     return $code
 }
-foreach ($suite in $Only) {
-    Write-Host "`n==> $suite"
-    $started = Get-Date
-    Push-Location (Join-Path $root $suite)
+try {
+    # Resolve reports before changing location. Never remove any report directory in cleanup.
+    if ($env:SPOOLWARDEN_TESTENV_RESULTS) {
+        $provider = $null
+        $drive = $null
+        $results = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:SPOOLWARDEN_TESTENV_RESULTS, [ref]$provider, [ref]$drive)
+        if ($provider.Name -ne 'FileSystem') { throw "Results must be a filesystem directory" }
+        $results = [IO.Directory]::CreateDirectory($results).FullName
+        # The lock file stays: unlinking a lock pathname between holders is unsafe.
+        try {
+            $resultsLock = [IO.File]::Open((Join-Path $results '.testenv-results.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+        } catch {
+            throw "Cannot lock result directory '$results'; choose a writable, separate directory: $_"
+        }
+        # Never mistake XML from a prior invocation for evidence of this one.
+        if (Get-ChildItem -LiteralPath $results -Filter "*.xml" -File -Force) {
+            throw "Result directory already contains XML; choose a fresh directory: $results"
+        }
+    } else {
+        New-Item -ItemType Directory -Path $keep | Out-Null
+        $results = (New-Item -ItemType Directory -Path (Join-Path $keep 'results')).FullName
+    }
+    Write-Host "junit XML: $results"
+    # Only a successful creation confers ownership of a scratch directory. Leave shared roots in place.
+    foreach ($candidate in @($testRoot, $cache)) {
+        try {
+            $parent = Get-Item -LiteralPath $candidate -Force
+            if ($parent.PSProvider.Name -ne 'FileSystem' -or -not $parent.PSIsContainer) { throw "Not a filesystem directory" }
+            $run = (New-Item -ItemType Directory -Path (Join-Path $parent.FullName $workName)).FullName
+            New-Item -ItemType Directory -Path (Join-Path $run 'temp') | Out-Null
+            break
+        } catch {
+            # Do not delete a pre-existing directory if creation itself failed.
+            if ($run) {
+                [IO.Directory]::Delete($run, $true)
+                $run = $null
+            }
+            if ($candidate -eq $cache) { throw }
+            Write-Warning "Cannot use test root '$candidate'; falling back to '$cache': $_"
+        }
+    }
+    $env:TEMP = Join-Path $run 'temp'
+    $env:TMP = $env:TEMP
+    $env:TMPDIR = $env:TEMP
+    Write-Host "==> test root: $run"
+    foreach ($suite in $Only) {
+        Write-Host "`n==> $suite"
+        $started = Get-Date
+        Push-Location -LiteralPath (Join-Path $root $suite)
+        try {
+            if ($suite -eq "server") {
+                $rc = Invoke-Pytest $suite -p sw_pg -n $Workers --dist=worksteal -m "not browser_audit"
+                $audit = Invoke-Pytest "$suite-audit" -p sw_pg -n $AuditWorkers --dist=worksteal -m browser_audit
+                if ($audit -ne 0) { $rc = $audit }
+            } else {
+                $rc = Invoke-Pytest $suite -n $Workers --dist=worksteal
+            }
+        } finally {
+            Pop-Location
+        }
+        if ($rc -ne 0) { $failed = $true }
+        $word = if ($rc -eq 0) { "ok" } else { "FAIL" }
+        $summary += "{0,-5} {1,-8} {2,5}s" -f $word, $suite, [int]((Get-Date) - $started).TotalSeconds
+    }
+} finally {
+    $env:TEMP = $oldTemp
+    $env:TMP = $oldTmp
+    $env:TMPDIR = $oldTmpDir
     try {
-        if ($suite -eq "server") {
-            $rc = Invoke-Pytest $suite -p sw_pg -n $Workers --dist=worksteal -m "not browser_audit" "--basetemp=$run\$suite"
-            $audit = Invoke-Pytest "$suite-audit" -p sw_pg -n $AuditWorkers --dist=worksteal -m browser_audit "--basetemp=$run\$suite-audit"
-            if ($audit -ne 0) { $rc = $audit }
-        } else {
-            $rc = Invoke-Pytest $suite -n $Workers --dist=worksteal "--basetemp=$run\$suite"
+        if ($run) {
+            # .NET recursive deletion does not descend through directory junctions.
+            try { [IO.Directory]::Delete($run, $true) }
+            catch [IO.DirectoryNotFoundException] { Write-Verbose "Scratch already gone: $run" }
+            catch {
+                Write-Warning "Could not remove scratch '$run': $_"
+                $failed = $true
+            }
         }
     } finally {
-        Pop-Location
+        if ($resultsLock) { $resultsLock.Dispose() }
     }
-    if ($rc -ne 0) { $failed = $true }
-    $word = if ($rc -eq 0) { "ok" } else { "FAIL" }
-    $summary += "{0,-5} {1,-8} {2,5}s" -f $word, $suite, [int]((Get-Date) - $started).TotalSeconds
 }
-# the junit XML stays; the rest of the run folder goes
-if ($run -ne $keep) { Remove-Item -Recurse -Force $run -ErrorAction SilentlyContinue }
-$kept = Join-Path $keep "results"
-Get-ChildItem -Force $keep | Where-Object { $_.FullName -ne $kept } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-if (-not (Get-ChildItem -Force $keep)) { Remove-Item -Force $keep -ErrorAction SilentlyContinue }
 Write-Host "`n==> summary"
 $summary | ForEach-Object { Write-Host $_ }
 Write-Host "junit XML: $results"

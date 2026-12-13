@@ -1,0 +1,88 @@
+name: testenv-windows
+on:
+  # Explicit runs only. This persistent Windows host installs packages from the selected revision.
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  recipe:
+    runs-on: [self-hosted, Windows, X64, testbox-windows]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Windows PowerShell recipe regressions
+        shell: powershell
+        env:
+          SW_TESTENV_COLD_CACHE: "1"
+          RECIPE_EVIDENCE: ${{ runner.temp }}/testenv-windows-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP ("testenv-windows-" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $env:RECIPE_EVIDENCE | Out-Null
+          New-Item -ItemType Directory -Path $work | Out-Null
+          try {
+              python -m venv "$work\venv"
+              if ($LASTEXITCODE -ne 0) { throw "Could not build recipe test environment" }
+              $py = "$work\venv\Scripts\python.exe"
+              & $py -m pip install './pc-sync[test]'
+              if ($LASTEXITCODE -ne 0) { throw "Could not install recipe test requirements" }
+              & $py -m pytest -q -rfEs -o xfail_strict=true tests/test_testenv_windows.py "--basetemp=$work\pytest" "--junitxml=$env:RECIPE_EVIDENCE\windows-regressions.xml"
+              if ($LASTEXITCODE -ne 0) { throw "Windows recipe regression failed" }
+          } finally {
+              Remove-Item -LiteralPath $work -Recurse -Force
+          }
+      - name: Require executed Windows regressions
+        shell: python
+        env:
+          RECIPE_EVIDENCE: ${{ runner.temp }}/testenv-windows-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          report = Path(os.environ["RECIPE_EVIDENCE"]) / "windows-regressions.xml"
+          root = ET.parse(report).getroot()
+          cases = list(root.iter("testcase"))
+          identities = {(case.get("classname"), case.get("name")) for case in cases}
+          required = {
+              *(f"test_root_precedence_and_cleanup[{mode}]" for mode in ("explicit", "ram", "off", "missing", "file")),
+              *(f"test_harness_owns_destructive_and_report_paths[{arg}]"
+                for arg in ("--basetemp", "--junitxml", "--junit-xml")),
+              "test_auto_root_on_actual_windows_host",
+              "test_unwritable_selected_root_falls_back_without_acl_changes",
+              "test_failed_pytest_retains_relative_results",
+              "test_two_runs_share_scratch_parent_but_not_reports",
+              "test_explicit_report_dir_rejects_concurrent_writer",
+              "test_existing_xml_is_not_overwritten_or_reused",
+              "test_relative_scratch_root_is_resolved_before_suite_changes_directory",
+              "test_venv_lock_waits_and_releases_before_tests",
+              "test_concurrent_real_cold_cache_build",
+          }
+          missing = {("tests.test_testenv_windows", name) for name in required} - identities
+          if missing or len(identities) != len(cases):
+              raise SystemExit(f"Missing {sorted(missing)} or duplicate Windows regression results")
+          unsuccessful = [case.get("name") for case in cases
+                          if any(case.find(kind) is not None for kind in ("skipped", "failure", "error"))]
+          if unsuccessful:
+              raise SystemExit(f"Windows qualification did not pass: {unsuccessful}")
+          print(f"Windows qualification: {len(cases)} executed and passed")
+      - name: Retain Windows regression results
+        id: retain_results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: testenv-windows-results-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/testenv-windows-evidence-${{ github.run_id }}-${{ github.run_attempt }}/windows-regressions.xml
+          if-no-files-found: error
+      - name: Clean retained-result staging directory
+        if: ${{ always() && steps.retain_results.outcome == 'success' }}
+        shell: powershell
+        env:
+          RECIPE_EVIDENCE: ${{ runner.temp }}/testenv-windows-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          if (Test-Path -LiteralPath $env:RECIPE_EVIDENCE) {
+              Remove-Item -LiteralPath $env:RECIPE_EVIDENCE -Recurse -Force
+          }
