@@ -73,16 +73,27 @@ def _read_answer() -> dict | None:
     return d if isinstance(d, dict) else None
 
 
+def _forget_answer(shown: dict) -> None:
+    """Remove the answer just shown from the station's own folder, so the next start does not show it again; one the
+    root service replaced since it was read stays."""
+    if _read_answer() != shown:
+        return
+    try:
+        os.unlink(_ota_dir() / RESULT_FILE)
+    except OSError:
+        pass
+
+
 def _take_answer() -> None:
     """With _lock held: show the root service's answer to the update request this station waits on (a restart's
-    answer, or one older than the request, is not it)."""
+    answer, or one older than the request, is not it; a refusal names no action)."""
     global _answer_since
     if _answer_since is None:
         return
     a = _read_answer()
     at = a.get("finished_at") if a else None
-    if not a or a.get("action") != "update" or isinstance(at, bool) or not isinstance(at, (int, float)) \
-            or at < _answer_since:
+    if not a or a.get("action") not in ("update", None) or (a.get("action") is None and a.get("state") != "error") \
+            or isinstance(at, bool) or not isinstance(at, (int, float)) or at < _answer_since:
         return
     state, error = a.get("state"), None
     if state == "working":
@@ -103,6 +114,7 @@ def _take_answer() -> None:
     _status["error"] = error
     _status["last_result"] = "ok" if state == "done" else "error"
     _answer_since = None
+    _forget_answer(a)
 
 
 def status() -> dict:
@@ -234,8 +246,13 @@ def trigger_restart(runner=None) -> tuple[int, dict]:
                 "error": "ota_in_progress",
                 "message": "An update is already running.",
             }
+        # an update request still waits for the root helper: it restarts the station anyway, so it is kept
+        update_waits = _status["state"] == QUEUED and _answer_since is not None \
+            and (_ota_dir() / "request.xml").is_file()
 
     if runner is None and _is_unprivileged():     # only a request file for the root helper: answer what is true, and say a failure to write it
+        if update_waits:
+            return 202, {"ok": True, "queued": True, "restarting": False}
         try:
             _write_request("restart")
         except RuntimeError as e:
