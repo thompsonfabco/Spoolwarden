@@ -163,8 +163,21 @@ def unsafe_names_problem(line_id: str, names, app: str = "") -> str:
     first = sorted(names)[0]
     shown = first if len(first) <= 80 else first[:60] + "..." + first[-17:]
     what = f"{len(names)} {app + ' ' if app else ''}preset{'s' if len(names) != 1 else ''}"
-    return (f"{line_id}: {what} cannot be a file name on the PC, such as {shown!r} (check the vendor and line "
-            "name); skipped")
+    why = "; ".join(sorted({unsafe_why(n) for n in names}))     # the rule, which the shortened name may hide
+    return (f"{line_id}: {what} cannot be a file name on the PC ({why}), such as {shown!r} (check the vendor and "
+            "line name); skipped")
+
+
+def unsafe_why(name: str) -> str:
+    """Which rule of safe_name `name` breaks, in words (the first one found)."""
+    if len(name) + len(".json") > MAX_FILE_NAME:
+        return f"longer than {MAX_FILE_NAME} characters with .json"
+    bad = _BAD_CHARS.search(name)
+    if bad:
+        return f"a character the PC cannot use: {bad.group()!r}"
+    if not name or name.startswith(".") or name[0] == " " or name[-1] in " .":
+        return "starts with a dot or space, or ends with one"
+    return "a name Windows keeps for a device"
 
 
 def preset_name(line: Line, printer: str, nozzle: str) -> str:
