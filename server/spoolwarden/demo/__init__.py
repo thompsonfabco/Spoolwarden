@@ -202,6 +202,12 @@ def state() -> dict:
     return {"demo": is_on()}
 
 
+def available(on) -> bool:
+    """Whether `start()` can switch the demo on with the modules `on`: this version mounts it (`MOUNTABLE`) and
+    Enterprise is off (`DisabledInEnterprise`). The page's `demo_available`: no demo button where it would be refused."""
+    return bool(MOUNTABLE) and "enterprise" not in on
+
+
 def _now(now: datetime | None) -> str:
     return (now or datetime.now(timezone.utc)).astimezone().isoformat(timespec="seconds")
 

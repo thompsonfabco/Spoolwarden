@@ -1025,6 +1025,8 @@ class SetupPage:
             "apply": jobs.view(0, with_text=False),
             "backup": {"last": backup_last},
             "cloud_reads": {"used": cli._reads_today(), "limit": cfg["reads_per_day"]} if inventory_visible else {"used": 0, "limit": 0},
+            **demo.state(),
+            "demo_available": demo.available(on),
         }
 
     def _device_rows(self, cfg: dict) -> list[dict]:
