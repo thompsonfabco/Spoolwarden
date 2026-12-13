@@ -1376,19 +1376,35 @@ def _pc_waiting(device_id: str | None, meta: dict) -> dict | None:
             "app": hb.get("app") if hb.get("app") in HEARTBEAT_APPS else "Bambu Studio", "at": at}
 
 
+EMPTY_BUILD = "empty_build"  # the class of a current build with no preset at all (the PC sync's refusal code too)
+
 # The heartbeat outcome a failed run sends, and the words for it: the PC sends a class only, because its detail can hold a
 # path with the Bambu Studio user folder.
 PC_FAILURES = {"error_no_studio": "the PC sync can't find a Bambu Studio folder: open Bambu Studio once on that PC",
                "error_server": "the PC sync's last run was refused by this server: see its log on the PC",
-               "error_crash": "the PC sync's last run stopped on an error: see its log on the PC"}
+               "error_crash": "the PC sync's last run stopped on an error: see its log on the PC",
+               # RTA-X0158: the Hub's own class (the PC refuses such a build on every run); a PC may send it too
+               EMPTY_BUILD: "the current build has no presets, so the PC sync has nothing to install: add a "
+                            "printer or check the product lines (sudo spoolwarden presets status)"}
+
+
+def _empty_build() -> dict | None:
+    """{class, text, at} while the current build holds no preset for any slicer, else None."""
+    c = current()
+    if c is None or int(c.get("presets") or 0) or int(c.get("orca_presets") or 0):
+        return None
+    at = c.get("created")
+    return {"class": EMPTY_BUILD, "text": PC_FAILURES[EMPTY_BUILD],
+            "at": at if isinstance(at, (int, float)) and not isinstance(at, bool) else None}
 
 
 def _pc_failure(device_id: str | None) -> dict | None:
+    """The sync PC's own reported failure; else the Hub's flag for a current build with no preset (RTA-X0158)."""
     hb = _state_obj(_dir() / HEARTBEAT)
     text = PC_FAILURES.get(hb.get("outcome"))
     at = hb.get("at")
     if text is None or hb.get("device_id") != device_id or not isinstance(at, (int, float)) or isinstance(at, bool):
-        return None
+        return _empty_build()
     return {"class": hb["outcome"], "text": text, "at": at}
 
 
