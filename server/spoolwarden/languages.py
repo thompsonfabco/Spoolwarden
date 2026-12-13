@@ -32,6 +32,8 @@ STATE_VERSION = "1"
 STATE_MODE = 0o644
 PLURAL_FORMS = ("zero", "one", "two", "few", "many", "other")
 _LANG_CODE_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$")
+# the language packs of a source checkout (repository root strings/); absent where the program runs from the wheel
+_SOURCE_STRINGS = Path(__file__).resolve().parents[2] / "strings"
 
 _LOCK = locks.ProcessLock(lambda: config.paths().state / "languages.lock")
 
@@ -47,8 +49,15 @@ class LanguageError(Exception):
 
 
 def _strings_dir() -> Path:
+    """FK_STRINGS_DIR; else a source checkout's strings/ folder; else, on a Hub installed from the wheel (which has no
+    such folder), the copy install.sh puts in the program folder's resources (RTA-X0055)."""
     raw = env_for_old("FK_STRINGS_DIR") or os.environ.get("FK_STRINGS_DIR")
-    base = Path(raw) if raw else (Path(__file__).resolve().parents[2] / "strings")
+    if raw:
+        base = Path(raw)
+    elif (_SOURCE_STRINGS / "languages.xml").is_file():
+        base = _SOURCE_STRINGS
+    else:
+        base = config.paths().opt / "resources" / "strings"
     return base.resolve()
 
 
