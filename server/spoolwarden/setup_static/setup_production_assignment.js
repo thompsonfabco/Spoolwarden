@@ -3,6 +3,9 @@ import { api, h, hubText, S } from "./setup_core.js";
 import { later } from "./setup_regions.js";
 
 const SW = globalThis.SW; // The Hub's active theme, language and accessible status components.
+// RTA-X0028: the Hub refuses a publish of a draft older than an already published revision of the same rule with 409
+// stale_revision; a plain 409 conflict is told apart by its code and keeps its own handling
+const staleRule = (e) => !!(e && e.status === 409 && e.data && e.data.error === "stale_revision");
 const VALID_RULE_MODES = ["manual", "recommend", "shadow", "auto_assign"]; // Canonical Stage 4 rule modes.
 const DEFAULT_RULE_DEF = { // the typed rule definition a new draft starts from
   schema_version: 1,
@@ -274,7 +277,9 @@ export function renderAssignmentView(root, query) {
         SW.toast(SW.t(wantOn ? "prod_assign_auto_on" : "prod_assign_auto_off"), "ok");
       } catch (e) {
         toggle._control.checked = autoAssignOn;
-        SW.toast(hubText(e.message), "bad");
+        if (!staleRule(e)) { SW.toast(hubText(e.message), "bad"); return; }
+        SW.toast(SW.t("prod_rule_stale"), "bad");
+        try { await loadRules(); } catch (err) { SW.toast(hubText(err.message), "bad"); }
       }
     });
     shadowSlot.replaceChildren(
@@ -375,10 +380,16 @@ export function renderAssignmentView(root, query) {
             action: "publish-rule",
             run: async () => {
               if (!ofScope(r, scopeNow())) return;      // the scope changed under the row: the list is drawn again for it
-              await api(`production/rules/${encodeURIComponent(rid)}/publish`, {
-                expected_revision: Number(r.revision || 1),
-              });
-              SW.toast(SW.t("prod_rule_published"), "ok");
+              try {
+                await api(`production/rules/${encodeURIComponent(rid)}/publish`, {
+                  expected_revision: Number(r.revision || 1),
+                });
+                SW.toast(SW.t("prod_rule_published"), "ok");
+              } catch (e) {
+                if (e && e.locked) throw e;
+                if (!staleRule(e)) { SW.toast(hubText(e.message), "bad"); return; }
+                SW.toast(SW.t("prod_rule_stale"), "bad");      // nothing published: the list is read again below
+              }
               await loadRules();
             },
           }));
