@@ -21,6 +21,9 @@ window.__fake["GET /setup/api/enterprise/overview"] = () => ({ json: posted ? ov
 window.__fake["POST /setup/api/enterprise/toggles"] = () => (posted = true, "%SAVE%" === "stale"
   ? { status: 409, json: { error: "The Enterprise policy was changed since this form was opened. Reload it and make your change again; nothing was saved.", code: "policy_changed", field: "policy_version" } }
   : { json: { ok: true, ...(%V1% === null ? {} : { policy_version: 9 }) } });
+window.__fake["GET /setup/api/enterprise/activity"] = () => ({ json: { events: [] } });
+window.__fake["GET /setup/api/enterprise/siem"] = () => ({ json: { siem: { syslog_host: "", syslog_port: 6514, format: "json", retention_days: 0 } } });
+window.__fake["POST /setup/api/enterprise/siem"] = () => { posted = true; return { json: { ok: true } }; };   // the SIEM save stores policy too
 """
 
 # the page script: opens the overview, presses the policy card's Save %PRESSES% times, and reads back the saves, the reads,
@@ -41,6 +44,27 @@ for (let i = 0; i < %PRESSES%; i++) {
 }
 return { saves: calls("enterprise/toggles").filter((c) => c.key === "POST /setup/api/enterprise/toggles").map((c) => JSON.parse(c.body)),
   reads: calls("enterprise/overview").length - readsAtSave, sessions: card().querySelector("input[name=max_sessions_per_user]").value, text: card().innerText };
+"""
+
+# the page script: opens the overview, saves the SIEM settings on the Activity tab, comes back and saves the policy form
+VIA_SIEM = """
+location.hash = "#enterprise/overview";
+await pageUp();
+await unlockWithCode();
+const card = () => $$("section.card").find((s) => s.querySelector("h2")?.textContent.trim() === T("ent_policy_title") && s.querySelector("input[name=max_sessions_per_user]"));
+await until(card, "the policy card");
+const tab = (v) => { const r = $("input[name=ent-subtab][value=" + v + "]"); r.click(); r.dispatchEvent(new Event("change", { bubbles: true })); };
+tab("activity");
+const siemCard = await until(() => $$("section.card").find((s) => s.querySelector("input[name=syslog_host]")), "the SIEM card");
+btnIn(siemCard, T("common_save_changes")).click();
+await until(() => calls("enterprise/siem").some((c) => c.key === "POST /setup/api/enterprise/siem"), "the SIEM save");
+await sleep(800);
+tab("overview");
+await until(card, "the policy card again");
+await sleep(500);
+btnIn(card(), T("common_save_changes")).click();
+await until(() => calls("enterprise/toggles").length, "the policy save");
+return { saves: calls("enterprise/toggles").filter((c) => c.key === "POST /setup/api/enterprise/toggles").map((c) => JSON.parse(c.body)) };
 """
 
 
@@ -66,3 +90,10 @@ def test_after_a_save_the_next_save_sends_the_version_read_again(hub, tmp_path):
 def test_a_hub_without_versions_saves_as_before(hub, tmp_path):
     out = _run(hub, tmp_path, "w4lx0009old", "null", "null", "ok", 1)
     assert len(out["saves"]) == 1 and "policy_version" not in out["saves"][0], out["saves"]
+
+
+def test_a_siem_save_in_between_is_followed_by_the_version_read_again(hub, tmp_path):
+    # the SIEM save stores policy (lane srv-a contract): the policy form saved after it sends the version read after it
+    arm = ARM.replace("%V1%", "7").replace("%V2%", "8").replace("%SAVE%", "ok")
+    out = drive(hub + "#enterprise/overview", tmp_path, "w4lx0009siem", VIA_SIEM, arm)
+    assert [s.get("policy_version") for s in out["saves"]] == [8], out["saves"]
