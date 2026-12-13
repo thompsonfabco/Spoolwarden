@@ -26,7 +26,7 @@ window.SW_TEXT = Object.freeze({
   "prod_stale": "Stale",
   "prod_control_label": "{action}: job {job}, attempt {attempt}",
   "prod_control_names": "Job {job}, attempt {attempt}.",
-  "prod_control_changed": "The print of job {job}, attempt {attempt}, changed since this page showed it. Nothing was sent. Refresh and try again.",
+  "prod_control_changed": "The print of job {job}, attempt {attempt}, changed since this page showed it. Nothing was done. Refresh and try again.",
   "prod_control_old_hub": "This Hub is too old to pause, resume or cancel a print from this page. Nothing was sent. Update the Hub.",
   "prod_unsupported": "Unsupported",
   "prod_unknown": "Unknown",

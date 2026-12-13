@@ -25,7 +25,7 @@
   "prod_stale": "Veraltet",
   "prod_control_label": "{action}: Auftrag {job}, Versuch {attempt}",
   "prod_control_names": "Auftrag {job}, Versuch {attempt}.",
-  "prod_control_changed": "Der Druck von Auftrag {job}, Versuch {attempt}, hat sich geändert, seit diese Seite ihn angezeigt hat. Es wurde nichts gesendet. Laden Sie neu und versuchen Sie es noch einmal.",
+  "prod_control_changed": "Der Druck von Auftrag {job}, Versuch {attempt}, hat sich geändert, seit diese Seite ihn angezeigt hat. Es wurde nichts ausgeführt. Laden Sie neu und versuchen Sie es noch einmal.",
   "prod_control_old_hub": "Dieser Hub ist zu alt, um einen Druck von dieser Seite aus anzuhalten, fortzusetzen oder abzubrechen. Es wurde nichts gesendet. Aktualisieren Sie den Hub.",
   "prod_unsupported": "Nicht unterstützt",
   "prod_unknown": "Unbekannt",
