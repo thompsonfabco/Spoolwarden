@@ -1,6 +1,6 @@
 """MR-AT-X0028: the assignment page works on the rule of the scope that is selected, not on whichever published rule comes
 first (RTA-X0028). Two published rules in different scopes; the Auto-assign switch shows the mode of the selected scope's
-rule, and a change of it is sent for that rule's own logical id, owner, project_key and pool_id (rules_api.py POST /rules,
+rule, and a change of it is sent for that rule's own logical id, owner (the signed-in user's own rule), project_key and pool_id (rules_api.py POST /rules,
 assignment_rules.py _validate_scope). Real Hub page in a headless Chromium; the Hub's production routes are answered by the
 test (this Hub has no Enterprise database)."""
 from __future__ import annotations
@@ -21,12 +21,12 @@ window.S.enterprise = { user:{id:"admin-1", role:"administrator"}, permissions:{
   "production.assignment.manage":2, "production.rules.view":1, "production.rules.simulate":2, "production.rules.publish":2 } };
 const sent = [];
 const rawApi = window.api;
-const rule = (id, extra) => ({ rule_set_id:id, logical_id:"l-" + id, revision:3, owner_id:"owner-1", project_key:"", pool_id:null, name:"Rule " + id,
+const rule = (id, extra) => ({ rule_set_id:id, logical_id:"l-" + id, revision:3, owner_id:"admin-1", project_key:"", pool_id:null, name:"Rule " + id,
   status:"published", mode:"shadow", definition:{ schema_version:1, mode:"shadow" }, ...extra });
 window.api = async (path, opts) => {
   if (!path.startsWith("production/")) return rawApi(path, opts);
   if (path.startsWith("production/status")) return { state:"ENABLED", draining:false, capabilities:["assignment"], assignment_enabled:true };
-  if (path === "production/rules" && opts === undefined) return { outcome:"ok", items:[
+  if (path.split("?")[0] === "production/rules" && opts === undefined) return { outcome:"ok", items:[
     rule("11111111-1111-4111-8111-111111111111", {}),
     rule("22222222-2222-4222-8222-222222222222", { project_key:"proj-a", pool_id:"pool-1", mode:"auto_assign", definition:{ schema_version:1, mode:"auto_assign" } })] };
   sent.push([path, opts]);
@@ -57,5 +57,5 @@ def test_the_switch_and_its_save_use_the_rule_of_the_selected_scope(hub, tmp_pat
     (path, body), (publish, _) = out["sent"][0], out["sent"][1]
     assert path == "production/rules"
     assert (body["logical_id"], body["owner_id"], body["project_key"], body["pool_id"], body["mode"]) == (
-        "l-22222222-2222-4222-8222-222222222222", "owner-1", "proj-a", "pool-1", "shadow"), body
+        "l-22222222-2222-4222-8222-222222222222", "admin-1", "proj-a", "pool-1", "shadow"), body
     assert publish == "production/rules/33333333-3333-4333-8333-333333333333/publish"
