@@ -52,7 +52,10 @@ async def overview(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         }
     cfg = config.load()
     on = modules.enabled(cfg)
+    version = None
     try:
+        # the version first: a save between this read and the policy's makes the form's save refused, never missed
+        version = (await anyio.to_thread.run_sync(lambda: policy.public_policy(apply_break_glass=False))).version
         toggles = await anyio.to_thread.run_sync(lambda: policy.get_toggles(apply_break_glass=False))
         pol = copy.deepcopy(await anyio.to_thread.run_sync(lambda: policy.load_policy(apply_break_glass=False)))
         eff_toggles = await anyio.to_thread.run_sync(policy.get_toggles)
@@ -142,6 +145,7 @@ async def overview(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         "cert_summary": cert_summary,
         "rbac": _rbac_schema(),
         "database": database,
+        "policy_version": version,
     }
     if counts_locked:
         out["counts_locked"] = True
@@ -216,6 +220,11 @@ async def set_toggles(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         if not isinstance(body["retire_passkeys"], bool):
             raise Refused(400, "retire_passkeys must be true or false", field="retire_passkeys")
         req["retire_passkeys"] = body["retire_passkeys"]
+    if body.get("policy_version") is not None:
+        pv = body["policy_version"]
+        if not isinstance(pv, int) or isinstance(pv, bool) or pv < 0:
+            raise Refused(400, "policy_version must be a whole number of 0 or more", field="policy_version")
+        req["policy_version"] = pv
     req.update(sections_arg)
     before = await anyio.to_thread.run_sync(lambda: policy.load_policy(apply_break_glass=False))
     await _before_audit_change(before, req)
@@ -225,7 +234,8 @@ async def set_toggles(ctx: EnterpriseRouteCtx, request: Request, body: dict):
     ctx.emit("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
              {"setting": "policy", "state": "updated", "changes": siem.policy_changes(before, saved_pol) or None})
     ctx.page.audit(request, "enterprise policy updated")
-    return {"ok": True, "toggles": saved_pol.get("toggles", toggles or {}), "policy": saved_pol}
+    return {"ok": True, "toggles": saved_pol.get("toggles", toggles or {}), "policy": saved_pol,
+            "policy_version": r.get("policy_version")}
 
 
 async def network_get(ctx: EnterpriseRouteCtx, request: Request, body: dict):
