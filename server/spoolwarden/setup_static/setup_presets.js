@@ -155,8 +155,8 @@ function pcFailureLine(pc) {
   const f = pc && pc.failure;
   if (!f || typeof f.text !== "string" || !f.text) return null;
   const d = typeof f.at === "string" ? new Date(f.at) : null, ok = d && !Number.isNaN(d.getTime());
-  return h("p", { "data-pc-failure": String(f.class || "") }, SW.status("failed", { text: SW.t("presets_pc_failure", { text: f.text }) }),
-    ok ? [" ", h("time", { datetime: f.at, textContent: SW.t("presets_pc_failure_at", { when: d.toLocaleString() }) })] : null);
+  return h("p", { "data-pc-failure": String(f.class || "") }, SW.status("failed", { text: SW.t("presets_pc_problem", { text: f.text }) }),
+    ok ? [" ", h("time", { datetime: f.at, textContent: SW.t("presets_pc_problem_at", { when: d.toLocaleString() }) })] : null);
 }
 
 function buildCard(v) {
