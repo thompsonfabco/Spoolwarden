@@ -21,6 +21,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 from .. import config, hostlayout, logging_cfg
 from ..profiles import statexml
@@ -134,22 +135,32 @@ def _do(action: str) -> str | None:
 
 
 @contextmanager
-def _finishing():
-    """While the requested restart and the answer are done, a SIGTERM or SIGHUP (a stop, or one the restart itself
-    brings) no longer ends this run: each is done once, and systemd's kill after its stop timeout still ends it."""
-    def _later(signum, frame):
-        log.warning("station ota: signal %s while finishing; the restart and the answer are done first", signum)
+def _stops():
+    """A SIGTERM or SIGHUP (`systemctl stop`, the unit's time limit) at any point of the run: the first one while the
+    request is being done ends it with SystemExit, so the answer is still written and a requested restart still done;
+    any later one, and every one while the restart and the answer are done (`stopping.done`), is only logged, so each
+    is done once and nothing loops. systemd's kill after its stop timeout still ends a stuck run; SIGKILL cannot be
+    handled (ExecStopPost starts the units again then). The update's install puts its own handler in for its step and
+    this one back after it. The old handlers are put back at the end."""
+    stopping = SimpleNamespace(done=False)
+
+    def _stop(signum, frame):
+        if stopping.done:
+            log.warning("station ota: signal %s while finishing; the restart and the answer are done first", signum)
+            return
+        stopping.done = True
+        raise SystemExit(128 + signum)
     old = {}
     for name in ("SIGTERM", "SIGHUP"):
         sig = getattr(signal, name, None)       # no SIGHUP on Windows
         if sig is None:
             continue
         try:
-            old[sig] = signal.signal(sig, _later)
+            old[sig] = signal.signal(sig, _stop)
         except ValueError:              # not the main thread
             pass
     try:
-        yield
+        yield stopping
     finally:
         for sig, handler in old.items():
             signal.signal(sig, handler)
@@ -174,19 +185,23 @@ def main() -> int:
         log.error("station ota request not done: the folder could not be read (%s)", type(e).__name__)
         return 1
     action = req["action"]
-    write_result(folder, action, "working")
-    try:
-        why = _do(action)
-    except Exception as e:  # noqa: BLE001 - whatever the update raised is the answer, never a crash with no result
-        log.exception("station ota %s failed", action)
-        why = f"{type(e).__name__}: {e}"[:300]
-    except SystemExit as e:     # a stop (SIGTERM, SIGHUP, the unit's time limit) through the update's own handler
-        why = f"the {action} was stopped (exit {e.code})"
-    with _finishing():
+    with _stops() as stopping:
+        try:
+            try:
+                write_result(folder, action, "working")
+                why = _do(action)
+            except Exception as e:  # noqa: BLE001 - what the update raised is the answer, never a crash
+                log.exception("station ota %s failed", action)
+                why = f"{type(e).__name__}: {e}"[:300]
+            finally:
+                stopping.done = True        # from here a stop is only logged
+        except SystemExit as e:     # a stop, through this handler or the install's own
+            stopping.done = True
+            why = f"the {action} was stopped (exit {e.code})"
         if req.get("restart_after"):    # before the answer: a station the install restarted meanwhile reads "working"
             try:
                 restart_why = _do("restart")
-            except (Exception, SystemExit) as e:  # noqa: BLE001 - the answer says it, never a crash
+            except Exception as e:  # noqa: BLE001 - the answer says it, never a crash
                 restart_why = f"{type(e).__name__}: {e}"
             if restart_why is not None:
                 log.error("station ota restart after the %s failed: %s", action, restart_why)
@@ -198,6 +213,7 @@ def main() -> int:
             log.info("station ota %s done", action)
             write_result(folder, action, "done")
     return 0 if why is None else 1
+
 
 if __name__ == "__main__":
     sys.exit(main())
