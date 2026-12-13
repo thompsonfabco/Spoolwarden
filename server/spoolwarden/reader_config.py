@@ -208,6 +208,8 @@ def _write_all(p: Path, rows: dict[str, dict]) -> None:
             os.fsync(fh.fileno())
             if hasattr(os, "fchmod"):
                 os.fchmod(fh.fileno(), 0o600)
+        from . import pairing
+        pairing.give_to_state_owner(tmp)        # run as root (a CLI command): still the Hub's file, not root's
         os.replace(tmp, p)
     except OSError as e:
         if tmp and os.path.exists(tmp):
