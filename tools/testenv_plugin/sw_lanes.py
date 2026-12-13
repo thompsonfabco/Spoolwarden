@@ -49,6 +49,7 @@ BROWSER_LANE = (
     "test_mr_at_w4_x0375_enterprise_backup_password.py",
     "test_mr_at_w4l_x0009_policy_version.py",
     "test_mr_at_w4l_x0028_owner_and_pages.py",
+    "test_mr_at_w4l_x0028_pool_filter.py",
     "test_mr_at_w4l_x0168_demo_available.py",
     "test_mr_at_w4l_x0226_turn_off_kept.py",
     "test_mr_at_w4l_x0375_backups_stalled.py",
