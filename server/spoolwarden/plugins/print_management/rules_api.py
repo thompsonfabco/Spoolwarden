@@ -23,6 +23,32 @@ def _assignment_enabled() -> bool:
         raise
 
 
+class _StaleRevision(Exception):
+    """A publish built on an older revision than one already published: its transaction is rolled back."""
+
+
+def _published_later(tx, published):
+    """Whether a revision of the same rule newer than the one just published was published before it (now published
+    or superseded), read in the publishing transaction after the publish, so a publish committed meanwhile is seen
+    (RTA-X0028). Every revision of a rule has its owner, project and pool, so the pool's list holds all of them."""
+    rule = production_assignment.rule_get(tx, published["rule_set_id"], "publish")
+    if rule.get("outcome") != "ok":
+        raise store.PermissionDenied("published rule unreadable")
+    pool, after = rule["rule_set"]["pool_id"], None
+    while True:
+        page = production_assignment.rules_list(tx, pool=pool, after=after, limit=100)
+        if page.get("outcome") != "ok":
+            raise store.PermissionDenied("rules unreadable")
+        items = page.get("items") or []
+        if any(str(r.get("logical_id")) == str(published["logical_id"])
+               and int(r.get("revision") or 0) > int(published["revision"])
+               and r.get("published_at") is not None for r in items):
+            return True
+        if len(items) < 100:
+            return False
+        after = items[-1]["rule_set_id"]
+
+
 def _run(request, proof, body):
     if not _assignment_enabled():
         return _reply({"error": "not_found"}, 404)
@@ -44,10 +70,16 @@ def _run(request, proof, body):
         _fields(body, {"expected_revision"})
         rule_id = _uuid(request.path_params["id"])
         expected_rev = _int(body["expected_revision"], 1, 2**63 - 1)
-        with store.get("service").write.user(proof[0], expected_user_id=proof[1]) as (tx, user):
-            if not user or user.user_id != proof[1]:
-                raise store.PermissionDenied("session unavailable")
-            return _result(production_assignment.rule_publish(tx, rule_id, expected_rev))
+        try:
+            with store.get("service").write.user(proof[0], expected_user_id=proof[1]) as (tx, user):
+                if not user or user.user_id != proof[1]:
+                    raise store.PermissionDenied("session unavailable")
+                res = production_assignment.rule_publish(tx, rule_id, expected_rev)
+                if res.get("outcome") == "ok" and _published_later(tx, res):
+                    raise _StaleRevision   # rolls the publish back
+                return _result(res)
+        except _StaleRevision:
+            return _reply({"error": "stale_revision"}, 409)
 
     if path.endswith("/simulate"):
         if request.query_params:
