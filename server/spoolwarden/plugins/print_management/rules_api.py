@@ -24,29 +24,23 @@ def _assignment_enabled() -> bool:
 
 
 class _StaleRevision(Exception):
-    """A publish built on an older revision than one already published: its transaction is rolled back."""
+    """A publish whose draft has a lower revision number than the revision of the same rule (same logical id) that is
+    published now: its transaction is rolled back (RTA-X0028). Not refused, because a draft records no base revision:
+    a draft numbered above the published revision but made from an older one, and a draft older than a revision that
+    was published and has since been superseded by another rule."""
 
 
-def _published_later(tx, published):
-    """Whether a revision of the same rule newer than the one just published was published before it (now published
-    or superseded), read in the publishing transaction after the publish, so a publish committed meanwhile is seen
-    (RTA-X0028). Every revision of a rule has its owner, project and pool, so the pool's list holds all of them."""
-    rule = production_assignment.rule_get(tx, published["rule_set_id"], "publish")
-    if rule.get("outcome") != "ok":
-        raise store.PermissionDenied("published rule unreadable")
-    pool, after = rule["rule_set"]["pool_id"], None
-    while True:
-        page = production_assignment.rules_list(tx, pool=pool, after=after, limit=100)
-        if page.get("outcome") != "ok":
-            raise store.PermissionDenied("rules unreadable")
-        items = page.get("items") or []
-        if any(str(r.get("logical_id")) == str(published["logical_id"])
-               and int(r.get("revision") or 0) > int(published["revision"])
-               and r.get("published_at") is not None for r in items):
-            return True
-        if len(items) < 100:
-            return False
-        after = items[-1]["rule_set_id"]
+def _published_later(published):
+    """Whether the rule's currently published revision is newer than the one just published. Read after the publish
+    statement in a separate transaction under the Hub's own dispatch task, so a publish committed meanwhile is seen and
+    the caller needs no right beyond publishing; that read holds published revisions only (ids, numbers, digests),
+    never definitions, and nothing of it reaches the caller."""
+    with store.get("service").write.task("production_dispatch") as ttx:
+        snap = production_assignment.recompute_policy_snapshot(ttx)
+    if not isinstance(snap, dict) or snap.get("outcome") != "ok":
+        raise store.StoreError("published rules unreadable")
+    return any(str(r.get("logical_id")) == str(published["logical_id"])
+               and int(r.get("revision") or 0) > int(published["revision"]) for r in snap.get("rules") or [])
 
 
 def _run(request, proof, body):
@@ -75,7 +69,7 @@ def _run(request, proof, body):
                 if not user or user.user_id != proof[1]:
                     raise store.PermissionDenied("session unavailable")
                 res = production_assignment.rule_publish(tx, rule_id, expected_rev)
-                if res.get("outcome") == "ok" and _published_later(tx, res):
+                if res.get("outcome") == "ok" and _published_later(res):
                     raise _StaleRevision   # rolls the publish back
                 return _result(res)
         except _StaleRevision:
