@@ -169,7 +169,7 @@ def revoke_gateway_client(service_account_id: str, *, reason: str = "revoked", t
         raise GatewayClientError("service_account_id is required")
 
     def _run(wtx) -> dict:
-        service_accounts.disable_service_account(service_account_id, reason=reason, tx=wtx)
+        service_accounts.revoke_service_account(service_account_id, tx=wtx)   # `reason`: kept for callers, not stored
         res = production_gateway_clients.revoke_binding(wtx, service_account_id)
         if res.get("outcome") not in ("ok", "not_found"):
             raise GatewayClientError(f"failed to revoke binding: {res.get('outcome')}")
