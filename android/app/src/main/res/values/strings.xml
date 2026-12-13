@@ -7942,8 +7942,11 @@
     <string name="prod_rule_sim_zero_mutation">Simulation is read-only with zero mutations or claims.</string>
     <string name="prod_rule_publish">Publish</string>
     <string name="prod_rule_published">Rule published.</string>
-    <string name="prod_rule_empty_pool">No assignment rules for this pool.</string>
-    <string name="prod_rule_other_pools">Rules of other pools are not shown. Enter a pool above to see its rules.</string>
+    <string name="prod_rule_empty_scope">No assignment rules for this project and pool.</string>
+    <!-- 1=count -->
+    <string name="prod_rule_other_scopes">Rules of other projects or pools not shown: %1$d. Enter their project and pool above to see them.</string>
+    <!-- 1=owner -->
+    <string name="prod_rule_owner">Owner: %1$s</string>
     <string name="prod_rule_empty">No assignment rules configured.</string>
     <string name="prod_rule_new_draft">New rule draft</string>
     <string name="prod_rule_name">Rule name</string>

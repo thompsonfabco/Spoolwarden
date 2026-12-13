@@ -191,11 +191,14 @@ export function renderAssignmentView(root, query) {
     return { ...(sc.project_key ? { project_key: sc.project_key } : {}), ...(sc.pool_id ? { pool_id: sc.pool_id } : {}) };
   };
 
+  // whether rule `r` is of scope `sc` (project and pool, empty = none), the scope of the switch, new drafts and the list
+  const ofScope = (r, sc) => (r.project_key || "") === sc.project_key && (r.pool_id || "") === sc.pool_id;
+
   // the signed-in user's own published rule of the selected scope, from the rules listed last. A published rule is unique per
   // owner, project and pool, and a manager lists every owner's rules: another user's rule is never the one switched here
   function pickRule() {
     const sc = scopeNow(), me = S?.enterprise?.user?.id || null;
-    const inScope = ruleItems.filter(r => r.status === "published" && (r.project_key || "") === sc.project_key && (r.pool_id || "") === sc.pool_id);
+    const inScope = ruleItems.filter(r => r.status === "published" && ofScope(r, sc));
     publishedRule = (me && inScope.find(r => r.owner_id === me)) || null;
     othersInScope = inScope.some(r => r !== publishedRule);
     autoAssignOn = publishedRule?.mode === "auto_assign";
@@ -333,13 +336,14 @@ export function renderAssignmentView(root, query) {
     }
   }
 
-  // the rules listed last, of the selected pool only (owner decision 2A: the same scope as the switch and new drafts); says
-  // when rules of other pools are left out
+  // the rules listed last, of the selected scope only (owner decision 2A: the project and pool of the switch and new drafts),
+  // so a rule of another project or pool is neither shown nor published from here; says how many are left out. Other users'
+  // rules of the scope (a manager sees them) name their owner
   function renderRules() {
     if (!rulesRead) return;
-    const pool = scopeNow().pool_id;
-    const items = ruleItems.filter(r => (r.pool_id || "") === pool);
-    const othersLeft = items.length < ruleItems.length;
+    const sc = scopeNow(), me = S?.enterprise?.user?.id || null;
+    const items = ruleItems.filter(r => ofScope(r, sc));
+    const leftOut = ruleItems.length - items.length;
     const canSim = permLevel("production.rules.simulate") >= 2;
     const canPub = permLevel("production.rules.publish") >= 2;
     const list = items.length
@@ -370,6 +374,7 @@ export function renderAssignmentView(root, query) {
             cls: "btn--primary",
             action: "publish-rule",
             run: async () => {
+              if (!ofScope(r, scopeNow())) return;      // the scope changed under the row: the list is drawn again for it
               await api(`production/rules/${encodeURIComponent(rid)}/publish`, {
                 expected_revision: Number(r.revision || 1),
               });
@@ -382,11 +387,12 @@ export function renderAssignmentView(root, query) {
           h("div", { class: "actions" },
             h("strong", {}, r.name || rid),
             SW.status(r.status === "published" ? "ok" : "note", { small: true, text: r.status || "draft" }),
-            h("span", { class: "mono muted" }, `rev ${r.revision ?? 1} · ${r.mode || "shadow"}`)),
+            h("span", { class: "mono muted" }, `rev ${r.revision ?? 1} · ${r.mode || "shadow"}`),
+            r.owner_id && r.owner_id !== me ? h("span", { class: "muted", "data-owner": r.owner_id }, SW.t("prod_rule_owner", { owner: r.owner_id })) : null),
           actions);
       }))
-      : h("p", {}, SW.t(othersLeft ? "prod_rule_empty_pool" : "prod_rule_empty"));
-    rulesSlot.replaceChildren(list, othersLeft ? h("p", { class: "muted" }, SW.t("prod_rule_other_pools")) : "");
+      : h("p", {}, SW.t(leftOut ? "prod_rule_empty_scope" : "prod_rule_empty"));
+    rulesSlot.replaceChildren(list, leftOut ? h("p", { class: "muted" }, SW.t("prod_rule_other_scopes", { count: leftOut })) : "");
   }
 
   const loadBtn = SW.btn(SW.t("prod_assign_load_candidates"), { cls: "btn--primary", action: "load-candidates", run: loadCandidates });
