@@ -49,6 +49,9 @@ NOT_OBSERVED_MESSAGE = (
 ATTEMPT_CHANGED_MESSAGE = (
     "The print on this printer changed since Orca showed it. Refresh and try again."
 )  # refusal text when the caller's attempt is no longer the Hub's current one (RTA-X0083)
+JOB_UNCONFIRMED_MESSAGE = (
+    "This Hub cannot confirm which job is printing. Update the Hub, or send the command without naming a job."
+)  # refusal text when a command names a job and the status `attempt` has no job_id to check it (RTA-X0083, D32)
 
 _PLACEHOLDER_PIN_RE = re.compile(r"^[0-9]{8}$")  # 8-digit preset placeholder password pattern to reject
 _VALID_TOKEN_RE = re.compile(r"^[!-~]{12,512}$")  # printable ASCII service-account token pattern
@@ -353,8 +356,9 @@ class SpoolwardenOrcaAgent:
         attempt id, current revision and run observation id (RTA-X0083). A job id is not an attempt id; with no
         attempt in the status, or no observation yet, the command is refused here and nothing is sent. A caller that
         names an attempt (and revision), or a job, gets a refusal when the Hub's current attempt is a different one
-        (D29). The job is checked against the block's `job_id`; a Hub that does not serve it (0.8.2) cannot tie the
-        attempt to a job, so there a job id alone is not checked."""
+        (D29); a revision without its attempt id is refused too. The job is checked against the block's `job_id`;
+        when the Hub does not serve it (0.8.2) or serves null, a command that names a job is refused (D32). A command
+        that names nothing acts on the current attempt. A Hub 409 (the print changed after the read) is a refusal."""
         with self._lock:
             if self._permission_state != "granted" or self._client is None:
                 return ERR_PERMISSION_DENIED, {"error": self._permission_state}
@@ -376,8 +380,13 @@ class SpoolwardenOrcaAgent:
             return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id, "message": refusal}
         shown_job = _uuid_text(snapshot["attempt"].get("job_id"))   # None: this Hub does not name the job
         if ((attempt_id is not None and _uuid_text(attempt_id) != ids[0])
-                or (attempt_revision is not None and attempt_revision != ids[1])
-                or (job_id is not None and shown_job is not None and _uuid_text(job_id) != shown_job)):
+                or (attempt_revision is not None and (attempt_id is None or attempt_revision != ids[1]))):
+            return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id,
+                                         "message": ATTEMPT_CHANGED_MESSAGE}
+        if job_id is not None and shown_job is None:   # D32: the job cannot be confirmed, so it is not acted on
+            return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id,
+                                         "message": JOB_UNCONFIRMED_MESSAGE}
+        if job_id is not None and _uuid_text(job_id) != shown_job:
             return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id,
                                          "message": ATTEMPT_CHANGED_MESSAGE}
         try:
@@ -389,7 +398,12 @@ class SpoolwardenOrcaAgent:
             return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id, "message": str(exc)}
         except AgentAuthRefused as exc:   # refused for this command only; the agent stays usable (RTA-X0176, X0267)
             return ERR_PERMISSION_DENIED, {"error": exc.code, "message": exc.message}
-        except (OSError, ssl.SSLError, AgentHttpError) as exc:
+        except AgentHttpError as exc:
+            if exc.status == 409:   # the attempt or its revision moved on between the status read and the send
+                return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id,
+                                             "message": ATTEMPT_CHANGED_MESSAGE}
+            return ERR_CONNECTION_FAILED, {"error": str(exc)}
+        except (OSError, ssl.SSLError) as exc:
             return ERR_CONNECTION_FAILED, {"error": str(exc)}
 
     # --- Raw G-code / motion / heating overrides (AT-062) ---------------------------------------

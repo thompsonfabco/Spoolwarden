@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from orca_spoolwarden_agent import SpoolwardenOrcaAgent  # noqa: E402
 from orca_spoolwarden_agent.agent import ERR_ATTEMPT_UNKNOWN, ERR_OK, ERR_PERMISSION_DENIED  # noqa: E402
 from orca_spoolwarden_agent import agent as agent_mod  # noqa: E402
-from orca_spoolwarden_agent.client import AgentAuthRefused  # noqa: E402
+from orca_spoolwarden_agent.client import AgentAuthRefused, AgentHttpError  # noqa: E402
 from test_orca_agent_contract import _AgentMockHub, _make_ca_and_leaf  # noqa: E402
 
 ATTEMPT = "6f1c2b4e-8a0d-4c55-9a51-3e2f7d9b0c11"  # the gateway attempt of the running print
@@ -126,13 +126,36 @@ JOB = "3e8f1a26-7c4b-4d95-b0a2-6f1e9c8d7b53"  # the Hub job (submit receipt `job
 OTHER_JOB = "c5b2e7d4-1f3a-4a68-9e0b-2d7c6f5a4e81"  # another job, whose attempt replaced the first
 
 
-def test_mr_at_x0083_a_job_id_alone_cannot_be_checked_on_a_hub_that_names_no_job(hub_agent):
-    """A Hub whose `attempt` block has no `job_id` (0.8.2) cannot tie the attempt to a job, so a call that names only
-    a job id acts on the current attempt (D29: do not guess)."""
+def _without_job(block: dict) -> dict:
+    block = dict(block)
+    block.pop("job_id", None)
+    return block
+
+
+@pytest.mark.parametrize("action", ["pause", "resume", "cancel"])
+@pytest.mark.parametrize("served", ["absent", "null"])
+@pytest.mark.parametrize("pin", [{"job_id": JOB}, {"job_id": "j-1"}, {"job_id": JOB, "attempt_id": ATTEMPT},
+                                 {"job_id": JOB, "attempt_id": ATTEMPT, "attempt_revision": REVISION}])
+def test_mr_at_x0083_a_named_job_the_hub_cannot_confirm_is_refused(hub_agent, action, served, pin):
+    """D32: a Hub whose `attempt` block has no `job_id` (0.8.2), or a null one, cannot confirm which job is printing,
+    so a command that names a job is refused and nothing is sent, even with a matching attempt pin."""
     hub, agent = hub_agent
-    hub.status_by_endpoint["ep-a"] = _status(_attempt(attempt_id=OTHER))
-    rc, _ = agent.cancel_print("ep-a", job_id="j-1")
-    assert rc == ERR_OK and hub.commands[-1]["attempt_id"] == OTHER
+    state = "paused" if action == "resume" else "running"
+    block = _attempt(state=state, job_id=None) if served == "null" else _without_job(_attempt(state=state))
+    hub.status_by_endpoint["ep-a"] = _status(block)
+    rc, res = getattr(agent, f"{action}_print")("ep-a", **pin)
+    assert rc == ERR_ATTEMPT_UNKNOWN and res["error"] == "attempt_unknown"
+    assert res["message"] == agent_mod.JOB_UNCONFIRMED_MESSAGE
+    assert hub.commands == []
+
+
+@pytest.mark.parametrize("action", ["pause", "resume", "cancel"])
+def test_mr_at_x0083_no_job_named_acts_on_a_hub_that_names_no_job(hub_agent, action):
+    hub, agent = hub_agent
+    hub.status_by_endpoint["ep-a"] = _status(_attempt(state="paused" if action == "resume" else "running"))
+    rc, res = getattr(agent, f"{action}_print")("ep-a")
+    assert rc == ERR_OK, res
+    assert hub.commands[-1]["attempt_id"] == ATTEMPT
 
 
 @pytest.mark.parametrize("action", ["pause", "resume", "cancel"])
@@ -159,11 +182,29 @@ def test_mr_at_x0083_the_named_job_or_no_name_acts(hub_agent, action, kwargs):
     assert hub.commands[-1]["attempt_id"] == ATTEMPT and "job_id" not in hub.commands[-1]   # the Hub's parser has none
 
 
-def test_mr_at_x0083_a_null_job_id_is_not_checked(hub_agent):
+@pytest.mark.parametrize("action", ["pause", "resume", "cancel"])
+def test_mr_at_x0083_a_revision_without_its_attempt_is_refused(hub_agent, action):
+    """A revision alone cannot say which print it belongs to: after a switch, the new print can have that number."""
     hub, agent = hub_agent
-    hub.status_by_endpoint["ep-a"] = _status(_attempt(job_id=None))
-    rc, _ = agent.cancel_print("ep-a", job_id=JOB)
-    assert rc == ERR_OK and hub.commands[-1]["attempt_id"] == ATTEMPT
+    hub.status_by_endpoint["ep-a"] = _status(_attempt(state="paused" if action == "resume" else "running"))
+    rc, res = getattr(agent, f"{action}_print")("ep-a", attempt_revision=REVISION)
+    assert rc == ERR_ATTEMPT_UNKNOWN and res["message"] == agent_mod.ATTEMPT_CHANGED_MESSAGE
+    assert hub.commands == []
+
+
+@pytest.mark.parametrize("action", ["pause", "resume", "cancel"])
+def test_mr_at_x0083_a_hub_conflict_is_a_changed_print_not_a_connection_error(hub_agent, action):
+    """The Hub answers 409 conflict when the print changed between the status read and the send."""
+    hub, agent = hub_agent
+    hub.status_by_endpoint["ep-a"] = _status(_attempt(state="paused" if action == "resume" else "running"))
+
+    def conflict(*_a, **_k):
+        raise AgentHttpError(409, "conflict", "")
+
+    agent._client.send_command = conflict
+    rc, res = getattr(agent, f"{action}_print")("ep-a")
+    assert rc == ERR_ATTEMPT_UNKNOWN and res["error"] == "attempt_unknown"
+    assert res["message"] == agent_mod.ATTEMPT_CHANGED_MESSAGE
 
 
 @pytest.mark.parametrize("action", ["pause", "resume", "cancel"])
