@@ -6,11 +6,11 @@ from contextlib import contextmanager
 import logging
 import os
 from pathlib import Path
+import secrets
 import shutil
 import signal
 import subprocess
 import sys
-import time
 
 try:
     import fcntl
@@ -217,7 +217,8 @@ def _kick_later(name: str, queue: Path) -> None:
     if _no_systemd():
         return
     try:
-        r = subprocess.run(["systemd-run", "--collect", f"--on-active={KICK_AFTER_S}s", f"--unit=spoolwarden-follow-kick-{time.time_ns()}", "/bin/sh",
+        unit = f"spoolwarden-follow-kick-{secrets.token_hex(16)}"
+        r = subprocess.run(["systemd-run", "--collect", f"--on-active={KICK_AFTER_S}s", f"--unit={unit}", "/bin/sh",
                             "-c", 'if [ -e "$1" -o -e "$1.work" ]; then exec systemctl start --no-block "$2"; fi', "sh", str(queue), job_unit(name)],
                            capture_output=True, text=True, timeout=60, check=False)
         if r.returncode != 0:

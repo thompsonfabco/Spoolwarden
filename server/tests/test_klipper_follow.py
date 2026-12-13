@@ -499,6 +499,7 @@ def _kick_argv(monkeypatch, tmp_path, returncode=0, stderr=""):
 
 
 def test_the_second_start_is_collected_so_a_failed_unit_never_blocks_the_next_kick(monkeypatch, tmp_path):
+    monkeypatch.setattr("time.time_ns", lambda: 1234567890)  # both requests can arrive on the same clock tick
     argv = _kick_argv(monkeypatch, tmp_path)
     assert argv[0] == "systemd-run" and "--collect" in argv and f"--on-active={ops_printers._jobs.KICK_AFTER_S}s" in argv
     assert argv[-2:] == [str(tmp_path / "queue"), ops_printers._jobs.job_unit("klipper_compat")]

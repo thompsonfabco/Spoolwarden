@@ -292,7 +292,8 @@ def start(now: datetime | None = None, *, spoolman=None, registry_load=None) -> 
                 ET.ElementTree(root).write(fh, encoding="utf-8", xml_declaration=True)
                 fh.flush()
                 os.fsync(fh.fileno())
-                os.fchmod(fh.fileno(), 0o644)
+                if hasattr(os, "fchmod"):             # restore the requested mode after the POSIX umask
+                    os.fchmod(fh.fileno(), 0o644)
             _give_to_state_owner(d)
             safe_fs.rename(tmp, d / MARKER)              # the marker comes last: a half-made folder is not a demo
         except BaseException:
