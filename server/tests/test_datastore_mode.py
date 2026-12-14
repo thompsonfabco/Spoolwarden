@@ -1,0 +1,853 @@
+"""DB-01-T02 T02-4: the database mode reader, the record and its root writer, the root rules, seals, the transition
+and record locks, the freeze helpers, check-start, the amended StorageProvider contract and the `datastore` CLI.
+
+Every test points `datastore_mode.record_path()` at a temporary folder (the harness replacement of plan 4.9 is
+T02-5's; these tests do it themselves). The record writer, the locks and check-start are POSIX-only (the Windows Hub
+has no record: HOME is fixed in code), so those tests skip on Windows and the Windows tests check the fixed HOME."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from spoolwarden import apply, datastore_mode as dm
+from spoolwarden.apply import executor as apply_executor
+from spoolwarden.apply.plan import Action
+
+POSIX = os.name != "nt"     # the record writer, the locks and check-start exist only on the Linux Hub
+posix_only = pytest.mark.skipif(not POSIX, reason="the Windows Hub has no record writer (HOME is fixed in code)")
+SERVER = Path(__file__).resolve().parents[1]    # the folder that holds the spoolwarden package, for child processes
+
+
+@pytest.fixture
+def rec_dir(tmp_path, monkeypatch):
+    """A temporary authority folder; record_path() points into it, FK_ETC and the seal roots are temporary too."""
+    d = tmp_path / "authority"
+    monkeypatch.setattr(dm, "record_path", lambda: d / dm.RECORD_NAME)
+    etc = tmp_path / "etc"
+    etc.mkdir()
+    monkeypatch.setenv("FK_ETC", str(etc))
+    monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(tmp_path / "inv" / "inventory.db"))
+    monkeypatch.setattr(dm, "seal_roots", lambda: (etc, tmp_path / "fk-state", tmp_path / "inv"))
+    dm.forget_cache()
+    yield d
+    dm.forget_cache()
+
+
+def _write(rec: dm.Record) -> None:
+    dm.ensure_folder()
+    with dm.record_lock():
+        dm.write_record(rec)
+
+
+def _db_xml(tmp_path) -> Path:
+    p = tmp_path / "etc" / "enterprise" / "database.xml"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("<database/>", encoding="utf-8")
+    return p
+
+
+# ---------------------------------------------------------------- the record: format, round trip, damage
+
+def test_record_round_trip_through_bytes():
+    rec = dm.Record(mode=dm.ENTERPRISE_PG, generation=7, cutover_id="c-1", system_identifier="7311",
+                    database_name="spoolwarden", epoch=42, changed_at="2026-12-14T00:00:00Z", release="0.8.2")
+    assert dm.parse(dm.render(rec)) == rec
+
+
+@posix_only
+def test_record_round_trip_on_disk_with_modes(rec_dir):
+    rec = dm.transition(None, dm.LEGACY_SPLIT)
+    _write(rec)
+    state = dm.read_mode()
+    assert state.ok and state.mode == dm.LEGACY_SPLIT and state.record == rec and rec.generation == 1
+    assert oct(os.stat(dm.record_path()).st_mode & 0o777) == oct(dm.RECORD_MODE)
+    assert oct(os.stat(rec_dir).st_mode & 0o777) == oct(dm.DIR_MODE)
+    assert not [p for p in rec_dir.iterdir() if p.name.endswith(".tmp")]
+
+
+@pytest.mark.parametrize("damage", ["bad_checksum", "unknown_mode", "unknown_version", "cut_short", "doctype",
+                                    "extra_field", "not_xml", "migrating_without_earlier"])
+def test_a_damaged_record_is_refused(damage):
+    good = dm.render(dm.Record(mode=dm.HOME))
+    text = good.decode()
+    bad = {
+        "bad_checksum": text.replace("<mode>HOME</mode>", "<mode>LEGACY_SPLIT</mode>"),
+        "unknown_mode": dm.render(dm.Record(mode=dm.HOME)).decode().replace("HOME", "CLOUD"),
+        "unknown_version": text.replace('version="1"', 'version="2"'),
+        "cut_short": text[: len(text) // 2],
+        "doctype": '<!DOCTYPE d [<!ENTITY x "HOME">]>' + text.split("\n", 1)[1],
+        "extra_field": text.replace("<mode>", "<owner>x</owner><mode>"),
+        "not_xml": "HOME",
+        "migrating_without_earlier": text.replace("<mode>HOME</mode>", "<mode>MIGRATING</mode>"),
+    }[damage]
+    with pytest.raises(dm.RecordDamaged):
+        dm.parse(bad.encode())
+
+
+@posix_only
+@pytest.mark.parametrize("damage", ["bad_checksum", "unknown_mode", "unknown_version"])
+def test_a_damaged_record_reads_as_recovery_required(rec_dir, damage):
+    _write(dm.transition(None, dm.HOME))
+    text = dm.record_path().read_text(encoding="utf-8")
+    text = {"bad_checksum": text.replace("<generation>1<", "<generation>2<"),
+            "unknown_mode": text.replace(">HOME<", ">SOMETHING<"),
+            "unknown_version": text.replace('version="1"', 'version="9"')}[damage]
+    dm.record_path().write_text(text, encoding="utf-8")
+    state = dm.read_mode()
+    assert (state.mode, state.reason) == (dm.RECOVERY_REQUIRED, "record_unreadable")
+    assert not state.ok and isinstance(state.refusal(), dm.DatastoreRefused)
+
+
+@posix_only
+def test_an_interrupted_write_before_the_rename_leaves_the_old_record(rec_dir, monkeypatch):
+    old = dm.transition(None, dm.HOME)
+    _write(old)
+    real = os.replace
+
+    def cut(src, dst, *a, **k):
+        if str(dst) == str(dm.record_path()):
+            raise OSError(5, "Input/output error")      # the power went between the write and the rename
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "replace", cut)
+    with pytest.raises(dm.RecordWriteError, match="not written"):
+        _write(dm.transition(old, dm.LEGACY_SPLIT))
+    dm.forget_cache()
+    assert dm.read_mode().record == old
+    assert not [p for p in rec_dir.iterdir() if p.name.endswith(".tmp")]
+
+
+@posix_only
+def test_a_temporary_file_left_by_a_killed_writer_does_not_change_the_record(rec_dir):
+    old = dm.transition(None, dm.HOME)
+    _write(old)
+    (rec_dir / f".{dm.RECORD_NAME}.99999.tmp").write_bytes(dm.render(dm.transition(old, dm.ENTERPRISE_PG)))
+    dm.forget_cache()
+    assert dm.read_mode().record == old
+
+
+@posix_only
+def test_a_failed_folder_fsync_is_a_failed_record_write(rec_dir, monkeypatch):
+    from spoolwarden import safe_fs
+    dm.ensure_folder()
+
+    def no_sync(path):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(safe_fs, "fsync_dir", no_sync)
+    with pytest.raises(dm.RecordWriteError, match="folder was not synced"):
+        _write(dm.transition(None, dm.HOME))
+    os.unlink(dm.record_path())                         # renamed in place, but reported as not durably written
+    with pytest.raises(dm.RecordWriteError):           # the shared root function reports it, never success
+        dm.establish(probe=lambda p: (dm.DB_NO_ROW, ""))
+
+
+@posix_only
+def test_the_folder_is_fsynced_after_the_rename(rec_dir, monkeypatch):
+    from spoolwarden import safe_fs
+    order = []
+    real_replace, real_sync = os.replace, safe_fs.fsync_dir
+    monkeypatch.setattr(os, "replace", lambda s, d, *a, **k: (order.append("rename"), real_replace(s, d, *a, **k))[1])
+    monkeypatch.setattr(safe_fs, "fsync_dir", lambda p: (order.append(("fsync_dir", Path(p))), real_sync(p))[1])
+    _write(dm.transition(None, dm.HOME))
+    assert order == ["rename", ("fsync_dir", rec_dir)]
+
+
+# ---------------------------------------------------------------- the non-root table (plan 4.2)
+
+@posix_only
+def test_an_absent_record_is_recovery_required_record_missing(rec_dir):
+    state = dm.read_mode()
+    assert (state.mode, state.reason) == (dm.RECOVERY_REQUIRED, "record_missing")
+    assert "modules apply" in state.action
+
+
+@posix_only
+@pytest.mark.skipif(POSIX and os.geteuid() == 0, reason="root reads a 0000 file; the case is for service accounts")
+def test_permission_denied_is_recovery_required_never_home(rec_dir):
+    _write(dm.transition(None, dm.HOME))
+    os.chmod(dm.record_path(), 0)
+    try:
+        dm.forget_cache()
+        state = dm.read_mode()
+        assert (state.mode, state.reason) == (dm.RECOVERY_REQUIRED, "record_unreadable")
+        assert "Permission denied" in state.detail or "permission" in state.detail.lower()
+    finally:
+        os.chmod(dm.record_path(), 0o644)
+
+
+@posix_only
+def test_a_record_that_is_a_link_or_a_folder_is_unreadable(rec_dir, tmp_path):
+    dm.ensure_folder()
+    target = tmp_path / "elsewhere.xml"
+    target.write_bytes(dm.render(dm.transition(None, dm.HOME)))
+    dm.record_path().symlink_to(target)
+    assert dm.read_mode().reason == "record_unreadable"
+    dm.record_path().unlink()
+    dm.record_path().mkdir()
+    dm.forget_cache()
+    assert dm.read_mode().reason == "record_unreadable"
+
+
+@posix_only
+@pytest.mark.parametrize("mode", dm.MODES)
+def test_a_valid_record_reads_as_recorded(rec_dir, mode):
+    rec = dm.Record(mode=mode, earlier_mode=dm.HOME if mode == dm.MIGRATING else "")
+    _write(rec)
+    state = dm.read_mode()
+    assert state.mode == mode and state.record == rec
+    assert state.ok == (mode in (dm.HOME, dm.LEGACY_SPLIT, dm.ENTERPRISE_PG))
+    assert state.reason == {dm.MIGRATING: "migrating", dm.RECOVERY_REQUIRED: "recovery_required"}.get(mode, "")
+
+
+@posix_only
+def test_the_reader_sees_a_new_record_at_the_next_read(rec_dir):
+    first = dm.transition(None, dm.HOME)
+    _write(first)
+    assert dm.read_mode().mode == dm.HOME
+    _write(dm.transition(first, dm.MIGRATING, earlier_mode=dm.HOME))     # no forget_cache: the stat tells
+    assert dm.read_mode().mode == dm.MIGRATING
+    os.unlink(dm.record_path())
+    assert dm.read_mode().reason == "record_missing"
+
+
+@posix_only
+def test_the_reader_does_not_reparse_an_unchanged_record(rec_dir, monkeypatch):
+    _write(dm.transition(None, dm.HOME))
+    dm.read_mode()
+    calls = []
+    real = dm._read_uncached
+    monkeypatch.setattr(dm, "_read_uncached", lambda p: (calls.append(p), real(p))[1])
+    for _ in range(5):
+        assert dm.read_mode().mode == dm.HOME
+    assert calls == []
+
+
+# ---------------------------------------------------------------- the root table (plan 4.2)
+
+ROOT_ROWS = [
+    # (case, seal, unreadable settings, database.xml, probe answer, expected mode or None = nothing written)
+    ("seal found", True, False, False, None, dm.RECOVERY_REQUIRED),
+    ("seal found, Enterprise installed", True, False, True, dm.DB_NO_ROW, dm.RECOVERY_REQUIRED),
+    ("enterprise not installed", False, False, False, None, dm.HOME),
+    ("cutover row found", False, False, True, dm.DB_ROW, dm.RECOVERY_REQUIRED),
+    ("no cutover row", False, False, True, dm.DB_NO_ROW, dm.LEGACY_SPLIT),
+    ("cutover table missing", False, False, True, dm.DB_NO_ROW, dm.LEGACY_SPLIT),
+    ("database does not answer", False, False, True, dm.DB_NO_ANSWER, dm.LEGACY_SPLIT),
+]
+
+
+@pytest.mark.parametrize("case,seal,unreadable,installed,answer,want", ROOT_ROWS, ids=[r[0] for r in ROOT_ROWS])
+def test_decide_root_mode_rows(case, seal, unreadable, installed, answer, want):
+    f = dm.Facts(seals=(Path("x.moved-to-postgresql"),) if seal else (), unreadable="denied" if unreadable else "",
+                 enterprise_installed=installed, database=answer or "")
+    assert dm.decide_root_mode(f) == want
+    assert dm.decide_root_mode(dm.Facts(unreadable="denied", enterprise_installed=installed)) is None
+
+
+@posix_only
+@pytest.mark.parametrize("case,seal,unreadable,installed,answer,want", ROOT_ROWS, ids=[r[0] for r in ROOT_ROWS])
+def test_establish_writes_the_root_rules_mode_when_absent(rec_dir, tmp_path, case, seal, unreadable, installed,
+                                                          answer, want):
+    if seal:
+        store = tmp_path / "inv" / "inventory.db"
+        store.parent.mkdir(parents=True)
+        dm.seal_path(store).write_text("cutover-1", encoding="utf-8")
+    if installed:
+        _db_xml(tmp_path)
+    asked = []
+    out = dm.establish(probe=lambda p: (asked.append(p), (answer, case))[1])
+    assert out.written and dm.read_mode().mode == want
+    assert bool(asked) == (installed and not seal)          # no database check where a seal already decides
+
+
+@posix_only
+@pytest.mark.skipif(POSIX and os.geteuid() == 0, reason="root reads a 0000 file")
+@pytest.mark.parametrize("what", ["config.xml", "enterprise"])
+def test_unreadable_settings_write_nothing_and_report(rec_dir, tmp_path, what):
+    p = tmp_path / "etc" / what
+    if what == "enterprise":
+        p.mkdir()
+    else:
+        p.write_text("<config/>", encoding="utf-8")
+    os.chmod(p, 0)
+    try:
+        out = dm.establish(probe=lambda p: (dm.DB_NO_ROW, ""))
+    finally:
+        os.chmod(p, 0o755 if what == "enterprise" else 0o644)
+    assert not out.written and "nothing was written" in out.message
+    assert not dm.record_path().exists() and dm.read_mode().reason == "record_missing"
+
+
+@posix_only
+def test_the_real_probe_reads_a_missing_cutover_table_as_no_row(rec_dir, tmp_path, monkeypatch):
+    """probe_database against a stand-in psycopg: the table lookup, the read-only session, and the three answers."""
+    import types
+    from spoolwarden.enterprise.store import conninfo
+    monkeypatch.setattr(conninfo, "load_config", lambda p: object())
+    monkeypatch.setattr(conninfo, "build_conninfo_params", lambda cfg, role: {"dbname": "spoolwarden", "role": role})
+    seen = {}
+
+    def fake(table_exists, has_row, fail=None):
+        class Cur:
+            def __init__(self):
+                self.q = None
+
+            def execute(self, q, params=None):
+                seen.setdefault("queries", []).append(q)
+                self.q = q
+
+            def fetchone(self):
+                return (table_exists,) if "to_regclass" in self.q else (has_row,)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class Conn:
+            read_only = False
+
+            def cursor(self):
+                return Cur()
+
+            def rollback(self):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                seen["read_only"] = self.read_only
+                return False
+
+        def connect(**kw):
+            seen["kw"] = kw
+            if fail:
+                raise fail
+            return Conn()
+        return types.SimpleNamespace(connect=connect)
+
+    for module, want in ((fake(False, False), dm.DB_NO_ROW), (fake(True, False), dm.DB_NO_ROW),
+                         (fake(True, True), dm.DB_ROW), (fake(True, True, OSError("refused")), dm.DB_NO_ANSWER)):
+        monkeypatch.setitem(sys.modules, "psycopg", module)
+        assert dm.probe_database(tmp_path / "database.xml")[0] == want
+    assert seen["kw"]["role"] == "helper_r" and seen["kw"]["connect_timeout"] == dm.DB_PROBE_TIMEOUT_S
+    assert seen["read_only"] is True
+    assert not any(q.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE", "CREATE")) for q in seen["queries"])
+
+
+@posix_only
+def test_recompute_follows_database_xml_both_ways_and_never_leaves_the_three(rec_dir, tmp_path):
+    no_row = lambda p: (dm.DB_NO_ROW, "no cutover table")    # noqa: E731
+    assert dm.establish(probe=no_row).state.mode == dm.HOME
+    xml = _db_xml(tmp_path)
+    assert dm.establish(probe=no_row).state.mode == dm.HOME            # the first Action only writes an absent record
+    out = dm.establish(recompute=True, probe=no_row)
+    assert out.written and out.state.mode == dm.LEGACY_SPLIT and out.state.record.generation == 2
+    xml.unlink()
+    assert dm.establish(recompute=True, probe=no_row).state.mode == dm.HOME
+    _db_xml(tmp_path)
+    for mode in (dm.MIGRATING, dm.ENTERPRISE_PG, dm.RECOVERY_REQUIRED):
+        rec = dm.Record(mode=mode, generation=9, earlier_mode=dm.LEGACY_SPLIT if mode == dm.MIGRATING else "")
+        _write(rec)
+        out = dm.establish(recompute=True, probe=no_row)
+        assert not out.written and dm.read_mode().record == rec
+
+
+@posix_only
+def test_a_damaged_record_is_never_overwritten_by_root(rec_dir):
+    dm.ensure_folder()
+    dm.record_path().write_text("garbage", encoding="utf-8")
+    out = dm.establish(recompute=True, probe=lambda p: (dm.DB_NO_ROW, ""))
+    assert not out.written and dm.record_path().read_text(encoding="utf-8") == "garbage"
+
+
+# ---------------------------------------------------------------- lifecycle lines (plan 4.2)
+
+@posix_only
+@pytest.mark.parametrize("mode", [dm.ENTERPRISE_PG, dm.MIGRATING, dm.RECOVERY_REQUIRED])
+def test_install_refuses_a_leftover_record_without_enterprise(rec_dir, tmp_path, monkeypatch, mode):
+    rec = dm.Record(mode=mode, generation=4, earlier_mode=dm.HOME if mode == dm.MIGRATING else "")
+    _write(rec)
+    with pytest.raises(dm.LeftoverRecord, match="earlier installation"):
+        dm.establish(probe=lambda p: (dm.DB_NO_ROW, ""))
+    # modules apply: the first Action stops the apply with the reason and the command that clears it
+    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    monkeypatch.setattr(dm, "record_path", lambda: Path("/etc/filament-kit-authority") / dm.RECORD_NAME)
+    root = tmp_path / "sysroot"
+    target = root / "etc" / "filament-kit-authority"
+    target.mkdir(parents=True)
+    (target / dm.RECORD_NAME).write_bytes(dm.render(rec))
+    with pytest.raises(apply.ApplyError, match="datastore clear"):
+        apply.execute([Action("datastore_record"), Action("daemon_reload")], run=lambda c: None,
+                      resources=tmp_path, root=root)
+    assert (target / dm.RECORD_NAME).read_bytes() == dm.render(rec)        # untouched
+
+
+@posix_only
+def test_a_leftover_record_with_enterprise_installed_is_kept_not_refused(rec_dir, tmp_path):
+    rec = dm.Record(mode=dm.ENTERPRISE_PG, generation=3)
+    _write(rec)
+    _db_xml(tmp_path)
+    out = dm.establish(recompute=True, probe=lambda p: (dm.DB_ROW, ""))
+    assert not out.written and out.state.record == rec
+
+
+@posix_only
+def test_clear_removes_only_a_leftover(rec_dir, tmp_path):
+    _write(dm.Record(mode=dm.HOME))
+    with pytest.raises(dm.DatastoreRefused):
+        dm.clear_leftover()
+    _write(dm.Record(mode=dm.ENTERPRISE_PG, generation=2))
+    _db_xml(tmp_path)
+    with pytest.raises(dm.DatastoreRefused, match="Enterprise is installed"):
+        dm.clear_leftover()
+    (tmp_path / "etc" / "enterprise" / "database.xml").unlink()
+    assert dm.clear_leftover().mode == dm.ENTERPRISE_PG
+    assert not dm.record_path().exists()
+
+
+def _purge_line() -> str:
+    """The authority line of uninstall.sh, checked to sit right after the purge's main `rm -rf` (inside the branch)."""
+    lines = (SERVER.parent / "install" / "uninstall.sh").read_text(encoding="utf-8").splitlines()
+    (i,) = [n for n, ln in enumerate(lines) if "filament-kit-authority" in ln]
+    assert lines[i - 1].strip().startswith("rm -rf /etc/filament-kit /etc/filament-kit-station")
+    opener = max(n for n, ln in enumerate(lines[:i]) if ln.startswith("if "))
+    assert lines[opener] == 'if [ "$PURGE" -eq 1 ]; then'
+    return lines[i].strip()
+
+
+def test_purge_removes_the_authority_folder_inside_the_purge_branch_only():
+    text = (SERVER.parent / "install" / "uninstall.sh").read_text(encoding="utf-8")
+    assert text.count("filament-kit-authority") == 1
+    assert _purge_line().startswith('rm -rf "${AUTHORITY_DIR:-/etc/filament-kit-authority}"')
+
+
+@posix_only
+def test_purge_line_removes_the_folder_with_its_record_and_locks(tmp_path):
+    import shutil
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("no bash")
+    d = tmp_path / "filament-kit-authority"
+    d.mkdir()
+    for name in (dm.RECORD_NAME, dm.TRANSITION_LOCK_NAME, dm.RECORD_LOCK_NAME):
+        (d / name).write_text("x", encoding="utf-8")
+    r = subprocess.run([bash, "-c", _purge_line()], env={**os.environ, "AUTHORITY_DIR": str(d)}, timeout=30)
+    assert r.returncode == 0 and not d.exists()
+
+
+# ---------------------------------------------------------------- modules apply wiring
+
+def test_the_record_action_is_first_and_the_recompute_follows_enterprise_db():
+    from fakes.hub_settings import NATIVE
+    from spoolwarden import config, modules
+    for mode in modules.MODES:
+        cfg = modules.set_mode(config._merge(config.DEFAULTS, dict(NATIVE)), mode)
+        if mode == "station":
+            cfg["station"]["allow"] = ["spoolman.example.lan"]      # station-only needs the server's address
+        acts = apply.plan(cfg, resolve=lambda h: [h])
+        kinds = [a.kind for a in acts]
+        assert kinds[0] == "datastore_record" and kinds.count("datastore_record") == 1
+        assert kinds.count("datastore_recompute") == 1
+        r = kinds.index("datastore_recompute")
+        assert r < kinds.index("daemon_reload") < kinds.index("enable")
+        if "native_init" in kinds:
+            assert kinds.index("native_init") > 0
+        if "enterprise_db" in kinds:
+            assert kinds.index("enterprise_db") < r
+
+
+def test_enterprise_on_plan_keeps_the_recompute_after_enterprise_db():
+    from fakes.hub_settings import NATIVE
+    from spoolwarden import config, modules
+    cfg = config._merge(config.DEFAULTS, {**NATIVE, "modules": {n: n in ("server", "enterprise") for n in modules.MODULES}})
+    try:
+        acts = apply.plan(cfg, resolve=lambda h: [h])
+    except modules.ModuleError as e:
+        pytest.skip(f"this module set is not valid here: {e}")
+    kinds = [a.kind for a in acts]
+    assert kinds[0] == "datastore_record" and kinds.index("native_init") > 0
+    assert kinds.index("enterprise_db") < kinds.index("datastore_recompute") < kinds.index("daemon_reload")
+
+
+@posix_only
+def test_apply_writes_home_then_legacy_split_after_enterprise_appears(tmp_path, monkeypatch):
+    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    etc = tmp_path / "etc-fk"
+    etc.mkdir()
+    monkeypatch.setenv("FK_ETC", str(etc))
+    monkeypatch.setattr(dm, "seal_roots", lambda: (etc,))
+    monkeypatch.setattr(dm, "probe_database", lambda p: (dm.DB_NO_ROW, "no cutover table"))
+    root = tmp_path / "sysroot"
+    rec = root / "etc" / "filament-kit-authority" / dm.RECORD_NAME
+    dm.forget_cache()
+    apply.execute([Action("datastore_record")], run=lambda c: None, resources=tmp_path, root=root)
+    assert dm.read_mode(rec).mode == dm.HOME
+    (etc / "enterprise").mkdir()
+    (etc / "enterprise" / "database.xml").write_text("<database/>", encoding="utf-8")
+    apply.execute([Action("datastore_record"), Action("datastore_recompute")], run=lambda c: None,
+                  resources=tmp_path, root=root)
+    assert dm.read_mode(rec).mode == dm.LEGACY_SPLIT and dm.read_mode(rec).record.generation == 2
+
+
+def test_a_dry_run_writes_no_record(tmp_path, monkeypatch):
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    root = tmp_path / "sysroot"
+    apply.execute([Action("datastore_record"), Action("datastore_recompute")], run=lambda c: None,
+                  resources=tmp_path, root=root)
+    assert not (root / "etc" / "filament-kit-authority").exists()
+
+
+@posix_only
+def test_a_failed_record_write_stops_the_apply_with_its_reason(tmp_path, monkeypatch):
+    from spoolwarden import safe_fs
+    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    etc = tmp_path / "etc-fk"
+    etc.mkdir()
+    monkeypatch.setenv("FK_ETC", str(etc))
+    monkeypatch.setattr(dm, "seal_roots", lambda: (etc,))
+    monkeypatch.setattr(safe_fs, "fsync_dir", lambda p: (_ for _ in ()).throw(OSError(5, "Input/output error")))
+    ran = []
+    with pytest.raises(apply.ApplyError, match="database mode record"):
+        apply.execute([Action("datastore_record"), Action("daemon_reload")], run=ran.append, resources=tmp_path,
+                      root=tmp_path / "sysroot")
+    assert ran == []                                    # nothing after the failed write ran
+
+
+# ---------------------------------------------------------------- the transition lock (A12-12)
+
+CHILD = r"""
+import os, sys, json
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from spoolwarden import datastore_mode as dm
+d = Path(sys.argv[2])
+dm.record_path = lambda: d / dm.RECORD_NAME
+try:
+    lock = dm.take_transition_lock()
+    print(json.dumps({"got": True, "inherited": lock.inherited}))
+except dm.TransitionBusy:
+    print(json.dumps({"got": False}))
+"""
+
+
+def _child(rec_dir, *, env=None, pass_fds=()):
+    import json
+    r = subprocess.run([sys.executable, "-c", CHILD, str(SERVER), str(rec_dir)], capture_output=True, text=True,
+                       env=env if env is not None else {k: v for k, v in os.environ.items()
+                                                        if k != dm.TRANSITION_FD_ENV},
+                       pass_fds=pass_fds, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+@posix_only
+def test_the_transition_lock_is_taken_without_waiting(rec_dir):
+    with dm.transition_lock() as held:
+        assert held.fd >= 0 and not os.get_inheritable(held.fd)
+        t = time.monotonic()
+        assert _child(rec_dir) == {"got": False}        # another process: refused at once, never waits
+        assert time.monotonic() - t < 30
+        assert dm.TRANSITION_FD_ENV not in os.environ
+        with pytest.raises(dm.TransitionBusy):
+            dm.take_transition_lock()                   # a second open in this process is refused too
+    assert _child(rec_dir)["got"] is True               # free again once released
+    assert oct(os.stat(dm.transition_lock_path()).st_mode & 0o777) == oct(dm.LOCK_MODE)
+
+
+@posix_only
+def test_a_named_root_child_inherits_the_lock(rec_dir):
+    with dm.transition_lock() as held:
+        env, fds = held.child_args()
+        assert _child(rec_dir, env=env, pass_fds=fds) == {"got": True, "inherited": True}
+        # the parent still holds it afterwards: a third process is refused
+        assert _child(rec_dir) == {"got": False}
+
+
+@posix_only
+def test_the_lock_is_closed_for_every_other_child(rec_dir):
+    with dm.transition_lock() as held:
+        env, _fds = held.child_args()
+        # the environment names the descriptor, but the child was not given it: it does not hold the lock
+        assert _child(rec_dir, env=env) == {"got": False}
+        # a shell child with the descriptor closed explicitly (`{fd}>&-`) holds nothing either
+        import shutil
+        bash = shutil.which("bash")
+        if bash:
+            script = (f'exec {held.shell_close()}; '
+                      f'[ -e /proc/$$/fd/{held.fd} ] && echo OPEN || echo CLOSED')
+            r = subprocess.run([bash, "-c", script], capture_output=True, text=True, pass_fds=(held.fd,), timeout=30)
+            assert r.stdout.strip() == "CLOSED"
+
+
+@posix_only
+def test_a_forged_descriptor_is_not_taken_for_the_lock(rec_dir, tmp_path):
+    other = os.open(tmp_path / "not-the-lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        env = {**os.environ, dm.TRANSITION_FD_ENV: str(other)}
+        with dm.transition_lock():
+            assert _child(rec_dir, env=env, pass_fds=(other,)) == {"got": False}
+    finally:
+        os.close(other)
+
+
+# ---------------------------------------------------------------- the freeze helpers (plan 4.3)
+
+def test_the_freeze_lists_its_own_units_with_both_inventory_units():
+    from spoolwarden import hostlayout as h
+    units = dm.freeze_units()
+    for u in (h.HUB_UNIT, h.WEB_UNIT, h.INVENTORY_UNIT, h.MOONRAKER_INVENTORY_UNIT, h.STATION_UNIT,
+              h.SETUP_SOCKET_UNIT, h.BUILD_PATH, h.STATION_PAIR_PATH, h.STATION_OTA_PATH):
+        assert u in units
+    assert all(t in units for t in h.UNIT_FILES if t.endswith(".timer"))
+
+
+def test_stop_units_reports_what_is_still_active():
+    ran = []
+    left = dm.stop_units(["a.service", "b.timer"], ran.append, lambda u: u == "b.timer")
+    assert ran == [["systemctl", "stop", "a.service"], ["systemctl", "stop", "b.timer"]] and left == ["b.timer"]
+
+
+@posix_only
+def test_open_handles_inside_finds_a_descriptor_in_a_store_folder(tmp_path):
+    proc = tmp_path / "proc"
+    store = tmp_path / "state"
+    store.mkdir()
+    fd_dir = proc / "4242" / "fd"
+    fd_dir.mkdir(parents=True)
+    (fd_dir / "3").symlink_to(store / ".inventory.db.tmp")      # a temporary file before its rename is caught
+    (fd_dir / "4").symlink_to(tmp_path / "elsewhere.log")
+    (proc / "self").mkdir()
+    assert dm.open_handles_inside([store], proc_root=proc) == [(4242, str(store / ".inventory.db.tmp"))]
+
+
+@posix_only
+def test_enter_migrating_needs_the_held_lock_and_keeps_the_earlier_mode(rec_dir):
+    _write(dm.transition(None, dm.LEGACY_SPLIT))
+    with dm.transition_lock() as lock:
+        rec = dm.enter_migrating(lock)
+    assert (rec.mode, rec.earlier_mode, rec.generation) == (dm.MIGRATING, dm.LEGACY_SPLIT, 2)
+    released = dm.TransitionLock(-1)
+    with pytest.raises(dm.TransitionBusy):
+        dm.enter_migrating(released)
+
+
+def test_no_command_moves_an_installation_to_migrating_or_enterprise_pg():
+    """enter_migrating has no caller in the program, and nothing but it writes MIGRATING or ENTERPRISE_PG."""
+    root = SERVER / "spoolwarden"
+    callers = [p for p in root.rglob("*.py") if "enter_migrating(" in p.read_text(encoding="utf-8", errors="replace")
+               and p.name != "datastore_mode.py"]
+    assert callers == []
+    text = (root / "datastore_mode.py").read_text(encoding="utf-8")
+    assert "transition(rec, MIGRATING" in text and text.count("transition(rec, MIGRATING") == 1
+    assert "transition(rec, ENTERPRISE_PG" not in text and "transition(cur, ENTERPRISE_PG" not in text
+
+
+# ---------------------------------------------------------------- check-start (plan 4.1)
+
+@posix_only
+def test_check_start_with_migrating_and_a_free_lock_restores_the_earlier_mode(rec_dir):
+    _write(dm.Record(mode=dm.MIGRATING, earlier_mode=dm.LEGACY_SPLIT, generation=5))
+    status, line = dm.check_start(probe=lambda p: (dm.DB_NO_ROW, ""))
+    assert status == 0 and "LEGACY_SPLIT restored" in line
+    state = dm.read_mode()
+    assert (state.mode, state.record.generation, state.record.earlier_mode) == (dm.LEGACY_SPLIT, 6, "")
+
+
+@posix_only
+def test_check_start_leaves_migrating_while_the_migration_holds_the_lock(rec_dir):
+    rec = dm.Record(mode=dm.MIGRATING, earlier_mode=dm.HOME, generation=5)
+    _write(rec)
+    with dm.transition_lock():
+        status, line = dm.check_start()
+    assert status == 0 and "left as it is" in line and dm.read_mode().record == rec
+
+
+@posix_only
+def test_check_start_past_the_point_of_no_return_leaves_recovery_required(rec_dir, monkeypatch):
+    _write(dm.Record(mode=dm.MIGRATING, earlier_mode=dm.LEGACY_SPLIT, generation=5))
+    monkeypatch.setattr(dm, "past_point_of_no_return", lambda rec: True)
+    dm.check_start()
+    assert dm.read_mode().mode == dm.RECOVERY_REQUIRED
+
+
+@posix_only
+def test_check_start_writes_an_absent_record_and_never_fails(rec_dir, monkeypatch):
+    assert dm.check_start(probe=lambda p: (dm.DB_NO_ROW, ""))[0] == 0
+    assert dm.read_mode().mode == dm.HOME
+    os.unlink(dm.record_path())
+    monkeypatch.setattr(dm, "gather_facts", lambda **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    status, line = dm.check_start()
+    assert status == 0 and "boom" in line and not dm.record_path().exists()
+
+
+@posix_only
+def test_check_start_keeps_a_leftover_record_instead_of_refusing(rec_dir):
+    rec = dm.Record(mode=dm.ENTERPRISE_PG, generation=2)
+    _write(rec)
+    assert dm.check_start()[0] == 0 and dm.read_mode().record == rec
+
+
+# ---------------------------------------------------------------- seals
+
+def test_a_seal_sits_beside_its_store(tmp_path):
+    store = tmp_path / "state" / "inventory.db"
+    assert dm.seal_path(store) == tmp_path / "state" / "inventory.db.moved-to-postgresql"
+    assert not dm.is_sealed(store)
+    store.parent.mkdir()
+    dm.seal_path(store).write_text("cutover-7\n", encoding="utf-8")
+    assert dm.is_sealed(store) and dm.read_seal(store) == "cutover-7"
+
+
+def test_find_seals_walks_below_the_roots_without_following_links(tmp_path):
+    deep = tmp_path / "state" / "printers" / "SER1"
+    deep.mkdir(parents=True)
+    (deep / "mapping.xml.moved-to-postgresql").write_text("c", encoding="utf-8")
+    assert dm.find_seals([tmp_path / "state", tmp_path / "missing"]) == [deep / "mapping.xml.moved-to-postgresql"]
+
+
+# ---------------------------------------------------------------- the amended port and the refusal class
+
+def test_the_storage_backend_must_agree_with_the_mode():
+    allowed = {(m, b) for m in dm.MODES for b in ("sqlite", "postgresql") if dm.storage_backend_allowed(m, b)}
+    assert allowed == {(dm.HOME, "sqlite"), (dm.LEGACY_SPLIT, "sqlite"), (dm.LEGACY_SPLIT, "postgresql"),
+                       (dm.ENTERPRISE_PG, "postgresql")}
+    from spoolwarden.core.hooks import DefaultStorageProvider, StorageProvider
+    assert "datastore_mode" in (StorageProvider.__doc__ or "")
+    assert isinstance(DefaultStorageProvider(), StorageProvider)        # the port's shape is unchanged
+
+
+def test_datastore_refused_is_its_own_class_outside_the_store_package():
+    from spoolwarden.storage import StorageError
+    e = dm.DatastoreRefused("migrating", "generation 3", mode=dm.MIGRATING)
+    assert not isinstance(e, (RuntimeError, ValueError, StorageError, OSError))
+    assert e.reason == "migrating" and "maintenance" in str(e) and e.action
+    assert not dm.DatastoreRefused.__module__.startswith("spoolwarden.enterprise.store")
+    assert set(dm.REASONS) >= {"record_missing", "record_unreadable", "identity_mismatch", "stale_dataset",
+                               "sealed_source", "migrating"}
+
+
+# ---------------------------------------------------------------- Windows: HOME fixed in code
+
+@pytest.mark.skipif(POSIX, reason="the Windows Hub only")
+def test_windows_reads_home_and_writes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "record_path", lambda: tmp_path / "authority" / dm.RECORD_NAME)
+    state = dm.read_mode()
+    assert state.ok and state.mode == dm.HOME
+    assert dm.establish(recompute=True).state.mode == dm.HOME
+    assert dm.check_start() == (0, "Windows: HOME is fixed in code")
+    assert not (tmp_path / "authority").exists()
+    apply.execute([Action("datastore_record"), Action("datastore_recompute")], run=lambda c: None,
+                  resources=tmp_path, root=tmp_path / "sysroot")
+    assert not (tmp_path / "sysroot" / "etc").exists()
+
+
+def test_windows_mode_is_fixed_whatever_the_record_says(tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "windows", lambda: True)
+    monkeypatch.setattr(dm, "record_path", lambda: tmp_path / "nothing-here.xml")
+    assert dm.read_mode().mode == dm.HOME and dm.read_mode().ok
+
+
+# ---------------------------------------------------------------- the `datastore` CLI
+
+@posix_only
+def test_datastore_show_prints_the_mode_and_the_reason(rec_dir, capsys):
+    from spoolwarden import cli
+    assert cli.main(["datastore", "show"]) == 1
+    out = capsys.readouterr().out
+    assert "RECOVERY_REQUIRED" in out and "record_missing" in out and "modules apply" in out
+    _write(dm.transition(None, dm.LEGACY_SPLIT))
+    assert cli.main(["datastore", "show"]) == 0
+    assert "LEGACY_SPLIT" in capsys.readouterr().out
+
+
+@posix_only
+def test_datastore_verify_and_check_start_need_root(rec_dir, monkeypatch, capsys):
+    from spoolwarden import cli, output
+    from spoolwarden.cli import context
+    monkeypatch.setattr(context, "_require_root", lambda: False)
+    assert cli.main(["datastore", "verify"]) == output.NEEDS_SUDO
+    assert cli.main(["datastore", "check-start"]) == 0                  # never fails the boot, writes nothing
+    assert not dm.record_path().exists()
+
+
+@posix_only
+def test_datastore_verify_reports_a_record_the_root_rules_disagree_with(rec_dir, tmp_path, monkeypatch, capsys):
+    from spoolwarden import cli
+    from spoolwarden.cli import context
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(dm, "probe_database", lambda p: (dm.DB_NO_ROW, ""))
+    _write(dm.transition(None, dm.HOME))
+    assert cli.main(["datastore", "verify"]) == 0
+    _db_xml(tmp_path)
+    assert cli.main(["datastore", "verify"]) == 1
+    assert "the root rules give LEGACY_SPLIT" in capsys.readouterr().out
+    assert dm.read_mode().mode == dm.HOME                               # verify writes nothing
+
+
+@posix_only
+def test_datastore_check_start_command_restores_a_dead_migration(rec_dir, monkeypatch, capsys):
+    from spoolwarden import cli
+    from spoolwarden.cli import context
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    _write(dm.Record(mode=dm.MIGRATING, earlier_mode=dm.HOME, generation=2))
+    assert cli.main(["datastore", "check-start"]) == 0
+    assert dm.read_mode().mode == dm.HOME and "HOME restored" in capsys.readouterr().out
+
+
+@posix_only
+def test_the_wrapper_runs_datastore_as_root(tmp_path):
+    import shutil
+    if shutil.which("bash") is None:
+        pytest.skip("no bash")
+    from test_cli_wrapper_routing import _route
+    for args in (["datastore", "show"], ["datastore", "verify"], ["datastore", "check-start"],
+                 ["datastore", "clear", "--yes"]):
+        assert _route(tmp_path, args) == "AS-ROOT " + " ".join(args)
+
+
+# ---------------------------------------------------------------- readable by every account (plan 4.2)
+
+@posix_only
+def test_the_record_and_its_folder_are_readable_by_any_account_and_hold_no_secret(rec_dir):
+    """The five accounts (Hub, web, inventory, the 7912 inventory variant, station) are "other" to a root-owned
+    0755 folder and 0644 file: read and search bits for others are what each of them uses. The run as each real
+    account needs an installed fixture with those users (T02-6, AT02-14)."""
+    _write(dm.transition(None, dm.HOME))
+    assert os.stat(rec_dir).st_mode & 0o005 == 0o005
+    assert os.stat(dm.record_path()).st_mode & 0o004 == 0o004
+    assert os.stat(dm.record_path()).st_mode & 0o022 == 0                 # nobody but the owner writes it
+    text = dm.record_path().read_text(encoding="utf-8").lower()
+    assert "password" not in text and "secret" not in text and "key" not in text
+
+
+@posix_only
+@pytest.mark.skipif(not (POSIX and os.geteuid() == 0), reason="needs root and the five service accounts")
+def test_each_service_account_reads_the_record(rec_dir):
+    import pwd
+    import shutil
+    from spoolwarden import config, hostlayout
+    accounts = [config.KIT_USER, config.WEB_USER, hostlayout.INVENTORY_USER, "filament-kit-station"]
+    present = [a for a in accounts if _has_user(pwd, a)]
+    if len(present) < len(accounts) or shutil.which("runuser") is None:
+        pytest.skip("the service accounts are not installed here")
+    _write(dm.transition(None, dm.HOME))
+    for a in present:
+        r = subprocess.run(["runuser", "-u", a, "--", "cat", str(dm.record_path())], capture_output=True, timeout=30)
+        assert r.returncode == 0 and b"<mode>HOME</mode>" in r.stdout, a
+
+
+def _has_user(pwd, name: str) -> bool:
+    try:
+        pwd.getpwnam(name)
+        return True
+    except KeyError:
+        return False

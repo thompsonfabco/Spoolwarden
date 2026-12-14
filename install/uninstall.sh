@@ -242,6 +242,7 @@ fi
 
 if [ "$PURGE" -eq 1 ]; then
     rm -rf /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web /var/lib/filament-kit-station /var/backups/filament-kit
+    rm -rf "${AUTHORITY_DIR:-/etc/filament-kit-authority}"   # the database mode record and its locks (DB-01-T02)
     # BEGIN enterprise-db purge
     # Local Enterprise PostgreSQL cluster: drop ONLY clusters with the .fk-installed marker and remove ONLY the
     # packages recorded in that marker as installed by Spoolwarden (design §15.3).

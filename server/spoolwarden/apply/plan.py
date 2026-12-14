@@ -54,7 +54,9 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     addrs = _resolve_all(cfg, resolve) if "station" in on else []
 
     A = Action
-    acts: list[Action] = []
+    # The database mode record first (DB-01-T02 4.2): written by the root rules when absent, before native_init starts
+    # the inventory service as its own user, which reads it. An Action, never work in plan(): previews call plan().
+    acts: list[Action] = [A("datastore_record")]
     native_inventory = cfg.get("inventory_backend") == "native"
     native_store = native_db()  # the store; the meta file sits beside it
     # The printer listener is on when either list has entries: Klipper printers (the policy) or D12 API clients (3.3).
@@ -138,6 +140,9 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     elif "enterprise" in configured:
         acts.append(A("enterprise_db", "off"))
     acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
+    # After enterprise_db (which writes or keeps database.xml) and before any writer unit is enabled or restarted:
+    # HOME <-> LEGACY_SPLIT follows database.xml; MIGRATING, ENTERPRISE_PG and RECOVERY_REQUIRED are never changed.
+    acts.append(A("datastore_recompute"))
     acts.append(A("daemon_reload"))
 
     # Phase 2: start things, the inventory first.

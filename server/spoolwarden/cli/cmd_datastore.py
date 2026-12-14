@@ -1,0 +1,79 @@
+"""`spoolwarden datastore`: show and verify the database mode (DB-01-T02), and the boot check (root).
+
+No command here moves an installation to MIGRATING or ENTERPRISE_PG: `check-start` only writes what the root rules
+give (HOME, LEGACY_SPLIT, RECOVERY_REQUIRED) or restores the mode a dead migration left, and `clear` only removes a
+leftover record from an earlier installation.
+"""
+from __future__ import annotations
+
+from .. import datastore_mode, demo, output
+from .common import _err_line
+from .registry import ArgSpec, CommandSpec
+
+
+def _require_root() -> bool:
+    from . import context
+    return context._require_root()
+
+
+def _handle_show(args, **_kw) -> int:
+    state = datastore_mode.read_mode()
+    print("\n".join(datastore_mode.show_lines(state)))
+    return 0 if state.ok else 1
+
+
+def _handle_verify(args, **_kw) -> int:
+    demo.stop()  # the record and the host's settings are never the demo's
+    if not _require_root():
+        return output.NEEDS_SUDO
+    ok, lines = datastore_mode.verify()
+    print("\n".join(lines))
+    return 0 if ok else 1
+
+
+def _handle_check_start(args, **_kw) -> int:
+    """The oneshot's command: always exits 0, so the boot is never blocked (DB-01-T02 4.1)."""
+    demo.stop()  # the boot check changes the host, never the demo's folder
+    if not _require_root():
+        return 0
+    _status, line = datastore_mode.check_start()
+    print(f"datastore check-start: {line}", flush=True)
+    return 0
+
+
+def _handle_clear(args, **_kw) -> int:
+    demo.stop()  # the record is the host's, never the demo's
+    if not _require_root():
+        return output.NEEDS_SUDO
+    state = datastore_mode.read_mode()
+    if state.record is None or state.mode not in datastore_mode.LEFTOVER_MODES:
+        _err_line(f"nothing to clear: the record says {state.mode}{' (' + state.reason + ')' if state.reason else ''}")
+        return 1
+    from . import context
+    stop = context._confirm(f"Remove the database mode record ({state.mode}, generation {state.record.generation}) "
+                            "left by an earlier installation?", "Removing the record", yes=args.yes)
+    if stop is not None:
+        return stop
+    try:
+        datastore_mode.clear_leftover()
+    except datastore_mode.DatastoreRefused as e:
+        _err_line(str(e))
+        return 1
+    except OSError as e:
+        _err_line(f"the record was not removed: {e}")
+        return 1
+    print("The record was removed; `sudo spoolwarden modules apply` writes a new one.")
+    return 0
+
+
+COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module registers
+    CommandSpec(path=("datastore",), help="the database mode: which store is the authority (root)"),
+    CommandSpec(path=("datastore", "show"), help="the database mode the record states", handler=_handle_show),
+    CommandSpec(path=("datastore", "verify"), help="check the record and whether the root rules agree with it",
+                requires_root=True, handler=_handle_verify),
+    CommandSpec(path=("datastore", "check-start"), help="the boot check: write a missing record, end a dead migration",
+                requires_root=True, handler=_handle_check_start),
+    CommandSpec(path=("datastore", "clear"), help="remove a record left by an earlier installation (asks)",
+                args=(ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"}),),
+                requires_root=True, handler=_handle_clear),
+)
