@@ -239,6 +239,7 @@ ROOT_ROWS = [    # the rows of the root table of plan 4.2, one case each
     ("no cutover row", False, False, True, dm.DB_NO_ROW, dm.LEGACY_SPLIT),
     ("cutover table missing", False, False, True, dm.DB_NO_ROW, dm.LEGACY_SPLIT),
     ("database does not answer", False, False, True, dm.DB_NO_ANSWER, dm.LEGACY_SPLIT),
+    ("cutover table unreadable", False, False, True, dm.DB_UNREADABLE, dm.RECOVERY_REQUIRED),
 ]
 
 
@@ -293,7 +294,7 @@ def test_the_real_probe_reads_a_missing_cutover_table_as_no_row(rec_dir, tmp_pat
     monkeypatch.setattr(conninfo, "build_conninfo_params", lambda cfg, role: {"dbname": "spoolwarden", "role": role})
     seen = {}
 
-    def fake(table_exists, has_row, fail=None):
+    def fake(table_exists, has_row, fail=None, read_fails=False, lookup_fails=False):
         class Cur:
             def __init__(self):
                 self.q = None
@@ -301,6 +302,10 @@ def test_the_real_probe_reads_a_missing_cutover_table_as_no_row(rec_dir, tmp_pat
             def execute(self, q, params=None):
                 seen.setdefault("queries", []).append(q)
                 self.q = q
+                if lookup_fails and "to_regclass" in q:
+                    raise OSError("server closed the connection")
+                if read_fails and "to_regclass" not in q:
+                    raise PermissionError("permission denied for table datastore_singleton")
 
             def fetchone(self):
                 return (table_exists,) if "to_regclass" in self.q else (has_row,)
@@ -335,7 +340,11 @@ def test_the_real_probe_reads_a_missing_cutover_table_as_no_row(rec_dir, tmp_pat
         return types.SimpleNamespace(connect=connect)
 
     for module, want in ((fake(False, False), dm.DB_NO_ROW), (fake(True, False), dm.DB_NO_ROW),
-                         (fake(True, True), dm.DB_ROW), (fake(True, True, OSError("refused")), dm.DB_NO_ANSWER)):
+                         (fake(True, True), dm.DB_ROW), (fake(True, True, OSError("refused")), dm.DB_NO_ANSWER),
+                         (fake(True, True, TimeoutError("timeout")), dm.DB_NO_ANSWER),
+                         (fake(True, True, lookup_fails=True), dm.DB_NO_ANSWER),
+                         (fake(True, True, read_fails=True), dm.DB_UNREADABLE),
+                         (fake(False, True, read_fails=True), dm.DB_NO_ROW)):
         monkeypatch.setitem(sys.modules, "psycopg", module)
         assert dm.probe_database(tmp_path / "database.xml")[0] == want
     assert seen["kw"]["role"] == "helper_r" and seen["kw"]["connect_timeout"] == dm.DB_PROBE_TIMEOUT_S
@@ -852,3 +861,20 @@ def _has_user(pwd, name: str) -> bool:
         return True
     except KeyError:
         return False
+
+
+@posix_only
+def test_a_cutover_table_root_cannot_read_writes_recovery_required_with_its_reason(rec_dir, tmp_path):
+    """D79: the database answers and has the cutover table, but reading it fails: RECOVERY_REQUIRED, reason
+    cutover_unreadable; a refused connection or a timeout stays "does not answer" (LEGACY_SPLIT, T02-D6)."""
+    _db_xml(tmp_path)
+    out = dm.establish(probe=lambda p: (dm.DB_UNREADABLE, "cutover_unreadable: the cutover table exists but was not "
+                                                             "read (PermissionError)"))
+    assert out.written and out.state.mode == dm.RECOVERY_REQUIRED and "reason cutover_unreadable" in out.message
+    assert "cutover_unreadable" in dm.REASONS and dm.ACTIONS["cutover_unreadable"]
+    os.unlink(dm.record_path())
+    out = dm.establish(probe=lambda p: (dm.DB_NO_ANSWER, "the database did not answer (TimeoutError)"))
+    assert out.state.mode == dm.LEGACY_SPLIT and "cutover_unreadable" not in out.message
+    # the recompute of a LEGACY_SPLIT record moves to RECOVERY_REQUIRED when the table turns unreadable
+    out = dm.establish(recompute=True, probe=lambda p: (dm.DB_UNREADABLE, "cutover_unreadable"))
+    assert out.written and out.state.mode == dm.RECOVERY_REQUIRED

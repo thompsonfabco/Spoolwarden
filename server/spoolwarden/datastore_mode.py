@@ -59,6 +59,7 @@ REASONS = {                                # reason code -> one plain sentence
     "sealed_source": "This store's content has moved to PostgreSQL; it is sealed.",
     "migrating": "The database is being moved (maintenance window).",
     "recovery_required": "The database mode needs a check by the owner before anything is written.",
+    "cutover_unreadable": "The database holds the cutover table, but root could not read it.",
 }
 ACTIONS = {                                # reason code -> the one action that helps
     "record_missing": "restart the Hub, or run `sudo spoolwarden modules apply`",
@@ -69,6 +70,8 @@ ACTIONS = {                                # reason code -> the one action that 
     "migrating": "finish the migration with its resume command, or run "
                  "`sudo systemctl restart filament-kit-datastore-check`",
     "recovery_required": "run `sudo spoolwarden datastore verify` and follow what it says",
+    "cutover_unreadable": "check the database roles and the cutover table, then run "
+                          "`sudo spoolwarden datastore verify`",
 }
 
 # ---- the record (plan 4.2) ----
@@ -535,6 +538,7 @@ def find_seals(roots: Iterable[Path] | None = None, *, max_depth: int = SEAL_SCA
 DB_ROW = "row"                             # the database answered and holds the cutover row
 DB_NO_ROW = "no_row"                       # the database answered; no cutover row, or no cutover table
 DB_NO_ANSWER = "no_answer"                 # the database did not answer
+DB_UNREADABLE = "cutover_unreadable"       # the database answered and has the cutover table, but reading it failed (D79)
 
 
 @dataclass(frozen=True)
@@ -544,7 +548,7 @@ class Facts:
     seals: tuple[Path, ...] = ()               # seals found beside stores
     unreadable: str = ""                       # the settings or the Enterprise folder could not be read (the error)
     enterprise_installed: bool = False         # etc/enterprise/database.xml exists (T02-D9)
-    database: str = ""                         # DB_ROW, DB_NO_ROW or DB_NO_ANSWER; "" when not asked
+    database: str = ""                         # DB_ROW, DB_NO_ROW, DB_NO_ANSWER or DB_UNREADABLE; "" when not asked
     notes: tuple[str, ...] = field(default=())  # what the probe saw, for the report
 
 
@@ -556,7 +560,7 @@ def decide_root_mode(f: Facts) -> str | None:
         return None
     if not f.enterprise_installed:
         return HOME
-    if f.database == DB_ROW:
+    if f.database in (DB_ROW, DB_UNREADABLE):    # a cutover row, or a cutover table root cannot read (D79)
         return RECOVERY_REQUIRED
     return LEGACY_SPLIT                         # no cutover row, no cutover table, or no answer and no seal (T02-D6)
 
@@ -579,7 +583,11 @@ def _readable(path: Path) -> str:
 def probe_database(database_xml: Path) -> tuple[str, str]:
     """Root's read-only database check (plan 4.2): does the database answer, and does it hold the cutover row? It
     connects as root's read role (sw_helper_r), in a read-only session, without `require_config` (so no spool event is
-    written). Returns (DB_ROW | DB_NO_ROW | DB_NO_ANSWER, note)."""
+    written). Returns (DB_ROW | DB_NO_ROW | DB_NO_ANSWER | DB_UNREADABLE, note).
+
+    A refused connection, a timeout, or a failure before the table lookup answered is "does not answer"
+    (T02-D6). When the database answered that the cutover table exists and reading it then failed (for example
+    permission denied), the answer is DB_UNREADABLE, which root writes as RECOVERY_REQUIRED (D79)."""
     try:
         from .enterprise.store import conninfo
         cfg = conninfo.load_config(database_xml)
@@ -595,8 +603,11 @@ def probe_database(database_xml: Path) -> tuple[str, str]:
                 (exists,) = cur.fetchone()
                 if not exists:
                     return DB_NO_ROW, "no cutover table"
-                cur.execute(f"SELECT EXISTS (SELECT 1 FROM {SINGLETON_TABLE})")
-                (has_row,) = cur.fetchone()
+                try:
+                    cur.execute(f"SELECT EXISTS (SELECT 1 FROM {SINGLETON_TABLE})")
+                    (has_row,) = cur.fetchone()
+                except Exception as e:  # noqa: BLE001 - the table is there and could not be read: never "no row"
+                    return DB_UNREADABLE, f"{DB_UNREADABLE}: the cutover table exists but was not read ({type(e).__name__})"
                 conn.rollback()
             return (DB_ROW, "cutover row found") if has_row else (DB_NO_ROW, "no cutover row")
     except Exception as e:  # noqa: BLE001 - any failure to answer is "does not answer"
@@ -681,7 +692,8 @@ def establish(*, recompute: bool = False, path: Path | None = None,
         write_record(new, p)
         state = _current(p)
         log.info("database mode record written: %s (generation %d)%s", mode, new.generation, f"; {why}" if why else "")
-        return Outcome(state, written=True, message=f"mode {mode} written (generation {new.generation})")
+        reason = f"; reason {DB_UNREADABLE}" if facts.database == DB_UNREADABLE else ""
+        return Outcome(state, written=True, message=f"mode {mode} written (generation {new.generation}){reason}")
 
 
 @contextlib.contextmanager
