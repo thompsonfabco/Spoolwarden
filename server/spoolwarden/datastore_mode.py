@@ -57,21 +57,26 @@ REASONS = {                                # reason code -> one plain sentence
     "identity_mismatch": "The database answering is not the one this installation is bound to.",
     "stale_dataset": "The database is an older copy than the one this installation last used.",
     "sealed_source": "This store's content has moved to PostgreSQL; it is sealed.",
+    "cutover_row": "The database holds a cutover row, but this installation's record does not say ENTERPRISE_PG.",
     "migrating": "The database is being moved (maintenance window).",
     "recovery_required": "The database mode needs a check by the owner before anything is written.",
     "cutover_unreadable": "The database holds the cutover table, but root could not read it.",
 }
 ACTIONS = {                                # reason code -> the one action that helps
     "record_missing": "restart the Hub, or run `sudo spoolwarden modules apply`",
-    "record_unreadable": "run `sudo spoolwarden datastore verify` and follow what it says",
+    "record_unreadable": "run `sudo spoolwarden datastore verify`; once the cause is fixed, "
+                         "`sudo spoolwarden datastore revalidate`",
     "identity_mismatch": "run `sudo spoolwarden datastore verify` and follow what it says",
     "stale_dataset": "run `sudo spoolwarden datastore verify` and follow what it says",
-    "sealed_source": "nothing: this store is no longer written",
+    "sealed_source": "`sudo spoolwarden datastore verify` lists the seals; revalidate refuses while one exists",
+    "cutover_row": "this installation was moved to PostgreSQL and its record was lost: `sudo spoolwarden datastore "
+                   "verify` shows the facts; revalidate refuses while the row exists",
     "migrating": "finish the migration with its resume command, or run "
                  "`sudo systemctl restart filament-kit-datastore-check`",
-    "recovery_required": "run `sudo spoolwarden datastore verify` and follow what it says",
+    "recovery_required": "`sudo spoolwarden datastore verify` shows the facts; when they are right, "
+                         "`sudo spoolwarden datastore revalidate`",
     "cutover_unreadable": "check the database roles and the cutover table, then run "
-                          "`sudo spoolwarden datastore verify`",
+                          "`sudo spoolwarden datastore revalidate`",
 }
 
 # ---- the record (plan 4.2) ----
@@ -87,8 +92,15 @@ LOCK_MODE = 0o600                          # the lock files are root's alone
 RECORD_LOCK_WAIT_S = 5.0                   # the record lock is held for one write; a writer waits at most this long
 SEAL_SUFFIX = ".moved-to-postgresql"       # a seal is `<store><SEAL_SUFFIX>` beside the store, holding the cutover id
 TRANSITION_FD_ENV = "SPOOLWARDEN_TRANSITION_LOCK_FD"    # tells a named root child which inherited descriptor is the lock
-SINGLETON_TABLE = "datastore_singleton"    # the database's cutover row (contract file datastore_singleton.sql, T02-3)
+SINGLETON_SCHEMA = "sw_meta"               # the cutover row's schema (contract datastore_singleton.sql, T02-3)
+SINGLETON_NAME = "datastore_singleton"     # the cutover row's table in that schema
+SINGLETON_TABLE = f"{SINGLETON_SCHEMA}.{SINGLETON_NAME}"    # the qualified name root looks up
 DB_PROBE_TIMEOUT_S = 5                     # root's read-only database check waits at most this long to connect
+PROBE_OPTIONS = ("-c statement_timeout=5000 -c lock_timeout=2000 -c idle_in_transaction_session_timeout=10000 "
+                 "-c default_transaction_read_only=on")    # server-side limits: the probe never hangs on a lock
+PROBE_KEEPALIVES = {"keepalives": "1", "keepalives_idle": "5", "keepalives_interval": "2",
+                    "keepalives_count": "2"}    # a stalled remote session is dropped within about 10 s
+RECORD_REASONS = ("", "sealed_source", "cutover_row", "cutover_unreadable")    # why root wrote RECOVERY_REQUIRED
 SEAL_SCAN_MAX_DEPTH = 6                    # how deep below each store root the seal scan looks
 
 
@@ -160,6 +172,7 @@ class Record:
     mode: str                                   # one of MODES
     generation: int = 1                         # goes up by one on every transition
     earlier_mode: str = ""                      # while MIGRATING: the mode to go back to
+    reason: str = ""                            # RECOVERY_REQUIRED only: why root wrote it (RECORD_REASONS)
     cutover_id: str = ""                        # random, set when ENTERPRISE_PG is first entered
     system_identifier: str = ""                 # the PostgreSQL system identifier it is bound to
     database_name: str = ""                     # the PostgreSQL database name it is bound to
@@ -169,7 +182,7 @@ class Record:
     version: int = FORMAT_VERSION               # the record format
 
 
-_FIELDS = ("version", "mode", "earlier_mode", "generation", "cutover_id", "system_identifier", "database_name",
+_FIELDS = ("version", "mode", "earlier_mode", "reason", "generation", "cutover_id", "system_identifier", "database_name",
            "epoch", "changed_at", "release")    # the fields in checksum and file order
 _INT_FIELDS = frozenset({"version", "generation", "epoch"})    # the fields that hold numbers
 
@@ -249,6 +262,8 @@ def parse(data: bytes) -> Record:
         raise RecordDamaged("generation or epoch out of range")
     if rec.mode == MIGRATING and rec.earlier_mode not in (HOME, LEGACY_SPLIT, ENTERPRISE_PG):
         raise RecordDamaged("MIGRATING without the earlier mode")
+    if rec.reason not in RECORD_REASONS or (rec.reason and rec.mode != RECOVERY_REQUIRED):
+        raise RecordDamaged(f"reason {rec.reason!r} with mode {rec.mode}")
     if not secrets.compare_digest(seen_checksum, checksum(rec)):
         raise RecordDamaged("checksum does not match")
     return rec
@@ -285,7 +300,8 @@ def _state_of(rec: Record) -> ModeState:
     if rec.mode == MIGRATING:
         return ModeState(MIGRATING, "migrating", f"generation {rec.generation}", rec)
     if rec.mode == RECOVERY_REQUIRED:
-        return ModeState(RECOVERY_REQUIRED, "recovery_required", "the record says RECOVERY_REQUIRED", rec)
+        return ModeState(RECOVERY_REQUIRED, rec.reason or "recovery_required",
+                         f"the record says RECOVERY_REQUIRED{' (' + rec.reason + ')' if rec.reason else ''}", rec)
     return ModeState(rec.mode, record=rec)
 
 
@@ -420,14 +436,15 @@ def record_lock(*, wait_s: float = RECORD_LOCK_WAIT_S) -> Iterator[None]:
 def write_record(rec: Record, path: Path | None = None) -> None:
     """Write `rec` atomically (plan 4.2, A12-10): a temporary file in the same folder, fsync, rename over the
     record, then fsync of the folder. Any failure, the folder fsync included, raises RecordWriteError with its
-    reason; success is reported only after the folder fsync. The caller holds the record lock."""
+    reason; success is reported only after the folder fsync. The caller holds the record lock. The temporary
+    name carries a random part, so a file a writer left at a power loss never blocks a later one."""
     from . import safe_fs
     p = Path(path) if path is not None else record_path()
     if rec.mode not in MODES:
         raise ValueError(f"unknown mode {rec.mode!r}")
     data = render(rec)
     parse(data)                                 # never write what the reader would refuse
-    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")    # never a name a dead writer left
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
                      | getattr(os, "O_CLOEXEC", 0), RECORD_MODE)
@@ -474,7 +491,8 @@ def transition(current: Record | None, mode: str, **fields) -> Record:
     fields are carried over unless given."""
     base = current if current is not None else Record(mode=mode, generation=0)
     return replace(base, mode=mode, generation=base.generation + 1, changed_at=_now(), release=_release(),
-                   earlier_mode=fields.pop("earlier_mode", ""), version=FORMAT_VERSION, **fields)
+                   earlier_mode=fields.pop("earlier_mode", ""), reason=fields.pop("reason", ""),
+                   version=FORMAT_VERSION, **fields)
 
 
 # ---- seals (plan 4.2) ----
@@ -530,6 +548,7 @@ def find_seals(roots: Iterable[Path] | None = None, *, max_depth: int = SEAL_SCA
             if len(Path(dirpath).parts) - base_depth >= max_depth:
                 dirnames[:] = []
             found.extend(Path(dirpath) / f for f in filenames if f.endswith(SEAL_SUFFIX))
+            found.extend(Path(dirpath) / d for d in dirnames if d.endswith(SEAL_SUFFIX))    # a folder seal counts too
     return sorted(found)
 
 
@@ -552,17 +571,25 @@ class Facts:
     notes: tuple[str, ...] = field(default=())  # what the probe saw, for the report
 
 
-def decide_root_mode(f: Facts) -> str | None:
-    """The mode root writes, first rule that applies; None: nothing is written (root reports the error)."""
+def decide_root(f: Facts) -> tuple[str | None, str]:
+    """(mode, reason) root writes, first rule that applies; mode None: nothing is written (root reports the error).
+    The reason is set only with RECOVERY_REQUIRED (RECORD_REASONS)."""
     if f.seals:
-        return RECOVERY_REQUIRED
+        return RECOVERY_REQUIRED, "sealed_source"
     if f.unreadable:
-        return None
+        return None, ""
     if not f.enterprise_installed:
-        return HOME
-    if f.database in (DB_ROW, DB_UNREADABLE):    # a cutover row, or a cutover table root cannot read (D79)
-        return RECOVERY_REQUIRED
-    return LEGACY_SPLIT                         # no cutover row, no cutover table, or no answer and no seal (T02-D6)
+        return HOME, ""
+    if f.database == DB_ROW:
+        return RECOVERY_REQUIRED, "cutover_row"
+    if f.database == DB_UNREADABLE:             # a cutover table root cannot read (D79, D80)
+        return RECOVERY_REQUIRED, "cutover_unreadable"
+    return LEGACY_SPLIT, ""                     # no cutover row, no cutover table, or no answer and no seal (T02-D6)
+
+
+def decide_root_mode(f: Facts) -> str | None:
+    """The mode of decide_root."""
+    return decide_root(f)[0]
 
 
 def _readable(path: Path) -> str:
@@ -581,37 +608,51 @@ def _readable(path: Path) -> str:
 
 
 def probe_database(database_xml: Path) -> tuple[str, str]:
-    """Root's read-only database check (plan 4.2): does the database answer, and does it hold the cutover row? It
-    connects as root's read role (sw_helper_r), in a read-only session, without `require_config` (so no spool event is
-    written). Returns (DB_ROW | DB_NO_ROW | DB_NO_ANSWER | DB_UNREADABLE, note).
+    """Root's read-only database check (plan 4.2): does the database answer, and does it hold the cutover row
+    (sw_meta.datastore_singleton)? It connects as root's read role (sw_helper_r), in a read-only session, without
+    `require_config` (so no spool event is written). Returns (DB_ROW | DB_NO_ROW | DB_NO_ANSWER | DB_UNREADABLE, note).
 
-    A refused connection, a timeout, or a failure before the table lookup answered is "does not answer"
-    (T02-D6). When the database answered that the cutover table exists and reading it then failed (for example
-    permission denied), the answer is DB_UNREADABLE, which root writes as RECOVERY_REQUIRED (D79)."""
+    Bounded: connect_timeout, TCP keepalives, and server-side statement, lock and idle timeouts, so a migration
+    holding a lock or a stalled remote session cannot hang the boot check. Mapping (D79, D80): no settings, a
+    failed connection, psycopg.OperationalError (timeouts, a lock wait cancelled, a dropped connection) and
+    TimeoutError are "does not answer"; any other psycopg.Error after connecting (permission denied for the schema
+    or the table) is DB_UNREADABLE. Anything else is a program error and is raised, never read as an answer."""
     try:
         from .enterprise.store import conninfo
         cfg = conninfo.load_config(database_xml)
         params = conninfo.build_conninfo_params(cfg, "helper_r")
-        import psycopg
     except Exception as e:  # noqa: BLE001 - no settings to connect with is "does not answer" (T02-D6 row)
         return DB_NO_ANSWER, f"no connection settings ({type(e).__name__})"
     try:
-        with psycopg.connect(**params, connect_timeout=DB_PROBE_TIMEOUT_S, autocommit=False) as conn:
-            conn.read_only = True
-            with conn.cursor() as cur:
-                cur.execute("SELECT to_regclass(%s) IS NOT NULL", (SINGLETON_TABLE,))
-                (exists,) = cur.fetchone()
-                if not exists:
-                    return DB_NO_ROW, "no cutover table"
-                try:
-                    cur.execute(f"SELECT EXISTS (SELECT 1 FROM {SINGLETON_TABLE})")
-                    (has_row,) = cur.fetchone()
-                except Exception as e:  # noqa: BLE001 - the table is there and could not be read: never "no row"
-                    return DB_UNREADABLE, f"{DB_UNREADABLE}: the cutover table exists but was not read ({type(e).__name__})"
-                conn.rollback()
-            return (DB_ROW, "cutover row found") if has_row else (DB_NO_ROW, "no cutover row")
-    except Exception as e:  # noqa: BLE001 - any failure to answer is "does not answer"
+        import psycopg
+        from psycopg import sql
+    except ImportError as e:
+        return DB_NO_ANSWER, f"no PostgreSQL client ({type(e).__name__})"
+    args = {**params, **PROBE_KEEPALIVES, "connect_timeout": str(DB_PROBE_TIMEOUT_S), "options": PROBE_OPTIONS}
+    try:
+        conn = psycopg.connect(**args, autocommit=False)
+    except (psycopg.OperationalError, OSError, TimeoutError) as e:
         return DB_NO_ANSWER, f"the database did not answer ({type(e).__name__})"
+    try:
+        conn.read_only = True
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass(%s) IS NOT NULL", (SINGLETON_TABLE,))
+            (exists,) = cur.fetchone()
+            if not exists:
+                return DB_NO_ROW, f"no cutover table ({SINGLETON_TABLE})"
+            cur.execute(sql.SQL("SELECT EXISTS (SELECT 1 FROM {})").format(
+                sql.Identifier(SINGLETON_SCHEMA, SINGLETON_NAME)))
+            (has_row,) = cur.fetchone()
+    except (psycopg.OperationalError, TimeoutError) as e:
+        return DB_NO_ANSWER, f"the database stopped answering ({type(e).__name__})"
+    except psycopg.Error as e:
+        return DB_UNREADABLE, f"{DB_UNREADABLE}: {SINGLETON_TABLE} could not be read ({type(e).__name__})"
+    finally:
+        with contextlib.suppress(Exception):
+            conn.rollback()
+        with contextlib.suppress(Exception):
+            conn.close()
+    return (DB_ROW, "cutover row found") if has_row else (DB_NO_ROW, "no cutover row")
 
 
 def gather_facts(*, probe: Callable[[Path], tuple[str, str]] | None = None,
@@ -650,50 +691,118 @@ def _current(path: Path) -> ModeState:
     return read_mode(path)
 
 
+def _needs_facts(cur: ModeState, recompute: bool) -> bool:
+    if cur.reason == "record_unreadable":
+        return False
+    if cur.record is None:
+        return True
+    return recompute and cur.record.mode in FILE_MODES
+
+
+def _why(facts: Facts) -> str:
+    if facts.seals:
+        return "seals found: " + ", ".join(map(str, facts.seals[:3]))
+    return "; ".join(facts.notes)
+
+
+def _is_leftover(rec: Record, installed: bool) -> bool:
+    """A record this installation cannot have written: ENTERPRISE_PG, MIGRATING or RECOVERY_REQUIRED with Enterprise
+    not installed. A RECOVERY_REQUIRED record root wrote for a seal on this machine is not one (the seal is here)."""
+    if installed or rec.mode not in LEFTOVER_MODES:
+        return False
+    return not (rec.mode == RECOVERY_REQUIRED and rec.reason == "sealed_source")
+
+
 def establish(*, recompute: bool = False, path: Path | None = None,
               probe: Callable[[Path], tuple[str, str]] | None = None,
               roots: Iterable[Path] | None = None, refuse_leftover: bool = True) -> Outcome:
-    """The one shared root function (A12-8). Under the record lock it re-reads the record and:
+    """The one shared root function (A12-8). It reads the facts (the seal scan and the database probe, which can
+    take seconds) without holding the record lock, then takes the lock, re-reads the record, and acts only if the
+    record is still the one the facts were read for (else it reads again, once):
 
     - absent: writes the mode the root rules give (or nothing, when the facts cannot be read);
     - HOME or LEGACY_SPLIT, with `recompute`: writes the rules' mode when it differs (never anything when the facts
       cannot be read);
-    - MIGRATING, ENTERPRISE_PG, RECOVERY_REQUIRED: never changes it; with `refuse_leftover` and Enterprise not
-      installed, raises LeftoverRecord (the install/`modules apply` lifecycle refusal);
-    - damaged or unreadable: never overwrites it (readers see RECOVERY_REQUIRED; `datastore verify` reports it).
+    - MIGRATING, ENTERPRISE_PG, RECOVERY_REQUIRED: never changes it; with `refuse_leftover` and a record this
+      installation cannot have written (_is_leftover), raises LeftoverRecord (the install/`modules apply` lifecycle
+      refusal; `modules apply` asks for it in its first Action only, before anything has run);
+    - damaged or unreadable: never overwrites it (`datastore revalidate` is the owner's way out).
 
     `path` is for the executor's `root=` (tests) only; it defaults to record_path(). Raises RecordWriteError when a
     write fails. On Windows it does nothing."""
     if windows():
         return Outcome(_WINDOWS_STATE, message="Windows: HOME is fixed in code")
-    from . import config
     p = Path(path) if path is not None else record_path()
+    ensure_folder(p.parent)
+    for _attempt in range(2):
+        before = _current(p)
+        facts = gather_facts(probe=probe, roots=roots) if _needs_facts(before, recompute) else None
+        with _record_lock_at(p):
+            cur = _current(p)
+            if (cur.record, cur.reason) != (before.record, before.reason):
+                continue                        # changed while the facts were read: read them again
+            return _establish_locked(p, cur, facts, refuse_leftover)
+    return Outcome(_current(p), message="the record changed while the facts were read; it was left as it is")
+
+
+def _establish_locked(p: Path, cur: ModeState, facts: Facts | None, refuse_leftover: bool) -> Outcome:
+    from . import config
+    if cur.reason == "record_unreadable":
+        return Outcome(cur, message=f"the record is damaged or unreadable and was left as it is: {cur.detail}")
+    rec = cur.record
+    if rec is not None and rec.mode in LEFTOVER_MODES:
+        installed = os.path.lexists(config.paths().etc / "enterprise" / "database.xml")
+        if refuse_leftover and _is_leftover(rec, installed):
+            raise LeftoverRecord(rec.mode)
+        return Outcome(cur, message=f"mode {rec.mode} is kept")
+    if facts is None:
+        return Outcome(cur, message=f"mode {rec.mode if rec else cur.mode} is kept")
+    mode, reason = decide_root(facts)
+    if mode is None:
+        return Outcome(cur, message=f"the mode was not worked out, nothing was written: {facts.unreadable}")
+    if rec is not None and rec.mode == mode:
+        return Outcome(cur, message=f"mode {mode} is unchanged")
+    new = transition(rec, mode, reason=reason)
+    write_record(new, p)
+    state = _current(p)
+    why = _why(facts)
+    log.info("database mode record written: %s (generation %d)%s", mode, new.generation, f"; {why}" if why else "")
+    return Outcome(state, written=True, message=f"mode {mode} written (generation {new.generation})"
+                                                 + (f"; reason {reason}" if reason else ""))
+
+
+def revalidate(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]] | None = None,
+               roots: Iterable[Path] | None = None) -> Outcome:
+    """`spoolwarden datastore revalidate` (plan 4.1, D80): the explicit root command that leaves RECOVERY_REQUIRED.
+    It reads the facts again for a RECOVERY_REQUIRED record (a valid one, or a damaged or unreadable file) and,
+    under the record lock, writes the mode the root rules now give: HOME or LEGACY_SPLIT only, never MIGRATING or
+    ENTERPRISE_PG. It refuses (DatastoreRefused) while the rules still give RECOVERY_REQUIRED (a seal, a cutover row,
+    an unreadable cutover table), when the facts cannot be read, and for any other mode."""
+    if windows():
+        return Outcome(_WINDOWS_STATE, message="Windows: HOME is fixed in code")
+    p = Path(path) if path is not None else record_path()
+    before = _current(p)
+    if before.reason == "record_missing":
+        raise DatastoreRefused("record_missing", "there is no record to re-validate", mode=before.mode)
+    if before.mode != RECOVERY_REQUIRED:
+        raise DatastoreRefused("recovery_required", f"the record says {before.mode}; only RECOVERY_REQUIRED is "
+                               "re-validated", mode=before.mode)
+    facts = gather_facts(probe=probe, roots=roots)
+    mode, reason = decide_root(facts)
+    if mode is None:
+        raise DatastoreRefused("recovery_required", f"the facts cannot be read: {facts.unreadable}")
+    if mode not in FILE_MODES:
+        raise DatastoreRefused(reason or "recovery_required", f"the root rules still give {mode}: {_why(facts)}")
     ensure_folder(p.parent)
     with _record_lock_at(p):
         cur = _current(p)
-        if cur.reason == "record_unreadable":
-            return Outcome(cur, message=f"the record is damaged or unreadable and was left as it is: {cur.detail}")
-        rec = cur.record
-        if rec is not None and rec.mode in LEFTOVER_MODES:
-            installed = os.path.lexists(config.paths().etc / "enterprise" / "database.xml")
-            if refuse_leftover and not installed:
-                raise LeftoverRecord(rec.mode)
-            return Outcome(cur, message=f"mode {rec.mode} is kept")
-        if rec is not None and not recompute:
-            return Outcome(cur, message=f"mode {rec.mode} is kept")
-        facts = gather_facts(probe=probe, roots=roots)
-        mode = decide_root_mode(facts)
-        if mode is None:
-            return Outcome(cur, message=f"the mode was not worked out, nothing was written: {facts.unreadable}")
-        if rec is not None and rec.mode == mode:
-            return Outcome(cur, message=f"mode {mode} is unchanged")
-        why = ("seals found: " + ", ".join(map(str, facts.seals[:3]))) if facts.seals else "; ".join(facts.notes)
-        new = transition(rec, mode)
+        if (cur.record, cur.reason) != (before.record, before.reason):
+            raise DatastoreRefused("recovery_required", "the record changed meanwhile; nothing was written; run "
+                                   "revalidate again", mode=cur.mode)
+        new = transition(cur.record, mode)
         write_record(new, p)
-        state = _current(p)
-        log.info("database mode record written: %s (generation %d)%s", mode, new.generation, f"; {why}" if why else "")
-        reason = f"; reason {DB_UNREADABLE}" if facts.database == DB_UNREADABLE else ""
-        return Outcome(state, written=True, message=f"mode {mode} written (generation {new.generation}){reason}")
+    log.info("database mode re-validated: %s (generation %d); %s", mode, new.generation, _why(facts))
+    return Outcome(_current(p), written=True, message=f"mode {mode} written (generation {new.generation})")
 
 
 @contextlib.contextmanager
@@ -908,6 +1017,9 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
     try:
         if windows():
             return 0, "Windows: HOME is fixed in code"
+        from . import demo
+        if demo.is_on():
+            return 0, "the demo is on: the installation's mode is not checked or written during the demo"
         p = Path(path) if path is not None else record_path()
         cur = _current(p)
         if cur.mode == MIGRATING and cur.record is not None:
@@ -947,10 +1059,24 @@ def _take_lock_at(p: Path) -> TransitionLock:
 
 # ---- verify (the root CLI) ----
 
+def _fact_lines(facts: Facts) -> list[str]:
+    lines = ["seals: " + (", ".join(map(str, facts.seals)) if facts.seals else "none")]
+    if facts.unreadable:
+        lines.append(f"facts not readable: {facts.unreadable}")
+        return lines
+    if facts.seals:
+        return lines
+    lines.append(f"Enterprise installed (database.xml): {'yes' if facts.enterprise_installed else 'no'}")
+    if facts.enterprise_installed:
+        lines.append(f"database: {facts.database}" + (f" ({'; '.join(facts.notes)})" if facts.notes else ""))
+    return lines
+
+
 def verify(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]] | None = None,
            roots: Iterable[Path] | None = None) -> tuple[bool, list[str]]:
-    """Read-only check for `spoolwarden datastore verify`: the record, and whether the root rules agree with it.
-    Writes nothing. Returns (consistent, lines)."""
+    """Read-only check for `spoolwarden datastore verify`: the record, and for every record that is not MIGRATING or
+    ENTERPRISE_PG (absent, damaged, HOME, LEGACY_SPLIT, RECOVERY_REQUIRED) the facts root reads now and the mode its
+    rules give, with the one command that helps. Writes nothing. Returns (consistent, lines)."""
     if windows():
         return True, ["mode: HOME (the Windows Hub: fixed in code)"]
     p = Path(path) if path is not None else record_path()
@@ -965,20 +1091,27 @@ def verify(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]]
         if r.changed_at:
             lines.append(f"last transition: {r.changed_at}{' (release ' + r.release + ')' if r.release else ''}")
     if cur.reason:
-        lines += [f"reason: {cur.reason}: {REASONS.get(cur.reason, '')}", f"detail: {cur.detail}",
-                  f"fix: {cur.action}"]
-    if cur.record is None or cur.mode in FILE_MODES:
-        facts = gather_facts(probe=probe, roots=roots)
-        want = decide_root_mode(facts)
-        if facts.seals:
-            lines.append("seals: " + ", ".join(map(str, facts.seals)))
-        if facts.unreadable:
-            lines.append(f"facts not readable: {facts.unreadable}")
-            ok = False
-        elif want != cur.mode:
-            lines.append(f"the root rules give {want}; run `sudo spoolwarden modules apply` or restart "
-                         "filament-kit-datastore-check")
-            ok = False
+        lines += [f"reason: {cur.reason}: {REASONS.get(cur.reason, '')}", f"detail: {cur.detail}"]
+    if cur.mode in (MIGRATING, ENTERPRISE_PG):
+        if cur.reason:
+            lines.append(f"fix: {cur.action}")
+        return ok, lines
+    facts = gather_facts(probe=probe, roots=roots)
+    want, why = decide_root(facts)
+    lines += _fact_lines(facts)
+    if want is None:
+        lines.append("fix: make the settings readable by root, then run this again")
+        return False, lines
+    lines.append(f"the root rules give {want}" + (f" ({why})" if why else ""))
+    if cur.mode == RECOVERY_REQUIRED and cur.reason != "record_missing":
+        if want in FILE_MODES:
+            lines.append("fix: sudo spoolwarden datastore revalidate")
+        else:
+            lines.append(f"fix: {ACTIONS.get(why, ACTIONS['recovery_required'])}")
+        return False, lines
+    if want != cur.mode:
+        lines.append("fix: sudo spoolwarden modules apply (or restart filament-kit-datastore-check)")
+        ok = False
     return ok, lines
 
 

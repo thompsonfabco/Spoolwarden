@@ -132,6 +132,18 @@ def test_a_temporary_file_left_by_a_killed_writer_does_not_change_the_record(rec
 
 
 @posix_only
+def test_a_temporary_file_with_the_writers_process_id_does_not_block_it(rec_dir):
+    """Review 235 F8: a file left at a power loss under the old name (pid only) never blocks a later writer."""
+    dm.ensure_folder()
+    p = dm.record_path()
+    (p.parent / f".{p.name}.{os.getpid()}.tmp").write_bytes(b"left")
+    _write(dm.transition(None, dm.HOME))
+    _write(dm.transition(dm.read_mode().record, dm.LEGACY_SPLIT))
+    assert dm.read_mode().mode == dm.LEGACY_SPLIT
+    assert [f.name for f in p.parent.iterdir() if f.name.endswith(".tmp")] == [f".{p.name}.{os.getpid()}.tmp"]
+
+
+@posix_only
 def test_a_failed_folder_fsync_is_a_failed_record_write(rec_dir, monkeypatch):
     from spoolwarden import safe_fs
     dm.ensure_folder()
@@ -285,71 +297,152 @@ def test_unreadable_settings_write_nothing_and_report(rec_dir, tmp_path, what):
     assert not dm.record_path().exists() and dm.read_mode().reason == "record_missing"
 
 
-@posix_only
-def test_the_real_probe_reads_a_missing_cutover_table_as_no_row(rec_dir, tmp_path, monkeypatch):
-    """probe_database against a stand-in psycopg: the table lookup, the read-only session, and the three answers."""
+def _local_database_xml(tmp_path) -> Path:
+    """A local database.xml the real conninfo.load_config parses (the shape of the Enterprise plugin's file)."""
+    p = tmp_path / "etc" / "enterprise" / "database.xml"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('<enterprise-database version="1">\n  <server mode="local" cluster="spoolwarden" major="18" '
+                 'socket_dir="/nonexistent/spoolwarden-db" port="5999" dbname="spoolwarden"/>\n'
+                 "</enterprise-database>\n", encoding="utf-8")
+    return p
+
+
+def _fake_psycopg(seen, *, table_exists=True, has_row=False, connect_fails=None, lookup_fails=None, read_fails=None):
+    """A stand-in psycopg module: the real error class tree (Error > OperationalError, ProgrammingError), a `sql`
+    module that records the identifiers it composes, and a connection that records what it was asked."""
     import types
+
+    class Error(Exception):
+        pass
+
+    class OperationalError(Error):
+        pass
+
+    class ProgrammingError(Error):
+        pass
+
+    class Composed:
+        def __init__(self, template, idents):
+            self.template, self.idents = template, idents
+
+    class SQL:
+        def __init__(self, template):
+            self.template = template
+
+        def format(self, *idents):
+            return Composed(self.template, idents)
+
+    class Identifier:
+        def __init__(self, *names):
+            self.names = names
+
+    class Cur:
+        q = None
+
+        def execute(self, q, params=None):
+            seen.setdefault("queries", []).append((q, params))
+            self.q = q
+            if isinstance(q, str) and "to_regclass" in q and lookup_fails is not None:
+                raise lookup_fails(OperationalError, ProgrammingError)
+            if not isinstance(q, str) and read_fails is not None:
+                raise read_fails(OperationalError, ProgrammingError)
+
+        def fetchone(self):
+            return (table_exists,) if isinstance(self.q, str) else (has_row,)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class Conn:
+        read_only = False
+
+        def cursor(self):
+            return Cur()
+
+        def rollback(self):
+            seen["rolled_back"] = True
+
+        def close(self):
+            seen["closed"] = True
+            seen["read_only"] = self.read_only
+
+    def connect(**kw):
+        seen["kw"] = kw
+        if connect_fails is not None:
+            raise connect_fails(OperationalError, ProgrammingError)
+        return Conn()
+
+    sql = types.SimpleNamespace(SQL=SQL, Identifier=Identifier)
+    mod = types.SimpleNamespace(connect=connect, Error=Error, OperationalError=OperationalError,
+                                ProgrammingError=ProgrammingError, sql=sql)
+    return mod, sql
+
+
+@posix_only
+def test_the_real_probe_uses_the_real_connection_settings_and_the_contract_table(rec_dir, tmp_path, monkeypatch):
+    """probe_database with the real conninfo.load_config and build_conninfo_params on a local database.xml (they
+    already set connect_timeout: review 235 F1), the schema-qualified contract table sw_meta.datastore_singleton
+    (F2), the server-side limits (F5), and every answer of D79 and D80 (F6)."""
+    xml = _local_database_xml(tmp_path)
     from spoolwarden.enterprise.store import conninfo
-    monkeypatch.setattr(conninfo, "load_config", lambda p: object())
-    monkeypatch.setattr(conninfo, "build_conninfo_params", lambda cfg, role: {"dbname": "spoolwarden", "role": role})
-    seen = {}
+    real = conninfo.build_conninfo_params(conninfo.load_config(xml), "helper_r")
+    assert "connect_timeout" in real                     # the case the stand-in of round 1 hid
 
-    def fake(table_exists, has_row, fail=None, read_fails=False, lookup_fails=False):
-        class Cur:
-            def __init__(self):
-                self.q = None
+    def run(**kw):
+        seen: dict = {}
+        mod, sql = _fake_psycopg(seen, **kw)
+        monkeypatch.setitem(sys.modules, "psycopg", mod)
+        monkeypatch.setitem(sys.modules, "psycopg.sql", sql)
+        return dm.probe_database(xml), seen
 
-            def execute(self, q, params=None):
-                seen.setdefault("queries", []).append(q)
-                self.q = q
-                if lookup_fails and "to_regclass" in q:
-                    raise OSError("server closed the connection")
-                if read_fails and "to_regclass" not in q:
-                    raise PermissionError("permission denied for table datastore_singleton")
+    (answer, note), seen = run(table_exists=True, has_row=True)
+    assert answer == dm.DB_ROW
+    kw = seen["kw"]
+    assert {k: kw[k] for k in real if k != "connect_timeout"} == {k: v for k, v in real.items() if k != "connect_timeout"}
+    assert kw["user"] == real["user"] and kw["connect_timeout"] == str(dm.DB_PROBE_TIMEOUT_S)
+    assert "statement_timeout=5000" in kw["options"] and "lock_timeout=2000" in kw["options"]
+    assert kw["keepalives"] == "1" and kw["autocommit"] is False
+    (lookup_q, lookup_args), (read_q, _none) = seen["queries"]
+    assert lookup_args == ("sw_meta.datastore_singleton",)
+    assert read_q.idents[0].names == ("sw_meta", "datastore_singleton")
+    assert seen["read_only"] is True and seen["closed"] and seen["rolled_back"]
+    assert not any(isinstance(q, str) and q.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE", "CREATE"))
+                   for q, _a in seen["queries"])
 
-            def fetchone(self):
-                return (table_exists,) if "to_regclass" in self.q else (has_row,)
+    op = lambda O, P: O("canceling statement due to lock timeout")        # noqa: E731
+    denied = lambda O, P: P("permission denied for schema sw_meta")      # noqa: E731
+    for kw_, want in (({"table_exists": False}, dm.DB_NO_ROW),
+                      ({"table_exists": True, "has_row": False}, dm.DB_NO_ROW),
+                      ({"connect_fails": lambda O, P: O("connection refused")}, dm.DB_NO_ANSWER),
+                      ({"connect_fails": lambda O, P: TimeoutError("timeout")}, dm.DB_NO_ANSWER),
+                      ({"connect_fails": lambda O, P: OSError("unreachable")}, dm.DB_NO_ANSWER),
+                      ({"lookup_fails": op}, dm.DB_NO_ANSWER),                 # a lock wait cancelled: no answer
+                      ({"lookup_fails": denied}, dm.DB_UNREADABLE),            # F6: answered, schema denied
+                      ({"read_fails": op}, dm.DB_NO_ANSWER),
+                      ({"read_fails": denied}, dm.DB_UNREADABLE),              # D79: the table is there, not read
+                      ({"table_exists": False, "read_fails": denied}, dm.DB_NO_ROW)):
+        (answer, note), seen = run(**kw_)
+        assert answer == want, (kw_, note)
+        if "connect_fails" not in kw_:
+            assert seen["closed"]
+    # a program error is never read as an answer (F1: the TypeError of round 1 hid as "does not answer")
+    with pytest.raises(RuntimeError):
+        run(lookup_fails=lambda O, P: RuntimeError("bug"))
+    # no settings and no client stay "does not answer"
+    assert dm.probe_database(tmp_path / "missing.xml")[0] == dm.DB_NO_ANSWER
+    monkeypatch.setitem(sys.modules, "psycopg", None)
+    assert dm.probe_database(xml)[0] == dm.DB_NO_ANSWER
 
-            def __enter__(self):
-                return self
 
-            def __exit__(self, *a):
-                return False
-
-        class Conn:
-            read_only = False
-
-            def cursor(self):
-                return Cur()
-
-            def rollback(self):
-                pass
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                seen["read_only"] = self.read_only
-                return False
-
-        def connect(**kw):
-            seen["kw"] = kw
-            if fail:
-                raise fail
-            return Conn()
-        return types.SimpleNamespace(connect=connect)
-
-    for module, want in ((fake(False, False), dm.DB_NO_ROW), (fake(True, False), dm.DB_NO_ROW),
-                         (fake(True, True), dm.DB_ROW), (fake(True, True, OSError("refused")), dm.DB_NO_ANSWER),
-                         (fake(True, True, TimeoutError("timeout")), dm.DB_NO_ANSWER),
-                         (fake(True, True, lookup_fails=True), dm.DB_NO_ANSWER),
-                         (fake(True, True, read_fails=True), dm.DB_UNREADABLE),
-                         (fake(False, True, read_fails=True), dm.DB_NO_ROW)):
-        monkeypatch.setitem(sys.modules, "psycopg", module)
-        assert dm.probe_database(tmp_path / "database.xml")[0] == want
-    assert seen["kw"]["role"] == "helper_r" and seen["kw"]["connect_timeout"] == dm.DB_PROBE_TIMEOUT_S
-    assert seen["read_only"] is True
-    assert not any(q.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE", "CREATE")) for q in seen["queries"])
+def test_the_cutover_query_composes_with_the_real_psycopg_sql():
+    """With the real psycopg (where installed), the read query is built from the qualified identifier."""
+    sql = pytest.importorskip("psycopg.sql")
+    q = sql.SQL("SELECT EXISTS (SELECT 1 FROM {})").format(sql.Identifier(dm.SINGLETON_SCHEMA, dm.SINGLETON_NAME))
+    assert dm.SINGLETON_TABLE == "sw_meta.datastore_singleton"
+    assert "sw_meta" in repr(q) and "datastore_singleton" in repr(q)
 
 
 @posix_only
@@ -368,6 +461,42 @@ def test_recompute_follows_database_xml_both_ways_and_never_leaves_the_three(rec
         _write(rec)
         out = dm.establish(recompute=True, probe=no_row)
         assert not out.written and dm.read_mode().record == rec
+
+
+def _record_lock_is_free() -> bool:
+    import fcntl
+    fd = os.open(dm.record_path().parent / dm.RECORD_LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+@posix_only
+def test_the_facts_are_read_without_holding_the_record_lock(rec_dir, tmp_path):
+    """Review 235 F5: a slow probe never holds the record lock, so other record writers do not time out."""
+    _db_xml(tmp_path)
+    free = []
+
+    def probe(p):
+        free.append(_record_lock_is_free())
+        return dm.DB_NO_ROW, "no cutover row"
+    out = dm.establish(probe=probe)
+    assert free == [True] and out.written and out.state.mode == dm.LEGACY_SPLIT
+
+
+@posix_only
+def test_a_record_written_while_the_facts_were_read_is_respected(rec_dir, tmp_path):
+    _db_xml(tmp_path)
+
+    def probe(p):
+        _write(dm.transition(None, dm.HOME))            # another writer, while the facts are read
+        return dm.DB_ROW, "cutover row found"
+    out = dm.establish(probe=probe)
+    assert not out.written and dm.read_mode().mode == dm.HOME   # read again: a record exists, kept
 
 
 @posix_only
@@ -507,6 +636,35 @@ def test_apply_writes_home_then_legacy_split_after_enterprise_appears(tmp_path, 
     assert dm.read_mode(rec).mode == dm.LEGACY_SPLIT and dm.read_mode(rec).record.generation == 2
 
 
+@posix_only
+def test_the_recompute_never_refuses_and_only_the_first_action_does(tmp_path, monkeypatch):
+    """Review 235 F7: the leftover refusal belongs to the first Action, before anything ran; the recompute late in
+    the plan keeps the record. Both Actions have a hint that matches what to do."""
+    from spoolwarden.apply import systemd_units
+    calls = []
+    monkeypatch.setattr(dm, "establish", lambda **kw: calls.append(kw) or dm.Outcome(dm.ModeState(dm.HOME)))
+    ex = apply._Exec(lambda cmd: None, tmp_path, tmp_path / "root")
+    ex.dry = False
+    apply_executor._step(ex, Action("datastore_record", None))
+    apply_executor._step(ex, Action("datastore_recompute", None))
+    assert [(c["recompute"], c["refuse_leftover"]) for c in calls] == [(False, True), (True, False)]
+    assert "datastore clear" in systemd_units._HINTS["datastore_record"]
+    assert "datastore verify" in systemd_units._HINTS["datastore_recompute"]
+
+
+@posix_only
+def test_a_seal_on_this_machine_is_not_a_leftover_record(rec_dir, tmp_path):
+    """A HOME machine with a seal: the first Action writes RECOVERY_REQUIRED (sealed_source); later applies keep it
+    and do not call it a record from an earlier installation (so `clear` is not offered for it)."""
+    store = tmp_path / "inv" / "inventory.db"
+    store.parent.mkdir(parents=True)
+    dm.seal_path(store).write_text("cutover-1", encoding="utf-8")
+    out = dm.establish()
+    assert out.state.mode == dm.RECOVERY_REQUIRED and out.state.reason == "sealed_source"
+    assert not dm.establish().written                   # refuse_leftover=True: kept, no LeftoverRecord
+    assert dm.establish(recompute=True, refuse_leftover=False).state.reason == "sealed_source"
+
+
 def test_a_dry_run_writes_no_record(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     root = tmp_path / "sysroot"
@@ -549,12 +707,12 @@ except dm.TransitionBusy:
 """
 
 
-def _child(rec_dir, *, env=None, pass_fds=()):
+def _child(rec_dir, *, env=None, pass_fds=(), close_fds=True):
     import json
     r = subprocess.run([sys.executable, "-c", CHILD, str(SERVER), str(rec_dir)], capture_output=True, text=True,
                        env=env if env is not None else {k: v for k, v in os.environ.items()
                                                         if k != dm.TRANSITION_FD_ENV},
-                       pass_fds=pass_fds, timeout=60)
+                       pass_fds=pass_fds, close_fds=close_fds, timeout=60)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -588,6 +746,8 @@ def test_the_lock_is_closed_for_every_other_child(rec_dir):
         env, _fds = held.child_args()
         # the environment names the descriptor, but the child was not given it: it does not hold the lock
         assert _child(rec_dir, env=env) == {"got": False}
+        # a child that keeps every inheritable descriptor (close_fds=False) still does not get it: O_CLOEXEC
+        assert _child(rec_dir, env=env, close_fds=False) == {"got": False}
         # a shell child with the descriptor closed explicitly (`{fd}>&-`) holds nothing either
         import shutil
         bash = shutil.which("bash")
@@ -717,6 +877,21 @@ def test_a_seal_sits_beside_its_store(tmp_path):
     assert dm.is_sealed(store) and dm.read_seal(store) == "cutover-7"
 
 
+def test_find_seals_counts_a_seal_that_is_a_folder_or_a_link(tmp_path):
+    """Review 235 F9: anything at a seal's name counts, a folder and a link to a folder included."""
+    state = tmp_path / "state"
+    (state / "a.db.moved-to-postgresql").mkdir(parents=True)
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    found = [state / "a.db.moved-to-postgresql"]
+    try:
+        os.symlink(target, state / "b.db.moved-to-postgresql", target_is_directory=True)
+        found.append(state / "b.db.moved-to-postgresql")
+    except (OSError, NotImplementedError):
+        pass                                            # no links here (Windows without the right): the folder case
+    assert dm.find_seals([state]) == sorted(found)
+
+
 def test_find_seals_walks_below_the_roots_without_following_links(tmp_path):
     deep = tmp_path / "state" / "printers" / "SER1"
     deep.mkdir(parents=True)
@@ -820,7 +995,7 @@ def test_the_wrapper_runs_datastore_as_root(tmp_path):
         pytest.skip("no bash")
     from test_cli_wrapper_routing import _route
     for args in (["datastore", "show"], ["datastore", "verify"], ["datastore", "check-start"],
-                 ["datastore", "clear", "--yes"]):
+                 ["datastore", "revalidate"], ["datastore", "clear", "--yes"]):
         assert _route(tmp_path, args) == "AS-ROOT " + " ".join(args)
 
 
@@ -878,3 +1053,125 @@ def test_a_cutover_table_root_cannot_read_writes_recovery_required_with_its_reas
     # the recompute of a LEGACY_SPLIT record moves to RECOVERY_REQUIRED when the table turns unreadable
     out = dm.establish(recompute=True, probe=lambda p: (dm.DB_UNREADABLE, "cutover_unreadable"))
     assert out.written and out.state.mode == dm.RECOVERY_REQUIRED
+
+
+# ---------------------------------------------------------------- the reason field, revalidate, verify (D80)
+
+def test_the_reason_field_is_checksummed_and_only_with_recovery_required():
+    rec = dm.Record(mode=dm.RECOVERY_REQUIRED, reason="cutover_row", generation=3)
+    assert dm.parse(dm.render(rec)) == rec and b"<reason>cutover_row</reason>" in dm.render(rec)
+    tampered = dm.render(rec).replace(b"cutover_row", b"sealed_source")
+    with pytest.raises(dm.RecordDamaged, match="checksum"):
+        dm.parse(tampered)
+    for bad in (dm.Record(mode=dm.HOME, reason="cutover_row"), dm.Record(mode=dm.RECOVERY_REQUIRED, reason="other")):
+        data = dm.render(bad)
+        with pytest.raises(dm.RecordDamaged, match="reason"):
+            dm.parse(data)
+    assert dm.transition(rec, dm.LEGACY_SPLIT).reason == ""
+
+
+@pytest.mark.parametrize("facts,want", [
+    (dm.Facts(seals=(Path("x.moved-to-postgresql"),)), (dm.RECOVERY_REQUIRED, "sealed_source")),
+    (dm.Facts(enterprise_installed=True, database=dm.DB_ROW), (dm.RECOVERY_REQUIRED, "cutover_row")),
+    (dm.Facts(enterprise_installed=True, database=dm.DB_UNREADABLE), (dm.RECOVERY_REQUIRED, "cutover_unreadable")),
+    (dm.Facts(enterprise_installed=True, database=dm.DB_NO_ANSWER), (dm.LEGACY_SPLIT, "")),
+    (dm.Facts(), (dm.HOME, "")),
+    (dm.Facts(unreadable="denied"), (None, "")),
+])
+def test_decide_root_gives_the_reason_with_recovery_required(facts, want):
+    assert dm.decide_root(facts) == want
+
+
+@posix_only
+@pytest.mark.parametrize("answer,reason", [(dm.DB_ROW, "cutover_row"), (dm.DB_UNREADABLE, "cutover_unreadable")])
+def test_readers_report_the_reason_root_wrote(rec_dir, tmp_path, answer, reason):
+    _db_xml(tmp_path)
+    out = dm.establish(probe=lambda p: (answer, "note"))
+    assert out.written and f"reason {reason}" in out.message
+    dm.forget_cache()
+    state = dm.read_mode()
+    assert state.mode == dm.RECOVERY_REQUIRED and state.reason == reason and state.record.reason == reason
+    assert "revalidate" in state.action or "verify" in state.action
+    assert any(reason in ln for ln in dm.show_lines(state))
+
+
+@posix_only
+def test_revalidate_leaves_recovery_required_only_for_a_file_mode(rec_dir, tmp_path):
+    _db_xml(tmp_path)
+    dm.establish(probe=lambda p: (dm.DB_UNREADABLE, "cutover_unreadable: denied"))
+    assert dm.read_mode().mode == dm.RECOVERY_REQUIRED
+    with pytest.raises(dm.DatastoreRefused, match="still give RECOVERY_REQUIRED"):
+        dm.revalidate(probe=lambda p: (dm.DB_UNREADABLE, "denied"))
+    with pytest.raises(dm.DatastoreRefused, match="still give RECOVERY_REQUIRED"):
+        dm.revalidate(probe=lambda p: (dm.DB_ROW, "cutover row found"))
+    assert dm.read_mode().record.generation == 1                      # refused: nothing written
+    out = dm.revalidate(probe=lambda p: (dm.DB_NO_ROW, "no cutover row"))
+    assert out.written and out.state.mode == dm.LEGACY_SPLIT and out.state.record.generation == 2
+    assert out.state.record.reason == ""
+    with pytest.raises(dm.DatastoreRefused, match="only RECOVERY_REQUIRED"):
+        dm.revalidate(probe=lambda p: (dm.DB_NO_ROW, ""))             # LEGACY_SPLIT is not re-validated
+
+
+@posix_only
+def test_revalidate_refuses_while_a_seal_exists_and_never_writes_the_database_modes(rec_dir, tmp_path):
+    store = tmp_path / "inv" / "inventory.db"
+    store.parent.mkdir(parents=True)
+    seal = dm.seal_path(store)
+    seal.write_text("cutover-1", encoding="utf-8")
+    dm.establish()
+    with pytest.raises(dm.DatastoreRefused, match="still give RECOVERY_REQUIRED"):
+        dm.revalidate()
+    seal.unlink()
+    assert dm.revalidate().state.mode == dm.HOME
+    for mode in (dm.MIGRATING, dm.ENTERPRISE_PG):
+        _write(dm.Record(mode=mode, generation=5, earlier_mode=dm.HOME if mode == dm.MIGRATING else ""))
+        with pytest.raises(dm.DatastoreRefused):
+            dm.revalidate()
+        assert dm.read_mode().mode == mode
+
+
+@posix_only
+def test_revalidate_a_damaged_record_and_refuse_a_missing_one(rec_dir):
+    with pytest.raises(dm.DatastoreRefused, match="no record"):
+        dm.revalidate()
+    dm.ensure_folder()
+    dm.record_path().write_text("garbage", encoding="utf-8")
+    assert dm.revalidate().state.mode == dm.HOME
+
+
+@posix_only
+def test_verify_prints_the_facts_for_recovery_required_and_names_revalidate(rec_dir, tmp_path, monkeypatch, capsys):
+    from spoolwarden import cli
+    from spoolwarden.cli import context
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    _db_xml(tmp_path)
+    monkeypatch.setattr(dm, "probe_database", lambda p: (dm.DB_UNREADABLE, "cutover_unreadable: denied"))
+    dm.establish()
+    assert cli.main(["datastore", "verify"]) == 1
+    out = capsys.readouterr().out
+    assert "seals: none" in out and "database: cutover_unreadable (cutover_unreadable: denied)" in out
+    assert "the root rules give RECOVERY_REQUIRED (cutover_unreadable)" in out
+    assert "sudo spoolwarden datastore verify` shows" not in out.split("the root rules give")[1]
+    monkeypatch.setattr(dm, "probe_database", lambda p: (dm.DB_NO_ROW, "no cutover row"))
+    assert cli.main(["datastore", "verify"]) == 1
+    out = capsys.readouterr().out
+    assert "database: no_row (no cutover row)" in out and "fix: sudo spoolwarden datastore revalidate" in out
+    assert dm.read_mode().mode == dm.RECOVERY_REQUIRED                 # verify writes nothing
+    assert cli.main(["datastore", "revalidate"]) == 0
+    assert dm.read_mode().mode == dm.LEGACY_SPLIT and "LEGACY_SPLIT written" in capsys.readouterr().out
+    assert cli.main(["datastore", "revalidate"]) == 1                  # nothing left to re-validate
+
+
+@posix_only
+def test_check_start_with_the_demo_on_exits_0_and_writes_nothing(rec_dir, monkeypatch, capsys):
+    """Review 235 F4, D80: with the demo on, check-start prints one line, exits 0 and writes no host record."""
+    from spoolwarden import cli, demo
+    from spoolwarden.cli import context
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(demo, "is_on", lambda: True)
+    assert cli.main(["datastore", "check-start"]) == 0
+    assert "the demo is on" in capsys.readouterr().out and not dm.record_path().exists()
+    status, line = dm.check_start(probe=lambda p: (dm.DB_NO_ROW, ""))
+    assert status == 0 and "demo" in line and not dm.record_path().exists()
+    _write(dm.Record(mode=dm.MIGRATING, earlier_mode=dm.HOME, generation=2))
+    assert cli.main(["datastore", "check-start"]) == 0 and dm.read_mode().mode == dm.MIGRATING

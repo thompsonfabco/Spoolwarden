@@ -661,12 +661,14 @@ def refresh_enterprise_key_mode(*, run: Callable[[list[str]], None] = run_checke
 def _datastore_record(ex: _Exec, recompute: bool) -> None:
     """The shared root function of the database mode (datastore_mode.establish), as an executor Action: skipped in
     a dry run and on Windows. A leftover ENTERPRISE_PG, MIGRATING or RECOVERY_REQUIRED record with Enterprise not
-    installed stops the apply (DB-01-T02 4.2); a failed record write stops it with its reason."""
+    installed stops the apply (DB-01-T02 4.2), in the first Action only, before anything has run: the recompute
+    late in the plan never refuses (review 235 F7). A failed record write stops it with its reason."""
     from .. import datastore_mode
     if ex.dry or datastore_mode.windows():
         return
     try:
-        out = datastore_mode.establish(recompute=recompute, path=_under(ex.root, str(datastore_mode.record_path())))
+        out = datastore_mode.establish(recompute=recompute, path=_under(ex.root, str(datastore_mode.record_path())),
+                                       refuse_leftover=not recompute)
     except datastore_mode.DatastoreRefused as e:
         raise ApplyError(f"{e}; {e.action}" if e.action and e.action not in str(e) else str(e)) from e
     except datastore_mode.RecordWriteError as e:
