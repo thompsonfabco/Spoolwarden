@@ -1,0 +1,68 @@
+"""DB-01-T02 plan 4.9: the test harness's temporary HOME record, in this process and in child processes."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from spoolwarden import datastore_mode as dm
+
+SERVER = Path(__file__).resolve().parents[1]    # the folder that holds the spoolwarden package
+HARNESS = Path(__file__).resolve().parent / "datastore_harness"    # the conftest's child hook folder
+PRINT_PATH = ("import sys; sys.path.insert(0, %r); from spoolwarden import datastore_mode as dm; "
+              "print(dm.record_path())") % str(SERVER)    # a child that prints the record path it sees
+
+
+def _run(args, env=None):
+    r = subprocess.run([sys.executable, *args], capture_output=True, text=True, timeout=60,
+                       env=env if env is not None else dict(os.environ))
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip().splitlines()
+
+
+def test_every_test_reads_a_temporary_home_record():
+    p = dm.record_path()
+    assert p != dm.AUTHORITY_DIR / dm.RECORD_NAME and p.is_file()
+    assert dm.parse(p.read_bytes()).mode == dm.HOME
+    assert os.environ["SPOOLWARDEN_TEST_DATASTORE_RECORD"] == str(p)
+    if os.name != "nt":
+        assert dm.read_mode().mode == dm.HOME and dm.read_mode().ok
+
+
+def test_each_test_gets_its_own_record(tmp_path):
+    assert str(tmp_path) not in str(dm.record_path())  # outside the test's own tmp_path: listings there are unchanged
+
+
+def test_a_child_process_reads_the_same_record():
+    assert _run(["-c", PRINT_PATH])[-1] == str(dm.record_path())
+
+
+def test_the_environments_own_sitecustomize_still_runs(tmp_path):
+    other = tmp_path / "site"
+    other.mkdir()
+    (other / "sitecustomize.py").write_text("import os\nos.environ['FK_CHAINED'] = 'yes'\n", encoding="utf-8")
+    env = dict(os.environ, PYTHONPATH=os.environ["PYTHONPATH"] + os.pathsep + str(other))
+    out = _run(["-c", PRINT_PATH + "; import os; print(os.environ.get('FK_CHAINED'))"], env)
+    assert out[-2:] == [str(dm.record_path()), "yes"]
+
+
+def test_an_isolated_child_needs_its_named_launch_line():
+    assert _run(["-I", "-c", PRINT_PATH])[-1] == str(dm.AUTHORITY_DIR / dm.RECORD_NAME)    # -I ignores PYTHONPATH
+    line = (f"import sys; sys.path.insert(0, {str(HARNESS)!r}); import fk_record_hook; fk_record_hook.install(); "
+            + PRINT_PATH)
+    assert _run(["-I", "-c", line])[-1] == str(dm.record_path())
+
+
+def test_a_child_without_the_variable_is_left_alone():
+    env = {k: v for k, v in os.environ.items() if k != "SPOOLWARDEN_TEST_DATASTORE_RECORD"}
+    assert _run(["-c", PRINT_PATH], env)[-1] == str(dm.AUTHORITY_DIR / dm.RECORD_NAME)
+
+
+@pytest.mark.datastore_record
+def test_the_mark_opts_out():
+    assert dm.record_path() == dm.AUTHORITY_DIR / dm.RECORD_NAME
+    assert "SPOOLWARDEN_TEST_DATASTORE_RECORD" not in os.environ
+    assert str(HARNESS) not in os.environ.get("PYTHONPATH", "")

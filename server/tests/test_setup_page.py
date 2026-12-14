@@ -809,7 +809,7 @@ def test_helper_client_over_a_real_socket_like_systemd_accept(env, tmp_path):
     boot = f"import sys; sys.path.insert(0, {package_root!r}); "
     as_shipped = [sys.executable, "-I", "-c", boot +
                   "import runpy; runpy.run_module('spoolwarden.helper', run_name='__main__', alter_sys=True)"]
-    this_uid = [sys.executable, "-I", "-c", boot + "import os; from spoolwarden import helper as h; "
+    this_uid = [sys.executable, "-I", "-c", boot + f"sys.path.insert(0, {str(Path(__file__).resolve().parent / 'datastore_harness')!r}); import fk_record_hook; fk_record_hook.install(); import os; from spoolwarden import helper as h; "
                 "from spoolwarden.helper import protocol as p; "
                 "p._allowed_uids = lambda: {0, os.getuid()}; sys.exit(h.main([]))"]
 

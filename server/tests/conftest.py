@@ -317,6 +317,34 @@ def _one_job_per_test(monkeypatch):
     monkeypatch.setattr(steps, "_made_here", False)
 
 
+DATASTORE_HARNESS = Path(__file__).resolve().parent / "datastore_harness"  # the child hook folder (plan 4.9)
+DATASTORE_RECORD_ENV = "SPOOLWARDEN_TEST_DATASTORE_RECORD"  # the record path a child's hook reads (fk_record_hook.ENV)
+_HOME_RECORD: list[bytes] = []  # the rendered temporary HOME record, made once per session
+
+
+@pytest.fixture(autouse=True)
+def _datastore_home_record(request, monkeypatch, tmp_path_factory):
+    """DB-01-T02 plan 4.9: every test reads a temporary HOME record instead of /etc/filament-kit-authority, so tests
+    that set their own FK_ETC need no change. A child Python process gets the same record through the test-only
+    sitecustomize on PYTHONPATH (a `python -I` child only through its named launch line). The T02 tests that manage
+    the record themselves opt out with the `datastore_record` mark."""
+    if request.node.get_closest_marker("datastore_record"):
+        yield
+        return
+    from spoolwarden import datastore_mode as dm
+    if not _HOME_RECORD:
+        _HOME_RECORD.append(dm.render(dm.Record(mode=dm.HOME, changed_at="2026-01-01T00:00:00Z", release="test")))
+    path = tmp_path_factory.mktemp("authority") / dm.RECORD_NAME
+    path.write_bytes(_HOME_RECORD[0])
+    monkeypatch.setattr(dm, "record_path", lambda: path)
+    monkeypatch.setenv(DATASTORE_RECORD_ENV, str(path))
+    old = os.environ.get("PYTHONPATH")
+    monkeypatch.setenv("PYTHONPATH", str(DATASTORE_HARNESS) + (os.pathsep + old if old else ""))
+    dm.forget_cache()
+    yield
+    dm.forget_cache()
+
+
 @pytest.fixture(autouse=True)
 def _state_dir(tmp_path, monkeypatch):
     """Tests that read the printer registry indirectly (camera sources pin TLS leaves through it) never touch the

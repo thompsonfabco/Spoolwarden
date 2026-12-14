@@ -18,6 +18,7 @@ from spoolwarden import apply, datastore_mode as dm
 from spoolwarden.apply import executor as apply_executor
 from spoolwarden.apply.plan import Action
 
+pytestmark = pytest.mark.datastore_record   # these tests point record_path() at their own folders (plan 4.9 opt-out)
 POSIX = os.name != "nt"     # the record writer, the locks and check-start exist only on the Linux Hub
 posix_only = pytest.mark.skipif(not POSIX, reason="the Windows Hub has no record writer (HOME is fixed in code)")  # marks the POSIX-only tests
 SERVER = Path(__file__).resolve().parents[1]    # the folder that holds the spoolwarden package, for child processes
