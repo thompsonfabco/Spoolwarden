@@ -19,7 +19,7 @@ from spoolwarden.apply import executor as apply_executor
 from spoolwarden.apply.plan import Action
 
 POSIX = os.name != "nt"     # the record writer, the locks and check-start exist only on the Linux Hub
-posix_only = pytest.mark.skipif(not POSIX, reason="the Windows Hub has no record writer (HOME is fixed in code)")
+posix_only = pytest.mark.skipif(not POSIX, reason="the Windows Hub has no record writer (HOME is fixed in code)")  # marks the POSIX-only tests
 SERVER = Path(__file__).resolve().parents[1]    # the folder that holds the spoolwarden package, for child processes
 
 
@@ -230,7 +230,7 @@ def test_the_reader_does_not_reparse_an_unchanged_record(rec_dir, monkeypatch):
 
 # ---------------------------------------------------------------- the root table (plan 4.2)
 
-ROOT_ROWS = [
+ROOT_ROWS = [    # the rows of the root table of plan 4.2, one case each
     # (case, seal, unreadable settings, database.xml, probe answer, expected mode or None = nothing written)
     ("seal found", True, False, False, None, dm.RECOVERY_REQUIRED),
     ("seal found, Enterprise installed", True, False, True, dm.DB_NO_ROW, dm.RECOVERY_REQUIRED),
@@ -524,6 +524,7 @@ def test_a_failed_record_write_stops_the_apply_with_its_reason(tmp_path, monkeyp
 
 # ---------------------------------------------------------------- the transition lock (A12-12)
 
+# a child process that tries the transition lock and prints what it got
 CHILD = r"""
 import os, sys, json
 sys.path.insert(0, sys.argv[1])

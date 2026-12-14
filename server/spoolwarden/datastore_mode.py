@@ -37,7 +37,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)    # this module's log (record writes, check-start errors)
 
 # ---- modes (plan 4.1) ----
 HOME = "HOME"                              # files and SQLite are the authority; Enterprise is not installed
