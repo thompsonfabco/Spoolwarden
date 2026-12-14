@@ -195,6 +195,8 @@ def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
     no_secrets = {
         "filament-kit-backup.service": "PostgreSQL dump via sw_backup: no master key needed",
         "filament-kit-build.service": "profiles build as the kit user: no enterprise secret",
+        "filament-kit-datastore-check.service": "the database mode check (root): reads the record and probes "
+                                                "read-only; no master key needed",
         "filament-kit-db-maint.service": "PostgreSQL maintenance timer (root): no master key needed",
         "filament-kit-egress.service": "egress rewrite (root, no User=): the CA bundle its OIDC discovery reads is "
                                        "decrypted by root itself with systemd-creds, as the root command line",

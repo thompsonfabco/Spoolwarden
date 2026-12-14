@@ -163,7 +163,29 @@ add_trust() {
 pf_check() {               # the preflight of plan 2.7 step 1 (after the program install: without the version check)
     python3 -I "$MIGRATE_PREFLIGHT" check --etc "$SAVED_ETC" --state "$STATE_DIR" --opt "$OPT_DIR" --lib "$LIB_DIR" "$@" ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"}
 }
-migrate_phase() { printf '%s\n' "$1" > "$SELF_DIR/.phase"; }   # the last step the run started; read by the failure rule
+migrate_phase() { printf '%s\n' "$1" > "$SELF_DIR/.phase"; }
+AUTHORITY_DIR=/etc/filament-kit-authority                  # the database mode record's folder (root-owned 0755)
+TL_FD=""                                                   # the transition lock's descriptor once this run holds it
+# The transition lock (DB-01-T02 A12-12): this run holds it while it replaces the program, without waiting. The updater
+# hands its own down (descriptor + variable); it is checked to be the lock file and taken again on that same open file.
+# Only the named root children get the variable (`modules apply`, `update-migrate run`); service-account children
+# get the descriptor closed (`{TL_FD}>&-`). A record that says MIGRATING refuses the run: a migration has the Hub.
+take_transition_lock() {
+    local lock="$AUTHORITY_DIR/transition.lock" fd="${SPOOLWARDEN_TRANSITION_LOCK_FD:-}"
+    unset SPOOLWARDEN_TRANSITION_LOCK_FD
+    if grep -qs '<mode>MIGRATING</mode>' "$AUTHORITY_DIR/datastore-mode.xml"; then
+        die "a database migration has this Hub (the mode record says MIGRATING); nothing was changed"
+    fi
+    if [ -n "$fd" ] && [ -e "/proc/$$/fd/$fd" ] && [ -f "$lock" ] \
+        && [ "$(stat -L -c %d:%i "/proc/$$/fd/$fd")" = "$(stat -c %d:%i "$lock")" ] && flock -n "$fd"; then
+        TL_FD=$fd                                          # handed down by the updater
+        return 0
+    fi
+    [ -d "$AUTHORITY_DIR" ] || install -d -o root -g root -m 755 "$AUTHORITY_DIR"
+    ( umask 077 && : >> "$lock" ) || die "the transition lock could not be made: $lock"
+    exec {TL_FD}>>"$lock"
+    flock -n "$TL_FD" || die "a database migration holds the transition lock ($lock); nothing was changed"
+}   # the last step the run started; read by the failure rule
 
 # `--migrate` only, before phase 4 and before anything of the 0.7.x program is touched: download the program wheel and
 # everything `install_program` installs with it (the same extras, the same Enterprise-lock pins, the second wheel of a
@@ -329,10 +351,10 @@ migrate_finish() {
     say "Checking again before the switch"
     pf_check --after-install || die "the update was refused after the program install"
     say "Reading the inventory and switching to the built-in one"
-    "$HUB_CLI" update-migrate run ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} || exit 1
+    SPOOLWARDEN_TRANSITION_LOCK_FD=$TL_FD "$HUB_CLI" update-migrate run ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} || exit 1
     migrate_phase 6
     say "Finishing the switch"
-    "$HUB_CLI" modules apply || exit 1
+    SPOOLWARDEN_TRANSITION_LOCK_FD=$TL_FD "$HUB_CLI" modules apply || exit 1
     "$HUB_CLI" update-migrate finish || echo "note: the updater's rollback state could not be cleared"
     exit 0
 }
@@ -596,6 +618,7 @@ mkdir -p "$OPT"
 [ "$MIGRATE" -ne 3 ] || migrate_pip_probe                  # before phase 4 and before the old venv or marker is touched
 # Earlier versions bundled the spec library inside the program. Keep a copy of it before the venv is replaced and
 # hand it to the new program below, so an upgrade keeps its library (and its profiles do not change).
+take_transition_lock                                       # held from here until this run ends
 LEGACY_LIB=""
 if [ ! -f "$STATE/library/current.xml" ] && [ ! -f "$STATE/library/current.json" ]; then
     for d in "$VENV"/lib/python*/site-packages/filament_kit/library_data; do
@@ -616,8 +639,11 @@ rm -f "$FK_MARKER"
 "$VENV/bin/python" -m pip install -q --upgrade pip
 install_program
 "$VENV/bin/python" -m compileall -q "$VENV/lib" >/dev/null || true
+# The database mode record first (DB-01-T02 A12-8), before the first guarded write below (library adopt, firstrun,
+# the restore and the update's steps); a refusal stops the run with its reason.
+"$VENV/bin/filament-kit" datastore establish {TL_FD}>&- || die "the database mode record is not in place (see above); nothing else was changed"
 if [ -n "$LEGACY_LIB" ]; then
-    runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB"         || echo "warning: could not keep the earlier library; run: sudo spoolwarden library update"
+    runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB" {TL_FD}>&- || echo "warning: could not keep the earlier library (the reason is above); run: sudo spoolwarden library update"
     rm -rf "$LEGACY_LIB"
 fi
 install -m 755 "$RES/backup.sh" "$OPT/backup.sh"
@@ -681,6 +707,7 @@ chmod -R go-w "$OPT"
 # ---------- restore: the backup's modules and data instead of the questions below ----------
 if [ -n "${RESTORE:-}" ]; then
     if [ "$OLD_NAME" -eq 1 ]; then renamed_note; fi
+    exec {TL_FD}>&-                                         # the restore is not a named child: it takes what it needs
     if [ -n "${PASSWORD_FILE:-}" ]; then
         exec /usr/local/bin/spoolwarden restore --yes --password-file "$PASSWORD_FILE" "$RESTORE"
     fi
@@ -908,7 +935,7 @@ fi
 # the first-run file: the Getting started panel shows on a new Hub, with the steps asked here marked
 if [ "$FIRST_INSTALL" -eq 1 ] && [ "$HUB_HERE" -eq 1 ]; then
     # shellcheck disable=SC2086
-    "$VENV/bin/python" -I -m spoolwarden.firstrun new $ASKED || echo "note: the Getting started list could not be prepared"
+    "$VENV/bin/python" -I -m spoolwarden.firstrun new $ASKED {TL_FD}>&- || echo "note: the Getting started list could not be prepared (the reason is above)"
 fi
 # Guided Setup: modules apply asks nothing and ends with the address and the setup code
 if [ "$GUIDED" -eq 1 ]; then export FK_GUIDED=1; fi
@@ -931,4 +958,5 @@ esac
 # (with the station on, `modules apply` also installs Piper, the [station-tts] extra, and its voice;
 # with enterprise on, `modules apply` provisions PostgreSQL, migrates, imports events, and installs drop-ins)
 [ "$MIGRATE" -ne 3 ] || migrate_finish
+export SPOOLWARDEN_TRANSITION_LOCK_FD=$TL_FD                # `modules apply` is a named child: it acts under this lock
 exec /usr/local/bin/spoolwarden modules apply

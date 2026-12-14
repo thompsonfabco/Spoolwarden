@@ -301,7 +301,8 @@ class ModeState:
         return self.record_action or ACTIONS.get(self.reason, "")
 
     def refusal(self) -> DatastoreRefused:
-        return DatastoreRefused(self.reason or "recovery_required", self.detail, mode=self.mode, action=self.action)
+        return DatastoreRefused(self.reason or "recovery_required", self.detail, mode=self.mode,
+                                action=self.action or None)
 
 
 _WINDOWS_STATE = ModeState(HOME, detail="the Windows Hub: HOME is fixed in code")    # what every read gives on Windows
@@ -974,6 +975,21 @@ def transition_lock() -> Iterator[TransitionLock]:
         yield lock
     finally:
         lock.release()
+
+
+def apply_transition_lock(path: Path | None = None) -> TransitionLock:
+    """The transition lock for `modules apply` and the updater (A12-12): the one a named root parent handed down, or
+    taken without waiting; refused (DatastoreRefused, reason migrating) while the record says MIGRATING. `path` is
+    the executor's `root=` record (tests): the lock beside it, never inherited. The caller releases it."""
+    p = Path(path) if path is not None else record_path()
+    ensure_folder(p.parent)
+    lock = take_transition_lock() if p == record_path() else _take_lock_at(p)
+    cur = _current(p)
+    if cur.mode == MIGRATING and not is_leftover_record(cur.record):   # a leftover gets the record step's refusal
+        lock.release()
+        raise DatastoreRefused("migrating", "a database migration has the installation; nothing was changed",
+                               mode=MIGRATING)
+    return lock
 
 
 # ---- the freeze (plan 4.3) ----

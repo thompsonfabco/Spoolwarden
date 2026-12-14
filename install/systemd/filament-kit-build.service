@@ -1,5 +1,8 @@
 [Unit]
 Description=Spoolwarden Bambu Studio preset build (started by filament-kit-build.path)
+# The database mode check runs first (DB-01-T02 4.1): it writes a missing mode record before this starts.
+Wants=filament-kit-datastore-check.service
+After=filament-kit-datastore-check.service
 
 [Service]
 Type=oneshot

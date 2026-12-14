@@ -657,6 +657,20 @@ def render_remote_dropins(cfg: dict[str, Any]) -> dict[Path, str]:
     }
 
 
+DATASTORE_CHECK_UNIT = "filament-kit-datastore-check.service"   # the root mode check oneshot (DB-01-T02 4.1)
+
+
+def render_check_remote_dropin(cfg: dict[str, Any]) -> dict[Path, str]:
+    """The mode check's `41-enterprise-db-remote.conf` (DB-01-T02 A12-17): `[Unit]` network lines only, so the boot
+    check waits for the network only where the database is remote. Written beside render_remote_dropins' three and
+    removed with them in the local and off branches."""
+    server, _roles = _normalize_cfg(cfg)
+    systemd_dir = Path(str(server.get("systemd_dir") or DEFAULT_SYSTEMD_DIR))
+    text = ("# Written by spoolwarden modules apply: the database mode check waits for the network (remote database)\n"
+            "[Unit]\nWants=network-online.target\nAfter=network-online.target\n")
+    return {systemd_dir / f"{DATASTORE_CHECK_UNIT}.d" / DROPIN_FILENAME: _check_unit_text(text)}
+
+
 def _client_cidr(server: Mapping[str, Any]) -> str:
     raw_cidr = server.get("client_cidr")
     if isinstance(raw_cidr, str) and raw_cidr.strip():

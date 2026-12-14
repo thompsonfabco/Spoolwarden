@@ -44,12 +44,14 @@ LIBRARY_TIMER = "filament-kit-library.timer"     # starts the library unit
 UPDATE_UNIT = "filament-kit-update.service"      # scheduled update
 UPDATE_TIMER = "filament-kit-update.timer"       # starts the update unit
 SETUP_SOCKET_UNIT = "filament-kit-setup.socket"  # the setup helper's socket
+DATASTORE_CHECK_UNIT = "filament-kit-datastore-check.service"   # root oneshot before the writers (DB-01-T02 4.1)
 SETUP_TEMPLATE_UNIT = "filament-kit-setup@.service"          # the setup helper, one instance per connection
 SETUP_JOB_TEMPLATE_UNIT = "filament-kit-setup-job@.service"  # a setup job, one instance per job name
 UNIT_FILES = (                                   # every unit file the install ships, in install/systemd/
     HUB_UNIT, WEB_UNIT, STATION_UNIT, STATION_PAIR_UNIT, STATION_PAIR_PATH, STATION_OTA_UNIT, STATION_OTA_PATH, INVENTORY_UNIT, MOONRAKER_INVENTORY_UNIT,
     BACKUP_UNIT, BACKUP_TIMER, BUILD_UNIT, BUILD_PATH, DB_MAINT_UNIT, DB_MAINT_TIMER, EGRESS_UNIT, EGRESS_TIMER,
     LDAP_SYNC_UNIT, LDAP_SYNC_TIMER, LIBRARY_UNIT, LIBRARY_TIMER, UPDATE_UNIT, UPDATE_TIMER, SETUP_SOCKET_UNIT,
+    DATASTORE_CHECK_UNIT,
     SETUP_TEMPLATE_UNIT, SETUP_JOB_TEMPLATE_UNIT,
 )
 OLD_SETUP_APPLY_UNIT = "filament-kit-setup-apply.service"    # a retired unit that install.sh still removes

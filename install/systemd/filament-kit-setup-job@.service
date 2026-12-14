@@ -3,6 +3,9 @@ Description=Spoolwarden background job %i, started from the Hub page
 # One instance per job in helper.JOBS (apply, update, rollback, check). Its own unit, so a job goes on while it
 # restarts the kit server (and the page with it). It is no module's unit: an update stops the modules' units, never
 # this one. The output goes to /run/filament-kit-setup/job.log (root:filament-kit 640), which the page shows.
+# The database mode check runs first (DB-01-T02 4.1): it writes a missing mode record before this starts.
+Wants=filament-kit-datastore-check.service
+After=filament-kit-datastore-check.service
 
 [Service]
 Type=oneshot

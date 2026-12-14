@@ -209,8 +209,38 @@ def _systemctl(run, verb: str, units: list[str]) -> None:
         run(["systemctl", verb, *units])
 
 
+_HAND_DOWN: list[tuple[dict[str, str], tuple[int, ...]]] = []   # (env, pass_fds) while install.sh runs under the lock
+
+
 def default_run(cmd: list[str]) -> int:
+    """Run `cmd`. While _install runs install.sh (a named root child, A12-12) it gets the transition lock's
+    descriptor and its variable; every other command gets neither (subprocess closes the descriptor)."""
+    if _HAND_DOWN:
+        env, fds = _HAND_DOWN[-1]
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, check=False, env=env, pass_fds=fds).returncode
     return subprocess.run(cmd, stdin=subprocess.DEVNULL, check=False).returncode
+
+
+@contextmanager
+def _handing_down(lock):
+    """default_run hands `lock` to the commands run inside this block (only install.sh is)."""
+    if lock is None:
+        yield
+        return
+    _HAND_DOWN.append(lock.child_args())
+    try:
+        yield
+    finally:
+        _HAND_DOWN.pop()
+
+
+def _take_transition_lock():
+    """The updater holds the transition lock while it installs (A12-12): taken without waiting, refused while a
+    database migration has the installation (DatastoreRefused). None on the Windows Hub (no transitions there)."""
+    from . import datastore_mode
+    if datastore_mode.windows():
+        return None
+    return datastore_mode.apply_transition_lock()
 
 
 @contextmanager
@@ -265,6 +295,13 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int]) -> bool:
     ok = False
     services, timers = _units(cfg)
     stopped: tuple[list[str], list[str]] = ([], [])
+    from . import datastore_mode
+    try:
+        lock = _take_transition_lock()
+    except (datastore_mode.DatastoreRefused, datastore_mode.RecordWriteError) as e:
+        print(f"error: Spoolwarden {version} was not installed: {e}", file=sys.stderr)
+        shutil.rmtree(work, ignore_errors=True)
+        return False
     try:
         with _sigterm_exits():
             root = release.extract(tarball, version, work)
@@ -273,7 +310,8 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int]) -> bool:
             _systemctl(run, "stop", timers)
             _systemctl(run, "stop", services)
             try:
-                rc = run(["bash", str(root / "install.sh")])
+                with _handing_down(lock):     # install.sh and its `modules apply` act under this lock, never re-take it
+                    rc = run(["bash", str(root / "install.sh")])
             except OSError as e:
                 print(f"error: cannot run install.sh of {version}: {e}", file=sys.stderr)
                 rc = -1
@@ -285,6 +323,8 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int]) -> bool:
         if not ok and (stopped[0] or stopped[1]):
             print("starting the kit's services again", file=sys.stderr)
             _start_again(run, *stopped)
+        if lock is not None:
+            lock.release()
         shutil.rmtree(work, ignore_errors=True)
 
 

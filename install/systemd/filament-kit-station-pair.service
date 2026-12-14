@@ -2,6 +2,9 @@
 Description=Spoolwarden Weigh Station: save a pairing the Weigh Station received (reverse pairing)
 # Root: the station's pairing files are root's, and the station's drop-in and restart are too. It reads the drop file
 # without following links, takes the server's address from station.allow, and checks the token before saving.
+# The database mode check runs first (DB-01-T02 4.1): it writes a missing mode record before this starts.
+Wants=filament-kit-datastore-check.service
+After=filament-kit-datastore-check.service
 
 [Service]
 Type=oneshot

@@ -1,6 +1,9 @@
 [Unit]
 Description=Spoolwarden Enterprise: database maintenance (spool drain, partitions, retention, cleanup, drill)
 After=network-online.target
+# The database mode check runs first (DB-01-T02 4.1): it writes a missing mode record before this starts.
+Wants=filament-kit-datastore-check.service
+After=filament-kit-datastore-check.service
 
 [Service]
 Type=oneshot

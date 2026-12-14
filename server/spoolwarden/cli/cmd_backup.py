@@ -1,6 +1,7 @@
 """Backup and restore CLI commands."""
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -225,7 +226,15 @@ def _handle_backup_password(args, **_kw) -> int:
     )
 
 
+def _is_root() -> bool:
+    return os.name != "nt" and os.geteuid() == 0
+
+
 def _handle_restore(args, **_kw) -> int:
+    if not bool(getattr(args, "check", False)) and _is_root():
+        from .cmd_datastore import establish_first
+        if establish_first("the restore") != 0:     # the record first, before anything is swapped (A12-8)
+            return 1
     return cmd_restore(
         args.zip,
         uploaded=args.uploaded,

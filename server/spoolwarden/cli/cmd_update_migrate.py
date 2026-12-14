@@ -18,7 +18,10 @@ _ANSWERS = (  # the owner's answers, the same flags get.sh forwards
 def _handle_run(args, **_kw) -> int:
     demo.stop()  # the update changes the host, never the demo's folder
     from .. import update_migration as um
+    from .cmd_datastore import establish_first
 
+    if establish_first("the update") != 0:      # the record first, before any store is touched (A12-8)
+        return 1
     flags = um.Flags(import_anyway=args.import_anyway, trust_cert=args.trust_cert, repoint_printers=args.repoint_printers)
     try:
         um.run(flags)
@@ -43,7 +46,14 @@ def _handle_finish(args, **_kw) -> int:
 
 def _handle_recover(args, **_kw) -> int:
     demo.stop()  # the update changes the host, never the demo's folder
+    from .. import datastore_mode
     from .. import update_migration as um
+
+    try:            # the record first (A12-8); a leftover record does not stop the clean-up, a failed write does
+        datastore_mode.establish(refuse_leftover=False)
+    except datastore_mode.RecordWriteError as e:
+        _err_line(f"the leftovers of the update were not cleared: the database mode record was not written: {e}")
+        return 1
 
     try:
         um.recover()

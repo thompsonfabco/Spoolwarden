@@ -45,6 +45,30 @@ def _handle_check_start(args, **_kw) -> int:
     return 0
 
 
+def establish_first(what: str) -> int:
+    """The shared root record function, run first by a root entry (A12-8: install.sh, `update-migrate run`, the
+    restore entry): 0 when the record is in place; 1 after printing the refusal with its reason and action."""
+    try:
+        out = datastore_mode.establish()
+    except datastore_mode.DatastoreRefused as e:
+        _err_line(f"{what} was refused: {e}" + (f"; {e.action}" if e.action and e.action not in str(e) else ""))
+        return 1
+    except datastore_mode.RecordWriteError as e:
+        _err_line(f"{what} was refused: the database mode record was not written: {e}")
+        return 1
+    if out.written:
+        print(f"Database mode: {out.message}", flush=True)
+    return 0
+
+
+def _handle_establish(args, **_kw) -> int:
+    """install.sh's first step after the program install (A12-8): the record, before any guarded write."""
+    demo.stop()  # the record is the host's, never the demo's
+    if not _require_root():
+        return output.NEEDS_SUDO
+    return establish_first("the install")
+
+
 def _handle_revalidate(args, **_kw) -> int:
     """Leave RECOVERY_REQUIRED once the facts allow it (plan 4.1, D80)."""
     demo.stop()  # the record is the host's, never the demo's
@@ -94,6 +118,9 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module re
                 requires_root=True, handler=_handle_verify),
     CommandSpec(path=("datastore", "check-start"), help="the boot check: write a missing record, end a dead migration",
                 requires_root=True, handler=_handle_check_start),
+    CommandSpec(path=("datastore", "establish"),
+                help="write the database mode record when it is missing (install.sh runs it first)",
+                requires_root=True, handler=_handle_establish),
     CommandSpec(path=("datastore", "revalidate"),
                 help="read the facts again and leave RECOVERY_REQUIRED when they give HOME or LEGACY_SPLIT",
                 requires_root=True, handler=_handle_revalidate),

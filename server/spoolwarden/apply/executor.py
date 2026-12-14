@@ -577,6 +577,9 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
                     raise ApplyError(f"cannot resolve remote PostgreSQL host {eff_cfg['host']!r}")
                 eff_cfg["hostaddr"] = addrs[0]
             remote_dropins = store_remote.render_remote_dropins(eff_cfg)
+            render_check = getattr(store_remote, "render_check_remote_dropin", None)    # absent in test doubles
+            if render_check is not None:
+                remote_dropins = {**remote_dropins, **render_check(eff_cfg)}
             cluster.migrate_and_import_events(db_cfg=eff_cfg, end_sessions=was_off)
             _write_enterprise_db_dropins(ex, on=True, local=False, remote_dropins=remote_dropins)
             _regrant_web_access()
@@ -681,6 +684,10 @@ def _step(ex: _Exec, a: Action) -> None:
     k, arg = a.kind, a.arg
     if k in ("datastore_record", "datastore_recompute"):
         _datastore_record(ex, recompute=k == "datastore_recompute")
+    elif k == "datastore_check_enable":
+        # enabled, not started here: the writer units restarted below want it and order after it (DB-01-T02 4.1)
+        if not datastore_mode_windows():
+            ex.cmd(["systemctl", "enable", hostlayout.DATASTORE_CHECK_UNIT])
     elif k == "user":
         _user(ex, arg)
     elif k == "native_init":
@@ -840,6 +847,36 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
     if resources is None:
         resources = config.paths().opt / "resources"
     ex = _Exec(run, Path(resources), Path(root))
+    lock = _apply_lock(ex, actions)
+    try:
+        _execute(ex, actions, step)
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def datastore_mode_windows() -> bool:
+    from .. import datastore_mode
+    return datastore_mode.windows()
+
+
+def _apply_lock(ex: _Exec, actions: list[Action]):
+    """`modules apply` holds the transition lock for the whole run (A12-12): handed down by a named root parent
+    (install.sh, the updater), or taken without waiting; refused while a migration has the installation. Only a
+    real run of a plan with the record Action takes it (not a dry run, not Windows)."""
+    from .. import datastore_mode
+    if ex.dry or datastore_mode.windows() or not any(a.kind == "datastore_record" for a in actions):
+        return None
+    try:
+        return datastore_mode.apply_transition_lock(_under(ex.root, str(datastore_mode.record_path())))
+    except datastore_mode.DatastoreRefused as e:
+        _fail(Action("datastore_record", None), ApplyError(f"{e}; {e.action}" if e.action else str(e)))
+    except datastore_mode.RecordWriteError as e:
+        _fail(Action("datastore_record", None), ApplyError(f"the transition lock: {e}"))
+    return None
+
+
+def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | None) -> None:
     i = 0
     while i < len(actions):
         a = actions[i]
