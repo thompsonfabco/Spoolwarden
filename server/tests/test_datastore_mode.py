@@ -1175,3 +1175,87 @@ def test_check_start_with_the_demo_on_exits_0_and_writes_nothing(rec_dir, monkey
     assert status == 0 and "demo" in line and not dm.record_path().exists()
     _write(dm.Record(mode=dm.MIGRATING, earlier_mode=dm.HOME, generation=2))
     assert cli.main(["datastore", "check-start"]) == 0 and dm.read_mode().mode == dm.MIGRATING
+
+
+# ---------------------------------------------------------------- re-review 1 of brief 235 (R1, S1-S4)
+
+@posix_only
+@pytest.mark.parametrize("answer", [dm.DB_ROW, dm.DB_UNREADABLE])
+def test_revalidate_refuses_when_the_database_does_not_answer(rec_dir, tmp_path, monkeypatch, capsys, answer):
+    """R1: a cutover_row or cutover_unreadable record is never left while the database does not answer: the
+    T02-D6 fallback (LEGACY_SPLIT) is for the boot, never for the manual way out. verify says why, not `revalidate`."""
+    from spoolwarden import cli
+    from spoolwarden.cli import context
+    _db_xml(tmp_path)
+    dm.establish(probe=lambda p: (answer, "note"))
+    rec = dm.read_mode().record
+    with pytest.raises(dm.DatastoreRefused, match="the database must answer"):
+        dm.revalidate(probe=lambda p: (dm.DB_NO_ANSWER, "the database did not answer (OperationalError)"))
+    dm.forget_cache()
+    assert dm.read_mode().record == rec                                  # nothing written
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(dm, "probe_database", lambda p: (dm.DB_NO_ANSWER, "the database did not answer"))
+    assert cli.main(["datastore", "verify"]) == 1
+    out = capsys.readouterr().out
+    assert "revalidate refuses: the database must answer" in out and "fix: sudo spoolwarden datastore revalidate" not in out
+    assert cli.main(["datastore", "revalidate"]) == 1 and dm.read_mode().record == rec
+
+
+@posix_only
+def test_a_damaged_record_with_enterprise_is_not_revalidated_without_an_answer(rec_dir, tmp_path):
+    _db_xml(tmp_path)
+    dm.ensure_folder()
+    dm.record_path().write_text("garbage", encoding="utf-8")
+    with pytest.raises(dm.DatastoreRefused, match="the database must answer"):
+        dm.revalidate(probe=lambda p: (dm.DB_NO_ANSWER, "down"))
+    assert dm.record_path().read_text(encoding="utf-8") == "garbage"
+    assert dm.revalidate(probe=lambda p: (dm.DB_NO_ROW, "no cutover row")).state.mode == dm.LEGACY_SPLIT
+
+
+def test_a_sealed_store_shows_the_contract_action_and_a_sealed_record_its_own():
+    """S1: the store guard's sealed_source action is the contract's; the record's state names verify and revalidate."""
+    assert "verified target" in dm.ModeState(dm.HOME, "sealed_source").action
+    rec = dm.Record(mode=dm.RECOVERY_REQUIRED, reason="sealed_source")
+    state = dm._state_of(rec)
+    assert state.reason == "sealed_source" and "datastore verify" in state.action and "revalidate" in state.action
+
+
+@posix_only
+def test_clear_refuses_a_sealed_source_record_and_the_cli_agrees(rec_dir, tmp_path, monkeypatch, capsys):
+    """S2: `clear` uses the apply's leftover test (D9): a record written for a seal on this machine is not removed."""
+    from spoolwarden import cli
+    from spoolwarden.cli import context
+    _write(dm.Record(mode=dm.RECOVERY_REQUIRED, reason="sealed_source", generation=2))
+    with pytest.raises(dm.DatastoreRefused, match="seal on this machine"):
+        dm.clear_leftover()
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    assert cli.main(["datastore", "clear", "--yes"]) == 1
+    cap = capsys.readouterr()
+    assert "nothing to clear" in cap.err + cap.out
+    assert dm.record_path().exists()
+    _write(dm.Record(mode=dm.RECOVERY_REQUIRED, generation=3))
+    assert cli.main(["datastore", "clear", "--yes"]) == 0 and not dm.record_path().exists()
+
+
+@posix_only
+def test_an_interrupted_migration_writes_its_reason_and_revalidate_refuses_it(rec_dir, monkeypatch):
+    """S3: past the point of no return check-start writes RECOVERY_REQUIRED (migration_interrupted), which only the
+    migration's recovery leaves."""
+    monkeypatch.setattr(dm, "past_point_of_no_return", lambda rec: True)
+    _write(dm.Record(mode=dm.MIGRATING, earlier_mode=dm.LEGACY_SPLIT, generation=4))
+    assert dm.check_start()[0] == 0
+    state = dm.read_mode()
+    assert state.mode == dm.RECOVERY_REQUIRED and state.reason == "migration_interrupted"
+    assert "migration_interrupted" in dm.RECORD_REASONS and "migration" in state.action
+    with pytest.raises(dm.DatastoreRefused, match="point of no return"):
+        dm.revalidate(probe=lambda p: (dm.DB_NO_ROW, ""))
+    assert dm.read_mode().record == state.record
+
+
+def test_a_folder_seal_at_the_deepest_level_is_found(tmp_path):
+    """S4: a folder seal exactly at the scan's depth limit is found, like a file seal there."""
+    deep = tmp_path.joinpath(*[f"d{i}" for i in range(dm.SEAL_SCAN_MAX_DEPTH)])
+    (deep / "f.db.moved-to-postgresql").mkdir(parents=True)
+    (deep / "g.db.moved-to-postgresql").write_text("c", encoding="utf-8")
+    (deep / "below" / "h.db.moved-to-postgresql").mkdir(parents=True)
+    assert dm.find_seals([tmp_path]) == [deep / "f.db.moved-to-postgresql", deep / "g.db.moved-to-postgresql"]

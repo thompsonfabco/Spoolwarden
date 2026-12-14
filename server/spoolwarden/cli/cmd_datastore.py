@@ -67,7 +67,7 @@ def _handle_clear(args, **_kw) -> int:
     if not _require_root():
         return output.NEEDS_SUDO
     state = datastore_mode.read_mode()
-    if state.record is None or state.mode not in datastore_mode.LEFTOVER_MODES:
+    if not datastore_mode.is_leftover_record(state.record):    # the same test as the apply's refusal (D9)
         _err_line(f"nothing to clear: the record says {state.mode}{' (' + state.reason + ')' if state.reason else ''}")
         return 1
     from . import context
