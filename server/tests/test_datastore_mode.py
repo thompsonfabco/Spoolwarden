@@ -1212,12 +1212,35 @@ def test_a_damaged_record_with_enterprise_is_not_revalidated_without_an_answer(r
     assert dm.revalidate(probe=lambda p: (dm.DB_NO_ROW, "no cutover row")).state.mode == dm.LEGACY_SPLIT
 
 
-def test_a_sealed_store_shows_the_contract_action_and_a_sealed_record_its_own():
-    """S1: the store guard's sealed_source action is the contract's; the record's state names verify and revalidate."""
+@posix_only
+def test_a_sealed_store_shows_the_contract_action_and_a_sealed_record_its_own(rec_dir, tmp_path, monkeypatch,
+                                                                                capsys):
+    """S1: the store guard's sealed_source action is the contract's; the record's state, its refusal, `revalidate`
+    and verify name verify and revalidate, never the store-guard text."""
+    guard = dm.ACTIONS["sealed_source"]
     assert "verified target" in dm.ModeState(dm.HOME, "sealed_source").action
+    assert dm.DatastoreRefused("sealed_source").action == guard
     rec = dm.Record(mode=dm.RECOVERY_REQUIRED, reason="sealed_source")
     state = dm._state_of(rec)
     assert state.reason == "sealed_source" and "datastore verify" in state.action and "revalidate" in state.action
+    assert state.refusal().action == state.action == dm.RECORD_ACTIONS["sealed_source"]
+    # a HOME machine with a seal: the record, revalidate's refusal and verify's fix line
+    from spoolwarden import cli
+    from spoolwarden.cli import context
+    store = tmp_path / "inv" / "inventory.db"
+    store.parent.mkdir(parents=True)
+    dm.seal_path(store).write_text("cutover-1", encoding="utf-8")
+    dm.establish()
+    assert dm.read_mode().refusal().action == dm.RECORD_ACTIONS["sealed_source"]
+    with pytest.raises(dm.DatastoreRefused) as e:
+        dm.revalidate()
+    assert e.value.action == dm.RECORD_ACTIONS["sealed_source"]
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    assert cli.main(["datastore", "verify"]) == 1
+    assert cli.main(["datastore", "revalidate"]) == 1
+    cap = capsys.readouterr()
+    text = cap.out + cap.err
+    assert f"fix: {dm.RECORD_ACTIONS['sealed_source']}" in text and guard not in text
 
 
 @posix_only

@@ -139,13 +139,14 @@ def windows() -> bool:
 class DatastoreRefused(Exception):
     """A store was not opened (or a mode was not changed) because of the database mode. Derived from Exception
     directly: not a StorageError (a ValueError) and not a RuntimeError, which broad handlers report as "unreachable"
-    or "failed part-way" (plan 4.4). `reason` is one of REASONS."""
+    or "failed part-way" (plan 4.4). `reason` is one of REASONS; `action` defaults to the reason's ACTIONS text and is
+    given when the refusal comes from a record (RECORD_ACTIONS), whose action differs from a store guard's."""
 
-    def __init__(self, reason: str, detail: str = "", *, mode: str = RECOVERY_REQUIRED):
+    def __init__(self, reason: str, detail: str = "", *, mode: str = RECOVERY_REQUIRED, action: str | None = None):
         self.reason = reason                    # the reason code (REASONS key)
         self.detail = detail                    # what was found, for the log and the Checks row
         self.mode = mode                        # the mode the refusal was decided in
-        self.action = ACTIONS.get(reason, "")   # the one action that helps
+        self.action = action if action is not None else ACTIONS.get(reason, "")   # the one action that helps
         text = REASONS.get(reason, reason)
         super().__init__(f"{text}{' (' + detail + ')' if detail else ''}")
 
@@ -300,7 +301,7 @@ class ModeState:
         return self.record_action or ACTIONS.get(self.reason, "")
 
     def refusal(self) -> DatastoreRefused:
-        return DatastoreRefused(self.reason or "recovery_required", self.detail, mode=self.mode)
+        return DatastoreRefused(self.reason or "recovery_required", self.detail, mode=self.mode, action=self.action)
 
 
 _WINDOWS_STATE = ModeState(HOME, detail="the Windows Hub: HOME is fixed in code")    # what every read gives on Windows
@@ -819,7 +820,8 @@ def revalidate(*, path: Path | None = None, probe: Callable[[Path], tuple[str, s
     mode, reason = decide_root(facts)
     blocker = revalidate_blocker(facts, mode)
     if blocker:
-        raise DatastoreRefused(reason or "recovery_required", blocker, mode=before.mode)
+        raise DatastoreRefused(reason or "recovery_required", blocker, mode=before.mode,
+                               action=RECORD_ACTIONS.get(reason) or ACTIONS.get(reason or "recovery_required", ""))
     ensure_folder(p.parent)
     with _record_lock_at(p):
         cur = _current(p)
@@ -1155,7 +1157,7 @@ def verify(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]]
         elif want in FILE_MODES:
             lines.append(f"revalidate refuses: {blocker}; fix: make the database answer, then run this again")
         else:
-            lines.append(f"fix: {ACTIONS.get(why, ACTIONS['recovery_required'])}")
+            lines.append(f"fix: {RECORD_ACTIONS.get(why) or ACTIONS.get(why, ACTIONS['recovery_required'])}")
         return False, lines
     if want != cur.mode:
         lines.append("fix: sudo spoolwarden modules apply (or restart filament-kit-datastore-check)")
