@@ -48,4 +48,5 @@ testpaths = ["tests"]
 faulthandler_timeout = 300
 markers = ["real_system_paths(reason): a root-only test that works on real system paths on purpose; the system_writes guard leaves it alone",
            "datastore_record: a DB-01-T02 test that manages datastore_mode.record_path() itself; the conftest's temporary HOME record (plan 4.9) is not installed",
+           "datastore_legacy_split: a test of a file in tests/datastore_harness/legacy_split_files.txt (Enterprise/PostgreSQL); the conftest installs a temporary LEGACY_SPLIT record instead of HOME (D81)",
            "browser_audit: starts a headless Chrome through Node (the AUT-5 page audits); tools/testenv runs these as their own group, on SPOOLWARDEN_TESTENV_AUDIT_WORKERS workers (default 2 in testenv.sh, 8 in testenv.ps1)"]

@@ -38,9 +38,12 @@ from sw_lanes import is_browser_file  # noqa: E402
 def pytest_collection_modifyitems(config, items):
     """Every test of a browser lane file (tools/testenv_plugin/sw_lanes.py) gets the browser_audit mark before `-m`
     selects: the recipes run it on the browser workers, never in the big non-browser run."""
+    legacy_split = _legacy_split_files()
     for item in items:
         if is_browser_file(item.path.name):
             item.add_marker(pytest.mark.browser_audit)
+        if item.path.name in legacy_split:      # D81: Enterprise/PostgreSQL tests read a LEGACY_SPLIT record
+            item.add_marker(pytest.mark.datastore_legacy_split)
 
 
 @pytest.fixture(autouse=True)
@@ -319,23 +322,32 @@ def _one_job_per_test(monkeypatch):
 
 DATASTORE_HARNESS = Path(__file__).resolve().parent / "datastore_harness"  # the child hook folder (plan 4.9)
 DATASTORE_RECORD_ENV = "SPOOLWARDEN_TEST_DATASTORE_RECORD"  # the record path a child's hook reads (fk_record_hook.ENV)
-_HOME_RECORD: list[bytes] = []  # the rendered temporary HOME record, made once per session
+LEGACY_SPLIT_LIST = DATASTORE_HARNESS / "legacy_split_files.txt"  # the files whose tests get LEGACY_SPLIT (D81)
+_TEST_RECORDS: dict[str, bytes] = {}  # the rendered temporary records by mode (HOME, LEGACY_SPLIT), made once each
+
+
+def _legacy_split_files() -> frozenset[str]:
+    """The test file names of LEGACY_SPLIT_LIST (comments and blank lines skipped)."""
+    lines = LEGACY_SPLIT_LIST.read_text(encoding="utf-8").splitlines()
+    return frozenset(ln.strip() for ln in lines if ln.strip() and not ln.lstrip().startswith("#"))
 
 
 @pytest.fixture(autouse=True)
 def _datastore_home_record(request, monkeypatch, tmp_path_factory):
     """DB-01-T02 plan 4.9: every test reads a temporary HOME record instead of /etc/filament-kit-authority, so tests
-    that set their own FK_ETC need no change. A child Python process gets the same record through the test-only
+    that set their own FK_ETC need no change. Tests of the files in LEGACY_SPLIT_LIST (Enterprise/PostgreSQL, D81)
+    read a LEGACY_SPLIT record instead: the mode in which both stores are allowed, as today. A child Python process gets the same record through the test-only
     sitecustomize on PYTHONPATH (a `python -I` child only through its named launch line). The T02 tests that manage
     the record themselves opt out with the `datastore_record` mark."""
     if request.node.get_closest_marker("datastore_record"):
         yield
         return
     from spoolwarden import datastore_mode as dm
-    if not _HOME_RECORD:
-        _HOME_RECORD.append(dm.render(dm.Record(mode=dm.HOME, changed_at="2026-01-01T00:00:00Z", release="test")))
+    mode = dm.LEGACY_SPLIT if request.node.get_closest_marker("datastore_legacy_split") else dm.HOME
+    if mode not in _TEST_RECORDS:
+        _TEST_RECORDS[mode] = dm.render(dm.Record(mode=mode, changed_at="2026-01-01T00:00:00Z", release="test"))
     path = tmp_path_factory.mktemp("authority") / dm.RECORD_NAME
-    path.write_bytes(_HOME_RECORD[0])
+    path.write_bytes(_TEST_RECORDS[mode])
     monkeypatch.setattr(dm, "record_path", lambda: path)
     monkeypatch.setenv(DATASTORE_RECORD_ENV, str(path))
     old = os.environ.get("PYTHONPATH")

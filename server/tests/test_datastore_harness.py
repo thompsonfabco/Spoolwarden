@@ -66,3 +66,23 @@ def test_the_mark_opts_out():
     assert dm.record_path() == dm.AUTHORITY_DIR / dm.RECORD_NAME
     assert "SPOOLWARDEN_TEST_DATASTORE_RECORD" not in os.environ
     assert str(HARNESS) not in os.environ.get("PYTHONPATH", "")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME whatever the record says (fixed in code)")
+@pytest.mark.datastore_legacy_split
+def test_an_enterprise_test_reads_a_legacy_split_record():
+    """D81: the conftest gives a test with the datastore_legacy_split mark a LEGACY_SPLIT record (both stores
+    allowed, as today), in this process and in a child."""
+    assert dm.read_mode().mode == dm.LEGACY_SPLIT
+    assert dm.storage_backend_allowed(dm.read_mode().mode, "postgresql")
+    line = "from spoolwarden import datastore_mode as dm; print(dm.read_mode().mode)"
+    assert _run(["-c", "import sys; sys.path.insert(0, %r); " % str(SERVER) + line])[-1] == dm.LEGACY_SPLIT
+
+
+def test_the_legacy_split_list_names_existing_enterprise_files_only():
+    from conftest import _legacy_split_files
+    names = _legacy_split_files()
+    here = Path(__file__).resolve().parent
+    assert "test_enterprise_pg_remote.py" in names and "test_print_management_webhooks_rows.py" in names
+    assert not {"test_datastore_harness.py", "test_datastore_mode.py", "test_datastore_wiring.py"} & names
+    assert all((here / n).is_file() for n in names)
