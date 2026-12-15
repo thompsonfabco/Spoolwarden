@@ -308,7 +308,8 @@ hostssl  spoolwarden_hub  hub_service_r,hub_service_w,hub_web_r,hub_helper_r,hub
 ### TLS, credentials and start-up refusals
 
 - `hostaddr` is pinned so Hub processes never rely on runtime DNS while libpq still validates the server certificate hostname against `host`.
-- Always enforced on TCP connections: `sslmode=verify-full`, explicit `sslrootcert` (private CA PEM), `ssl_min_protocol_version=TLSv1.2` (`TLSv1.3` recommended), `gssencmode=disable`, `target_session_attrs=read-write`, `connect_timeout=5`, and either client certificates (`cert`) or `require_auth=scram-sha-256 channel_binding=require`.
+- Always enforced on TCP connections: `sslmode=verify-full`, explicit `sslrootcert` (private CA PEM), `ssl_min_protocol_version=TLSv1.2` (`TLSv1.3` recommended), `gssencmode=disable`, `connect_timeout=5`, and either client certificates (`cert`) or `require_auth=scram-sha-256 channel_binding=require`.
+- Remote connections require a primary server. The read-only roles `service_r`, `web_r`, `helper_r` and `backup` use `target_session_attrs=primary` so their sessions can remain read-only. The writer roles `service_w`, `helper_w` and `owner` use `target_session_attrs=read-write`.
 - Per-role credentials live in `/etc/filament-kit/enterprise/db/` (`root` `0700`, files `0600`) as `<process>.crt`/`.key` or `<process>.pass`. `apply` writes `41-enterprise-db-remote.conf` using systemd `LoadCredential=` so `filament-kit.service` receives only `service_r`/`service_w` and `filament-kit-web.service` receives only `web_r`. Root reads `helper_*`, `owner` and `backup` directly.
 - **The Hub refuses to open the store** (and reports the exact reason in the Checks row) if:
   - TCP is configured without `sslmode=verify-full`, or `sslrootcert` is missing or set to `system`;

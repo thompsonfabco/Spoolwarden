@@ -455,7 +455,12 @@ def test_conninfo_remote_delegates_all_refusals_to_remote_module(
     assert params["sslmode"] == "verify-full"
     assert params["ssl_min_protocol_version"] == "TLSv1.3"
     assert params["gssencmode"] == "disable"
-    assert params["target_session_attrs"] == "read-write"
+    assert params["target_session_attrs"] == "primary"
+    for role in conninfo.LOGIN_ROLE_KEYS:
+        aliased = conninfo.build_conninfo_params(cfg, role)
+        assert aliased["user"] == f"hub_{role}"
+        expected = "read-write" if role in ("service_w", "helper_w", "owner") else "primary"
+        assert aliased["target_session_attrs"] == expected
     assert params["require_auth"] == "none"
     assert params["sslcert"] == str(cred_dir / "db_r.crt")
     assert params["sslkey"] == str(cred_dir / "db_r.key")
@@ -924,6 +929,26 @@ def test_tx_event_validation_sanitization_and_commit_rules(monkeypatch: pytest.M
 # ---------------------------------------------------------------------------
 # 6. Live PostgreSQL integration tests (Linux / sw_pg fixtures)
 # ---------------------------------------------------------------------------
+
+
+def test_live_read_only_roles_connect_to_primary(pg_cluster, pg_db) -> None:
+    """Use the fixture transport to test the remote session selector against real role defaults."""
+    psycopg, _ = pool._import_psycopg()
+    cfg = conninfo.parse_database_xml(
+        '<enterprise-database version="1">'
+        '  <server mode="remote" host="pg.example" hostaddr="10.20.0.15" port="5432" '
+        '          dbname="sw" sslmode="verify-full" sslrootcert="/etc/ca.pem" auth="cert"/>'
+        "</enterprise-database>"
+    )
+    for role in ("service_r", "web_r", "helper_r", "backup"):
+        params = conninfo.build_conninfo_params(cfg, role)
+        dsn = pg_cluster.conninfo(dbname=pg_db, user=params["user"])
+        with psycopg.connect(dsn, target_session_attrs=params["target_session_attrs"]) as conn:
+            assert conn.execute("SHOW default_transaction_read_only").fetchone() == ("on",)
+            assert conn.execute("SELECT pg_is_in_recovery()").fetchone() == (False,)
+        with pytest.raises(psycopg.OperationalError):
+            with psycopg.connect(dsn, target_session_attrs="read-write"):
+                pytest.fail(f"{role} unexpectedly opened a writable session")
 
 
 def test_live_store_open_handles_and_health(pg_db, pg_role_conn) -> None:
