@@ -19,7 +19,7 @@ import logging
 import re
 import threading
 
-from .. import library as library_mod
+from .. import datastore_mode, library as library_mod
 from ..bridge import models as models_mod
 from . import PresetRef, builds, generate, lines as lines_mod
 
@@ -77,6 +77,8 @@ def _line_of(filament: dict, build: dict) -> str | None:
     if vendor and not explicit:
         try:
             product = lines_mod.product_of(filament, library_mod.load())
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:               # a broken library: only the build's filament-id map is left
             log.warning("preset_for: library unavailable; using the build's filament-id map", exc_info=True)
             product = ""

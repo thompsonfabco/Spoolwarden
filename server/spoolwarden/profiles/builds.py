@@ -839,6 +839,7 @@ def _pending_request() -> dict | None:
 
 def restore_deleted_next() -> None:
     """The next build brings back the presets deleted in the app (the flag is consumed by a good build)."""
+    _request_path()  # A refused rebuild must not leave a restore flag for a later build.
     _flag("restore-deleted")
     make_state_dir(_dir())
     _write_atomic(_flag("restore-deleted"), b"1\n", 0o644, state_owned=True)

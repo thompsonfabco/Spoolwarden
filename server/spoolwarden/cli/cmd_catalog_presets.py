@@ -384,6 +384,7 @@ def set_parent_checked(line_id: str, parent: str, orca: bool = False):
         parent = lines_mod.check_orca_parent(parent, builds.orca_store())
     else:
         lines_mod.check_parent(parent, builds.system_store())
+    builds._request_path()  # Check the rebuild request before changing a saved parent.
     line = lines_mod.set_parent_saved(line_id, parent, target="orca" if orca else "bambu")
     _request_rebuild(f"{'Orca ' if orca else ''}parent of line {line.line_id} set")
     return line
