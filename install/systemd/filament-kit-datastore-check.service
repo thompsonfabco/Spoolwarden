@@ -12,6 +12,9 @@ Before=filament-kit.service filament-kit-web.service filament-kit-inventory.serv
 Type=oneshot
 # Once per boot: socket-started helper instances that want it do not run it again.
 RemainAfterExit=yes
+# A hang the probe's own limits do not cover (a stuck mount under a seal root) never holds the writers for long; they
+# only want this unit, so a timed-out check does not block the boot either.
+TimeoutStartSec=90
 # Always exits 0: on an error of its own it leaves the record as it is and logs.
 ExecStart=/opt/filament-kit/venv/bin/filament-kit datastore check-start
 NoNewPrivileges=yes

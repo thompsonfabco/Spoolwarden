@@ -169,11 +169,12 @@ TL_FD=""                                                   # the transition lock
 # The transition lock (DB-01-T02 A12-12): this run holds it while it replaces the program, without waiting. The updater
 # hands its own down (descriptor + variable); it is checked to be the lock file and taken again on that same open file.
 # Only the named root children get the variable (`modules apply`, `update-migrate run`); service-account children
-# get the descriptor closed (`{TL_FD}>&-`). A record that says MIGRATING refuses the run: a migration has the Hub.
+# get the descriptor closed (`{TL_FD}>&-`). A record that says MIGRATING refuses the run while Enterprise is installed
+# (a migration has the Hub); without Enterprise it is a leftover, which `datastore establish` refuses with its `clear`.
 take_transition_lock() {
     local lock="$AUTHORITY_DIR/transition.lock" fd="${SPOOLWARDEN_TRANSITION_LOCK_FD:-}"
     unset SPOOLWARDEN_TRANSITION_LOCK_FD
-    if grep -qs '<mode>MIGRATING</mode>' "$AUTHORITY_DIR/datastore-mode.xml"; then
+    if [ -e "$ETC/enterprise/database.xml" ] && grep -qs '<mode>MIGRATING</mode>' "$AUTHORITY_DIR/datastore-mode.xml"; then
         die "a database migration has this Hub (the mode record says MIGRATING); nothing was changed"
     fi
     if [ -n "$fd" ] && [ -e "/proc/$$/fd/$fd" ] && [ -f "$lock" ] \
@@ -641,13 +642,13 @@ install_program
 "$VENV/bin/python" -m compileall -q "$VENV/lib" >/dev/null || true
 # The database mode record first (DB-01-T02 A12-8), before the first guarded write below (library adopt, firstrun,
 # the restore and the update's steps); a refusal stops the run with its reason.
-"$VENV/bin/filament-kit" datastore establish {TL_FD}>&- || die "the database mode record is not in place (see above); nothing else was changed"
+install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden     # first: a refusal below names its commands
+"$VENV/bin/filament-kit" datastore establish {TL_FD}>&- || die "the database mode record is not in place (the reason and the command that clears it are above); the new program is installed, nothing else was changed"
 if [ -n "$LEGACY_LIB" ]; then
     runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB" {TL_FD}>&- || echo "warning: could not keep the earlier library (the reason is above); run: sudo spoolwarden library update"
     rm -rf "$LEGACY_LIB"
 fi
 install -m 755 "$RES/backup.sh" "$OPT/backup.sh"
-install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden
 # The old name: a small wrapper that prints one note on standard error and runs `spoolwarden`.
 install -m 755 "$RES/filament-kit-wrapper.sh" /usr/local/bin/filament-kit
 # Units and the avahi file: `modules apply` installs them from here.

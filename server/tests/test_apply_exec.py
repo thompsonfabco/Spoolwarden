@@ -393,9 +393,10 @@ def test_cli_modules_units(capsys):
               "filament-kit-station-ota.path", "filament-kit-station-ota.service",
               "filament-kit-egress.timer", "filament-kit-egress.service",     # Enterprise's hourly egress refresh
               "filament-kit-db-maint.timer", "filament-kit-db-maint.service",   # Enterprise's database upkeep
-              "filament-kit-ldap-sync.timer", "filament-kit-ldap-sync.service"):  # Enterprise's root LDAP pass
+              "filament-kit-ldap-sync.timer", "filament-kit-ldap-sync.service",  # Enterprise's root LDAP pass
+              "filament-kit-datastore-check.service"):   # the database mode check (DB-01-T02 4.1), no module's
         assert u in units
-    assert len(units) == len(set(units)) == 26
+    assert len(units) == len(set(units)) == 27
 
 
 def test_cli_modules_apply_dry(tmp_path, monkeypatch, capsys):

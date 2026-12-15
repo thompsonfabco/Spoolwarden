@@ -80,6 +80,8 @@ ACTIONS = {                                # reason code -> the one action that 
                           "`sudo spoolwarden datastore revalidate`",
     "migration_interrupted": "follow the migration's recovery instructions; `datastore revalidate` refuses this record",
 }
+BUSY_ACTION = ("another Spoolwarden update, apply or migration holds the transition lock; wait until it ends, "
+               "then run this again")   # TransitionBusy's action: restarting the check unit does not help there
 RECORD_ACTIONS = {                         # a RECOVERY_REQUIRED record's reason -> the action for the whole installation
     "sealed_source": "`sudo spoolwarden datastore verify` lists the seals; `datastore revalidate` refuses while one "
                      "exists",
@@ -160,7 +162,8 @@ class TransitionBusy(DatastoreRefused):
     """Another process holds the transition lock; nothing waits for it."""
 
     def __init__(self, detail: str = ""):
-        super().__init__("migrating", detail or "another process holds the transition lock", mode=MIGRATING)
+        super().__init__("migrating", detail or "another process holds the transition lock", mode=MIGRATING,
+                         action=BUSY_ACTION)
 
 
 class LeftoverRecord(DatastoreRefused):

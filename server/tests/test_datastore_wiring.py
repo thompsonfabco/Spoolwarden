@@ -293,6 +293,7 @@ def test_install_sh_writes_the_record_before_any_guarded_write():
         return i
     lock = at("take_transition_lock                  ")
     record = at('"$VENV/bin/filament-kit" datastore establish')
+    assert at('install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden') < record   # S2: `clear` exists
     assert lock < at("install_program", exact=True) < record < at("library adopt") < at("spoolwarden.firstrun new")
     assert record < at("exec /usr/local/bin/spoolwarden restore --yes \"$RESTORE\"")
     assert "|| die" in lines[record]
@@ -323,18 +324,23 @@ def test_install_sh_hands_the_lock_only_to_the_named_root_children():
 
 @posix_only
 @pytest.mark.skipif(not (shutil.which("bash") and shutil.which("flock")), reason="needs bash and flock")
-@pytest.mark.parametrize("case", ["own", "handed_down", "busy", "migrating"])
+@pytest.mark.parametrize("case", ["own", "handed_down", "busy", "migrating", "migrating_leftover"])
 def test_install_sh_takes_or_inherits_the_lock_without_waiting(tmp_path, case):
     """install.sh's take_transition_lock: its own lock; the updater's handed down; refused at once when another
-    holds it; refused when the record says MIGRATING."""
+    holds it; refused when the record says MIGRATING with Enterprise installed; a leftover MIGRATING record (no
+    database.xml) is left to `datastore establish`, which refuses it with its `clear` command (review 240 S1)."""
     auth = tmp_path / "authority"
     auth.mkdir()
     lock = auth / "transition.lock"
     lock.touch(mode=0o600)
+    etc = tmp_path / "etc"
     if case == "migrating":
+        (etc / "enterprise").mkdir(parents=True)
+        (etc / "enterprise" / "database.xml").write_text("<database/>", encoding="utf-8")
+    if case.startswith("migrating"):
         (auth / "datastore-mode.xml").write_text("<datastore-mode><mode>MIGRATING</mode></datastore-mode>",
                                                  encoding="utf-8")
-    body = (f"die() {{ echo \"DIE $*\"; exit 1; }}\nAUTHORITY_DIR={auth}\nTL_FD=\"\"\n"
+    body = (f"die() {{ echo \"DIE $*\"; exit 1; }}\nAUTHORITY_DIR={auth}\nETC={etc}\nTL_FD=\"\"\n"
             + _function("take_transition_lock") + "take_transition_lock\necho \"TL_FD=$TL_FD\"\n"
             "[ -z \"$SPOOLWARDEN_TRANSITION_LOCK_FD\" ] && echo unset\n")
     fd = os.open(lock, os.O_RDWR)
@@ -350,7 +356,7 @@ def test_install_sh_takes_or_inherits_the_lock_without_waiting(tmp_path, case):
         r = subprocess.run(["bash", "-c", body], capture_output=True, text=True, env=env, timeout=30, **kw)
     finally:
         os.close(fd)
-    if case == "own":
+    if case in ("own", "migrating_leftover"):
         assert r.returncode == 0 and re.search(r"TL_FD=\d+", r.stdout) and "unset" in r.stdout
     elif case == "handed_down":
         assert r.returncode == 0 and f"TL_FD={fd}" in r.stdout and "unset" in r.stdout
@@ -424,3 +430,25 @@ def test_the_restore_entry_writes_the_record_first(rec_dir, monkeypatch, capsys)
 
 def test_a_state_refusal_falls_back_to_the_reasons_action():
     assert dm.ModeState(dm.HOME, "record_missing").refusal().action == dm.ACTIONS["record_missing"]
+
+
+# ---------------------------------------------------------------- review 240 (M1, S3, S4)
+
+def test_uninstall_removes_the_check_unit(capsys):
+    """M1: the check unit belongs to no module; `modules units` (what uninstall.sh disables and deletes) and the
+    script's own fallback list both name it."""
+    from spoolwarden.cli import cmd_features
+    assert cmd_features.cmd_modules_units() == 0
+    assert hostlayout.DATASTORE_CHECK_UNIT in capsys.readouterr().out.split()
+    fallback = next(ln for ln in (ROOT / "install" / "uninstall.sh").read_text(encoding="utf-8").splitlines()
+                    if "filament-kit-inventory.service" in ln and "UNITS=" in ln)
+    assert hostlayout.DATASTORE_CHECK_UNIT in fallback.split('"')[1].split()
+
+
+def test_a_busy_transition_lock_says_to_wait_not_to_restart_the_check():
+    e = dm.TransitionBusy()
+    assert e.reason == "migrating" and e.action == dm.BUSY_ACTION and "restart" not in e.action
+
+
+def test_the_check_unit_has_a_start_timeout():
+    assert _values(_unit(hostlayout.DATASTORE_CHECK_UNIT), "Service", "TimeoutStartSec") == ["90"]
