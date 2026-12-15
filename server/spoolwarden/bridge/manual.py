@@ -20,7 +20,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from .. import config, demo
+from .. import config, datastore_mode, demo
 from . import ams, layout, loading, mapping, status
 
 SETTLE = 3.0            # seconds a new load must hold before the session asks about it
@@ -72,6 +72,12 @@ def _reports_loads(report: dict) -> bool:
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def _offer_path(serial: str):
+    path = demo.where(config.paths().state / "printers" / serial, f"printers/{serial}") / OFFERED
+    datastore_mode.guard_store("M04", path)
+    return path
 
 
 class ManualMaps:
@@ -170,9 +176,8 @@ class ManualMaps:
     def answer_offer(self, serial: str, share: bool) -> dict:
         """The owner's answer to the one-time question: share this map in a printer report (default off)."""
         from .. import pairing
-        d = demo.where(config.paths().state / "printers" / serial, f"printers/{serial}")
-        d.mkdir(parents=True, exist_ok=True)
-        pairing._write_atomic(d / OFFERED, ("yes\n" if share else "no\n").encode("utf-8"), 0o644, state_owned=True)
+        _offer_path(serial).parent.mkdir(parents=True, exist_ok=True)
+        pairing._write_atomic(_offer_path(serial), ("yes\n" if share else "no\n").encode("utf-8"), 0o644, state_owned=True)
         with self._lock:
             s = self._sessions.get(serial)
             if s is not None:
@@ -189,7 +194,7 @@ class ManualMaps:
         s.open = False
         mapping.manual_end(s.serial)
         done = [a for a in s.answers.values() if a["status"] in ("confirmed", "by_hand")]
-        s.offer = bool(done) and not (demo.where(config.paths().state / "printers" / s.serial, f"printers/{s.serial}") / OFFERED).exists()
+        s.offer = bool(done) and not _offer_path(s.serial).exists()
 
     def _next_step(self, s: _Session) -> None:
         s.step_since, s.seen = time.time(), None

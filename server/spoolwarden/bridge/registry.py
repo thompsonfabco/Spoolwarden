@@ -25,7 +25,7 @@ from copy import deepcopy
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 
-from .. import config, demo, event_sink, hostaddr, safe_fs
+from .. import config, datastore_mode, demo, event_sink, hostaddr, safe_fs
 from . import xmlfile
 from ..pairing import _write_atomic, open_lock
 
@@ -61,6 +61,14 @@ def check_fields(serial: str, code: str) -> str | None:
 _lock = threading.Lock()
 
 
+def _guard_registry():
+    """XML and its rollback mirror are one store. Either seal closes both."""
+    state = config.paths().state
+    datastore_mode.guard_store("S04", state / FILE)
+    datastore_mode.guard_store("S04", state / OLD_FILE)
+    return state
+
+
 @contextmanager
 def _locked():
     """Serialize registry access between threads and with the CLI in another process."""
@@ -69,11 +77,12 @@ def _locked():
         if fcntl is None:
             yield
             return
-        state = config.paths().state
+        state = _guard_registry()
         state.mkdir(parents=True, exist_ok=True)
         with open_lock(state / "printers.lock") as fh:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             try:
+                _guard_registry()
                 yield
             finally:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
@@ -227,7 +236,7 @@ def _from_json(raw: bytes) -> dict[str, Printer]:
 def _read(write: bool = True) -> dict[str, Printer]:
     """Read the registry (printers.json: see the module docstring). Raises RegistryError when the file in use exists
     but cannot be understood; caller holds _locked(), and `write=False` (peek) is what needs no lock."""
-    state = config.paths().state
+    state = _guard_registry()
     f, old = state / FILE, state / OLD_FILE
     if not f.exists():
         try:
@@ -250,6 +259,7 @@ def _read(write: bool = True) -> dict[str, Printer]:
         printers, sha = _from_xml_sha(f.read_bytes(), f)
     except Exception as e:  # noqa: BLE001 - ParseError, DTDForbidden, ValueError ...
         raise RegistryError(f"{f} is unreadable ({e}); fix or remove it, nothing was changed") from e
+    _guard_registry()
     try:
         raw = old.read_bytes()
     except FileNotFoundError:
@@ -284,11 +294,13 @@ def _read(write: bool = True) -> dict[str, Printer]:
 def _write(printers: dict[str, Printer]) -> None:
     """printers.json first (the release before this one reads it), then printers.xml with that file's hash: a stop
     in between leaves a hash that doesn't match, and the next read takes the newer JSON's Bambu printers."""
+    state = _guard_registry()
     _LABELS.clear()            # a log line names the printer by its place and model in the list as it is now
-    state = config.paths().state
     state.mkdir(parents=True, exist_ok=True)
     js = _to_json(printers)
+    _guard_registry()
     _write_atomic(state / OLD_FILE, js, 0o600, state_owned=True)
+    _guard_registry()
     _write_atomic(state / FILE, _to_xml(printers, _sha(js)), 0o600, state_owned=True)
 
 
@@ -310,7 +322,7 @@ _cache: tuple | None = None    # (signature of the two files, the registry read 
 def _signature() -> tuple | None:
     """Where the registry files stand (path, mtime, size, inode of both), or None when printers.xml is not there:
     then a read may have to migrate printers.json and nothing is cached."""
-    state = config.paths().state
+    state = _guard_registry()
     sig: list = [str(state)]
     for name in (FILE, OLD_FILE):
         try:
@@ -405,9 +417,15 @@ def _rename_path():
     return config.paths().state / _RENAME_FILE
 
 
+def _guard_rename():
+    path = _rename_path()
+    datastore_mode.guard_store("M07", path)
+    return path
+
+
 def _pending_slot_rename():
     try:
-        return json.loads(safe_fs.read_bytes(_rename_path(), max_bytes=_RENAME_MAX_BYTES))
+        return json.loads(safe_fs.read_bytes(_guard_rename(), max_bytes=_RENAME_MAX_BYTES))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as e:
@@ -490,7 +508,8 @@ def _move_slot_locations(p: Printer, name: str, printers: dict[str, Printer], sm
         data = json.dumps(plan).encode("utf-8")
         if len(data) > _RENAME_MAX_BYTES:
             raise RenameBlocked("There are too many spool locations to rename in one operation.")
-        _write_atomic(_rename_path(), data, 0o600, state_owned=True)
+        _guard_registry()
+        _write_atomic(_guard_rename(), data, 0o600, state_owned=True)
     here = {row["id"]: row.get("location") for row in rows}
     moved_ids = {sid for sid, _, _ in plan["moves"]}
     target_prefix = _slot_prefix(name)
@@ -499,6 +518,8 @@ def _move_slot_locations(p: Printer, name: str, printers: dict[str, Printer], sm
         raise RenameBlocked("A spool now uses a destination slot. Move it and retry the printer rename.")
     for sid, previous, target in plan["moves"]:
         if here.get(sid) == previous:
+            _guard_registry()
+            _guard_rename()
             inventory.update_spool(sid, {"location": target})
     return True
 
@@ -530,6 +551,8 @@ def _name_change_lock(inventory_client):
     move_slots = inventory_client is not None
     if move_slots:
         demo.stop()
+        _guard_registry()
+        _guard_rename()
     with _slot_rename_lease(move_slots), (inventory._LOCK if move_slots else nullcontext()), _locked():
         yield
 
@@ -540,6 +563,9 @@ def _prepare_slot_rename(p: Printer, name: str, printers: dict[str, Printer], in
     try:
         return _move_slot_locations(p, name, printers, inventory_client)
     except InventoryError as e:
+        refused = datastore_mode.refusal_from(e)
+        if refused is not None:
+            raise refused from e
         raise RenameBlocked("The inventory could not finish moving the printer slots. Retry the same name.") from e
 
 
@@ -553,9 +579,11 @@ def _replacement_name(p: Printer, name: str, printers: dict[str, Printer], inven
 
 
 def _write_after_slot_rename(printers: dict[str, Printer], pending: bool) -> None:
+    if pending:
+        _guard_rename()
     _write(printers)
     if pending:
-        safe_fs.unlink(_rename_path(), missing_ok=True)
+        safe_fs.unlink(_guard_rename(), missing_ok=True)
 
 
 def rename(serial: str, name: str, *, actor=None, inventory_client=None) -> bool:
