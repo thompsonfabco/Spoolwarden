@@ -271,6 +271,7 @@ def routes(authed, sm) -> list[Route]:
         declared = request.headers.get("content-length")
 
         def precheck() -> None:                 # before a byte of the body is read
+            builds.guard_upload()
             builds.check_owner(device)
             if declared is not None and declared.strip().isdigit() and int(declared) > cap:
                 raise builds.TooLarge(f"the upload is over {cap >> 20} MiB")
@@ -278,6 +279,7 @@ def routes(authed, sm) -> list[Route]:
         reader = _StreamReader(request)
 
         def run() -> str:
+            builds.guard_upload()
             h = builds.store_upload(kind, reader, device_id=device, user_id=user_id, partial=partial, fresh=fresh)
             if kind in ("system", "orca_system"):
                 builds.request_rebuild(f"{kind.replace('_', ' ')} upload")

@@ -79,6 +79,7 @@ from spoolwarden.inventory_port import inventory_provider
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -97,7 +98,7 @@ try:
 except ImportError:  # Windows dev PC
     fcntl = None
 
-from .. import config, demo, pairing
+from .. import config, datastore_mode, demo, pairing
 from .. import library as library_mod
 from ..bridge import registry
 from ..pairing import _write_atomic, make_state_dir, open_lock
@@ -157,15 +158,64 @@ def _dir() -> Path:
 
 
 def _live() -> Path:
-    return _dir() / "live"
+    folder = _dir() / "live"
+    datastore_mode.guard_store("C02", folder)
+    return folder
 
 
 def _builds() -> Path:
-    return _dir() / "builds"
+    root = _dir() / "builds"
+    datastore_mode.guard_store("C04", root)
+    return root
+
+
+def _build_folder(stamp: str) -> Path:
+    return updates_mod.guard_build(_dir() / "builds" / stamp)
 
 
 def _request_path() -> Path:
-    return _dir() / "rebuild-request"
+    return _flag("rebuild-request")
+
+
+def _flag(name: str) -> Path:
+    path = _dir() / name
+    datastore_mode.guard_store("C05", path)
+    return path
+
+
+def _guard_state(path: Path) -> Path:
+    """State XML and its old JSON mirror are one store, sealed beside the XML."""
+    if path.name == "meta.json":
+        datastore_mode.guard_store("C02", path.parent)
+    elif path.name in ("BUILD.json", updates_mod.SLICER):
+        updates_mod.guard_build(path.parent)
+    else:
+        code = {OWNER_EDITS: "C03", "installed.json": "C06", "updates.json": "C07",
+                HEARTBEAT: "C08"}.get(path.name, "C05")
+        datastore_mode.guard_store(code, statexml.xml_path(path))
+    return path
+
+
+def _guard_states(*names: str) -> None:
+    for name in names:
+        _guard_state(_dir() / name)
+
+
+def guard_upload() -> None:
+    """Check the upload, owner transition and possible rebuild before accepting any bytes."""
+    _live()
+    _builds()
+    _guard_states("installed.json", OWNER_EDITS, "deleted.json", "build-state.json")
+    _request_path()
+
+
+def _guard_build_outputs() -> None:
+    _builds()
+    _live()
+    lines_mod._path()
+    _guard_states("build-state.json", "current.json", "deleted.json", "installed.json", OWNER_EDITS, "updates.json")
+    _flag("restore-deleted")
+    _request_path()
 
 
 def _read_json(path: Path):
@@ -182,17 +232,17 @@ def _read_obj(path: Path) -> dict:
 
 def _state_obj(path: Path) -> dict:
     """A state file (named by its JSON name): its XML form, or its JSON form moved to XML."""
-    return statexml.read(path) or {}
+    return statexml.read(_guard_state(path)) or {}
 
 
 def _write_json(path: Path, obj) -> None:
     """Save a state file as XML; the JSON form of an older Hub stays as it was at the move."""
-    statexml.write(path, obj)
+    statexml.write(_guard_state(path), obj)
 
 
 def _state_stat(path: Path) -> Path:
     """The file a state file's change is seen on: its XML form when there is one."""
-    xp = statexml.xml_path(path)
+    xp = statexml.xml_path(_guard_state(path))
     return xp if xp.exists() else path
 
 
@@ -204,6 +254,15 @@ _held = threading.local()
 @contextmanager
 def _locked(name: str):
     """Cross-process lock on `profiles/<name>` (re-entrant within a thread)."""
+    def check():
+        if name == "live.lock":
+            _live()
+        elif name == "build.lock":
+            _guard_build_outputs()
+        else:
+            datastore_mode.guard_store("C05", _dir() / name)
+
+    check()
     with _thread_locks_guard:
         lock = _thread_locks.setdefault(name, threading.RLock())
     with lock:
@@ -211,15 +270,18 @@ def _locked(name: str):
         if fcntl is None or depth:
             setattr(_held, name.replace(".", "_"), depth + 1)
             try:
+                check()
                 yield
             finally:
                 setattr(_held, name.replace(".", "_"), depth)
             return
+        check()
         make_state_dir(_dir())
         with open_lock(_dir() / name) as fh:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             setattr(_held, name.replace(".", "_"), 1)
             try:
+                check()
                 yield
             finally:
                 setattr(_held, name.replace(".", "_"), 0)
@@ -319,6 +381,7 @@ def _state() -> dict:
 
 def _set_state(**changes) -> None:
     """Read-modify-write of build-state.json under state.lock (builds and uploads both write it)."""
+    _guard_states("build-state.json")
     with _locked("state.lock"):
         st = _state()
         st.update(changes)
@@ -347,16 +410,16 @@ def _owner_record(stamp, orca_stamp=None) -> dict | None:
     (`orca_stamp`). None when that build is gone."""
     if not (isinstance(stamp, str) and STAMP_RE.fullmatch(stamp)):
         return None
-    folder = _builds() / stamp
+    folder = _build_folder(stamp)
     m = statexml.read(folder / "BUILD.json")
     if not isinstance(m, dict):
         return None
     out = {"stamp": stamp}
     trees = [("", "base", folder, m)]
     if isinstance(orca_stamp, str) and STAMP_RE.fullmatch(orca_stamp):
-        om = statexml.read(_builds() / orca_stamp / "BUILD.json")
+        om = statexml.read(_build_folder(orca_stamp) / "BUILD.json")
         if isinstance(om, dict):
-            trees.append(("orca_", generate.ORCA, _builds() / orca_stamp, om))
+            trees.append(("orca_", generate.ORCA, _build_folder(orca_stamp), om))
     for prefix, tree, folder, m in trees:
         rec = m.get(prefix + "inapp")
         if not isinstance(rec, dict):
@@ -366,6 +429,7 @@ def _owner_record(stamp, orca_stamp=None) -> dict | None:
         base = folder / tree
         if base.is_dir():
             for f in sorted(base.iterdir()):
+                updates_mod.guard_build(folder)
                 if f.suffix.casefold() != ".json" or not f.is_file():
                     continue
                 cfg = _read_json(f)
@@ -388,6 +452,7 @@ def _forget_old_pc(meta: dict) -> None:
     PC starts like a first install. The owner's in-app record and note lines of the installed build are theirs,
     not the PC's: they are kept in owner-edits.json and carried by the next builds until the new PC
     installs one. Called under live.lock before meta.json is written."""
+    _guard_states(OWNER_EDITS, "installed.json", "deleted.json")
     raw = _state_obj(_dir() / "installed.json")
     rec = _owner_record(raw.get("stamp"), raw.get("orca_stamp"))
     if rec is not None:
@@ -396,7 +461,7 @@ def _forget_old_pc(meta: dict) -> None:
             rec.update({k: kept[k] for k in ("orca_inapp", "orca_notes") if k in kept})
         _write_json(_dir() / OWNER_EDITS, rec)
     for name in ("installed.json", "deleted.json"):
-        statexml.unlink(_dir() / name)
+        statexml.unlink(_guard_state(_dir() / name))
     meta.pop("partial", None)
     meta.pop("orca_partial", None)
     for key in ("orca_live_at", "orca_live_hash", "orca_user_id"):   # the old PC's Orca: never waited for (I1)
@@ -498,6 +563,8 @@ def _extract(zpath: Path, tree: Path, *, strict_json: bool = True) -> int:
     holding a JSON object. With strict_json a .json that does not parse refuses the zip; without it (the system
     presets) the file is kept and left for the store to report."""
     try:
+        _builds()
+        datastore_mode.guard_store("C04", tree)
         zf = zipfile.ZipFile(zpath)
     except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, ValueError, EOFError) as e:
         raise BadZip(f"not a readable zip ({e.__class__.__name__})") from None
@@ -528,10 +595,14 @@ def _extract(zpath: Path, tree: Path, *, strict_json: bool = True) -> int:
                 if declared > MAX_TOTAL:
                     raise BadZip(f"over {MAX_TOTAL >> 20} MiB uncompressed")
                 plan.append((info, rel))
+            _builds()
+            datastore_mode.guard_store("C04", tree)
             tree.mkdir(parents=True)
             written, jsons = 0, 0
             for info, rel in plan:
                 dest = tree.joinpath(*rel.split("/"))
+                _builds()
+                datastore_mode.guard_store("C04", tree)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 n = 0
                 with zf.open(info) as r, open(dest, "xb") as w:
@@ -577,6 +648,7 @@ def sweep_uploads(now: float | None = None) -> None:
     may belong to an upload in progress."""
     now = time.time() if now is None else now
     try:
+        _builds()
         found = list(_dir().glob("upload-*.tmp"))
     except OSError:
         return
@@ -586,6 +658,8 @@ def sweep_uploads(now: float | None = None) -> None:
         except OSError:
             continue
         if old:
+            _builds()
+            datastore_mode.guard_store("C04", p)
             _rmtree(p)
 
 
@@ -593,6 +667,34 @@ def _orca_presets(tree: Path) -> int:
     """The presets in an extracted `orca_system` upload: the store's BBL names plus its library index rows."""
     store = OrcaStore.load(tree)
     return len(store.bbl.names()) + len(store.library)
+
+
+def _old_pc_files() -> dict[Path, bytes | None]:
+    """Keep both representations of the three small records reset during an owner change."""
+    saved = {}
+    for name in (OWNER_EDITS, "installed.json", "deleted.json"):
+        path = _dir() / name
+        for part in (statexml.xml_path(path), path, statexml._sha_path(path)):
+            _guard_state(path)
+            try:
+                saved[part] = statexml._read_regular(part)
+            except FileNotFoundError:
+                saved[part] = None
+    return saved
+
+
+def _restore_pc_files(saved: dict[Path, bytes | None]) -> None:
+    """Undo only the changes made before a refused metadata publication under live.lock."""
+    for path, prior in saved.items():
+        try:
+            current = statexml._read_regular(path)
+        except FileNotFoundError:
+            current = None
+        if current != prior:
+            if prior is None:
+                statexml._unlink(path, missing_ok=True)
+            else:
+                _write_atomic(path, prior, 0o644, state_owned=True)
 
 
 def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | None = None,
@@ -618,9 +720,11 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
     if partial is not None and (kind not in ("live", "orca_live") or not isinstance(partial, str)
                                 or not STAMP_RE.fullmatch(partial)):
         raise ProfileError(400, "bad_request", "partial must be a build stamp (live uploads only)")
+    guard_upload()
     check_owner(device_id)                      # refuse before reading the body
     make_state_dir(_dir())
     sweep_uploads()
+    guard_upload()
     tmp = Path(tempfile.mkdtemp(prefix=f"upload-{kind}-", suffix=".tmp", dir=_dir()))
     try:
         zpath = tmp / "upload.zip"
@@ -634,38 +738,56 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
         h = tree_hash(tree)
         with _locked("live.lock"):
             check_owner(device_id)
+            guard_upload()
             make_state_dir(_live())
             dest = _live().joinpath(*sub.split("/"))
             if dest.parent != _live():
                 make_state_dir(dest.parent)
             old = tmp / "old"
+            meta = _meta()
+            changing_pc = meta.get("owner") != device_id and (
+                meta.get("owner") or statexml.exists(_guard_state(_dir() / "installed.json")))
+            if changing_pc or fresh:
+                installed = _state_obj(_dir() / "installed.json")
+                for key in ("stamp", "orca_stamp"):
+                    stamp = installed.get(key)
+                    if isinstance(stamp, str) and STAMP_RE.fullmatch(stamp):
+                        _build_folder(stamp)
+            saved = _old_pc_files() if changing_pc or fresh else {}
             if dest.exists():
+                guard_upload()
                 os.replace(dest, old)
             try:
+                guard_upload()
                 os.replace(tree, dest)
             except BaseException:
                 if old.exists() and not dest.exists():
                     os.replace(old, dest)
                 raise
-            meta = _meta()
-            now = time.time()
-            if meta.get("owner") != device_id and (meta.get("owner") or statexml.exists(_dir() / "installed.json")):
-                _forget_old_pc(meta)
-            elif fresh:                         # the same PC, another Bambu Studio folder: its first sync
-                _forget_old_pc(meta)
-            meta["owner"] = device_id
-            renew = False
-            if is_live:
-                if user_id is not None:
-                    meta[prefix + "user_id"] = user_id
-                if partial is not None:
-                    meta[prefix + "partial"] = partial
-                meta.update({prefix + "live_hash": h, prefix + "live_at": now})
-                # build-step: a build waits for a live folder newer than the install (Bambu Studio's or Orca's)
-                renew = bool(_state().get("wait_live"))
-            else:
-                meta.update({prefix + "system_hash": h, prefix + "system_at": now, prefix + "system_presets": jsons})
-            _write_json(_live() / "meta.json", meta)
+            try:
+                now = time.time()
+                if changing_pc or fresh:
+                    _forget_old_pc(meta)
+                meta["owner"] = device_id
+                renew = False
+                if is_live:
+                    if user_id is not None:
+                        meta[prefix + "user_id"] = user_id
+                    if partial is not None:
+                        meta[prefix + "partial"] = partial
+                    meta.update({prefix + "live_hash": h, prefix + "live_at": now})
+                    # build-step: a build waits for a live folder newer than the install (Bambu Studio's or Orca's)
+                    renew = bool(_state().get("wait_live"))
+                else:
+                    meta.update({prefix + "system_hash": h, prefix + "system_at": now, prefix + "system_presets": jsons})
+                _write_json(_live() / "meta.json", meta)
+            except datastore_mode.DatastoreRefused:
+                # The live metadata still names the previous tree. Put it back before releasing the lock.
+                os.replace(dest, tree)
+                if old.exists():
+                    os.replace(old, dest)
+                _restore_pc_files(saved)
+                raise
         if renew:                               # a build waited for this upload
             _set_state(wait_live=False)
             if kind == "orca_live":             # each hash under its own name
@@ -682,6 +804,7 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
 def request_rebuild(reason: str, live_hash: str | None = None, *, orca_live_hash: str | None = None) -> None:
     """Ask for a build: (re)write `profiles/rebuild-request`, which filament-kit-build.path watches. The hashes
     are the PC's live folders the request was made from (Bambu Studio, Orca: )."""
+    _request_path()
     make_state_dir(_dir())
     data = {"at": time.time(), "reason": str(reason), "live_hash": live_hash, "orca_live_hash": orca_live_hash}
     _write_atomic(_request_path(), (json.dumps(data) + "\n").encode("utf-8"), 0o644, state_owned=True)
@@ -716,8 +839,9 @@ def _pending_request() -> dict | None:
 
 def restore_deleted_next() -> None:
     """The next build brings back the presets deleted in the app (the flag is consumed by a good build)."""
+    _flag("restore-deleted")
     make_state_dir(_dir())
-    _write_atomic(_dir() / "restore-deleted", b"1\n", 0o644, state_owned=True)
+    _write_atomic(_flag("restore-deleted"), b"1\n", 0o644, state_owned=True)
 
 
 # ---------- builds ----------
@@ -733,30 +857,54 @@ def _new_stamp(now: float) -> str:
     n = 1
     while True:
         s = base if n == 1 else f"{base}-{n}"
-        if not (_builds() / s).exists() and not (_builds() / f"{s}.tmp").exists() and s != cur:
+        if not _build_folder(s).exists() and not (_builds() / f"{s}.tmp").exists() and s != cur:
             return s
         n += 1
 
 
-def _prune() -> None:
+def _guard_removal(folder: Path) -> None:
+    """Retention must not remove a sealed held copy along with its enclosing build."""
+    updates_mod.guard_build(folder)
+    held = folder / updates_mod.HELD
+    datastore_mode.guard_store("M18", held)
+    for tree in updates_mod.TREES:
+        datastore_mode.guard_store("M18", held / tree)
+        for seal in (held / tree).glob(f"*{datastore_mode.SEAL_SUFFIX}"):
+            datastore_mode.guard_store("M18", seal.with_name(seal.name.removesuffix(datastore_mode.SEAL_SUFFIX)))
+
+
+def _remove_build(folder: Path) -> None:
+    _guard_removal(folder)
+    _rmtree(updates_mod.guard_build(folder))
+
+
+def _retired_builds(incoming: str | None = None) -> list[Path]:
+    """Plan retention for the prospective or already published current stamp."""
     root = _builds()
-    dirs = sorted((p.name for p in root.iterdir() if p.is_dir() and STAMP_RE.fullmatch(p.name)), key=_stamp_key)
+    dirs = [p.name for p in root.iterdir() if p.is_dir() and STAMP_RE.fullmatch(p.name)]
+    if incoming is not None:
+        dirs.append(incoming)
+    dirs.sort(key=_stamp_key)
     keep = set(dirs[-KEEP:])
     inst = _installed()
     if inst:
         keep.add(inst["stamp"])
         if isinstance(inst.get("orca_stamp"), str):
             keep.add(inst["orca_stamp"])          # the Orca snapshot
-    cur = current()
-    if cur:
+    if incoming is not None:
+        keep.add(incoming)
+    elif cur := current():
         keep.add(cur["stamp"])
     for key in ("partial", "orca_partial"):
         part = _meta().get(key)
         if isinstance(part, str):
             keep.add(part)
-    for name in dirs:
-        if name not in keep:
-            _rmtree(root / name)
+    return [root / name for name in dirs if name not in keep]
+
+
+def _prune() -> None:
+    for folder in _retired_builds():
+        _remove_build(folder)
 
 
 def _filament_map(manifest: dict) -> dict[str, str]:
@@ -794,6 +942,8 @@ def _prune_accepted(build_dir: Path) -> None:
     """An accepted update stays accepted only while the new build lists an update for that preset with exactly the
     values the owner accepted (the same hash); otherwise (no longer an update, or other values) it is dropped and
     the preset is pending again, so an acceptance never covers values the owner did not see."""
+    _guard_states("updates.json")
+    updates_mod.guard_build(build_dir)
     with _locked("state.lock"):
         acc = updates_mod.accepted(_dir())
         if not any(acc.values()):
@@ -816,6 +966,7 @@ def _build_orca_target(
     orca_printers: dict | None, ostore, orca_live, ostamp: str | None, orca_fresh: bool,
     osnap_view: Path,
 ):
+    datastore_mode.guard_store("C04", root)
     if orca_printers is None:
         return None
     want = orca_printers or {}
@@ -824,14 +975,14 @@ def _build_orca_target(
     )
     opart = meta.get("orca_partial")
     obefore = _state_obj(_dir() / "deleted.json").get("orca_deleted_before")
-    osnap = root / ostamp if ostamp is not None else None
+    osnap = updates_mod.guard_build(root / ostamp) if ostamp is not None else None
     if osnap is not None:
         osnap = updates_mod.view(osnap, generate.ORCA, _written(installed, "orca_written"), osnap_view)
     oe = _owner_edits() if osnap is None else None
     return generate.OrcaTarget(
         store=ostore, printers=oprinters, problems=oproblems, live=orca_live, snapshot=osnap,
-        partial=(root / opart if isinstance(opart, str) and STAMP_RE.fullmatch(opart)
-                 and statexml.exists(root / opart / "BUILD.json") and opart != ostamp else None),
+        partial=(updates_mod.guard_build(root / opart) if isinstance(opart, str) and STAMP_RE.fullmatch(opart)
+                 and statexml.exists(updates_mod.guard_build(root / opart) / "BUILD.json") and opart != ostamp else None),
         deleted_before={n for n in obefore if isinstance(n, str)} if isinstance(obefore, list) else set(),
         owner_edits={"inapp": oe.get("orca_inapp"), "notes": oe.get("orca_notes")} if oe else None,
         user_id=str(meta.get("orca_user_id") or ""), live_fresh=orca_fresh,
@@ -851,6 +1002,8 @@ def _snapshot_live_inputs(
         user = _live() / "user"
         live = None
         if user.is_dir():
+            _live()
+            updates_mod.guard_build(live_copy)
             shutil.copytree(user, live_copy)
             live = generate.Live(live_copy, str(meta.get("user_id") or ""))
         installed = _installed()
@@ -860,12 +1013,14 @@ def _snapshot_live_inputs(
         orca_live = None
         ouser = _live() / "orca" / "user"
         if orca_on and ouser.is_dir() and meta.get("orca_live_hash"):
+            _live()
+            updates_mod.guard_build(orca_copy)
             shutil.copytree(ouser, orca_copy)
             orca_live = generate.Live(orca_copy, str(meta.get("orca_user_id") or ""), sub="")
         ostamp = (installed or {}).get("orca_stamp")
         ostamp = (
             ostamp if isinstance(ostamp, str) and STAMP_RE.fullmatch(ostamp)
-            and statexml.exists(root / ostamp / "BUILD.json") else None
+            and statexml.exists(updates_mod.guard_build(root / ostamp) / "BUILD.json") else None
         )
         olive_at, oat = meta.get("orca_live_at"), (installed or {}).get("orca_at")
         orca_fresh = ostamp is not None and isinstance(olive_at, (int, float)) \
@@ -883,13 +1038,16 @@ def _snapshot_live_inputs(
 
 
 def _build_once(sm, now: float) -> dict:
+    _guard_build_outputs()
     root = _builds()
     make_state_dir(root)
     for p in root.glob("*.tmp"):
-        _rmtree(p)
+        _remove_build(p)
     sweep_uploads()
-    _set_state(last_attempt={"at": now, "ok": None, "error": None})
+    _guard_build_outputs()
     stamp = _new_stamp(now)
+    updates_mod.guard_build(root / stamp)
+    _set_state(last_attempt={"at": now, "ok": None, "error": None})
     tmp = root / f"{stamp}.tmp"
     live_copy = root / f"{stamp}.live.tmp"
     orca_copy = root / f"{stamp}.orca-live.tmp"
@@ -908,23 +1066,27 @@ def _build_once(sm, now: float) -> dict:
         if not isinstance(filaments, list):
             raise ValueError("Spoolman returned no filament list")
         models = [p.model for p in registry.load().values() if p.model]
-        snapshot = root / installed["stamp"] if installed and (root / installed["stamp"]).is_dir() else None
+        snapshot = updates_mod.guard_build(root / installed["stamp"]) if installed else None
+        if snapshot is not None and not snapshot.is_dir():
+            snapshot = None
         if snapshot is not None:
             snapshot = updates_mod.view(snapshot, "base", _written(installed, "written"), snap_view)
         partial = (
-            root / part if isinstance(part, str) and STAMP_RE.fullmatch(part)
-            and statexml.exists(root / part / "BUILD.json") and part != (installed or {}).get("stamp") else None
+            updates_mod.guard_build(root / part) if isinstance(part, str) and STAMP_RE.fullmatch(part)
+            and statexml.exists(updates_mod.guard_build(root / part) / "BUILD.json") and part != (installed or {}).get("stamp") else None
         )
         owner_edits = _owner_edits() if snapshot is None else None
         before = _state_obj(_dir() / "deleted.json").get("deleted_before")
         deleted_before = {n for n in before if isinstance(n, str)} if isinstance(before, list) else set()
-        restore_flag = _dir() / "restore-deleted"
+        restore_flag = _flag("restore-deleted")
         restore = restore_flag.exists()
         orca = _build_orca_target(
             root, meta, installed, models, orca_printers, ostore, orca_live, ostamp, orca_fresh, osnap_view,
         )
         with lines_mod.locked():
             ls = lines_mod.load()
+            _guard_build_outputs()
+            updates_mod.guard_build(tmp)
             manifest, new_lines = generate.build_all(
                 filaments=filaments, models=models, store=store, library=lib, lines=ls, live=live,
                 snapshot=snapshot, deleted_before=deleted_before, restore_deleted=restore, out_dir=tmp, now=now,
@@ -934,6 +1096,7 @@ def _build_once(sm, now: float) -> dict:
             if orca is not None and ostore is not None and orca.printers:
                 sproblems += [f"Orca Slicer system presets: {p}" for p in ostore.problems]
             problems = sproblems + [p for p in manifest.get("problems", []) if p not in sproblems]
+            updates_mod.guard_build(tmp)
             problems += slicer_exports.generate_all(tmp, filaments, models, slicer_exports.configured_registry(), stamp=stamp)
             manifest.update(
                 stamp=stamp, created=now, live_hash=meta.get("live_hash"),
@@ -953,14 +1116,21 @@ def _build_once(sm, now: float) -> dict:
                     target = row.get("target", generate.BAMBU_STUDIO)
                     lineage.setdefault(target, {})[row["name"]] = row.pop("lineage")
             if lineage:
+                updates_mod.guard_build(tmp)
                 statexml.write_plain(tmp / "lineage.json", lineage)
+            updates_mod.guard_build(tmp)
             with open(tmp / "BUILD.json", "w", encoding="utf-8", newline="\n") as fh:
                 json.dump(manifest, fh, indent=2, ensure_ascii=False)
+            updates_mod.guard_build(tmp)
             statexml.write_plain(tmp / "BUILD.json", manifest)
             updates_mod.record(
                 tmp, live_copy if live is not None else None,
                 orca_copy if orca_live is not None else None, orca is not None,
             )
+            for retired in _retired_builds(stamp):
+                _guard_removal(retired)
+            _guard_build_outputs()
+            updates_mod.guard_build(tmp)
             os.replace(tmp, final)
             lines_mod.save(new_lines)
         deleted = {"deleted_before": manifest.get("deleted", [])}
@@ -972,28 +1142,40 @@ def _build_once(sm, now: float) -> dict:
             deleted["orca_deleted_before"] = manifest.get("orca_deleted", [])
             cur["orca_live_hash"] = meta.get("orca_live_hash")
             cur["orca_presets"] = len(manifest.get("presets", [])) - cur["presets"]
+        _guard_build_outputs()
         _write_json(_dir() / "deleted.json", deleted)
         _write_json(_dir() / "current.json", cur)
         _prune_accepted(final)
         if restore:
             try:
+                _flag("restore-deleted")
                 restore_flag.unlink()
             except FileNotFoundError:
                 pass
         _set_state(last_attempt={"at": now, "ok": True, "error": None, "stamp": stamp})
         try:
             _prune()
+        except datastore_mode.DatastoreRefused as exc:
+            # Publication succeeded. Retain the sealed history and acknowledge the completed request.
+            logging.getLogger(__name__).warning("profile build retention deferred: %s, %s", exc.reason, exc.action)
         except OSError:
             pass
         return {"stamp": stamp, "ok": True, "error": None, "problems": problems}
+    except datastore_mode.DatastoreRefused:
+        # No status write or removal of a published build after a refusal.
+        raise
     except Exception as e:
+        refused = datastore_mode.refusal_from(e)
+        if refused is not None:
+            raise refused from e
         error = f"{e.__class__.__name__}: {e}"
-        _rmtree(tmp)
         if final.exists() and (current() or {}).get("stamp") != stamp:
-            _rmtree(final)
+            _remove_build(final)
         _set_state(last_attempt={"at": now, "ok": False, "error": error})
         return {"stamp": None, "ok": False, "error": error, "problems": []}
     finally:
+        # Only this invocation's private scratch is cleaned on a refused build.
+        _rmtree(tmp)
         _rmtree(live_copy)
         _rmtree(orca_copy)
         _rmtree(snap_view)
@@ -1026,7 +1208,7 @@ def current() -> dict | None:
     """The last good build {stamp, created, live_hash, presets, problems}, or None."""
     c = _state_obj(_dir() / "current.json")
     s = c.get("stamp")
-    if not (isinstance(s, str) and STAMP_RE.fullmatch(s) and statexml.exists(_builds() / s / "BUILD.json")):
+    if not (isinstance(s, str) and STAMP_RE.fullmatch(s) and statexml.exists(_build_folder(s) / "BUILD.json")):
         return None
     return c
 
@@ -1034,7 +1216,7 @@ def current() -> dict | None:
 def manifest(stamp: str) -> dict | None:
     if not (isinstance(stamp, str) and STAMP_RE.fullmatch(stamp)):
         return None
-    m = statexml.read(_builds() / stamp / "BUILD.json")
+    m = statexml.read(_build_folder(stamp) / "BUILD.json")
     return m if isinstance(m, dict) else None
 
 
@@ -1049,7 +1231,7 @@ def bambu_rows(manifest: dict | None) -> list[dict]:
 def export_state() -> dict:
     cur = current()
     stamp = cur.get("stamp") if cur else None
-    folder = _builds() / stamp if isinstance(stamp, str) and STAMP_RE.fullmatch(stamp) else None
+    folder = _build_folder(stamp) if isinstance(stamp, str) and STAMP_RE.fullmatch(stamp) else None
     return {"stamp": stamp, "exports": slicer_exports.available(folder, slicer_exports.configured_registry())}
 
 
@@ -1065,7 +1247,7 @@ def preset_lineage(target, name=None):
         matching = submitted and installed.get("orca_stamp" if orca else "stamp") == stamp
         written = _written(installed, "orca_written" if orca else "written")
         names = {n.casefold() for n in written or []}
-        lineage = (statexml.read(_builds() / stamp / "lineage.json") or {}).get(target, {}) if name else {}
+        lineage = (statexml.read(_build_folder(stamp) / "lineage.json") or {}).get(target, {}) if name else {}
         for row in (manifest(stamp) or {}).get("presets", []):
             if row.get("target", generate.BAMBU_STUDIO) != target:
                 continue
@@ -1076,7 +1258,7 @@ def preset_lineage(target, name=None):
     elif stamp:
         try:
             adapter = slicer_exports.configured_registry().get(target)
-            raw, _ = slicer_exports._read(_builds() / stamp, adapter)
+            raw, _ = slicer_exports._read(_build_folder(stamp), adapter)
             doc = json.loads(raw)
         except (KeyError, TypeError, ValueError, OSError):
             doc = {}
@@ -1093,7 +1275,7 @@ def export_zip(stamp: str, target: str, version: int, device_id: str) -> bytes:
         raise ProfileError(400, "bad_request", "unsupported slicer export version")
     if not isinstance(stamp, str) or not STAMP_RE.fullmatch(stamp):
         raise _not_found("unknown build")
-    folder = _builds() / stamp
+    folder = _build_folder(stamp)
     if not statexml.exists(folder / "BUILD.json"):
         raise _not_found("unknown build")
     return slicer_exports.archive(folder, target, slicer_exports.configured_registry())
@@ -1106,7 +1288,7 @@ def build_zip(stamp: str, fmt: str = "json") -> bytes:
     Slicer Sync of either age installs from a Hub of either age."""
     if not (isinstance(stamp, str) and STAMP_RE.fullmatch(stamp)):
         raise _not_found(f"no build {stamp!r}")
-    folder = _builds() / stamp
+    folder = _build_folder(stamp)
     if not statexml.exists(folder / "BUILD.json"):
         raise _not_found(f"no build {stamp!r}")
     manifest_bytes = (statexml.xml_bytes if fmt == "xml" else statexml.json_bytes)(folder / "BUILD.json")
@@ -1116,8 +1298,10 @@ def build_zip(stamp: str, fmt: str = "json") -> bytes:
     for tree in ("base", generate.ORCA):
         base = folder / tree
         if base.is_dir():
-            files += sorted((f"{tree}/{p.name}", p.read_bytes()) for p in base.iterdir()
-                            if p.is_file() and p.suffix.casefold() in SUFFIXES)
+            for p in sorted(base.iterdir()):
+                if p.is_file() and p.suffix.casefold() in SUFFIXES:
+                    updates_mod.guard_build(folder)
+                    files.append((f"{tree}/{p.name}", p.read_bytes()))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for name, data in files:
@@ -1160,13 +1344,22 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
     if not (isinstance(trees, list) and "base" in trees and all(t in TREES for t in trees)):
         raise ProfileError(400, "bad_request", "trees must be [\"base\"] or [\"base\", \"orca\"]")
     written = _check_written(written)
+    def guard_install():
+        _live()
+        _guard_states("installed.json", OWNER_EDITS)
+        if written and any(written.values()):
+            _guard_states("updates.json")
+        if isinstance(stamp, str) and STAMP_RE.fullmatch(stamp):
+            _build_folder(stamp)
+
+    guard_install()
     with _locked("live.lock"):
         check_owner(device_id)
         if not (isinstance(stamp, str) and STAMP_RE.fullmatch(stamp)
-                and statexml.exists(_builds() / stamp / "BUILD.json")):
+                and statexml.exists(_build_folder(stamp) / "BUILD.json")):
             raise _not_found(f"no build {stamp!r}")
         # B-M4: "orca" counts only for a build with an orca/ tree (else it would become an empty Orca snapshot)
-        trees = [t for t in TREES if t in trees and (t == "base" or (_builds() / stamp / t).is_dir())]
+        trees = [t for t in TREES if t in trees and (t == "base" or (_build_folder(stamp) / t).is_dir())]
         at = time.time()
         rec = {"stamp": stamp, "at": at, "device_id": device_id}
         prev = _installed() or {}
@@ -1184,6 +1377,7 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
                                                              and "orca_written" not in prev):
             rec["orca_written"] = _union(prev.get("orca_written") if prev.get("orca_stamp") == stamp else None,
                                          written.get("orca", []))
+        guard_install()
         _write_json(_dir() / "installed.json", rec)
         if written and any(written.values()):   # written now: no longer waiting for the PC
             with _locked("state.lock"):
@@ -1203,7 +1397,7 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
         if orca_part and "orca" not in trees:   # the Orca tree did not go in: the owner's Orca record still counts
             _write_json(_dir() / OWNER_EDITS, {"stamp": kept.get("stamp"), **orca_part})
         else:
-            statexml.unlink(_dir() / OWNER_EDITS)   # the installed build's own record carries them from now on
+            statexml.unlink(_guard_state(_dir() / OWNER_EDITS))   # the installed build's own record carries them from now on
         return {"stamp": stamp, "at": at}
 
 
@@ -1249,7 +1443,7 @@ def _update_items() -> tuple[str | None, list[dict], int]:
     global _items_cache
     d = _dir()
     stamp = _state_obj(d / "current.json").get("stamp")
-    folder = _builds() / stamp if isinstance(stamp, str) and STAMP_RE.fullmatch(stamp) else None
+    folder = _build_folder(stamp) if isinstance(stamp, str) and STAMP_RE.fullmatch(stamp) else None
     key = (str(d), stamp) + tuple(_stat_key(_state_stat(f)) for f in (
         d / "current.json", _live() / "meta.json", d / "installed.json", d / "updates.json",
         *((folder / "BUILD.json", folder / updates_mod.SLICER) if folder else ())))
@@ -1269,7 +1463,7 @@ def _compute_update_items() -> tuple[str | None, list[dict], int]:
     inst = _installed() or {}
     written = {"base": _written(inst, "written") if inst.get("stamp") == stamp else None,
                generate.ORCA: _written(inst, "orca_written") if inst.get("orca_stamp") == stamp else None}
-    folder = _builds() / stamp
+    folder = _build_folder(stamp)
     items = updates_mod.pending(folder, manifest(stamp) or {}, written, updates_mod.accepted(_dir()))
     return stamp, items, updates_mod.new_count(folder, written)
 
@@ -1279,7 +1473,7 @@ def updates_view() -> dict:
     {stamp, count, lines, accepted, new, updates: [{name, target, line_id, keys, accepted, file?}], yours: [names
     that differ from your own preset of that name in Bambu Studio's filament/ folder: never written over]}."""
     stamp, items, new = _update_items()
-    mine = updates_mod.yours(_builds() / stamp) if stamp else []
+    mine = updates_mod.yours(_build_folder(stamp)) if stamp else []
     return {"stamp": stamp, **updates_mod.summary(items), "new": new, "updates": items, "yours": mine}
 
 
@@ -1296,6 +1490,11 @@ def apply_updates(*, line_id: str | None = None, all_: bool = False, dry_run: bo
     under the lock that saves."""
     if bool(line_id) == bool(all_):
         raise ValueError("give --line <id> or --all")
+    # The state lock creates a file. Refuse sealed inputs before taking it.
+    _guard_states("updates.json", "current.json", "installed.json")
+    _live()
+    _builds()
+    current()
     with _locked("state.lock"):
         stamp, items, _new = _update_items()
         if expect_stamp is not None and stamp != expect_stamp:
@@ -1305,7 +1504,7 @@ def apply_updates(*, line_id: str | None = None, all_: bool = False, dry_run: bo
             acc = updates_mod.accepted(_dir())
             for u in chosen:
                 tree = updates_mod.tree_of(u["target"])
-                h = updates_mod.preset_hash(_builds() / stamp / tree / f"{u['name']}.json")
+                h = updates_mod.preset_hash(_build_folder(stamp) / tree / f"{u['name']}.json")
                 if h is not None:
                     acc.setdefault(tree, {})[u["name"]] = h
             updates_mod.save_accepted(_dir(), acc, _write_json)
@@ -1351,6 +1550,7 @@ def record_heartbeat(device_id: str, outcome: str, waiting_since: float | None, 
     while a run ends `studio_running` (at most one an hour), and once when that wait is over. No live data. `stamp`
     is the build that was current then (None: none), so an install of an older build does not end a failure. Raises
     OtherPc for another device than the sync PC."""
+    _guard_states(HEARTBEAT)
     check_owner(device_id)
     rec = {"device_id": device_id, "at": time.time(), "outcome": outcome, "waiting_since": waiting_since, "app": app,
            "stamp": (current() or {}).get("stamp")}
