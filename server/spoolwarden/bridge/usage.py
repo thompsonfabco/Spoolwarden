@@ -257,10 +257,20 @@ def _month_files(serial: str, since: str | None = None) -> list[Path]:
     folder = _dir(serial) / DIR
     datastore_mode.guard_store("I22", folder)
     try:
-        names = sorted(n for n in os.listdir(folder) if MONTH_FILE.fullmatch(n))
+        names = os.listdir(folder)
     except OSError:
         return []
-    return [folder / n for n in names if since is None or n[:7] >= since]
+    # A moved month may have only its seal left. Do not silently report an incomplete history.
+    months = []
+    for name in names:
+        month = name.removesuffix(datastore_mode.SEAL_SUFFIX)
+        if not MONTH_FILE.fullmatch(month) or (since is not None and month[:7] < since):
+            continue
+        if name != month:
+            datastore_mode.guard_store("I22", folder / month)
+        else:
+            months.append(folder / month)
+    return sorted(months)
 
 
 def _report(path: Path, reason: str) -> None:
@@ -925,6 +935,7 @@ def _undo(entry_id: str, sm, require_origin: bool) -> dict:
         raise UsageNotFound(f"no usage entry {entry_id!r}")
     root = demo.where(config.paths().state / "printers", "printers")
     with _lock:
+        datastore_mode.guard_store(datastore_mode.GUARD_GENERIC)
         found = None
         for d in sorted(root.iterdir()) if root.is_dir() else []:
             if not d.is_dir() or not registry.SERIAL.fullmatch(d.name):
@@ -1355,8 +1366,13 @@ def _apply_settlement_plan(
                 _guard_record(serial, entry)
                 inventory_provider(sm).record_usage(spool['id'], grams)
             except InventoryError as e:
-                log.warning("usage: printer %s: cannot deduct %s g from spool %s: %s", serial, grams, spool['id'], e)
-                entry['error'] = 'spoolman_failed'
+                refused = datastore_mode.refusal_from(e)
+                if refused:
+                    log.warning("usage: printer %s: deduction refused (%s). %s", serial, refused.reason, refused.action)
+                    entry['error'] = refused.reason
+                else:
+                    log.warning("usage: printer %s: cannot deduct %s g from spool %s: %s", serial, grams, spool['id'], e)
+                    entry['error'] = 'spoolman_failed'
         log.info("usage: printer %s: %s %s g filament %s (mapping %s, %s) -> %s spool %s%s", serial,
                  'would deduct' if observe else 'deducted', grams, f['id'], g, how, label, entry['spool_id'],
                  f" [{entry['error']}]" if entry.get('error') else '')
@@ -1396,6 +1412,7 @@ def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
         return fail('file_not_found')
     if not isinstance(job.get('mapping'), list) or not job['mapping']:
         return fail('no_mapping')
+    _guard_record(serial, {})
     try:
         data, path = fetch_3mf(p, name, job.get('plate'))
     except tlspin.CertChanged:
@@ -1434,8 +1451,13 @@ def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
             rows = inventory_provider(sm).list_spools() or []
             spools = registry.usage_slot_locations(p, rows, sm)
         except (InventoryError, registry.RenameBlocked) as e:
-            log.warning("usage: printer %s: cannot list spools: %s", serial, e)
-            spool_error = 'spoolman_unreachable'
+            refused = datastore_mode.refusal_from(e)
+            if refused:
+                log.warning("usage: printer %s: listing spools refused (%s). %s", serial, refused.reason, refused.action)
+                spool_error = refused.reason
+            else:
+                log.warning("usage: printer %s: cannot list spools: %s", serial, e)
+                spool_error = 'spoolman_unreachable'
         out, deducted = _apply_settlement_plan(
             serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe,
         )
