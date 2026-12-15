@@ -108,12 +108,23 @@ def _menu_items(cfg: dict) -> list[tuple[str, list[_Item]]]:
 
 def _storage_show_lines(rows: list, sm_factory) -> list[str]:
     try:
-        view = storage_api.current_view((sm_factory or locations_cli.default_spoolman)())
+        view = storage_api.display_view((sm_factory or locations_cli.default_spoolman)())
     except (SpoolmanError, OSError, KeyError):
         view = storage_api.view(storage.current(), None)
-    rows.append({"label": "Locations", "key": None, "value": view["locations"]})
-    width = max(len(r["name"]) for r in view["locations"])
-    return [f"  {r['position']:>2}  {r['name']:<{width}}  {locations_cli.row_line(r, view['locations'])}" for r in view["locations"]]
+    locations = view["locations"]
+    item = {"label": "Locations", "key": None, "value": locations}
+    refusal = view.get("counts_refusal")
+    if refusal:
+        item["counts_refusal"] = refusal
+    rows.append(item)
+    width = max(len(r["name"]) for r in locations)
+    lines = []
+    for row in locations:
+        detail = locations_cli.row_line(row, locations, counts_refused=bool(refusal))
+        lines.append(f"  {row['position']:>2}  {row['name']:<{width}}  {detail}")
+    if refusal:
+        lines += output.wrap(locations_cli.counts_problem(refusal), indent=2, first=2)
+    return lines
 
 
 def cmd_config_show(sm_factory=None) -> int:

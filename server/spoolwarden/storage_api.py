@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from . import inventory, placement, storage
+from . import datastore_mode, inventory, placement, storage
 from .spoolman import SpoolmanError
 from .storage import BULK, CONTAINERS, MATERIALS, Location, Problem, Storage
 
@@ -163,8 +163,6 @@ def taken_or_unknown(sm):
     try:
         return inventory._used_locations(sm)
     except SpoolmanError as exc:
-        from . import datastore_mode
-
         refused = datastore_mode.refusal_from(exc)
         if refused is not None:
             raise refused from None
@@ -173,6 +171,16 @@ def taken_or_unknown(sm):
 
 def current_view(sm, st: Storage | None = None) -> dict:
     return view(st or _base(), taken_or_unknown(sm))
+
+
+def display_view(sm, st: Storage | None = None) -> dict:
+    """Keep the list visible when only its counts are refused, including after a successful save."""
+    st = st or _base()
+    try:
+        taken = taken_or_unknown(sm)
+    except datastore_mode.DatastoreRefused as exc:
+        return {**view(st, None), "counts_refusal": datastore_mode.refusal_fields(exc)}
+    return view(st, taken)
 
 
 # ---------------------------------------------------------------- reading a submitted list
@@ -348,7 +356,8 @@ _job: dict | None = None
 
 def job_state() -> dict:
     """The rename job of the last save that needed one: {state: none | running | done | failed, step, progress,
-    text, error}. `step` is {index, count, text} of the newest batch; `progress` runs 0 to 1."""
+    text, error}. A datastore refusal adds the public refusal fields. `step` is {index, count, text} of the newest
+    batch; `progress` runs 0 to 1."""
     if _job:
         return dict(_job)
     if inventory.pending_rename() is not None:      # a rename left half-done (failed, or the Hub restarted)
@@ -370,6 +379,9 @@ def _finish_recorded(sm, step) -> dict:
     try:
         done = inventory.rename_locations(sm, [], step=step)
     except SpoolmanError as e:
+        refused = datastore_mode.refusal_from(e)
+        if refused is not None:
+            raise refused from None
         why = str(e) if e.status is not None else say("storage_error_spoolman_unreachable")
         raise StorageRefused(f"Error: {say('storage_error_resume_failed', reason=why)}\n"
                              f"Fix: {say('storage_fix_resume_failed')}", [], 502) from None
@@ -450,8 +462,25 @@ def save(sm, body) -> dict:
                     done = _save_all(sm, body, step, plan is not None)
                     _job.update(state="done", progress=1.0, text=done["text"])
                 except Exception as e:  # noqa: BLE001 - the page gets the reason, the log the trace
-                    log.exception("storage rename job")
-                    _job.update(state="failed", error=str(e) or type(e).__name__)
+                    refused = datastore_mode.refusal_from(e)
+                    if refused is not None:
+                        fields = datastore_mode.refusal_fields(refused)
+                        error = f"{fields['message']} ({fields['reason']}). {fields['action']}"
+                        log.warning("storage rename job refused: %s", refused.reason)
+                        _job.update(state="failed", error=error, **fields)
+                    elif isinstance(e, StorageRefused) and e.errors:
+                        # The pending rename finished, but the newly submitted list failed validation.
+                        problem = e.errors[0]
+                        error = f"Error: {problem['error']} {say('storage_nothing_more_saved')}"
+                        if problem.get("fix"):
+                            error += f"\nFix: {problem['fix']}"
+                        _job.update(state="failed", error=error)
+                    else:
+                        log.exception("storage rename job")
+                        error = UNFINISHED
+                        if isinstance(e, SpoolmanError) or (isinstance(e, StorageRefused) and e.status == 502):
+                            error = f"Error: The inventory service may be down.\nFix: {say('storage_fix_resume_failed')}"
+                        _job.update(state="failed", error=error)
                 finally:
                     _lock.release()
             threading.Thread(target=run, name="storage-rename", daemon=True).start()
@@ -460,7 +489,7 @@ def save(sm, body) -> dict:
         _job = None                    # an older job's end is not this save's state
         done = _save_all(sm, body, None, plan is not None)
         return {"ok": True, "saved": True, "text": done["text"], "updated": done["updated"],
-                **current_view(sm, storage.current())}
+                **display_view(sm, storage.current())}
     finally:
         if release:
             _lock.release()

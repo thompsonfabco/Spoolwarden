@@ -236,6 +236,9 @@ def _hardware_rows() -> Iterator[Row]:
     try:
         hw = hardware.load()
     except Exception as e:  # noqa: BLE001 - status reports, it does not crash
+        if (refused := datastore_mode.refusal_from(e)) is not None:
+            yield _refusal_row(refused, "printers.hardware-data")
+            return
         yield Row(FAIL, f"printer hardware data could not be loaded ({type(e).__name__}: {e})",
                   key="printers.hardware-data")
         return
@@ -254,6 +257,9 @@ def _klipper_hardware_rows(module) -> Iterator[Row]:
     try:
         hw = module.load()
     except Exception as e:  # noqa: BLE001 - status reports, it does not crash
+        if (refused := datastore_mode.refusal_from(e)) is not None:
+            yield _refusal_row(refused, "printers.klipper-hardware-data")
+            return
         yield Row(FAIL, f"Klipper hardware data could not be loaded ({type(e).__name__}: {e})",
                   key="printers.klipper-hardware-data")
         return
@@ -490,7 +496,14 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
 
     if "server" in on:
         yield Row(INFO, f"display name: {cfg['server_name']}", group="Hub", key="hub.display-name")
-        yield Row(INFO, f"paired devices: {len(pairing.devices())}", group="Devices", key="devices.paired")
+        try:
+            paired = len(pairing.devices())
+        except Exception as exc:
+            if (refused := datastore_mode.refusal_from(exc)) is None:
+                raise
+            yield _refusal_row(refused, "devices.paired", "Devices")
+        else:
+            yield Row(INFO, f"paired devices: {paired}", group="Devices", key="devices.paired")
         try:
             outdated = _outdated_devices()
         except datastore_mode.DatastoreRefused as exc:
@@ -499,8 +512,15 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         if outdated:
             yield Row(FAIL, address_texts.say("check_devices_out_of_date", count=outdated),
                       address_texts.say("check_devices_out_of_date_fix"), group="Devices", key="devices.out-of-date")
-        yield Row(INFO, f"reads used today: {cli._reads_today()} of {cfg['reads_per_day']}", group="Label Reader",
-                  key="label-reader.reads-today")
+        try:
+            reads = cli._reads_today()
+        except Exception as exc:
+            if (refused := datastore_mode.refusal_from(exc)) is None:
+                raise
+            yield _refusal_row(refused, "label-reader.reads-today", "Label Reader")
+        else:
+            yield Row(INFO, f"reads used today: {reads} of {cfg['reads_per_day']}", group="Label Reader",
+                      key="label-reader.reads-today")
     if "printers" in on:
         yield from hardware_rows()
     if "presets" in on:
@@ -520,10 +540,13 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
     try:
         version = configured_client(cfg, default=cli.Spoolman).ping()
         yield Row(OK, f"inventory service answering (v{version})", group="Hub", key="hub.inventory")
-    except cli.SpoolmanError as e:
+    except (cli.SpoolmanError, datastore_mode.DatastoreRefused) as e:
         from .inventory_backends import NATIVE_UNIT
-        yield Row(FAIL, f"inventory service not answering: {e}", f"sudo systemctl start {NATIVE_UNIT}",
-                  group="Hub", key="hub.inventory")
+        if (denied := datastore_mode.refusal_from(e)) is not None:
+            yield _refusal_row(denied, "hub.inventory", "Hub")
+        else:
+            yield Row(FAIL, f"inventory service not answering: {e}", f"sudo systemctl start {NATIVE_UNIT}",
+                      group="Hub", key="hub.inventory")
     except ValueError as e:     # a config that still names the old backend: the client refuses; the unfinished-update row says why
         refused = str(e)
     closed = inv.fail_closed(cfg)
@@ -680,13 +703,18 @@ def datastore_rows() -> Iterator[Row]:
     MIGRATING)."""
     from . import datastore_mode
     try:
-        from .enterprise.store.datastore_epoch import epoch_warning
         f = datastore_mode.health_fields()
-        warning = epoch_warning() if f["mode"] == datastore_mode.ENTERPRISE_PG else ""
     except Exception as exc:  # noqa: BLE001 - a status view never fails because one row could not be built
         yield Row(FAIL, f"database mode could not be read: {exc.__class__.__name__}", "sudo spoolwarden datastore verify",
                   group="Hub", key="hub.datastore-mode")
         return
+    warning = ""
+    if f["mode"] == datastore_mode.ENTERPRISE_PG:
+        try:
+            from .enterprise.store.datastore_epoch import epoch_warning
+            warning = epoch_warning()
+        except Exception:  # noqa: BLE001 - keep the mode when the separate backup check fails
+            warning = "could not check the backup epoch"
     gen = f" (generation {f['generation']})" if f.get("generation") else ""
     text = f"database mode: {f['mode']}{gen}"
     if f["state"] != "ok":
@@ -765,7 +793,16 @@ def numbers(cfg: dict | None = None) -> dict:
     """What `status --json` carries beside the rows: `storage` is the answer of GET api/storage-use,
     `running_low` the number of spools running low (null when the events cannot be read)."""
     from . import alerts_api
-    return {"storage": alerts_api.storage_view(), "running_low": low_spools(cfg)}
+    # The Checks rows explain a refusal. Keep independent numbers and never substitute zero.
+    result = {}
+    for key, read in (("storage", alerts_api.storage_view), ("running_low", lambda: low_spools(cfg))):
+        try:
+            result[key] = read()
+        except Exception as exc:
+            if datastore_mode.refusal_from(exc) is None:
+                raise
+            result[key] = None
+    return result
 
 
 def local_reader_rows(cfg: dict | None = None) -> Iterator[Row]:
