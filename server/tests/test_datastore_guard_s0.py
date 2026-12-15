@@ -406,27 +406,10 @@ def test_a_postgresql_store_under_home_names_a_command_that_works(rec):
     assert e.reason == "recovery_required" and e.action == dm.HOME_PG_ACTION and "revalidate" not in e.action
 
 
-@posix_only
-def test_the_event_selector_uses_the_file_store_in_home(rec, monkeypatch):
-    from spoolwarden import modules
-    from spoolwarden.events import sink
-    monkeypatch.setattr(sink.demo, "is_on", lambda: False)
-    monkeypatch.setattr(modules, "enabled", lambda cfg: {"enterprise"})
-    rec(dm.HOME)
-    assert sink._use_pg() is False
-
-
 def test_the_connector_text_keeps_the_partial_spools():
     from spoolwarden.web import mcp_tools
     text = mcp_tools.error_text(_add_failed(_native_503()))
     assert text.startswith(dm.REASONS["migrating"]) and "spools already added: [7, 8]" in text
-
-
-def test_an_add_keeps_its_spool_ids_when_a_refusal_stops_it_part_way():
-    """Static: both part-way catches in inventory/mutations.py wrap a DatastoreRefused as AddFailed (keeping
-    `partial`), so a retry does not duplicate spools (review 243 finding 2)."""
-    src = (Path(__file__).resolve().parents[1] / "spoolwarden" / "inventory" / "mutations.py").read_text(encoding="utf-8")
-    assert src.count("except (SpoolmanError, RuntimeError, DatastoreRefused) as e:") == 2
 
 
 def test_the_longest_native_refusal_body_keeps_its_reason(monkeypatch):
@@ -460,9 +443,60 @@ def test_a_held_block_is_refused_before_its_change(rec, monkeypatch):
     assert ran == []
 
 
-def test_an_add_whose_events_are_refused_after_the_write_keeps_its_spool_ids():
-    """Static: add_spools wraps a refusal raised when its held events are written (after the inventory write) as
-    AddFailed with the result, when spools were made (review 243 re-review, finding 3)."""
-    src = (Path(__file__).resolve().parents[1] / "spoolwarden" / "inventory" / "mutations.py").read_text(encoding="utf-8")
-    body = src[src.index("def add_spools("):src.index("\ndef ", src.index("def add_spools(") + 1)]
-    assert "except DatastoreRefused as e:" in body and "if result.spool_ids:" in body and "AddFailed(" in body
+@posix_only
+def test_home_with_enterprise_still_selects_postgresql(rec, monkeypatch):
+    """D87: HOME keeps the module-flag rule; a PostgreSQL store opened under HOME is G1's guard's to refuse."""
+    from spoolwarden import modules
+    from spoolwarden.events import sink
+    monkeypatch.setattr(sink.demo, "is_on", lambda: False)
+    monkeypatch.setattr(sink.config, "load", lambda: {})
+    monkeypatch.setattr(modules, "enabled", lambda cfg: {"enterprise"})
+    rec(dm.HOME)
+    assert sink._use_pg() is True
+
+
+def _bare_add(monkeypatch, write_items):
+    """add_spools with everything before the inventory write stubbed out, so `write_items` is the write."""
+    from spoolwarden import modules
+    from spoolwarden.events import sink
+    from spoolwarden.inventory import mutations
+    monkeypatch.setattr(sink.demo, "is_on", lambda: False)
+    monkeypatch.setattr(sink.config, "load", lambda: {})
+    monkeypatch.setattr(modules, "enabled", lambda cfg: set())
+    monkeypatch.setattr(mutations, "_validate", lambda items: None)
+    monkeypatch.setattr(mutations, "_used_locations", lambda sm: [])
+    monkeypatch.setattr(mutations.placement, "place", lambda items, used, rules: [])
+    provider = SimpleNamespace(list_vendors=lambda: [], list_filaments=lambda: [])
+    monkeypatch.setattr(mutations, "inventory_provider", lambda sm: provider)
+    monkeypatch.setattr(mutations, "_pinned_products", lambda placed, products: {})
+    monkeypatch.setattr(mutations, "_duplicate_products", lambda sm, placed, products: {})
+    monkeypatch.setattr(mutations, "_write_items", write_items)
+    return mutations
+
+
+@posix_only
+@pytest.mark.parametrize("when", ["during_the_write", "at_the_event_flush"])
+def test_an_add_stopped_by_a_refusal_keeps_its_spool_ids_through_the_api(rec, monkeypatch, when):
+    """Behavioural (review 243 re-review 2): spools are made, then the database mode refuses, either inside the write
+    or when the held events are written after it; add_spools raises AddFailed with the ids, and the API answers 503
+    with partial_spool_ids."""
+    from spoolwarden import event_sink
+    from spoolwarden.api import middleware
+    from spoolwarden.inventory.spoolman_client import AddFailed
+    rec(dm.HOME)
+
+    def write_items(sm, placed, vendors, fils, result, dry, exact):
+        result.spool_ids.extend([7, 8])
+        event_sink.emit("spool.added", {"type": "spool", "id": "7", "name": "x"})
+        rec(dm.RECOVERY_REQUIRED, **_FIELDS[dm.RECOVERY_REQUIRED])
+        if when == "during_the_write":
+            raise dm.DatastoreRefused("cutover_row", mode=dm.RECOVERY_REQUIRED)
+
+    mutations = _bare_add(monkeypatch, write_items)
+    monkeypatch.setattr(event_sink, "_sink", event_sink.StoreSink())    # the Hub's sink: it chooses the store per write
+    with pytest.raises(AddFailed) as e:
+        mutations.add_spools(object(), [{}], {}, False, parents_checked=True)
+    assert e.value.partial.spool_ids == [7, 8]
+    assert dm.refusal_from(e.value).reason == "cutover_row"
+    status, body = _json(middleware._to_response(e.value))
+    assert status == 503 and body["reason"] == "cutover_row" and body["partial_spool_ids"] == [7, 8]
