@@ -542,15 +542,15 @@ def _capture_inventory_and_state(w, scratch, step, archive_path):
         _walk(w)
 
 
-def nightly_tar(dest: Path, scratch: Path) -> None:
-    """Write the nightly `<date>.tar.gz` to `dest` using `scratch`."""
+def nightly_tar(dest: Path, scratch: Path, archive_path: Path | None = None) -> None:
+    """Write to the reserved destination. The final archive path supplies only the name for epoch warnings."""
     with bio.open_trunc(dest) as fh:
         w = _TarWriter(fh, scratch)
         capture = str(int(time.time())).encode("ascii")
         stamp = bio.TarInfo("spoolwarden-capture-time")
         stamp.size = len(capture)
         w.tf.addfile(stamp, bio.BytesIO(capture))
-        _capture_inventory_and_state(w, scratch, lambda _step: None, dest)
+        _capture_inventory_and_state(w, scratch, lambda _step: None, archive_path or dest)
         w.finish()
         bio.write_all(fh, b"")
 

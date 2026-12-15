@@ -55,8 +55,10 @@ EXCLUDE = {
 KEY_FILES = re.compile(
     r"enterprise/(master\.key|key_mode|restore-pending\.xml)(\..*)?|enterprise/(master|key_mode)\.lock"
 )
+# Exclude interrupted writes as well as the files they would replace, on backup and restore.
 EXCLUDE_GLOB = {
-    "var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),),
+    "var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),
+                             re.compile(r"datastore-epoch\.warning(?:\..*)?")),
     "etc/filament-kit": (KEY_FILES, re.compile(re.escape(config.PRINT_MANAGEMENT_MARKER) + r"(?:\..*)?"),
                          re.compile(re.escape(config.PRINT_ADMISSION_ANCHOR) + r"(?:\..*)?")),
 }
