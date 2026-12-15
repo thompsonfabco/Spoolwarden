@@ -35,6 +35,11 @@ def probe_cutover(database_xml: Path) -> tuple[str, str]:
     except ImportError as e:
         return DB_NO_ANSWER, f"no PostgreSQL client ({type(e).__name__})"
     args = {**params, **PROBE_KEEPALIVES, "connect_timeout": str(DB_PROBE_TIMEOUT_S), "options": PROBE_OPTIONS}
+    if args.get("target_session_attrs") == "read-write":
+        # D92: libpq's "read-write" refuses a session whose default_transaction_read_only is on, which is what this
+        # probe asks for (PROBE_OPTIONS) and what sw_helper_r's role default sets: a remote database would always
+        # read as "does not answer". "primary" keeps the intent (never a hot standby) without that check.
+        args["target_session_attrs"] = "primary"
     try:
         conn = psycopg.connect(**args, autocommit=False)
     except (psycopg.OperationalError, OSError, TimeoutError) as e:

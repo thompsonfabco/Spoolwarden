@@ -438,6 +438,29 @@ def test_the_real_probe_uses_the_real_connection_settings_and_the_contract_table
     assert dm.probe_database(xml)[0] == dm.DB_NO_ANSWER
 
 
+def test_a_remote_database_is_probed_on_the_primary_without_libpq_read_write_check(rec_dir, tmp_path, monkeypatch):
+    """D92: a remote layout's settings carry target_session_attrs=read-write, which libpq answers by refusing any
+    session whose default_transaction_read_only is on (the probe's own option and sw_helper_r's role default). The
+    probe asks for the primary instead; a local layout (no such key) is unchanged."""
+    from spoolwarden.enterprise.store import conninfo
+    xml = _local_database_xml(tmp_path)
+    remote = {"host": "db.example.test", "port": "5432", "dbname": "sw", "user": "sw_helper_r", "sslmode": "verify-full",
+              "target_session_attrs": "read-write", "connect_timeout": "5"}    # the shape conninfo gives a remote layout
+    monkeypatch.setattr(conninfo, "build_conninfo_params", lambda cfg, role: dict(remote))
+    seen: dict = {}
+    mod, sql = _fake_psycopg(seen, table_exists=True, has_row=False)
+    monkeypatch.setitem(sys.modules, "psycopg", mod)
+    monkeypatch.setitem(sys.modules, "psycopg.sql", sql)
+    assert dm.probe_database(xml)[0] == dm.DB_NO_ROW
+    assert seen["kw"]["target_session_attrs"] == "primary" and "default_transaction_read_only=on" in seen["kw"]["options"]
+    assert seen["kw"]["host"] == "db.example.test" and seen["read_only"] is True
+    monkeypatch.setattr(conninfo, "build_conninfo_params", lambda cfg, role: {k: v for k, v in remote.items()
+                                                                              if k != "target_session_attrs"})
+    seen.clear()
+    dm.probe_database(xml)
+    assert "target_session_attrs" not in seen["kw"]
+
+
 def test_the_cutover_query_composes_with_the_real_psycopg_sql():
     """With the real psycopg (where installed), the read query is built from the qualified identifier."""
     sql = pytest.importorskip("psycopg.sql")
