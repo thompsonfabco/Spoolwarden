@@ -1019,15 +1019,42 @@ def _restore_credentials_at_risk(roots: tuple[Path, ...]) -> bool:
             return True
         return any(name.is_relative_to(root) for name in (path, path.resolve()) for root in locations)
 
-    for name in (live.credentials_dir, live.raw.get("cred_dir"), os.environ.get("CREDENTIALS_DIRECTORY")):
+    # The default directory is carried even when database.xml names no credentials_dir.
+    # A linked directory or entry would not survive the regular-file-only copy.
+    if replaced(kept) and lstat(kept) is not None:
+        if not is_dir(kept):
+            return True
+        if safe_fs.supported():
+            dfd = safe_fs.open_dir(kept)
+            try:
+                rfd = safe_fs.reopen_dir(dfd, kept)
+                try:
+                    names = listdir_fd(rfd)
+                finally:
+                    os.close(rfd)
+            finally:
+                os.close(dfd)
+        else:
+            names = os.listdir(kept)
+        if any((kept / name).is_symlink() for name in names):
+            return True
+
+    systemd = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    for name in (live.credentials_dir, live.raw.get("cred_dir"), systemd):
         if not name:
             continue
         folder = Path(name.strip())
-        if folder != kept and replaced(folder):
+        if folder == kept:
+            continue
+        if replaced(folder):
             return True
-        for role in conninfo.LOGIN_ROLE_KEYS:
+        prefixes = set(conninfo.LOGIN_ROLE_KEYS)
+        if name == systemd:
+            for aliases in conninfo._SYSTEMD_CRED_PREFIX.values():
+                prefixes.update(aliases)
+        for prefix in prefixes:
             for ext in ("key", "crt", "pass"):
-                credential = folder / f"{role}.{ext}"
+                credential = folder / f"{prefix}.{ext}"
                 if credential.is_symlink() and replaced(credential):
                     return True
     if live.sslrootcert and live.sslrootcert != "system":

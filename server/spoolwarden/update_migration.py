@@ -302,9 +302,12 @@ def recover(*, out=print) -> None:
     cfg = config.load()
     if not names_spoolman(config.load_raw()):
         return
+    im = _migration()
     try:
         with leases(prepare=False):
-            for note in _migration().cleanup_at_start(cfg):
+            for note in im.cleanup_at_start(cfg):
                 out(note)
+    except datastore_mode.DatastoreRefused as exc:
+        raise UpdateMigrationError(im.refusal_text(exc)) from exc
     except _errors() as exc:
         raise UpdateMigrationError(str(exc) or type(exc).__name__) from exc

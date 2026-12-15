@@ -1,6 +1,7 @@
 """DB-01-T02: a modeless dump cannot replace a cut-over datastore, even through a drill."""
 from __future__ import annotations
 
+import sys
 from unittest.mock import MagicMock, Mock, call
 
 import pytest
@@ -188,6 +189,45 @@ def test_disabled_enterprise_still_checks_configured_database_before_file_restor
     assert any("cutover row" in line and "Nothing was changed" in line for line in said), said
     connect.assert_called_once_with(OWNER, autocommit=True)
     assert not run.cmds and xml.read_bytes() == live_xml
+
+
+def test_regular_default_credentials_are_preserved_by_preflight(kit, live_xml):
+    kept = conninfo.credentials_dir_path()
+    kept.mkdir(parents=True, exist_ok=True)
+    xml = live_xml.replace((kit / "trusted" / "live-db").as_posix().encode(), b"")
+    conninfo.database_xml_path().write_bytes(xml)
+    (kept / "owner.key").write_bytes(b"live")
+    assert not bio._restore_credentials_at_risk((kit / "etc",))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links")
+@pytest.mark.parametrize("link", ["owner.key", "ca.pem", "directory", "db_r.crt", "db_w.pass"])
+def test_linked_credentials_refused_before_swap(kit, monkeypatch, live_xml, link):
+    archive = backup.create()
+    kept = conninfo.credentials_dir_path()
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    xml = live_xml.replace((kit / "trusted" / "live-db").as_posix().encode(), b"")
+    conninfo.database_xml_path().write_bytes(xml)
+    external = kit / "outside"
+    external.mkdir()
+    if link == "directory":
+        kept.symlink_to(external, target_is_directory=True)
+        path = kept
+    elif link.startswith("db_"):
+        monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(external))
+        path = external / link
+        path.symlink_to(kit / "etc" / "enterprise" / "pin")
+        (kit / "etc" / "enterprise" / "pin").write_bytes(b"live")
+    else:
+        kept.mkdir(exist_ok=True)
+        path = kept / link
+        (external / link).write_bytes(b"live")
+        path.symlink_to(external / link)
+    monkeypatch.setattr(pg_restore, "restore_pending_row", lambda: pytest.fail("opened database"))
+    run, said = Runner(), []
+    assert backup.restore(archive, yes=True, run=run, out=said.append) == 1, said
+    assert any("database credentials or TLS" in line and "Nothing was changed" in line for line in said), said
+    assert not run.cmds and path.is_symlink()
 
 
 @pytest.mark.parametrize("setting", [b"live-ca.pem", b"live-db"])

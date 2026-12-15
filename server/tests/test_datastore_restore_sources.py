@@ -138,6 +138,26 @@ def test_update_holds_transition_outside_leases_and_releases_freeze_on_stage_fai
         pass
 
 
+def test_update_recovery_reports_refused_cleanup_without_touching_inventory(rec, tmp_path, monkeypatch):
+    rec(dm.HOME)
+    cfg = {"inventory_backend": "spoolman"}
+    monkeypatch.setattr(config, "load", lambda: cfg)
+    monkeypatch.setattr(config, "load_raw", lambda: cfg)
+    monkeypatch.setattr(update, "leases", lambda *, prepare: nullcontext())
+    target = tmp_path / "inventory.db"
+    monkeypatch.setattr(mig, "native_db", lambda: target)
+    _seal(target)
+    monkeypatch.setattr(mig, "_store_files", _forbidden)
+
+    with pytest.raises(update.UpdateMigrationError) as err:
+        update.recover(out=_forbidden)
+    refusal = err.value.__cause__
+    assert isinstance(refusal, dm.DatastoreRefused)
+    assert refusal.reason == "sealed_source"
+    assert str(err.value) == mig.refusal_text(refusal)
+    assert str(target) not in str(err.value)
+
+
 @pytest.mark.parametrize("reader", [bio.sqlite_ro, native._check_store, mig._store_state])
 def test_sealed_sqlite_validation_never_opens(rec, tmp_path, monkeypatch, reader):
     rec(dm.HOME)
