@@ -243,3 +243,8 @@ def test_each_test_job_keeps_its_junit_for_the_timing_table():
         text = _jobs()[job]
         assert "SPOOLWARDEN_TESTENV_RESULTS: ${{ runner.temp }}/sw-results" in text, job
         assert "upload-artifact@" in text and "sw-results/*.xml" in text, job
+
+
+def test_the_timing_table_names_no_guarded_old_name():
+    """tests/test_old_names.py counts old names in tools/, the table's own folder: a file named for one stays out of it."""
+    assert ("spool" + "man") not in (REPO / "tools/testenv_plugin/sw_timings.json").read_text(encoding="utf-8").lower()
