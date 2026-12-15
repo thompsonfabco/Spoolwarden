@@ -99,15 +99,22 @@ class HelperClient:
             }
 
 
+def _auth_on(cfg: dict) -> bool:
+    """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request (plan 4.6:
+    ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED, and LEGACY_SPLIT with the settings lost; addendum 3.1, 3.2 B, G)."""
+    from .. import enterprise
+    return enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg))
+
+
 def _break_glass_active_now() -> bool:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on(config.load()):
         return False
     from ..enterprise.store import break_glass
     return bool(break_glass.is_active())
 
 
 def _read_network_state() -> tuple[tuple | None, tuple[BaseException | None, bool]]:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on(config.load()):
         return (), (None, False)
     from ..enterprise.store import break_glass, network_lkg
     from ..enterprise.store.errors import StoreUnavailable

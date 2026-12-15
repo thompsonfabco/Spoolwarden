@@ -61,7 +61,7 @@ def _digest(raw):
 
 
 def _scope(cfg):
-    return authority_id(cfg), enterprise.is_enabled(), demo.is_on()
+    return authority_id(cfg), enterprise.auth_enabled(), demo.is_on()
 
 
 def _issuer(request):
@@ -142,7 +142,7 @@ def display_routes(page):
             return denied
         grants = page.display_grants
         if request.method == "POST":
-            if await anyio.to_thread.run_sync(enterprise.is_enabled):
+            if await anyio.to_thread.run_sync(enterprise.auth_enabled):
                 from ..setup_page.auth_gate import check_admin_allowlist
                 refusal = await check_admin_allowlist(page, request)
                 if refusal is not None:

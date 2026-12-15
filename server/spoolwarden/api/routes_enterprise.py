@@ -11,6 +11,13 @@ from starlette.responses import JSONResponse
 from .. import event_sink, http_body, pairing
 from ..core.constants import BodyLimit
 from .context import get_ctx
+
+
+def _auth_on(request: Request) -> bool:
+    """Enterprise sign-in applies to this request: the startup module set, or the database mode per request (plan 4.6,
+    addendum 3.2 A: in ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED these routes answer as on, never "module off")."""
+    from .. import enterprise
+    return enterprise.auth_enabled(on="enterprise" in get_ctx(request).on)
 from .middleware import (
     _LEGACY_MFA_CODES,
     BadRequest,
@@ -264,7 +271,7 @@ async def _store_down() -> JSONResponse | None:
 
 
 async def auth_login(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     if (down := await _store_down()) is not None:
         return down
@@ -305,7 +312,7 @@ async def auth_login(request: Request):
 async def auth_mfa_verify(request: Request):
     if (refused := await _refuse_web_token(request)) is not None:
         return refused
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     if (down := await _store_down()) is not None:
         return down
@@ -339,7 +346,7 @@ async def auth_mfa_verify(request: Request):
 
 
 async def auth_mfa_enroll(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     user = getattr(request.state, "user", None)
@@ -391,7 +398,7 @@ async def auth_mfa_enroll(request: Request):
 
 
 async def auth_mfa_confirm(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     user = getattr(request.state, "user", None)
@@ -432,7 +439,7 @@ async def auth_mfa_confirm(request: Request):
 
 
 async def auth_change_password(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     user = getattr(request.state, "user", None)
@@ -473,7 +480,7 @@ async def auth_change_password(request: Request):
 
 
 async def auth_exchange(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     if (down := await _store_down()) is not None:
         return down
@@ -502,7 +509,7 @@ async def auth_exchange(request: Request):
 async def auth_factors_available(request: Request):
     if (refused := await _refuse_web_token(request)) is not None:
         return refused
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     if (down := await _store_down()) is not None:
         return down
@@ -541,7 +548,7 @@ async def auth_factors_available(request: Request):
 async def auth_factor_begin(request: Request):
     if (refused := await _refuse_web_token(request)) is not None:
         return refused
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     if (down := await _store_down()) is not None:
         return down
@@ -594,7 +601,7 @@ def _is_redirect_federated(provider_id: str) -> bool:
 async def auth_factor_verify(request: Request):
     if (refused := await _refuse_web_token(request)) is not None:
         return refused
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     if (down := await _store_down()) is not None:
         return down
@@ -641,7 +648,7 @@ async def auth_factor_verify(request: Request):
 
 
 async def auth_factors_list(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     if principal is None or getattr(principal, "type", None) != "user":
@@ -666,7 +673,7 @@ async def auth_factors_list(request: Request):
 
 
 async def auth_factor_enrol_begin(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     if principal is None or getattr(principal, "type", None) != "user":
@@ -703,7 +710,7 @@ async def auth_factor_enrol_begin(request: Request):
 
 
 async def auth_factor_enrol_confirm(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     if principal is None or getattr(principal, "type", None) != "user":
@@ -740,7 +747,7 @@ async def auth_factor_enrol_confirm(request: Request):
 
 
 async def auth_factor_revoke(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     if principal is None or getattr(principal, "type", None) != "user":
@@ -772,7 +779,7 @@ async def auth_factor_revoke(request: Request):
 
 
 async def auth_step_up_begin(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     if principal is None or getattr(principal, "type", None) != "user":
@@ -808,7 +815,7 @@ async def auth_step_up_begin(request: Request):
 
 
 async def auth_step_up_verify(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     if principal is None or getattr(principal, "type", None) != "user":
@@ -838,7 +845,7 @@ async def auth_step_up_verify(request: Request):
 
 
 async def auth_logout(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     user = getattr(request.state, "user", None)
     if user and user.get("session_id"):
@@ -871,7 +878,7 @@ async def auth_approver(request: Request):
     if recheck and not (isinstance(approval, str) and approval and len(approval) <= 128):
         return JSONResponse({"approver": False})
     if (
-        "enterprise" not in get_ctx(request).on
+        not _auth_on(request)
         or not isinstance(uid, str)
         or not uid
         or len(uid) > 64

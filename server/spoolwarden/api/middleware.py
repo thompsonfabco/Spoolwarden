@@ -522,6 +522,14 @@ def _actor_name(actor: dict, device: str) -> str:
     return name
 
 
+def _auth_on() -> bool:
+    """Whether a sign-in or authorization gate applies Enterprise rules, read per request: the database mode decides
+    in ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED and in LEGACY_SPLIT with the settings lost, the module flag
+    otherwise (plan 4.6; enterprise.auth_enabled)."""
+    from .. import enterprise
+    return enterprise.auth_enabled()
+
+
 def _enterprise_on() -> bool:
     try:
         return "enterprise" in modules.enabled(config.load())
@@ -535,7 +543,7 @@ def _web_may(method: str, path: str) -> bool:
 
 def _enterprise_web_may(method: str, path: str) -> bool:
     patterns = _ENTERPRISE_WEB_MATCH.get(method)
-    return bool(patterns and any(rx.fullmatch(path) for rx in patterns) and "enterprise" in modules.enabled(config.load()))
+    return bool(patterns and any(rx.fullmatch(path) for rx in patterns) and _auth_on())
 
 
 def _home_web_may(method: str, path: str) -> bool:
@@ -573,8 +581,10 @@ def _web_printer_changes_ok(device: str) -> bool:
 
 
 def _enterprise_info(cfg: dict, on: frozenset[str], client=None) -> dict:
-    """Enterprise auth capabilities for ``GET /api/info``."""
-    if "enterprise" not in on:
+    """Enterprise auth capabilities for ``GET /api/info``. `on` is the startup set; the database mode can force
+    sign-in per request (plan 4.6, addendum 3.2 A)."""
+    from .. import enterprise as _ent
+    if not _ent.auth_enabled(on="enterprise" in on):
         return {"enabled": False, "login_required": False, "methods": []}
     from ..enterprise import policy as ent_policy
     from ..enterprise import store as ent_store
@@ -643,7 +653,7 @@ def _principal_from_session(sess: dict, perms: dict[str, int]):
 
 def _verify_enterprise_token(token: str, *, touch: bool = True) -> tuple[dict | None, object | None, str | None]:
     """Verify an Enterprise user Bearer token."""
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on():
         return None, None, None
     from .. import enterprise
 
@@ -685,7 +695,7 @@ def _check_service_account_token(token: str, client_ip: str) -> tuple[dict | Non
     (the store refused it and the Hub could not read the caller's address, so no address list could match), or
     `rejected` (the store's one check refused it: unknown, inactive or revoked, expired, disabled, owner gone or role
     too wide, or an address outside the account's list are not told apart there)."""
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on():
         return None, None, "enterprise_off"
     from .. import enterprise
     from ..enterprise.auth.types import Principal, inet_or_none
@@ -785,7 +795,7 @@ def _device_kind(device: str | None, scope: str | None) -> str:
 
 
 def _legacy_device_tokens_disabled(device: str | None = None, scope: str | None = None) -> bool:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on():
         return False
     from .. import enterprise
     from ..enterprise.store import break_glass
@@ -806,7 +816,7 @@ READER_HEADER = "x-spoolwarden-reader"
 
 
 def _device_caller(device: str, scope: str | None, reader: str = "") -> tuple[dict | None, object | None]:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on():
         return None, None
     from .. import enterprise
     from ..enterprise import store as ent_store
@@ -879,7 +889,7 @@ def _web_unit_hop_address(request: Request, *, client_type: str = "") -> str | N
 
 
 def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on():
         return None
     from .. import enterprise
     from ..setup_page import SetupPage
@@ -982,7 +992,7 @@ def _security_alerts_denied(request: Request, body) -> JSONResponse | None:
     from .. import alerts_api
 
     caller = getattr(request.state, "rbac_caller", None)
-    if caller is None or "enterprise" not in modules.enabled(config.load()):
+    if caller is None or not _auth_on():
         return None
     try:
         keys = alerts_api.security_changes(body)
@@ -1021,7 +1031,7 @@ _PC_LOGIN = "pc_login_required"  # A proved PC still needs a separately authoriz
 
 
 def _pc_multiuser() -> bool:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on():
         return False
     from .. import enterprise
     from ..enterprise.store import break_glass
@@ -1298,7 +1308,7 @@ async def _handle_provider_auth(request: Request, fn, caller: dict, path: str, *
     cid = str(caller.get("id") or "")
     role = str(caller.get("role") or "")
     principal = caller.get("principal")
-    ent_on = "enterprise" in modules.enabled(config.load())
+    ent_on = _auth_on()
     if (principal is not None and getattr(principal, "admin_class", False)) or (
         ent_on and role and await run_in_threadpool(enterprise.rbac.is_admin_role, role)
     ):
@@ -1360,7 +1370,7 @@ def _authed(fn):
                 if denied_authz is not None:
                     return denied_authz
                 provider_sync = pc_sync or (
-                    sync_route and caller.get("type") != "device" and "enterprise" in modules.enabled(config.load())
+                    sync_route and caller.get("type") != "device" and _auth_on()
                 )
                 return await _handle_provider_auth(request, fn, caller, path, pc_sync=provider_sync)
         header = request.headers.get("authorization", "")

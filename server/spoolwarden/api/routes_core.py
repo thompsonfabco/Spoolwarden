@@ -91,8 +91,19 @@ async def health_get(request: Request):
     if days not in (7, 30):
         raise BadRequest("days must be 7 or 30", "days")
 
+    from .. import datastore_mode
+    mode = datastore_mode.health_fields()
+    if mode["state"] != "ok":       # plan 4.10, A12-5: MIGRATING and RECOVERY_REQUIRED answer 503 with the reason
+        state = datastore_mode.read_mode()
+        fields = datastore_mode.refusal_fields(state.refusal())
+        return JSONResponse({"error": fields["code"], **fields, "datastore": mode}, 503,
+                            headers={"Cache-Control": "no-store"})
+
     def view():     # the checks read config and probe services: both run in the worker thread, not on the event loop
-        return health.health_view(days=days, current_checks=_current_checks())
+        out = health.health_view(days=days, current_checks=_current_checks())
+        if isinstance(out, dict):
+            out["datastore"] = mode     # plan 4.10: the mode (and the reason when not healthy) on /api/health
+        return out
 
     return JSONResponse(await run_in_threadpool(view))
 

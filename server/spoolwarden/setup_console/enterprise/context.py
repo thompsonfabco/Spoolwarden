@@ -54,6 +54,12 @@ _FORBIDDEN_PROOF_KEYS = frozenset({
 })
 
 
+def _auth_on(cfg: dict) -> bool:
+    """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request (plan 4.6)."""
+    from ... import enterprise
+    return enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg))
+
+
 def _sanitize_proof(raw: dict) -> dict:
     """Drop internal override and underscore-prefixed keys from client-supplied factor proofs."""
     return {
@@ -631,7 +637,7 @@ class EnterpriseRouteCtx:
                 if check_origin and request.method in ("POST", "DELETE") and not page._origin_ok(request):
                     return JSONResponse({"error": "bad origin"}, 403)
                 cfg = await anyio.to_thread.run_sync(config.load)
-                if "enterprise" not in modules.enabled(cfg):
+                if not _auth_on(cfg):
                     return JSONResponse({"error": "enterprise_disabled"}, 404)
                 request.state.store_break_glass = False
                 if sign_in:

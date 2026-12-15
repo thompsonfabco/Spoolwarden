@@ -87,6 +87,13 @@ _SUMMARY_READ_PERMISSIONS = {  # Minimum read permissions for live values in the
 }
 
 
+def _auth_on(cfg: dict) -> bool:
+    """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request (plan 4.6:
+    ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED, and LEGACY_SPLIT with the settings lost; addendum 3.1, 3.2 B, G)."""
+    from .. import enterprise
+    return enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg))
+
+
 def _store_reply_events(reply):
     fn = getattr(helper, "store_reply_events", None)
     if fn is not None and fn is not _ORIG_STORE_REPLY_EVENTS:
@@ -277,7 +284,7 @@ class SetupPage:
     def _lan(self, request: Request) -> bool:
         cfg = config.load()
         nets = lan.parse_lan((cfg.get("web") or {}).get("lan") or ())
-        if "enterprise" not in modules.enabled(cfg):
+        if not _auth_on(cfg):
             return lan.is_lan(self._ip(request), nets)
         problem, glass = policy_read_state()
         if problem is not None:
@@ -410,7 +417,7 @@ class SetupPage:
         allow_explicit_in_enterprise: bool = True,
     ) -> bool:
         cfg = await anyio.to_thread.run_sync(config.load)
-        ent_on = "enterprise" in modules.enabled(cfg)
+        ent_on = _auth_on(cfg)
         pub = await anyio.to_thread.run_sync(_public_policy) if ent_on else None
         toggles = _toggles_from_public(pub) if pub is not None else {}
         multiuser = ent_on and bool(toggles.get("multiuser_login"))
@@ -614,7 +621,7 @@ class SetupPage:
         if not self._host_ok(request):
             return JSONResponse({"error": bad_host_text()}, 403)
         cfg = await anyio.to_thread.run_sync(config.load)
-        ent_on = "enterprise" in modules.enabled(cfg)
+        ent_on = _auth_on(cfg)
         request.state.enterprise_on = ent_on
         path = request.scope["path"]
         if ent_on and is_admin_allowlist_path(path, request.method):
@@ -931,7 +938,7 @@ class SetupPage:
         from .. import cli
         cfg = config.load()
         on = modules.enabled(cfg)
-        ent_on = "enterprise" in on
+        ent_on = _auth_on(cfg)
         pub = _public_policy() if ent_on else None
         toggles = _toggles_from_public(pub) if pub is not None else {}
         multiuser = ent_on and bool(toggles.get("multiuser_login"))

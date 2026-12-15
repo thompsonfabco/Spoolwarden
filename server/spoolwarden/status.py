@@ -426,6 +426,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             yield Row(OK if ok else FAIL, f"Spoolwarden API {'answering' if ok else 'not answering'} at {url}",
                       f"sudo journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')} -n 50", group="Hub", key="hub.api")
 
+    yield from datastore_rows()
     if "server" in on:
         yield from inventory_rows(cfg, on)
     if "enterprise" in on and "server" in on:
@@ -624,6 +625,26 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
                   key="hub.siem-not-delivered")
     if "syslog_without_tls" in st["warnings"]:
         yield Row(FAIL, say("check_siem_no_tls"), say("check_siem_no_tls_fix"), group="Hub", key="hub.siem-tls")
+
+
+def datastore_rows() -> Iterator[Row]:
+    """The database mode's Checks row (`hub.datastore-mode`, plan 4.10), shown whether or not the Enterprise module
+    is on: the mode and the generation; when not healthy the reason and the one action that helps ("maintenance" in
+    MIGRATING)."""
+    from . import datastore_mode
+    try:
+        f = datastore_mode.health_fields()
+    except Exception as exc:  # noqa: BLE001 - a status view never fails because one row could not be built
+        yield Row(FAIL, f"database mode could not be read: {exc.__class__.__name__}", "sudo spoolwarden datastore verify",
+                  group="Hub", key="hub.datastore-mode")
+        return
+    gen = f" (generation {f['generation']})" if f.get("generation") else ""
+    if f["state"] == "ok":
+        yield Row(OK, f"database mode: {f['mode']}{gen}", group="Hub", key="hub.datastore-mode")
+        return
+    label = "maintenance" if f["state"] == "maintenance" else f["mode"]
+    yield Row(FAIL, f"database mode: {label}{gen}: {f['message']}", f.get("action") or "", group="Hub",
+              key="hub.datastore-mode")
 
 
 def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:

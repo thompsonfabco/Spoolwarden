@@ -110,9 +110,6 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
                     auth=auth.auth_settings(public))
     mcp_tools.register(mcp, tools)
 
-    async def health(request: Request):
-        return PlainTextResponse("ok")
-
     routes = [*auth.login_routes(store, public, passphrase_file(), lan_cidrs=lan, lockout=lockout,
                                  admin_required=enterprise_login_required,
                                  admin_check=functools.partial(hub_admin_approval, lambda: tools.kit())),
@@ -136,6 +133,20 @@ def _is_store_unavailable(exc: BaseException) -> bool:
         return False
 
 
+async def health(request: Request):
+    """The web unit's /health: the body stays exactly "ok" (cli/context.py reads it strictly); the database mode rides
+    in headers (plan 4.10)."""
+    from .. import datastore_mode
+    try:
+        mode = datastore_mode.health_fields()
+    except Exception:  # noqa: BLE001 - the mode could not be read: say so in the header, keep the body
+        mode = {"mode": "unknown", "state": "refused", "reason": "record_unreadable"}
+    headers = {"X-Spoolwarden-Datastore-Mode": mode["mode"], "X-Spoolwarden-Datastore-State": mode["state"]}
+    if mode.get("reason"):
+        headers["X-Spoolwarden-Datastore-Reason"] = mode["reason"]
+    return PlainTextResponse("ok", headers=headers)
+
+
 def enterprise_login_required() -> bool:
     """The Enterprise module's multi-user login is on: approving a connector then needs an administrator.
 
@@ -143,8 +154,8 @@ def enterprise_login_required() -> bool:
     `RestorePendingError` propagate so `/login` returns HTTP 503 `ent_db_unavailable` and OAuth fails closed.
     Break-glass never turns login off here: the web unit does not read that switch (revision 5 §10.1, §10.2).
     """
-    from .. import modules
-    if "enterprise" not in modules.enabled(config.load()):
+    from .. import enterprise
+    if not enterprise.auth_enabled():    # plan 4.6: the database mode can force it, whatever the settings say
         return False
     from ..enterprise import store
     row = store.get("web").read.public_policy()
@@ -263,8 +274,7 @@ def hub_admin_approval(kit_factory, username: str, password: str, code: str, cli
         except Exception as exc:  # noqa: BLE001
             if _is_store_unavailable(exc):
                 return "ent_db_unavailable_banner"
-            raise   # a DatastoreRefused: web/auth.py logs it and shows signin_admin_unreachable (fails closed;
-            #         showing the reason there is the authentication lane's, D84 c)
+            raise   # a DatastoreRefused: web/auth.py answers 503 with its reason and action (D84 c)
         if status is None:
             return "signin_admin_wrong"
         is_admin, restricted, row_uid = status

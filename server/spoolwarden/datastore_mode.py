@@ -389,6 +389,61 @@ def storage_backend_allowed(mode: str, backend_name: str) -> bool:
     return False
 
 
+# ---- sign-in while the database is unavailable (T02-5 authentication lane; plan 4.6, addendum 3.0-3.3) ----
+
+AUTH_MODES = (ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED)    # the modes in which sign-in never reads the module flag
+
+
+def _settings_lost() -> bool:
+    """The settings say nothing about the modules: both files gone, the `modules` key lost, or a damaged file (plan
+    4.6, LEGACY_SPLIT). A readable file that turns Enterprise off is not lost."""
+    from . import config
+    try:
+        return "modules" not in config.load_raw()
+    except Exception:  # noqa: BLE001 - any settings read failure is a loss here (addendum 3.0: a damaged file raises)
+        return True
+
+
+def enterprise_auth_forced() -> bool:
+    """Plan 4.6: True when Enterprise sign-in applies whatever the module flag and the settings file say, so every
+    sign-in gate takes the database policy (503 with the reason when it cannot be read) and never "module off":
+    ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED; LEGACY_SPLIT when etc/enterprise/database.xml exists and the
+    settings are lost. HOME, and LEGACY_SPLIT with readable settings, keep today's module-flag rule (False).
+    Read per call (the record reader re-reads on a change), so a gate read at startup must call this per request."""
+    if windows():
+        return False
+    state = read_mode()
+    if state.mode in AUTH_MODES:
+        return True
+    if state.mode != LEGACY_SPLIT:
+        return False
+    from . import config
+    try:
+        installed = os.path.lexists(config.paths().etc / "enterprise" / "database.xml")
+    except Exception:  # noqa: BLE001 - the paths cannot be read: Enterprise may be installed, so fail closed
+        return True
+    return installed and _settings_lost()
+
+
+def network_break_glass_allowed() -> bool:
+    """Plan 4.6 and T02-D2 (default): break-glass (the login overlay and the network fallback) works over the network
+    only in HOME and LEGACY_SPLIT, as today. In ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED no request gets an
+    unauthenticated answer through it; root's own commands on the Hub need no sign-in."""
+    return windows() or read_mode().mode not in AUTH_MODES
+
+
+def health_fields() -> dict[str, str]:
+    """What /api/health, the CLI status and the web unit's /health header carry (plan 4.10): the mode, and when not
+    healthy the reason, its plain sentence and the one action that helps. MIGRATING reads "maintenance"."""
+    state = read_mode()
+    out = {"mode": state.mode, "state": "ok" if state.ok else ("maintenance" if state.mode == MIGRATING else "refused")}
+    if state.record is not None:
+        out["generation"] = str(state.record.generation)
+    if not state.ok:
+        out.update(reason=state.reason, message=REASONS.get(state.reason, state.reason), action=state.action)
+    return out
+
+
 # ---- the store guard (T02-5 S0; contract datastore-mode.md section 4) ----
 GUARD_BACKENDS = ("file", "sqlite", "postgresql")    # what a guarded store is kept in; file and sqlite are one class
 GUARD_GENERIC = "(generic)"                # the guard-list code of a shared writer that serves several stores

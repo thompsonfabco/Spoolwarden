@@ -190,6 +190,12 @@ async def users_credentials(ctx: EnterpriseRouteCtx, request: Request, body: dic
     return {"credentials": r.get("credentials", [])}
 
 
+def _auth_on(cfg: dict) -> bool:
+    """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request (plan 4.6)."""
+    from ... import enterprise
+    return enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg))
+
+
 _SCIM_ACTOR = {"type": "service", "id": "scim", "name": "SCIM"}
 _SCIM_MAX_COUNT = 200       # SCIM maxResults: a page that fits the helper's reply
 
@@ -230,7 +236,7 @@ async def _scim_gate(ctx: EnterpriseRouteCtx, request: Request):
         if not page._host_ok(request):
             return JSONResponse({"detail": BAD_HOST}, 403)
         cfg = await anyio.to_thread.run_sync(config.load)
-        if "enterprise" not in modules.enabled(cfg):
+        if not _auth_on(cfg):
             return JSONResponse({"error": "enterprise_disabled"}, 404)
         pol = await anyio.to_thread.run_sync(policy.load_policy)
         allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
