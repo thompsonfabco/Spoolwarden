@@ -164,6 +164,11 @@ def restore_steps() -> int:
     return 6 if _has_data() else 5
 
 
+def _refusal_text(exc: datastore_mode.DatastoreRefused) -> str:
+    """Keep the operator's recovery action without exposing the guard's path detail."""
+    return f"{datastore_mode.REASONS.get(exc.reason, exc.reason)} (reason {exc.reason}); {exc.action}"
+
+
 def _last_event_id() -> int:
     try:
         return events.last_id()
@@ -625,7 +630,11 @@ def _swap_in_archive(
     meta_target, meta_old = meta_db(), None
     ent_dump: Path | None = None
     db_replaced = meta_replaced = False
+    new = None
     try:
+        # Both event operations belong inside the rollback boundary. A refusal must leave the old
+        # Hub's keys and sessions in place and restart it, even when the folders have been swapped.
+        last_event = _last_event_id()
         with bio.open_zip(work_zip) as zf:
             if m.enterprise_db is not None:
                 ent_dump = dec_dir / "spoolwarden.dump"
@@ -645,6 +654,7 @@ def _swap_in_archive(
                 else:
                     swapped.append((target, None))
                 bio.replace_folder(new, target)
+                new = None
             if fault == FAULT_POINT:
                 raise BackupError(f"injected test fault: {FAULT_POINT}")
             try:
@@ -666,17 +676,20 @@ def _swap_in_archive(
                 elif selected_native:
                     # a native archive without a meta file (a 0.7.x Hub): this Hub's meta no longer belongs to the
                     # restored store, so it is set aside and the next start makes a fresh one
-                    meta_old = meta_target.with_name(meta_target.name + OLD)
-                    bio.unlink(meta_old)
+                    datastore_mode.guard_store("I02", meta_target)
+                    previous = meta_target.with_name(meta_target.name + OLD)
+                    bio.unlink(previous)
                     if bio.lstat(meta_target) is not None:
-                        bio.replace(meta_target, meta_old)
-                    else:
-                        meta_old = None
+                        bio.replace(meta_target, previous)
+                        meta_old = previous
                 try:
                     bio.rotate_restored_inventory()
                 except ValueError as exc:
                     raise BackupError("could not rotate the restored inventory generation") from exc
+        _carry_event_ids(last_event)
     except (BackupError, datastore_mode.DatastoreRefused, *bio.RESTORE_ERRORS) as e:     # a refusal at the swap rolls back too
+        if new is not None:
+            bio.rmtree(new)     # extraction failed before this folder was published
         for target, old in reversed(swapped):
             bio.rmtree(target)
             if old is not None:
@@ -690,8 +703,8 @@ def _swap_in_archive(
         elif meta_replaced:
             bio.unlink(meta_target)
         why = f"{type(e).__name__}: {e.strerror if isinstance(e, OSError) else e}"
-        if isinstance(e, datastore_mode.DatastoreRefused):     # the reason and its action, never the detail's paths
-            why = f"{datastore_mode.REASONS.get(e.reason, e.reason)} (reason {e.reason}); {e.action}"
+        if isinstance(e, datastore_mode.DatastoreRefused):
+            why = _refusal_text(e)
         if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:
             out(f"error: the restore stopped ({why}); what was here is back in place and running again.")
         else:
@@ -794,8 +807,7 @@ def restore(
     try:     # GL:2, GL:15: the native store and its meta file, before anything is read, kept or swapped
         guard_native_stores()
     except datastore_mode.DatastoreRefused as e:
-        out(f"error: {datastore_mode.REASONS.get(e.reason, e.reason)} (reason {e.reason}); {e.action}. "
-            "Nothing was changed.")
+        out(f"error: {_refusal_text(e)}. Nothing was changed.")
         return 1
     run = run or default_run
     step = step or (lambda _text: None)
@@ -825,6 +837,9 @@ def restore(
                 kept_pw = opened_with if "enterprise" in _modules_here() and not password_set() else None
                 kept = create(prefix=PRE_RESTORE, actor=actor, password=kept_pw)
                 out(f"What was here is kept in {kept}.")
+            except datastore_mode.DatastoreRefused as e:
+                out(f"error: {_refusal_text(e)}. Nothing was changed.")
+                return 1
             except (OSError, bio.SqliteError, BackupError) as e:
                 out(f"error: could not keep a backup of what is here first ({type(e).__name__}). Nothing was changed.")
                 return 1
@@ -866,7 +881,6 @@ def restore(
             else:
                 out(f"error: this Hub's own files could not be read ({type(e).__name__}); nothing was changed. Start Spoolwarden again with: sudo spoolwarden features apply")
             return 1
-        last_event = _last_event_id()
         here = dict(roots())
         folders = {}
         for name, target in here.items():
@@ -885,7 +899,6 @@ def restore(
             except OSError as exc:
                 out(f"Could not establish the restored admission fence ({type(exc).__name__}). Services remain stopped.")
                 return 1
-        _carry_event_ids(last_event)
         _carry_master_key(m, kept_master_key)
         _carry_key_mode(kept_key_mode)
         _carry_root_mfa(kept_root_mfa)

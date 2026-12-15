@@ -5,7 +5,7 @@ import hashlib
 import logging
 import stat
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
@@ -393,9 +393,7 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
                 raise BackupError("the configured native inventory database is unavailable")
             return
     copy = scratch / "spoolman.db"
-    src = _sqlite_pinned(db, pinned)
-    dst = bio.sqlite_scratch(copy)
-    try:
+    with closing(_sqlite_pinned(db, pinned)) as src, closing(bio.sqlite_scratch(copy)) as dst:
         with dst:
             src.backup(dst)
             if native:
@@ -403,9 +401,6 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
                     verify_snapshot(dst)
                 except ValueError as exc:
                     raise BackupError(str(exc)) from exc
-    finally:
-        dst.close()
-        src.close()
     with bio.open_scratch_read(copy) as fh:
         write = w.native_inventory if native else w.spoolman
         write(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
@@ -426,14 +421,9 @@ def _meta_copy(w: _Writer, scratch: Path) -> None:
         if st is None or not stat.S_ISREG(st.st_mode):
             return
     copy = scratch / "meta.db"
-    src = _sqlite_pinned(meta, pinned)
-    dst = bio.sqlite_scratch(copy)
-    try:
+    with closing(_sqlite_pinned(meta, pinned)) as src, closing(bio.sqlite_scratch(copy)) as dst:
         with dst:
             src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
     with bio.open_scratch_read(copy) as fh:
         w.native_meta(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
 
@@ -447,7 +437,6 @@ def _webhook_copy(w, scratch):
     if st is None or (safe_fs.supported() and pinned is None):
         raise BackupError("the webhook database changed during backup")
     copy = scratch / WEBHOOK_DB
-    from contextlib import closing
     try:
         with closing(_sqlite_pinned(path, pinned)) as source, closing(bio.sqlite_scratch(copy)) as dest:
             source.backup(dest)

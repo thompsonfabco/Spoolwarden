@@ -1323,6 +1323,12 @@ def leases(cfg: dict | None = None):
         yield
 
 
+def _guard_staging_report(folder: Path) -> None:
+    """A recursive removal touches both the staging folder and its independently sealed pending report."""
+    datastore_mode.guard_store("I14", folder)     # GL:39
+    datastore_mode.guard_store("I15", folder / PENDING_REPORT)     # GL:43
+
+
 def cleanup_at_start(cfg: dict) -> list[str]:
     """2.5 rules 1 and 2, called under the job's leases: delete staging folders; set an uncommitted store aside."""
     notes = []
@@ -1330,7 +1336,9 @@ def cleanup_at_start(cfg: dict) -> list[str]:
     datastore_mode.guard_store("I01", target)     # an uncommitted store may be set aside below
     datastore_mode.guard_store("I02", meta_path())
     for folder in sorted(target.parent.parent.glob(STAGE_PREFIX + "*")):
-        datastore_mode.guard_store("I14", folder)     # GL:39
+        if folder.is_symlink():
+            continue
+        _guard_staging_report(folder)
         shutil.rmtree(folder, ignore_errors=True)
         notes.append(f"Removed the unfinished import folder {folder.name}.")
     if cfg.get("inventory_backend") != "native" and _store_files(target):
@@ -1533,9 +1541,11 @@ def write_missing_report() -> bool:
     wrote = False
     for folder in sorted(native_db().parent.parent.glob(STAGE_PREFIX + "*")):
         pending = folder / PENDING_REPORT
-        if folder.is_symlink() or not pending.exists():
+        if folder.is_symlink():
             continue
-        datastore_mode.guard_store("I15", pending)     # GL:43
+        _guard_staging_report(folder)
+        if not pending.exists():
+            continue
         datastore_mode.guard_store("I16", report_path())
         try:
             if not report_path().exists() or pending.stat().st_mtime > report_path().stat().st_mtime:  # a newer run's report wins
@@ -1545,6 +1555,7 @@ def write_missing_report() -> bool:
                 wrote = True
         except (OSError, ValueError, MigrationError):
             continue  # the folder stays; the next apply or finish tries again
+        _guard_staging_report(folder)
         shutil.rmtree(folder, ignore_errors=True)
     return wrote
 
@@ -1971,6 +1982,8 @@ def check_archive(path: Path, out=print) -> int:
             _zip, report = convert_archive(path, folder)
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+    except datastore_mode.DatastoreRefused as exc:
+        return _refuse_line(refusal_text(exc), out)
     except (BackupError, OSError, ValueError) as exc:
         return _refuse_line(str(exc), out)
     for line in report_lines(report):
@@ -1987,6 +2000,7 @@ def _run_import(req: dict) -> int:
     datastore_mode.guard_store("I01", native_db())     # GL:12
     datastore_mode.guard_store("I02", meta_path())     # GL:24
     datastore_mode.guard_store("I12", inventory_file_path())     # GL:37
+    datastore_mode.guard_store("I16", report_path())     # do not install inventory with a sealed report
     cfg = config.load()
     if demo.is_on():
         raise MigrationError("Leave demo mode before importing inventory.")
@@ -2018,6 +2032,7 @@ def _run_import(req: dict) -> int:
         snapshot = capture(source, answers)
         step("Importing and verifying")
         staged = stage(snapshot)
+        datastore_mode.guard_store("I16", report_path())     # capture and staging may have taken some time
         not_started = import_into_empty(staged, units=_hub_units(cfg), step=step)
     step("Writing the import report")
     report = dataclasses.replace(staged.report, finished=_now_iso(),

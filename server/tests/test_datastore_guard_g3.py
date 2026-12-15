@@ -218,7 +218,7 @@ def _c_cleanup_at_start():
         folder = e.target.parent.parent / (mig.STAGE_PREFIX + "abc")
         folder.mkdir()
         return folder
-    return (prep, lambda e, f: mig.cleanup_at_start({"inventory_backend": "native"}), ["I01", "I02", "I14"],
+    return (prep, lambda e, f: mig.cleanup_at_start({"inventory_backend": "native"}), ["I01", "I02", "I14", "I15"],
             lambda e, f: f.exists())
 
 
@@ -243,7 +243,7 @@ def _c_write_missing_report():
         (folder / mig.PENDING_REPORT).write_bytes(b"<report/>")
         _stop(e.mp, mig, "_open_root_file")
         return folder
-    return (prep, lambda e, f: mig.write_missing_report(), ["I15", "I16"], lambda e, f: f.exists())
+    return (prep, lambda e, f: mig.write_missing_report(), ["I14", "I15", "I16"], lambda e, f: f.exists())
 
 
 def _c_write_report():
@@ -298,7 +298,8 @@ def _c_run_cli_import():
 def _c_run_import():
     def prep(e):
         _stop(e.mp, mig.config, "load")
-    return (prep, lambda e, _: mig._run_import({"job": "inventory_import_url"}), ["I01", "I02", "I12"], lambda e, _: True)
+    return (prep, lambda e, _: mig._run_import({"job": "inventory_import_url"}), ["I01", "I02", "I12", "I16"],
+            lambda e, _: True)
 
 
 def _c_restore():
@@ -598,3 +599,150 @@ def test_a_seal_that_appears_before_the_swap_rolls_the_restore_back(rec, kit, mo
     said = capsys.readouterr()
     assert "(reason sealed_source)" in said.out + said.err
     assert _spools(kit) == [(1, "Current material")]
+
+
+@pytest.mark.parametrize("operation", ["cleanup", "finish"])
+@pytest.mark.parametrize("sealed", ["folder", "pending"])
+def test_import_cleanup_respects_both_independent_seals(rec, env, operation, sealed):
+    rec(dm.HOME)
+    prepare, finish, *_ = _c_write_missing_report()
+    folder = prepare(env)
+    pending = folder / mig.PENDING_REPORT
+    seal = dm.seal_path(folder if sealed == "folder" else pending)
+    seal.write_text("cutover")
+    with pytest.raises(dm.DatastoreRefused) as exc:
+        if operation == "cleanup":
+            mig.cleanup_at_start({"inventory_backend": "native"})
+        else:
+            finish(env, folder)
+    assert exc.value.reason == "sealed_source"
+    assert pending.read_bytes() == b"<report/>" and seal.read_text() == "cutover"
+    assert not mig.report_path().exists()
+
+
+def test_import_rechecks_report_seal_after_staging_before_install(rec, env):
+    from contextlib import nullcontext
+
+    rec(dm.HOME)
+    env.mp.setattr(mig.config, "load", lambda: {"inventory_backend": "native"})
+    env.mp.setattr(mig, "leases", lambda cfg: nullcontext())
+    env.mp.setattr(mig, "check_trust", lambda *a: None)
+    env.mp.setattr(mig, "capture", lambda *a: object())
+    _stop(env.mp, mig, "import_into_empty")
+
+    def seal_report(snapshot):
+        dm.seal_path(mig.report_path()).write_text("cutover")
+        return object()
+
+    env.mp.setattr(mig, "stage", seal_report)
+    with pytest.raises(dm.DatastoreRefused) as exc:
+        mig._run_import({"job": "inventory_import_url", "url": "http://localhost"})
+    assert exc.value.reason == "sealed_source" and not env.target.exists()
+
+
+@pytest.mark.parametrize("mode", [dm.MIGRATING, dm.RECOVERY_REQUIRED])
+def test_import_check_reports_refusal_and_cleans_scratch(rec, env, mode):
+    from spoolwarden.backup import verifier
+
+    if mode == dm.MIGRATING:
+        rec(mode, earlier_mode=dm.HOME, generation=2)
+    else:
+        rec(mode, reason="cutover_row")
+    env.mp.setattr(verifier, "verify", lambda path: SimpleNamespace(spoolman=True))
+    env.mp.setattr(mig, "convert_archive", lambda path, folder: dm.guard_store("I14", folder))
+    lines = []
+    with pytest.raises(dm.DatastoreRefused) as refusal:
+        dm.guard_store("I14", env.tmp)
+    assert mig.check_archive(env.tmp / "old.zip", out=lines.append) == 1
+    assert mig.refusal_text(refusal.value) in lines[0]
+    assert not list(env.target.parent.parent.glob(".import-check-*"))
+
+
+@pytest.mark.parametrize("copy", [archive._spoolman_copy, archive._meta_copy])
+def test_backup_closes_the_pinned_source_when_scratch_refuses(rec, kit, monkeypatch, copy):
+    rec(dm.HOME)
+    with closing(sqlite3.connect(":memory:")) as source:
+        monkeypatch.setattr(archive, "_sqlite_pinned", lambda *a: source)
+
+        def refused(path):
+            raise dm.DatastoreRefused("migrating")
+
+        monkeypatch.setattr(bio, "sqlite_scratch", refused)
+        with pytest.raises(dm.DatastoreRefused):
+            copy(None, kit)
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            source.execute("SELECT 1")
+
+
+def test_legacy_restore_rechecks_meta_seal_before_setting_current_meta_aside(rec, kit, monkeypatch):
+    from test_backup import Runner, _spools
+    from spoolwarden import backup
+
+    rec(dm.HOME)
+    meta = kit / "native" / "inventory-meta.db"
+    data = meta.read_bytes()
+    meta.unlink()
+    saved = backup.create()
+    assert backup.verify(saved).meta_inventory is None
+    meta.write_bytes(data)
+    with closing(sqlite3.connect(kit / "native" / "inventory.db")) as db:
+        db.execute("UPDATE filament SET payload=json_set(payload, '$.name', 'Current material')")
+        db.commit()
+    real = restore_flow._put_spoolman_db
+
+    def seal_after_inventory(*args, **kwargs):
+        old = real(*args, **kwargs)
+        dm.seal_path(meta).write_text("cutover")
+        return old
+
+    monkeypatch.setattr(restore_flow, "_put_spoolman_db", seal_after_inventory)
+    lines = []
+    assert backup.restore(saved, yes=True, run=Runner(), out=lines.append) == 1
+    assert any("(reason sealed_source)" in line for line in lines)
+    assert meta.read_bytes() == data and _spools(kit) == [(1, "Current material")]
+
+
+@pytest.mark.parametrize("point", ["keep", "last_id", "extract", "carry"])
+def test_restore_refusal_keeps_the_original_hub_and_restarts_only_after_stop(rec, kit, monkeypatch, point):
+    from test_backup import Runner
+    from spoolwarden import backup
+
+    rec(dm.HOME)
+    saved = backup.create()
+    current = kit / "etc" / "key.pem"
+    current.write_bytes(b"current key")
+    stopped, refused, scratch = [], [], []
+    runner = Runner()
+    lines = []
+    _stop(monkeypatch, restore_flow, "_carry_master_key")
+    _stop(monkeypatch, restore_flow, "_revoke_sessions")
+
+    def refuse(*args, **kwargs):
+        refused.append(point)
+        raise dm.DatastoreRefused("migrating", "private path")
+
+    def extract(zf, items, target, folder=None):
+        target.mkdir()
+        (target / "partial").write_bytes(b"unfinished")
+        scratch.append(target)
+        refuse()
+
+    def stop(run):
+        stopped.append(True)
+        monkeypatch.setattr(restore_flow.events, "last_id", refuse if point == "last_id" else lambda: 7)
+        if point == "carry":
+            monkeypatch.setattr(restore_flow.events, "carry", refuse)
+        if point == "extract":
+            monkeypatch.setattr(restore_flow, "_extract", extract)
+        return True
+
+    monkeypatch.setattr(restore_flow, "_stop_kit", stop)
+    if point == "keep":
+        monkeypatch.setattr(restore_flow, "create", refuse)
+    assert backup.restore(saved, yes=True, run=runner, out=lines.append) == 1
+    assert refused == [point] and current.read_bytes() == b"current key"
+    assert any("(reason migrating)" in line and dm.ACTIONS["migrating"] in line for line in lines)
+    assert all("private path" not in line for line in lines)
+    assert bool(stopped) == (point != "keep")
+    assert runner.cmds == ([[backup.WRAPPER, "modules", "apply", "--no-pair"]] if stopped else [])
+    assert all(not target.exists() for target in scratch)
