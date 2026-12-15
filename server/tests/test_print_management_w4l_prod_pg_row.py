@@ -34,7 +34,7 @@ def test_x0083_0039_replaces_only_the_status_context_body_and_reruns_clean(pg_cl
             assert cur.fetchone()[0] == procs  # replaced in place, nothing added
         assert after[:5] == before[:5]  # owner, SECURITY DEFINER, search_path, volatility, execute rights
         assert _ADDED in after[5] and after[5].replace(_ADDED, "", 1) == before[5]
-        assert migrate.run_migrations(db, pre_dump=False) == 39  # a rerun changes nothing
+        assert migrate.run_migrations(db, pre_dump=False) == 40  # a rerun changes nothing
         with db.cursor() as cur:
             assert _function_facts(cur) == after
 
