@@ -134,7 +134,7 @@ def _drop_unfetched() -> None:
                 item = _UNFETCHED[-1]
             if isinstance(item, tuple) and len(item) == 2 and item[0] == "device":
                 dev_id = item[1]
-                pairing.revoke(dev_id)
+                pairing.revoke(dev_id, cancel_pending=True)
                 with _UNFETCHED_LOCK:
                     if _UNFETCHED and _UNFETCHED[-1] == item:
                         _UNFETCHED.pop()
@@ -186,7 +186,7 @@ def _rollback_unpublished_device(device_id: str) -> None:
     """Revoke an issued station device whose claim failed, or queue it if C13 refuses."""
     from . import datastore_mode
     try:
-        pairing.revoke(device_id)
+        pairing.revoke(device_id, cancel_pending=True)
     except datastore_mode.DatastoreRefused:
         _queue_unfetched(("device", device_id))
 
@@ -347,6 +347,9 @@ def _decide(rid: str, approve: bool, now: float | None = None) -> dict:
 
     try:
         token = pairing.redeem_code(p.code)          # claimed now: the device shows as paired at once
+    except pairing.PairingError as exc:
+        _rollback_unpublished_device(p.device_id)
+        raise RequestError(404, "not_found", "no such request (it may have run out)") from exc
     except Exception:
         _rollback_unpublished_device(p.device_id)
         raise

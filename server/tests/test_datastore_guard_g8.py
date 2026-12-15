@@ -522,6 +522,42 @@ def test_failed_pair_event_does_not_revive_a_revoked_devices_code(rec, monkeypat
 
 @posix_only
 @pytest.mark.parametrize("approve", [True, False])
+def test_displaced_before_station_redemption_retires_the_code(rec, monkeypatch, approve):
+    rec(dm.HOME)
+    _ensure_cert(config.paths().etc)
+    monkeypatch.setattr(station_requests, "_UNFETCHED", [])
+    secret, rid = "a" * 64, "b" * 64
+    station_requests.ask(rid, station_requests.commitment(secret), "bench", "10.0.0.2")
+    station_requests.reveal(rid, secret)
+    req_id = station_requests.pending()[0]["id"]
+    redeem = pairing.redeem_code
+    displaced = []
+
+    def decide_before_redeem(code):
+        displaced.append(code)
+        monkeypatch.setattr(pairing, "redeem_code", redeem)
+        assert station_requests.decide(req_id, approve)["approved"] is approve
+        assert pairing._read("pending.json") == []
+        return redeem(code)
+
+    monkeypatch.setattr(pairing, "redeem_code", decide_before_redeem)
+    with pytest.raises(station_requests.RequestError) as error:
+        station_requests.decide(req_id, True)
+    assert error.value.status == 404
+    assert pairing._read("pending.json") == []
+    with pytest.raises(pairing.CodeSpent):
+        redeem(displaced[0])
+    assert not station_requests._UNFETCHED
+    status, body = station_requests.poll(rid)
+    if approve:
+        assert status == 200 and pairing.authorize(body["token"]) is not None
+        assert len(pairing.devices()) == 1
+    else:
+        assert status == 410 and not pairing.devices()
+
+
+@posix_only
+@pytest.mark.parametrize("approve", [True, False])
 def test_displaced_station_claim_survives_refused_cleanup_and_restart(rec, monkeypatch, approve):
     rec(dm.HOME)
     _ensure_cert(config.paths().etc)

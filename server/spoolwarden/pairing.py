@@ -797,11 +797,24 @@ def check(token: str) -> str | None:
     return got[0] if got else None
 
 
-def revoke(device_id: str) -> bool:
+def revoke(device_id: str, *, cancel_pending: bool = False) -> bool:
     to_emit = []
     _guard_lists("devices.json")
+    if cancel_pending:
+        _guard_lists("pending.json", "spent.json")
     with _locked():
         devs = _load_devices()
+        if cancel_pending:
+            # A competing station decision can win between issue and redeem. Retire its
+            # predecessor's code under the same lock, including on a cleanup retry.
+            pending = _read("pending.json")
+            codes = [p["code"] for p in pending if p["device"] == device_id]
+            if codes:
+                now = time.time()
+                spent = _spent_read(now)
+                _guard_lists("devices.json", "pending.json", "spent.json")
+                _write("spent.json", _spent_add(spent, codes, now))
+                _write("pending.json", [p for p in pending if p["device"] != device_id])
         gone = [d for d in devs if d["id"] == device_id]
         kept = [d for d in devs if d["id"] != device_id]
         if len(kept) == len(devs):
