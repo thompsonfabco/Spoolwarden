@@ -49,7 +49,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-from . import config, demo, station_client
+from . import config, datastore_mode, demo, station_client
 
 log = logging.getLogger(__name__)
 
@@ -157,6 +157,7 @@ def write_token(token: str):
     if not token or not token.isprintable() or " " in token or len(token) > 400:
         raise ValueError("the reader's token is one word of printable characters")
     dest = config.paths().etc / TOKEN_FILE
+    datastore_mode.guard_store("S09", dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_str = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".", suffix=".tmp")
     tmp = Path(tmp_str)
@@ -175,6 +176,7 @@ def write_token(token: str):
             fh.flush()
             os.fsync(fh.fileno())
         config.grant_web_read(tmp)
+        datastore_mode.guard_store("S09", dest)
         os.replace(tmp, dest)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -183,16 +185,20 @@ def write_token(token: str):
 
 
 def remove_token() -> bool:
+    dest = config.paths().etc / TOKEN_FILE
+    datastore_mode.guard_store("S09", dest)
     try:
-        (config.paths().etc / TOKEN_FILE).unlink()
+        dest.unlink()
         return True
     except FileNotFoundError:
         return False
 
 
 def _token() -> str:
+    dest = config.paths().etc / TOKEN_FILE
+    datastore_mode.guard_store("S09", dest)
     try:
-        return (config.paths().etc / TOKEN_FILE).read_text(encoding="utf-8").strip()
+        return dest.read_text(encoding="utf-8").strip()
     except OSError:
         return ""
 
@@ -281,6 +287,8 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
     (kind, text)} tried before the generic mapping (the feedback calls' own words). `raw_cap`: the answer is bytes
     (a download) of at most that many, else `too_large`; without it the answer is a JSON object."""
     demo.stop()                  # the demo never calls a reader (the feedback calls too); health() and test() answer first
+    if auth:
+        datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
     _reachable(url)
     opener, pin = _opener_for(url)
     data = None if body is None else json.dumps(body).encode("utf-8")
@@ -293,6 +301,9 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
     actual_method = method or ("GET" if body is None else "POST")
     log.debug("local reader %s %s (timeout=%.1fs, auth=%s)", actual_method, url, timeout, bool(token))
     for attempt in (1, 2):
+        if auth and attempt > 1:
+            # The reader may have asked us to wait across a datastore transition.
+            datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
         req = urllib.request.Request(url, data=data, method=actual_method, headers=headers)
         try:
             with opener.open(req, timeout=max(1.0, deadline - time.monotonic())) as resp:  # noqa: build-step

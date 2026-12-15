@@ -11,7 +11,7 @@ from pathlib import Path
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
-from . import config, reader_tokens
+from . import config, datastore_mode, reader_tokens
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +55,15 @@ def specs() -> list[dict]:
 
 def _default_path() -> Path:
     return config.paths().state / FILE
+
+
+def _checked_path(path: Path | None) -> Path:
+    canonical = _default_path()
+    datastore_mode.guard_store("C19", canonical)
+    p = Path(path) if path is not None else canonical
+    if p != canonical:
+        datastore_mode.guard_store("C19", p)
+    return p
 
 
 def _check_tid(tid: str) -> str:
@@ -105,6 +114,7 @@ def _encode_value(value) -> str:
 
 
 def _read_all(p: Path) -> dict[str, dict]:
+    _checked_path(p)
     try:
         fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
@@ -198,9 +208,11 @@ def _write_all(p: Path, rows: dict[str, dict]) -> None:
         for sid, val in sorted((entry.get("values") or {}).items()):
             ET.SubElement(r_el, "setting", id=sid, value=_encode_value(val))
     data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    _checked_path(p)
     tmp = None
     try:
         p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _checked_path(p)
         fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=FILE + ".", suffix=".tmp")
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
@@ -210,11 +222,19 @@ def _write_all(p: Path, rows: dict[str, dict]) -> None:
                 os.fchmod(fh.fileno(), 0o600)
         from . import pairing
         pairing.give_to_state_owner(tmp)        # run as root (a CLI command): still the Hub's file, not root's
+        _checked_path(p)
         os.replace(tmp, p)
+        tmp = None
     except OSError as e:
-        if tmp and os.path.exists(tmp):
-            os.unlink(tmp)
         raise ReaderConfigError(f"could not save reader config: {e.strerror or e}") from e
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                log.warning("reader config: could not remove temporary file (%s)", e)
 
 
 def _entry(rows: dict[str, dict], tid: str) -> dict:
@@ -224,7 +244,7 @@ def _entry(rows: dict[str, dict], tid: str) -> dict:
 def effective(tid: str, path: Path | None = None) -> dict:
     """Effective `{id: value}` map for `tid` (defaults overlaid with stored overrides)."""
     _check_tid(tid)
-    p = Path(path) if path is not None else _default_path()
+    p = _checked_path(path)
     with _lock:
         entry = _entry(_load(p), tid)
     overrides = entry.get("values") or {}
@@ -250,7 +270,7 @@ def update(tid: str, values: dict, path: Path | None = None) -> list[dict]:
         cleaned[k] = _clean_value(spec, v)
     if "hub_ip" in cleaned:     # checked on save with a field error, and on read (_read_all)
         cleaned["hub_ip"] = _hub_ip(cleaned["hub_ip"])
-    p = Path(path) if path is not None else _default_path()
+    p = _checked_path(path)
     with _lock:
         rows = _load(p)
         entry = dict(_entry(rows, tid))
@@ -270,7 +290,7 @@ def update(tid: str, values: dict, path: Path | None = None) -> list[dict]:
 def reset(tid: str, path: Path | None = None) -> list[dict]:
     """Reset all settings for `tid` back to defaults, incrementing `config_version`."""
     _check_tid(tid)
-    p = Path(path) if path is not None else _default_path()
+    p = _checked_path(path)
     with _lock:
         rows = _load(p)
         entry = dict(_entry(rows, tid))
@@ -286,7 +306,7 @@ def queue_command(tid: str, cmd: str, path: Path | None = None) -> None:
     _check_tid(tid)
     if cmd not in COMMANDS:
         raise ReaderConfigError(f"unknown command: {cmd!r}")
-    p = Path(path) if path is not None else _default_path()
+    p = _checked_path(path)
     key = "ota_now" if cmd == "ota" else "reboot_now"
     with _lock:
         rows = _load(p)
@@ -301,7 +321,7 @@ def ack_command(tid: str, cmd: str, path: Path | None = None) -> None:
     _check_tid(tid)
     if cmd not in COMMANDS:
         raise ReaderConfigError(f"unknown command: {cmd!r}")
-    p = Path(path) if path is not None else _default_path()
+    p = _checked_path(path)
     key = "ota_now" if cmd == "ota" else "reboot_now"
     with _lock:
         rows = _load(p)
@@ -314,7 +334,7 @@ def ack_command(tid: str, cmd: str, path: Path | None = None) -> None:
 def pending(tid: str, path: Path | None = None) -> dict:
     """Return `{"config_version": int, "ota_now": bool, "reboot_now": bool}` for `tid`."""
     _check_tid(tid)
-    p = Path(path) if path is not None else _default_path()
+    p = _checked_path(path)
     with _lock:
         entry = _entry(_load(p), tid)
     return {

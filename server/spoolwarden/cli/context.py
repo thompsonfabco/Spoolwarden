@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
-from .. import apply, config, demo, envnames, hostlayout, modules, output, pairing, secret_input, steps
+from .. import apply, config, datastore_mode, demo, envnames, hostlayout, modules, output, pairing, secret_input, steps
 from .. import status as status_rows
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman
@@ -342,6 +342,7 @@ def check_key(client_factory=None) -> tuple[bool, str]:
     if demo.is_on():
         return False, demo.NOT_IN_DEMO
     keyfile = config.paths().etc / KEY_FILE
+    datastore_mode.guard_store("S08", keyfile)
     try:
         key = keyfile.read_text(encoding="utf-8").strip()
     except OSError:
@@ -359,6 +360,7 @@ def check_key(client_factory=None) -> tuple[bool, str]:
 def remove_key() -> bool:
     """Remove the stored Anthropic key (root); False when there was none."""
     dest = config.paths().etc / KEY_FILE
+    datastore_mode.guard_store("S08", dest)
     try:
         dest.unlink()
         return True
@@ -368,6 +370,7 @@ def remove_key() -> bool:
 
 def write_key(key: str) -> Path:
     dest = config.paths().etc / KEY_FILE
+    datastore_mode.guard_store("S08", dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".tmp")
     data = (key.strip() + "\n").encode("utf-8")
@@ -388,6 +391,7 @@ def write_key(key: str) -> Path:
                 except (LookupError, OSError):
                     pass
         config.grant_web_read(tmp)
+        datastore_mode.guard_store("S08", dest)
         os.replace(tmp, dest)
     except BaseException:
         if tmp.exists():
