@@ -447,3 +447,112 @@ def test_health_snapshot_reports_drill_refusal_separately_from_outage(mode, monk
     recovered = probes._collect_health_snapshot()
     assert recovered.get("drill_refusal") is None and recovered["last_drill"] is None
     assert health._row_from_snapshot(recovered)["state"] == "ok"
+
+
+
+@posix_only
+@pytest.mark.parametrize("head", ["absent", "stale"])
+def test_multiple_entries_recover_the_tail_in_chain_order(mode, monkeypatch, head):
+    mode(dm.ENTERPRISE_PG)
+    directory = spool.spool_dir("service")
+    anchor = directory / spool.HEAD_FILENAME
+    ids = []
+    for hour in (3, 2, 1):  # Filename order is the reverse of the chain.
+        ids.append(spool.spool_event(kind="hub.started", severity="info", subject={"type": "hub"},
+                                     actor={"type": "hub"}, at=datetime(2026, 1, 1, hour, tzinfo=timezone.utc)))
+        if len(ids) == 1:
+            first_head = anchor.read_bytes()
+    _, tail = spool._read_chain_head(directory)
+    if head == "absent":
+        anchor.unlink()
+    else:
+        anchor.write_bytes(first_head)
+
+    recorded = _connect(monkeypatch, None)
+    monkeypatch.setattr(spool, "_emit_spool_broken", lambda *a, **kw: pytest.fail(kw["reason"]))
+    assert spool.drain() == (3, 0)
+    assert recorded == ids
+    assert spool._read_chain_head(directory) == (tail, tail)
+    assert spool.drain() == (0, 0)
+    ids.append(_buffer("service"))
+    assert spool.drain() == (1, 0)
+    assert recorded == ids
+
+
+@posix_only
+@pytest.mark.parametrize("damage", ["corrupt", "missing"])
+def test_mode_change_after_broken_event_preserves_file_and_anchor(mode, monkeypatch, damage):
+    mode(dm.ENTERPRISE_PG)
+    _buffer("service")
+    directory = spool.spool_dir("service")
+    path = directory / spool._list_spool_files(directory)[0]
+    if damage == "corrupt":
+        path.write_bytes(b"<bad")
+    else:
+        path.unlink()
+    before = _snapshot(directory)
+    _connect(monkeypatch, None)
+    emitted = []
+    emit = spool._emit_spool_broken
+
+    def append(tx, **fields):
+        assert tx.cur.verified and fields["kind"] == "audit.spool_broken"
+        emitted.append(fields["data"]["reason"])
+        return 1
+
+    def transition(*args, **kw):
+        target = emit(*args, **kw)
+        mode(dm.MIGRATING)
+        return target
+
+    monkeypatch.setattr(events, "append_via_api", append)
+    monkeypatch.setattr(spool, "_emit_spool_broken", transition)
+    with pytest.raises(dm.DatastoreRefused) as exc:
+        spool.drain()
+    assert exc.value.reason == "migrating"
+    assert len(emitted) == 1 and emitted[0].startswith("corrupt_xml:" if damage == "corrupt" else "tail_missing")
+    assert _snapshot(directory) == before
+
+
+@posix_only
+def test_archive_status_refuses_a_sealed_last_drill_cache(mode, monkeypatch, tmp_path):
+    from spoolwarden import backup_io
+
+    mode(dm.LEGACY_SPLIT)
+    dm.seal_path(drill._last_drill_path()).write_text("cutover", encoding="utf-8")
+    monkeypatch.setattr(drill.restore, "read_dump_manifest", lambda _: SimpleNamespace(sha256="expected"))
+    with pytest.raises(dm.DatastoreRefused) as exc:
+        backup_io.enterprise_archive_status(tmp_path / "manifest.xml", "expected")
+    assert exc.value.reason == "sealed_source" and "E13a" in exc.value.detail
+
+
+@posix_only
+@pytest.mark.parametrize("metric", ["disk", "bloat"])
+def test_ops_note_refusal_after_connected_probe_is_not_a_missing_metric(mode, monkeypatch, health_probes, metric):
+    from spoolwarden.enterprise.store.repos import ops
+
+    mode(dm.LEGACY_SPLIT)
+    seen = []
+
+    def connected():
+        assert dm.read_mode().mode == dm.LEGACY_SPLIT
+        info = {"connected": True, "disk_percent": 5, "bloat_percent": 2}
+        del info[metric + "_percent"]
+        return info
+
+    def read_note(tx, name):
+        seen.append(name)
+        mode(dm.MIGRATING)
+        dm.guard_store(dm.GUARD_GENERIC, backend="postgresql")
+        pytest.fail("note read permitted during migration")
+
+    reader = SimpleNamespace(task=lambda task: nullcontext())
+    monkeypatch.setattr(store, "get", lambda _: SimpleNamespace(health=connected, read=reader))
+    monkeypatch.setattr(ops, "note_get", read_note)
+    monkeypatch.setattr(health_probes, "_note_unreachable", lambda: pytest.fail("refusal counted as outage"))
+    snap = health_probes._collect_health_snapshot()
+    assert seen == [f"db_{metric}_percent"]
+    assert not snap["connected"] and snap["unreachable_since"] is None
+    assert snap["store_refusal"]["reason"] == "migrating"
+    row = health._row_from_snapshot(snap)
+    assert row["state"] == "fail" and row["fix"] == dm.ACTIONS["migrating"]

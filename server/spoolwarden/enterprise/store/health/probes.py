@@ -187,6 +187,8 @@ def _read_ops_note_float(store: Any, name: str) -> float | None:
             row = ops_repo.note_get(tx, name)
         if row is not None:
             return float(row[1])
+    except datastore_mode.DatastoreRefused:
+        raise  # The mode may have changed since the successful health check.
     except Exception:  # noqa: BLE001
         return None
     return None

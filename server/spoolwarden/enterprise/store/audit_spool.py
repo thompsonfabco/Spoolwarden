@@ -158,7 +158,7 @@ def guard_spool_buffer(code: str, path: Path | str) -> dm.ModeState:
     state = dm.read_mode()
     if not state.ok or state.mode not in (dm.HOME, dm.LEGACY_SPLIT, dm.ENTERPRISE_PG):
         raise state.refusal()
-    if dm.is_sealed(path):
+    if dm.is_sealed(Path(os.path.abspath(path))):
         raise dm.DatastoreRefused("sealed_source", code, mode=state.mode)
     return state
 
@@ -350,7 +350,8 @@ def _list_spool_files(directory: Path) -> list[str]:
     return sorted(n for n in names if _SPOOL_FILE_RE.match(n))
 
 
-def _in_chain_order(directory: Path, files: list[str], start: str) -> list[str]:
+def _chain_snapshot(directory: Path, files: list[str], start: str,
+                    recorded_tail: str | None) -> tuple[list[str], str | None]:
     """`files` in the order the chain was linked, from the entry whose `prev-hash` is `start`. A file name carries the
     event's own time, taken before the lock, so two writers can link in the other order than their names sort; the drain
     must follow the links. Files the walk does not reach (after a gap) follow piece by piece: each piece starts at a
@@ -388,7 +389,16 @@ def _in_chain_order(directory: Path, files: list[str], start: str) -> list[str]:
         ordered.append(name)
         seen.add(name)
         walk(hash_of[name])
-    return ordered + [n for n in files if n not in seen]
+    # Reconstruct a missing tail before the first retirement, so an interrupted drain never
+    # leaves an intermediate entry as the tail. Advance a saved tail only along its actual
+    # successors: an absent final file must still trigger the missing-tail alarm.
+    ordered.extend(n for n in files if n not in seen)
+    tail = recorded_tail
+    for name in ordered:
+        digest = hash_of.get(name)
+        if digest and _HEX64_RE.fullmatch(digest) and (recorded_tail is None or prev_of[name] == tail):
+            tail = digest
+    return ordered, tail
 
 
 def _read_chain_head(directory: Path) -> tuple[str, str | None]:
@@ -498,17 +508,6 @@ def _parse_spool_xml(raw: bytes) -> dict[str, Any]:
     }
 
 
-def _last_existing_hash(directory: Path, files: list[str]) -> str | None:
-    if not files:
-        return None
-    try:
-        parsed = _parse_spool_xml(_read_file_bytes(directory / files[-1]))
-        h = parsed["hash"]
-        return h if _HEX64_RE.match(h) else None
-    except Exception:  # noqa: BLE001
-        return None
-
-
 def spool_event(
     *,
     kind: str,
@@ -554,11 +553,10 @@ def spool_event(
     directory = spool_dir(source)
     with _buffer_lock(directory):
         last_drained, last_spooled = _read_chain_head(directory)
-        files = _list_spool_files(directory)
-        if last_spooled is not None:
-            prev_hash = last_spooled
-        else:
-            prev_hash = _last_existing_hash(directory, _in_chain_order(directory, files, last_drained)) or last_drained
+        # A nested diagnostic may precede the drain's first opportunity to repair a stale head.
+        if last_spooled is None or getattr(_drain_context, "directory", None) == directory:
+            _, last_spooled = _chain_snapshot(directory, _list_spool_files(directory), last_drained, last_spooled)
+        prev_hash = last_spooled or last_drained
 
         payload = _spool_payload(
             spool_id=sid_str,
@@ -793,8 +791,8 @@ def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
     broken_count = 0
 
     with _drain_lock(directory):
-        last_drained, last_spooled = _read_chain_head(directory)
-        files = _in_chain_order(directory, _list_spool_files(directory), last_drained)
+        last_drained, recorded_tail = _read_chain_head(directory)
+        files, last_spooled = _chain_snapshot(directory, _list_spool_files(directory), last_drained, recorded_tail)
         tail_missing_only = not files and last_spooled is not None and last_spooled != last_drained
         if not files and not tail_missing_only:
             return (0, 0)
@@ -914,6 +912,8 @@ def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
             # A diagnostic added while connecting belongs to the next drain. Preserve its
             # tail when advancing our anchor, without mistaking it for a missing file.
             _, current_tail = _read_chain_head(directory)
+            if current_tail == recorded_tail:
+                current_tail = last_spooled
             if _HEX64_RE.fullmatch(ev["hash"]):
                 _write_chain_head(directory, last_drained_hash=expected_prev,
                                   last_spooled_hash=current_tail or ev["hash"], target=target,
@@ -947,7 +947,7 @@ def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
                 directory,
                 target=target,
                 last_drained_hash=last_spooled,
-                last_spooled_hash=current_tail or last_spooled,
+                last_spooled_hash=last_spooled if current_tail == recorded_tail else current_tail or last_spooled,
             )
 
     return (drained_count, broken_count)
