@@ -124,6 +124,8 @@ def _reap_one(upload_id, quarantine, objects, *, locked: bool = False):
             outcome = uploads.reap(tx, upload_id, path.exists())
             if not outcome:
                 return
+            guard_store("O41a", quarantine, backend="file")
+            guard_store("O40", objects, backend="file")
             if outcome[1]:
                 obj = objects / outcome[1]
                 try:
@@ -147,8 +149,8 @@ def _sweep(quarantine, objects):
         if _scan_path != quarantine and _scan_iter is not None:
             _scan_iter.close()
             _scan_iter = None
+        guard_store("O41a", quarantine, backend="file")
         if _scan_iter is None:
-            guard_store("O41a", quarantine, backend="file")
             _scan_path = quarantine
             _scan_iter = os.scandir(quarantine)
         for _ in range(12):
@@ -292,6 +294,7 @@ def _inspection_slot(stream, quarantine):
     slot = None
     try:
         for index in range(4):
+            guard_store("O41a", quarantine, backend="file")
             fd = os.open(quarantine / f".parser-slot-{index}", os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR, 0o600)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -362,6 +365,8 @@ def finalize(proof, upload_id):
                 previous_inner = _ready(_locked(tx, upload_id), upload_id)
                 if previous_inner:
                     return previous_inner
+                guard_store("O41a", quarantine, backend="file")
+                guard_store("O40", objects, backend="file")
                 if not os.path.samestat(info, path.lstat()):
                     raise UploadError(503, "storage_unavailable")
                 if manifest is not None:

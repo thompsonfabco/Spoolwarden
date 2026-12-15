@@ -76,8 +76,10 @@ def _release_lease(command_id, lease_gen, worker_id):
         log.warning("failed to release dispatch lease")
 
 
-def _execute_port_io(port, attempt_id, operation, review, pre_send_check):
+def _execute_port_io(port, attempt_id, operation, review, pre_send_check, *, artifact_stream=None):
     if operation == "stage":
+        if artifact_stream is not None:
+            return port.stage(attempt_id, artifact_stream, review=review, pre_send_check=pre_send_check)
         with _open_artifact(review.artifact_digest, review.byte_count) as stream:
             return port.stage(attempt_id, stream, review=review, pre_send_check=pre_send_check)
     if operation == "start":
@@ -159,8 +161,16 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
 
             observed_config_digest = preflight["configuration_digest"]
 
+            artifact_stream = None
             if operation == "stage":
-                guard_store("O40", config.paths().state / "production" / "artifacts", backend="file")
+                try:
+                    artifact_stream = stack.enter_context(
+                        _open_artifact(review.artifact_digest, review.byte_count)
+                    )
+                except ports.PreSendAborted as exc:
+                    _release_lease(command_id, lease_gen, worker_id)
+                    outcome_recorded = True
+                    return {"outcome": "pre_send_aborted", "reason_code": str(exc) or "approved_artifact_unavailable"}
 
             with store.get("service").write.task(_TASK_DISPATCH) as tx:
                 admitted = production_dispatch.admit_send(
@@ -178,8 +188,12 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
                 outcome_recorded = True
                 return admitted
             admitted_send = True
+            io_started = False
 
             def _pre_send_check():
+                nonlocal io_started
+                if operation == "stage":
+                    guard_store("O40", config.paths().state / "production" / "artifacts", backend="file")
                 try:
                     service.require_capability("manual_execution", during_drain=during_drain)
                     if _read_epoch() != epoch:
@@ -224,9 +238,17 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
                         raise ports.PreSendAborted(str(exc) or "external_exclusion_unqualified") from None
                 if pre_send_hook is not None:
                     pre_send_hook()
+                io_started = True
 
             try:
-                port_result = _execute_port_io(port, attempt_id, operation, review, _pre_send_check)
+                port_result = _execute_port_io(
+                    port,
+                    attempt_id,
+                    operation,
+                    review,
+                    _pre_send_check,
+                    artifact_stream=artifact_stream,
+                )
                 if operation == "stage":
                     outcome_state = "confirmed"
                     detail = {"stage": port_result}
@@ -240,7 +262,16 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
                     http.client.HTTPException, moonraker.MoonrakerError) as exc:
                 outcome_state = "uncertain"
                 detail = {"reason": str(exc)}
-            except DatastoreRefused:
+            except DatastoreRefused as exc:
+                post_admit_state = "uncertain" if io_started else "rejected"
+                try:
+                    with store.get("service").write.task(_TASK_DISPATCH) as tx:
+                        production_dispatch.record_outcome(
+                            tx, command_id, lease_gen, worker_id, post_admit_state, {"reason": str(exc)}
+                        )
+                    outcome_recorded = True
+                except store.StoreError:
+                    log.warning("failed to record dispatch refusal outcome")
                 raise
             except Exception as exc:
                 outcome_state = "uncertain"

@@ -3,7 +3,7 @@ datastore_mode; refused modes create nothing and propagate DatastoreRefused thro
 from __future__ import annotations
 
 import asyncio
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -18,6 +18,7 @@ from spoolwarden.api import middleware
 from spoolwarden.plugins.print_management import (
     artifact_store,
     dispatch,
+    dispatch_ports,
     private_api,
     service,
     upload_api,
@@ -333,11 +334,16 @@ def test_dispatch_open_artifact_and_execute_command_do_not_become_uncertain(rec,
     }
     admit_calls = []
     recorded_outcomes = []
+    released_leases = []
     monkeypatch.setattr(dispatch, "_read_epoch", lambda: 1)
     monkeypatch.setattr(dispatch.service, "require_capability", lambda *_a, **_kw: None)
     monkeypatch.setattr(dispatch.control_gate, "acquire_printer", lambda *_a, **_kw: nullcontext())
     monkeypatch.setattr(dispatch.production_dispatch, "claim", lambda *_a, **_kw: claim)
-    monkeypatch.setattr(dispatch.production_dispatch, "release_lease", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        dispatch.production_dispatch,
+        "release_lease",
+        lambda _tx, cid, gen, wid: released_leases.append((cid, gen, wid)),
+    )
     monkeypatch.setattr(
         dispatch.production_dispatch,
         "admit_send",
@@ -361,16 +367,23 @@ def test_dispatch_open_artifact_and_execute_command_do_not_become_uncertain(rec,
     assert exc_cmd.value.reason == "cutover_row" and "O40" in exc_cmd.value.detail
     assert admit_calls == []
     assert recorded_outcomes == []
+    assert len(released_leases) == 1
 
     rec(dm.HOME)
     quarantine, objects = artifact_store._directories()
+    payload = b"gcode"
+    real_digest = hashlib.sha256(payload).hexdigest()
+    claim["artifact_digest"] = real_digest
+    artifacts_dir = config.paths().state / "production" / "artifacts"
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    (artifacts_dir / real_digest).write_bytes(payload)
     fake_port_refuse = SimpleNamespace(
         inspect_preflight=lambda *_a, **_kw: {"configuration_digest": "b" * 64},
         stage=lambda *_a, **_kw: None,
     )
     printers_refuse = SimpleNamespace(production_dispatch_port=lambda _pid: fake_port_refuse)
     dm.seal_path(objects).write_text("c1", encoding="utf-8")
-    # Bypass pre-admit guard only to prove the post-admit except block re-raises DatastoreRefused instead of "uncertain".
+    # Bypass pre-admit guard only to prove the post-admit except block re-raises DatastoreRefused and records pre-I/O rejection.
     monkeypatch.setattr(dispatch, "guard_store", lambda *_a, **_kw: None)
     monkeypatch.setattr(
         dispatch,
@@ -380,7 +393,7 @@ def test_dispatch_open_artifact_and_execute_command_do_not_become_uncertain(rec,
     with pytest.raises(dm.DatastoreRefused) as exc_post:
         dispatch.execute_command(printers_refuse, uuid.uuid4(), worker_id="w1")
     assert exc_post.value.reason == "sealed_source"
-    assert recorded_outcomes == []
+    assert recorded_outcomes == ["rejected"]
     assert quarantine.is_dir()
 
 
@@ -448,3 +461,238 @@ def test_artifact_append_cancel_and_create_reserve_refuse(rec, monkeypatch):
         artifact_store.create(("tok", 1), size=10, sha256="a" * 64, filename="part.gcode")
     assert exc_res.value.reason == "sealed_source" and "O41a" in exc_res.value.detail
     assert reserve_calls == []
+
+
+@posix_only
+def test_reap_one_mid_wait_seal_preserves_object_and_quarantine(rec, monkeypatch):
+    rec(dm.HOME)
+    quarantine, objects = artifact_store._directories()
+    uid = uuid.uuid4()
+    scratch = quarantine / str(uid)
+    scratch.write_bytes(b"gcode")
+    digest = hashlib.sha256(b"gcode").hexdigest()
+    obj = objects / digest
+    os.link(scratch, obj)
+
+    monkeypatch.setattr(
+        artifact_store.store,
+        "get",
+        lambda *_a, **_kw: SimpleNamespace(write=SimpleNamespace(task=lambda *_a2, **_kw2: nullcontext(None))),
+    )
+    monkeypatch.setattr(artifact_store.uploads, "reap", lambda *_a, **_kw: (True, digest, False))
+
+    @contextmanager
+    def seal_on_enter(_state_dir):
+        dm.seal_path(objects).write_text("c1", encoding="utf-8")
+        yield
+
+    monkeypatch.setattr(artifact_store.artifact_snapshot, "snapshot_lock", seal_on_enter)
+    with pytest.raises(dm.DatastoreRefused) as exc_obj:
+        artifact_store._reap_one(uid, quarantine, objects)
+    assert exc_obj.value.reason == "sealed_source" and "O40" in exc_obj.value.detail
+    assert obj.exists() and scratch.exists()
+
+    dm.seal_path(objects).unlink()
+
+    @contextmanager
+    def seal_quarantine_on_enter(_state_dir):
+        dm.seal_path(quarantine).write_text("c1", encoding="utf-8")
+        yield
+
+    monkeypatch.setattr(artifact_store.artifact_snapshot, "snapshot_lock", seal_quarantine_on_enter)
+    with pytest.raises(dm.DatastoreRefused) as exc_q:
+        artifact_store._reap_one(uid, quarantine, objects)
+    assert exc_q.value.reason == "sealed_source" and "O41a" in exc_q.value.detail
+    assert obj.exists() and scratch.exists()
+
+
+@posix_only
+def test_sweep_cached_iterator_and_inspection_slot_seal(rec, monkeypatch):
+    rec(dm.HOME)
+    quarantine, objects = artifact_store._directories()
+    for index in range(15):
+        (quarantine / f"note-{index}").write_text("x", encoding="utf-8")
+
+    monkeypatch.setattr(
+        artifact_store.store,
+        "get",
+        lambda *_a, **_kw: SimpleNamespace(write=SimpleNamespace(task=lambda *_a2, **_kw2: nullcontext(None))),
+    )
+    monkeypatch.setattr(artifact_store.uploads, "expired", lambda *_a, **_kw: [])
+    monkeypatch.setattr(artifact_store, "_reap_one", lambda *_a, **_kw: None)
+
+    artifact_store._scan_path = None
+    artifact_store._scan_iter = None
+    try:
+        artifact_store._sweep(quarantine, objects)
+        assert artifact_store._scan_iter is not None
+        dm.seal_path(quarantine).write_text("c1", encoding="utf-8")
+        with pytest.raises(dm.DatastoreRefused) as exc_sweep:
+            artifact_store._sweep(quarantine, objects)
+        assert exc_sweep.value.reason == "sealed_source" and "O41a" in exc_sweep.value.detail
+    finally:
+        if artifact_store._scan_iter is not None:
+            artifact_store._scan_iter.close()
+            artifact_store._scan_iter = None
+        artifact_store._scan_path = None
+
+    scratch = quarantine / str(uuid.uuid4())
+    scratch.write_bytes(b"gcode")
+    with scratch.open("rb") as stream:
+        with pytest.raises(dm.DatastoreRefused) as exc_slot:
+            with artifact_store._inspection_slot(stream, quarantine):
+                pass
+        assert exc_slot.value.reason == "sealed_source" and "O41a" in exc_slot.value.detail
+    assert not (quarantine / ".parser-slot-0").exists()
+
+
+@posix_only
+def test_finalize_post_inspection_post_lock_seal_retries_and_rejected(rec, monkeypatch):
+    rec(dm.HOME)
+    quarantine, objects = artifact_store._directories()
+    uid = uuid.uuid4()
+    scratch = quarantine / str(uid)
+    scratch.write_bytes(b"gcode")
+    digest = hashlib.sha256(b"gcode").hexdigest()
+    row = {"state": "open", "byte_length": 5, "digest": digest, "filename": "part.gcode", "received": 5}
+
+    monkeypatch.setattr(artifact_store.uploads, "guard", lambda *_a, **_kw: True)
+    monkeypatch.setattr(artifact_store.uploads, "locked", lambda *_a, **_kw: row)
+    monkeypatch.setattr(artifact_store, "_ready", lambda *_a, **_kw: None)
+    monkeypatch.setattr(artifact_store.artifact_parser, "inspect_file", lambda *_a, **_kw: {"ok": True})
+
+    def write_tx_with_retry(_proof, cb):
+        if cb.__name__ == "_begin":
+            return (None, row, quarantine, objects, scratch)
+        if cb.__name__ == "_publish_tx":
+            cb(None)
+            return cb(None)
+        return cb(None)
+
+    @contextmanager
+    def seal_objects_on_lock(_state_dir):
+        dm.seal_path(objects).write_text("c1", encoding="utf-8")
+        yield
+
+    monkeypatch.setattr(artifact_store, "_write_tx", write_tx_with_retry)
+    monkeypatch.setattr(artifact_store.artifact_snapshot, "snapshot_lock", seal_objects_on_lock)
+    with pytest.raises(dm.DatastoreRefused) as exc_pub:
+        artifact_store.finalize(("tok", 1), uid)
+    assert exc_pub.value.reason == "sealed_source" and "O40" in exc_pub.value.detail
+    assert not (objects / digest).exists()
+
+    dm.seal_path(objects).unlink()
+
+    def reject_inspect(*_a, **_kw):
+        raise ValueError("bad gcode")
+
+    @contextmanager
+    def seal_quarantine_on_lock(_state_dir):
+        dm.seal_path(quarantine).write_text("c1", encoding="utf-8")
+        yield
+
+    monkeypatch.setattr(artifact_store.artifact_parser, "inspect_file", reject_inspect)
+    monkeypatch.setattr(artifact_store.artifact_snapshot, "snapshot_lock", seal_quarantine_on_lock)
+    with pytest.raises(dm.DatastoreRefused) as exc_rej:
+        artifact_store.finalize(("tok", 1), uid)
+    assert exc_rej.value.reason == "sealed_source" and "O41a" in exc_rej.value.detail
+    assert scratch.exists()
+
+
+@posix_only
+def test_dispatch_execute_command_full_lease_lifecycle(rec, monkeypatch):
+    rec(dm.HOME)
+    payload = b"gcode"
+    digest = hashlib.sha256(payload).hexdigest()
+    artifacts_dir = config.paths().state / "production" / "artifacts"
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    (artifacts_dir / digest).write_bytes(payload)
+
+    claim = {
+        "outcome": "claimed",
+        "printer_id": "p1",
+        "attempt_id": str(uuid.uuid4()),
+        "action": "stage",
+        "lease_generation": 1,
+        "artifact_digest": digest,
+        "byte_count": len(payload),
+        "configuration_digest": "b" * 64,
+        "configuration_revision": 1,
+    }
+    admit_calls = []
+    released_leases = []
+    recorded_outcomes = []
+
+    monkeypatch.setattr(dispatch, "_read_epoch", lambda: 1)
+    monkeypatch.setattr(dispatch.service, "require_capability", lambda *_a, **_kw: None)
+    monkeypatch.setattr(dispatch.control_gate, "acquire_printer", lambda *_a, **_kw: nullcontext())
+    monkeypatch.setattr(dispatch.production_dispatch, "claim", lambda *_a, **_kw: claim)
+    monkeypatch.setattr(
+        dispatch.production_dispatch,
+        "release_lease",
+        lambda _tx, cid, gen, wid: released_leases.append((cid, gen, wid)),
+    )
+    monkeypatch.setattr(
+        dispatch.production_dispatch,
+        "admit_send",
+        lambda *_a, **_kw: admit_calls.append(1) or {"outcome": "admitted"},
+    )
+    monkeypatch.setattr(
+        dispatch.production_dispatch,
+        "record_outcome",
+        lambda _tx, _cid, _gen, _wid, state, detail: recorded_outcomes.append((state, detail)) or {"outcome": state},
+    )
+    monkeypatch.setattr(
+        dispatch.store,
+        "get",
+        lambda *_a, **_kw: SimpleNamespace(write=SimpleNamespace(task=lambda *_a2, **_kw2: nullcontext(None))),
+    )
+
+    # 1. Pre-admit seal: lease is released, admit_send is never called, no outcome recorded.
+    dm.seal_path(artifacts_dir).write_text("c1", encoding="utf-8")
+    port_pre = SimpleNamespace(inspect_preflight=lambda *_a, **_kw: {"configuration_digest": "b" * 64})
+    printers_pre = SimpleNamespace(production_dispatch_port=lambda _pid: port_pre)
+    with pytest.raises(dm.DatastoreRefused) as exc_pre:
+        dispatch.execute_command(printers_pre, uuid.uuid4(), worker_id="w1")
+    assert exc_pre.value.reason == "sealed_source" and "O40" in exc_pre.value.detail
+    assert len(released_leases) == 1
+    assert admit_calls == []
+    assert recorded_outcomes == []
+
+    # 2. Post-admit, pre-I/O seal: proven pre-I/O rejection recorded ("rejected", not "uncertain"), no leaked lease.
+    dm.seal_path(artifacts_dir).unlink()
+    released_leases.clear()
+
+    def stage_pre_io_seal(_attempt_id, _stream, *, review, pre_send_check):
+        dm.seal_path(artifacts_dir).write_text("c1", encoding="utf-8")
+        pre_send_check()
+        return {"ok": True}
+
+    port_mid = SimpleNamespace(
+        inspect_preflight=lambda *_a, **_kw: {"configuration_digest": "b" * 64},
+        stage=stage_pre_io_seal,
+    )
+    printers_mid = SimpleNamespace(production_dispatch_port=lambda _pid: port_mid)
+    with pytest.raises(dm.DatastoreRefused) as exc_mid:
+        dispatch.execute_command(printers_mid, uuid.uuid4(), worker_id="w1")
+    assert exc_mid.value.reason == "sealed_source" and "O40" in exc_mid.value.detail
+    assert len(admit_calls) == 1
+    assert released_leases == []
+    assert [state for state, _detail in recorded_outcomes] == ["rejected"]
+
+    # 3. Real post-I/O error after pre_send_check passes: "uncertain" is preserved.
+    dm.seal_path(artifacts_dir).unlink()
+    recorded_outcomes.clear()
+
+    def stage_post_io_error(_attempt_id, _stream, *, review, pre_send_check):
+        pre_send_check()
+        raise dispatch_ports.UncertainReceipt("lost ack")
+
+    port_post = SimpleNamespace(
+        inspect_preflight=lambda *_a, **_kw: {"configuration_digest": "b" * 64},
+        stage=stage_post_io_error,
+    )
+    printers_post = SimpleNamespace(production_dispatch_port=lambda _pid: port_post)
+    res_post = dispatch.execute_command(printers_post, uuid.uuid4(), worker_id="w1")
+    assert res_post["outcome"] == "uncertain"
+    assert [state for state, _detail in recorded_outcomes] == ["uncertain"]
