@@ -823,6 +823,9 @@ class EnterpriseRouteCtx:
         if state == "REFUSED":
             status = int(outcome.http_status or 401)
             code = outcome.error_code or ("ent_db_unavailable" if status == 503 else "invalid_credentials")
+            if status == 503 and getattr(outcome, "datastore_refusal", None):
+                from ...setup_page.auth_gate import _helper_refusal_json
+                return _helper_refusal_json(outcome.datastore_refusal)
             if status == 503 or code == "ent_db_unavailable":
                 return JSONResponse(
                     {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_text()},

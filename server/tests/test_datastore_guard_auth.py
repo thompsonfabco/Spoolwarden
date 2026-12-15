@@ -465,6 +465,110 @@ def test_approval_preserves_the_hub_refusal_and_its_action():
     assert _approval_error_key(unavailable) == "ent_db_unavailable_banner"
 
 
+@pytest.mark.parametrize("code", [dm.REFUSAL_CODE, "ent_db_unavailable"])
+def test_approver_outage_releases_the_login_attempt(tmp_path, monkeypatch, code):
+    import html
+    import io
+    import json
+    import time
+    from functools import partial
+    from types import SimpleNamespace
+    from urllib.error import HTTPError
+
+    pytest.importorskip("mcp")
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from spoolwarden.web import app, auth
+
+    store = auth.Store(tmp_path / "oauth.json")
+    store.pending["r1"] = {"t": time.time(), "client_name": "Connector", "client_id": "cid"}
+    lockout = auth.Lockout()
+    origin = "https://kit.example"
+    kit = SimpleNamespace(base=origin, _token=lambda: "web", _ctx=lambda: None)
+    calls = []
+
+    def hub(req, timeout, ctx):
+        calls.append(req.selector)
+        if req.selector == "/api/auth/approver":
+            body = {"error": code}
+            if code == dm.REFUSAL_CODE:
+                body.update(dm.refusal_fields(dm.DatastoreRefused("migrating", mode=dm.MIGRATING)))
+            raise HTTPError(req.full_url, 503, "paused", {}, io.BytesIO(json.dumps(body).encode()))
+        return {"/api/auth/login": {"token": "session"}, "/api/auth/me": {"user": {"id": "admin"}},
+                "/api/auth/logout": {}}[req.selector]
+
+    monkeypatch.setattr(app.slots, "_http_json", hub)
+    monkeypatch.setattr(app, "_approval_session_status", lambda token: (True, False, "admin"))
+    monkeypatch.setattr(auth, "check_passphrase", lambda *a: True)
+    routes = auth.login_routes(store, origin, tmp_path / "unused", lockout=lockout, admin_required=lambda: True,
+                               admin_check=partial(app.hub_admin_approval, lambda: kit))
+    client = TestClient(Starlette(routes=routes), client=("127.0.0.1", 50000))
+    reply = client.post("/login", headers={"Origin": origin}, data={
+        "req": "r1", "passphrase": "unused", "admin_username": "admin", "admin_password": "test"})
+    assert calls == ["/api/auth/login", "/api/auth/me", "/api/auth/approver", "/api/auth/logout"]
+    assert reply.status_code == 503 and not lockout.fails
+    assert "r1" in store.pending and not store.d["codes"]
+    if code == dm.REFUSAL_CODE:
+        text = html.unescape(reply.text)
+        assert dm.REASONS["migrating"] in text and dm.ACTIONS["migrating"] in text
+
+
+@posix_only
+def test_helper_mode_refusal_survives_setup_and_hub_signin(rec, monkeypatch):
+    import json
+    from starlette.requests import Request
+    from spoolwarden.api import routes_enterprise
+    from spoolwarden.enterprise.auth import helper_client
+    from spoolwarden.setup_console.enterprise.context import EnterpriseRouteCtx
+    from spoolwarden.setup_page import SetupPage, auth_gate
+
+    rec(dm.MIGRATING)
+    fields = dm.refusal_fields(dm.DatastoreRefused("migrating", mode=dm.MIGRATING))
+    monkeypatch.setattr(helper_client, "_TRANSPORT", lambda req: {
+        "ok": False, "status": 503, "error": "paused", **fields})
+    with pytest.raises(helper_client.HelperRefused) as exc:
+        helper_client.call("enterprise_signin")
+    outcome = helper_client.map_refusal_to_outcome(exc.value)
+    ctx = EnterpriseRouteCtx(SetupPage(hosts=lambda: {"kit.local"}))
+    request = Request({"type": "http", "headers": []})
+    setup = [auth_gate._store_error_json(exc.value), ctx.format_hub_outcome(request, outcome)]
+    api = routes_enterprise._format_refused_outcome(outcome, exchange_shape=False, legacy_mfa=False)
+    for reply in [*setup, api]:
+        assert reply.status_code == 503 and reply.headers["cache-control"] == "no-store"
+        body = json.loads(reply.body)
+        for key in ("code", "reason", "mode", "action"):
+            assert body[key] == fields[key]
+        if reply in setup:
+            assert b"sudo spoolwarden datastore verify" in reply.body
+
+
+@posix_only
+def test_hub_approver_preserves_helper_refusal(rec, monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    from spoolwarden.api import routes_enterprise
+    from spoolwarden.enterprise.auth import helper_client
+
+    rec(dm.MIGRATING)
+    fields = dm.refusal_fields(dm.DatastoreRefused("migrating", mode=dm.MIGRATING))
+    monkeypatch.setattr(helper_client, "_TRANSPORT", lambda req: {
+        "ok": False, "status": 503, "error": "paused", **fields})
+    monkeypatch.setattr(routes_enterprise, "_device_kind", lambda *a: "web")
+    monkeypatch.setattr(routes_enterprise, "_auth_on", lambda request: True)
+
+    async def approved_device(request):
+        request.state.device = "web"
+        return await routes_enterprise.auth_approver(request)
+
+    path = "/api/auth/approver"
+    client = TestClient(Starlette(routes=[Route(path, approved_device, methods=["POST"])]))
+    reply = client.post(path, json={"user_id": "admin", "approved_at": 1, "token": "session"})
+    assert reply.status_code == 503 and reply.json()["error"] == dm.REFUSAL_CODE
+    for key in ("reason", "mode", "action"):
+        assert reply.json()[key] == fields[key]
+
+
 def _damage_settings(etc):
     from spoolwarden import config
 
@@ -490,7 +594,8 @@ def test_settings_damaged_after_start_do_not_open_intake_or_bypass_the_hub(rec, 
     client = TestClient(Starlette(routes=app.routes()), client=("127.0.0.1", 50000))
     _damage_settings(etc)
     assert tools._through_hub()
-    for path in ("/intake", "/intake/api/tag"):
+    for path in ("/intake", "/intake/api/tag", "/intake/manifest.webmanifest",
+                 "/intake/manifest-light.webmanifest", "/intake/manifest-dark.webmanifest"):
         reply = client.get(path)
         assert reply.status_code == 503 and "modules apply" in reply.text
     assert reply.json()["reason"] == "recovery_required"

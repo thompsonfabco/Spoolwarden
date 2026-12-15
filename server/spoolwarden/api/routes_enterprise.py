@@ -134,6 +134,8 @@ def _format_refused_outcome(outcome, *, exchange_shape: bool, legacy_mfa: bool) 
         code = _LEGACY_MFA_CODES.get(code, code)
         if code == "factor_not_applicable":
             status, code = 401, "mfa_not_enabled"
+    if status == 503 and getattr(outcome, "datastore_refusal", None):
+        return JSONResponse({"error": code, **outcome.datastore_refusal}, 503, headers={"Cache-Control": "no-store"})
     if status == 503 or code == "ent_db_unavailable":
         return _err(503, "ent_db_unavailable", _db_unavailable_message(), code="ent_db_unavailable")
     if code == "admins_local_only":
@@ -244,8 +246,18 @@ def _format_api_outcome(outcome, *, client_type: str = "api", exchange_shape: bo
     return _format_session_outcome(outcome, client_type=client_type, exchange_shape=exchange_shape)
 
 
+def _auth_store_response(exc: Exception) -> JSONResponse | None:
+    from ..enterprise.auth.helper_client import HelperRefused
+
+    if isinstance(exc, HelperRefused):
+        fields = exc.datastore_fields()
+        if fields is not None:
+            return JSONResponse({"error": fields["code"], **fields}, 503, headers={"Cache-Control": "no-store"})
+    return _store_error_response(exc)
+
+
 def _map_factor_exception(exc: Exception) -> JSONResponse:
-    mapped = _store_error_response(exc)
+    mapped = _auth_store_response(exc)
     if mapped is not None:
         return mapped
     if isinstance(exc, KeyError):
@@ -908,7 +920,7 @@ async def auth_approver(request: Request):
     try:
         answer = await run_in_threadpool(_check)
     except Exception as exc:  # noqa: BLE001
-        mapped = _store_error_response(exc)
+        mapped = _auth_store_response(exc)
         if mapped is not None:
             return mapped
         answer = {"approver": False}

@@ -82,6 +82,11 @@ def _is_store_unavailable(exc: BaseException) -> bool:
         return False
 
 
+def _helper_refusal_json(fields: dict[str, str]) -> JSONResponse:
+    return JSONResponse({"error": fields["code"], **fields, "message": fields["message"] + _root_recovery_hint()},
+                        503, headers={"Cache-Control": "no-store"})
+
+
 def _store_error_json(exc: BaseException) -> JSONResponse | None:
     from .. import datastore_mode
     refused = datastore_mode.refusal_from(exc)     # a database mode refusal: 503 with its reason (A12-4)
@@ -120,6 +125,9 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
         )
     if HelperRefused and isinstance(exc, HelperRefused):
         if exc.status == 503:
+            fields = exc.datastore_fields()
+            if fields is not None:
+                return _helper_refusal_json(fields)
             code = exc.code or "ent_db_unavailable"
             msg = _db_unavailable_banner() if code == "ent_db_unavailable" else (exc.error or "service unavailable")
             return JSONResponse({"error": code, "code": code, "message": msg}, 503, headers={"Cache-Control": "no-store"})

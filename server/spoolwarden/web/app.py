@@ -178,6 +178,11 @@ def _ask_approver(kit_factory, body: dict) -> dict | None:
                                                          "Authorization": f"Bearer {kit._token()}"})
     try:
         r = slots._http_json(req, 5, kit._ctx())
+    except urllib.error.HTTPError as exc:
+        # Approval must release the lockout attempt on outage. Grant rechecks still fail closed.
+        if exc.code == 503 and not body.get("recheck"):
+            raise
+        return None
     except (urllib.error.URLError, OSError, ValueError):
         return None
     return r if isinstance(r, dict) and r.get("approver") is True else None
@@ -208,7 +213,7 @@ def _approval_error_key(exc: urllib.error.HTTPError) -> str:
 
     try:
         body = json.loads(exc.read() or b"{}")
-        refused = body.get("error") or body.get("code")
+        refused = body.get("code") or body.get("error")
     except (ValueError, AttributeError):
         refused = None
     if exc.code == 503 and refused == datastore_mode.REFUSAL_CODE:
