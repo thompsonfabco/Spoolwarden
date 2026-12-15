@@ -377,8 +377,7 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
     if not native and (backend != "spoolman" or not modules._not_a_remote_url(cfg.get("spoolman_url") or "")):
         return
     db = native_db() if native else spoolman_db()
-    if native:
-        datastore_mode.guard_store("I01", db)     # GL:11: before the store is pinned and copied
+    datastore_mode.guard_store("I01" if native else "I09", db)     # before pinning the live source
     if safe_fs.supported():
         pinned = _spoolman_pin(db, "spoolwarden-inventory") if native else _spoolman_pin(db)
         if pinned is None:
@@ -411,6 +410,7 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
 def _meta_copy(w: _Writer, scratch: Path) -> None:
     """The meta file (field definitions and settings) as an online copy, when this Hub has one."""
     meta = meta_db()
+    datastore_mode.guard_store("I02", meta)
     if safe_fs.supported():
         pinned = _spoolman_pin(meta, "spoolwarden-inventory")
         if pinned is None:
@@ -430,6 +430,7 @@ def _meta_copy(w: _Writer, scratch: Path) -> None:
 
 def _webhook_copy(w, scratch):
     path = config.paths().state / WEBHOOK_DB
+    datastore_mode.guard_store("O20", path)
     if not bio.is_file(path):
         return
     pinned = _spoolman_pin(path, "filament-kit") if safe_fs.supported() else None

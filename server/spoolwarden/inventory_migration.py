@@ -6,6 +6,7 @@ commit point (plan 2.5). Root only, called by the helper's jobs and the update m
 from __future__ import annotations
 
 from contextlib import ExitStack, closing, contextmanager
+from contextvars import ContextVar
 import dataclasses
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -1048,9 +1049,12 @@ def _flatten(db, scratch: Path, into: Path) -> None:
     so a -wal put beside the pin later is never read."""
     datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, into)     # GL:306: before the scratch copy and the flattened file
     flat = scratch / "flat.db"
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, flat)
     with closing(sqlite3.connect(flat)) as out:
         db.backup(out)
         out.execute("PRAGMA journal_mode=DELETE")
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, flat)
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, into)
     with flat.open("rb") as fin, bio.create_excl(into) as fout:
         shutil.copyfileobj(fin, fout)
 
@@ -1061,17 +1065,20 @@ def read_database_file(path: Path, scratch: Path, *, rows: bool = True, into: Pa
     for a pinned file); returns (rows, sha256), rows None when only the schema is asked for. The source is only read.
     Refuses while a writer holds it. With `into`, the file as read is also written there as one self-contained file
     (a later read needs no sidecar)."""
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, path)
     if not path.is_file():
         raise MigrationError("The Spoolman file is not there.")
     if _writer_holds(path):
         raise MigrationError("A program is writing to that Spoolman file. Stop it, or upload a copy.")
     copy = scratch / "spoolman.db"
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, copy)
     for suffix in ("", "-wal", "-shm") if sidecars else ("",):
         src = path.with_name(path.name + suffix)
         if src.is_file():
             shutil.copyfile(src, scratch / ("spoolman.db" + suffix))
     sha = _sha_file(path)
     try:
+        datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, copy)
         with closing(sqlite3.connect(f"file:{copy}?mode=ro", uri=True)) as db:
             if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                 raise MigrationError("The Spoolman file is damaged.")
@@ -1133,6 +1140,26 @@ def release_freeze() -> None:
             pass
 
 
+# The update already owns the transition lock outside both leases. Nested capture must not close its descriptor.
+_CAPTURE_LOCK = ContextVar("inventory_capture_lock", default=None)
+
+
+@contextmanager
+def capture_transition():
+    """Serialize the update and standalone managed captures with database transitions."""
+    held = _CAPTURE_LOCK.get()
+    if datastore_mode.windows() or (held is not None and held.fd >= 0):
+        yield
+        return
+    with datastore_mode.transition_lock() as lock:
+        token = _CAPTURE_LOCK.set(lock)
+        try:
+            yield
+        finally:
+            _CAPTURE_LOCK.reset(token)
+
+
+@capture_transition()
 def _capture_managed() -> Snapshot:
     cfg = config.load()
     if not eligible(cfg) or not SOURCE_MARKER.is_file():
@@ -1140,6 +1167,7 @@ def _capture_managed() -> Snapshot:
     if _systemctl("is-enabled", SOURCE_UNIT) != "enabled":
         raise MigrationError("The managed Spoolman service must be enabled for automatic recovery.")
     source = backup.spoolman_db()
+    datastore_mode.guard_store("I09", source)
     pin = _spoolman_pin(source)
     if pin is None or not stat.S_ISREG(pin.st_mode):
         raise MigrationError("The managed Spoolman SQLite file is unavailable.")
@@ -1150,12 +1178,15 @@ def _capture_managed() -> Snapshot:
     if klipper:
         work_admission.refresh(klipper)
         work_admission.check_idle(klipper)
+    # Admission and the API read can wait. Owning the lock does not authorize a migrating or sealed source.
+    datastore_mode.guard_store("I09", source)
     gate = sqlite3.connect(source.as_uri() + "?mode=rw", uri=True, timeout=5)
     _FREEZE.append(gate)
     try:
         # A reserved SQLite lock blocks every writer, including direct LAN/API clients.
         # The existing API and online backup can still read the frozen committed state.
         gate.execute("BEGIN IMMEDIATE")
+        datastore_mode.guard_store("I09", source)
         if not os.path.samestat(pin, source.stat(follow_symlinks=False)):
             raise MigrationError("The Spoolman SQLite file changed before migration.")
         pid = _source_pid()
@@ -1164,12 +1195,13 @@ def _capture_managed() -> Snapshot:
         if _source_pid() != pid:
             raise MigrationError("Spoolman restarted during the inventory capture.")
         _owns_source(pid, pin)
+        datastore_mode.guard_store("I09", source)
+        return Snapshot([_strip(r) for r in data["vendors"]], [_strip(r) for r in data["filaments"]],
+                        [_strip(r) for r in data["spools"]], fields, _plain_settings(settings),
+                        SourceIdentity("managed", SOURCE_URL, version, None, None), None)
     except BaseException:
         release_freeze()
         raise
-    return Snapshot([_strip(r) for r in data["vendors"]], [_strip(r) for r in data["filaments"]],
-                    [_strip(r) for r in data["spools"]], fields, _plain_settings(settings),
-                    SourceIdentity("managed", SOURCE_URL, version, None, None), None)
 
 
 def capture(source: Source, answers: Answers) -> Snapshot:
@@ -1822,6 +1854,7 @@ def refresh_printers_pending() -> None:
 
 def _store_state(target: Path) -> str:
     """none (no store), empty (a v1 store without records) or records."""
+    datastore_mode.guard_store("I01", target)
     if not os.path.lexists(target):
         return "none"
     try:
@@ -1983,6 +2016,7 @@ def check_archive(path: Path, out=print) -> int:
         if m.spoolman is None:
             return _refuse_line("this is not a backup of a Hub that used Spoolman", out)
         folder = _scratch_root() / (".import-check-" + secrets.token_hex(6))
+        datastore_mode.guard_store("I14", folder)  # Admit the import stage before creating or reading scratch copies.
         folder.mkdir(mode=0o700)
         try:
             _zip, report = convert_archive(path, folder)

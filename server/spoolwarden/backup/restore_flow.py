@@ -70,7 +70,7 @@ from .policy import (
     NATIVE_MEMBER,
     write_password,
 )
-from .verifier import Item, Manifest, refusal, verify
+from .verifier import Item, Manifest, refusal, restore_database_xml, verify
 
 log = logging.getLogger(__name__)
 FAULT_POINT = "restore_after_swap"  # the one test-only fault point: fails the restore right after the folder swap
@@ -166,7 +166,10 @@ def restore_steps() -> int:
 
 def _refusal_text(exc: datastore_mode.DatastoreRefused) -> str:
     """Keep the operator's recovery action without exposing the guard's path detail."""
-    return f"{datastore_mode.REASONS.get(exc.reason, exc.reason)} (reason {exc.reason}); {exc.action}"
+    text = f"{datastore_mode.REASONS.get(exc.reason, exc.reason)} (reason {exc.reason}); {exc.action}"
+    if exc.reason in ("sealed_source", "cutover_row"):
+        text += ". To return to pre-cutover data, use the authorized reverse export (T07)"
+    return text
 
 
 def _last_event_id() -> int:
@@ -261,20 +264,12 @@ def _carry_master_key(m: Manifest, kept: bytes | None) -> None:
 
 
 def _enterprise_db_files() -> dict[str, bytes]:
-    try:
-        return bio.list_dir_files(config.paths().etc / ENTERPRISE_DB_DIR)
-    except OSError as e:
-        log.warning("restore: Enterprise database credentials could not be read (%s)", e)
-        return {}
+    return bio.read_dir_files(config.paths().etc / ENTERPRISE_DB_DIR)
 
 
-def _carry_enterprise_db(kept: dict[str, bytes]) -> None:
-    if not kept:
-        return
-    try:
-        bio.restore_dir_files(config.paths().etc / ENTERPRISE_DB_DIR, kept, dir_mode=0o700, file_mode=0o600)
-    except OSError as e:
-        log.error("restore: could not put the Enterprise database credentials back (%s)", e)
+def _carry_enterprise_db(kept: dict[str, bytes], etc: Path) -> None:
+    if kept:
+        bio.restore_dir_files(etc / ENTERPRISE_DB_DIR, kept, dir_mode=0o700, file_mode=0o600)
 
 
 class _HostFiles(NamedTuple):
@@ -487,6 +482,27 @@ def _guard_import_report(m: Manifest) -> None:
         m.import_report.guard_destination()
 
 
+def _enterprise_refusal(work_zip: Path, m: Manifest, enterprise_on: bool) -> str:
+    try:
+        names = {i.root for i in m.items}
+        why = bio.enterprise_restore_unfinished(
+            enterprise_on, has_dump=m.enterprise_db is not None,
+            swapped_roots=tuple(path for name, path in roots() if name in names),
+            archive_database_xml=restore_database_xml(work_zip, m),
+        )
+        if not why and m.enterprise_db is not None and not enterprise_on:
+            # Provisioning during apply is too late for the pre-restore access checks.
+            return "set up Enterprise on this Hub before restoring a backup that contains an Enterprise database"
+        return why
+    except BackupError as e:
+        return str(e)
+    except datastore_mode.DatastoreRefused as e:
+        return _refusal_text(e)
+    except Exception as e:  # noqa: BLE001
+        log.warning("restore: Enterprise destination check failed (%s)", type(e).__name__)
+        return "the Enterprise database destination could not be verified; check the live database before restoring"
+
+
 def _prepare_and_verify_restore(
     zip_path: Path,
     dec_dir: Path,
@@ -541,10 +557,7 @@ def _prepare_and_verify_restore(
         m.import_report = report
     enterprise_on = "enterprise" in _modules_here()
     has_dump = m.enterprise_db is not None
-    why = refusal(m) or bio.enterprise_restore_unfinished(enterprise_on, has_dump=has_dump)
-    if not why and has_dump and not enterprise_on:
-        # An Enterprise database provisioned during apply is too late for the pre-restore access checks.
-        why = "set up Enterprise on this Hub before restoring a backup that contains an Enterprise database"
+    why = refusal(m) or _enterprise_refusal(work_zip, m, enterprise_on)
     if not why and m.native_inventory:
         image = dec_dir / "check-native.db"
         try:
@@ -638,6 +651,10 @@ def _swap_in_archive(
     new = None
     try:
         _guard_import_report(m)    # the backup and service stop may have taken some time
+        guard_native_stores()
+        why = _enterprise_refusal(work_zip, m, "enterprise" in _modules_here())
+        if why:
+            raise BackupError(why)
         # Both event operations belong inside the rollback boundary. A refusal must leave the old
         # Hub's keys and sessions in place and restart it, even when the folders have been swapped.
         last_event = _last_event_id()
@@ -652,10 +669,14 @@ def _swap_in_archive(
                 new = target.with_name(target.name + NEW)
                 bio.rmtree(new)
                 _extract(zf, [i for i in m.items if i.root == name], new, folders.get(name))
+                if name == "etc/filament-kit":
+                    # Carry only live credentials. A read or write failure must still roll back the swap.
+                    _carry_enterprise_db(_enterprise_db_files(), new)
+                guard_native_stores()    # extraction can outlast a change of mode
                 old = target.with_name(target.name + OLD)
                 bio.rmtree(old)
                 if bio.exists(target):
-                    bio.replace_folder(target, old)
+                    bio.replace_folder(target, old, guard_source=True)
                     swapped.append((target, old))
                 else:
                     swapped.append((target, None))
@@ -761,7 +782,7 @@ def _finish_enterprise_and_services(
         try:
             bio.enterprise_restore(ent_dump)
         except Exception as e:  # noqa: BLE001
-            out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). " + bio.enterprise_restore_next_step())
+            out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). " + bio.enterprise_restore_next_step(e))
             return False
         _audit_restore(audit_before)
         if not _no_systemd() and hub_start_units:
@@ -883,7 +904,6 @@ def restore(
         kept_master_key = _master_key_bytes()
         kept_key_mode = _key_mode_bytes()
         kept_root_mfa = _root_mfa_bytes()
-        kept_enterprise_db = _enterprise_db_files()
         try:
             kept_host = _host_files_bytes(_base_host_files_kept(m.modules))
         except OSError as e:
@@ -913,7 +933,6 @@ def restore(
         _carry_master_key(m, kept_master_key)
         _carry_key_mode(kept_key_mode)
         _carry_root_mfa(kept_root_mfa)
-        _carry_enterprise_db(kept_enterprise_db)
         host_carried = _carry_host_files(m, kept_host)
         _revoke_sessions()
         if ent_dump is None:
