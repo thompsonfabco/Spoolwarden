@@ -155,7 +155,7 @@ def routes(page):
         from .review import report
 
         scope = _scope(request)
-        enterprise_on = enterprise.is_enabled()
+        enterprise_on = enterprise.auth_enabled()
         decision = None
         user = getattr(request.state, "enterprise_user", None)
         can_read_spools = (not enterprise_on or (await anyio.to_thread.run_sync(page._rbac_allowed, user, "GET", "/setup/api/spools")

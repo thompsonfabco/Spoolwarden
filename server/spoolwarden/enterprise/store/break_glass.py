@@ -209,7 +209,11 @@ def read_state() -> dict[str, str] | None:
 
 
 def is_active() -> bool:
-    """Return True iff `break-glass.xml` is present, valid XML, and sets `login="off"`."""
+    """Return True iff `break-glass.xml` is present, valid XML, and sets `login="off"`, and the database mode lets
+    break-glass answer requests (plan 4.6, T02-D2: never in ENTERPRISE_PG, MIGRATING or RECOVERY_REQUIRED)."""
+    from ... import datastore_mode
+    if not datastore_mode.network_break_glass_allowed():
+        return False
     state = read_state()
     return state is not None and state.get("login") == "off"
 
@@ -217,7 +221,11 @@ def is_active() -> bool:
 def network_open() -> bool:
     """True iff break-glass is active and root also opened the network controls (`break-glass --network-open`): while
     the store is unavailable, mTLS, the admin allow-list and the trusted proxies then fall back to the open defaults
-    instead of the last known network policy (network_lkg.py)."""
+    instead of the last known network policy (network_lkg.py). Never in ENTERPRISE_PG, MIGRATING or RECOVERY_REQUIRED
+    (plan 4.6, T02-D2)."""
+    from ... import datastore_mode
+    if not datastore_mode.network_break_glass_allowed():
+        return False
     state = read_state()
     return state is not None and state.get("network") == "open"
 

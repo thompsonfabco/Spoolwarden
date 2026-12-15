@@ -79,7 +79,7 @@ def perform(action, body, cfg=None, decision=None, printer_source=None):
         if action == "palette":
             return {"palette": stock_views.palette(stock, body)}
         if action == "history":
-            if enterprise.is_enabled() and not audit_read.caller_of(decision):
+            if enterprise.auth_enabled() and not audit_read.caller_of(decision):
                 raise Refused(403, "Scoped usage history unavailable.")
             try:
                 uses, earliest = stock_views.recent_uses(stock, initial, decision=decision, demo=demo.is_on())
@@ -104,7 +104,7 @@ def routes(page, run):
     def endpoint(action):
         async def handler(request, body):
             decision = None
-            if action == "history" and enterprise.is_enabled():
+            if action == "history" and enterprise.auth_enabled():
                 from ..setup_page import Refused
                 user = getattr(request.state, "enterprise_user", None)
                 if user is not None and not await anyio.to_thread.run_sync(page._rbac_allowed, user, "GET", "/setup/api/activity"):

@@ -32,6 +32,12 @@ from .routes_core import _number
 log = logging.getLogger("spoolwarden.api")
 
 
+def _ent_auth(on) -> bool:
+    """Enterprise audit scope applies: the startup module set, or the database mode per request (plan 4.6)."""
+    from .. import enterprise
+    return enterprise.auth_enabled(on="enterprise" in on)
+
+
 async def pair(request: Request):
     code = (await _json(request)).get("code")
     try:
@@ -210,13 +216,13 @@ async def export_csv(request: Request):
     kw: dict = {"printer": printer, "sm": ctx.sm, "printers_mgr": ctx.printers}
     if days is not None:
         kw["days"] = days
-    if set_name == "activity" and "enterprise" in ctx.on:
+    if set_name == "activity" and _ent_auth(ctx.on):   # plan 4.6
         if not await run_in_threadpool(_can_read_audit, request):
             kw["exclude_prefixes"] = _AUDIT_EVENT_PREFIXES
     try:
         kw["audit"] = audit_read.decide(
             getattr(request.state, "user", None),
-            module_on="enterprise" in ctx.on,
+            module_on=_ent_auth(ctx.on),
             caller=await run_in_threadpool(_feed_caller, request),
         )
         data = await run_in_threadpool(functools.partial(csv_io.export_csv, set_name, **kw))

@@ -196,7 +196,7 @@ def routes(page) -> list[tuple]:
             from .. import enterprise
             from ..enterprise import policy, rbac
 
-            if enterprise.is_enabled():
+            if enterprise.auth_enabled():
                 toggles = await anyio.to_thread.run_sync(policy.get_toggles)
                 fn_key = _JOB_PERMISSIONS.get(name, "system.features")
                 if toggles.get("multiuser_login"):

@@ -49,6 +49,7 @@ class SignInOutcome:
     retry_after_s: int = 0
     device_marker: str = ""
     error_ref: str = ""  # a refused federated step: the log line with the provider's detail carries this reference
+    datastore_refusal: dict[str, str] | None = None  # public reason and recovery fields from the helper
 
 
 def _federated_refusal_ref(provider: Any, exc: BaseException) -> str:

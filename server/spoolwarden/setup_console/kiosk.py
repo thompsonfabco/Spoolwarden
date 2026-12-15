@@ -1,7 +1,9 @@
 """Short-lived read-only inventory status grants for a separate display browser."""
 from __future__ import annotations
 
+from functools import wraps
 import hashlib
+from html import escape
 import secrets
 import threading
 import time
@@ -10,7 +12,7 @@ import anyio
 from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Route
 
-from .. import config, demo, enterprise, languages, trusted
+from .. import config, datastore_mode, demo, enterprise, languages, trusted
 from ..enterprise import sessions
 from ..inventory_backends import configured_client
 from ..inventory_identity import authority_id
@@ -61,7 +63,7 @@ def _digest(raw):
 
 
 def _scope(cfg):
-    return authority_id(cfg), enterprise.is_enabled(), demo.is_on()
+    return authority_id(cfg), enterprise.auth_enabled(), demo.is_on()
 
 
 def _issuer(request):
@@ -118,8 +120,31 @@ def control_routes(page):
 
 
 def display_routes(page):
+    from ..setup_page.auth_gate import _db_unavailable_banner, _is_store_unavailable, _root_recovery_hint
     headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"}
+    def with_refusal_response(handler, *, html=False):
+        @wraps(handler)
+        async def route(request):
+            try:
+                return await handler(request)
+            except Exception as exc:
+                refused = datastore_mode.refusal_from(exc)
+                if refused is not None:
+                    fields = datastore_mode.refusal_fields(refused)
+                    hint = _root_recovery_hint()
+                    fields["error"] = fields["message"] + hint
+                    text = f"{fields['message']} {fields['action']}{hint}"
+                elif _is_store_unavailable(exc):
+                    text = _db_unavailable_banner()
+                    fields = {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": text}
+                else:
+                    raise
+                if html:
+                    return HTMLResponse(f"<!doctype html><p>{escape(text)}</p>", 503, headers=headers)
+                return JSONResponse(fields, 503, headers=headers)
+        return route
+
     def plain_display(request):
         return (page._lan(request) and page._host_ok(request) and
                 not (sessions.session_token(request.cookies) or trusted.cookie_token(request.cookies)) and
@@ -128,7 +153,6 @@ def display_routes(page):
         if not plain_display(request):
             return HTMLResponse("Open this display in a separate signed-out browser.", 403, headers=headers)
         lang = await anyio.to_thread.run_sync(languages.language_for, request)
-        from html import escape
         lang = escape(lang, quote=True)
         override = f'<script src="/setup/api/strings/{lang}.js"></script>' if lang != "en" else ""
         return HTMLResponse(f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" '
@@ -142,7 +166,7 @@ def display_routes(page):
             return denied
         grants = page.display_grants
         if request.method == "POST":
-            if await anyio.to_thread.run_sync(enterprise.is_enabled):
+            if await anyio.to_thread.run_sync(enterprise.auth_enabled):
                 from ..setup_page.auth_gate import check_admin_allowlist
                 refusal = await check_admin_allowlist(page, request)
                 if refusal is not None:
@@ -158,4 +182,5 @@ def display_routes(page):
             return denied
         value = await anyio.to_thread.run_sync(_status, entry, page)
         return JSONResponse(value, headers=headers) if value is not None and grants.lookup(token) else denied
-    return [Route("/setup/display", view, methods=["GET"]), Route("/setup/api/display/status", api, methods=["GET", "POST"])]
+    return [Route("/setup/display", with_refusal_response(view, html=True), methods=["GET"]),
+            Route("/setup/api/display/status", with_refusal_response(api), methods=["GET", "POST"])]
