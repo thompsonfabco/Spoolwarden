@@ -11,6 +11,7 @@ from uuid import UUID
 
 from ... import config, demo, modules
 from ...bridge.klipper import moonraker
+from ...datastore_mode import DatastoreRefused, guard_store
 from ...enterprise import store
 from ...enterprise.store.repos import production_dispatch
 from . import admission_anchor, automation, control_gate, dispatch_ports as ports, external_exclusion, service
@@ -37,7 +38,9 @@ def _review_from_claim(claim):
 
 
 def _open_artifact(artifact_digest, byte_count):
-    path = config.paths().state / "production" / "artifacts" / artifact_digest
+    artifacts_dir = config.paths().state / "production" / "artifacts"
+    guard_store("O40", artifacts_dir, backend="file")
+    path = artifacts_dir / artifact_digest
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     except (FileNotFoundError, OSError) as exc:
@@ -156,6 +159,9 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
 
             observed_config_digest = preflight["configuration_digest"]
 
+            if operation == "stage":
+                guard_store("O40", config.paths().state / "production" / "artifacts", backend="file")
+
             with store.get("service").write.task(_TASK_DISPATCH) as tx:
                 admitted = production_dispatch.admit_send(
                     tx,
@@ -234,6 +240,8 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
                     http.client.HTTPException, moonraker.MoonrakerError) as exc:
                 outcome_state = "uncertain"
                 detail = {"reason": str(exc)}
+            except DatastoreRefused:
+                raise
             except Exception as exc:
                 outcome_state = "uncertain"
                 detail = {"reason": str(exc)}

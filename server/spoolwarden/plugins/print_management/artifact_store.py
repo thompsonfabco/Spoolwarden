@@ -12,6 +12,7 @@ import threading
 from uuid import UUID
 
 from ... import config
+from ...datastore_mode import guard_store
 from ...enterprise import store
 from ...enterprise.store.repos import production_uploads as uploads
 from . import artifact_parser, artifact_snapshot, service
@@ -64,9 +65,11 @@ def _sync_dir(path):
 
 def _directories():
     root = config.paths().state
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     parent = root / "production"
     quarantine, objects = parent / "quarantine", parent / "artifacts"
+    guard_store("O40", objects, backend="file")
+    guard_store("O41a", quarantine, backend="file")
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     for directory in (parent, quarantine, objects):
         try:
             directory.mkdir(mode=0o700)
@@ -112,6 +115,8 @@ def _checksum(stream):
 
 
 def _reap_one(upload_id, quarantine, objects, *, locked: bool = False):
+    guard_store("O41a", quarantine, backend="file")
+    guard_store("O40", objects, backend="file")
     # The same digest lock protects object promotion. Only discard a newly linked orphan of this scratch inode.
     with nullcontext() if locked else artifact_snapshot.snapshot_lock(config.paths().state):
         with store.get("service").write.task("production_artifact_seal") as tx:
@@ -143,6 +148,7 @@ def _sweep(quarantine, objects):
             _scan_iter.close()
             _scan_iter = None
         if _scan_iter is None:
+            guard_store("O41a", quarantine, backend="file")
             _scan_path = quarantine
             _scan_iter = os.scandir(quarantine)
         for _ in range(12):
@@ -194,6 +200,7 @@ def create(proof, *, size, sha256, filename, project=""):
     def _reserve(tx):
         if not uploads.guard(tx, "budget"):
             raise UploadError(403, "denied")
+        guard_store("O41a", quarantine, backend="file")
         reserved = uploads.reserve(tx, size, sha256, filename, project, shutil.disk_usage(quarantine).free)
         if not reserved:
             raise UploadError(403, "denied")
@@ -203,6 +210,7 @@ def create(proof, *, size, sha256, filename, project=""):
         # A concurrent sweep must wait until the row is visible before deciding this UUID is an orphan.
         if not uploads.guard(tx, "scratch", ident):
             raise UploadError(409, "upload_closed")
+        guard_store("O41a", quarantine, backend="file")
         fd = os.open(quarantine / str(ident), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         os.close(fd)
         _sync_dir(quarantine)
@@ -221,6 +229,7 @@ def append(proof, upload_id, *, offset, data):
         if row["state"] != "open" or offset != row["received"] or offset+len(data) > row["byte_length"]:
             raise UploadError(409, "offset_conflict")
         quarantine, _ = _directories()
+        guard_store("O41a", quarantine, backend="file")
         with _stream(quarantine / str(upload_id), writable=True) as output:
             if os.fstat(output.fileno()).st_size < offset:
                 raise UploadError(503, "storage_unavailable")
@@ -238,6 +247,8 @@ def append(proof, upload_id, *, offset, data):
 
 
 def cancel(proof, upload_id):
+    quarantine, objects = _directories()
+
     def _cancel(tx):
         row = _locked(tx, upload_id)
         if not uploads.cancel(tx, upload_id):
@@ -245,13 +256,15 @@ def cancel(proof, upload_id):
         return row
 
     row = _write_tx(proof, _cancel)
-    _reap_one(upload_id, *_directories())
+    _reap_one(upload_id, quarantine, objects)
     return _reply(upload_id, row["received"], "cancelled")
 
 
 def _publish(tx, upload_id, path, objects, digest, stream):
     if not uploads.guard(tx, "blob", upload_id):
         raise UploadError(409, "upload_closed")
+    guard_store("O40", objects, backend="file")
+    guard_store("O41a", path.parent, backend="file")
     # A hard link is atomic, never overwrites an existing digest, and keeps data on the same filesystem.
     os.fchmod(stream.fileno(), 0o400)
     os.fsync(stream.fileno())
@@ -320,6 +333,7 @@ def finalize(proof, upload_id):
     previous, row, quarantine, objects, path = _write_tx(proof, _begin)
     if previous:
         return previous
+    guard_store("O41a", quarantine, backend="file")
     # A complete file cannot accept any more chunks. Keep its inode open while parsing outside database locks.
     try:
         stream = _stream(path)

@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, StreamingResponse
 
 from ... import config, modules
+from ...datastore_mode import guard_store
 from ...enterprise import store
 from ...enterprise.store.repos import production
 from . import service
@@ -109,13 +110,16 @@ def _read(request):
 
 def _download(proof, artifact_id):
     service.require_capability("core", during_drain=True)
+    artifacts_dir = config.paths().state / "production" / "artifacts"
+    guard_store("O40", artifacts_dir, backend="file")
     token, user_id = proof
     with store.get("service").write.user(token, expected_user_id=user_id) as (tx, _):
         row = production.open_artifact(tx, artifact_id)
     if not row:
         return _reply({"error": "not_found"}, 404)
     digest, size = row
-    path = config.paths().state / "production" / "artifacts" / digest
+    path = artifacts_dir / digest
+    guard_store("O40", artifacts_dir, backend="file")
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     except OSError:
