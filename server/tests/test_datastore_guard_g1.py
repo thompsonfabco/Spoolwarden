@@ -3,6 +3,7 @@ events/ only when the database mode allows it. Every open goes through EventStor
 datastore_mode.guard_store first, at each call; a refusal keeps its reason and action and creates nothing."""
 from __future__ import annotations
 
+import logging
 import os
 import xml.etree.ElementTree as ET
 
@@ -108,3 +109,59 @@ def test_only_the_migration_holding_the_lock_opens_the_store_in_migrating(rec, t
             EventStore(tmp_path / "events").last_id()
     finally:
         lock.release()
+
+
+# ---- the SIEM pump (G1 addendum, D88): it reads the file event store, so it sees the same refusals
+
+@posix_only
+def test_the_siem_worker_logs_a_refusal_once_per_change_of_state(monkeypatch, caplog):
+    from spoolwarden.enterprise.siem import pump
+    monkeypatch.setattr(pump, "_refused_reason", "")
+    refusal = dm.DatastoreRefused("cutover_row", mode=dm.RECOVERY_REQUIRED)
+    with caplog.at_level(logging.WARNING, logger="spoolwarden.enterprise.siem"):
+        for _ in range(3):
+            pump._note_refusal(refusal)                        # the worker polls: still one line
+        pump._note_refusal(None)                               # allowed again: one "resumed" line
+        pump._note_refusal(None)
+        pump._note_refusal(refusal)
+    lines = [r.getMessage() for r in caplog.records]
+    assert [ln.split(":")[0] for ln in lines] == ["SIEM forwarding paused", "SIEM forwarding resumed",
+                                                   "SIEM forwarding paused"]
+    assert dm.REASONS["cutover_row"] in lines[0] and dm.ACTIONS["cutover_row"] in lines[0]
+
+
+@posix_only
+def test_the_siem_worker_loop_takes_the_refusal_without_a_traceback(rec, tmp_path, monkeypatch, caplog):
+    from spoolwarden.enterprise.siem import pump
+    rec(dm.RECOVERY_REQUIRED)
+    monkeypatch.setattr(pump, "_refused_reason", "")
+    monkeypatch.setattr(pump, "_pump", lambda upto=None: EventStore(tmp_path / "events").last_id())
+    monkeypatch.setattr(pump, "_maybe_anchor", lambda: None)
+    monkeypatch.setattr(pump._WAKE, "wait", lambda t=None: pump._STOP.set())   # one pass, then stop
+    monkeypatch.setattr(pump, "_retry_at", 0.0)
+    pump._STOP.clear()
+    try:
+        with caplog.at_level(logging.WARNING, logger="spoolwarden.enterprise.siem"):
+            pump._worker_loop()
+    finally:
+        pump._STOP.clear()
+    assert [r.getMessage().split(":")[0] for r in caplog.records] == ["SIEM forwarding paused"]
+    assert not any(r.exc_info for r in caplog.records)
+
+
+@posix_only
+@pytest.mark.parametrize("on", [True, False])
+def test_the_siem_status_answers_with_the_reason(rec, monkeypatch, on):
+    from spoolwarden import status as status_mod
+    from spoolwarden.enterprise import policy
+    from spoolwarden.enterprise.siem import pump
+    rec(dm.RECOVERY_REQUIRED)
+    monkeypatch.setattr(policy, "load_policy", lambda: {"toggles": {"siem_forwarding": on}, "siem": {}})
+    st = pump.status()
+    assert st["datastore_refused"]["reason"] == "cutover_row" and st["forwarding"] is on and st["failing"] is on
+    assert pump.dropped_count() == 0
+    if on:
+        assert dm.ACTIONS["cutover_row"] in st["last_error"]
+        monkeypatch.setattr(status_mod.modules, "enabled", lambda cfg: ["enterprise"])
+        rows = list(status_mod.siem_rows(cfg={}))
+        assert len(rows) == 1 and rows[0].key == "hub.siem-forwarding" and dm.REASONS["cutover_row"] in str(rows[0])

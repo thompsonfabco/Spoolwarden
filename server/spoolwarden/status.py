@@ -610,6 +610,10 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
         return
     if not st["forwarding"]:
         return
+    refused = st.get("datastore_refused")
+    if refused:                              # the database mode refuses the event store: say why, and what clears it
+        yield Row(FAIL, refused["message"], refused["action"] or "", group="Hub", key="hub.siem-forwarding")
+        return
     say = alerts_api.say
     if st["failing"]:
         yield Row(FAIL, say("check_siem_failing", count=st["failures"], waiting=st["waiting"]),
