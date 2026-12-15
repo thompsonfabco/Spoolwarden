@@ -12,7 +12,7 @@ import json
 import re
 import threading
 
-from . import config, demo, events, operational_state, rules
+from . import config, datastore_mode, demo, events, operational_state, rules
 
 FILE = "operational-rules.json"
 MAX_PENDING = 1000
@@ -42,12 +42,15 @@ class RuleJournal:
         self._dispatch_lock = threading.Lock()  # exclude concurrent execution and reconciliation
 
     def _path(self):
-        return self.path if self.path is not None else config.paths().state / FILE
+        path = self.path if self.path is not None else config.paths().state / FILE
+        datastore_mode.guard_store("O06", path)
+        return path
 
     def _store(self):
         return self.store if self.store is not None else events.store()
 
     def _load(self, path, head):
+        datastore_mode.guard_store("O06", path)
         missing = object()
         state = operational_state.read(path, missing)
         # An operator may inspect the journal from a second process while the
@@ -94,10 +97,11 @@ class RuleJournal:
         # Never execute or persist demo events in a real operational journal.
         if demo.is_on():
             return 0
+        path = self._path()
         actions, configured = self._rules()
         # No configured rules: advance an existing journal without planning.
         # Do not create a journal or scan events when this feature was never used.
-        if not configured and not self._path().exists():
+        if not configured and not path.exists():
             return 0
         with self._lock:
             path, store = self._path(), self._store()
@@ -106,6 +110,7 @@ class RuleJournal:
             cursor = state["cursor"]
             if not configured:
                 state["cursor"] = head
+                datastore_mode.guard_store("O06", path)
                 operational_state.write(path, state)
                 return 0
             oldest = store.oldest()
@@ -131,6 +136,7 @@ class RuleJournal:
                         seen.add(identity)
             if len(pending) + len(additions) > MAX_PENDING:
                 raise ValueError("rule journal full; operator reconciliation required")
+            datastore_mode.guard_store("O06", path)
             operational_state.write(path, {"version": 1, "cursor": next_cursor,
                                            "pending": pending + additions})
             return len(additions)
@@ -167,6 +173,7 @@ class RuleJournal:
                 if authorize(intent) is not True or audit(intent, "discarded") is not True:
                     return False
                 state["pending"].remove(entry)
+                datastore_mode.guard_store("O06", path)
                 operational_state.write(path, state)
                 return True
         finally:
@@ -209,6 +216,7 @@ class RuleJournal:
                                   tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
             permitted = not demo.is_on() and self._still_matches(entry, intent) and authorize(intent) is True
             entry["status"] = "claimed" if permitted else "denied"
+            datastore_mode.guard_store("O06", path)
             operational_state.write(path, state)
         if not permitted:
             audit(intent, "denied")
@@ -219,6 +227,7 @@ class RuleJournal:
         if demo.is_on() or not self._still_matches(entry, intent):
             audit(intent, "uncertain")
             return False
+        datastore_mode.guard_store("O06", path)
         try:
             execute(intent)
         except Exception:
@@ -229,5 +238,6 @@ class RuleJournal:
             state = self._load(path, store.last_id())
             state["pending"] = [row for row in state["pending"]
                                 if not (row["rule"] == intent.rule and row["event_id"] == intent.event_id)]
+            datastore_mode.guard_store("O06", path)
             operational_state.write(path, state)
         return True

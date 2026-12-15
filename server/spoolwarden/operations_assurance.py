@@ -10,7 +10,7 @@ import time
 from collections import deque
 from urllib.parse import urlsplit
 
-from . import config, demo, modules, operational_state, pairing, safe_fs, telemetry_history, telemetry_pages, telemetry_projection_pages
+from . import config, datastore_mode, demo, modules, operational_state, pairing, safe_fs, telemetry_history, telemetry_pages, telemetry_projection_pages
 from .backup.policy import native_db, spoolman_db
 from .inventory_identity import authority_id
 
@@ -24,21 +24,27 @@ def path():
     return config.paths().state / "operations-assurance.json"
 
 
+def _guarded_path():
+    target = path()
+    datastore_mode.guard_store("O27", target)
+    return target
+
+
 def _live():
     return not demo.is_on() and "server" in modules.enabled(config.load())
 
 
 def enabled():
-    return _live() and path().exists() and operational_state.read(path(), {}).get("enabled") is True
+    return _live() and _guarded_path().exists() and operational_state.read(_guarded_path(), {}).get("enabled") is True
 
 
 def activate(on):
     if type(on) is not bool or not _live():
         raise ValueError("Operational tracking unavailable")
     with _LOCK:
-        data = operational_state.read(path(), {})
+        data = operational_state.read(_guarded_path(), {})
         data["enabled"] = on
-        operational_state.write(path(), data)
+        operational_state.write(_guarded_path(), data)
 
 
 def _size(path):
@@ -55,7 +61,7 @@ def storage_snapshot(cfg):
     index = root / telemetry_history.FILE
     try:
         with telemetry_history.snapshot_lock(index):
-            telemetry = (_size(index) + sum(_size(telemetry_pages.page_path(index, slot)) for slot in range(telemetry_pages.SLOTS))
+            telemetry = (_size(index) + sum(_size(telemetry_pages.guarded_page(index, slot)) for slot in range(telemetry_pages.SLOTS))
                          + sum(_size(p) for p in telemetry_projection_pages.retained_paths(index)))
         used = shutil.disk_usage(root)
         result = {"telemetry_bytes": telemetry, "state_free": used.free, "inventory_bytes": None, "inventory_free": None}
@@ -76,7 +82,7 @@ def sample():
             return
         cfg = config.load()
         now = time.time()
-        data = operational_state.read(path(), {})
+        data = operational_state.read(_guarded_path(), {})
         rows = [r for r in data.get("samples", []) if now-WINDOW < r["at"] <= now]
         if rows and int(rows[-1]["at"] // INTERVAL) == int(now // INTERVAL):
             return
@@ -98,7 +104,7 @@ def sample():
         rows.append({"postgres": pg, "at": now, "authority": authority_id(cfg), "disk": storage_snapshot(cfg), "devices": devices})
         data["samples"] = rows[-(WINDOW // INTERVAL):]
         if _live():
-            operational_state.write(path(), data)
+            operational_state.write(_guarded_path(), data)
 
 
 def forecast(rows, size_key, free_key):
@@ -125,7 +131,7 @@ def report(devices=False, *, now=None):
     now = time.time() if now is None else now
     if not _live():
         return {"enabled": False, "samples": []}
-    data = operational_state.read(path(), {})
+    data = operational_state.read(_guarded_path(), {})
     authority = authority_id(config.load())
     rows = [r for r in data.get("samples", []) if now-WINDOW < r["at"] <= now]
     if devices:
@@ -188,7 +194,7 @@ def enterprise_capacity():
     if not _live() or "enterprise" not in modules.enabled(config.load()):
         return {"samples": [], "forecast": None}
     now = time.time()
-    data = operational_state.read(path(), {})
+    data = operational_state.read(_guarded_path(), {})
     rows = [r for r in data.get("samples", []) if now-WINDOW < r["at"] <= now]
     source = (rows[-1].get("postgres") or {}).get("source") if rows else None
     if not source:
