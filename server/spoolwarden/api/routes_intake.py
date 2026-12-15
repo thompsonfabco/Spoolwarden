@@ -4,7 +4,6 @@ from __future__ import annotations
 import functools
 import json
 import logging
-from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -147,9 +146,7 @@ async def intake_orders(request: Request):
         return _err(403, "forbidden", "the order history is for the web unit only")
 
     def build():
-        cfg = config.load()
-        path = (cfg.get("orders") or {}).get("file")
-        return intake.load_orders(cfg) if path and Path(path).is_file() else None
+        return intake.available_orders(config.load())
 
     return JSONResponse({"orders": await run_in_threadpool(build)})
 
@@ -284,6 +281,15 @@ def _flow(fn):
     async def endpoint(request: Request):
         try:
             return JSONResponse(await fn(request))
+        except inventory.AddFailed as e:
+            if datastore_mode.refusal_from(e) is None:
+                raise
+            response = _to_response(e)
+            ids = e.partial.spool_ids
+            display = (station_flow.lines(f"Saved #{ids[0]}", "Check the Hub before retrying") if ids else
+                       station_flow.lines("Save refused", "Check the Hub"))
+            return JSONResponse({**json.loads(response.body), "display": display},
+                                status_code=response.status_code, headers={"Cache-Control": "no-store"})
         except station_flow.FlowError as e:
             return _err(e.status, e.code, str(e), display=e.display, **e.extra)
         except CapReached as e:

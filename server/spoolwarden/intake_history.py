@@ -307,16 +307,24 @@ def record_save(saved: list[dict], *, source: str, device: str | None = None, re
             _write_atomic(d / "made", str(time.time()).encode("utf-8"), 0o644, state_owned=True)
             if p is not None:
                 shutil.rmtree(_guard_pending(p), ignore_errors=True)
-        prune()
+        _after_save("retention", prune)
         log.info("intake history: record %s (%s, %d spool(s))", rid, rec["source"],
                  sum(len(s["spool_ids"]) for s in rec["saved"]))
-        _share(rid)                     # a field changed before Add: Share corrections (after the save)
+        _after_save("sharing", _share, rid)   # a field changed before Add: Share corrections (after the save)
         return rid
     except datastore_mode.DatastoreRefused:
         raise
     except Exception:  # noqa: BLE001 - the spools were written; a missing record must not fail the save
         log.exception("intake history: cannot record a save")
         return None
+
+
+def _after_save(operation, fn, *args):
+    """The inventory and its history are already committed. Keep follow-up refusals independent."""
+    try:
+        fn(*args)
+    except datastore_mode.DatastoreRefused as exc:
+        log.warning("intake history: saved but %s refused (%s). %s", operation, exc.reason, exc.action)
 
 
 def _share(rid: str) -> None:
@@ -745,9 +753,9 @@ def apply(sm, rid: str, *, proposal: str | None = None, item=None, values: dict 
                  ",".join(changed), fid, rev["filaments"]["to"],
                  f"; {len(targets)} of {len(targets) + len(it['spool_ids'])} spools" if rev["split_from"] is not None
                  else "")
-    _rebuild(changed)
-    _share(rid)                         # a hand edit or an accepted suggestion
-    event_sink.emit("record.changed", {"type": "hub"}, {"record": str(rid), "what": "revised"})
+    _after_save("preset build", _rebuild, changed)
+    _after_save("sharing", _share, rid)
+    _after_save("event", event_sink.emit, "record.changed", {"type": "hub"}, {"record": str(rid), "what": "revised"})
     return get(rid)
 
 
@@ -815,7 +823,7 @@ def undo(sm, rid: str, revision) -> dict:
         rec["version"] = _version(rec) + 1
         _save(rec)
         log.info("intake history: record %s revision %d undone", rid, rev["n"])
-    _rebuild([])
-    _share(rid)                         # the waiting correction follows the record's values again
-    event_sink.emit("record.changed", {"type": "hub"}, {"record": str(rid), "what": "undone"})
+    _after_save("preset build", _rebuild, [])
+    _after_save("sharing", _share, rid)
+    _after_save("event", event_sink.emit, "record.changed", {"type": "hub"}, {"record": str(rid), "what": "undone"})
     return get(rid)

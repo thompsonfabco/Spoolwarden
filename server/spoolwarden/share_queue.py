@@ -262,6 +262,13 @@ def _fail(rid: str, st: dict, reason: str) -> dict:
     return state(rid)
 
 
+def _background_sync(rid: str) -> None:
+    try:
+        sync(rid)
+    except datastore_mode.DatastoreRefused as exc:
+        log.warning("share corrections: background sync refused (%s). %s", exc.reason, exc.action)
+
+
 def schedule(rid) -> None:
     """After a save: queue in the background when it applies. Refuses blocked stores before scheduling."""
     try:
@@ -273,7 +280,7 @@ def schedule(rid) -> None:
         if INLINE:
             sync(rid)
         else:
-            threading.Thread(target=sync, args=(rid,), name="share-corrections", daemon=True).start()
+            threading.Thread(target=_background_sync, args=(rid,), name="share-corrections", daemon=True).start()
     except datastore_mode.DatastoreRefused:
         raise
     except Exception:  # noqa: BLE001

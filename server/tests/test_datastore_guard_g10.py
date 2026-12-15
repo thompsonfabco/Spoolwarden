@@ -259,3 +259,86 @@ def test_correction_rechecks_before_inventory_mutation(authority, monkeypatch, u
             history.apply(None, RID, values={"net": 750})
     provider.update_filament.assert_not_called()
     provider.update_spool.assert_not_called()
+
+
+@posix_only
+def test_missing_order_history_still_checks_seal(authority, tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+    from spoolwarden import api, config, modules, pairing
+    from spoolwarden.inventory_client import InventoryClient
+
+    for name in ("etc", "state", "opt"):
+        (tmp_path / name).mkdir(exist_ok=True)
+    monkeypatch.setenv("FK_OPT", str(tmp_path / "opt"))
+    pairing.make_cert("fkhost", [], tmp_path / "etc")
+    cfg = config.load()
+    modules.native_settings(cfg)
+    cfg["modules"] = {n: True for n in modules.MODES["server"] | {"ai_intake", "orders"}}
+    path = tmp_path / "state" / "absent-orders.json"
+    cfg["orders"] = {"file": str(path)}
+    config.save(cfg)
+    sm = InventoryClient("http://127.0.0.1:9")
+    app = api.create_app(sm, enabled_modules=frozenset(modules.enabled(cfg)) - {"printers"})
+    token = pairing.redeem_code(pairing.issue("web (MCP)", role="web").code)
+    _seal(path)
+    with pytest.raises(dm.DatastoreRefused) as caught:
+        intake.read_context(cfg, sm, app_tag=True)
+    assert caught.value.reason == "sealed_source"
+    response = TestClient(app).get("/api/intake/orders", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 503, response.text
+    assert response.json()["reason"] == "sealed_source"
+    assert not path.exists()
+
+
+@posix_only
+def test_refused_retention_keeps_published_history(authority, monkeypatch):
+    assert _save(monkeypatch) == RID
+    old = history._dir(RID)
+    (old / "made").write_text("1", encoding="utf-8")
+    _seal(old / "share.xml")
+    history.stash_read("read2", [b"new"], {})
+    monkeypatch.setattr(history, "keep", lambda cfg=None: 1)
+    new = history.record_save(SAVED, source="phone", read_id="read2")
+    assert new and new != RID
+    assert history.photo(new, 1) == b"new"
+    assert not history._pending("read2").exists()
+    assert old.exists() and (history._dir(new) / "made").is_file()
+    with pytest.raises(dm.DatastoreRefused):
+        history.prune()
+
+
+@pytest.mark.parametrize("refused", ["rebuild", "emit"])
+def test_correction_and_undo_survive_late_refusal(authority, monkeypatch, refused):
+    from spoolwarden.profiles import builds
+
+    values = {"vendor": "Company", "name": "Filament", "net": 500}
+    rid = history.record_save([{"values": values, "spool_ids": [7]}], source="phone")
+    provider = Mock()
+    monkeypatch.setattr(history, "inventory_provider", lambda sm: provider)
+    provider.get_spool.return_value = {"filament": {"id": 1}}
+    provider.list_spools.return_value = []
+    provider.get_filament.return_value = {"weight": 500}
+    rebuild, emit = Mock(), Mock()
+    monkeypatch.setattr(builds, "request_rebuild", rebuild)
+    monkeypatch.setattr(history.event_sink, "emit", emit)
+    blocked = rebuild if refused == "rebuild" else emit
+    blocked.side_effect = dm.DatastoreRefused("sealed_source", mode=dm.HOME)
+    history.apply(None, rid, values={"net": 750})
+    assert history._load(rid)["saved"][0]["values"]["net"] == 750
+    history.undo(None, rid, 1)
+    assert history._load(rid)["revisions"][0]["undone"]
+    assert blocked.call_count == 2 and provider.update_filament.call_count == 2
+
+
+def test_background_share_refusal_does_not_escape_the_worker(authority, monkeypatch):
+    monkeypatch.setattr(share_queue, "INLINE", False)
+    monkeypatch.setattr(share_queue, "want", lambda cfg: True)
+    sync = Mock(side_effect=dm.DatastoreRefused("sealed_source", mode=dm.HOME))
+    monkeypatch.setattr(share_queue, "sync", sync)
+    thread = Mock()
+    monkeypatch.setattr(share_queue.threading, "Thread", thread)
+    share_queue.schedule(RID)
+    thread.return_value.start.assert_called_once()
+    worker = thread.call_args.kwargs
+    worker["target"](*worker.get("args", ()))
+    sync.assert_called_once_with(RID)

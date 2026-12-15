@@ -11,9 +11,10 @@ from spoolwarden.api import create_app
 from spoolwarden.inventory_client import InventoryClient
 
 
-@pytest.mark.parametrize("source", ["phone", "station", "web"])
-@pytest.mark.parametrize("wrapped", [False, True])
-def test_history_refusal_after_save_keeps_created_ids(source, wrapped, monkeypatch, tmp_path, spoolman_url):
+@pytest.mark.parametrize("source,wrapped,at_link", [
+    (source, wrapped, False) for source in ("phone", "station", "web") for wrapped in (False, True)
+] + [("station", True, True)])
+def test_history_refusal_after_save_keeps_created_ids(source, wrapped, at_link, monkeypatch, tmp_path, spoolman_url):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
@@ -36,6 +37,12 @@ def test_history_refusal_after_save_keeps_created_ids(source, wrapped, monkeypat
             raise inventory.AddFailed("wrapped refusal", inventory.AddResult()) from refusal
         raise refusal
 
+    if at_link:
+        def refuse_link(*args, **kwargs):
+            refusal = dm.DatastoreRefused("sealed_source", "/private/history", mode=dm.HOME)
+            raise inventory.AddFailed("wrapped refusal", result) from refusal
+
+        add.side_effect = refuse_link
     monkeypatch.setattr(intake_history, "record_save", refuse)
     body = {"items": [item], "dry_run": False}
     if source == "web":
@@ -63,5 +70,7 @@ def test_history_refusal_after_save_keeps_created_ids(source, wrapped, monkeypat
     assert payload["code" if source == "web" else "error"] == dm.REFUSAL_CODE
     assert payload["reason"] == "sealed_source" and payload["action"] == dm.ACTIONS["sealed_source"]
     assert payload["partial_spool_ids"] == ids
+    if source == "station":
+        assert payload["display"][0] == f"Saved #{ids[0]}"
     assert "/private/history" not in response.text
     add.assert_called_once()

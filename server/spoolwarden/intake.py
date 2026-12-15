@@ -281,6 +281,15 @@ def load_orders(cfg: dict) -> list[dict] | None:
     return [o for o in items if isinstance(o, dict)] if isinstance(items, list) else []
 
 
+def available_orders(cfg: dict) -> list[dict] | None:
+    """Only offer an orders block for an enabled, present file. Guard even the existence check."""
+    path = (cfg.get("orders") or {}).get("file")
+    if not path or "orders" not in modules.enabled(cfg):
+        return None
+    datastore_mode.guard_store("S12", path)
+    return load_orders(cfg) if Path(path).is_file() else None
+
+
 def read_context(cfg: dict, sm: InventoryClient, station=None, *, app_tag: bool = False, orders_from=None) -> dict:
     """The reader context of one label read, for `read_labels(**read_context(...))`; the kit server's
     /api/intake/read and the web app's read both use it. `orders`: the order history, only when the `orders`
@@ -290,8 +299,7 @@ def read_context(cfg: dict, sm: InventoryClient, station=None, *, app_tag: bool 
     if orders_from is not None:      # the web unit: the kit's order history through its API (it reads no kit file)
         orders = orders_from()
     else:
-        path = (cfg.get("orders") or {}).get("file")
-        orders = load_orders(cfg) if path and Path(path).is_file() else None
+        orders = available_orders(cfg)
     station_state = None
     if station is not None and getattr(station, "url", None):
         from .station_client import StationUnreachable
