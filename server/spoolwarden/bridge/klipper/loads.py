@@ -481,6 +481,9 @@ class LoadsMixin:
                     told = True
                 except (MoonrakerError, PrinterOffline) as e:
                     log.warning("klipper %s: cannot clear %s on the printer after a return (%s)", pid, label, e)
+                except Exception as exc:
+                    if not _log_refusal(exc, pid, "clear printer after return"):
+                        raise
             if not told:
                 out["printer_notified"] = False
             self.forget_spools()
@@ -489,15 +492,15 @@ class LoadsMixin:
 
     def _publish(self, pid: str) -> None:
         """Write the printer's slots to Moonraker lane_data when its setting says so (lanes.should_publish)."""
-        p, c = registry.load().get(pid), self._conn(pid)
-        if p is None or c is None:
-            return
-        _model, _system, adapter = self.model(pid)
-        if not lanes.should_publish(p, adapter):
-            if adapter.name not in lanes.NEVER:      # `off`, or `auto` that resolves to off: no kit lane stays behind
-                self._retract_lanes(pid, c)
-            return
         try:
+            p, c = registry.load().get(pid), self._conn(pid)
+            if p is None or c is None:
+                return
+            _model, _system, adapter = self.model(pid)
+            if not lanes.should_publish(p, adapter):
+                if adapter.name not in lanes.NEVER:      # `off`, or `auto` that resolves to off: no kit lane stays behind
+                    self._retract_lanes(pid, c)
+                return
             units = self.slots(pid)
             ids = {s.spool_id for u in units for s in u.slots if s.spool_id is not None}
             by_id = {}
@@ -524,10 +527,9 @@ class LoadsMixin:
             gone = lanes.retract(c.client, pl, c.lane_last, c.client.db_get(lanes.NAMESPACE))
             if gone:
                 log.info("klipper %s: lane_data %s removed", pid, ", ".join(gone))
-        except datastore_mode.DatastoreRefused as exc:
-            log.warning("klipper %s: cannot publish lane_data (%s). %s", pid, exc.reason, exc.action)
         except Exception as e:  # noqa: BLE001 - publishing is a convenience: never fail a load over it
-            log.warning("klipper %s: cannot publish lane_data (%s)", pid, e)
+            if not _log_refusal(e, pid, "publish lane_data"):
+                log.warning("klipper %s: cannot publish lane_data (%s)", pid, e)
 
     def _retract_lanes(self, pid: str, c) -> None:
         """The printer's setting is `off`: take the lanes the kit published out of lane_data (the slicer would read

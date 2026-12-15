@@ -162,7 +162,12 @@ def taken_or_unknown(sm):
     shown, the counts are unknown (a Spoolman that is down is not an empty one)."""
     try:
         return inventory._used_locations(sm)
-    except SpoolmanError:
+    except SpoolmanError as exc:
+        from . import datastore_mode
+
+        refused = datastore_mode.refusal_from(exc)
+        if refused is not None:
+            raise refused from None
         return None
 
 
