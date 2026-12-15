@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, config, demo, hostlayout, modules, output, pairing, remote
+from . import address_texts, config, datastore_mode, demo, hostlayout, modules, output, pairing, remote
 from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"
@@ -365,8 +365,22 @@ def _key_rows(client_factory, live_key: bool) -> Iterator[Row]:
     yield from _in("Label Reader", _key_lines(client_factory, live_key))
 
 
+def _refusal_row(exc, key: str, group: str = "") -> Row:
+    fields = datastore_mode.refusal_fields(exc)
+    return Row(FAIL, f"{fields['message']} ({exc.reason})", fields["action"], group=group, key=key)
+
+
 def _key_lines(client_factory, live_key: bool) -> Iterator[Row]:
+    try:
+        yield from _key_check(client_factory, live_key)
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "label-reader.anthropic-key")
+
+
+def _key_check(client_factory, live_key: bool) -> Iterator[Row]:
     from . import cli
+    if not live_key or not demo.is_on():
+        datastore_mode.guard_store("S08", config.paths().etc / cli.KEY_FILE)
     if not live_key:        # a look at the page spends no call: the Check button in Settings does that
         key = config.paths().etc / cli.KEY_FILE
         try:
@@ -392,8 +406,13 @@ def _key_lines(client_factory, live_key: bool) -> Iterator[Row]:
 
 def _outdated_devices() -> int:
     try:
+        from . import reader_tokens
         from .setup_console import device_tab
+        datastore_mode.guard_store("C17", reader_tokens.token_file())
+        datastore_mode.guard_store("C18", reader_tokens.seen_file())
         return sum(1 for r in device_tab.rows() if r.get("out_of_date"))
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001
         return 0
 
@@ -468,7 +487,11 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     if "server" in on:
         yield Row(INFO, f"display name: {cfg['server_name']}", group="Hub", key="hub.display-name")
         yield Row(INFO, f"paired devices: {len(pairing.devices())}", group="Devices", key="devices.paired")
-        outdated = _outdated_devices()
+        try:
+            outdated = _outdated_devices()
+        except datastore_mode.DatastoreRefused as exc:
+            yield _refusal_row(exc, "devices.out-of-date", "Devices")
+            outdated = 0
         if outdated:
             yield Row(FAIL, address_texts.say("check_devices_out_of_date", count=outdated),
                       address_texts.say("check_devices_out_of_date_fix"), group="Devices", key="devices.out-of-date")
@@ -748,7 +771,15 @@ def _local_reader_rows(cfg: dict | None = None) -> Iterator[Row]:
     if demo.is_on():
         yield Row(INFO, demo.NOT_IN_DEMO, key="label-reader.local")      # no reader is asked in the demo
         return
-    h = local_reader.health(cfg)
+    try:
+        datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+        h = local_reader.health(cfg)
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "label-reader.local")
+        return
+    if h.get("code") == datastore_mode.REFUSAL_CODE:
+        yield Row(FAIL, f"{h['message']} ({h['reason']})", h["action"], key="label-reader.local")
+        return
     if not h["ok"] and getting_started.reader_install_pending(cfg):     # switched on, nothing installed here
         _addr_say = address_texts.say
         yield Row(FAIL, _addr_say("reader_not_installed"), output.fill(

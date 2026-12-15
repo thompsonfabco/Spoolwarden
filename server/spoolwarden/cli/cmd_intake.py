@@ -9,12 +9,13 @@ import sys
 import time
 from pathlib import Path
 
-from .. import config, demo, modules, output, secret_input, steps
+from .. import config, datastore_mode, demo, modules, output, secret_input, steps
 from .. import status as status_rows
 from ..spoolman import Spoolman, SpoolmanError
 from . import common, context
-from .common import _err_line, _input_ended
+from .common import KEY_FILE, _err_line, _input_ended
 from .intake_corrections import (
+    _guard_corrections,
     cmd_local_intake_corrections_list,
     cmd_local_intake_corrections_package,
     cmd_local_intake_corrections_remove,
@@ -207,7 +208,9 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
         return output.FAILED
 
     if status:
-        st = sc.state(config.load())
+        cfg = config.load()
+        _guard_corrections(cfg)
+        st = sc.state(cfg)
         output.emit({"ok": True, **st})
         output.out(
             f"Share corrections is {'on' if st['saved'] else 'off'} on this Hub; the reader is "
@@ -219,8 +222,10 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
     if not context._require_root():
         return output.NEEDS_SUDO
     deleted = None
+    cfg = config.load()
+    _guard_corrections(cfg)
     if value is not None:
-        want, cfg = value == "on", config.load()
+        want = value == "on"
         why = sc.refusal(cfg) if want else None
         if why:
             return failed(why)
@@ -249,6 +254,7 @@ def cmd_local_intake_token(remove: bool) -> int:
 
     if not context._is_root() and not context._no_systemd():
         return output.need_sudo(context._sudo_command("sudo spoolwarden local-intake token"))
+    datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
     if remove:
         print("Reader token removed." if local_reader.remove_token() else "No reader token was set.")
         return 0
@@ -257,6 +263,7 @@ def cmd_local_intake_token(remove: bool) -> int:
     except EOFError:
         return _input_ended()
     try:
+        datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
         local_reader.write_token(token)
     except ValueError as e:
         _err_line(f"{e}; nothing was changed")
@@ -302,6 +309,10 @@ def cmd_local_intake_test(photos: list[str], engine: str | None = None, yes: boo
         output.error("the Label Reader is off, so no engine reads labels.", "turn an engine on first:", cmd="sudo spoolwarden features on label-reader")
         return output.FAILED
     readers = [engine] if engine else order
+    if "cloud" in readers:
+        datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
+    if "local" in readers:
+        _guard_corrections(cfg)
     try:
         images = intake.check_photos([(p, Path(p).read_bytes()) for p in photos])
     except OSError as e:

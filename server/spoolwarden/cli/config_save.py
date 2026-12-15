@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import copy
 
-from .. import alerts_api, config, library, locations_cli, modules, output, storage, storage_api, voice_cli
+from .. import alerts_api, config, datastore_mode, library, locations_cli, modules, output, storage, storage_api, voice_cli
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman, SpoolmanError
 from ..inventory_backends import configured_client
 from . import context
-from .common import GroupMissing, _Ended, _Remove, _changes_word, _cli_text, _lower_first
+from .common import KEY_FILE, GroupMissing, _Ended, _Remove, _changes_word, _cli_text, _lower_first
 from .config_items import _APPLY_KEYS, _ITEMS, _set_path
 
 
@@ -87,6 +87,12 @@ class _ConfigSaveMixin:
             except sc.ShareError as e:
                 self.ui.error(str(e))
 
+    def _secret_refused(self, exc: datastore_mode.DatastoreRefused, done: list[str]) -> None:
+        fields = datastore_mode.refusal_fields(exc)
+        kept = f" Already written: {', '.join(_ITEMS[i].label for i in done)}." if done else ""
+        self.ui.error(f"{fields['message']} ({exc.reason}). {exc.action}{kept} Your changes are still here.")
+        self.rc = self.rc or output.FAILED
+
     def save(self) -> None:
         if not self.staged:
             self.ui.say("Nothing to save.")
@@ -105,6 +111,16 @@ class _ConfigSaveMixin:
         saved = [_lower_first(_ITEMS[i].label) for i in self.staged]
         restarts = any(_ITEMS[i].restarts for i in self.staged)
         applies = any(_ITEMS[i].key in _APPLY_KEYS for i in self.staged)
+        # Refuse before persisting even unrelated settings, then check again after the save.
+        try:
+            if "apikey" in self.staged:
+                datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
+            if "share_corrections" in self.staged:
+                from .intake_corrections import _guard_corrections
+                _guard_corrections(new)
+        except datastore_mode.DatastoreRefused as exc:
+            self._secret_refused(exc, [])
+            return
         renamed, ok = self._save_sidecar_stores()
         if not ok:
             return
@@ -116,6 +132,10 @@ class _ConfigSaveMixin:
         done: list[str] = []
         try:
             self.write_secrets(done)
+        except datastore_mode.DatastoreRefused as exc:
+            config.save(now)
+            self._secret_refused(exc, done)
+            return
         except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
             config.save(now)
             kept = f" ({', '.join(_ITEMS[i].label for i in done)} had already been written)" if done else ""
@@ -177,6 +197,7 @@ class _ConfigSaveMixin:
             context.write_passphrase(s["passphrase"])
             done.append("passphrase")
         if "apikey" in s:
+            datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
             if s["apikey"] is _Remove:
                 context.remove_key()
             else:

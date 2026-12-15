@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import copy
 
-from .. import alerts, alerts_api, config, library, locations_cli, menu_ui, modules, output, spools_cli, storage, storage_api, voice_cli
+from .. import alerts, alerts_api, config, datastore_mode, library, locations_cli, menu_ui, modules, output, spools_cli, storage, storage_api, voice_cli
 from ..bridge import registry
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman, SpoolmanError
 from . import context
 from .cmd_station import _speaker_count
 from .common import KEY_FILE, WEB_PASSPHRASE, GroupMissing, _Ended, _Remove, _Sentence, _changes_word, _cli_text, _lower_first
+from .intake_corrections import _guard_corrections
 from .config_items import (
     _APPLY_KEYS,
     _GROUP_ITEMS,
@@ -154,6 +155,7 @@ class _ConfigMenu(_ConfigSaveMixin):
                 return False
             self._delete_waiting = False
             return True
+        _guard_corrections(self.cfg)
         count = sc.state(self.cfg).get("count") or 0
         if count > 0:
             key = "cli_config_share_corrections_delete_ask" if count != 1 else "cli_config_share_corrections_delete_ask_one"
@@ -266,6 +268,7 @@ class _ConfigMenu(_ConfigSaveMixin):
         from .. import intake, share_corrections as sc
 
         order = intake.reader_order(cfg)
+        _guard_corrections(cfg)
         sc_st = sc.state(cfg)
         sc_count = sc_st.get("count") or 0
         if not order:
@@ -295,7 +298,11 @@ class _ConfigMenu(_ConfigSaveMixin):
             return alerts_api.say("cli_alerts_summary", count=sum(1 for v in now.values() if v), total=len(now),
                                   grams=self.value(it["alert_low"]), warn=self.value(it["alert_warn"])).replace(" · ", sep), False
         if gid == "reader":
-            return self._reader_summary(cfg, sep)
+            try:
+                return self._reader_summary(cfg, sep)
+            except datastore_mode.DatastoreRefused as exc:
+                fields = datastore_mode.refusal_fields(exc)
+                return f"{fields['message']} ({exc.reason}). {exc.action}", True
         if gid == "backups":
             return f"Nightly backups kept {self.value(it['days'])} days", False
         if gid == "network":
@@ -318,8 +325,10 @@ class _ConfigMenu(_ConfigSaveMixin):
     def key_set(self) -> bool:
         if "apikey" in self.staged:
             return self.staged["apikey"] is not _Remove
+        path = config.paths().etc / KEY_FILE
+        datastore_mode.guard_store("S08", path)
         try:
-            return bool((config.paths().etc / KEY_FILE).read_text(encoding="utf-8").strip())
+            return bool(path.read_text(encoding="utf-8").strip())
         except OSError:
             return False
 
@@ -360,6 +369,7 @@ class _ConfigMenu(_ConfigSaveMixin):
         use = _history_use()
         add("keep", ("Recently added",), f"  Now {use['count']} record{'' if use['count'] == 1 else 's'}, {use['photo_bytes'] / 1e6:.1f} MB of photos")
         from .. import share_corrections as sc
+        _guard_corrections(self.cfg)
         sc_count = sc.state(self.cfg).get("count") or 0
         add("share_corrections", ("Share corrections",),
             f"  {output.fill(_cli_text('cli_config_share_corrections_waiting_extra'), count=sc_count)}" if sc_count > 0 else "")
@@ -412,7 +422,12 @@ class _ConfigMenu(_ConfigSaveMixin):
             elif ev[0] == "open":
                 i = ev[1]
                 if i < len(_GROUPS):
-                    self.group(_GROUPS[i][0])
+                    try:
+                        self.group(_GROUPS[i][0])
+                    except datastore_mode.DatastoreRefused as exc:
+                        fields = datastore_mode.refusal_fields(exc)
+                        ui.error(f"{fields['message']} ({exc.reason}). {exc.action}")
+                        self.rc = self.rc or output.FAILED
                 elif i == len(_GROUPS):
                     _printers_screen(ui)
                 else:
@@ -467,6 +482,7 @@ class _ConfigMenu(_ConfigSaveMixin):
         ui = self.ui
         if letter == "c":
             ui.say("Checking the key…")
+            datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
             ok, text = context.check_key()
             ui.say(text if ok else f"{text}.")
         elif letter == "x" and gid == "reader":
