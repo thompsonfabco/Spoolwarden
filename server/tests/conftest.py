@@ -351,6 +351,9 @@ def _datastore_home_record(request, tmp_path_factory):
     # its own MonkeyPatch, not the test's: a test body's `monkeypatch.undo()` must not take the record away (G1 run)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(dm, "record_path", lambda: path)
+        if os.name == "nt" and mode == dm.LEGACY_SPLIT:
+            # D109: use the fixture record for the fixed Windows state, keeping Windows lock and path behavior.
+            mp.setattr(dm, "_WINDOWS_STATE", dm._read_uncached(path))
         mp.setenv(DATASTORE_RECORD_ENV, str(path))
         old = os.environ.get("PYTHONPATH")
         hook_path = str(DATASTORE_HARNESS) + (os.pathsep + old if old else "")   # the child hook in front

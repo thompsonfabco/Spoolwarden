@@ -143,6 +143,16 @@ def _build_unreachable(snap: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _build_store_refusal(snap: dict[str, Any]) -> dict[str, Any]:
+    fields = snap["store_refusal"]
+    return _row("fail", f"{fields['message']} ({fields['reason']})", fields["action"])
+
+
+def _build_drill_refusal(snap: dict[str, Any]) -> dict[str, Any]:
+    fields = snap["drill_refusal"]
+    return _row("warn", f"Last restore drill unavailable. {fields['message']} ({fields['reason']})", fields["action"])
+
+
 def _build_drill_failed(snap: dict[str, Any]) -> dict[str, Any]:
     last_drill: DrillResult = snap["last_drill"]
     state = "fail" if last_drill.failures_in_a_row >= 2 else "warn"
@@ -243,7 +253,9 @@ HEALTH_CHECKS: tuple[HealthCheckRule, ...] = (
     HealthCheckRule("role_failed", lambda s: bool(s["role_failed"]), _build_role_failed),
     HealthCheckRule("schema_old", lambda s: s["schema_old"] is not None, _build_schema_old),
     HealthCheckRule("schema_new", lambda s: s["schema_new"] is not None, _build_schema_new),
+    HealthCheckRule("store_refusal", lambda s: bool(s.get("store_refusal")), _build_store_refusal),
     HealthCheckRule("unreachable", lambda s: not s["connected"], _build_unreachable),
+    HealthCheckRule("drill_refusal", lambda s: bool(s.get("drill_refusal")), _build_drill_refusal),
     HealthCheckRule(
         "drill_failed",
         lambda s: s["last_drill"] is not None and not s["last_drill"].ok,
@@ -323,6 +335,8 @@ def db_panel_summary() -> dict[str, Any]:
         "pool_used": snap["pool_used"],
         "pool_max": snap["pool_max"],
         "last_drill": drill_dict,
+        "drill_refusal": snap.get("drill_refusal"),
+        "store_refusal": snap.get("store_refusal"),
         "spool_backlog": snap["spool_backlog"],
         "spool_refused": snap.get("spool_refused", 0),
         "restore_incomplete": snap["restore_incomplete"],
