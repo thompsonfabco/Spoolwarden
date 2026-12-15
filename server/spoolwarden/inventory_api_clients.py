@@ -221,10 +221,17 @@ def load(file: Path | None = None) -> ClientList:
 
 
 UNREADABLE = "The client list could not be read"   # said by the console op and the apps' route when `load` fails
+BOOTSTRAP_READS = (
+    ("spoolwarden.apply.plan._api_clients", "pre-record install planning before datastore_record is written"),
+)   # D102 named bootstrap-only readers allowed when the mode record does not yet exist and the store is unsealed
 
 
 def read(file: Path | None = None) -> ClientList:
-    """The listener's reader: like `load`, but a file that cannot be read or is broken admits nobody. Never raises."""
+    """The listener's reader: like `load`, but a file that cannot be read or is broken admits nobody. Never raises
+    for OSError or ClientsError; fails closed with DatastoreRefused once a mode record exists or the store is sealed."""
+    file = path() if file is None else file
+    if datastore_mode.record_path().exists() or datastore_mode.is_sealed(file):
+        datastore_mode.guard_store("I06", file, backend="file")
     try:
         return _load_raw(file)
     except (OSError, ClientsError):

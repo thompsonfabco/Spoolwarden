@@ -64,6 +64,7 @@ def update(authority, products, body):
                                  "lot": _text(body.get("lot"), 120, required=False),
                                  "source": _text(body.get("source"), 500), "date": when.isoformat()})
         doc["revision"] += 1
+        datastore_mode.guard_store("M14", path, backend="file")
         pairing._write_atomic(path, json.dumps(data).encode(), 0o600, state_owned=True)
 
 

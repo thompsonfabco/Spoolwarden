@@ -16,6 +16,8 @@ from spoolwarden import (
     inventory_api_clients,
     inventory_health,
     languages,
+    native_inventory_service,
+    safe_fs,
     shopping_list,
     status,
     storage,
@@ -294,3 +296,112 @@ def test_firstrun_load_returns_hidden_without_traceback_under_refusal(env, caplo
     assert len(caplog.records) == 1
     assert caplog.records[0].exc_info is None
     assert dm.REASONS[reason] in caplog.records[0].getMessage()
+
+
+@posix_only
+def test_i06_read_refuses_sealed_home_and_listener_cache(env):
+    write, paths = env
+    write(dm.HOME)
+    clients = inventory_api_clients.ClientList(
+        inventory_api_clients.BIND,
+        (inventory_api_clients.Client("192.168.1.40", "HA", "read"),),
+    )
+    inventory_api_clients.save(clients)
+    target = paths.etc / inventory_api_clients.FILE_NAME
+    dm.seal_path(target).write_text("c1", encoding="utf-8")
+
+    with pytest.raises(dm.DatastoreRefused) as exc:
+        inventory_api_clients.read()
+    assert exc.value.reason == "sealed_source"
+    assert "I06" in exc.value.detail
+
+    listener_reader = native_inventory_service.clients_from_file(target)
+    with pytest.raises(dm.DatastoreRefused) as listener_exc:
+        listener_reader()
+    assert listener_exc.value.reason == "sealed_source"
+    assert "I06" in listener_exc.value.detail
+
+
+@posix_only
+@pytest.mark.parametrize("mode,reason", _REFUSED_MODES)
+def test_i06_read_refuses_blocked_modes(env, mode, reason):
+    write, _paths = env
+    write(mode)
+    with pytest.raises(dm.DatastoreRefused) as exc:
+        inventory_api_clients.read()
+    assert exc.value.reason == reason
+    assert "I06" in exc.value.detail
+
+
+@posix_only
+def test_i06_read_allows_unsealed_bootstrap_before_record_exists(env):
+    _write, paths = env
+    assert not dm.record_path().exists()
+    assert inventory_api_clients.read() == inventory_api_clients.EMPTY
+
+    target = paths.etc / inventory_api_clients.FILE_NAME
+    target.parent.mkdir(parents=True, exist_ok=True)
+    clients = inventory_api_clients.ClientList(
+        inventory_api_clients.BIND,
+        (inventory_api_clients.Client("192.168.1.40", "HA", "read"),),
+    )
+    target.write_bytes(inventory_api_clients.dump(clients))
+    assert inventory_api_clients.read() == clients
+
+    dm.seal_path(target).write_text("c1", encoding="utf-8")
+    with pytest.raises(dm.DatastoreRefused) as exc:
+        inventory_api_clients.read()
+    assert exc.value.reason == "record_missing"
+    assert "I06" in exc.value.detail
+
+    write = _write
+    write(dm.HOME)
+    with pytest.raises(dm.DatastoreRefused) as sealed_exc:
+        inventory_api_clients.read()
+    assert sealed_exc.value.reason == "sealed_source"
+    assert "I06" in sealed_exc.value.detail
+
+
+@posix_only
+def test_interleaved_seal_before_atomic_write_leaves_file_intact(env, monkeypatch):
+    write, paths = env
+    write(dm.HOME)
+    products_adv = {1: {"id": 1, "material": "PLA", "name": "A"}, 2: {"id": 2, "material": "PLA", "name": "B"}}
+    products_rec = {1: {"id": 1, "material": "PLA", "name": "A", "vendor": {"id": 1, "name": "V"}}}
+
+    advice.revise(_AUTH, products_adv, {
+        "name": "g1", "ids": [1, 2], "hardened": False, "color_delta": 10, "nozzle_min_mm": 0.4, "revision": 0,
+    })
+    recalls.update(_AUTH, products_rec, {
+        "revision": 0, "filament_id": 1, "date": "2026-01-01", "scope": "product", "source": "notice",
+    })
+    shopping_list.save(_AUTH, {"id": 1, "name": "PLA"}, {"unit": "spools", "target": 2})
+
+    cases = [
+        ("M13", paths.state / "inventory-equivalence.json", lambda: advice.revise(_AUTH, products_adv, {
+            "name": "g2", "ids": [1, 2], "hardened": False, "color_delta": 10, "nozzle_min_mm": 0.4, "revision": 1,
+        })),
+        ("M14", paths.state / "inventory-recalls.json", lambda: recalls.update(_AUTH, products_rec, {
+            "revision": 1, "filament_id": 1, "date": "2026-01-02", "scope": "product", "source": "notice-2",
+        })),
+        ("M20", paths.state / "shopping-list.json", lambda: shopping_list.save(
+            _AUTH, {"id": 1, "name": "PLA"}, {"unit": "spools", "target": 3, "revision": 1},
+        )),
+    ]
+
+    orig_read_bytes = safe_fs.read_bytes
+    for code, target, writer in cases:
+        before = target.read_bytes()
+
+        def _seal_after_read(path, _target=target):
+            raw = orig_read_bytes(path)
+            if path == _target:
+                dm.seal_path(_target).write_text("c1", encoding="utf-8")
+            return raw
+
+        monkeypatch.setattr(safe_fs, "read_bytes", _seal_after_read)
+        with pytest.raises(dm.DatastoreRefused) as exc:
+            writer()
+        assert exc.value.reason == "sealed_source"
+        assert code in exc.value.detail
+        assert target.read_bytes() == before

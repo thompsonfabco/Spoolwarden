@@ -61,6 +61,7 @@ def save(authority: str, filament: dict, body: dict) -> None:
             raise RevisionConflict("Shopping settings changed. Reload before saving.")
         policy["revision"] += 1
         entries[fid] = policy
+        datastore_mode.guard_store("M20", path, backend="file")
         pairing._write_atomic(path, json.dumps(data).encode("utf-8"), 0o600, state_owned=True)
 
 

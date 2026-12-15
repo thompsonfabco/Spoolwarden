@@ -74,6 +74,7 @@ def revise(authority, products, body):
                                        "hardened": hardened, "color_delta": delta, "nozzle_min_mm": minimum}
         current["revision"] += 1
         all_groups[authority] = current
+        datastore_mode.guard_store("M13", path, backend="file")
         pairing._write_atomic(path, json.dumps(all_groups).encode(), 0o600, state_owned=True)
         return current
 
