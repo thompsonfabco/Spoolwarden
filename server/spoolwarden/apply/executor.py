@@ -279,7 +279,7 @@ def _ask(prompt: str) -> str:
 
 def _server_setup(ex: _Exec, arg: str) -> None:
     """install.sh steps 5-6: first-run questions, key, certificate, avahi file."""
-    from .. import cli  # cli imports apply; import here, not at module load
+    from .. import cli, datastore_mode  # cli imports apply; import here, not at module load
     etc = config.paths().etc
     if "server_name" not in _raw_config() and (not _can_ask() or _guided()):
         # nobody to ask (or Guided Setup: the page asks): keep the default, so a later apply at a keyboard asks no first-run questions
@@ -303,19 +303,32 @@ def _server_setup(ex: _Exec, arg: str) -> None:
             cli._storage_menu(cfg)
         config.save(cfg)
 
+    # PostgreSQL installations have no local Label Reader key to provision or repair.
+    local_key = datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG
     key_file = etc / cli.KEY_FILE
-    # Asked whenever it is missing and someone is at the keyboard (also on upgrade).
-    if arg == "key" and (not key_file.exists() or key_file.stat().st_size == 0)             and _can_ask() and not _guided():
-        key = secret_input.ask("Anthropic API key (shown as *, Enter to skip): ").strip()
-        if key:
-            cli.write_key(key)
-            print("Key saved.")
-        else:
-            print("No key entered. Add it later with: sudo spoolwarden config  (Label Reader)")
-        del key
-    for f in (etc / "config.json", etc / "config.xml", key_file):
+    if local_key and arg == "key" and _can_ask() and not _guided():
+        datastore_mode.guard_store("S08", key_file)
+        try:
+            missing = key_file.stat().st_size == 0
+        except FileNotFoundError:
+            missing = True
+        if missing:
+            key = secret_input.ask("Anthropic API key (shown as *, Enter to skip): ").strip()
+            datastore_mode.guard_store("S08", key_file)
+            if key:
+                cli.write_key(key)
+                print("Key saved.")
+            else:
+                print("No key entered. Add it later with: sudo spoolwarden config  (Label Reader)")
+            del key
+    for f in (etc / "config.json", etc / "config.xml"):
         if f.exists():
             _own_by_table(ex, f)
+    if local_key:
+        datastore_mode.guard_store("S08", key_file)
+        if key_file.exists():
+            datastore_mode.guard_store("S08", key_file)
+            _own_by_table(ex, key_file)
     enterprise_dir = etc / "enterprise"
     if enterprise_dir.exists():
         _own_by_table(ex, enterprise_dir)

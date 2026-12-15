@@ -752,9 +752,12 @@ def _oauth_state(old: Path) -> dict:
     """The OAuth store's data: oauth.xml, else the old oauth.json. Only reads (the hashed tokens stay 0600: the
     one-time move is the store's own). FileNotFoundError when neither exists."""
     from .profiles import statexml
+    xml = statexml.xml_path(old)
+    datastore_mode.guard_store("C29", xml)
     try:
-        raw = statexml.xml_path(old).read_bytes()
+        raw = xml.read_bytes()
     except FileNotFoundError:
+        datastore_mode.guard_store("C29", xml)
         return json.loads(old.read_text(encoding="utf-8"))
     return statexml.loads(raw, statexml.tag_of(old))
 
@@ -866,6 +869,8 @@ def web_rows(cfg: dict | None = None) -> Iterator[Row]:
         now = time.time()
         live = sum(1 for v in (d.get("refresh") or {}).values() if (v.get("expires_at") or 0) > now)
         yield Row(DETAIL, f"connectors: {len(d.get('clients') or {})} registered, {live} signed in", key="web.connectors")
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "web.connectors")
     except FileNotFoundError:
         yield Row(DETAIL, "connectors: none signed in yet", key="web.connectors")
     except PermissionError:
