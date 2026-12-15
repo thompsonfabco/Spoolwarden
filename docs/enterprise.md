@@ -10,8 +10,9 @@ step-up verification, a PostgreSQL-backed tamper-evident audit trail with SIEM f
 and optional mutual TLS on the Hub port) and an outbound firewall for the Hub service.
 
 Turn it on with `sudo spoolwarden features on enterprise` followed by `sudo spoolwarden features apply` (or
-`--modules ...,enterprise` at install time). With the module off, sign-in, permissions, paired devices and the file-based
-event store behave exactly as in the base install, and PostgreSQL is never connected to or started. Demo mode refuses to
+`--modules ...,enterprise` at install time). In `HOME` with Enterprise off, sign-in, permissions, paired devices and
+the file-based event store behave as in the base install. The Hub neither starts nor connects to PostgreSQL.
+In `LEGACY_SPLIT`, the Hub may still contact PostgreSQL even with Enterprise off. Demo mode refuses to
 start while the Enterprise module is on.
 
 ---
@@ -27,22 +28,45 @@ secrets and audit trail live in PostgreSQL (a dedicated local cluster by default
 and other Hub data still use SQLite and files. Back up the whole Hub and keep the keys separately. A PostgreSQL
 dump alone cannot recover the whole installation.
 
-The [datastore mode contract](architecture/datastore-mode.md) describes a staged transition. The first release
-with mode checks will record the existing layout without moving data. Only a separate migration will switch an
-installation to PostgreSQL for all active data. The mode names and recovery rules below apply to builds with
-these checks.
+Run `sudo spoolwarden status` on the Hub. The database mode row in Checks shows the mode and, when
+available, the record generation. It appears even with Enterprise turned off. Recording the current
+layout leaves your data in place. Moving it requires a separate migration.
 
-| Mode in Checks | What it means for the operator |
+| Mode in Checks | What the Hub allows |
 |---|---|
-| `HOME` | The Hub uses files and SQLite. Windows Hubs stay in this mode. |
-| `LEGACY_SPLIT` | Enterprise database settings exist. Keep both the PostgreSQL and local parts of the backup, even if you turned the feature off. |
-| `MIGRATING` | Only the migration may write. Wait for it to finish. If interrupted, follow the resume instructions in Checks. |
-| `ENTERPRISE_PG` | PostgreSQL holds the active data. The Hub refuses access to the previous stores. Disabling a feature cannot switch storage back. |
-| `RECOVERY_REQUIRED` | Writes have stopped. Run `sudo spoolwarden datastore verify` and follow the instructions for the reported cause. |
+| `HOME` | Read and write local files and SQLite databases. Windows Hubs stay in this mode. |
+| `LEGACY_SPLIT` | Use local stores alongside PostgreSQL for Enterprise features. Keep both parts of the backup even if you turn Enterprise off. |
+| `MIGRATING` | Only the migration may open protected stores. Wait for maintenance to finish before retrying ordinary requests. |
+| `ENTERPRISE_PG` | Use the verified PostgreSQL destination. Services without a PostgreSQL store return HTTP 503. The old local stores stay closed even if a feature is disabled. |
+| `RECOVERY_REQUIRED` | Check the installation with `sudo spoolwarden datastore verify`. Protected reads and writes are blocked until recovery. |
 
-**If a request fails**, read the reason in the HTTP 503 response or run `sudo spoolwarden status` on the Hub.
-An authenticated `/api/health` request can itself return 503 when sign-in policy is unavailable. The web unit's
-`/health` body stays `ok` even then. Check its mode header or the Hub's Checks row before resuming work.
+### How do I check database readiness?
+
+On the Hub, read the reason and suggested fix in Checks. On a remote station, use the authenticated
+`/api/health` endpoint. Its `datastore` object includes `mode`, `state` and, when available, `generation`.
+For `maintenance` or `refused`, the Hub returns HTTP 503 with `reason`, `message` and `action`.
+If the Hub cannot read its sign-in policy, it can return 503 before the health check runs.
+
+The web service always answers `/health` with HTTP 200 and the body `ok`. This confirms the web service
+is running. For storage readiness, read `X-Spoolwarden-Datastore-Mode` and
+`X-Spoolwarden-Datastore-State` (`ok`, `maintenance` or `refused`). When a reason is available,
+`X-Spoolwarden-Datastore-Reason` gives the code below.
+
+| Reason | Meaning |
+|---|---|
+| `record_missing` | The Hub cannot find its database mode record. |
+| `record_unreadable` | The Hub cannot read or validate its database mode record. |
+| `identity_mismatch` | The database does not match this Hub's recorded identity or generation. |
+| `stale_dataset` | The database is an older copy than the one the Hub last used. |
+| `sealed_source` | This store has moved to PostgreSQL and its old copy is sealed. |
+| `cutover_row` | PostgreSQL records a completed switch that the Hub's mode record does not reflect. |
+| `cutover_unreadable` | The Hub could not check whether PostgreSQL contains a cutover row. |
+| `migrating` | The Hub is in maintenance while data moves. |
+| `recovery_required` | The owner must check the database mode before work can resume. |
+| `migration_interrupted` | A migration stopped after changing data beyond the point of safe rollback. |
+
+See the [datastore mode contract](architecture/datastore-mode.md#availability-and-errors) for the action
+associated with each code.
 
 **Check the installation first.** On the Hub, `sudo spoolwarden datastore verify` reads the record without
 changing it. Except in `MIGRATING` and `ENTERPRISE_PG`, it also checks the current installation and reports

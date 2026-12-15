@@ -119,13 +119,13 @@ Show a Checks row in every mode with generation, reason and one recovery action,
 |---|---|---|
 | `record_missing` | The database mode record is missing. | Restart the Hub, or run `sudo spoolwarden modules apply`. |
 | `record_unreadable` | The database mode record cannot be read or is damaged. | Run `sudo spoolwarden datastore verify`. Once the cause is fixed, run `sudo spoolwarden datastore revalidate`. |
-| `identity_mismatch` | The database answering is not the one this installation is bound to. | Run `sudo spoolwarden datastore verify` and follow what it says. |
+| `identity_mismatch` | The database does not match this Hub's recorded identity or generation. | Run `sudo spoolwarden datastore verify` and follow what it says. |
 | `stale_dataset` | The database is an older copy than the one this installation last used. | Run `sudo spoolwarden datastore verify` and follow what it says. |
 | `sealed_source` | This store's content has moved to PostgreSQL. It is sealed. | Use the verified target. This store has moved to PostgreSQL. |
 | `cutover_row` | The database holds a cutover row, but this installation's record does not say `ENTERPRISE_PG`. | This installation was moved to PostgreSQL and its record was lost. `sudo spoolwarden datastore verify` shows the facts. Revalidation refuses while the row exists. |
 | `migrating` | The database is being moved (maintenance window). | Finish the migration with its resume command, or run `sudo systemctl restart filament-kit-datastore-check`. |
 | `recovery_required` | The database mode needs a check by the owner before anything is written. | `sudo spoolwarden datastore verify` shows the facts. When they are right, run `sudo spoolwarden datastore revalidate`. |
-| `cutover_unreadable` | The database holds the cutover table, but root could not read it. | Check the database roles and the cutover table, then run `sudo spoolwarden datastore revalidate`. |
+| `cutover_unreadable` | The Hub could not check whether PostgreSQL contains a cutover row. | Check the database roles and the cutover table, then run `sudo spoolwarden datastore revalidate`. |
 | `migration_interrupted` | A migration stopped after it had changed data past the point of no return. | Follow the migration's recovery instructions. `datastore revalidate` refuses this record. |
 
 For an installation-wide recovery record, `RECORD_ACTIONS` uses the corresponding action above except for `sealed_source`. In that case `sudo spoolwarden datastore verify` lists the seals. `datastore revalidate` refuses while one exists.

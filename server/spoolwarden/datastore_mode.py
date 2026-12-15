@@ -54,13 +54,13 @@ LEFTOVER_MODES = (ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED)   # a record in t
 REASONS = {                                # reason code -> one plain sentence
     "record_missing": "The database mode record is missing.",
     "record_unreadable": "The database mode record cannot be read or is damaged.",
-    "identity_mismatch": "The database answering is not the one this installation is bound to.",
+    "identity_mismatch": "The database does not match this Hub's recorded identity or generation.",
     "stale_dataset": "The database is an older copy than the one this installation last used.",
     "sealed_source": "This store's content has moved to PostgreSQL; it is sealed.",
     "cutover_row": "The database holds a cutover row, but this installation's record does not say ENTERPRISE_PG.",
     "migrating": "The database is being moved (maintenance window).",
     "recovery_required": "The database mode needs a check by the owner before anything is written.",
-    "cutover_unreadable": "The database holds the cutover table, but root could not read it.",
+    "cutover_unreadable": "The Hub could not check whether PostgreSQL contains a cutover row.",
     "migration_interrupted": "A migration stopped after it had changed data past the point of no return.",
 }
 ACTIONS = {                                # reason code -> the one action that helps

@@ -474,12 +474,6 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         else:
             yield Row(FAIL, f"certificate missing ({cert})", "run: sudo spoolwarden certificate",
                       group="Hub", key="hub.certificate")
-        from .enterprise.store.datastore_epoch import epoch_warning
-        warning = epoch_warning()
-        if warning:
-            yield Row(FAIL, f"Database mode ENTERPRISE_PG, {warning}",
-                      "run sudo spoolwarden datastore verify and check the Hub log",
-                      group="Hub", key="hub.datastore-mode")
         yield from storage_rows(api_up)
         yield from alerts_rows(cfg)
         yield from siem_rows(cfg)
@@ -686,18 +680,23 @@ def datastore_rows() -> Iterator[Row]:
     MIGRATING)."""
     from . import datastore_mode
     try:
+        from .enterprise.store.datastore_epoch import epoch_warning
         f = datastore_mode.health_fields()
+        warning = epoch_warning() if f["mode"] == datastore_mode.ENTERPRISE_PG else ""
     except Exception as exc:  # noqa: BLE001 - a status view never fails because one row could not be built
         yield Row(FAIL, f"database mode could not be read: {exc.__class__.__name__}", "sudo spoolwarden datastore verify",
                   group="Hub", key="hub.datastore-mode")
         return
     gen = f" (generation {f['generation']})" if f.get("generation") else ""
-    if f["state"] == "ok":
-        yield Row(OK, f"database mode: {f['mode']}{gen}", group="Hub", key="hub.datastore-mode")
-        return
-    label = "maintenance" if f["state"] == "maintenance" else f["mode"]
-    yield Row(FAIL, f"database mode: {label}{gen}: {f['message']}", f.get("action") or "", group="Hub",
-              key="hub.datastore-mode")
+    text = f"database mode: {f['mode']}{gen}"
+    if f["state"] != "ok":
+        if f["state"] == "maintenance":
+            text += " (maintenance)"
+        text += f": {f['reason']}: {f['message']}"
+    if warning:
+        text += f", {warning}"
+    fix = f.get("action") or ("run sudo spoolwarden datastore verify and check the Hub log" if warning else "")
+    yield Row(FAIL if warning or f["state"] != "ok" else OK, text, fix, group="Hub", key="hub.datastore-mode")
 
 
 def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
