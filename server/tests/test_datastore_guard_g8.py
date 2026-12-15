@@ -1,0 +1,303 @@
+"""DB-01-T02 G8: pairing, devices, station requests, and station pins (guard rows C12-C16, C21) are accessed only
+when the database mode allows file stores and the store is not sealed."""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from spoolwarden import config
+from spoolwarden import datastore_mode as dm
+from spoolwarden import pairing, station_client, station_requests
+
+pytestmark = pytest.mark.datastore_record   # these tests write their own record (plan 4.9 opt-out)
+posix_only = pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME in code; it has no record")  # mark
+
+_FIELDS = {dm.HOME: {}, dm.LEGACY_SPLIT: {},                         # valid record fields per mode (tests below)
+           dm.ENTERPRISE_PG: {"cutover_id": "c1", "system_identifier": "1", "database_name": "d"},
+           dm.RECOVERY_REQUIRED: {"reason": "cutover_row", "generation": 2},
+           dm.MIGRATING: {"earlier_mode": dm.HOME, "generation": 2}}
+
+
+@pytest.fixture
+def rec(tmp_path, monkeypatch):
+    """Point datastore_mode and config.paths() at tmp_path; returns a writer: rec(mode)."""
+    d = tmp_path / "authority"
+    d.mkdir()
+    path = d / dm.RECORD_NAME
+    etc_dir = tmp_path / "etc"
+    state_dir = tmp_path / "state"
+    paths = config.Paths(
+        etc=etc_dir,
+        state=state_dir,
+        backups=tmp_path / "backups",
+        opt=tmp_path / "opt",
+        web=tmp_path / "web",
+    )
+    monkeypatch.setattr(dm, "record_path", lambda: path)
+    monkeypatch.setattr(config, "paths", lambda: paths)
+    monkeypatch.setattr(config, "load", lambda: {"port": 7125})
+    dm.forget_cache()
+
+    def write(mode: str):
+        path.write_bytes(dm.render(dm.Record(mode=mode, **_FIELDS[mode])))
+        dm.forget_cache()
+    yield write
+    dm.forget_cache()
+
+
+def _ensure_cert(etc_dir):
+    pairing.make_cert("hub.local", ["127.0.0.1"], etc_dir)
+
+
+@posix_only
+@pytest.mark.parametrize("mode", [dm.HOME, dm.LEGACY_SPLIT])
+def test_stores_open_in_home_and_legacy_split(rec, mode):
+    rec(mode)
+    _ensure_cert(config.paths().etc)
+    hid = pairing.hub_id()
+    assert hid and (config.paths().state / "pairing_hub_id.xml").is_file()
+
+    p = pairing.issue("phone")
+    tok = pairing.redeem_code(p.code)
+    auth = pairing.authorize(tok)
+    assert auth is not None
+    dev_id = auth[0]
+    pairing.remember_pc_sync_binding("sess1", dev_id)
+    assert pairing.pc_sync_binding("sess1", dev_id) == (dev_id, None)
+    assert pairing.set_role_by_name("phone", pairing.VIEWER_ROLE) == 1
+    assert pairing.role_of(dev_id) == pairing.VIEWER_ROLE
+    assert len(pairing.devices()) >= 1
+    assert pairing.revoke(dev_id) is True
+
+    secret = "a" * 64
+    rid = "b" * 64
+    commit = station_requests.commitment(secret)
+    asked = station_requests.ask(rid, commit, "bench", "10.0.0.2")
+    assert "nonce" in asked
+    station_requests.reveal(rid, secret)
+    pending = station_requests.pending()
+    assert len(pending) == 1
+    station_requests.decide(pending[0]["id"], True)
+    status, body = station_requests.poll(rid)
+    assert status == 200 and body["token"]
+    station_id = pairing.authorize(body["token"])[0]
+    assert pairing.record_station_hello(station_id, "c" * 64, 8443, "1.0") is True
+    assert pairing.station_info() is not None
+    assert station_client.proof_key() is not None
+    assert pairing.record_station_hello(station_id, "", 80, "1.0", plain="why") is True
+    assert pairing.station_plain_reason() == "why"
+
+    fp = "d" * 64
+    station_client.pin_set("tag", "http://station:8080", fp)
+    assert station_client.pin_get("tag", "http://station:8080") == fp
+
+
+@posix_only
+@pytest.mark.parametrize("mode,reason", [
+    (dm.RECOVERY_REQUIRED, "cutover_row"),
+    (dm.ENTERPRISE_PG, "sealed_source"),
+    (dm.MIGRATING, "migrating"),
+])
+def test_refused_modes_create_nothing_and_keep_reason(rec, mode, reason):
+    rec(mode)
+    calls = [
+        ("C12", pairing.hub_id),
+        ("C13", pairing._load_devices),
+        ("C13", pairing.devices),
+        ("C13", lambda: pairing.role_of("d1")),
+        ("C13", pairing.station_info),
+        ("C13", pairing.station_plain_reason),
+        ("C13", station_client.proof_key),
+        ("C13", lambda: pairing.issue("phone")),
+        ("C14", lambda: pairing.redeem_code("123456")),
+        ("C13", lambda: pairing.authorize("tok")),
+        ("C13", lambda: pairing.revoke("d1")),
+        ("C13", lambda: pairing.set_role_by_name("phone", "viewer")),
+        ("C13", lambda: pairing.record_station_hello("d1", "a" * 64, 8443, "1.0")),
+        ("C13", lambda: pairing.record_station_hello("d1", "", 80, "1.0", plain="why")),
+        ("C16", lambda: pairing.remember_pc_sync_binding("sess1", "d1")),
+        ("C16", lambda: pairing.pc_sync_binding("sess1", "d1")),
+        ("C15", lambda: station_requests.ask("b" * 64, "c" * 64, "bench", "10.0.0.2")),
+        ("C15", lambda: station_requests.reveal("b" * 64, "a" * 64)),
+        ("C15", lambda: station_requests.poll("b" * 64)),
+        ("C15", station_requests.pending),
+        ("C15", lambda: station_requests.decide("0123456789ab", True)),
+        ("C21", lambda: station_client.pin_set("tag", "k", "a" * 64)),
+        ("C21", lambda: station_client.pin_get("tag", "k")),
+    ]
+    expected_action = dm.RECORD_ACTIONS["cutover_row"] if mode == dm.RECOVERY_REQUIRED else dm.ACTIONS[reason]
+    for code, call in calls:
+        with pytest.raises(dm.DatastoreRefused) as e:
+            call()
+        assert e.value.reason == reason and e.value.action == expected_action and code in e.value.detail
+        assert not (config.paths().state / "pairing.lock").exists()
+    assert not config.paths().state.exists()
+
+
+@posix_only
+def test_sealed_stores_refused_in_home(rec):
+    rec(dm.HOME)
+    state = config.paths().state
+    state.mkdir(parents=True, exist_ok=True)
+    cases = [
+        ("C12", "pairing_hub_id.xml", [pairing.hub_id]),
+        ("C13", "devices.xml", [
+            pairing._load_devices,
+            pairing.devices,
+            lambda: pairing.role_of("d1"),
+            pairing.station_info,
+            pairing.station_plain_reason,
+            station_client.proof_key,
+            lambda: pairing.issue("phone"),
+            lambda: pairing.authorize("tok"),
+            lambda: pairing.revoke("d1"),
+            lambda: pairing.set_role_by_name("phone", "viewer"),
+            lambda: pairing.record_station_hello("d1", "a" * 64, 8443, "1.0"),
+            lambda: pairing.record_station_hello("d1", "", 80, "1.0", plain="why"),
+        ]),
+        ("C14", "pending.xml", [lambda: pairing.redeem_code("123456"), lambda: pairing.issue("phone")]),
+        ("C14", "spent.xml", [lambda: pairing.redeem_code("123456"), lambda: pairing.issue("phone")]),
+        ("C16", "pc-sync-bindings.xml", [
+            lambda: pairing.remember_pc_sync_binding("sess1", "d1"),
+            lambda: pairing.pc_sync_binding("sess1", "d1"),
+        ]),
+        ("C15", "station-requests.xml", [
+            lambda: station_requests.ask("b" * 64, "c" * 64, "bench", "10.0.0.2"),
+            lambda: station_requests.reveal("b" * 64, "a" * 64),
+            lambda: station_requests.poll("b" * 64),
+            station_requests.pending,
+            lambda: station_requests.decide("0123456789ab", True),
+        ]),
+        ("C21", "pins.xml", [
+            lambda: station_client.pin_set("tag", "k", "a" * 64),
+            lambda: station_client.pin_get("tag", "k"),
+        ]),
+    ]
+    for code, fname, calls in cases:
+        seal = dm.seal_path(state / fname)
+        seal.write_text("c1", encoding="utf-8")
+        try:
+            for call in calls:
+                with pytest.raises(dm.DatastoreRefused) as e:
+                    call()
+                assert (
+                    e.value.reason == "sealed_source"
+                    and e.value.action == dm.ACTIONS["sealed_source"]
+                    and code in e.value.detail
+                )
+                assert not (state / "pairing.lock").exists()
+        finally:
+            seal.unlink()
+
+
+@posix_only
+def test_seal_after_initial_home_populate_refuses_reads_and_writes(rec):
+    rec(dm.HOME)
+    _ensure_cert(config.paths().etc)
+    p = pairing.issue("phone")
+    tok = pairing.redeem_code(p.code)
+    dev_id = pairing.authorize(tok)[0]
+    station_client.pin_set("tag", "http://station:8080", "a" * 64)
+    state = config.paths().state
+
+    dev_seal = dm.seal_path(state / "devices.xml")
+    (state / "pairing.lock").unlink(missing_ok=True)
+    dev_seal.write_text("c1", encoding="utf-8")
+    try:
+        for call in (
+            pairing.devices,
+            pairing._load_devices,
+            station_client.proof_key,
+            lambda: pairing.issue("phone2"),
+            lambda: pairing.revoke(dev_id),
+        ):
+            with pytest.raises(dm.DatastoreRefused) as e:
+                call()
+            assert (
+                e.value.reason == "sealed_source"
+                and e.value.action == dm.ACTIONS["sealed_source"]
+                and "C13" in e.value.detail
+            )
+            assert not (state / "pairing.lock").exists()
+    finally:
+        dev_seal.unlink()
+
+    pin_seal = dm.seal_path(state / "pins.xml")
+    (state / "pairing.lock").unlink(missing_ok=True)
+    pin_seal.write_text("c1", encoding="utf-8")
+    try:
+        for call in (
+            lambda: station_client.pin_get("tag", "http://station:8080"),
+            lambda: station_client.pin_set("tag", "http://station:8080", "b" * 64),
+        ):
+            with pytest.raises(dm.DatastoreRefused) as e:
+                call()
+            assert (
+                e.value.reason == "sealed_source"
+                and e.value.action == dm.ACTIONS["sealed_source"]
+                and "C21" in e.value.detail
+            )
+            assert not (state / "pairing.lock").exists()
+    finally:
+        pin_seal.unlink()
+
+
+@posix_only
+def test_seal_between_two_opens_of_multi_open_operation(rec, monkeypatch):
+    rec(dm.HOME)
+    station_client.pin_set("tag", "http://station:8080", "a" * 64)
+    state = config.paths().state
+    seal = dm.seal_path(state / "pins.xml")
+    orig_read = station_client._read_pins
+
+    def read_then_seal():
+        pins = orig_read()
+        seal.write_text("c1", encoding="utf-8")
+        return pins
+
+    monkeypatch.setattr(station_client, "_read_pins", read_then_seal)
+    try:
+        with pytest.raises(dm.DatastoreRefused) as e:
+            station_client.pin_set("tag", "http://station:8080", "b" * 64)
+        assert (
+            e.value.reason == "sealed_source"
+            and e.value.action == dm.ACTIONS["sealed_source"]
+            and "C21" in e.value.detail
+        )
+    finally:
+        if seal.exists():
+            seal.unlink()
+    monkeypatch.setattr(station_client, "_read_pins", orig_read)
+    assert station_client.pin_get("tag", "http://station:8080") == "a" * 64
+
+
+@posix_only
+def test_authorize_unclaimed_token_with_sealed_pending_or_spent(rec):
+    rec(dm.HOME)
+    _ensure_cert(config.paths().etc)
+    p = pairing.issue("phone")
+    tok = p.token
+    state = config.paths().state
+    (state / "pairing.lock").unlink(missing_ok=True)
+    pending_before = (state / "pending.xml").read_bytes()
+
+    for fname in ("pending.xml", "spent.xml"):
+        seal = dm.seal_path(state / fname)
+        seal.write_text("c1", encoding="utf-8")
+        try:
+            with pytest.raises(dm.DatastoreRefused) as e:
+                pairing.authorize(tok)
+            assert (
+                e.value.reason == "sealed_source"
+                and e.value.action == dm.ACTIONS["sealed_source"]
+                and "C14" in e.value.detail
+            )
+            assert (state / "pending.xml").read_bytes() == pending_before
+        finally:
+            seal.unlink()
+
+
+def test_guard_list_rejects_unknown_store():
+    with pytest.raises(ValueError, match="unknown pairing store"):
+        pairing._guard_list("unknown.json")

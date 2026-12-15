@@ -350,9 +350,12 @@ def short_hostname() -> str:
 
 def hub_id() -> str:
     """Stable random identifier for this Hub, persisted in state as XML (never an owner name or hostname)."""
+    from . import datastore_mode
     from .profiles import statexml
+    f = config.paths().state / "pairing_hub_id.xml"
+    datastore_mode.guard_store("C12", f, backend="file")
     with _locked():
-        f = config.paths().state / "pairing_hub_id.xml"
+        datastore_mode.guard_store("C12", f, backend="file")
         names = (f,)
         _refuse_links(names)
         data = statexml.read(f, tag="hub", mode=0o600, state_owned=True)
@@ -360,6 +363,7 @@ def hub_id() -> str:
         if isinstance(data, dict) and isinstance(data.get("id"), str) and data["id"]:
             return data["id"]
         hid = uuid.uuid4().hex
+        datastore_mode.guard_store("C12", f, backend="file")
         config.paths().state.mkdir(parents=True, exist_ok=True)
         statexml.write(f, {"id": hid}, 0o600, tag="hub", state_owned=True)
         return hid
@@ -407,12 +411,39 @@ def _old_json(obj: list) -> bytes:
     return json.dumps(obj, indent=2).encode("utf-8")
 
 
+_STORE_CODES = {                    # GL guard code per pairing/station state list file
+    "devices.json": "C13",
+    "pending.json": "C14",
+    "spent.json": "C14",
+    "pc-sync-bindings.json": "C16",
+    "station-requests.json": "C15",
+}
+
+
+def _guard_list(name: str) -> Path:
+    """Guard a state list file by its XML store path before any read, write, or directory creation."""
+    from . import datastore_mode
+    from .profiles import statexml
+    f = config.paths().state / name
+    code = _STORE_CODES.get(name)
+    if code is None:
+        raise ValueError(f"unknown pairing store {name!r}")
+    datastore_mode.guard_store(code, statexml.xml_path(f), backend="file")
+    return f
+
+
+def _guard_lists(*names: str) -> None:
+    """Guard one or more state list stores before acquiring _locked() or creating state directories."""
+    for name in names:
+        _guard_list(name)
+
+
 def _read(name: str) -> list:
     """A state list file (`devices.json`, `pending.json`, `spent.json`, `station-requests.json`), given by its JSON name:
     its XML form when there is one, else the JSON form (moved to XML on the way); a JSON that an older release
     changed after this code wrote it wins once."""
     from .profiles import statexml
-    f = config.paths().state / name
+    f = _guard_list(name)
     # never through a link: root (modules apply) reads these too, in a folder the service user owns
     names = (f, statexml.xml_path(f), f.with_name(f.name + ".sha256"))
     _refuse_links(names)
@@ -440,9 +471,9 @@ def _write(name: str, obj: list) -> None:
     shape as v0.6.2, a hash beside it): `update --rollback` keeps the pairings and the open codes. An older
     release's change to the JSON wins once on the next read."""
     from .profiles import statexml
-    state = config.paths().state
-    state.mkdir(parents=True, exist_ok=True)
-    statexml.write_list(state / name, obj, 0o600, state_owned=True, old_format=_old_json)
+    f = _guard_list(name)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    statexml.write_list(f, obj, 0o600, state_owned=True, old_format=_old_json)
 
 
 def _hash(token: str) -> str:
@@ -487,6 +518,7 @@ def issue(device_hint: str = "", role: str | None = None, scope: str | None = No
     """A new pairing for a device named `device_hint`. `scope` ("station") limits its token to that scope's routes; it is
     given here, never read from the name. `role` marks what the device is for routes that serve only
     one kind of device ("web": the web unit's pairing, made by `modules apply` as root; see role_of)."""
+    _guard_lists("devices.json", "pending.json", "spent.json")
     cert = config.paths().etc / "cert.pem"
     try:
         cert_pem = cert.read_bytes()
@@ -536,6 +568,7 @@ def issue(device_hint: str = "", role: str | None = None, scope: str | None = No
 
 
 def redeem_code(code: str) -> str:
+    _guard_lists("pending.json", "spent.json", "devices.json")
     with _locked():
         now = time.time()
         allp = _read("pending.json")
@@ -608,6 +641,7 @@ def authorize(token: str, client: str | None = None) -> tuple[str, str | None] |
     parsed_client = parse_client_header(client)
     emit_args = None
     result = None
+    _guard_lists("devices.json")
     with _locked():
         devs = _load_devices()
         for d in devs:
@@ -622,6 +656,7 @@ def authorize(token: str, client: str | None = None) -> tuple[str, str | None] |
                         d["kind"], d["version"] = ckind, cver
                         dirty = True
                 if d.get("claimed") is None:
+                    _guard_lists("pending.json", "spent.json", "devices.json")
                     d["claimed"] = d["paired"] = d["last_seen"] = now
                     allp = _read("pending.json")
                     pend = [p for p in allp if p["device"] != d["id"]]
@@ -670,6 +705,7 @@ def remember_pc_sync_binding(session_id: str, device_id: str) -> None:
         return
     digest = _hash(session_id)
     now = time.time()
+    _guard_lists(_PC_SYNC_BINDINGS, "devices.json")
     with _locked():
         if not any(d["id"] == device_id and d.get("claimed") is not None for d in _load_devices()):
             return
@@ -693,6 +729,7 @@ def pc_sync_binding(session_id: str, legacy_owner: str | None) -> tuple[str, str
     if not session_id:
         return None
     digest = _hash(session_id)
+    _guard_lists(_PC_SYNC_BINDINGS, "devices.json")
     with _locked():
         binding = next((row for row in _pc_sync_bindings(time.time()) if row["session"] == digest), None)
         if not binding or not binding.get("device"):
@@ -713,6 +750,7 @@ def check(token: str) -> str | None:
 
 def revoke(device_id: str) -> bool:
     to_emit = []
+    _guard_lists("devices.json")
     with _locked():
         devs = _load_devices()
         gone = [d for d in devs if d["id"] == device_id]
@@ -742,6 +780,7 @@ HA_CONTROL_ROLE = "ha-control"  # opt-in Home Assistant integration pairing with
 
 def role_of(device_id: str) -> str | None:
     """The `role` of a paired device's record (None: none set, or no such device)."""
+    _guard_lists("devices.json")
     with _locked():
         for d in _load_devices():
             if d.get("id") == device_id:
@@ -753,6 +792,7 @@ def role_of(device_id: str) -> str | None:
 def set_role_by_name(name: str, role: str) -> int:
     """Give `role` to every device named `name` that has none (the upgrade of pairings made before roles
     existed). Returns how many changed."""
+    _guard_lists("devices.json")
     with _locked():
         devs = _load_devices()
         n = 0
@@ -776,6 +816,7 @@ def device_type(d: dict) -> str | None:
 
 
 def devices(*, include_capabilities: bool = False) -> list[dict]:
+    _guard_lists("devices.json")
     with _locked():
         rows = [
             {**{k: d[k] for k in ("id", "name", "paired", "last_seen")}, "type": device_type(d),
@@ -814,6 +855,7 @@ def record_station_hello(device_id: str, fp, port, version, plain=None) -> bool:
         return False
     if not re.fullmatch(r"[0-9a-f]{64}", fp) or not 1 <= port <= 65535 or len(version) > 40 or not version.isprintable():
         return False
+    _guard_lists("devices.json")
     with _locked():
         devs = _load_devices()
         for d in devs:
@@ -834,6 +876,7 @@ def _record_plain(device_id: str, port, version: str, reason: str) -> bool:
         return False
     if not 1 <= port <= 65535 or len(version) > 40 or not version.isprintable():
         return False
+    _guard_lists("devices.json")
     with _locked():
         devs = _load_devices()
         for d in devs:
@@ -848,6 +891,7 @@ def _record_plain(device_id: str, port, version: str, reason: str) -> bool:
 
 def station_plain_reason() -> str | None:
     """Why the Weigh Station that said hello last has no certificate (`plain` of its hello), else None."""
+    _guard_lists("devices.json")
     with _locked():
         found = [d for d in _load_devices() if d.get("claimed") is not None and device_type(d) == "station" and d.get("plain_reason")]
     return max(found, key=lambda x: x.get("hello_at") or 0)["plain_reason"] if found else None
@@ -857,6 +901,7 @@ def station_info() -> dict | None:
     """`{"fp", "port", "version", "hello_at"}` for the Weigh Station pairing that said hello with a certificate, else
     None (no station paired, or only an older one that sends no fingerprint: plain HTTP). Raises AmbiguousStation when
     two pairings have one: the Hub has a single station address (unpair the one that is gone)."""
+    _guard_lists("devices.json")
     with _locked():
         found = [d for d in _load_devices() if d.get("claimed") is not None and device_type(d) == "station" and d.get("fp")]
     if not found:

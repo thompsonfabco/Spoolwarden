@@ -108,6 +108,7 @@ def _ask(request_id, commit, name, address: str, now: float | None = None) -> di
     if not isinstance(commit, str) or not HEX64.fullmatch(commit):
         raise RequestError(400, "bad_request", "commit must be 64 hex characters (protocol version 2)")
     address = str(address)[:64]
+    pairing._guard_list(FILE)
     with pairing._locked():
         rows = _live(pairing._read(FILE), now)
         mine = next((r for r in rows if r["request_id"] == request_id), None)
@@ -133,6 +134,7 @@ def _reveal(request_id, secret, now: float | None = None) -> dict:
         raise RequestError(404, "not_found", "no such request")
     if not isinstance(secret, str) or not HEX64.fullmatch(secret):
         raise RequestError(400, "bad_request", "secret must be 64 hex characters")
+    pairing._guard_list(FILE)
     with pairing._locked():
         rows = _live(pairing._read(FILE), now)
         mine = next((r for r in rows if r["request_id"] == request_id), None)
@@ -152,6 +154,7 @@ def _poll(request_id, now: float | None = None) -> tuple[int, dict]:
     now = time.time() if now is None else now
     if not isinstance(request_id, str) or not HEX64.fullmatch(request_id):
         return 404, {"error": "not_found", "message": "no such request"}
+    pairing._guard_list(FILE)
     with pairing._locked():
         rows = pairing._read(FILE)
         live = _live(rows, now)
@@ -177,6 +180,7 @@ def _poll(request_id, now: float | None = None) -> tuple[int, dict]:
 def _pending(now: float | None = None) -> list[dict]:
     """What the setup page shows: each revealed request with its comparison code."""
     now = time.time() if now is None else now
+    pairing._guard_list(FILE)
     fp = _fingerprint()
     with pairing._locked():
         rows = pairing._read(FILE)
@@ -193,6 +197,7 @@ def _decide(rid: str, approve: bool, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     if not isinstance(rid, str) or not ID.fullmatch(rid):
         raise RequestError(404, "not_found", "no such request")
+    pairing._guard_list(FILE)
     with pairing._locked():
         rows = _live(pairing._read(FILE), now)
         mine = next((r for r in rows if r["id"] == rid and r.get("state") == "pending"), None)
@@ -203,6 +208,7 @@ def _decide(rid: str, approve: bool, now: float | None = None) -> dict:
     if approve:
         p = pairing.issue(device_hint="station" if name == "station" else f"station: {name}", scope="station")
         token = pairing.redeem_code(p.code)          # claimed now: the device shows as paired at once
+    pairing._guard_list(FILE)
     with pairing._locked():
         rows = _live(pairing._read(FILE), now)
         mine = next((r for r in rows if r["id"] == rid and r.get("state") == "pending"), None)
