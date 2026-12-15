@@ -38,7 +38,7 @@ import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import acl, config, nofollow, pairing
+from . import acl, config, datastore_mode, nofollow, pairing
 from .profiles import statexml
 
 log = logging.getLogger(__name__)
@@ -54,13 +54,45 @@ ETC_FILES = ("config.xml", "config.json", "web_passphrase", "anthropic_key", "lo
 WEB_ROLE = pairing.WEB_ROLE                # devices.json "role" of the web unit's pairing (the web-only routes)
 
 
+# Canonical web stores on both sides of the upgrade, including shared operational and credential files.
+_MIGRATION_STORES = {
+    "push.xml": ("O16", "C34"),
+    "vapid.pem": ("O17", "C35"),
+    "events-outbox.xml": ("O18",),
+    "events-outbox-rejected.xml": ("O19",),
+    "oauth.xml": ("C29",),
+}
+
+
+def _guard_entry(path: Path) -> None:
+    if path.name in ("push.json", "oauth.json"):
+        path = path.with_suffix(".xml")
+    for code in _MIGRATION_STORES.get(path.name, ()):
+        datastore_mode.guard_store(code, path)
+
+
+def guard_migration() -> None:
+    """Check both roots before stopping the service or changing permissions, even on a marked upgrade."""
+    p = config.paths()
+    old = p.state / "web"
+    datastore_mode.guard_store("C17", old / KEEP_IN_STATE[0])
+    for name in _MIGRATION_STORES:
+        _guard_entry(old / name)
+        _guard_entry(p.web / name)
+
+
 def _own_tree(dfd: int, where, uid: int, gid: int, chown) -> None:
     """`uid:gid` on the folder `dfd` and every regular file and folder below it (links skipped, never walked)."""
+    guard_migration()
     chown(dfd, uid, gid)
     for parent, name, path in nofollow.walk(dfd, where):
+        if name.endswith(datastore_mode.SEAL_SUFFIX):
+            continue
+        _guard_entry(Path(path))
         fd = nofollow.open_node(name, parent, path)
         if fd is not None:
             try:
+                _guard_entry(Path(path))
                 chown(fd, uid, gid)
             finally:
                 os.close(fd)
@@ -71,6 +103,14 @@ def _copy(src_dir: int, dst_dir: int, name: str, where, dwhere, uid: int, gid: i
     `dst_dir` does not have yet: a link, FIFO or device is skipped (logged), no link is followed on either side and
     nothing is written over (each file made with O_CREAT | O_EXCL | O_NOFOLLOW). A copy is `uid:gid` with the
     source's permission bits (what the move gave). True when anything was copied."""
+    if name.endswith(datastore_mode.SEAL_SUFFIX):
+        return False
+
+    def guard_copy() -> None:
+        _guard_entry(Path(where))
+        _guard_entry(Path(dwhere))
+
+    guard_copy()
     st = nofollow.lstat_at(name, src_dir)
     if st is None:
         return False
@@ -111,11 +151,13 @@ def _copy(src_dir: int, dst_dir: int, name: str, where, dwhere, uid: int, gid: i
         finally:
             os.close(s)
         return copied
+    guard_copy()
     fd = nofollow.open_node(name, src_dir, where, dirs=False)
     if fd is None:
         return False
     try:
         try:
+            guard_copy()
             out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow.NOFOLLOW |
                           getattr(os, "O_CLOEXEC", 0), 0o600, dir_fd=dst_dir)
         except FileExistsError:
@@ -136,8 +178,10 @@ def _copy(src_dir: int, dst_dir: int, name: str, where, dwhere, uid: int, gid: i
                     raise
                 with fi:
                     chown(fo.fileno(), uid, gid)
+                    guard_copy()
                     shutil.copyfileobj(fi, fo)
                     fo.flush()
+                    guard_copy()
                     os.fchmod(fo.fileno(), stat.S_IMODE(os.fstat(fd).st_mode) & 0o777)
             done = True
         finally:
@@ -177,10 +221,12 @@ def migrate(web_uid: int, web_gid: int, chown=None) -> list[str]:
     Returns the names copied. No link is copied, followed or changed; `chown(fd, uid, gid)` (default os.fchown)."""
     chown = chown or os.fchown
     p = config.paths()
+    guard_migration()
     p.web.mkdir(parents=True, exist_ok=True)
     copied = []
     wfd = nofollow.open_dir(p.web)
     try:
+        guard_migration()
         os.fchmod(wfd, 0o750)
         done = nofollow.lstat_at(MARKER, wfd) is not None
         old = p.state / "web"
@@ -199,15 +245,18 @@ def migrate(web_uid: int, web_gid: int, chown=None) -> list[str]:
                             continue
                         if _copy(ofd, wfd, name, old / name, p.web / name, web_uid, web_gid, chown):
                             copied.append(name)
+                datastore_mode.guard_store("C17", old / KEEP_IN_STATE[0])
                 tok = nofollow.open_node(KEEP_IN_STATE[0], ofd, old / KEEP_IN_STATE[0], dirs=False)
                 if tok is not None:
                     try:
+                        datastore_mode.guard_store("C17", old / KEEP_IN_STATE[0])
                         os.fchmod(tok, 0o600)      # hashes only; Hub-only now (web unit no longer serves /reader)
                     finally:
                         os.close(tok)
             finally:
                 os.close(ofd)
         if not done:
+            guard_migration()
             _mark(wfd, p.web / MARKER, copied, web_uid, web_gid, chown)
         # what was copied, and what a root CLI put here before the user existed
         _own_tree(wfd, p.web, web_uid, web_gid, chown)
