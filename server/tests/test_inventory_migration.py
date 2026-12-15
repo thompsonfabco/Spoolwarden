@@ -1704,8 +1704,8 @@ def test_the_api_doc_says_info_answers_with_the_api_version_it_implements_not_th
 
 def test_the_networks_the_console_classifies_by_are_the_ones_the_unit_allows():
     """one list: the unit's `IPAddressAllow` entries, and `console_can_reach` decides by them."""
-    units = [p.read_text(encoding="utf-8") for p in (REPO_ROOT / "install" / "systemd").glob("*.service")]
-    unit = next(text for text in units if "IPAddressAllow=localhost 10.0.0.0/8" in text)
+    # the console's own unit, by name: a glob lists the files in the file system's order, and the ldap-sync unit has a shorter list
+    unit = (REPO_ROOT / "install" / "systemd" / "filament-kit.service").read_text(encoding="utf-8")
     allowed = next(ln for ln in unit.splitlines() if ln.startswith("IPAddressAllow=")).split("=", 1)[1].split()
     assert list(mig.CONSOLE_REACH) == allowed
     for inside in ("http://127.0.0.1:1", "http://10.1.2.3:1", "http://172.20.0.1:1", "http://192.168.0.7:1", "http://[fe80::1]:1",
@@ -1717,8 +1717,8 @@ def test_the_networks_the_console_classifies_by_are_the_ones_the_unit_allows():
 
 def test_the_import_docs_name_the_networks_the_unit_really_allows():
     """the page's filter is the unit's `IPAddressAllow` line; the doc and the OutsideNetwork docstring list those entries."""
-    units = [p.read_text(encoding="utf-8") for p in (REPO_ROOT / "install" / "systemd").glob("*.service")]
-    unit = next(text for text in units if "IPAddressAllow=localhost 10.0.0.0/8" in text)
+    # the console's own unit, by name: a glob lists the files in the file system's order, and the ldap-sync unit has a shorter list
+    unit = (REPO_ROOT / "install" / "systemd" / "filament-kit.service").read_text(encoding="utf-8")
     allowed = next(ln for ln in unit.splitlines() if ln.startswith("IPAddressAllow=")).split("=", 1)[1].split()
     doc = (REPO_ROOT / "docs" / "architecture" / "EXTENSIBILITY_FRAMEWORKS.md").read_text(encoding="utf-8")
     page = doc[doc.index("The page reads the source's certificate"):].split("Who may reach it", 1)[0]
