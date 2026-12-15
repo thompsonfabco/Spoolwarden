@@ -153,8 +153,10 @@ class TelemetryHistory:
                 bucket = days.setdefault(str(int(now // 86400)), {}).setdefault(source, {
                     "metric": metric, "samples": 0, "valid": 0, "minimum": None, "maximum": None,
                     "first_received": now, "last_received": now})
+                write_projection = None
                 if retain_projection:
-                    telemetry_projection_pages.append(path, str(int(now // 86400)), source, bucket, row["observation"])
+                    write_projection = telemetry_projection_pages.prepare_append(
+                        path, str(int(now // 86400)), source, bucket, row["observation"])
                 bucket["samples"] += 1
                 bucket["last_received"] = now
                 corrected = aggregate_value
@@ -163,7 +165,7 @@ class TelemetryHistory:
                     bucket["maximum"] = corrected if not bucket["valid"] else max(corrected, bucket["maximum"])
                     bucket["valid"] += 1
                 telemetry_pages.publish(path, pages, self._recent(tail, now) + [row], self.capacity,
-                                        cursors=cursors, rollups=days)
+                                        cursors=cursors, rollups=days, write_projection=write_projection)
                 telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days, committed=True)
         return 1
 

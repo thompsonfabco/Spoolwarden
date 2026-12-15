@@ -51,7 +51,7 @@ def read_page(path, ref):
     return rows[skip:]
 
 
-def publish(path, pages, tail, capacity, *, cursors=None, rollups=None):
+def publish(path, pages, tail, capacity, *, cursors=None, rollups=None, write_projection=None):
     datastore_mode.guard_store("O07", path)
     # Never overwrite a page reachable from the last committed index, even
     # when this batch would evict it. Failed writes can safely reuse free slots.
@@ -80,6 +80,9 @@ def publish(path, pages, tail, capacity, *, cursors=None, rollups=None):
         safe_fs.fsync_dir(path.parent)
     snapshot = ({"version": 2, "pages": pages, "tail": tail[complete:]} if pages
                 else {"version": 1, "samples": tail})
+    # Complete all page admission checks before creating the first projection for a source.
+    if write_projection is not None:
+        write_projection()
     if rollups:
         snapshot["observation_days"] = rollups
     if cursors:
@@ -99,7 +102,7 @@ def discard(path, slots, *, committed=False):
                 raise
             # The new index is durable. Leave orphan pages alone without inviting a duplicate append.
             logging.getLogger(__name__).warning("Telemetry cleanup deferred: %s. %s", exc, exc.action)
-            return
+            continue
         except OSError:
             # The index already committed. Reuse replaces the unreachable file.
             logging.getLogger(__name__).warning("Could not retire a telemetry page")

@@ -214,15 +214,15 @@ def _reason(e: BaseException) -> str:
 
 def load() -> dict:
     """The settings in force: the file's when there is a good one, else the last good ones, else the defaults.
-    The file is read again only when it changed (the command line edits it in another process). Settings that could
-    not be written stay in force from memory."""
+    Windows can report the same stamp after an equal-size rewrite, so read the file again there.
+    Settings that could not be written stay in force from memory."""
     f = _path()
     with _lock:
         datastore_mode.guard_store("O14", f)
         stamp = _stamp(f)
         if _state["problem"] == "unwritten" and _state["values"] is not None:
             return _copy(_state["values"])
-        if _state["values"] is not None and stamp == _state["stamp"]:
+        if os.name != "nt" and _state["values"] is not None and stamp == _state["stamp"]:
             return _copy(_state["values"])
         if stamp is None:
             _state.update(values=defaults(), stamp=None, problem=None)

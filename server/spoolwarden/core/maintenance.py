@@ -61,7 +61,7 @@ def configured_tasks(cfg):
             registry.register(spec.key, spec)
     # Core-owned summaries have no plugin descriptor. A saved opt-in activates their bounded due check.
     from .. import modules, operations_assurance, workshop_digest
-    if "server" in modules.enabled(cfg) and operations_assurance.path().exists() and operations_assurance.enabled():
+    if "server" in modules.enabled(cfg):
         registry.register("server.operations-history", MaintenanceTask("server.operations-history",
                           operations_assurance.INTERVAL, operations_assurance.sample))
     if "server" in modules.enabled(cfg) and workshop_digest.path().exists():
@@ -88,8 +88,16 @@ def configured_checks(cfg):
                     or spec.group not in GROUPS or not callable(spec.check)):
                 raise ValueError("invalid module health check")
             registry.register(spec.key, spec)
+    if len(registry.keys()) > _MAX_CONTRIBUTIONS:
+        raise ValueError("too many module health checks")
+    registry.seal()
+    return registry
+
+
+def _growth_checks(cfg):
+    """Read forecasts only while rendering Checks, never during module validation."""
     from .. import modules, operations_assurance
-    if operations_assurance.path().exists() and operations_assurance.enabled():
+    if "server" in modules.enabled(cfg) and operations_assurance.enabled():
         forecast = operations_assurance.report()
         if "enterprise" in modules.enabled(cfg):
             forecast["postgres_forecast"] = operations_assurance.enterprise_capacity().get("forecast")
@@ -97,12 +105,8 @@ def configured_checks(cfg):
             bounds = forecast.get(kind + "_forecast")
             if bounds:
                 key = "server." + kind + "-growth"
-                registry.register(key, HealthCheck(key, kind.title() + " storage growth forecast (seven-day horizon)",
-                                                  "Hub", lambda b=bounds: b["earliest_days"] > 7))
-    if len(registry.keys()) > _MAX_CONTRIBUTIONS:
-        raise ValueError("too many module health checks")
-    registry.seal()
-    return registry
+                yield HealthCheck(key, kind.title() + " storage growth forecast (seven-day horizon)",
+                                  "Hub", lambda b=bounds: b["earliest_days"] > 7)
 
 
 def health_rows(cfg):
@@ -112,12 +116,13 @@ def health_rows(cfg):
     if demo.is_on():
         return []
     rows = []
+    checks = list(configured_checks(cfg).values())
     try:
-        checks = configured_checks(cfg)
+        checks.extend(_growth_checks(cfg))
     except datastore_mode.DatastoreRefused as exc:
-        return [Row(FAIL, datastore_mode.refusal_fields(exc)["message"], exc.action,
-                    group="Hub", key="extension.maintenance")]
-    for spec in checks.values():
+        rows.append(Row(FAIL, datastore_mode.refusal_fields(exc)["message"], exc.action,
+                        group="Hub", key="extension.maintenance"))
+    for spec in checks:
         try:
             healthy = spec.check() is True
         except Exception as exc:
@@ -149,6 +154,17 @@ class MaintenanceLoop:
         self._path = path  # optional explicitly supplied local test path
         self._last = {}  # monotonic attempt times in this process
         self._lock = threading.Lock()
+        self._paused = {}  # last refusal per schedule or task, to warn once per transition
+
+    def _pause(self, key, exc):
+        state = (exc.reason, exc.action)
+        if self._paused.get(key) != state:
+            log.warning("module maintenance refused: %s: %s %s", key, exc, exc.action)
+            self._paused[key] = state
+
+    def _resume(self, key):
+        if self._paused.pop(key, None) is not None:
+            log.info("module maintenance resumed: %s", key)
 
     def _file(self):
         return self._path if self._path is not None else config.paths().state / FILE
@@ -181,14 +197,19 @@ class MaintenanceLoop:
         count = 0
         try:
             tasks = configured_tasks(self._config_loader())
-            if not tasks.keys():
-                self._last.clear()
-                # No task configured and no prior state: avoid creating a file.
-                if not self._file().exists():
-                    return 0
+            active = set(tasks.keys())
+            history = "server.operations-history"
+            if history in active:
+                from .. import operations_assurance
+                try:
+                    if not operations_assurance.enabled():
+                        active.remove(history)
+                    self._resume(history)
+                except datastore_mode.DatastoreRefused as exc:
+                    # Preserve its last attempt until we can determine whether it is still enabled.
+                    self._pause(history, exc)
             value = self._load()
             saved = value["tasks"]
-            active = set(tasks.keys())
             removed = set(saved) - active
             for key in removed:
                 del saved[key]
@@ -196,6 +217,8 @@ class MaintenanceLoop:
             if removed:
                 self._save(value)
             for task in tasks.values():
+                if task.key not in active or (task.key == history and history in self._paused):
+                    continue
                 if demo.is_on():
                     break
                 now, wall = self._clock(), self._wall()
@@ -236,6 +259,10 @@ class MaintenanceLoop:
                         log.warning("module maintenance refused: %s: %s %s", task.key, refused, refused.action)
                     else:
                         log.warning("module maintenance failed: %s", task.key)
+            self._resume(FILE)
+            return count
+        except datastore_mode.DatastoreRefused as exc:
+            self._pause(FILE, exc)
             return count
         finally:
             self._lock.release()

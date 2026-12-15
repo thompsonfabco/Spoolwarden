@@ -45,6 +45,11 @@ def read(index, day, source, ref):
 
 
 def append(index, day, source, bucket, observation):
+    prepare_append(index, day, source, bucket, observation)()
+
+
+def prepare_append(index, day, source, bucket, observation):
+    """Check projection access now and defer publication until history pages have been written."""
     old = bucket.get("projection_copy")
     rows = [] if old is None else read(index, day, source, old)
     row = {k: observation[k] for k in FIELDS if k in observation}
@@ -55,10 +60,15 @@ def append(index, day, source, bucket, observation):
         if "quality" in rows[0]:
             rows[0] = {**rows[0], "quality": "retention_gap", "temperature_c": None, "humidity_pct": None}
     copy = 0 if old is None else 1 - old
-    operational_state.write(_guarded_path(index, day, source, copy), rows)
-    safe_fs.fsync_dir(index.parent)
-    bucket["projection_copy"] = copy
-    bucket["projection_from"] = rows[0]["received_at"]
+    _guarded_path(index, day, source, copy)
+
+    def write_projection():
+        operational_state.write(_guarded_path(index, day, source, copy), rows)
+        safe_fs.fsync_dir(index.parent)
+        bucket["projection_copy"] = copy
+        bucket["projection_from"] = rows[0]["received_at"]
+
+    return write_projection
 
 
 def _expired(old_days, current):
@@ -83,6 +93,6 @@ def retire(index, old_days, current, *, committed=False):
                 raise
             # A new seal after publication must not turn an accepted observation into a retry.
             logging.getLogger(__name__).warning("Projection cleanup deferred: %s. %s", exc, exc.action)
-            return
+            continue
         except OSError:
             logging.getLogger(__name__).warning("Could not retire an expired projection page")
