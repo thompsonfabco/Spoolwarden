@@ -120,6 +120,7 @@ def control_routes(page):
 
 
 def display_routes(page):
+    from ..setup_page.auth_gate import _db_unavailable_banner, _is_store_unavailable, _root_recovery_hint
     headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"}
     def with_refusal_response(handler, *, html=False):
@@ -129,13 +130,19 @@ def display_routes(page):
                 return await handler(request)
             except Exception as exc:
                 refused = datastore_mode.refusal_from(exc)
-                if refused is None:
+                if refused is not None:
+                    fields = datastore_mode.refusal_fields(refused)
+                    hint = _root_recovery_hint()
+                    fields["error"] = fields["message"] + hint
+                    text = f"{fields['message']} {fields['action']}{hint}"
+                elif _is_store_unavailable(exc):
+                    text = _db_unavailable_banner()
+                    fields = {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": text}
+                else:
                     raise
-                fields = datastore_mode.refusal_fields(refused)
                 if html:
-                    text = escape(f"{fields['message']} {fields['action']}")
-                    return HTMLResponse(f"<!doctype html><p>{text}</p>", 503, headers=headers)
-                return JSONResponse({"error": fields["message"], **fields}, 503, headers=headers)
+                    return HTMLResponse(f"<!doctype html><p>{escape(text)}</p>", 503, headers=headers)
+                return JSONResponse(fields, 503, headers=headers)
         return route
 
     def plain_display(request):

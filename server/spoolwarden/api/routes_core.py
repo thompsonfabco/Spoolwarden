@@ -31,8 +31,11 @@ def _number(q, name: str, kind=int):
 
 def info_body(ctx, request: Request | None = None) -> dict:
     from .. import demo, languages
-    c = config.load()
-    client = _client_ctx(request, client_type="api", surface="api") if request is not None and "enterprise" in ctx.on else None
+    from ..setup_page.proxy import auth_settings
+    from .. import enterprise
+    c = auth_settings()
+    auth = enterprise.auth_enabled(on="enterprise" in ctx.on)
+    client = _client_ctx(request, client_type="api", surface="api") if request is not None and auth else None
     return {
         "name": c["server_name"],
         "version": __version__,

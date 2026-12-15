@@ -773,7 +773,7 @@ class SetupPage:
                         503,
                         headers={"Cache-Control": "no-store"},
                     )
-                resp = JSONResponse({"error": e.message, **e.extra}, e.status)
+                resp = JSONResponse({"error": e.response_error(), **e.extra}, e.status)
                 if e.status == 503:                 # a refusal (database mode, outage) is never cached
                     resp.headers["Cache-Control"] = "no-store"
                 if e.extra.get("trust_gone"):
@@ -810,6 +810,8 @@ class SetupPage:
             if fh is not None:
                 fh.close()
             extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field", "code") + _STEP_UP_KEYS if k in r}
+            if r.get("code") == datastore_mode.REFUSAL_CODE:
+                extra.update({k: r[k] for k in ("reason", "mode", "action") if k in r})
             raise Refused(int(r.get("status") or 500), str(r.get("error") or "the setup helper refused"), **extra)
         return r, fh
 
@@ -837,6 +839,8 @@ class SetupPage:
         await anyio.to_thread.run_sync(_store_reply_events, r)
         if not r.get("ok"):
             extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field", "errors", "code") + _STEP_UP_KEYS if k in r}
+            if r.get("code") == datastore_mode.REFUSAL_CODE:
+                extra.update({k: r[k] for k in ("reason", "mode", "action") if k in r})
             raise Refused(int(r.get("status") or 500), str(r.get("error") or "the setup helper refused"), **extra)
         return r
 

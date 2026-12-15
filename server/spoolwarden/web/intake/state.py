@@ -64,10 +64,22 @@ HEADERS = {
 }
 
 
-def _auth_on(cfg: dict) -> bool:
-    """A sign-in gate of the intake applies Enterprise rules: the module flag in `cfg`, or the database mode (plan 4.6:
-    ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED, and LEGACY_SPLIT with the settings lost), read per request."""
-    from ... import enterprise
+def _auth_on(load_config) -> bool:
+    """Keep the recovery action when damaged settings would otherwise bypass the intake's policy check."""
+    from ... import datastore_mode, enterprise
+
+    state = datastore_mode.read_mode()
+    if not state.ok:
+        raise state.refusal()
+    try:
+        cfg = load_config()
+    except (OSError, ValueError, AttributeError) as exc:
+        if not datastore_mode.enterprise_auth_forced():
+            raise
+        raise datastore_mode.DatastoreRefused(
+            "recovery_required", "the Hub settings cannot be read", mode=state.mode,
+            action="Restore the Hub settings and run sudo spoolwarden modules apply.",
+        ) from exc
     return enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg))
 
 
@@ -313,8 +325,7 @@ class IntakeStateMixin:
 
     def _public_policy(self):
         """Read `ctx.public_policy()` via this unit's read handle."""
-        cfg = self.tools.cfg()
-        if not _auth_on(cfg):
+        if not _auth_on(self.tools.cfg):
             return None
         from ...enterprise.store import break_glass
 
@@ -445,8 +456,7 @@ class IntakeStateMixin:
         return RedirectResponse(f"/auth/login?next={quote(target or '/intake', safe='/')}", status_code=302)
 
     def _admin_allowlist_denied(self, request: Request) -> bool:
-        cfg = self.tools.cfg()
-        if not _auth_on(cfg):
+        if not _auth_on(self.tools.cfg):
             return False
         from ... import enterprise
         from ...setup_page import SetupPage
@@ -583,7 +593,7 @@ class IntakeStateMixin:
             return res
 
         def _can_read_audit() -> bool:
-            if not _auth_on(self.tools.cfg()):
+            if not _auth_on(self.tools.cfg):
                 return True
             return audit_read.may_read(getattr(request.state, "user", None))
 

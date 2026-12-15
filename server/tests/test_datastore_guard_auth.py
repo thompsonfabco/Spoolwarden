@@ -443,5 +443,198 @@ def test_mounted_display_and_assets_refuse_when_migration_starts(rec, tmp_path, 
         assert reply.status_code == 503 and reply.headers["cache-control"] == "no-store", (method, path)
         text = html.unescape(reply.text)
         assert dm.REASONS["migrating"] in text and dm.ACTIONS["migrating"] in text
+        if path.startswith("/setup/display") or path == "/setup/api/display/status":
+            assert "sudo spoolwarden datastore verify" in text
         if path != "/setup/display":
             assert reply.json()["code"] == dm.REFUSAL_CODE and reply.json()["reason"] == "migrating"
+
+
+def test_approval_preserves_the_hub_refusal_and_its_action():
+    import io
+    import json
+    from urllib.error import HTTPError
+
+    from spoolwarden.web.app import _approval_error_key
+
+    fields = dm.refusal_fields(dm.DatastoreRefused("migrating", mode=dm.MIGRATING))
+    body = json.dumps({"error": dm.REFUSAL_CODE, **fields}).encode()
+    with pytest.raises(dm.DatastoreRefused) as exc:
+        _approval_error_key(HTTPError("/api/auth/login", 503, "paused", {}, io.BytesIO(body)))
+    assert exc.value.reason == "migrating" and exc.value.action == fields["action"]
+    unavailable = HTTPError("/api/auth/login", 503, "offline", {}, io.BytesIO(b"{}"))
+    assert _approval_error_key(unavailable) == "ent_db_unavailable_banner"
+
+
+def _damage_settings(etc):
+    from spoolwarden import config
+
+    (etc / "config.xml").write_text("<damaged", encoding="utf-8")
+    (etc / "config.json").write_text("{damaged", encoding="utf-8")
+    with pytest.raises(ValueError):
+        config.load()
+
+
+@posix_only
+def test_settings_damaged_after_start_do_not_open_intake_or_bypass_the_hub(rec, etc):
+    from types import SimpleNamespace
+
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from spoolwarden.api import routes_core
+    from spoolwarden.web.intake.app import IntakeApp
+    from spoolwarden.web.mcp_tools import Tools
+
+    rec(dm.ENTERPRISE_PG)
+    tools = Tools(None, kit_writes=True)
+    app = IntakeApp(tools, public_url=None, lan_cidrs=["127.0.0.0/8"])
+    client = TestClient(Starlette(routes=app.routes()), client=("127.0.0.1", 50000))
+    _damage_settings(etc)
+    assert tools._through_hub()
+    for path in ("/intake", "/intake/api/tag"):
+        reply = client.get(path)
+        assert reply.status_code == 503 and "modules apply" in reply.text
+    assert reply.json()["reason"] == "recovery_required"
+    with pytest.raises(dm.DatastoreRefused) as exc:
+        routes_core.info_body(SimpleNamespace(on=frozenset({"server"})))
+    assert exc.value.reason == "recovery_required"
+
+
+@posix_only
+def test_proxy_cache_rechecks_the_mode_before_its_ttl_expires(rec, monkeypatch):
+    from spoolwarden.setup_page import proxy
+
+    monkeypatch.setattr(proxy, "_proxy_cache", {"until": 0, "gen": -1, "glass": False, "nets": None, "last": None})
+    monkeypatch.setattr(proxy.policy, "network_generation", lambda: 42)
+    monkeypatch.setattr(proxy, "_break_glass_active_now", lambda *a: False)
+    calls = []
+
+    def read():
+        calls.append(dm.read_mode().mode)
+        return (), (None, False)
+
+    monkeypatch.setattr(proxy, "_read_network_state", read)
+    rec(dm.HOME)
+    proxy.trusted_proxy_nets()
+    proxy.trusted_proxy_nets()
+    rec(dm.ENTERPRISE_PG)
+    proxy.trusted_proxy_nets()
+    assert calls == [dm.HOME, dm.ENTERPRISE_PG]
+
+
+@posix_only
+def test_display_reports_postgresql_outage_without_a_network_exception(rec, monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from spoolwarden.enterprise.store.errors import StoreUnavailable
+    from spoolwarden.setup_console import kiosk
+    from spoolwarden.setup_page import SetupPage
+
+    rec(dm.ENTERPRISE_PG)
+    page = SetupPage(hosts=lambda: {"kit.local"})
+
+    def offline(*args):
+        raise StoreUnavailable("offline")
+
+    monkeypatch.setattr(SetupPage, "_lan", offline)
+    client = TestClient(Starlette(routes=kiosk.display_routes(page)), base_url="https://kit.local")
+    for path in ("/setup/display", "/setup/api/display/status"):
+        reply = client.get(path)
+        assert reply.status_code == 503 and reply.headers["cache-control"] == "no-store"
+        assert "root terminal" in reply.text and "sudo spoolwarden datastore verify" in reply.text
+    assert reply.json()["code"] == "ent_db_unavailable"
+
+
+@posix_only
+@pytest.mark.parametrize("enterprise_route", [False, True])
+@pytest.mark.parametrize("code", [dm.REFUSAL_CODE, "ent_db_unavailable"])
+def test_setup_helper_refusal_includes_the_root_command(rec, monkeypatch, enterprise_route, code):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    from spoolwarden.setup_console.enterprise.context import EnterpriseRouteCtx
+    from spoolwarden.setup_page import Refused, SetupPage, proxy
+
+    rec(dm.ENTERPRISE_PG)
+    page = SetupPage(hosts=lambda: {"kit.local"})
+    monkeypatch.setattr(proxy, "_proxy_cache", {"until": 0, "gen": -1, "glass": False, "nets": None, "last": None})
+    monkeypatch.setattr(proxy, "_read_network_state", lambda: ((), (None, False)))
+    monkeypatch.setattr(SetupPage, "_lan", lambda *args: True)
+
+    async def authorized(*args, **kwargs):
+        return {}, None, None
+
+    async def offline(*args):
+        if code == dm.REFUSAL_CODE:
+            raise Refused(503, "paused", code=code, reason="migrating", action=dm.ACTIONS["migrating"])
+        raise Refused(503, "offline", code=code)
+
+    monkeypatch.setattr(SetupPage, "_authorize_request", authorized)
+    route = EnterpriseRouteCtx(page).guard_auth(offline) if enterprise_route else page.guard(offline)
+    client = TestClient(Starlette(routes=[Route("/setup/test", route)]), base_url="https://kit.local",
+                        client=("127.0.0.1", 50000))
+    reply = client.get("/setup/test")
+    assert reply.status_code == 503 and reply.headers["cache-control"] == "no-store"
+    assert reply.json()["code"] == code and "sudo spoolwarden datastore verify" in reply.text
+    if code == dm.REFUSAL_CODE:
+        assert reply.json()["action"] == dm.ACTIONS["migrating"]
+
+
+@posix_only
+@pytest.mark.parametrize("gate", ["_admin_allowlist_denied_global", "_rbac_denied"])
+def test_health_preserves_the_reason_if_a_late_device_gate_fails(rec, monkeypatch, gate):
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from spoolwarden import enterprise, pairing
+    from spoolwarden.api import middleware, router, routes_core
+    from spoolwarden.enterprise.store.errors import StoreUnavailable
+
+    rec(dm.MIGRATING)
+    calls = []
+
+    def offline(*args):
+        calls.append(gate)
+        raise StoreUnavailable("offline")
+
+    monkeypatch.setattr(pairing, "authorize", lambda *a, **kw: ("phone", None))
+    monkeypatch.setattr(middleware, "_legacy_device_tokens_disabled", lambda *a: False)
+    monkeypatch.setattr(middleware, "_device_caller", lambda *a: ({"role": "test", "kind": "test"}, None))
+    monkeypatch.setattr(enterprise.rbac, "is_admin_role", lambda role: gate == "_admin_allowlist_denied_global")
+    monkeypatch.setattr(middleware, gate, offline)
+    client = TestClient(Starlette(routes=router.mount_routes(routes_core.ROUTES)))
+    reply = client.get("/api/health", headers={"Authorization": "Bearer paired"})
+    assert calls == [gate] and reply.status_code == 503
+    assert reply.json()["datastore"] == dm.health_fields() and reply.json()["reason"] == "migrating"
+
+
+@posix_only
+@pytest.mark.parametrize("scim", [True, False])
+def test_damaged_settings_at_the_inner_setup_gate_refuse_with_recovery(rec, etc, monkeypatch, scim):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    from spoolwarden import setup_page
+    from spoolwarden.setup_console import trust_tab
+    from spoolwarden.setup_console.enterprise import routes_users
+    from spoolwarden.setup_console.enterprise.context import EnterpriseRouteCtx
+    from spoolwarden.setup_page import SetupPage, app
+
+    rec(dm.ENTERPRISE_PG)
+    page = SetupPage(hosts=lambda: {"kit.local"})
+    monkeypatch.setattr(SetupPage, "_lan", lambda *args: True)
+    monkeypatch.setattr(SetupPage, "_client_key", lambda *args: "local")
+    monkeypatch.setattr(setup_page, "trusted_proxy_nets", lambda: ())
+    monkeypatch.setattr(app, "trusted_proxy_nets", lambda: ())
+
+    async def authorized(*args, **kwargs):
+        return {}, None, None
+
+    async def scim_gate(request):
+        return await routes_users._scim_gate(EnterpriseRouteCtx(page), request)
+
+    monkeypatch.setattr(SetupPage, "_authorize_request", authorized)
+    route = scim_gate if scim else trust_tab.routes(page)[0][1]
+    client = TestClient(Starlette(routes=[Route("/setup/test", route)]), base_url="https://kit.local")
+    _damage_settings(etc)
+    reply = client.get("/setup/test")
+    assert reply.status_code == 503 and reply.json()["reason"] == "recovery_required"
+    assert "modules apply" in reply.json()["action"]

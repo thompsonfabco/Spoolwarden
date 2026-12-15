@@ -31,6 +31,12 @@ class Refused(Exception):
         super().__init__(message)
         self.status, self.message, self.extra = status, message, extra
 
+    def response_error(self) -> str:
+        if self.status == 503 and self.extra.get("code") == datastore_mode.REFUSAL_CODE:
+            from .auth_gate import _root_recovery_hint
+            return self.message + _root_recovery_hint()
+        return self.message
+
 
 class HelperClient:
     """One request to the root helper over its socket: one JSON line out, one back."""
@@ -122,9 +128,11 @@ def _auth_on(cfg: dict) -> bool:
     return enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg))
 
 
-def _break_glass_active_now() -> bool:
+def _break_glass_active_now(auth_on: bool | None = None) -> bool:
     # Only a root terminal is local for recovery. A proxy can send HTTP from loopback.
-    if not _auth_on(auth_settings()):
+    if auth_on is None:
+        auth_on = _auth_on(auth_settings())
+    if not auth_on:
         return False
     from ..enterprise.store import break_glass
     return bool(break_glass.is_active())
@@ -162,19 +170,20 @@ def _read_network_state() -> tuple[tuple | None, tuple[BaseException | None, boo
 def trusted_proxy_nets(*, refresh: bool = True) -> tuple | None:
     now = time.monotonic()
     gen = policy.network_generation()
-    glass = _break_glass_active_now()
-    if (now < _proxy_cache["until"] and gen == _proxy_cache["gen"] and glass == _proxy_cache.get("glass")) or not refresh:
-        return _proxy_cache["nets"]
+    auth_on = _auth_on(auth_settings())
+    scope = (datastore_mode.read_mode().mode, auth_on)
+    glass = _break_glass_active_now(auth_on)
+    same_scope = scope == _proxy_cache.get("scope")
+    if same_scope and glass == _proxy_cache.get("glass") and gen == _proxy_cache["gen"]:
+        if not refresh or now < _proxy_cache["until"]:
+            return _proxy_cache["nets"]
+    if not refresh:
+        return None
     nets, problem = _read_network_state()
-    if nets is None:
+    if nets is None and same_scope:
         nets = _proxy_cache["last"]
-    else:
-        _proxy_cache["last"] = nets
-    _proxy_cache["nets"] = nets
-    _proxy_cache["probe"] = problem
-    _proxy_cache["gen"] = gen
-    _proxy_cache["glass"] = glass
-    _proxy_cache["until"] = now + TRUSTED_PROXY_TTL_S
+    _proxy_cache.update(last=nets, scope=scope, nets=nets, probe=problem, gen=gen, glass=glass,
+                        until=now + TRUSTED_PROXY_TTL_S)
     return nets
 
 

@@ -1156,6 +1156,28 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
         caller, dev_principal = await run_in_threadpool(
             _device_caller, device, scope, request.headers.get(READER_HEADER, "").strip()[:64]
         )
+        authz_caller = {**caller, "scope": scope, "paired": True} if caller is not None else {"type": "device", "id": device, "scope": scope, "paired": True}
+        denied_authz = await _check_custom_authz(authz_caller, denied_status=403)
+        if denied_authz is not None:
+            return denied_authz
+        if caller is not None:
+            from .. import enterprise
+
+            if await run_in_threadpool(enterprise.rbac.is_admin_role, caller["role"]):
+                if f"{caller['kind']}_role" in enterprise.policy.NO_ADMIN_DEVICE_ROLE_KEYS:
+                    await run_in_threadpool(
+                        _emit_auth_denied, path, request.method, "non_admin_device_role", {"type": "device", "id": device}
+                    )
+                    return _err(403, "forbidden", "this device's role is administrator-class, which its kind may not hold")
+                denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
+                if denied_ip is not None:
+                    return denied_ip
+            denied = await run_in_threadpool(_rbac_denied, caller, request.method, path)
+            if denied is not None:
+                await run_in_threadpool(_emit_auth_denied, path, request.method, denied, {"type": "device", "id": device})
+                return _err(403, "forbidden", f"permission denied: {denied} required")
+            request.state.rbac_caller = caller
+            request.state.principal = dev_principal
     except Exception as exc:
         # A paired device can hit the policy store before health_get. Keep the recovery action
         # if the missing mode record forced that lookup on a Hub with no Enterprise database.
@@ -1171,28 +1193,6 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
                     response.headers["Cache-Control"] = "no-store"
                     return response
         raise
-    authz_caller = {**caller, "scope": scope, "paired": True} if caller is not None else {"type": "device", "id": device, "scope": scope, "paired": True}
-    denied_authz = await _check_custom_authz(authz_caller, denied_status=403)
-    if denied_authz is not None:
-        return denied_authz
-    if caller is not None:
-        from .. import enterprise
-
-        if await run_in_threadpool(enterprise.rbac.is_admin_role, caller["role"]):
-            if f"{caller['kind']}_role" in enterprise.policy.NO_ADMIN_DEVICE_ROLE_KEYS:
-                await run_in_threadpool(
-                    _emit_auth_denied, path, request.method, "non_admin_device_role", {"type": "device", "id": device}
-                )
-                return _err(403, "forbidden", "this device's role is administrator-class, which its kind may not hold")
-            denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
-            if denied_ip is not None:
-                return denied_ip
-        denied = await run_in_threadpool(_rbac_denied, caller, request.method, path)
-        if denied is not None:
-            await run_in_threadpool(_emit_auth_denied, path, request.method, denied, {"type": "device", "id": device})
-            return _err(403, "forbidden", f"permission denied: {denied} required")
-        request.state.rbac_caller = caller
-        request.state.principal = dev_principal
     request.state.device = device
     # Only the native paired-token path establishes this identity. User,
     # service account and custom provider callers cannot impersonate it.

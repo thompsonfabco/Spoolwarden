@@ -204,10 +204,19 @@ def hub_approval(kit_factory, user_id: str, approved_at: float, token: str) -> s
 
 
 def _approval_error_key(exc: urllib.error.HTTPError) -> str:
+    from .. import datastore_mode
+
     try:
-        refused = json.loads(exc.read() or b"{}").get("error")
+        body = json.loads(exc.read() or b"{}")
+        refused = body.get("error") or body.get("code")
     except (ValueError, AttributeError):
         refused = None
+    if exc.code == 503 and refused == datastore_mode.REFUSAL_CODE:
+        reason, action = body.get("reason"), body.get("action")
+        if isinstance(reason, str) and reason in datastore_mode.REASONS:
+            raise datastore_mode.DatastoreRefused(
+                reason, mode=str(body.get("mode") or ""), action=action if isinstance(action, str) else None
+            ) from exc
     if exc.code == 503 or refused == "ent_db_unavailable":
         return "ent_db_unavailable_banner"
     if refused == "admins_local_only":

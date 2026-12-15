@@ -78,11 +78,8 @@ def _admins_local_only_text() -> str:
 
 
 def _db_unavailable_text() -> str:
-    from ...station.page import catalogue_text
-    return catalogue_text(
-        "ent_db_unavailable_banner",
-        "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
-    )
+    from ...setup_page.auth_gate import _db_unavailable_banner
+    return _db_unavailable_banner()
 
 
 def _store_sso_ui_meta(key: str, meta: dict, ttl_s: float = 600.0, *, client: str = "") -> None:
@@ -691,11 +688,11 @@ class EnterpriseRouteCtx:
             except Refused as e:
                 if e.status == 503 and e.extra.get("code") == "ent_db_unavailable":
                     return JSONResponse(
-                        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": e.message or _db_unavailable_text()},
+                        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_text()},
                         503,
                         headers=DB_UNAVAILABLE_HEADERS,
                     )
-                return JSONResponse({"error": e.message, **e.extra}, e.status, headers={"Cache-Control": "no-store"})
+                return JSONResponse({"error": e.response_error(), **e.extra}, e.status, headers={"Cache-Control": "no-store"})
             except demo.DemoError as e:
                 return JSONResponse({"error": e.message, "code": e.code}, 409)
             except KeyError as e:
