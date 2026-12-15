@@ -333,7 +333,7 @@ def _legacy_split_files() -> frozenset[str]:
 
 
 @pytest.fixture(autouse=True)
-def _datastore_home_record(request, monkeypatch, tmp_path_factory):
+def _datastore_home_record(request, tmp_path_factory):
     """DB-01-T02 plan 4.9: every test reads a temporary HOME record instead of /etc/filament-kit-authority, so tests
     that set their own FK_ETC need no change. Tests of the files in LEGACY_SPLIT_LIST (Enterprise/PostgreSQL, D81)
     read a LEGACY_SPLIT record instead: the mode in which both stores are allowed, as today. A child Python process gets the same record through the test-only
@@ -348,13 +348,15 @@ def _datastore_home_record(request, monkeypatch, tmp_path_factory):
         _TEST_RECORDS[mode] = dm.render(dm.Record(mode=mode, changed_at="2026-01-01T00:00:00Z", release="test"))
     path = tmp_path_factory.mktemp("authority") / dm.RECORD_NAME
     path.write_bytes(_TEST_RECORDS[mode])
-    monkeypatch.setattr(dm, "record_path", lambda: path)
-    monkeypatch.setenv(DATASTORE_RECORD_ENV, str(path))
-    old = os.environ.get("PYTHONPATH")
-    monkeypatch.setenv("PYTHONPATH", str(DATASTORE_HARNESS) + (os.pathsep + old if old else ""))
-    dm.forget_cache()
-    yield
-    dm.forget_cache()
+    # its own MonkeyPatch, not the test's: a test body's `monkeypatch.undo()` must not take the record away (G1 run)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(dm, "record_path", lambda: path)
+        mp.setenv(DATASTORE_RECORD_ENV, str(path))
+        old = os.environ.get("PYTHONPATH")
+        mp.setenv("PYTHONPATH", str(DATASTORE_HARNESS) + (os.pathsep + old if old else ""))
+        dm.forget_cache()
+        yield
+        dm.forget_cache()
 
 
 @pytest.fixture(autouse=True)
