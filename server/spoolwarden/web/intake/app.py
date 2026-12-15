@@ -16,6 +16,7 @@ from ...intake import CapReached, ReadError
 from .. import mcp_tools, pages, printers_app
 from ..errors import TapChanged
 from ..mcp_tools import Tools
+from ..slots import SlotError
 from .routes import IntakeRoutesMixin
 from .state import (
     HEADERS,
@@ -219,6 +220,8 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
 
     def _handle_api_exception(self, request: Request, exc: Exception) -> JSONResponse:
         from ... import datastore_mode
+        if isinstance(exc, SlotError) and exc.is_datastore_refusal:
+            return self._kit_refusal(exc)
         refused = datastore_mode.refusal_from(exc)    # a database mode refusal: 503 with its reason (NV13)
         if refused is not None:
             log.warning("intake %s: datastore refusal: %s (%s)", request.url.path, refused.reason, refused.detail)

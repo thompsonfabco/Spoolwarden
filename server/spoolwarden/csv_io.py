@@ -32,7 +32,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from . import alerts_api, config, demo, events, hostaddr, intake_history, inventory, storage, storage_api
+from . import alerts_api, config, datastore_mode, demo, events, hostaddr, intake_history, inventory, storage, storage_api
 from .alerts_api import say
 from .bridge import registry, usage as bambu_usage
 from .bridge.klipper import usage as klipper_usage
@@ -160,26 +160,19 @@ def _export_usage(*, days: float = 30, printer: str | None = None, printers_mgr:
         pname = registry.display_name(p)
         fam = getattr(p, "family", "bambu")
         entries: list[dict] = []
-        if printers_mgr is not None and fam == "klipper" and getattr(printers_mgr, "klipper", None) is not None:
-            try:
+        try:
+            if printers_mgr is not None and fam == "klipper" and getattr(printers_mgr, "klipper", None) is not None:
                 entries = printers_mgr.klipper.usage(p.serial, days_val)
-            except Exception:
-                entries = []
-        elif fam == "klipper":
-            try:
+            elif fam == "klipper":
                 entries = klipper_usage.entries(p.serial, days=days_val)
-            except Exception:
-                entries = []
-        elif fam == "bambu":
-            try:
+            elif fam == "bambu":
                 entries = bambu_usage.entries(p.serial, days=days_val)
-            except Exception:
-                entries = []
-        elif fam in readers.keys():
-            try:
+            elif fam in readers.keys():
                 entries = readers.get(fam)(p.serial, days_val)
-            except Exception:
-                entries = []
+        except datastore_mode.DatastoreRefused:
+            raise
+        except Exception:
+            entries = []
 
         for e in entries:
             at = e.get("at") or ""
@@ -257,6 +250,8 @@ def _export_recent() -> str:
     for rid in intake_history._ids_newest_first():
         try:
             rec = intake_history._load(rid)
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:
             continue
         revs = len(rec.get("revisions") or [])
@@ -409,6 +404,8 @@ def _export_printers(*, printers_mgr: Any = None, sm: Spoolman | None = None) ->
         if p.configured and printers_mgr is not None:
             try:
                 st = printers_mgr.status(p.serial)
+            except datastore_mode.DatastoreRefused:
+                raise
             except Exception:
                 st = None
         elif p.configured:

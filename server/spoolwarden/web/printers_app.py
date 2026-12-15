@@ -184,7 +184,7 @@ class PrintersApp:
             try:
                 return await fn(request)
             except SlotError as e:
-                if kit_refusal:
+                if kit_refusal or e.is_datastore_refusal:
                     return self.intake._kit_refusal(e)
                 st = e.http
                 body = {"error": REFUSALS.get(e.code or "", str(e))}

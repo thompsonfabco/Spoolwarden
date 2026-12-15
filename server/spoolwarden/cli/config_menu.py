@@ -22,7 +22,7 @@ from .config_items import (
     _check_general,
     _general_value,
     _group_note,
-    _history_use,
+    _history_hint,
     _item_note,
     _set_path,
 )
@@ -366,8 +366,7 @@ class _ConfigMenu(_ConfigSaveMixin):
         if local:
             add("address", ("On this Hub",))
             add("tier")
-        use = _history_use()
-        add("keep", ("Recently added",), f"  Now {use['count']} record{'' if use['count'] == 1 else 's'}, {use['photo_bytes'] / 1e6:.1f} MB of photos")
+        add("keep", ("Recently added",), _history_hint())
         from .. import share_corrections as sc
         _guard_corrections(self.cfg)
         sc_count = sc.state(self.cfg).get("count") or 0

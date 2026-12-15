@@ -345,8 +345,10 @@ export function groupLabelReader({ g }) {
       h("div", { class: "settings__test-row" }, out, fpBox), h("div", { class: "settings__choice" }, tier, h("p", { class: "field__hint", textContent: SW.t("settings_reader_tier_hint") })), readerInstall(g));
     readerBadge(localBadge);
   }
+  const historyHint = hist.available === false ? [hist.message, hist.action].filter(Boolean).join(" ")
+    : SW.t("settings_reader_keep_hint", { count: hist.count || 0, size: megabytes(hist.photo_bytes || 0) });
   body.push(heading("settings_reader_group_recent"), requiredField({ name: "intake.history_keep", type: "number", mono: true, label: SW.t("settings_reader_keep"),
-    value: String(v["intake.history_keep"] == null ? 20 : v["intake.history_keep"]), hint: SW.t("settings_reader_keep_hint", { count: hist.count || 0, size: megabytes(hist.photo_bytes || 0) }), check: whole(0, 500, "settings_reader_keep_error") }));
+    value: String(v["intake.history_keep"] == null ? 20 : v["intake.history_keep"]), hint: historyHint, check: whole(0, 500, "settings_reader_keep_error") }));
   const share = corrSwitch(g);
   body.push(heading("settings_corr_heading"), share.node);
   if (cloud) body.push(SW.banner({ kind: "warn", inline: true, text: SW.t("settings_reader_restart_warn") }));
