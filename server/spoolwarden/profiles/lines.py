@@ -56,7 +56,7 @@ try:
 except ImportError:  # Windows dev PC
     fcntl = None
 
-from .. import config, demo
+from .. import config, datastore_mode, demo
 from .. import library as library_mod
 from ..library import Library
 from ..pairing import _write_atomic, make_state_dir, open_lock
@@ -492,7 +492,9 @@ _held = threading.local()
 
 
 def _path() -> Path:
-    return demo.where(config.paths().state / "profiles" / "lines.json", "profiles/lines.json")
+    path = demo.where(config.paths().state / "profiles" / "lines.json", "profiles/lines.json")
+    datastore_mode.guard_store("C01", statexml.xml_path(path))
+    return path
 
 
 @contextmanager
@@ -500,6 +502,7 @@ def locked(wait: bool = True):
     """Serialize lines.json changes between threads and with the CLI/builder in another process (flock on
     `state/profiles/lines.lock`; thread lock only where fcntl is missing). Re-entrant within a thread. With
     `wait=False` a lock another thread or process holds raises BlockingIOError at once instead of waiting."""
+    _path()
     if not _lock.acquire(blocking=wait):
         raise BlockingIOError("lines.lock is held")
     try:
@@ -507,6 +510,7 @@ def locked(wait: bool = True):
         if fcntl is None or depth:
             _held.depth = depth + 1
             try:
+                _path()
                 yield
             finally:
                 _held.depth = depth
@@ -517,6 +521,7 @@ def locked(wait: bool = True):
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
             _held.depth = 1
             try:
+                _path()
                 yield
             finally:
                 _held.depth = 0
@@ -555,6 +560,7 @@ def _corrupt(path: Path, why: str):
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     aside = path.with_name(f"{path.name}.corrupt-{stamp}")
     try:
+        datastore_mode.guard_store("C01", statexml.xml_path(path))
         path.replace(aside)
         moved = aside.name
     except OSError:
@@ -582,6 +588,7 @@ def load() -> LineSet:
             if not busy:
                 newer = statexml.read(path, keep_version=True)  # a lines.json an older Hub changed after our last write wins once
     try:
+        datastore_mode.guard_store("C01", xp)
         raw = xp.read_bytes()
     except FileNotFoundError:
         raw = None
@@ -597,6 +604,7 @@ def load() -> LineSet:
             data = newer
     else:
         try:
+            datastore_mode.guard_store("C01", xp)
             raw = path.read_bytes()
         except FileNotFoundError:
             return LineSet()
@@ -612,6 +620,7 @@ def load() -> LineSet:
     if not isinstance(rows, list):
         _corrupt(xp if xp.exists() else path, "no lines list")
     if xp.name != path.name and not xp.exists():
+        datastore_mode.guard_store("C01", xp)
         statexml.migrate(path, data)            # the first read of an older Hub's file writes the XML form
     out = LineSet()
     for r in rows:
@@ -640,6 +649,7 @@ def save(lines: dict[str, Line]) -> None:
     path = _path()
     rows = [asdict(lines[k]) for k in sorted(lines)] + list(getattr(lines, "invalid", []))
     data = {"version": FILE_VERSION, "lines": rows}
+    datastore_mode.guard_store("C01", statexml.xml_path(path))
     statexml.write(path, data)                  # lines.xml; the JSON form stays as it was at the move
 
 
