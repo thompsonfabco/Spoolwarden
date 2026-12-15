@@ -201,13 +201,21 @@ def test_held_copy_rechecks_after_read(record, monkeypatch):
     root = tb.profiles_dir()
     held = root / "builds" / "20261111-121314" / "held" / "base" / "p.json"
 
-    class Source:
-        def read_bytes(self):
-            _seal(held)
-            return b"{}"
+    source = root / "live" / "user" / "base" / "p.json"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"{}")
+    read_bytes = type(source).read_bytes
 
-    with pytest.raises(dm.DatastoreRefused):
-        updates._hold(Source(), held, {}, {})
+    def seal_after_read(path):
+        data = read_bytes(path)
+        if path == source:
+            _seal(held)
+        return data
+
+    monkeypatch.setattr(type(source), "read_bytes", seal_after_read)
+    with pytest.raises(dm.DatastoreRefused) as caught:
+        updates._hold(source, held, {}, {})
+    assert "M18" in caught.value.detail and dm.seal_path(held).exists()
     assert not held.exists()
 
 
@@ -274,3 +282,108 @@ def test_retention_refusal_preserves_history_and_publication_state(record, monke
         assert builds._pending_request() is not None
     assert copy.read_bytes() == b"{}"
     assert dm.seal_path(target).exists()
+
+
+@posix
+@pytest.mark.parametrize("file, code", [("updates.xml", "C07"), ("owner-edits.xml", "C03")])
+@pytest.mark.parametrize("waiting", [False, True])
+def test_install_refuses_before_replacing_any_state(record, monkeypatch, file, code, waiting):
+    from contextlib import contextmanager
+
+    root = tb.profiles_dir()
+    stamp = "20261111-121314"
+    folder = root / "builds" / stamp
+    folder.mkdir(parents=True)
+    statexml.write_plain(folder / "BUILD.json", {"presets": []})
+    builds._write_json(root / "installed.json", {"stamp": "20250101-000000", "device_id": "a"})
+    updates.save_accepted(root, {"base": {"p": "keep"}}, builds._write_json)
+    builds._write_json(root / "owner-edits.json", {"stamp": "20250101-000000"})
+    before = tb.tree_files(root)
+    locked = builds._locked
+
+    @contextmanager
+    def seal_on_entry(name):
+        with locked(name):
+            if name == "state.lock":
+                _seal(root / file)
+            yield
+
+    if waiting:
+        monkeypatch.setattr(builds, "_locked", seal_on_entry)
+    else:
+        _seal(root / file)
+    with pytest.raises(dm.DatastoreRefused) as caught:
+        builds.record_installed(stamp, "a", written={"base": ["p"]})
+    assert caught.value.reason == "sealed_source" and code in caught.value.detail
+    after = tb.tree_files(root)
+    del after[dm.seal_path(root / file).name]
+    assert {k: v for k, v in after.items() if k not in ("live.lock", "state.lock")} == before
+
+
+@posix
+def test_classify_checks_canonical_live_seal_before_indexing_subtree(record):
+    root = tb.profiles_dir()
+    live = root / "live" / "user" / "base"
+    out = root / "builds" / "20261111-121314" / "base"
+    held = out.parent / "held" / "base"
+    for tree in (live, out):
+        tree.mkdir(parents=True)
+        (tree / "p.json").write_text("{}", encoding="utf-8")
+    _seal(root / "live")
+    with pytest.raises(dm.DatastoreRefused) as caught:
+        updates.classify(out, live, held)
+    assert caught.value.reason == "sealed_source" and "C02" in caught.value.detail
+    assert not held.exists()
+
+
+@posix
+@pytest.mark.parametrize("file", ["state.lock", "restore-deleted", "updates.xml"])
+def test_cleanup_refusal_after_publication_preserves_build_success(record, monkeypatch, caplog, file):
+    monkeypatch.setattr(library, "load", lambda: tg.make_lib())
+    registry.upsert(registry.Printer("S1", "H2D", "O1D", "10.0.0.5", "", True))
+    tb.pair("a")
+    sm = tb.FakeSm(tb.SUNLU)
+    tb.synced(sm)
+    builds.restore_deleted_next()
+    root = tb.profiles_dir()
+    write = builds._write_json
+
+    def seal_after_publication(path, value):
+        write(path, value)
+        if path == root / "current.json":
+            _seal(root / file)
+
+    monkeypatch.setattr(builds, "_write_json", seal_after_publication)
+    result = builds.run_build(sm, now=tg.NOW)
+    assert result["ok"] and builds.current()["stamp"] == result["stamp"]
+    assert dm.seal_path(root / file).exists()
+    assert "sealed_source" in caplog.text and dm.ACTIONS["sealed_source"] in caplog.text
+    if file == "restore-deleted":
+        assert (root / file).is_file()
+
+
+@posix
+def test_update_preflight_refuses_sealed_missing_telemetry_before_probe(record, monkeypatch):
+    from spoolwarden import telemetry_history, update_preflight, updates as hub_updates
+
+    path = config.paths().state / telemetry_history.FILE
+    assert not path.exists()
+    _seal(path)
+    monkeypatch.setattr(hub_updates, "idle_problem", lambda: None)
+    for refusal in (update_preflight.site(config.load(), live=False), hub_updates.job_refusal("update")):
+        assert "sealed_source" in refusal and dm.ACTIONS["sealed_source"] in refusal
+        assert str(path) not in refusal
+
+
+@posix
+def test_update_admission_refuses_sealed_missing_native_database_before_probe(record, monkeypatch, tmp_path):
+    from spoolwarden import release, update_preflight
+
+    path = tmp_path / "inventory.db"
+    monkeypatch.setattr(update_preflight, "native_db", lambda: path)
+    _seal(path)
+    with pytest.raises(release.ReleaseError) as caught:
+        with update_preflight.admission({"inventory_backend": "native"}, "0.8.2"):
+            pytest.fail("sealed inventory admitted")
+    assert "sealed_source" in str(caught.value) and dm.ACTIONS["sealed_source"] in str(caught.value)
+    assert str(path) not in str(caught.value)

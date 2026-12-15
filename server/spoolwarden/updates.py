@@ -540,6 +540,14 @@ def job_refusal(name: str, *, verified: str | None = None) -> str | None:
     """Why the setup console's job `name` (update, rollback) would be refused now, or None; the job checks again, and
     the commands' own guards are the ones that hold. `verified`: the rollback target, already checked by `_kept` (the
     root helper has no use for the signature code, and the job checks it anyway)."""
+    from . import datastore_mode
+    try:
+        return _job_refusal(name, verified)
+    except datastore_mode.DatastoreRefused as exc:
+        return update_preflight.refusal_text(exc)
+
+
+def _job_refusal(name: str, verified: str | None) -> str | None:
     problem = idle_problem()
     if problem:
         return problem

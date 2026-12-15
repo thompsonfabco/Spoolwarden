@@ -38,7 +38,7 @@ import shutil
 import unicodedata
 from pathlib import Path
 
-from .. import datastore_mode
+from .. import config, datastore_mode, demo
 from . import generate, inapp as inapp_mod, statexml
 
 log = logging.getLogger(__name__)
@@ -108,18 +108,26 @@ def preset_hash(path: Path) -> str | None:
     return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+def _guard_live(folder: Path) -> None:
+    """A slicer subtree or a private build copy still belongs to the live store."""
+    canonical = demo.where(config.paths().state / "profiles", "profiles") / "live"
+    datastore_mode.guard_store("C02", canonical)
+    if folder != canonical:
+        datastore_mode.guard_store("C02", folder)
+
+
 def _live_index(live: Path | None) -> tuple[dict[str, str], dict[str, str]]:
     """({folded file stem: real file name}, {folded preset `name`: real file name}), as the PC's installer reads."""
     by_file, by_name = {}, {}
     if live is not None:
-        datastore_mode.guard_store("C02", live)
+        _guard_live(live)
     if live is None or not live.is_dir():
         return by_file, by_name
     for p in sorted(live.iterdir()):
         if not (p.is_file() and p.suffix.casefold() == ".json"):
             continue
         by_file.setdefault(fold(p.stem), p.name)
-        datastore_mode.guard_store("C02", live)
+        _guard_live(live)
         cfg = _read_json(p)
         n = cfg.get("name") if isinstance(cfg, dict) else None
         if isinstance(n, str) and n:
@@ -139,6 +147,7 @@ def _hold(src: Path, dest: Path, gen, now) -> None:
     from .. import pairing
     if not mine or not isinstance(now, dict):
         _guard_held(dest)
+        _guard_live(src.parent)
         data = src.read_bytes()
         _guard_held(dest)
         pairing._write_atomic(dest, data, 0o644)
@@ -171,7 +180,7 @@ def classify(out_tree: Path, live: Path | None, held: Path, root: Path | None = 
             out[name] = {"status": "new"}
             continue
         guard_build(out_tree.parent)
-        datastore_mode.guard_store("C02", folder)
+        _guard_live(folder)
         gen, now = _read_json(p), _read_json(folder / fname)
         keys = differs(gen, now) if isinstance(gen, dict) and isinstance(now, dict) else ["(unreadable)"]
         row = {"status": "update" if keys else "same", "keys": keys}

@@ -1037,6 +1037,15 @@ def _snapshot_live_inputs(
         }
 
 
+@contextmanager
+def _published_cleanup(label: str):
+    """A refused follow-up cannot turn a published current.json into a failed build."""
+    try:
+        yield
+    except datastore_mode.DatastoreRefused as exc:
+        logging.getLogger(__name__).warning("profile build %s deferred: %s, %s", label, exc.reason, exc.action)
+
+
 def _build_once(sm, now: float) -> dict:
     _guard_build_outputs()
     root = _builds()
@@ -1145,21 +1154,19 @@ def _build_once(sm, now: float) -> dict:
         _guard_build_outputs()
         _write_json(_dir() / "deleted.json", deleted)
         _write_json(_dir() / "current.json", cur)
-        _prune_accepted(final)
+        with _published_cleanup("acceptance cleanup"):
+            _prune_accepted(final)
         if restore:
-            try:
+            with _published_cleanup("restore flag cleanup"):
                 _flag("restore-deleted")
-                restore_flag.unlink()
-            except FileNotFoundError:
+                restore_flag.unlink(missing_ok=True)
+        with _published_cleanup("status update"):
+            _set_state(last_attempt={"at": now, "ok": True, "error": None, "stamp": stamp})
+        with _published_cleanup("retention"):
+            try:
+                _prune()
+            except OSError:
                 pass
-        _set_state(last_attempt={"at": now, "ok": True, "error": None, "stamp": stamp})
-        try:
-            _prune()
-        except datastore_mode.DatastoreRefused as exc:
-            # Publication succeeded. Retain the sealed history and acknowledge the completed request.
-            logging.getLogger(__name__).warning("profile build retention deferred: %s, %s", exc.reason, exc.action)
-        except OSError:
-            pass
         return {"stamp": stamp, "ok": True, "error": None, "problems": problems}
     except datastore_mode.DatastoreRefused:
         # No status write or removal of a published build after a refusal.
@@ -1193,10 +1200,16 @@ def run_build(sm, *, now: float | None = None) -> dict:
             result = _build_once(sm, now if now is not None else started)
             if result.pop("keep_request", False):
                 break                           # the request stays pending until fresh live data
-            _set_state(handled={"started": started})
-            if result.get("waiting"):
+            try:
+                _set_state(handled={"started": started})
+                if result.get("waiting"):
+                    break
+                req = _request()
+            except datastore_mode.DatastoreRefused as exc:
+                if not result.get("stamp"):
+                    raise
+                logging.getLogger(__name__).warning("profile build request deferred: %s, %s", exc.reason, exc.action)
                 break
-            req = _request()
             if req is None or req["at"] <= started:
                 break
         return result
@@ -1353,7 +1366,7 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
             _build_folder(stamp)
 
     guard_install()
-    with _locked("live.lock"):
+    with _locked("live.lock"), _locked("state.lock"):
         check_owner(device_id)
         if not (isinstance(stamp, str) and STAMP_RE.fullmatch(stamp)
                 and statexml.exists(_build_folder(stamp) / "BUILD.json")):
@@ -1380,13 +1393,12 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
         guard_install()
         _write_json(_dir() / "installed.json", rec)
         if written and any(written.values()):   # written now: no longer waiting for the PC
-            with _locked("state.lock"):
-                acc = updates_mod.accepted(_dir())
-                for tree, names in written.items():
-                    if tree in trees:
-                        done = {updates_mod.fold(n) for n in names}
-                        acc[tree] = {n: h for n, h in acc.get(tree, {}).items() if updates_mod.fold(n) not in done}
-                updates_mod.save_accepted(_dir(), acc, _write_json)
+            acc = updates_mod.accepted(_dir())
+            for tree, names in written.items():
+                if tree in trees:
+                    done = {updates_mod.fold(n) for n in names}
+                    acc[tree] = {n: h for n, h in acc.get(tree, {}).items() if updates_mod.fold(n) not in done}
+            updates_mod.save_accepted(_dir(), acc, _write_json)
         meta = _meta()
         if "partial" in meta or "orca_partial" in meta:     # a finished install ends the partial one
             meta.pop("partial", None)
