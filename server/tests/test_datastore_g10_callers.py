@@ -123,3 +123,117 @@ def test_phone_keeps_public_refusal_and_already_saved_ids(refused):
     for key in ("code", "mode", "reason", "action", "partial_spool_ids"):
         assert data[key] == body[key]
     assert "private" not in str(data)
+
+
+@pytest.fixture
+def phone(monkeypatch, refused):
+    from spoolwarden.web.intake.app import IntakeApp
+
+    monkeypatch.setattr(config, "load", lambda: {})
+    web = IntakeApp.__new__(IntakeApp)
+    web._lan = web._origin_ok = lambda request: True
+    web._public_policy = lambda: None
+    web._kit = slots.KitApi("http://hub.invalid")
+    monkeypatch.setattr(web.kit, "_token", lambda: "fixture")
+    payload = {**dm.refusal_fields(refused), "error": dm.REFUSAL_CODE, "message": "/private/history",
+               "partial_spool_ids": [81]}
+
+    def refuse(*args, **kwargs):
+        raise urllib.error.HTTPError("http://hub.invalid", 503, "Unavailable", {}, io.BytesIO(json.dumps(payload).encode()))
+
+    monkeypatch.setattr(slots, "_http_json", refuse)
+    monkeypatch.setattr(slots.urllib.request, "urlopen", refuse)
+    return web
+
+
+def _check_phone_response(endpoint, path, refused, *, url=None, body=None):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    client = TestClient(Starlette(routes=[Route(path, endpoint, methods=["GET", "POST"])]))
+    response = client.get(url or path) if body is None else client.post(url or path, json=body)
+    assert response.status_code == 503, response.text
+    assert response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert data["code"] == dm.REFUSAL_CODE and data["partial_spool_ids"] == [81]
+    assert data["reason"] == refused.reason and data["mode"] == refused.mode and data["action"] == refused.action
+    assert "/private" not in response.text
+
+
+@pytest.mark.parametrize("handler,operation", [
+    ("line_add", "add_filaments_to_line"), ("line_new", "add_line"), ("generate", "generate"),
+    ("updates_accept", "accept_preset_updates"), ("restore_deleted", "restore_deleted_presets"),
+])
+def test_preset_proxy_keeps_hub_refusal(phone, refused, handler, operation):
+    phone.tools = Mock()
+    getattr(phone.tools, operation).side_effect = lambda *args: phone.kit.post("/api/presets", {})
+    body = {"line": "PLA", "ids": [1], "name": "PLA", "vendor": "Example", "bs_template": "PLA"}
+    _check_phone_response(phone.api(getattr(phone, handler)), "/intake/api/" + handler, refused, body=body)
+
+
+@pytest.mark.parametrize("name", ["usage.csv", "recent.csv"])
+def test_export_preserves_sanitized_raw_refusal(phone, refused, name):
+    _check_phone_response(phone.api(phone.export_twin), "/intake/api/export/{name}", refused,
+                          url="/intake/api/export/" + name)
+
+
+@pytest.mark.parametrize("stage", ["orders", "cap"])
+def test_label_read_refusal_is_not_an_empty_history_or_bad_request(phone, refused, stage):
+    async def read(request):
+        return phone._orders() if stage == "orders" else phone._make_cap_charge()()
+
+    _check_phone_response(phone.api(read), "/intake/api/read", refused, body={})
+    phone.kit.get = Mock(side_effect=slots.SlotError("offline", code="unreachable"))
+    assert phone._orders() == []
+
+
+def test_non_auto_printer_proxy_keeps_hub_refusal(phone, refused):
+    from spoolwarden.web.printers_app import PrintersApp
+
+    printers = PrintersApp.__new__(PrintersApp)
+    printers.intake, printers._kit = phone, phone.kit
+    _check_phone_response(printers.guard(printers.usage), "/intake/api/printers/{id}/usage", refused,
+                          url="/intake/api/printers/example/usage")
+
+
+def test_reader_settings_remain_open_on_history_refusal(monkeypatch, refused):
+    from spoolwarden import share_corrections
+    from spoolwarden.cli import config_menu
+
+    monkeypatch.setattr(intake_history, "list_records", Mock(side_effect=refused))
+    monkeypatch.setattr(share_corrections, "state", lambda cfg: {})
+    menu = config_menu._ConfigMenu(config.load(), Mock())
+    screen, targets = menu.group_screen("reader")
+    text = screen.rows[targets.index("keep")].value
+    assert refused.action in text and "Now 0" not in text and "/private" not in text
+    assert "share_corrections" in targets
+
+
+@pytest.mark.parametrize("store", ["S15", "S10"])
+def test_setup_state_keeps_unaffected_sections_available(monkeypatch, refused, store, tmp_path):
+    from spoolwarden import cli, modules
+    from test_setup_page import Helper, client, make
+
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
+    cfg = config.load()
+    modules.native_settings(cfg)
+    cfg["modules"] = {n: n in modules.MODES["server"] for n in modules.MODULES}
+    cfg["web"] = {**cfg["web"], "lan": ["192.0.2.0/24"]}
+    config.save(cfg)
+    hub = client(make([], Helper()))
+    if store == "S15":
+        monkeypatch.setattr(intake_history, "newest_spool", Mock(side_effect=refused))
+    else:
+        monkeypatch.setattr(cli, "_reads_today", Mock(side_effect=refused))
+    response = hub.get("/setup/api/state")
+    assert response.status_code == 200, response.text
+    state = response.json()
+    assert state["summaries"]["settings"] and "/private/history" not in response.text
+    if store == "S15":
+        assert state["summaries"]["recent"] == "Unavailable"
+    else:
+        reads = state["cloud_reads"]
+        assert reads["available"] is False and reads["used"] is None and reads["limit"] == cfg["reads_per_day"]
+        assert reads["reason"] == refused.reason and reads["action"] == refused.action

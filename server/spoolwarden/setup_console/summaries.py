@@ -9,7 +9,7 @@ from __future__ import annotations
 import datetime
 import time
 
-from .. import config, helper, intake_history, modules, reader_flash, updates
+from .. import config, datastore_mode, helper, intake_history, modules, reader_flash, updates
 
 SECTIONS = ("overview", "printers", "recent", "devices", "presets", "features", "settings", "flash", "updates", "logs", "enterprise")
 SETUPS = {"server": "Hub", "all-in-one": "Hub with Weigh Station", "station": "Weigh Station only", "custom": "Custom"}
@@ -54,7 +54,11 @@ def _printers(state: dict) -> str | None:
 
 
 def _recent() -> str | None:
-    got = intake_history.newest_spool()
+    try:
+        got = intake_history.newest_spool()
+    except datastore_mode.DatastoreRefused:
+        # A missing navigation hint must not disable unrelated settings.
+        return "Unavailable"
     if got is None:
         return None
     sid, at = got

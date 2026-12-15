@@ -85,6 +85,8 @@ class IntakeUploadMixin:
         try:
             return self.kit.get("/api/intake/orders").get("orders")
         except SlotError as e:
+            if e.is_datastore_refusal:
+                raise
             log.warning("orders: the kit server did not give the order history: %s", e)
             return []
 

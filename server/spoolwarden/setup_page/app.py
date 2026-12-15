@@ -1008,6 +1008,13 @@ class SetupPage:
         from ..setup_console import jobs
         settings_visible = not restricted and (permissions is None or permissions.get("system.settings", rbac.NA) >= rbac.RO)
         inventory_visible = not restricted and (permissions is None or permissions.get("spools.inventory", rbac.NA) >= rbac.RO)
+        cloud_reads = {"used": 0, "limit": 0}
+        if inventory_visible:
+            try:
+                cloud_reads = {"used": cli._reads_today(), "limit": cfg["reads_per_day"]}
+            except datastore_mode.DatastoreRefused as exc:
+                cloud_reads = {"used": None, "limit": cfg["reads_per_day"], "available": False,
+                               **datastore_mode.refusal_fields(exc)}
         return {
             "server_name": cfg["server_name"],
             "address": setup_code.page_url(cfg),
@@ -1061,7 +1068,7 @@ class SetupPage:
             "station": {"url": station_url},
             "apply": jobs.view(0, with_text=False),
             "backup": {"last": backup_last},
-            "cloud_reads": {"used": cli._reads_today(), "limit": cfg["reads_per_day"]} if inventory_visible else {"used": 0, "limit": 0},
+            "cloud_reads": cloud_reads,
             **demo.state(),
             "demo_available": demo.available(on, page_route=self.demo_route, inventory=self.inventory_client),
         }

@@ -216,6 +216,17 @@ def _group_note(gid: str) -> str:
     }[gid]
 
 
+def _history_hint() -> str:
+    from .. import datastore_mode
+
+    try:
+        use = _history_use()
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        return f"  {fields['message']} ({exc.reason}). {exc.action}"
+    return f"  Now {use['count']} record{'' if use['count'] == 1 else 's'}, {use['photo_bytes'] / 1e6:.1f} MB of photos"
+
+
 def _history_use() -> dict:
     from .. import datastore_mode, intake_history
 

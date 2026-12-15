@@ -10,7 +10,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from ... import __version__, config, event_sink, shared_files
+from ... import __version__, config, datastore_mode, event_sink, shared_files
 from .. import pages
 from ..slots import SlotError, _datastore_error
 from .state import (
@@ -290,7 +290,6 @@ class IntakeRoutesMixin:
         return config.look(self.tools.cfg())
 
     def _manifest(self, appearance: str) -> JSONResponse:
-        from ... import datastore_mode
 
         state = datastore_mode.read_mode()
         if not state.ok:
@@ -331,8 +330,9 @@ class IntakeRoutesMixin:
     @staticmethod
     def _kit_refusal(e) -> JSONResponse:
         st = e.http
-        if st == 503 and isinstance(getattr(e, "body", None), dict):
-            refused = _datastore_error(e.body)
+        if isinstance(e, SlotError) and e.is_datastore_refusal:
+            body = e.body if isinstance(e.body, dict) else {}
+            refused = _datastore_error({**body, "code": datastore_mode.REFUSAL_CODE})
             if refused is not None:
                 return JSONResponse({**refused.body, "message": str(refused)}, 503,
                                     headers={"Cache-Control": "no-store"})

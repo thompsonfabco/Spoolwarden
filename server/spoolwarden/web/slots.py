@@ -58,6 +58,14 @@ class SlotError(Problem):
         self.body = body                  # a 400 `invalid_entry` keeps the kit's whole answer, `problems` with it
         self.problems = body.get("problems") if isinstance(body, dict) else None
 
+    @property
+    def is_datastore_refusal(self) -> bool:
+        """Only a mode refusal carries the Hub's recovery instructions."""
+        if self.http != 503:
+            return False
+        body = self.body if isinstance(self.body, dict) else {}
+        return datastore_mode.REFUSAL_CODE in (self.code, body.get("error"), body.get("code"))
+
 
 def _datastore_error(err: dict) -> SlotError | None:
     """Keep only the Hub's public refusal fields, including any spools already saved."""
@@ -239,6 +247,10 @@ class KitApi:
                 self._refuse()
                 raise SlotError(UNPAIRED, code="unpaired", http=401) from None
             err = err if isinstance(err, dict) else {}
+            if e.code == 503:
+                refused = _datastore_error(err)
+                if refused is not None:
+                    raise refused from None
             raise SlotError(err.get("message") or f"the kit server answered {e.code}",
                             code=err.get("error") if isinstance(err.get("error"), str) else None,
                             http=e.code, field=err.get("field") if isinstance(err.get("field"), str) else None) from None
