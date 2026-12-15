@@ -251,6 +251,7 @@ def test_oauth_converts_and_saves(allowed):
     path = allowed.web / "oauth.json"
     path.write_text(json.dumps({"clients": {"old": {}}}), encoding="utf-8")
     store = auth.Store(path)
+    assert "old" in store.d["clients"]
     assert path.with_suffix(".xml").exists()
     store.save()
     assert "old" in auth.Store(path).d["clients"]
@@ -262,13 +263,17 @@ def test_oauth_rechecks_canonical_path_before_pruning(hub):
     from spoolwarden.web import auth
     path = hub.web / "oauth.json"
     store = auth.Store(path)
-    store.d["codes"]["expired"] = {"expires_at": 1}
+    codes = store.d["codes"]
+    codes["expired"] = {"expires_at": 1}
     _seal(path.with_suffix(".xml"))
     with pytest.raises(dm.DatastoreRefused):
         store.save()
-    assert "expired" in store.d["codes"]
+    assert "expired" in codes
+    other = auth.Store(path)
     with pytest.raises(dm.DatastoreRefused):
-        auth.Store(path)
+        _ = other.d
+    with pytest.raises(dm.DatastoreRefused):
+        _ = store.d
     assert not path.with_suffix(".xml").exists()
 
 
@@ -392,11 +397,12 @@ def test_push_topic_retry_rechecks_after_service_answer(hub, monkeypatch, name):
 
 
 @posix
-def test_reject_retry_preserves_other_rejected_items(hub, monkeypatch):
+@pytest.mark.parametrize("text", ["plain", "line\r\nbreak", "bare\rreturn", "control\x01char"])
+def test_reject_retry_preserves_other_rejected_items(hub, monkeypatch, text):
     monkeypatch.setattr(event_outbox, "MAX_REJECTED", 2)
     box = event_outbox.Outbox()
-    _add(box)
-    _add(box)
+    for _ in range(2):
+        box.add("spool.moved", {"name": text}, {"name": text}, {"note": text}, "2026-01-01T00:00:00Z")
     first, second = box.pending()
     box.reject(first, "invalid")
     original = box._write
@@ -416,3 +422,60 @@ def test_reject_retry_preserves_other_rejected_items(hub, monkeypatch):
     assert not box.pending()
     items, _ = box._read(box.rejected)
     assert [item["n"] for item in items] == [first["n"], second["n"]]
+
+
+@posix
+@pytest.mark.parametrize("mode", [dm.MIGRATING, dm.RECOVERY_REQUIRED, dm.ENTERPRISE_PG, dm.HOME])
+@pytest.mark.parametrize("late", [False, True])
+def test_web_health_survives_blocked_oauth_store(hub, mode, late):
+    pytest.importorskip("mcp")
+    from starlette.testclient import TestClient
+    from spoolwarden.web import app as web_app
+
+    def block():
+        hub.mode(mode)
+        if mode == dm.HOME:
+            _seal(hub.web / "oauth.xml")
+
+    hub.web.mkdir()
+    legacy = hub.web / "oauth.json"
+    legacy.write_bytes(b'{"clients":{}}')
+    if not late:
+        block()
+    origin = "https://mcp.example.test"
+    cfg = {"web": {"public_url": origin + "/filament", "lan": ["192.168.1.0/24"]},
+           "web_instructions": "Test service"}
+    handover = SimpleNamespace(start=lambda: None, stop=lambda: None)
+    app = web_app.build_app(cfg, sm=object(), kit_api=object(), handover=handover)
+    with TestClient(app, base_url=origin, client=("192.168.1.20", 50000)) as client:
+        if late:
+            block()
+        health = client.get("/health")
+        assert health.status_code == 200 and health.text == "ok"
+        assert health.headers["X-Spoolwarden-Datastore-Mode"] == mode
+        for response in (
+            client.post("/register", json={"redirect_uris": ["https://example.org/callback"]}),
+            client.get("/authorize", params={"client_id": "example", "response_type": "code",
+                                              "code_challenge": "x" * 43, "code_challenge_method": "S256"}),
+            client.post("/token", data={"client_id": "example", "grant_type": "refresh_token", "refresh_token": "x"}),
+            client.post("/revoke", data={"client_id": "example", "token": "x"}),
+            client.post("/mcp", headers={"Authorization": "Bearer example"}, json={}),
+        ):
+            assert response.status_code == 503, response.request.url
+            assert "no-store" in response.headers["Cache-Control"]
+            fields = response.json()
+            assert fields["code"] == dm.REFUSAL_CODE and fields["reason"] and fields["action"]
+        assert legacy.read_bytes() == b'{"clients":{}}'
+        if not late:
+            assert not (hub.web / "oauth.xml").exists()
+
+
+def test_reject_distinct_payload_with_reused_sequence(allowed):
+    box = event_outbox.Outbox()
+    _add(box)
+    item, = box.pending()
+    box.reject(item, "invalid")
+    replacement = {**item, "data": {"different": "value"}}
+    box.reject(replacement, "invalid")
+    rows, _ = box._read(box.rejected)
+    assert [row["data"] for row in rows] == [item["data"], replacement["data"]]

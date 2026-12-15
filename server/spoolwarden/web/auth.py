@@ -10,6 +10,7 @@ Everything comes in as parameters (public URL, LAN ranges, file paths); the call
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 import hashlib
 import hmac
 import itertools
@@ -81,6 +82,10 @@ REFUSAL_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; frame-an
 OLD_FORMAT = {}   # v0.6.2 wrote oauth.json with json.dump(d, f): compact, no newline
 
 
+# An SDK handler may turn a provider refusal into its own OAuth error before middleware sees it.
+request_refusals: ContextVar[list[datastore_mode.DatastoreRefused] | None] = ContextVar("oauth_refusals", default=None)
+
+
 class _StoreEdit:
     """Use a class so frozen OAuth errors propagate without a generator rewriting their traceback."""
 
@@ -92,7 +97,8 @@ class _StoreEdit:
         try:
             self.store.guard()
             # Snapshot for refusal rollback. Provider operations replace entries rather than mutating them.
-            self.before = {k: self.store.d[k].copy() for k in _KEYS}
+            self.data = self.store.d  # The guarded view, also needed for rollback after a late seal.
+            self.before = {k: self.data[k].copy() for k in _KEYS}
         except BaseException:
             self.store.lock.release()
             raise
@@ -100,7 +106,7 @@ class _StoreEdit:
     def __exit__(self, exc_type, exc, tb) -> None:
         try:
             if isinstance(exc, datastore_mode.DatastoreRefused):
-                self.store.d.update(self.before)
+                self.data.update(self.before)
         finally:
             self.store.lock.release()
 
@@ -113,15 +119,31 @@ class Store:
     was (a rollback finds it)."""
 
     def __init__(self, path: Path | str):
-        self.path, self.lock = Path(path), threading.Lock()
-        self.d: dict[str, dict[str, Any]] = self._load()
-        self.d.pop("sessions", None)
-        for k in _KEYS:
-            self.d.setdefault(k, {})
+        self.path, self.lock = Path(path), threading.RLock()
+        self._data: dict[str, dict[str, Any]] | None = None  # Only read OAuth state on first use.
         self.pending: dict[str, dict[str, Any]] = {}  # authorize requests waiting on /login (memory only)
 
+    @property
+    def d(self) -> dict[str, dict[str, Any]]:
+        with self.lock:
+            self.guard()
+            if self._data is None:
+                data = self._load()
+                data.pop("sessions", None)
+                for k in _KEYS:
+                    data.setdefault(k, {})
+                self.guard()
+                self._data = data
+            return self._data
+
     def guard(self) -> None:
-        datastore_mode.guard_store("C29", statexml.xml_path(self.path))
+        try:
+            datastore_mode.guard_store("C29", statexml.xml_path(self.path))
+        except datastore_mode.DatastoreRefused as exc:
+            refusals = request_refusals.get()
+            if refusals is not None and not refusals:
+                refusals.append(exc)
+            raise
 
     def edit(self) -> _StoreEdit:
         """Recheck under the lock and undo refused token changes before another request sees them."""
@@ -166,12 +188,13 @@ class Store:
         """Drop expired entries and write atomically; the file is 0600 from the moment it exists."""
         self.guard()
         now = time.time()
-        updated = self.d.copy()
+        data = self.d
+        updated = data.copy()
         for k in _EXPIRING:
-            updated[k] = {t: v for t, v in self.d[k].items() if (v.get("expires_at") or now + 1) > now}
+            updated[k] = {t: v for t, v in data[k].items() if (v.get("expires_at") or now + 1) > now}
         self.guard()
         statexml.write(self.path, updated, mode=0o600, state_owned=False, old_format=OLD_FORMAT)
-        self.d.update(updated)
+        data.update(updated)
 
 
 # ---------- OAuth provider ----------
@@ -204,6 +227,8 @@ class Provider:
             return hit[1]
         try:
             ok = bool(self.approver_ok(user_id, approved_at, approval))
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001 - no answer approves nothing
             ok = False
         if len(self._approvers) > 256:
@@ -216,6 +241,8 @@ class Provider:
             return True
         try:
             need = bool(self.admin_required())
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001 - the policy cannot be read: an administrator's approval is asked (fail closed)
             need = True
         if not need:

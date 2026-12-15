@@ -289,7 +289,8 @@ def test_pending_login_refusal_precedes_passphrase_and_lockout(rec, tmp_path, mo
     text = html.unescape(reply.text)
     assert dm.REASONS["migrating"] in text and dm.ACTIONS["migrating"] in text
     assert "<form" not in text and not lockout.fails
-    assert "r1" in store.pending and not store.d["codes"]
+    assert "r1" in store.pending and store._data is None
+    assert not (tmp_path / "oauth.xml").exists()
 
 
 @posix_only
@@ -507,7 +508,8 @@ def test_approver_outage_releases_the_login_attempt(tmp_path, monkeypatch, code)
         "req": "r1", "passphrase": "unused", "admin_username": "admin", "admin_password": "test"})
     assert calls == ["/api/auth/login", "/api/auth/me", "/api/auth/approver", "/api/auth/logout"]
     assert reply.status_code == 503 and not lockout.fails
-    assert "r1" in store.pending and not store.d["codes"]
+    assert "r1" in store.pending and store._data is None
+    assert not (tmp_path / "oauth.xml").exists()
     if code == dm.REFUSAL_CODE:
         text = html.unescape(reply.text)
         assert dm.REASONS["migrating"] in text and dm.ACTIONS["migrating"] in text

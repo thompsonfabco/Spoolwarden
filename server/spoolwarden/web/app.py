@@ -32,7 +32,7 @@ from urllib.parse import urlparse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse
+from starlette.responses import JSONResponse, PlainTextResponse
 
 from .. import __version__, config, event_sink
 from ..spoolman import Spoolman
@@ -91,6 +91,50 @@ def _inventory_client(cfg, kit, transport):
     return sm
 
 
+def _oauth_guard(app, store: auth.Store):
+    """Inside the LAN and root-path checks, outside the SDK's OAuth and bearer handlers."""
+    from .. import datastore_mode
+
+    async def wrapped(scope, receive, send):
+        path = scope.get("path", "").removeprefix(scope.get("root_path", "")).rstrip("/")
+        if scope["type"] != "http" or path not in ("/register", "/authorize", "/token", "/revoke", "/mcp"):
+            await app(scope, receive, send)
+            return
+
+        refusals = []
+        token = auth.request_refusals.set(refusals)
+        started = False
+
+        async def forward(message):
+            nonlocal started
+            # Some SDK handlers catch provider errors and build a redirect or a generic error response.
+            if refusals and not started:
+                return
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            try:
+                store.guard()
+                await app(scope, receive, forward)
+            except Exception as exc:
+                refused = datastore_mode.refusal_from(exc)
+                if started or (not refusals and refused is None):
+                    raise
+                if not refusals:
+                    refusals.append(refused)
+            if refusals and not started:
+                fields = datastore_mode.refusal_fields(refusals[0])
+                response = JSONResponse({"error": fields["code"], **fields}, 503,
+                                        headers={"Cache-Control": "no-store"})
+                await response(scope, receive, send)
+        finally:
+            auth.request_refusals.reset(token)
+
+    return wrapped
+
+
 def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=None, store: auth.Store | None = None,
               lockout: auth.Lockout | None = None, tools: mcp_tools.Tools | None = None, kit_api=None,
               handover: event_outbox.Handover | None = None):
@@ -121,6 +165,7 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
             as_phone(r.endpoint) if r.path.startswith("/intake/api/") and "POST" in (r.methods or ()) else r.endpoint)
     app = mcp.streamable_http_app(transport_security=transport_security(public))
     handover = handover if handover is not None else event_outbox.Handover(kit_api)
+    app.add_middleware(_oauth_guard, store=store)
     with_handover(app, handover)
     return auth.lan_only(with_root_path(app, urlparse(public).path.rstrip("/")), lan)
 

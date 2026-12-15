@@ -217,6 +217,19 @@ class Outbox:
             self._items = [i for i in self._load() if i["n"] not in ns]
             self._save()
 
+    @staticmethod
+    def _stored_item(item: dict) -> dict:
+        """Match the XML round trip without changing the queued item sent to the Hub."""
+        # ElementTree escapes line endings in attributes. Only <v> text has XML newline normalization.
+        return {
+            "n": item["n"], "queued": float(f"{item['queued']:.0f}"),
+            "kind": events._text(item["kind"]), "at": events._text(item["at"]),
+            "subject": {k: events._text(v) for k, v in item["subject"].items()},
+            "actor": {k: events._text(v) for k, v in item["actor"].items()},
+            "data": {events._text(k): events._text(v).replace("\r\n", "\n").replace("\r", "\n")
+                     for k, v in item["data"].items()},
+        }
+
     def reject(self, item: dict, why: str) -> None:
         """The Hub refused this item for good: out of the queue, into the rejected file (the newest MAX_REJECTED)."""
         log.warning("event %s of %s refused by the Hub and set aside in %s: %s", item["kind"], item["at"],
@@ -225,8 +238,7 @@ class Outbox:
             try:
                 old, nxt = self._read(self.rejected)
                 # A previous attempt may have published the rejection before the queue was sealed.
-                fields = ("n", "kind", "at", "subject", "actor", "data")  # queued is rounded on disk
-                if not any(all(i[k] == item[k] for k in fields) for i in old):
+                if self._stored_item(item) not in old:
                     self._write(self.rejected, (old + [item])[-MAX_REJECTED:], nxt)
             except (ValueError, OSError, events.EventError) as e:
                 log.warning("the rejected event could not be kept (%s)", e)
