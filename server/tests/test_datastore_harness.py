@@ -84,9 +84,11 @@ def test_the_legacy_split_list_names_existing_enterprise_files_only():
     names = _legacy_split_files()
     here = Path(__file__).resolve().parent
     assert "test_enterprise_pg_remote.py" in names and "test_print_management_webhooks_rows.py" in names
-    assert not {"test_datastore_harness.py", "test_datastore_mode.py", "test_datastore_wiring.py"} & names
+    assert not {"test_datastore_harness.py", "test_datastore_mode.py", "test_datastore_wiring.py"} & names   # own records
     assert all((here / n).is_file() for n in names)
-    missing = sorted(p.name for p in here.glob("test_*.py") if p.name not in names and _uses_postgresql_fixture(p))
+    record_tests = {"test_datastore_harness.py", "test_datastore_mode.py", "test_datastore_wiring.py"}
+    missing = sorted(p.name for p in here.glob("test_*.py")
+                     if p.name not in names | record_tests and _uses_postgresql_fixture(p))
     assert not missing, f"PostgreSQL tests not on legacy_split_files.txt: {missing}"
 
 
