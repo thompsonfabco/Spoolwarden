@@ -11,7 +11,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from .. import demo, hostaddr, moonraker_takeover, setup_page
+from .. import datastore_mode, demo, hostaddr, moonraker_takeover, setup_page
 from ..bridge import auto_slot, family, hardware, registry
 from ..bridge.connection import ACTIONS, NoReply, PrinterOffline, UnknownPrinter
 from ..bridge.klipper import discovery
@@ -57,6 +57,8 @@ class _Conflict(Exception):
 def _klipper_model_name(p: registry.Printer, kf) -> str:
     try:
         m = kf.model(p.serial)[0] if kf is not None else None
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001
         m = None
     return m.name if m is not None and m.key != "generic" else (p.model or "").strip()
@@ -71,12 +73,16 @@ def _printer_view(p: registry.Printer, printers, *, st=_UNSET) -> dict:
             state = "offline"
     try:
         summary = printers.summary(p.serial)
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001
         log.exception("printer %s: cannot summarize its report", p.serial)
         summary = None
     if st is _UNSET:
         try:
             st = printers.status(p.serial) if hasattr(printers, "status") else None
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001
             log.exception("printer %s: cannot read its status", p.serial)
             st = None

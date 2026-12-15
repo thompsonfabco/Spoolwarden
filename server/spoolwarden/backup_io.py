@@ -1069,7 +1069,7 @@ def _restore_credentials_at_risk(roots: tuple[Path, ...]) -> bool:
                     return True
     if live.sslrootcert and live.sslrootcert != "system":
         cert = Path(live.sslrootcert)
-        if replaced(cert) and (cert.parent != kept or not is_file(cert)):
+        if replaced(cert) and (cert.parent != kept or not is_dir(kept) or not is_file(cert)):
             return True
     return False
 

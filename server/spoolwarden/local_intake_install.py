@@ -36,7 +36,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
-from . import datastore_mode, local_reader, output, release
+from . import config, datastore_mode, local_reader, output, release
 from .envnames import env_for_old
 from .profiles import statexml
 
@@ -569,6 +569,10 @@ def _port(cfg: dict) -> int:
     return DEFAULT_PORT
 
 
+def _guard_reader_token() -> None:
+    datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+
+
 def install(cfg: dict, *, tier: str | None = None, version: str | None = None,
             fetcher: release.Fetcher | None = None, run: Callable[..., int] | None = None,
             say: Callable[[str], None] = print, allow_downgrade: bool = False) -> dict:
@@ -578,6 +582,7 @@ def install(cfg: dict, *, tier: str | None = None, version: str | None = None,
     conflict = _conflicting_server_install()
     if conflict:
         raise InstallError(f"cannot install Spoolwarden Vision while {conflict}: remove filament-vision-server first")
+    _guard_reader_token()
     fetcher = fetcher or default_fetcher(cfg)
     run = run or default_run
     s = settings(cfg)
@@ -595,6 +600,7 @@ def install(cfg: dict, *, tier: str | None = None, version: str | None = None,
     m = _manifest(_get_listed(fetcher, rel, table, MANIFEST, LIMIT_MANIFEST), ver)
     tier = resolve_tier(m["tiers"], tier)
     entry = m["tiers"][tier]
+    _guard_reader_token()
     home = store()
     work = home / f".{ver}.partial"
     shutil.rmtree(work, ignore_errors=True)
@@ -611,6 +617,7 @@ def install(cfg: dict, *, tier: str | None = None, version: str | None = None,
         (work / release.SUMS).write_bytes(sums)
         (work / release.SIG).write_bytes(sig)
         (work / MANIFEST).write_text(json.dumps(m), encoding="utf-8")
+        _guard_reader_token()  # Recheck after the download before replacing an existing installation.
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)
         raise
@@ -622,6 +629,7 @@ def install(cfg: dict, *, tier: str | None = None, version: str | None = None,
         legacy_script = (home / have["version"] / f"{LEGACY_NAME}-{have['version']}" / "install" / f"{LEGACY_NAME}.sh").resolve()
         if legacy_script.is_relative_to(home.resolve()) and legacy_script.is_file():
             say("Removing previous filament-kit-vision service before installing Spoolwarden Vision (preserving state)...")
+            _guard_reader_token()
             rc_old = run(["bash", str(legacy_script), "--uninstall", "--prefix", LEGACY_PREFIX], say)
             if rc_old != 0:
                 raise InstallError(f"the previous reader's uninstaller failed (exit {rc_old}); its output is above. "
@@ -630,6 +638,7 @@ def install(cfg: dict, *, tier: str | None = None, version: str | None = None,
     cmd = ["bash", str(root / "install" / f"{NAME}.sh"), "--tier", tier, "--port", str(port), "--host", "127.0.0.1",
            "--user", SERVICE_USER, "--prefix", PREFIX, "--assets", str(final / "assets")]
     say("Running the reader's own installer (this can take a while)...")
+    _guard_reader_token()
     rc = run(cmd, say)
     if rc == TIMED_OUT:
         raise InstallError("the reader's installer stopped answering and the kit stopped it; its output is above. The "
@@ -672,6 +681,7 @@ def _sync_reader_token() -> None:
     A token that cannot be saved ends in an InstallError that says what to do; the kit's settings stay unchanged."""
     import xml.etree.ElementTree as ET
     state_dir = Path(env_for_old("FK_LOCAL_INTAKE_STATE_DIR") or os.environ.get("FK_LOCAL_INTAKE_STATE_DIR") or f"/var/lib/{NAME}")
+    _guard_reader_token()
     raw = _read_reader_config(state_dir / "service_config.xml")
     if raw is None:
         return

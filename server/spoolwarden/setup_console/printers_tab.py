@@ -31,7 +31,7 @@ import time
 
 import anyio
 
-from .. import config, csv_io, demo, hostaddr, moonraker_takeover, release, updates
+from .. import config, csv_io, datastore_mode, demo, hostaddr, moonraker_takeover, release, updates
 from ..bridge import ams, camera, mapping, registry
 from ..bridge.connection import PrinterOffline, UnknownPrinter
 from ..bridge.klipper import discovery
@@ -115,6 +115,8 @@ def printer_states(page, rows=None, *, unlocked: bool = True) -> list[dict]:
         if row["configured"] and page.printers is not None:
             try:
                 st = page.printers.status(serial)
+            except datastore_mode.DatastoreRefused:
+                raise
             except Exception:  # noqa: BLE001 - one odd report must not fail the whole list
                 st = None
         job = None

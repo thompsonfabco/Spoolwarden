@@ -32,9 +32,18 @@ class Action:
 
 
 def _library_missing() -> bool:
-    from .. import library
+    from .. import datastore_mode, library
     try:
         return library.load().source == "none"
+    except datastore_mode.DatastoreRefused as exc:
+        if exc.reason == "record_missing":
+            try:
+                datastore_mode.record_path().lstat()
+            except FileNotFoundError:
+                return False  # First install writes the record later. Leave the optional fetch to the timer.
+            except OSError:
+                pass  # An unreadable record is not a fresh install.
+        raise
     except Exception:  # noqa: BLE001 - an unreadable state must not stop apply; the timer tries again
         return False
 
