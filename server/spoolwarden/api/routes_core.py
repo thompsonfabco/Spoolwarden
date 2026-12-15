@@ -97,9 +97,10 @@ async def health_get(request: Request):
     from .. import datastore_mode
     mode = datastore_mode.health_fields()
     if mode["state"] != "ok":       # plan 4.10, A12-5: MIGRATING and RECOVERY_REQUIRED answer 503 with the reason
-        state = datastore_mode.read_mode()
-        fields = datastore_mode.refusal_fields(state.refusal())
-        return JSONResponse({"error": fields["code"], **fields, "datastore": mode}, 503,
+        # Use the same snapshot for both parts of the response, even during a mode change.
+        fields = {key: mode[key] for key in ("reason", "mode", "action", "message")}
+        code = datastore_mode.REFUSAL_CODE
+        return JSONResponse({"error": code, "code": code, **fields, "datastore": mode}, 503,
                             headers={"Cache-Control": "no-store"})
 
     def view():     # the checks read config and probe services: both run in the worker thread, not on the event loop
