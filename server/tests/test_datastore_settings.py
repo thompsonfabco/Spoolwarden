@@ -1,6 +1,7 @@
 """Pre-save Enterprise transition checks and application of already-saved settings (W20, W21)."""
 from __future__ import annotations
 
+import json
 import os
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -8,9 +9,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from spoolwarden import apply, config, datastore_mode as dm, inventory_migration, modules, output, updates
+from spoolwarden import apply, cli, config, datastore_mode as dm, inventory_migration, modules, output, updates
+from spoolwarden.apply import executor
 from spoolwarden.apply.plan import Action
-from spoolwarden.cli import cmd_features, context, modules_menu
+from spoolwarden.cli import cmd_config, cmd_features, context, modules_menu
+from spoolwarden.cli.config_items import _ITEMS
+from spoolwarden.helper import ops_system
 
 pytestmark = pytest.mark.datastore_record  # Each case supplies the mode record, including a fresh install.
 posix_only = pytest.mark.skipif(os.name == "nt", reason="Windows always uses HOME")  # Bound database modes only.
@@ -22,9 +26,11 @@ def record(tmp_path, monkeypatch):
     monkeypatch.setattr(dm, "record_path", lambda: path)
     dm.forget_cache()
 
-    def write(mode):
+    def write(mode, reason="cutover_row"):
         if mode == dm.ENTERPRISE_PG:
             rec = dm.Record(mode, cutover_id="c1", database_name="hub", system_identifier="10", epoch=1)
+        elif mode == dm.RECOVERY_REQUIRED:
+            rec = dm.Record(mode, reason=reason)
         elif mode == dm.MIGRATING:
             rec = dm.Record(mode, earlier_mode=dm.LEGACY_SPLIT, generation=2)
         else:
@@ -104,7 +110,8 @@ def test_feature_change_stops_before_saving_or_applying(record, monkeypatch, ent
 
 @posix_only
 @pytest.mark.parametrize("mode,enterprise", [(dm.ENTERPRISE_PG, False), (dm.ENTERPRISE_PG, None),
-                                              (dm.LEGACY_SPLIT, False), (dm.ENTERPRISE_PG, True)])
+                                              (dm.LEGACY_SPLIT, False), (dm.ENTERPRISE_PG, True),
+                                              (dm.MIGRATING, False), (dm.RECOVERY_REQUIRED, False)])
 def test_apply_keeps_other_actions_and_protects_the_active_database(record, monkeypatch, mode, enterprise):
     record(mode)
     cfg = _settings(enterprise)
@@ -126,8 +133,115 @@ def test_apply_keeps_other_actions_and_protects_the_active_database(record, monk
     monkeypatch.setattr(updates, "_read_state", lambda: {})
     assert context._run_apply(pairing=False) == 0
     assert actions == original
-    protected = mode == dm.ENTERPRISE_PG and not enterprise
+    protected = mode in (dm.ENTERPRISE_PG, dm.MIGRATING, dm.RECOVERY_REQUIRED) and not enterprise
     expected = [a for a in original if a.kind != "enterprise_db"] if protected else original
     assert execute.call_args.args[0] == expected
     finish.assert_called_once_with(cfg, pairing=False)
-    assert any("PostgreSQL remains" in call.args[0] for call in note.call_args_list) is protected
+    if mode in (dm.MIGRATING, dm.RECOVERY_REQUIRED):
+        assert any(dm.read_mode().reason in call.args[0] for call in note.call_args_list)
+    else:
+        assert any("PostgreSQL remains" in call.args[0] for call in note.call_args_list) is protected
+
+
+@posix_only
+@pytest.mark.parametrize("reason", ["cutover_row", "sealed_source", "record_unreadable"])
+def test_recovery_refuses_disable_before_helper_or_cli_save(record, reason, monkeypatch, capsys):
+    if reason == "record_unreadable":
+        dm.record_path().write_bytes(b"not XML")
+    else:
+        record(dm.RECOVERY_REQUIRED, reason)
+    assert dm.read_mode().reason == reason
+    monkeypatch.setattr(config, "load_raw", lambda: _settings(True))
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(context, "_tty", lambda: False)
+    monkeypatch.setattr(ops_system._jobs, "_not_applying", lambda: None)
+    save, start = Mock(), Mock()
+    monkeypatch.setattr(config, "save", save)
+    monkeypatch.setattr(ops_system._jobs, "_start_apply", start)
+    with pytest.raises(ops_system.Refused) as caught:
+        ops_system._module({"name": "enterprise", "on": False})
+    assert caught.value.status == 400 and reason in str(caught.value)
+    try:
+        assert cli.main(["features", "off", "enterprise", "--yes", "--json"]) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result["ok"] is False and reason in result["error"]
+    finally:
+        output.reset()
+    save.assert_not_called()
+    start.assert_not_called()
+
+
+@posix_only
+@pytest.mark.parametrize("mode", [dm.ENTERPRISE_PG, dm.MIGRATING])
+def test_helper_refuses_active_enterprise_disable(record, mode, monkeypatch):
+    record(mode)
+    monkeypatch.setattr(config, "load_raw", lambda: _settings(True))
+    monkeypatch.setattr(ops_system._jobs, "_not_applying", lambda: None)
+    save, start = Mock(), Mock()
+    monkeypatch.setattr(config, "save", save)
+    monkeypatch.setattr(ops_system._jobs, "_start_apply", start)
+    with pytest.raises(ops_system.Refused, match="uninstall flow") as caught:
+        ops_system._module({"name": "enterprise", "on": False})
+    assert caught.value.status == 400
+    save.assert_not_called()
+    start.assert_not_called()
+
+
+@posix_only
+def test_config_set_rechecks_stale_menu_selection_before_save(record, monkeypatch):
+    record(dm.ENTERPRISE_PG)
+    # Enterprise came on after the menu loaded its old settings.
+    monkeypatch.setattr(config, "load_raw", lambda: _settings(False))
+    session = cmd_config._ConfigMenu(config.load(), None)
+    monkeypatch.setattr(config, "load_raw", lambda: _settings(True))
+    save = Mock()
+    monkeypatch.setattr(config, "save", save)
+    errors = Mock()
+    monkeypatch.setattr(output, "error", errors)
+    rc = cmd_config._commit_config_set(session, _ITEMS["voice"], "espeak", "Voice changed.",
+                                       station_policy=False, refresh_station=False)
+    assert rc == 1 and "uninstall flow" in errors.call_args.args[0]
+    save.assert_not_called()
+
+
+@posix_only
+@pytest.mark.parametrize("mode", [dm.ENTERPRISE_PG, dm.MIGRATING, dm.RECOVERY_REQUIRED])
+def test_planned_shutdown_rechecks_record_under_apply_lock(record, mode, tmp_path, monkeypatch):
+    from spoolwarden.enterprise.store import cluster
+
+    record(dm.LEGACY_SPLIT)
+    monkeypatch.setattr(config, "load_raw", lambda: _settings(False))
+    actions = [a for a in apply.plan(config.load()) if a.kind in ("datastore_record", "enterprise_db")]
+    assert [(a.kind, a.arg) for a in actions][-1] == ("enterprise_db", "off")
+    root = tmp_path / "root"
+    root.mkdir()
+    path = executor._under(root, str(dm.record_path()))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    dm.write_record(dm.Record(dm.LEGACY_SPLIT), path)
+    init = executor._Exec.__init__
+
+    def live(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        self.dry = False
+
+    def transition(ex, recompute):
+        # The first action sees a newer decision than the preview did.
+        with pytest.raises(dm.TransitionBusy):
+            dm._take_lock_at(path).release()
+        record(mode)
+        path.write_bytes(dm.record_path().read_bytes())
+
+    monkeypatch.setattr(executor._Exec, "__init__", live)
+    monkeypatch.setattr(executor, "_datastore_record", transition)
+    run = Mock()
+    probe = Mock(side_effect=AssertionError("protected database probed"))
+    monkeypatch.setattr(cluster, "cluster_info", probe)
+    if mode == dm.ENTERPRISE_PG:
+        apply.execute(actions, root=root, run=run)
+    else:
+        with pytest.raises(apply.ApplyError) as caught:
+            apply.execute(actions, root=root, run=run)
+        assert dm.read_mode().reason in str(caught.value)
+        assert dm.read_mode().action in str(caught.value)
+    probe.assert_not_called()
+    run.assert_not_called()

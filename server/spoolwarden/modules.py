@@ -142,17 +142,30 @@ def enabled(cfg: dict) -> frozenset[str]:
     return frozenset(n for n, v in mods.items() if v and n in MODULES)
 
 
+def enterprise_disable_blocked(state) -> bool:
+    """A missing record is allowed for the first settings save before installation."""
+    from . import datastore_mode
+
+    return (state.mode in (datastore_mode.ENTERPRISE_PG, datastore_mode.MIGRATING)
+            or (state.mode == datastore_mode.RECOVERY_REQUIRED and state.reason != "record_missing"))
+
+
 def check_enterprise_disable(cfg: dict, saved: dict | None = None) -> None:
     """Check a proposed settings change, leaving previews and already-saved settings alone."""
     from . import config, datastore_mode
 
     if "enterprise" in enabled(cfg):
         return
-    # A new installation can save its first settings before the mode record exists.
-    if datastore_mode.read_mode().mode not in (datastore_mode.ENTERPRISE_PG, datastore_mode.MIGRATING):
+    state = datastore_mode.read_mode()
+    if not enterprise_disable_blocked(state):
         return
     if "enterprise" in enabled(config.load() if saved is None else saved):
-        raise ModuleError("turning Enterprise off after the move to PostgreSQL is the uninstall flow")
+        if state.mode == datastore_mode.RECOVERY_REQUIRED:
+            raise ModuleError(f"cannot turn Enterprise off during recovery ({state.reason}). {state.action}")
+        message = "turning Enterprise off after the move to PostgreSQL is the uninstall flow"
+        if state.reason:
+            message += f" ({state.reason}). {state.action}"
+        raise ModuleError(message)
 
 
 # Modules newer than an earlier release, with the version that added them. That release's `validate` refuses the
