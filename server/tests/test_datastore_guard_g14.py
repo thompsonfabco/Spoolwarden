@@ -699,7 +699,7 @@ def test_dispatch_execute_command_full_lease_lifecycle(rec, monkeypatch):
 
 
 @posix_only
-def test_dispatch_artifact_validation_rejects_and_releases_reservations(rec, monkeypatch):
+def test_dispatch_artifact_validation_rejects_after_admission_without_port_io(rec, monkeypatch):
     rec(dm.HOME)
     payload = b"gcode"
     digest = hashlib.sha256(payload).hexdigest()
@@ -709,13 +709,11 @@ def test_dispatch_artifact_validation_rejects_and_releases_reservations(rec, mon
     admit_calls = []
     released_leases = []
     recorded_outcomes = []
-    reservations = {"state": "held"}
 
     def fake_record_outcome(_tx, _cid, _gen, _wid, state, detail):
         recorded_outcomes.append((state, detail))
-        if state == "rejected":
-            reservations["state"] = "released"
-        return {"outcome": state}
+        assert admit_calls == [1]
+        return {"outcome": "ok", "state": state}
 
     monkeypatch.setattr(dispatch, "_read_epoch", lambda: 1)
     monkeypatch.setattr(dispatch.service, "require_capability", lambda *_a, **_kw: None)
@@ -736,7 +734,10 @@ def test_dispatch_artifact_validation_rejects_and_releases_reservations(rec, mon
         "get",
         lambda *_a, **_kw: SimpleNamespace(write=SimpleNamespace(task=lambda *_a2, **_kw2: nullcontext(None))),
     )
-    port = SimpleNamespace(inspect_preflight=lambda *_a, **_kw: {"configuration_digest": "b" * 64})
+    port = SimpleNamespace(
+        inspect_preflight=lambda *_a, **_kw: {"configuration_digest": "b" * 64},
+        stage=lambda *_a, **_kw: pytest.fail("invalid artifacts must never reach the staging port"),
+    )
     printers = SimpleNamespace(production_dispatch_port=lambda _pid: port)
 
     def run_stage(byte_count):
@@ -754,39 +755,36 @@ def test_dispatch_artifact_validation_rejects_and_releases_reservations(rec, mon
         monkeypatch.setattr(dispatch.production_dispatch, "claim", lambda *_a, **_kw: claim)
         return dispatch.execute_command(printers, uuid.uuid4(), worker_id="w1")
 
-    # 1. Missing approved artifact records "rejected" (releasing reservations), not release_lease.
+    # 1. Invalid artifacts require admission so SQL can cancel the staging attempt.
     res_missing = run_stage(len(payload))
-    assert res_missing["outcome"] == "rejected"
+    assert res_missing == {"outcome": "ok", "state": "rejected"}
     assert recorded_outcomes == [("rejected", {"reason": "approved artifact unavailable"})]
-    assert reservations["state"] == "released"
     assert released_leases == []
-    assert admit_calls == []
+    assert admit_calls == [1]
 
     # 2. Digest-mismatched approved artifact (same byte_count, corrupt content) records "rejected".
     recorded_outcomes.clear()
-    reservations["state"] = "held"
+    admit_calls.clear()
     (artifacts_dir / digest).write_bytes(b"corru")
     res_digest = run_stage(len(payload))
-    assert res_digest["outcome"] == "rejected"
+    assert res_digest == {"outcome": "ok", "state": "rejected"}
     assert recorded_outcomes == [("rejected", {"reason": "approved artifact unavailable"})]
-    assert reservations["state"] == "released"
     assert released_leases == []
-    assert admit_calls == []
+    assert admit_calls == [1]
 
     # 3. Size-mismatched approved artifact records "rejected".
     recorded_outcomes.clear()
-    reservations["state"] = "held"
+    admit_calls.clear()
     (artifacts_dir / digest).write_bytes(payload)
     res_size = run_stage(len(payload) + 1)
-    assert res_size["outcome"] == "rejected"
+    assert res_size == {"outcome": "ok", "state": "rejected"}
     assert recorded_outcomes == [("rejected", {"reason": "approved artifact unavailable"})]
-    assert reservations["state"] == "released"
     assert released_leases == []
-    assert admit_calls == []
+    assert admit_calls == [1]
 
     # 4. Pre-admission DatastoreRefused still releases the lease cleanly without recording an outcome.
     recorded_outcomes.clear()
-    reservations["state"] = "held"
+    admit_calls.clear()
     dm.seal_path(artifacts_dir).write_text("c1", encoding="utf-8")
     with pytest.raises(dm.DatastoreRefused) as exc_refused:
         run_stage(len(payload))
@@ -794,4 +792,3 @@ def test_dispatch_artifact_validation_rejects_and_releases_reservations(rec, mon
     assert len(released_leases) == 1
     assert recorded_outcomes == []
     assert admit_calls == []
-    assert reservations["state"] == "held"
