@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import config, demo, event_kinds, nofollow, safe_fs
+from .. import config, datastore_mode, demo, event_kinds, nofollow, safe_fs
 from ..core.constants import FileMode, Timeouts
 from . import schema
 from .schema import (
@@ -291,18 +291,26 @@ class EventStore:
     """The store under `root` (default: `<state>/events`, found at each call so a changed state folder is followed).
     Each call opens the folder once (_Dir) and does everything through that descriptor."""
 
-    def __init__(self, root: Path | str | None = None):
+    def __init__(self, root: Path | str | None = None, *, holder: datastore_mode.TransitionLock | None = None):
         self._root = Path(root) if root is not None else None
+        self._holder = holder       # the migration's transition lock: only its holder opens the store in MIGRATING
 
     @property
     def root(self) -> Path:
         return self._root if self._root is not None else demo.where(config.paths().state / "events", "events")
 
     # ---- the folder
+    def _check_mode(self, code: str) -> None:
+        """The database mode allows this file store (DB-01-T02 G1): every open of events/ (read or write) passes here
+        first, at each call, so a seal or a mode change between two calls is seen. Raises DatastoreRefused (its
+        reason and action) before anything is opened; never cached."""
+        datastore_mode.guard_store(code, self.root, backend="file", holder=self._holder)
+
     @contextlib.contextmanager
-    def _reader(self):
+    def _reader(self, code: str = "O01"):
         """The folder to read through (a _Dir), None when there is no store yet; a link at events/ or a folder of
-        another user raises EventError."""
+        another user raises EventError. `code`: the guard-list store the caller reads (O01 the month files)."""
+        self._check_mode(code)
         try:
             d = _Dir(self.root)
         except FileNotFoundError:
@@ -315,9 +323,11 @@ class EventStore:
         with self._reader():
             pass
 
-    def _ensure_root(self) -> _Dir:
+    def _ensure_root(self, code: str = "O01") -> _Dir:
         """events/ exists, is no link, has the state folder's mode bits (at most DIR_MODE_MAX) and, as root, its
-        owner: set through the folder's descriptor, which is returned (the caller closes it)."""
+        owner: set through the folder's descriptor, which is returned (the caller closes it). The mode is checked
+        first (`code`: the store the caller writes), before the folder is made."""
+        self._check_mode(code)
         d = _Dir(self.root, create=True)
         try:
             st = d.own_stat()
@@ -609,7 +619,7 @@ class EventStore:
             raise EventError("chain head hash must be 64 lowercase hex characters")
         tlock, _ = _shared_for(self.root)
         with tlock:
-            with self._ensure_root() as d:
+            with self._ensure_root("O02") as d:
                 d.refuse_link(CHAIN_FILE)
                 with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
                     el = ET.Element("chain", {"version": VERSION, "id": str(int(head_id)), "hash": str(head_hash)})
@@ -641,7 +651,7 @@ class EventStore:
         if not _NOTE.match(name):
             raise EventError(f"{name!r} is not a note name.")
         try:
-            with self._reader() as d:
+            with self._reader("O04b") as d:
                 return self._read_note(d, name)
         except (OSError, EventError):
             return None
@@ -652,7 +662,7 @@ class EventStore:
             raise EventError(f"{name!r} is not a note name.")
         tlock, _ = _shared_for(self.root)
         with tlock:
-            with self._ensure_root() as d:
+            with self._ensure_root("O04b") as d:
                 self._atomic(self.root / name, _dump(el) + b"\n", d)
 
     @staticmethod
@@ -840,7 +850,7 @@ class EventStore:
         high = int(high)
         tlock, _ = _shared_for(self.root)
         with tlock:
-            with self._ensure_root() as d:
+            with self._ensure_root("M11") as d:
                 with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
                     if high > self._high_water(d):
                         self._atomic(self.root / "high-water", f"{high}".encode("ascii") + b"\n", d)
@@ -849,7 +859,7 @@ class EventStore:
         """The conditions raised now: the event that raised each, oldest first."""
         tlock, _ = _shared_for(self.root)
         with tlock:
-            with self._reader() as d:
+            with self._reader("O03") as d:
                 if d is not None and d.has("conditions-stale"):
                     try:
                         with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
@@ -870,7 +880,7 @@ class EventStore:
         gone = []
         tlock, _ = _shared_for(self.root)
         with tlock:
-            with self._reader() as d:
+            with self._reader("M11") as d:
                 old = []
                 for name in self._months(d):
                     if 1 <= int(name[5:7]) <= 12 and _month_end(Path(name)) <= cutoff:

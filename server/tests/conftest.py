@@ -333,7 +333,7 @@ def _legacy_split_files() -> frozenset[str]:
 
 
 @pytest.fixture(autouse=True)
-def _datastore_home_record(request, monkeypatch, tmp_path_factory):
+def _datastore_home_record(request, tmp_path_factory):
     """DB-01-T02 plan 4.9: every test reads a temporary HOME record instead of /etc/filament-kit-authority, so tests
     that set their own FK_ETC need no change. Tests of the files in LEGACY_SPLIT_LIST (Enterprise/PostgreSQL, D81)
     read a LEGACY_SPLIT record instead: the mode in which both stores are allowed, as today. A child Python process gets the same record through the test-only
@@ -348,13 +348,25 @@ def _datastore_home_record(request, monkeypatch, tmp_path_factory):
         _TEST_RECORDS[mode] = dm.render(dm.Record(mode=mode, changed_at="2026-01-01T00:00:00Z", release="test"))
     path = tmp_path_factory.mktemp("authority") / dm.RECORD_NAME
     path.write_bytes(_TEST_RECORDS[mode])
-    monkeypatch.setattr(dm, "record_path", lambda: path)
-    monkeypatch.setenv(DATASTORE_RECORD_ENV, str(path))
-    old = os.environ.get("PYTHONPATH")
-    monkeypatch.setenv("PYTHONPATH", str(DATASTORE_HARNESS) + (os.pathsep + old if old else ""))
-    dm.forget_cache()
-    yield
-    dm.forget_cache()
+    # its own MonkeyPatch, not the test's: a test body's `monkeypatch.undo()` must not take the record away (G1 run)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(dm, "record_path", lambda: path)
+        mp.setenv(DATASTORE_RECORD_ENV, str(path))
+        old = os.environ.get("PYTHONPATH")
+        hook_path = str(DATASTORE_HARNESS) + (os.pathsep + old if old else "")   # the child hook in front
+        mp.setenv("PYTHONPATH", hook_path)
+        dm.forget_cache()
+        yield
+        dm.forget_cache()
+        # self-check (review 250 should-fix 1): a test without the mark that patched these through its own
+        # `monkeypatch` would put the harness's values back after this context restored the real ones, leaking the
+        # record into later tests of the worker. Fail loudly instead.
+        leaked = [name for name, ok in (("datastore_mode.record_path", dm.record_path() == path),
+                                        (DATASTORE_RECORD_ENV, os.environ.get(DATASTORE_RECORD_ENV) == str(path)),
+                                        ("PYTHONPATH", os.environ.get("PYTHONPATH") == hook_path)) if not ok]
+        if leaked:
+            pytest.fail("this test patched the datastore harness's own values without the datastore_record mark: "
+                        + ", ".join(leaked), pytrace=False)
 
 
 @pytest.fixture(autouse=True)

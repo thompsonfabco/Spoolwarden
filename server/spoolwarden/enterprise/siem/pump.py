@@ -7,7 +7,7 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
-from ... import audit_read, demo, event_kinds, event_sink, events, iso_time
+from ... import audit_read, datastore_mode, demo, event_kinds, event_sink, events, iso_time
 from .. import egress, policy
 from . import config as _config
 from . import transport as _transport
@@ -48,11 +48,16 @@ _last_anchor = 0.0
 _since_hint: int | None = None  # the oldest event that woke the forwarder, for a cursor not yet kept
 _mem_cursor: dict | None = None  # the cursor while its note cannot be written (F-078); None when the note is current
 _cursor_error = ""  # why the note cannot be written (the Checks row fails while it is set)
+_refused_reason = ""  # the database mode refusal the worker last logged ("" = none): one line per change of state
 
 
 def dropped_count() -> int:
-    """The number of events the SIEM never got (each reported by a `siem.gap` event), kept in the cursor."""
-    return _load_cursor(strict=False)["gaps"]
+    """The number of events the SIEM never got (each reported by a `siem.gap` event), kept in the cursor. 0 while the
+    database mode refuses the event store (status() names the reason)."""
+    try:
+        return _load_cursor(strict=False)["gaps"]
+    except datastore_mode.DatastoreRefused:
+        return 0
 
 
 def _empty_cursor() -> dict:
@@ -364,9 +369,27 @@ def _worker_loop() -> None:
         try:
             _pump()
             _maybe_anchor()
+            _note_refusal(None)
+        except datastore_mode.DatastoreRefused as e:   # the event store is refused by the database mode: wait quietly
+            _note_refusal(e)
         except Exception:  # noqa: BLE001
             log.exception("Unexpected SIEM worker error")
         _WAKE.wait(_POLL_S)
+
+
+def _note_refusal(e: datastore_mode.DatastoreRefused | None) -> None:
+    """Log a database mode refusal once per change of state (paused with its reason and action, then resumed), never
+    a traceback per poll (DB-01-T02 G1, D88)."""
+    global _refused_reason
+    reason = e.reason if e is not None else ""
+    if reason == _refused_reason:
+        return
+    if e is not None:
+        fields = datastore_mode.refusal_fields(e)
+        log.warning("SIEM forwarding paused: %s %s", fields["message"], fields["action"])
+    else:
+        log.warning("SIEM forwarding resumed: the database mode allows the event store again")
+    _refused_reason = reason
 
 
 def _ensure_worker() -> None:
@@ -569,8 +592,14 @@ def status() -> dict:
     pol = policy.load_policy()
     on = bool((pol.get("toggles") or {}).get("siem_forwarding", False))
     cfg = pol.get("siem") or {}
-    st = _load_cursor(strict=False)
-    top = events.store().last_id()
+    try:
+        st = _load_cursor(strict=False)
+        top = events.store().last_id()
+    except datastore_mode.DatastoreRefused as e:   # the status view answers with the reason instead of raising
+        fields = datastore_mode.refusal_fields(e)
+        return {"forwarding": on, "waiting": 0, "not_delivered": 0, "failures": 0, "failing": on,
+                "last_error": f"{fields['message']} {fields['action']}".strip() if on else "", "cursor_error": "",
+                "warnings": [], "datastore_refused": fields}
     waiting = max(top - st["last"], 0) if (on and st["last"] is not None) else 0
     warnings = []
     if on and cfg.get("syslog_host") and not cfg.get("syslog_tls", True):
