@@ -10,8 +10,9 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterator
 
-from .... import config, safe_fs
-from .. import migrate, render
+from .... import config, datastore_mode, safe_fs
+from .. import datastore_epoch, migrate, render
+from ..datastore_identity import verify_target
 from ..errors import StoreError
 from ..types import BackupSpec, ChainHeadRecord, DumpManifest
 from .models import (
@@ -481,6 +482,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
     --compress=6 --enable-row-security``, verifies the TOC with ``pg_restore --list``,
     and writes a sibling ``.manifest.xml`` sidecar beside ``out_path``.
     """
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, backend="postgresql")
     psycopg, _sql, TransactionStatus = _psycopg()
     out_path = Path(out_path)
     if safe_fs.supported():
@@ -515,6 +517,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
             cur.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             cur.execute("SELECT pg_export_snapshot()")
             snapshot_id = str(cur.fetchone()[0])
+            source = None if datastore_mode.windows() else verify_target(cur)
 
             pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges = (
                 _query_dump_metadata(cur, spec)
@@ -579,6 +582,8 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
             artifact_blobs=artifact_blobs,
         )
         write_dump_manifest(manifest_sidecar_path(out_path), manifest)
+        if source is not None:
+            datastore_epoch.record_epoch(source=source, backup=out_path)
         return manifest
     except BaseException:
         try:

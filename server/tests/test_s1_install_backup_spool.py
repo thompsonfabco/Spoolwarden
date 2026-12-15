@@ -26,7 +26,7 @@ def _writable() -> list[str]:
 def test_x0183_the_backup_unit_may_write_roots_audit_spool_and_nothing_else_in_the_settings():
     spool = audit_spool.spool_dir("root").relative_to(config.paths().etc).as_posix()      # enterprise/audit-spool
     in_etc = [p for p in _writable() if p.startswith("/etc/")]
-    assert len(in_etc) == 1 and in_etc[0].endswith("/" + spool)          # that folder, not the settings folder itself
+    assert in_etc == ["/etc/filament-kit/" + spool, "/etc/filament-kit-authority"]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX modes")

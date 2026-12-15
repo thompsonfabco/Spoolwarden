@@ -966,8 +966,8 @@ def test_the_job_unit_as_shipped():
 
 def test_the_helper_sandbox_is_not_widened():
     svc = (SYSTEMD / "filament-kit-setup@.service").read_text(encoding="utf-8")
-    # the settings folder, plus (a restore) root's backups folder; never a folder the server owns
-    assert re.findall(r"^ReadWritePaths=(.*)$", svc, re.M) == ["/etc/filament-kit -/var/backups/filament-kit"]
+    # settings, root's backups and the database authority folder; never a folder the server owns
+    assert re.findall(r"^ReadWritePaths=(.*)$", svc, re.M) == ["/etc/filament-kit -/var/backups/filament-kit -/etc/filament-kit-authority"]
 
 
 def test_the_server_unit_was_not_widened():

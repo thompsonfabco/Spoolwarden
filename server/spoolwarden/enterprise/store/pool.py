@@ -5,7 +5,7 @@ import logging
 import threading
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,7 +13,9 @@ from typing import Any
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
+from ... import datastore_mode as dm
 from . import conninfo
+from .datastore_identity import check_binding
 from .conninfo import DatabaseConfig, PROCESS_ROLE_MAP
 from .errors import (
     RestorePendingError,
@@ -117,6 +119,30 @@ def check_restore_pending_file(marker_path: Path | None = None) -> None:
         )
 
 
+def _check_before_connect() -> None:
+    """Refuse a disallowed backend before a missing configuration or outage can mask the mode."""
+    dm.guard_store(dm.GUARD_GENERIC, backend="postgresql")
+    check_restore_pending_file()
+
+
+@contextmanager
+def _check_cursor(conn: Any) -> Iterator[Any]:
+    """Leave the connection idle or discard it without masking the original refusal."""
+    completed = False
+    try:
+        with conn.cursor() as cur:
+            yield cur
+        completed = True
+    finally:
+        try:
+            conn.rollback()
+        except Exception as exc:
+            with suppress(Exception):
+                conn.close()
+            if completed:
+                raise StoreUnavailable(reason="rollback_failed") from exc
+
+
 def run_self_check(
     conn: Any,
     cfg: DatabaseConfig,
@@ -130,7 +156,7 @@ def run_self_check(
     expected_role = cfg.roles[role_key]
 
     try:
-        with conn.cursor() as cur:
+        with _check_cursor(conn) as cur:
             # 1. Database-level restore-pending check (restore_state.restore_pending).
             try:
                 cur.execute("SELECT restore_id, step FROM restore_state.restore_pending LIMIT 1")
@@ -366,6 +392,9 @@ def run_self_check(
                     compatible_from=actual_compat,
                 )
 
+            # 8. Check the installation binding in the same transaction as the role and schema checks.
+            check_binding(cur)
+
         return SelfCheckInfo(
             role_name=cur_user,
             server_version_num=server_version_num,
@@ -380,11 +409,6 @@ def run_self_check(
         if translated is not None:
             raise translated from exc
         raise
-    finally:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
 
 
 class _PooledConnector:
@@ -425,8 +449,16 @@ class _PooledConnector:
                     pass
         self._checkout.pending = (str(row[0] or ""), str(row[1] or "unknown")) if row is not None else None
 
+    def _configure(self, conn: Any) -> None:
+        try:
+            run_self_check(conn, self._cfg, self._role_key)
+        except dm.DatastoreRefused:
+            # The binding is checked last. The pool retries configure failures in a background thread,
+            # losing the refusal. Recheck it on this connection in the caller before allowing any use.
+            return
+
     def open(self) -> SelfCheckInfo:
-        check_restore_pending_file()
+        _check_before_connect()
         psycopg, psycopg_pool = _import_psycopg()
         dsn = conninfo.build_conninfo(self._cfg, self._role_key)
         kwargs = conninfo.build_connect_kwargs(
@@ -460,7 +492,7 @@ class _PooledConnector:
             max_idle=self._spec.max_idle,
             max_lifetime=self._spec.max_lifetime,
             check=self._check_checkout,
-            configure=lambda conn: run_self_check(conn, self._cfg, self._role_key),
+            configure=self._configure,
             open=False,
         )
         try:
@@ -485,7 +517,7 @@ class _PooledConnector:
     def connection(self) -> Iterator[Any]:
         if self._closed or self._pool is None:
             raise StoreUnavailable("connection pool is closed", reason="pool_closed")
-        check_restore_pending_file()
+        _check_before_connect()
         self._checkout.pending = None
         try:
             with self._pool.connection(timeout=self._spec.timeout) as conn:
@@ -497,6 +529,10 @@ class _PooledConnector:
                         step=pending[1],
                         restore_id=pending[0],
                     )
+                # Never raise a binding refusal inside the pool's retrying check callback. Leave the
+                # connection idle so the caller can select its own isolation level and transaction mode.
+                with _check_cursor(conn) as cur:
+                    check_binding(cur)
                 yield conn
         except Exception as exc:
             translated = translate_db_error(exc)
@@ -550,31 +586,33 @@ class _OnDemandConnector:
     def _ensure_connected_locked(self) -> Any:
         if self._closed:
             raise StoreUnavailable("on-demand connector is closed", reason="pool_closed")
-        check_restore_pending_file()
+        _check_before_connect()
 
         if self._conn is not None and not getattr(self._conn, "closed", False):
             # a reused connection passed its self-check before any restore began: the row is read again
             conn = self._conn
             try:
-                with conn.cursor() as cur:
+                with _check_cursor(conn) as cur:
                     cur.execute("SELECT restore_id, step FROM restore_state.restore_pending LIMIT 1")
                     row = cur.fetchone()
-                conn.rollback()
-            except Exception:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+                    if row is not None:
+                        raise RestorePendingError(
+                            f"a restore has not finished (step: {row[1] or 'unknown'}): "
+                            "sudo spoolwarden enterprise db restore --resume (or --abandon)",
+                            step=str(row[1] or "unknown"),
+                            restore_id=str(row[0] or ""),
+                        )
+                    check_binding(cur)
+            except (dm.DatastoreRefused, RestorePendingError, StoreUnavailable):
                 self._conn = None
-                row = None
+                with suppress(Exception):
+                    conn.close()
+                raise
+            except Exception:
+                with suppress(Exception):
+                    conn.close()
+                self._conn = None
             else:
-                if row is not None:
-                    raise RestorePendingError(
-                        f"a restore has not finished (step: {row[1] or 'unknown'}): "
-                        "sudo spoolwarden enterprise db restore --resume (or --abandon)",
-                        step=str(row[1] or "unknown"),
-                        restore_id=str(row[0] or ""),
-                    )
                 return conn
 
         if self._conn is not None:
@@ -733,6 +771,8 @@ class Store:
                 "write_pool": write_stats,
                 "error": None,
             }
+        except dm.DatastoreRefused:
+            raise
         except Exception as exc:
             return {
                 "process": self.process,
@@ -776,7 +816,7 @@ def open_store(
     if process not in PROCESS_ROLE_MAP:
         raise ValueError(f"unknown process name: {process!r}")
 
-    check_restore_pending_file()
+    _check_before_connect()
     cfg = config if config is not None else conninfo.require_config(process=process)
     read_role_key, write_role_key = PROCESS_ROLE_MAP[process]
     read_spec, write_spec = POOL_SPECS[process]

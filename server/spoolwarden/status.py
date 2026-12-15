@@ -444,6 +444,12 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         else:
             yield Row(FAIL, f"certificate missing ({cert})", "run: sudo spoolwarden certificate",
                       group="Hub", key="hub.certificate")
+        from .enterprise.store.datastore_epoch import epoch_warning
+        warning = epoch_warning()
+        if warning:
+            yield Row(FAIL, f"Database mode ENTERPRISE_PG, {warning}",
+                      "run sudo spoolwarden datastore verify and check the Hub log",
+                      group="Hub", key="hub.datastore-mode")
         yield from storage_rows(api_up)
         yield from alerts_rows(cfg)
         yield from siem_rows(cfg)
