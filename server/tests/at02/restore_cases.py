@@ -1,0 +1,95 @@
+"""Refuse unsafe archive restores before the first service stop, file swap or dump application."""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from pg_fixture import bind, checked_xml, isolated_pg_paths, load_rig, pin_etc, second_cluster  # noqa: F401
+from test_backup import Runner
+from test_enterprise_c2r_restore_zip import PASSWORD, _plain, kit  # noqa: F401 - real encrypted Hub backup fixture
+
+from spoolwarden import backup, backup_io, config, datastore_mode as dm
+from spoolwarden.enterprise.store import conninfo
+
+# Prepare the source archive on today's Enterprise layout, before any cutover.
+pytestmark = [pytest.mark.datastore_legacy_split, pytest.mark.skipif(os.name != "posix", reason="Linux Hub only")]
+
+
+@pytest.fixture(autouse=True)
+def _archive_paths(isolated_pg_paths, pg_store, tmp_path, monkeypatch):
+    # kit copies pg_db's XML from FK_ETC into its own fresh etc directory, then
+    # redirects FK_ETC there. Point the preferred alias at that destination first.
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
+    assert checked_xml(tmp_path) == tmp_path / "etc" / "enterprise" / "database.xml"
+    for name in ("STATE", "OPT", "WEB_STATE", "BACKUPS", "CREDSTORE", "NATIVE_INVENTORY_DB"):
+        monkeypatch.delenv(f"SPOOLWARDEN_{name}", raising=False)
+
+
+def _cut_over(pg_role_conn):
+    rig = load_rig()
+    with pg_role_conn("postgres") as conn:
+        conn.execute(rig.SINGLETON_DDL_PATH.read_text(encoding="utf-8"))
+        conn.execute("INSERT INTO sw_meta.datastore_singleton(cutover_id, generation, epoch) "
+                     "VALUES ('installed-after-backup', 1, 1)")
+        database, system = conn.execute(
+            "SELECT current_database(), system_identifier::text FROM pg_control_system()").fetchone()
+    assert dm.probe_database(conninfo.database_xml_path())[0] == dm.DB_ROW
+    return {"database": database, "system_identifier": system,
+            "generation": 1, "cutover_id": "installed-after-backup"}
+
+
+def _refused(root, archive, monkeypatch, reason, *, with_host_files=False):
+    def unexpected(*args, **kwargs):
+        pytest.fail("reached a destructive restore step")
+
+    monkeypatch.setattr(backup.restore_flow, "_stop_kit", unexpected)
+    monkeypatch.setattr(backup.restore_flow, "_swap_in_archive", unexpected)
+    monkeypatch.setattr(backup_io, "enterprise_restore", unexpected)
+    devices = root / "state" / "devices.json"
+    devices.write_bytes(b'[{"id":"after-backup"}]\n')
+    paths = [devices, root / "etc" / "config.xml", root / "native" / "inventory.db",
+             conninfo.database_xml_path(), dm.record_path()]
+
+    def snapshot():
+        return [(p.stat().st_ino, p.read_bytes()) if p.exists() else None for p in paths]
+
+    run, messages = Runner(), []
+    before = snapshot()
+    kept = sorted((root / "backups").iterdir())
+    rc = backup.restore(archive, yes=True, password=PASSWORD, with_host_files=with_host_files,
+                        run=run, out=messages.append)
+    assert rc == 1 and not run.cmds, messages
+    assert any(reason in line and "Nothing was changed" in line for line in messages), messages
+    assert snapshot() == before and sorted((root / "backups").iterdir()) == kept
+
+
+@pytest.mark.parametrize("scenario", ["pre-cutover", "modeless", "remote", "host-files", "unconfigured"])
+def test_at02_6_destination(kit, pg_role_conn, monkeypatch, scenario):
+    assert dm.read_mode().mode == dm.LEGACY_SPLIT
+    xml = pin_etc(kit, monkeypatch)
+    assert dm.probe_database(xml)[0] == dm.DB_NO_ROW
+    archive = backup.create()
+    manifest = backup.verify(_plain(archive, kit), with_host_files=True)
+    assert manifest.enterprise_db is not None and "enterprise/database.xml" in manifest.etc_files()
+    if scenario == "unconfigured":  # AT02-6b
+        cfg = config.load()
+        cfg["modules"] = {"server": True}
+        config.save(cfg)
+        checked_xml(kit).unlink()
+        _refused(kit, archive, monkeypatch, "set up Enterprise on this Hub")
+    elif scenario == "remote":
+        with second_cluster(kit, remote=True):
+            _refused(kit, archive, monkeypatch, "cutover row")
+    else:
+        installed = _cut_over(pg_role_conn)
+        if scenario == "host-files":
+            # The archive names the now-bound source. The new Hub has only a fresh local database.
+            with second_cluster(kit, remote=False):
+                _refused(kit, archive, monkeypatch, "--with-host-files", with_host_files=True)
+        elif scenario == "pre-cutover":
+            bind(installed, 1)
+            _refused(kit, archive, monkeypatch, "sealed_source")
+        else:
+            # The current manifest has no trusted datastore metadata. A row alone must stop it.
+            _refused(kit, archive, monkeypatch, "cutover row")
