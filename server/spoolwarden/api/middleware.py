@@ -211,7 +211,25 @@ def _bridge_error(e: Exception) -> JSONResponse | None:
     return None
 
 
+def _datastore_refusal_response(e: Exception) -> JSONResponse | None:
+    """A database mode refusal (raised here, or the native inventory service's 503 that carries one): 503 with its
+    reason and action, never 500 or 502 (plan 4.5 and A12-3). The detail goes to the log only."""
+    from .. import datastore_mode
+    refused = datastore_mode.refusal_from(e)
+    if refused is None:
+        return None
+    log.warning("datastore refusal: %s (%s)", refused.reason, refused.detail)
+    fields = datastore_mode.refusal_fields(refused)
+    resp = _err(503, fields["code"], fields["message"], reason=fields["reason"], mode=fields["mode"],
+                action=fields["action"])
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 def _to_response(e: Exception) -> JSONResponse:
+    refused = _datastore_refusal_response(e)
+    if refused is not None:
+        return refused
     mapped = _store_error_response(e)
     if mapped is not None:
         return mapped

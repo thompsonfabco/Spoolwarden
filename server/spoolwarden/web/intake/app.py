@@ -218,6 +218,12 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         return await http_body.read_json_object(request, cap)
 
     def _handle_api_exception(self, request: Request, exc: Exception) -> JSONResponse:
+        from ... import datastore_mode
+        refused = datastore_mode.refusal_from(exc)    # a database mode refusal: 503 with its reason (NV13)
+        if refused is not None:
+            log.warning("intake %s: datastore refusal: %s (%s)", request.url.path, refused.reason, refused.detail)
+            fields = datastore_mode.refusal_fields(refused)
+            return JSONResponse({"error": fields["message"], **fields}, 503, headers={"Cache-Control": "no-store"})
         if isinstance(exc, CapReached):
             return JSONResponse({"error": str(exc)}, 429)
         if isinstance(exc, ReadError):

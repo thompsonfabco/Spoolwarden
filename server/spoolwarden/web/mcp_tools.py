@@ -355,6 +355,10 @@ def _spool_view(s: dict) -> dict:
 
 def error_text(e: BaseException) -> str | None:
     """The text a caller may see for a deliberate refusal; None for a crash (logged, not shown)."""
+    from .. import datastore_mode
+    refused = datastore_mode.refusal_from(e)    # a database mode refusal: its sentence and the action (NV13)
+    if refused is not None:
+        return f"{datastore_mode.REASONS.get(refused.reason, refused.reason)} {refused.action}".strip()
     if isinstance(e, TagConflict):
         return f"{e} (force moves it; ask the user first)" if e.reason == "tag_on_other_spool" else str(e)
     if isinstance(e, AddFailed):

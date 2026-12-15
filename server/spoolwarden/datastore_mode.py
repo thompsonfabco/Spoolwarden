@@ -384,6 +384,65 @@ def storage_backend_allowed(mode: str, backend_name: str) -> bool:
     return False
 
 
+# ---- the store guard (T02-5 S0; contract datastore-mode.md section 4) ----
+GUARD_BACKENDS = ("file", "sqlite", "postgresql")    # what a guarded store is kept in; file and sqlite are one class
+GUARD_GENERIC = "(generic)"                # the guard-list code of a shared writer that serves several stores
+REFUSAL_CODE = "datastore_refused"         # the error code every interface answers a mode refusal with (503)
+
+
+def guard_store(code: str, path: Path | str | None = None, *, backend: str = "file",
+                holder: TransitionLock | None = None) -> ModeState:
+    """The one guard call of every guarded writer (and of every read that serves guarded data), made before any side
+    effect: the mode state when access is allowed; DatastoreRefused (reason, detail, mode, action) when not. `code`
+    is the store's guard-list code; `path` the store's root (file or folder), whose seal is checked; `holder` the
+    transition lock the migration holds (only it may act in MIGRATING). The decision is read from the record on
+    every call (read_mode re-reads on any change), so a refusal is never answered from a cached allow."""
+    if backend not in GUARD_BACKENDS:
+        raise ValueError(f"guard_store: unknown backend {backend!r} (one of {', '.join(GUARD_BACKENDS)})")
+    if windows():
+        return _WINDOWS_STATE
+    state = read_mode()
+    where = f"{code}{': ' + str(path) if path is not None else ''}"
+    if state.mode == MIGRATING:
+        if holder is not None and holder.fd >= 0:
+            return state
+        raise DatastoreRefused("migrating", where, mode=MIGRATING)
+    if state.mode == RECOVERY_REQUIRED:
+        raise DatastoreRefused(state.reason or "recovery_required", f"{where} ({state.detail})" if state.detail
+                               else where, mode=RECOVERY_REQUIRED, action=state.action or None)
+    files = backend != "postgresql"
+    if not storage_backend_allowed(state.mode, "sqlite" if files else "postgresql"):
+        if files:   # ENTERPRISE_PG: every authoritative file store has moved to PostgreSQL
+            raise DatastoreRefused("sealed_source", f"{where} (the record says {state.mode})", mode=state.mode)
+        raise DatastoreRefused("recovery_required", f"{where} (a PostgreSQL store, but the record says {state.mode})",
+                               mode=state.mode)
+    if files and path is not None and is_sealed(path):
+        raise DatastoreRefused("sealed_source", f"{where} (sealed: {read_seal(path) or 'no cutover id'})",
+                               mode=state.mode)
+    return state
+
+
+def refusal_fields(e: DatastoreRefused) -> dict[str, str]:
+    """What an interface puts in a 503 answer for `e` (API, helper, setup page, native service): the reason's plain
+    sentence, never the detail (which names paths: it goes to the log)."""
+    return {"code": REFUSAL_CODE, "reason": e.reason, "mode": e.mode, "action": e.action,
+            "message": REASONS.get(e.reason, e.reason)}
+
+
+def refusal_from(exc: BaseException) -> DatastoreRefused | None:
+    """`exc` as a DatastoreRefused: itself, or an inventory error carrying a native 503 refusal (refusal_fields in
+    its body); None for anything else."""
+    if isinstance(exc, DatastoreRefused):
+        return exc
+    body = getattr(exc, "body", None)
+    if getattr(exc, "status", None) == 503 and isinstance(body, dict) and body.get("code") == REFUSAL_CODE \
+            and body.get("reason") in REASONS:
+        action = body.get("action")
+        return DatastoreRefused(body["reason"], "the inventory service refused", mode=str(body.get("mode") or ""),
+                                action=action if isinstance(action, str) else None)
+    return None
+
+
 # ---- the folder, the lock files and the writer (root) ----
 
 def _uid() -> int:

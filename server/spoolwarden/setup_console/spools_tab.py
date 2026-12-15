@@ -35,7 +35,7 @@ from urllib.parse import urlparse
 
 import anyio
 
-from .. import alerts, config, inventory, reorder, shopping_list, storage, tagsources, tags
+from .. import alerts, config, datastore_mode, inventory, reorder, shopping_list, storage, tagsources, tags
 from ..bridge import registry, status
 from ..spoolman import Spoolman, SpoolmanError
 
@@ -113,6 +113,18 @@ def _last_use(spool: dict, authority: str) -> dict | None:
     return {"at": best[0].get("at"), "printer": best[1], "grams": best[0].get("grams")} if best else None
 
 
+def inventory_refusal(e: SpoolmanError):
+    """The native inventory service's database mode refusal as the page's Refused(503) with its reason and action
+    (A12-3: never 502); None for any other inventory error."""
+    from ..setup_page import Refused
+    refused = datastore_mode.refusal_from(e)
+    if refused is None:
+        return None
+    fields = datastore_mode.refusal_fields(refused)
+    return Refused(503, fields["message"], code=fields["code"], reason=fields["reason"], mode=fields["mode"],
+                   action=fields["action"])
+
+
 def routes(page) -> list[tuple]:
     from ..setup_page import Refused
     from . import inventory_advice_tab, inventory_health_tab, inventory_preferences_tab, inventory_report_tab
@@ -134,6 +146,9 @@ def routes(page) -> list[tuple]:
         except SpoolmanError as e:
             if e.status == 404:
                 raise Refused(404, "no such spool") from None
+            refused = inventory_refusal(e)
+            if refused is not None:
+                raise refused from None
             raise Refused(502, "The inventory is not reachable" if e.status is None else str(e)) from None
 
     def low_g() -> float:

@@ -283,7 +283,9 @@ def _write(kind, subject, actor, data, kw, to=None):
     try:
         ev = (to or _sink).write(kind, subject, actor, data, **kw)
     except Exception as e:  # noqa: BLE001
-        from . import safe_fs
+        from . import datastore_mode, safe_fs
+        if isinstance(e, datastore_mode.DatastoreRefused):
+            raise           # a mode refusal keeps its reason: the caller's boundary answers it (A12-4)
         if isinstance(e, safe_fs.LockWaitExpired) and event_kinds.is_security(kind) and _is_root():
             # root gave up on the store's lock (another process holds it): a security event is never dropped in
             # silence, the caller fails (E13); the change it reports may already be made, so say so
@@ -295,8 +297,11 @@ def _write(kind, subject, actor, data, kw, to=None):
         try:
             from . import webhooks
             webhooks.enqueue(ev)
-        except Exception:
-            log.warning("Webhook queue unavailable for event %s", kind)
+        except Exception as e:  # noqa: BLE001
+            from . import datastore_mode
+            if isinstance(e, datastore_mode.DatastoreRefused):
+                raise       # the webhook queue is a guarded store too (W05): its refusal is not a warning
+            log.warning("Webhook queue unavailable for event %s: %s", kind, e)
         buf = _captured.get()
         if buf is not None:
             buf.append(ev)
