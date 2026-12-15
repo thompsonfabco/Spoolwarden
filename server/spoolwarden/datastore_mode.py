@@ -651,8 +651,30 @@ def is_sealed(store: Path | str) -> bool:
 
 def read_seal(store: Path | str) -> str:
     """The cutover id a seal holds ("" when it is empty or unreadable; the seal still counts)."""
+    path = seal_path(store)
+    limit = 1024  # room for a 200-character UTF-8 id and whitespace
     try:
-        return seal_path(store).read_text(encoding="utf-8", errors="replace").strip()[:200]
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
+            return ""
+        # Reject Windows reparse points too. Recheck the opened file before reading any bytes.
+        if getattr(before, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return ""
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+        if os.name != "nt":
+            flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(path, flags)
+        try:
+            opened = os.fstat(fd)
+            if (not os.path.samestat(before, opened) or not stat.S_ISREG(opened.st_mode)
+                    or opened.st_nlink != 1 or opened.st_size > limit):
+                return ""
+            data = os.read(fd, limit + 1)
+        finally:
+            os.close(fd)
+        if len(data) != opened.st_size:
+            return ""
+        return data.decode("utf-8", errors="replace").strip()[:200]
     except OSError:
         return ""
 
