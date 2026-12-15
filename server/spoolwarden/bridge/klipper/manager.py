@@ -359,7 +359,7 @@ class KlipperFamily(LoadsMixin):
         self._conns: dict[str, _Conn] = {}
         self._lock = threading.Lock()
         self._listeners: list = []
-        self._spools: tuple[float, list] = (0.0, [])
+        self._spools: tuple[float, list] = (float("-inf"), [])  # Cached list and read time, always expired initially.
         self._started = False
         self._scan_lock = threading.Lock()
         self._scan_ended = float("-inf")
@@ -595,6 +595,9 @@ class KlipperFamily(LoadsMixin):
         try:
             spools = inventory_provider(self.sm).list_spools() or []
         except Exception as e:  # noqa: BLE001 - Spoolman down: slots show no spool, status still answers
+            refused = datastore_mode.refusal_from(e)
+            if refused is not None:
+                raise refused from None
             log.info("klipper status: Spoolman unavailable (%s)", type(e).__name__)
             self._spools = (time.monotonic() - SPOOL_CACHE + SPOOL_RETRY, spools)    # the old list stands in meanwhile
             return spools
@@ -602,7 +605,7 @@ class KlipperFamily(LoadsMixin):
         return spools
 
     def forget_spools(self) -> None:
-        self._spools = (0.0, self._spools[1])
+        self._spools = (float("-inf"), self._spools[1])
 
     def summary(self, pid: str) -> dict | None:
         c = self._conn(pid)
