@@ -153,9 +153,22 @@ class CompatibleClient(Spoolman):
             if type(data) is not bytes or len(data) > MAX_CSV_BYTES:
                 raise ValueError("invalid inventory export response")
             return data
-        except SpoolmanError as exc:
-            raise SpoolmanError("inventory export unavailable", status=exc.status) from None
-        except Exception:
+        except Exception as exc:
+            from . import datastore_mode
+
+            refused = datastore_mode.refusal_from(exc)
+            if refused is not None and refused.reason in datastore_mode.REASONS:
+                # A contributed transport may include credentials in its detail, mode or action.
+                mode = refused.mode if refused.mode in datastore_mode.MODES else datastore_mode.RECOVERY_REQUIRED
+                action = datastore_mode.RECORD_ACTIONS.get(refused.reason)
+                if refused.reason == "recovery_required" and refused.action == datastore_mode.HOME_PG_ACTION:
+                    action = datastore_mode.HOME_PG_ACTION
+                elif refused.reason == "migrating" and refused.action == datastore_mode.BUSY_ACTION:
+                    action = datastore_mode.BUSY_ACTION
+                raise datastore_mode.DatastoreRefused(refused.reason, mode=mode,
+                                                      action=action if action == refused.action else None) from None
+            if isinstance(exc, SpoolmanError):
+                raise SpoolmanError("inventory export unavailable", status=exc.status) from None
             raise SpoolmanError("spoolman_unreachable", status=None) from None
 
     def _request(self, method: str, path: str, body: Any = None) -> Any:

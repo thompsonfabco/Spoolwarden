@@ -1,0 +1,81 @@
+"""Refusal details survive background work and optional views without exposing a private path."""
+from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from spoolwarden import analytics, csv_io, datastore_mode as dm, library
+from spoolwarden.bridge.klipper import loads
+from spoolwarden.cli import config_menu
+from spoolwarden.inventory_client import InventoryError
+
+
+@pytest.fixture(params=["direct", "native"])
+def refused(request):
+    refusal = dm.DatastoreRefused("sealed_source", "/private/store", mode=dm.HOME)
+    if request.param == "native":
+        return InventoryError("/private/store", 503, dm.refusal_fields(refusal))
+    return refusal
+
+
+def test_klipper_workers_report_recovery_without_traceback(caplog, refused):
+    worker = loads.LoadsMixin()
+    worker._record_job = Mock(side_effect=refused)
+    worker._follow_q = Mock()
+    worker._follow_q.get.side_effect = ["first", "second", None]
+    worker._follow_q.empty.return_value = True
+    worker._follow_check = Mock(side_effect=[refused, None])
+    with caplog.at_level(logging.WARNING, logger=loads.__name__):
+        worker._record_job_safe("first")
+        worker._follow_run()
+    assert worker._follow_check.call_count == 2
+    messages = [r for r in caplog.records if r.name == loads.__name__]
+    assert len(messages) == 2
+    assert all(not r.exc_info and "sealed_source" in r.message and dm.ACTIONS["sealed_source"] in r.message
+               for r in messages)
+    assert "/private/store" not in caplog.text
+
+
+def test_follow_refusal_retains_backoff_and_skips_failure_detail(caplog, refused):
+    worker = loads.LoadsMixin()
+    worker._follow_fail = {}
+    worker._follow_clock = lambda: 10.0
+    worker._follow_move = Mock(side_effect=refused)
+    with caplog.at_level(logging.DEBUG, logger=loads.__name__):
+        assert worker._follow_slot("p", "s", 2) is False
+    assert worker._follow_fail["p"][0] > 10
+    assert "sealed_source" in caplog.text and dm.ACTIONS["sealed_source"] in caplog.text
+    assert "/private/store" not in caplog.text and "Spoolman could not follow" not in caplog.text
+
+
+def test_usage_refused_is_not_an_empty_export(monkeypatch, refused):
+    printer = SimpleNamespace(serial="one", family="klipper")
+    monkeypatch.setattr(csv_io.registry, "load", lambda: {"one": printer})
+    monkeypatch.setattr(csv_io.registry, "display_name", lambda p: p.serial)
+    monkeypatch.setattr(analytics, "configured_usage_registry", lambda: {})
+    read = Mock(side_effect=refused)
+    mgr = SimpleNamespace(klipper=SimpleNamespace(usage=read))
+    with pytest.raises(dm.DatastoreRefused) as error:
+        csv_io._export_usage(printers_mgr=mgr)
+    assert error.value.reason == "sealed_source" and error.value.action == dm.ACTIONS["sealed_source"]
+    read.side_effect = OSError("printer offline")
+    assert csv_io._export_usage(printers_mgr=mgr)
+
+
+def test_catalog_summary_and_key_refuse_without_disclosing_path(monkeypatch):
+    menu = config_menu._ConfigMenu({}, Mock())
+    monkeypatch.setattr(menu, "features_on", lambda: {"library"})
+    exc = dm.DatastoreRefused("sealed_source", "/private/store", mode=dm.HOME)
+    monkeypatch.setattr(library, "status", Mock(side_effect=exc))
+    text, dim = menu.summary("catalog")
+    assert dim and exc.reason in text and exc.action in text and "/private/store" not in text
+    guard = Mock(side_effect=exc)
+    monkeypatch.setattr(dm, "guard_store", guard)
+    with pytest.raises(dm.DatastoreRefused):
+        menu.key_set()
+    guard.assert_called_once_with("S08", config_menu.config.paths().etc / config_menu.KEY_FILE)
+    text = menu.row_value(config_menu._ITEMS["apikey"])
+    assert exc.reason in text and exc.action in text and "/private/store" not in text

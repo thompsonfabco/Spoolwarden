@@ -26,6 +26,7 @@ from spoolwarden.inventory_port import inventory_provider
 import csv
 import datetime
 import io
+import json
 import logging
 import re
 import urllib.error
@@ -171,7 +172,10 @@ def _export_usage(*, days: float = 30, printer: str | None = None, printers_mgr:
                 entries = readers.get(fam)(p.serial, days_val)
         except datastore_mode.DatastoreRefused:
             raise
-        except Exception:
+        except Exception as exc:
+            refused = datastore_mode.refusal_from(exc)
+            if refused is not None:
+                raise refused from None
             entries = []
 
         for e in entries:
@@ -381,7 +385,10 @@ def _slots_from_locations(sm: Spoolman | None) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     try:
         spools = inventory_provider(sm).list_spools() or []
-    except SpoolmanError:
+    except SpoolmanError as exc:
+        refused = datastore_mode.refusal_from(exc)
+        if refused is not None:
+            raise refused from None
         raise CsvError(catalogue_say("common_spoolman_unreachable"), status=502, code="spoolman_unreachable") from None
     for s in spools:
         where = ctx.slot_of(s.get("location")) if isinstance(s, dict) and not s.get("archived") else None
@@ -406,7 +413,10 @@ def _export_printers(*, printers_mgr: Any = None, sm: Spoolman | None = None) ->
                 st = printers_mgr.status(p.serial)
             except datastore_mode.DatastoreRefused:
                 raise
-            except Exception:
+            except Exception as exc:
+                refused = datastore_mode.refusal_from(exc)
+                if refused is not None:
+                    raise refused from None
                 st = None
         elif p.configured:
             st = {"ams": [{"slots": held.get(p.serial, [])}]}
@@ -451,6 +461,9 @@ def _export_spoolman(kind: str, sm: Spoolman | None) -> str:
         try:
             exported = sm.export_csv(kind)
         except SpoolmanError as e:
+            refused = datastore_mode.refusal_from(e)
+            if refused is not None:
+                raise refused from None
             if e.status in (404, 405, 501):
                 raise SpoolmanExportUnavailable() from None
             raise
@@ -464,8 +477,17 @@ def _export_spoolman(kind: str, sm: Spoolman | None) -> str:
     except urllib.error.HTTPError as e:
         if e.code in (404, 405, 501):
             raise SpoolmanExportUnavailable() from e
-        detail = e.read().decode(errors="replace")[:300]
-        raise SpoolmanError(f"spoolman GET export/{kind} -> {e.code}: {detail}", status=e.code) from e
+        detail = e.read(4000).decode(errors="replace")
+        if e.code == 503:
+            try:
+                body = json.loads(detail)
+            except (ValueError, RecursionError):
+                body = None
+            if isinstance(body, dict):
+                refused = datastore_mode.refusal_from(SpoolmanError("inventory export unavailable", status=503, body=body))
+                if refused is not None:
+                    raise refused from None
+        raise SpoolmanError(f"spoolman GET export/{kind} -> {e.code}: {detail[:300]}", status=e.code) from e
     except (urllib.error.URLError, OSError) as e:
         raise SpoolmanError("spoolman_unreachable", status=None) from e
 
