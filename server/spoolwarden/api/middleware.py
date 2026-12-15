@@ -1149,12 +1149,28 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 async def _handle_device_auth(request: Request, fn, device: str, scope: str, path: str):
-    denied_scope = await _check_device_scope(request, device, scope, path)
-    if denied_scope is not None:
-        return denied_scope
-    caller, dev_principal = await run_in_threadpool(
-        _device_caller, device, scope, request.headers.get(READER_HEADER, "").strip()[:64]
-    )
+    try:
+        denied_scope = await _check_device_scope(request, device, scope, path)
+        if denied_scope is not None:
+            return denied_scope
+        caller, dev_principal = await run_in_threadpool(
+            _device_caller, device, scope, request.headers.get(READER_HEADER, "").strip()[:64]
+        )
+    except Exception as exc:
+        # A paired device can hit the policy store before health_get. Keep the recovery action
+        # if the missing mode record forced that lookup on a Hub with no Enterprise database.
+        if path == "/api/health" and request.method in ("GET", "HEAD"):
+            from .. import datastore_mode
+            from ..enterprise.store.errors import StoreUnavailable
+            if isinstance(exc, (StoreUnavailable, datastore_mode.DatastoreRefused)):
+                mode = await run_in_threadpool(datastore_mode.health_fields)
+                if mode["state"] != "ok":
+                    code = datastore_mode.REFUSAL_CODE
+                    response = _err(503, code, mode["message"], code=code, mode=mode["mode"], reason=mode["reason"],
+                                    action=mode["action"], datastore=mode)
+                    response.headers["Cache-Control"] = "no-store"
+                    return response
+        raise
     authz_caller = {**caller, "scope": scope, "paired": True} if caller is not None else {"type": "device", "id": device, "scope": scope, "paired": True}
     denied_authz = await _check_custom_authz(authz_caller, denied_status=403)
     if denied_authz is not None:

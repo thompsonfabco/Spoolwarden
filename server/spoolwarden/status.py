@@ -573,22 +573,32 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
     """The Hub group's rows of events and alerts: the Hub's disk ("Storage: 41 GB free of 117 GB
     (65 % used)", needs a look past a limit, fix "Show storage use"), the note "Running low: <n> spools" (none when
     nothing is low), and one row when alerts.xml could not be read or saved. The same rows are the Overview's."""
-    from . import alerts, alerts_api
+    from . import alerts, alerts_api, datastore_mode
     say = alerts_api.say
-    bad = alerts.problem()
+    try:
+        bad = alerts.problem()
+        worst = alerts.worst(alerts.filesystems())
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.alerts-settings")
+        bad = worst = None
     if bad:
         kind, reason = bad
         yield Row(FAIL, say(f"status_alerts_{'unsaved' if kind == 'unsaved' else 'unreadable'}", reason=reason),
                   say(f"status_alerts_{'unsaved' if kind == 'unsaved' else 'unreadable'}_fix"), group="Hub",
                   key="hub.alerts-settings")
-    worst = alerts.worst(alerts.filesystems())
     if worst is not None:
         yield Row(OK if worst["state"] == "ok" else FAIL,
                   say("storage_use_row", free=alerts_api.size_text(worst["free"]),
                       total=alerts_api.size_text(worst["total"]), percent=alerts_api.number(worst["percent_used"])),
                   "" if worst["state"] == "ok" else say("storage_use_fix"), action="" if worst["state"] == "ok"
                   else "storage_use", group="Hub", key="hub.storage")
-    low = low_spools(cfg)
+    try:
+        low = low_spools(cfg)
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.running-low")
+        return
     if low:
         yield Row(INFO, say("status_running_low", count=low), say("status_running_low_fix"), group="Hub",
                   key="hub.running-low")

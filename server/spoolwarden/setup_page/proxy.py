@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .. import config, envnames, helper, hostlayout, modules, pairing
+from .. import config, datastore_mode, envnames, helper, hostlayout, modules, pairing
 from ..enterprise import policy
 
 log = logging.getLogger(__name__)
@@ -99,6 +99,22 @@ class HelperClient:
             }
 
 
+def auth_settings() -> dict:
+    """Do not let unreadable settings hide the mode refusal or disable the setup sign-in gate."""
+    state = datastore_mode.read_mode()
+    if not state.ok:
+        raise state.refusal()
+    try:
+        return config.load()
+    except (OSError, ValueError, AttributeError) as exc:
+        if not datastore_mode.enterprise_auth_forced():
+            raise
+        raise datastore_mode.DatastoreRefused(
+            "recovery_required", "the Hub settings cannot be read", mode=state.mode,
+            action="Restore the Hub settings and run sudo spoolwarden modules apply.",
+        ) from exc
+
+
 def _auth_on(cfg: dict) -> bool:
     """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request (plan 4.6:
     ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED, and LEGACY_SPLIT with the settings lost; addendum 3.1, 3.2 B, G)."""
@@ -107,14 +123,16 @@ def _auth_on(cfg: dict) -> bool:
 
 
 def _break_glass_active_now() -> bool:
-    if not _auth_on(config.load()):
+    # A12-7 console exception pending a trusted local transport. Every setup request, including
+    # loopback and forwarded traffic, stays on the network rule until the Hub can prove locality.
+    if not _auth_on(auth_settings()):
         return False
     from ..enterprise.store import break_glass
     return bool(break_glass.is_active())
 
 
 def _read_network_state() -> tuple[tuple | None, tuple[BaseException | None, bool]]:
-    if not _auth_on(config.load()):
+    if not _auth_on(auth_settings()):
         return (), (None, False)
     from ..enterprise.store import break_glass, network_lkg
     from ..enterprise.store.errors import StoreUnavailable

@@ -253,3 +253,165 @@ def test_web_health_keeps_the_body_ok_and_carries_the_mode_in_headers(rec, mode,
     assert r.status_code == 200 and r.text == "ok" and r.headers["x-spoolwarden-datastore-mode"] == mode
     assert r.headers["x-spoolwarden-datastore-state"] == state
     assert ("x-spoolwarden-datastore-reason" in r.headers) is (state != "ok")
+
+
+# ---- per-request policy failures through the mounted handlers (review 251)
+
+
+@posix_only
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_pending_login_refusal_precedes_passphrase_and_lockout(rec, tmp_path, monkeypatch, method):
+    import html
+    import time
+
+    pytest.importorskip("mcp")
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from spoolwarden.web import auth
+
+    rec(dm.MIGRATING)
+    store = auth.Store(tmp_path / "oauth.json")
+    store.pending["r1"] = {"t": time.time(), "client_name": "Connector", "client_id": "cid"}
+    lockout = auth.Lockout()
+
+    def refused():
+        raise dm.DatastoreRefused("migrating", mode=dm.MIGRATING)
+
+    monkeypatch.setattr(auth, "check_passphrase", lambda *a: pytest.fail("checked passphrase during migration"))
+    origin = "https://kit.example"
+    routes = auth.login_routes(store, origin, tmp_path / "unused", lockout=lockout, admin_required=refused)
+    client = TestClient(Starlette(routes=routes), client=("127.0.0.1", 50000))
+    if method == "GET":
+        reply = client.get("/login?req=r1")
+    else:
+        reply = client.post("/login", headers={"Origin": origin}, data={"req": "r1", "passphrase": "unused"})
+    assert reply.status_code == 503
+    text = html.unescape(reply.text)
+    assert dm.REASONS["migrating"] in text and dm.ACTIONS["migrating"] in text
+    assert "<form" not in text and not lockout.fails
+    assert "r1" in store.pending and not store.d["codes"]
+
+
+@posix_only
+def test_mounted_health_preserves_pairing_and_missing_record_action(rec, etc, monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from spoolwarden import pairing
+    from spoolwarden.api import router, routes_core
+
+    assert not dm.record_path().exists() and not (etc / "enterprise" / "database.xml").exists()
+    monkeypatch.setattr(pairing, "authorize", lambda token, client=None: ("phone", None) if token == "paired" else None)
+    client = TestClient(Starlette(routes=router.mount_routes(routes_core.ROUTES)))
+    assert client.get("/api/health").status_code == 401
+    reply = client.get("/api/health", headers={"Authorization": "Bearer paired"})
+    assert reply.status_code == 503 and reply.headers["cache-control"] == "no-store"
+    body = reply.json()
+    assert body["code"] == dm.REFUSAL_CODE and body["reason"] == "record_missing"
+    assert body["action"] == dm.ACTIONS["record_missing"] and body["datastore"] == dm.health_fields()
+
+
+@posix_only
+@pytest.mark.parametrize("reader", ["problem", "filesystems"])
+def test_sealed_alerts_fail_one_check_and_keep_later_rows(rec, monkeypatch, reader):
+    from spoolwarden import alerts, status
+
+    rec(dm.HOME)
+
+    def refused():
+        raise dm.DatastoreRefused("sealed_source", mode=dm.HOME)
+
+    monkeypatch.setattr(alerts, "problem", lambda: None)
+    monkeypatch.setattr(alerts, reader, refused)
+    monkeypatch.setattr(status, "low_spools", lambda cfg: 1)
+    failed, following = status.alerts_rows({})
+    assert failed.key == "hub.alerts-settings" and failed.state == status.FAIL
+    assert dm.REASONS["sealed_source"] in failed.text and failed.fix == dm.ACTIONS["sealed_source"]
+    assert following.key == "hub.running-low"
+
+
+@posix_only
+@pytest.mark.parametrize("enterprise_route", [False, True])
+@pytest.mark.parametrize("case", ["migrating", "damaged", "loopback"])
+def test_setup_guards_report_migration_and_damaged_settings(rec, etc, monkeypatch, enterprise_route, case):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    from spoolwarden import config
+    from spoolwarden.enterprise.store import break_glass
+    from spoolwarden.setup_console.enterprise.context import EnterpriseRouteCtx
+    from spoolwarden.setup_page import SetupPage, proxy
+
+    rec(dm.MIGRATING if case == "migrating" else dm.ENTERPRISE_PG)
+    monkeypatch.setattr(break_glass, "read_state", lambda: {"login": "off", "network": "open"})
+    page = SetupPage(hosts=lambda: {"kit.local"})
+    monkeypatch.setattr(proxy, "_proxy_cache", {"until": 0, "gen": -1, "glass": False, "nets": None, "last": None})
+
+    def policy(**kwargs):
+        # The database can enter migration while the policy is being read.
+        raise dm.DatastoreRefused("migrating", mode=dm.MIGRATING)
+
+    monkeypatch.setattr(proxy.policy, "load_policy", policy)
+
+    async def protected(*args):
+        pytest.fail("setup guard admitted a request without policy")
+
+    route = EnterpriseRouteCtx(page).guard_auth(protected) if enterprise_route else page.guard(protected)
+    path = "/setup/api/enterprise/session" if enterprise_route else "/setup/api/state"
+    client = TestClient(Starlette(routes=[Route(path, route)]), base_url="https://kit.local",
+                        client=("127.0.0.1" if case == "loopback" else "192.0.2.20", 50000))
+    if case == "damaged":
+        (etc / "config.xml").write_text("<damaged", encoding="utf-8")
+        (etc / "config.json").write_text("{damaged", encoding="utf-8")
+        with pytest.raises(ValueError):
+            config.load()
+    reply = client.get(path)
+    assert reply.status_code == 503 and reply.headers["cache-control"] == "no-store"
+    body = reply.json()
+    reason = "recovery_required" if case == "damaged" else "migrating"
+    assert body["code"] == dm.REFUSAL_CODE and body["reason"] == reason
+    assert body["message"] == dm.REASONS[reason]
+    if case != "damaged":
+        assert body["action"] == dm.ACTIONS[reason]
+    else:
+        assert "modules apply" in body["action"]
+
+
+@posix_only
+def test_mounted_display_and_assets_refuse_when_migration_starts(rec, tmp_path, monkeypatch):
+    import html
+    from types import SimpleNamespace
+
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from spoolwarden import languages
+    from spoolwarden.setup_page import app, manifest, proxy
+
+    rec(dm.HOME)
+    monkeypatch.setattr(proxy, "_proxy_cache", {"until": 0, "gen": -1, "glass": False, "nets": None, "last": None})
+    (tmp_path / "tab.js").write_text("export const marker = 1", encoding="utf-8")
+    plugins = {"example": SimpleNamespace(trusted=True, static_dir=tmp_path)}
+    monkeypatch.setattr(app, "plugin_static_routes", lambda page: manifest.plugin_static_routes(page, plugins=plugins))
+    page = app.SetupPage(hosts=lambda: {"kit.local"})
+    client = TestClient(Starlette(routes=page.routes()), base_url="https://kit.local", client=("127.0.0.1", 50000))
+    asset = "/setup/plugins/example/tab.js"
+    strings = "/setup/api/strings/de.js"
+    assert client.get(asset).status_code == 200
+
+    def refuse_language(code):
+        raise dm.DatastoreRefused("sealed_source", "private path", mode=dm.HOME)
+
+    monkeypatch.setattr(languages, "strings_js", refuse_language)
+    reply = client.get(strings)
+    assert reply.status_code == 503 and reply.headers["cache-control"] == "no-store"
+    assert reply.json()["reason"] == "sealed_source" and reply.json()["action"] == dm.ACTIONS["sealed_source"]
+    assert "private path" not in reply.text
+
+    rec(dm.MIGRATING)
+    for method, path in (("GET", "/setup/display"), ("GET", "/setup/api/display/status"),
+                         ("POST", "/setup/api/display/status"), ("GET", asset), ("GET", strings)):
+        reply = client.request(method, path)
+        assert reply.status_code == 503 and reply.headers["cache-control"] == "no-store", (method, path)
+        text = html.unescape(reply.text)
+        assert dm.REASONS["migrating"] in text and dm.ACTIONS["migrating"] in text
+        if path != "/setup/display":
+            assert reply.json()["code"] == dm.REFUSAL_CODE and reply.json()["reason"] == "migrating"

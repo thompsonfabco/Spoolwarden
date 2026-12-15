@@ -16,7 +16,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from ... import config, demo, event_sink, modules, newnames, pairing, redact
+from ... import demo, event_sink, modules, newnames, pairing, redact
 from ...enterprise import ldap_auth, login_gate, pending_cap, policy, rbac, sessions, users
 
 log = logging.getLogger(__name__)
@@ -606,6 +606,7 @@ class EnterpriseRouteCtx:
         """`sign_in`: a sign-in surface, which checks the store (`signin.store_check`) before it answers and answers
         503 `ent_db_unavailable` while the store is down; `page_route`: a browser opens it, so a browser gets the
         503 as a plain page."""
+        from ...setup_page.proxy import auth_settings
         from ...setup_page import (
             BAD_HOST,
             DB_UNAVAILABLE_HEADERS,
@@ -636,7 +637,7 @@ class EnterpriseRouteCtx:
                     return JSONResponse({"error": BAD_HOST}, 403)
                 if check_origin and request.method in ("POST", "DELETE") and not page._origin_ok(request):
                     return JSONResponse({"error": "bad origin"}, 403)
-                cfg = await anyio.to_thread.run_sync(config.load)
+                cfg = await anyio.to_thread.run_sync(auth_settings)
                 if not _auth_on(cfg):
                     return JSONResponse({"error": "enterprise_disabled"}, 404)
                 request.state.store_break_glass = False
