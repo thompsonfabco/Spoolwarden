@@ -67,6 +67,13 @@ def test_home_pending_replay_and_klipper_retry_are_idempotent(printer):
     assert len(klipper._read(SERIAL)) == 1
 
 
+@posix_only
+def test_legacy_split_allows_idempotent_klipper_record(printer):
+    _mode(dm.LEGACY_SPLIT)
+    assert _job()["id"] == _job()["id"]
+    assert len(klipper._read(SERIAL)) == 1
+
+
 def _lock_only(lock):
     with lock(SERIAL):
         pytest.fail("sealed store admitted a writer")
@@ -269,6 +276,8 @@ def test_undo_checks_mode_before_empty_printer_scan(printer, exists, mode, field
         usage.undo(ENTRY, None)
     assert exc.value.reason == reason and exc.value.action
     assert printer.parent.exists() is exists
+    if not exists:
+        assert not printer.parent.parent.exists()
 
 
 @posix_only

@@ -892,6 +892,7 @@ def _written(rec: dict) -> bool:
 def undo(entry_id: str, sm, *, require_origin=False) -> dict:
     from .. import inventory
 
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC)  # Taking the lock can create inventory.lock.
     # Share the selection/rotation lock through the final credit and local confirmation.
     with inventory._LOCK:
         return _undo(entry_id, sm, require_origin)
