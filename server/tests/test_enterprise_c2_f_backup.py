@@ -546,7 +546,7 @@ PATHLIB_NAMES = {"Path": "names and types; its file methods are refused below by
 # relative imports (module-level and in functions): the project's modules backup.py may name
 PROJECT_IMPORTS = {"API_VERSION", "__version__", "backup_crypt", "config", "demo", "event_sink", "events", "modules",
                    "nofollow", "output", "release", "safe_fs", "backup_io", "apply", "siem", "conninfo", "sessions",
-                   "get_providers"}
+                   "get_providers", "datastore_mode"}
 _VERIFY_MOD_NAME = "verifier" if (Path(backup.__file__).parent / "verifier.py").is_file() else "verify"
 BACKUP_MODULES = {"archive", "policy", "restore_flow", "retention", _VERIFY_MOD_NAME}
 WRAPPERS = {"bio", "safe_fs", "nofollow"}
@@ -596,6 +596,8 @@ ATTRIBUTES = {
             "xattrs_fd", "zip_writer"},
     "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "load", "paths"},
     "conninfo": {"database_xml_path"},
+    # DB-01-T02 G3: the store guard reads the mode record and checks for a seal; it opens no store and writes nothing
+    "datastore_mode": {"guard_store", "DatastoreRefused", "REASONS"},
     "demo": {"NOT_IN_DEMO", "is_on"},
     "event_sink": {"current_actor", "emit_stored"},
     "events": {"EventError", "carry", "last_id"},

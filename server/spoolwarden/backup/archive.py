@@ -5,12 +5,12 @@ import hashlib
 import logging
 import stat
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, config, demo, modules, nofollow, safe_fs
+from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, config, datastore_mode, demo, modules, nofollow, safe_fs
 from ..inventory_database import verify_snapshot
 from .policy import (
     DAILY,
@@ -377,6 +377,8 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
     if not native and (backend != "spoolman" or not modules._not_a_remote_url(cfg.get("spoolman_url") or "")):
         return
     db = native_db() if native else spoolman_db()
+    if native:
+        datastore_mode.guard_store("I01", db)     # GL:11: before the store is pinned and copied
     if safe_fs.supported():
         pinned = _spoolman_pin(db, "spoolwarden-inventory") if native else _spoolman_pin(db)
         if pinned is None:
@@ -391,9 +393,7 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
                 raise BackupError("the configured native inventory database is unavailable")
             return
     copy = scratch / "spoolman.db"
-    src = _sqlite_pinned(db, pinned)
-    dst = bio.sqlite_scratch(copy)
-    try:
+    with closing(_sqlite_pinned(db, pinned)) as src, closing(bio.sqlite_scratch(copy)) as dst:
         with dst:
             src.backup(dst)
             if native:
@@ -401,9 +401,6 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
                     verify_snapshot(dst)
                 except ValueError as exc:
                     raise BackupError(str(exc)) from exc
-    finally:
-        dst.close()
-        src.close()
     with bio.open_scratch_read(copy) as fh:
         write = w.native_inventory if native else w.spoolman
         write(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
@@ -424,14 +421,9 @@ def _meta_copy(w: _Writer, scratch: Path) -> None:
         if st is None or not stat.S_ISREG(st.st_mode):
             return
     copy = scratch / "meta.db"
-    src = _sqlite_pinned(meta, pinned)
-    dst = bio.sqlite_scratch(copy)
-    try:
+    with closing(_sqlite_pinned(meta, pinned)) as src, closing(bio.sqlite_scratch(copy)) as dst:
         with dst:
             src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
     with bio.open_scratch_read(copy) as fh:
         w.native_meta(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
 
@@ -445,7 +437,6 @@ def _webhook_copy(w, scratch):
     if st is None or (safe_fs.supported() and pinned is None):
         raise BackupError("the webhook database changed during backup")
     copy = scratch / WEBHOOK_DB
-    from contextlib import closing
     try:
         with closing(_sqlite_pinned(path, pinned)) as source, closing(bio.sqlite_scratch(copy)) as dest:
             source.backup(dest)
