@@ -78,26 +78,51 @@ _UNFETCHED: list[str] = []      # tokens of approvals that ran out unfetched: re
 
 
 def _live(rows: list, now: float) -> list:
-    """The rows still within their window. An approval nobody fetched in time is noted for revoking (`_drop_unfetched`,
-    called after the pairing lock is released: pairing.revoke takes that lock too)."""
+    """The rows still within their window. An approval nobody fetched in time is marked `revoke_pending` and kept
+    until `_drop_unfetched` revokes its device (after the pairing lock is released: pairing.revoke takes that lock too)."""
     out = []
     for r in rows:
         if not isinstance(r, dict):
             continue
-        if r.get("expires", 0) > now:
-            if r.get("state") == "fetched" and now - r.get("fetched", 0) > GRACE:
-                r.pop("token", None)        # the grace for a lost reply is over
-            out.append(r)
-        elif r.get("state") == "approved" and r.get("token"):
-            _UNFETCHED.append(r["token"])
+        if r.get("expires", 0) > now and r.get("state") != "revoke_pending":
+            row = dict(r)
+            if row.get("state") == "fetched" and now - row.get("fetched", 0) > GRACE:
+                row.pop("token", None)      # the grace for a lost reply is over
+            out.append(row)
+        elif r.get("state") in ("approved", "revoke_pending") and r.get("token"):
+            row = dict(r)
+            row["state"] = "revoke_pending"
+            if row["token"] not in _UNFETCHED:
+                _UNFETCHED.append(row["token"])
+            out.append(row)
     return out
 
 
 def _drop_unfetched() -> None:
     while _UNFETCHED:
-        got = pairing.authorize(_UNFETCHED.pop())
+        tok = _UNFETCHED[-1]
+        got = pairing.authorize(tok)
         if got is not None:
             pairing.revoke(got[0])
+        _UNFETCHED.pop()
+        pairing._guard_list(FILE)
+        with pairing._locked():
+            rows = pairing._read(FILE)
+            kept = [r for r in rows if not (isinstance(r, dict) and r.get("token") == tok)]
+            if len(kept) != len(rows):
+                pairing._write(FILE, kept)
+
+
+def _rollback_unpublished_token(token: str) -> None:
+    """Revoke a station token whose approval could not be written to station-requests, or queue it if C13 refuses."""
+    from . import datastore_mode
+    try:
+        got = pairing.authorize(token)
+        if got is not None:
+            pairing.revoke(got[0])
+    except datastore_mode.DatastoreRefused:
+        if token not in _UNFETCHED:
+            _UNFETCHED.append(token)
 
 
 def _ask(request_id, commit, name, address: str, now: float | None = None) -> dict:
@@ -111,7 +136,7 @@ def _ask(request_id, commit, name, address: str, now: float | None = None) -> di
     pairing._guard_list(FILE)
     with pairing._locked():
         rows = _live(pairing._read(FILE), now)
-        mine = next((r for r in rows if r["request_id"] == request_id), None)
+        mine = next((r for r in rows if r["request_id"] == request_id and r.get("expires", 0) > now), None)
         if mine is None:
             if any(r.get("state") == "refused" and r.get("address") == address for r in rows):
                 raise RequestError(429, "refused", "the owner refused a request from this address; try again later")
@@ -137,7 +162,7 @@ def _reveal(request_id, secret, now: float | None = None) -> dict:
     pairing._guard_list(FILE)
     with pairing._locked():
         rows = _live(pairing._read(FILE), now)
-        mine = next((r for r in rows if r["request_id"] == request_id), None)
+        mine = next((r for r in rows if r["request_id"] == request_id and r.get("expires", 0) > now), None)
         if mine is None:
             raise RequestError(404, "not_found", "no such request (it may have run out)")
         if not hmac.compare_digest(commitment(secret), mine["commit"]):
@@ -158,9 +183,10 @@ def _poll(request_id, now: float | None = None) -> tuple[int, dict]:
     with pairing._locked():
         rows = pairing._read(FILE)
         live = _live(rows, now)
-        mine = next((r for r in live if r["request_id"] == request_id), None)
+        mine = next((r for r in live if r["request_id"] == request_id and r.get("expires", 0) > now), None)
         if mine is None or mine.get("state") == "refused":
-            pairing._write(FILE, live)
+            if live != rows:
+                pairing._write(FILE, live)
             return 410, {"error": "gone", "message": "the request was refused or ran out; ask again"}
         if mine.get("state") == "approved":
             mine["state"], mine["fetched"] = "fetched", now     # kept until it runs out: the refused-address rule needs no gap
@@ -169,10 +195,12 @@ def _poll(request_id, now: float | None = None) -> tuple[int, dict]:
         if mine.get("state") == "fetched":
             # a reply lost on the way (Wi-Fi drop): the station's next poll gets the same token, for GRACE seconds
             if mine.get("token") and now - mine.get("fetched", 0) <= GRACE:
+                if live != rows:
+                    pairing._write(FILE, live)
                 return 200, {"token": mine["token"]}
             pairing._write(FILE, live)          # _live dropped the token
             return 410, {"error": "gone", "message": "the pairing was given out already"}
-        if len(live) != len(rows):
+        if live != rows:
             pairing._write(FILE, live)
         return 202, {"state": mine["state"], "expires_in": int(mine["expires"] - now)}
 
@@ -185,7 +213,7 @@ def _pending(now: float | None = None) -> list[dict]:
     with pairing._locked():
         rows = pairing._read(FILE)
         live = _live(rows, now)
-        if len(live) != len(rows):
+        if live != rows:
             pairing._write(FILE, live)
     return [{"id": r["id"], "name": r["name"], "address": r["address"],
              "code": comparison_code(fp, r["secret"], r["nonce"]), "expires_in": int(r["expires"] - now)}
@@ -208,30 +236,47 @@ def _decide(rid: str, approve: bool, now: float | None = None) -> dict:
     if approve:
         p = pairing.issue(device_hint="station" if name == "station" else f"station: {name}", scope="station")
         token = pairing.redeem_code(p.code)          # claimed now: the device shows as paired at once
-    pairing._guard_list(FILE)
-    with pairing._locked():
-        rows = _live(pairing._read(FILE), now)
-        mine = next((r for r in rows if r["id"] == rid and r.get("state") == "pending"), None)
-        if mine is not None:
-            mine["state"] = "approved" if approve else "refused"
-            if token:
-                mine["token"] = token
-            pairing._write(FILE, rows)
+    try:
+        pairing._guard_list(FILE)
+        with pairing._locked():
+            rows = _live(pairing._read(FILE), now)
+            mine = next((r for r in rows if r["id"] == rid and r.get("state") == "pending"), None)
+            if mine is not None:
+                mine["state"] = "approved" if approve else "refused"
+                if token:
+                    mine["token"] = token
+                pairing._write(FILE, rows)
+    except Exception as exc:
+        from . import datastore_mode
+        if token and isinstance(exc, datastore_mode.DatastoreRefused):
+            _rollback_unpublished_token(token)
+        raise
     if mine is None:
         # gone between the two sections (answered twice, expired): the device just paired is revoked here, with the lock
         # released: authorize and revoke take it too, and it is not reentrant
         if token:
-            pairing.revoke(pairing.authorize(token)[0])
+            got = pairing.authorize(token)
+            if got is not None:
+                pairing.revoke(got[0])
         raise RequestError(404, "not_found", "no such request (it may have run out)")
     return {"name": name, "approved": approve}
 
 
 def _then_drop(fn):
     def run(*a, **k):
+        err = None
         try:
-            return fn(*a, **k)
+            res = fn(*a, **k)
+        except BaseException as exc:
+            err = exc
+            raise
         finally:
-            _drop_unfetched()
+            try:
+                _drop_unfetched()
+            except Exception:
+                if err is None:
+                    raise
+        return res
     run.__doc__ = fn.__doc__
     return run
 

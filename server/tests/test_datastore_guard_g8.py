@@ -2,6 +2,7 @@
 when the database mode allows file stores and the store is not sealed."""
 from __future__ import annotations
 
+import contextlib
 import os
 
 import pytest
@@ -301,3 +302,160 @@ def test_authorize_unclaimed_token_with_sealed_pending_or_spent(rec):
 def test_guard_list_rejects_unknown_store():
     with pytest.raises(ValueError, match="unknown pairing store"):
         pairing._guard_list("unknown.json")
+
+
+@posix_only
+def test_redeem_code_with_devices_sealed_during_lock_wait(rec, monkeypatch):
+    rec(dm.HOME)
+    _ensure_cert(config.paths().etc)
+    p = pairing.issue("phone")
+    state = config.paths().state
+    pending_before = (state / "pending.xml").read_bytes()
+    spent_existed = (state / "spent.xml").exists()
+    spent_before = (state / "spent.xml").read_bytes() if spent_existed else None
+    seal = dm.seal_path(state / "devices.xml")
+    orig_locked = pairing._locked
+    sealed_once = False
+
+    @contextlib.contextmanager
+    def lock_then_seal():
+        nonlocal sealed_once
+        with orig_locked():
+            if not sealed_once:
+                sealed_once = True
+                seal.write_text("c1", encoding="utf-8")
+            yield
+
+    monkeypatch.setattr(pairing, "_locked", lock_then_seal)
+    try:
+        with pytest.raises(dm.DatastoreRefused) as e:
+            pairing.redeem_code(p.code)
+        assert (
+            e.value.reason == "sealed_source"
+            and e.value.action == dm.ACTIONS["sealed_source"]
+            and "C13" in e.value.detail
+        )
+        assert (state / "pending.xml").read_bytes() == pending_before
+        if spent_existed:
+            assert (state / "spent.xml").read_bytes() == spent_before
+        else:
+            assert not (state / "spent.xml").exists()
+    finally:
+        seal.unlink(missing_ok=True)
+    monkeypatch.setattr(pairing, "_locked", orig_locked)
+    tok = pairing.redeem_code(p.code)
+    assert pairing.authorize(tok) is not None
+
+
+@posix_only
+def test_redeem_code_rolls_back_when_event_sink_refuses(rec, monkeypatch):
+    rec(dm.HOME)
+    _ensure_cert(config.paths().etc)
+    p = pairing.issue("phone")
+    state = config.paths().state
+    pending_before = (state / "pending.xml").read_bytes()
+    devices_before = (state / "devices.xml").read_bytes()
+    spent_existed = (state / "spent.xml").exists()
+    spent_before = (state / "spent.xml").read_bytes() if spent_existed else None
+
+    def refuse_emit(*_args, **_kwargs):
+        raise dm.DatastoreRefused("sealed_source", "events.sqlite3: G1 sealed", action=dm.ACTIONS["sealed_source"])
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pairing.event_sink, "emit", refuse_emit)
+        with pytest.raises(dm.DatastoreRefused) as e:
+            pairing.redeem_code(p.code)
+        assert e.value.reason == "sealed_source" and e.value.action == dm.ACTIONS["sealed_source"]
+    assert pairing._read("pending.json") and any(row["code"] == p.code for row in pairing._read("pending.json"))
+    assert len(pairing._read("devices.json")) == 1
+    assert pairing._read("devices.json")[0]["claimed"] is None
+    if spent_existed:
+        assert len(pairing._read("spent.json")) == len(
+            [row for row in pairing._read("spent.json") if row]
+        )
+        assert (state / "spent.xml").read_bytes() == spent_before
+    else:
+        assert pairing._read("spent.json") == []
+    assert (state / "pending.xml").read_bytes() == pending_before
+    assert (state / "devices.xml").read_bytes() == devices_before
+
+    tok = pairing.redeem_code(p.code)
+    assert pairing.authorize(tok) is not None
+
+
+@posix_only
+def test_station_decide_rolls_back_when_c15_sealed_before_publish(rec, monkeypatch):
+    rec(dm.HOME)
+    _ensure_cert(config.paths().etc)
+    secret = "a" * 64
+    rid = "b" * 64
+    station_requests.ask(rid, station_requests.commitment(secret), "bench", "10.0.0.2")
+    station_requests.reveal(rid, secret)
+    req_id = station_requests.pending()[0]["id"]
+    state = config.paths().state
+    seal = dm.seal_path(state / "station-requests.xml")
+    orig_redeem = pairing.redeem_code
+
+    def redeem_then_seal(code):
+        tok = orig_redeem(code)
+        seal.write_text("c1", encoding="utf-8")
+        return tok
+
+    monkeypatch.setattr(pairing, "redeem_code", redeem_then_seal)
+    try:
+        with pytest.raises(dm.DatastoreRefused) as e:
+            station_requests.decide(req_id, True)
+        assert (
+            e.value.reason == "sealed_source"
+            and e.value.action == dm.ACTIONS["sealed_source"]
+            and "C15" in e.value.detail
+        )
+        assert pairing.devices() == []
+    finally:
+        seal.unlink(missing_ok=True)
+        station_requests._UNFETCHED.clear()
+    monkeypatch.setattr(pairing, "redeem_code", orig_redeem)
+    res = station_requests.decide(req_id, True)
+    assert res == {"name": "bench", "approved": True}
+    assert len(pairing.devices()) == 1
+    status, body = station_requests.poll(rid)
+    assert status == 200 and body["token"]
+    assert pairing.authorize(body["token"]) is not None
+
+
+@posix_only
+def test_expired_unfetched_approval_preserved_and_recovered_when_c13_unsealed(rec, monkeypatch):
+    rec(dm.HOME)
+    _ensure_cert(config.paths().etc)
+    station_requests._UNFETCHED.clear()
+    now_box = [1000.0]
+    monkeypatch.setattr(station_requests.time, "time", lambda: now_box[0])
+    secret = "a" * 64
+    rid = "b" * 64
+    station_requests.ask(rid, station_requests.commitment(secret), "bench", "10.0.0.2")
+    station_requests.reveal(rid, secret)
+    req_id = station_requests.pending()[0]["id"]
+    station_requests.decide(req_id, True)
+    assert len(pairing.devices()) == 1
+
+    now_box[0] = 1000.0 + station_requests.TTL + 10.0
+    state = config.paths().state
+    dev_seal = dm.seal_path(state / "devices.xml")
+    dev_seal.write_text("c1", encoding="utf-8")
+    try:
+        with pytest.raises(dm.DatastoreRefused) as e:
+            station_requests.pending()
+        assert (
+            e.value.reason == "sealed_source"
+            and e.value.action == dm.ACTIONS["sealed_source"]
+            and "C13" in e.value.detail
+        )
+        rows = pairing._read("station-requests.json")
+        assert len(rows) == 1 and rows[0]["state"] == "revoke_pending" and rows[0].get("token")
+    finally:
+        dev_seal.unlink(missing_ok=True)
+
+    assert station_requests.pending() == []
+    assert pairing.devices() == []
+    assert pairing._read("station-requests.json") == []
+    assert not station_requests._UNFETCHED

@@ -1,6 +1,7 @@
 """Phone pairing: self-signed cert, pairing tokens/codes, device registry."""
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import errno
 import hashlib
@@ -572,11 +573,13 @@ def redeem_code(code: str) -> str:
     with _locked():
         now = time.time()
         allp = _read("pending.json")
+        raw_spent = _read("spent.json")
         expired_codes = [p["code"] for p in allp if p["expires"] <= now]
         if expired_codes:
             log.debug("pairing code expired: count=%d", len(expired_codes))
         pending = [p for p in allp if p["expires"] > now]
-        spent = _spent_add(_spent_read(now), expired_codes, now)
+        spent = _spent_add([e for e in raw_spent if e["at"] > now - SPENT_KEEP], expired_codes, now)
+        _guard_lists("pending.json", "spent.json", "devices.json")
         well_formed = isinstance(code, str) and re.fullmatch(r"[0-9]{6}", code)
         match = None
         if well_formed:
@@ -596,24 +599,37 @@ def redeem_code(code: str) -> str:
                 raise CodeSpent("pairing code expired or already used")
             log.debug("pairing code rejected: reason=invalid")
             raise PairingError("invalid, expired or locked pairing code")
+        devs = _load_devices()
+        target = next((d for d in devs if d["id"] == match["device"]), None)
+        if target is None:
+            log.debug("pairing code rejected: device_id=%s reason=device_missing", match["device"])
+            raise PairingError("device for this code no longer exists")
+        orig_pending = copy.deepcopy(allp)
+        orig_spent = copy.deepcopy(raw_spent)
+        orig_devs = copy.deepcopy(devs)
         pending.remove(match)
         _write("pending.json", pending)
         _write("spent.json", _spent_add(spent, [match["code"]], now))
-        devs = _load_devices()
         token = _new_token()
-        for d in devs:
-            if d["id"] == match["device"]:
-                d["hash"] = _hash(token)
-                d["paired"] = d["claimed"] = d["last_seen"] = now
-                _write("devices.json", devs)
-                kind = device_type(d) or d.get("role") or "phone"
-                log.debug("pairing code verified: device_id=%s kind=%s", d["id"], kind)
-                emit_args = ("device.paired", {"type": "device", "id": d["id"], "name": d.get("name", "")}, {"kind": kind})
-                break
-        else:
-            log.debug("pairing code rejected: device_id=%s reason=device_missing", match["device"])
-            raise PairingError("device for this code no longer exists")
-    event_sink.emit(*emit_args)
+        target["hash"] = _hash(token)
+        target["paired"] = target["claimed"] = target["last_seen"] = now
+        _write("devices.json", devs)
+        kind = device_type(target) or target.get("role") or "phone"
+        log.debug("pairing code verified: device_id=%s kind=%s", target["id"], kind)
+        emit_args = ("device.paired", {"type": "device", "id": target["id"], "name": target.get("name", "")}, {"kind": kind})
+    try:
+        event_sink.emit(*emit_args)
+    except Exception as exc:
+        from . import datastore_mode
+        if isinstance(exc, datastore_mode.DatastoreRefused):
+            try:
+                with _locked():
+                    _write("pending.json", orig_pending)
+                    _write("spent.json", orig_spent)
+                    _write("devices.json", orig_devs)
+            except datastore_mode.DatastoreRefused:
+                pass
+        raise
     return token
 
 
