@@ -89,7 +89,11 @@ class _ConfigMenu(_ConfigSaveMixin):
     def row_value(self, it: _Item) -> str:
         if it.kind == "secret":
             gone = self.staged.get(it.id) is _Remove
-            text = "set" if self.is_set(it) else "not set"
+            try:
+                text = "set" if self.is_set(it) else "not set"
+            except datastore_mode.DatastoreRefused as exc:
+                fields = datastore_mode.refusal_fields(exc)
+                return f"{fields['message']} ({exc.reason}). {exc.action}"
             return text + ("  (will be removed)" if gone else "  (not saved)" if it.id in self.staged else "")
         v = self.value(it)
         text = self.show(it, v)
@@ -313,7 +317,11 @@ class _ConfigMenu(_ConfigSaveMixin):
         if gid == "catalog":
             if "library" not in on:
                 return f"off: switch it on in Features ({FEATURES_ROW})", True
-            st = library.status()
+            try:
+                st = library.status()
+            except datastore_mode.DatastoreRefused as exc:
+                fields = datastore_mode.refusal_fields(exc)
+                return f"{fields['message']} ({exc.reason}). {exc.action}", True
             return (f"Version {st['version']}" if st["source"] != "none" else "Not downloaded yet"), False
         if "station" not in on:
             return f"off: switch it on in Features ({FEATURES_ROW})", True

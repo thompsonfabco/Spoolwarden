@@ -171,7 +171,10 @@ def _export_usage(*, days: float = 30, printer: str | None = None, printers_mgr:
                 entries = readers.get(fam)(p.serial, days_val)
         except datastore_mode.DatastoreRefused:
             raise
-        except Exception:
+        except Exception as exc:
+            refused = datastore_mode.refusal_from(exc)
+            if refused is not None:
+                raise refused from None
             entries = []
 
         for e in entries:
