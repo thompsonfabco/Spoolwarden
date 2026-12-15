@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Callable, NamedTuple
 
-from .. import backup_crypt, backup_io as bio, config, demo, events, modules, output, safe_fs
+from .. import backup_crypt, backup_io as bio, config, datastore_mode, demo, events, modules, output, safe_fs
 from ..core.hooks import get_providers
 from ..inventory_database import verify_snapshot
 from ..hub_ready import COMMAND as HUB_READY
@@ -81,7 +81,16 @@ _copy_in = bio.copy_in
 _sha256 = bio.sha256_file
 
 
+def guard_native_stores(*, holder=None) -> None:
+    """The database mode allows the native store (I01) and its meta file (I02); DatastoreRefused otherwise. The restore
+    extension lane (W24, W42) passes the TransitionLock it holds as `holder` to restore under MIGRATING."""
+    datastore_mode.guard_store("I01", native_db(), holder=holder)
+    datastore_mode.guard_store("I02", meta_db(), holder=holder)
+
+
 def _put_spoolman_db(zf, db_target: Path, it: Item, *, native: bool = False) -> Path | None:
+    if native:
+        datastore_mode.guard_store("I01", db_target)     # GL:14: again at the swap (the restore entry checked first)
     mode = 0o600 if native else it.mode & 0o664
     member = NATIVE_MEMBER if native else "spoolman/spoolman.db"
     if safe_fs.supported():
@@ -94,6 +103,7 @@ def _put_spoolman_db(zf, db_target: Path, it: Item, *, native: bool = False) -> 
 
 def _put_meta(zf, meta_target: Path, it: Item) -> Path | None:
     """The archive's meta file in place of this Hub's (None when there was none)."""
+    datastore_mode.guard_store("I02", meta_target)     # GL:22: again at the swap
     if safe_fs.supported():
         return bio.put_spoolman_db(zf, meta_target, 0o600, new_suffix=NEW, old_suffix=OLD,
                                    token=secrets.token_hex(8), member=META_MEMBER)
@@ -666,7 +676,7 @@ def _swap_in_archive(
                     bio.rotate_restored_inventory()
                 except ValueError as exc:
                     raise BackupError("could not rotate the restored inventory generation") from exc
-    except (BackupError, *bio.RESTORE_ERRORS) as e:
+    except (BackupError, datastore_mode.DatastoreRefused, *bio.RESTORE_ERRORS) as e:     # a refusal at the swap rolls back too
         for target, old in reversed(swapped):
             bio.rmtree(target)
             if old is not None:
@@ -680,6 +690,8 @@ def _swap_in_archive(
         elif meta_replaced:
             bio.unlink(meta_target)
         why = f"{type(e).__name__}: {e.strerror if isinstance(e, OSError) else e}"
+        if isinstance(e, datastore_mode.DatastoreRefused):     # the reason and its action, never the detail's paths
+            why = f"{datastore_mode.REASONS.get(e.reason, e.reason)} (reason {e.reason}); {e.action}"
         if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:
             out(f"error: the restore stopped ({why}); what was here is back in place and running again.")
         else:
@@ -778,6 +790,12 @@ def restore(
     """Bring this machine to the state in the backup. 0 when the data is back and the apply worked."""
     if demo.is_on():
         out(f"Error: {demo.NOT_IN_DEMO}")
+        return 1
+    try:     # GL:2, GL:15: the native store and its meta file, before anything is read, kept or swapped
+        guard_native_stores()
+    except datastore_mode.DatastoreRefused as e:
+        out(f"error: {datastore_mode.REASONS.get(e.reason, e.reason)} (reason {e.reason}); {e.action}. "
+            "Nothing was changed.")
         return 1
     run = run or default_run
     step = step or (lambda _text: None)

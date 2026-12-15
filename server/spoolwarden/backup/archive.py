@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, config, demo, modules, nofollow, safe_fs
+from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, config, datastore_mode, demo, modules, nofollow, safe_fs
 from ..inventory_database import verify_snapshot
 from .policy import (
     DAILY,
@@ -377,6 +377,8 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
     if not native and (backend != "spoolman" or not modules._not_a_remote_url(cfg.get("spoolman_url") or "")):
         return
     db = native_db() if native else spoolman_db()
+    if native:
+        datastore_mode.guard_store("I01", db)     # GL:11: before the store is pinned and copied
     if safe_fs.supported():
         pinned = _spoolman_pin(db, "spoolwarden-inventory") if native else _spoolman_pin(db)
         if pinned is None:
