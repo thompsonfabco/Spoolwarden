@@ -11,7 +11,7 @@ from contextlib import closing
 import anyio
 from starlette.responses import JSONResponse
 
-from .. import config, demo, inventory
+from .. import config, datastore_mode, demo, inventory
 from ..inventory_backends import configured_client
 from ..inventory_visibility import public_row
 from ..inventory_identity import authority_id
@@ -72,6 +72,7 @@ def preferences(client, scope, authority, body=None, *, store=None):
     from ..setup_page import Refused
     name = "inventory-preferences.sqlite3"
     path = store or demo.where(config.paths().state / name, name)
+    datastore_mode.guard_store("M19", path, backend="sqlite")
     path.parent.mkdir(parents=True, exist_ok=True)
     if body is not None and body.get("authority") != authority:
         raise Refused(409, "Inventory authority changed")

@@ -6,7 +6,7 @@ import math
 
 from pathlib import Path
 
-from . import config, demo, inventory, locks, pairing, safe_fs
+from . import config, datastore_mode, demo, inventory, locks, pairing, safe_fs
 
 
 def _path() -> Path:
@@ -20,10 +20,11 @@ class RevisionConflict(ValueError):
     """A different editor saved a newer revision of this SKU."""
 
 
-
 def _read() -> dict:
+    path = _path()
+    datastore_mode.guard_store("M20", path, backend="file")
     try:
-        return json.loads(safe_fs.read_bytes(_path()))
+        return json.loads(safe_fs.read_bytes(path))
     except FileNotFoundError:
         return {}
 
@@ -51,6 +52,7 @@ def save(authority: str, filament: dict, body: dict) -> None:
     policy = {k: _quantity(body.get(k), unit) for k in ("target", "pending", "quantity")}
     policy.update(unit=unit, name=_name(filament), revision=body.get("revision", 0))
     path = _path()
+    datastore_mode.guard_store("M20", path, backend="file")
     path.parent.mkdir(parents=True, exist_ok=True)
     with _LOCK:
         data = _read()
@@ -59,6 +61,7 @@ def save(authority: str, filament: dict, body: dict) -> None:
             raise RevisionConflict("Shopping settings changed. Reload before saving.")
         policy["revision"] += 1
         entries[fid] = policy
+        datastore_mode.guard_store("M20", path, backend="file")
         pairing._write_atomic(path, json.dumps(data).encode("utf-8"), 0o600, state_owned=True)
 
 

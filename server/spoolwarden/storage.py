@@ -21,7 +21,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import config, demo, locks, safe_fs
+from . import config, datastore_mode, demo, locks, safe_fs
 
 log = logging.getLogger("spoolwarden.storage")
 
@@ -398,6 +398,7 @@ def load() -> Storage | None:
     changed (the command line, as root, may have written it)."""
     global _cache
     f = _file()
+    datastore_mode.guard_store("I08", f, backend="file")
     try:
         fd = safe_fs.open_read(f, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))   # as root through the folder (E16)
     except FileNotFoundError:
@@ -443,6 +444,7 @@ def save(st: Storage, before: Storage | None = None) -> None:
     cannot be read is kept as storage.xml.unreadable. A write that fails raises StorageError (Error and Fix), never
     the OSError."""
     global _save_failed
+    datastore_mode.guard_store("I08", _file(), backend="file")
     try:
         with _LOCK:
             disk, unreadable = _state_for_write()
@@ -471,6 +473,7 @@ def _write_root(st: Storage, f: Path, keep_unreadable: bool) -> None:
     """`_write` as root: the state folder is walked from its trusted root and the temporary file is made, owned,
     set aside and renamed through its descriptor (safe_fs), so no link or hard link the service user put in its
     folders is followed. A link at storage.xml is refused, as `_write` refuses it."""
+    datastore_mode.guard_store("I08", f, backend="file")
     dfd = safe_fs.open_dir_of(f.parent, create=True)
     tmp, kept = "", f.name + ".unreadable"
     made = moved = False
@@ -528,6 +531,7 @@ def _write(st: Storage, keep_unreadable: bool = False) -> None:
         if x.id is None:
             x.id = st.new_id()
     f = _file()
+    datastore_mode.guard_store("I08", f, backend="file")
     if _root_safe():        # root: through descriptors from the trusted root, as the other state writers (X-02)
         _write_root(st, f, keep_unreadable)
         _cache = None
@@ -611,6 +615,11 @@ def checks_row(hub_running: bool = False) -> dict | None:
     try:
         if load() is not None:
             return None
+    except datastore_mode.DatastoreRefused as e:
+        fields = datastore_mode.refusal_fields(e)
+        reason = fields["message"].rstrip(".")
+        return {"group": "Hub", "state": "Needs a look", "text": SAVE_FAILED.format(reason=reason),
+                "fix": fields["action"]}
     except Unreadable as e:
         return {"group": "Hub", "state": "Needs a look", "text": READ_FAILED.format(reason=e.reason),
                 "fix": FIX_NOT_READ.format(file=f)}
@@ -632,6 +641,7 @@ def set_rename_plan(plan: dict | None) -> None:
     """Record (or clear, None) the plan of a rename job in storage.xml, the same atomic write as the list (a failed
     write raises StorageError)."""
     try:
+        datastore_mode.guard_store("I08", _file(), backend="file")
         with _LOCK:
             st, unreadable = _state_for_write()
             if st is None:
@@ -650,6 +660,7 @@ def migrate_at_start() -> None:
     global _save_failed
     _save_failed = None
     try:
+        datastore_mode.guard_store("I08", _file(), backend="file")
         with _LOCK:
             try:
                 st = load()
@@ -664,6 +675,10 @@ def migrate_at_start() -> None:
             save(st, before=st)                  # the migration never fails on a clash it carries over
             if st.converted:
                 log.warning(NOTICE)
+    except datastore_mode.DatastoreRefused as e:
+        fields = datastore_mode.refusal_fields(e)
+        _save_failed = fields["message"].rstrip(".")
+        _log_once(logging.WARNING, f"{SAVE_FAILED.format(reason=_save_failed)} {fields['action']}")
     except (OSError, StorageError, ValueError) as e:
         _save_failed = _save_failed or _reason(e)         # a refused save has set it already (the bare cause)
         _log_once(logging.ERROR, f"{SAVE_FAILED.format(reason=_save_failed)} The Hub places spools with the list "
