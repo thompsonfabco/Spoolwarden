@@ -14,7 +14,7 @@ import json
 import sys
 from datetime import datetime, timezone
 
-from . import alerts, alerts_api, demo, events, iso_time, output
+from . import alerts, alerts_api, datastore_mode, demo, events, iso_time, output
 from .alerts_api import say
 from .inventory_client import InventoryError
 
@@ -76,6 +76,9 @@ def cmd_rule_queue() -> int:
         return stop
     try:
         view = RuleJournal().overview()
+    except datastore_mode.DatastoreRefused as exc:
+        from . import cli
+        return cli._datastore_error(exc)
     except (OSError, ValueError, events.EventError):
         output.error("The rule queue could not be read.")
         return output.FAILED
@@ -91,7 +94,11 @@ def cmd_rule_queue() -> int:
 
 
 def cmd_list() -> int:
-    view = alerts_api.alerts_view()
+    try:
+        view = alerts_api.alerts_view()
+    except datastore_mode.DatastoreRefused as exc:
+        from . import cli
+        return cli._datastore_error(exc)
     output.emit(view)
     on = sum(1 for t in view["types"] if t["on"])
     heads = say("cli_alerts_columns").split("|")
