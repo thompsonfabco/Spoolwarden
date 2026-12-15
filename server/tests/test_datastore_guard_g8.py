@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import threading
 
 import pytest
 
@@ -454,6 +455,123 @@ def test_expired_unfetched_approval_preserved_and_recovered_when_c13_unsealed(re
         assert len(rows) == 1 and rows[0]["state"] == "revoke_pending" and rows[0].get("token")
     finally:
         dev_seal.unlink(missing_ok=True)
+
+    assert station_requests.pending() == []
+    assert pairing.devices() == []
+    assert pairing._read("station-requests.json") == []
+    assert not station_requests._UNFETCHED
+
+
+@posix_only
+def test_redeem_code_rollback_preserves_concurrent_mutation(rec, monkeypatch):
+    rec(dm.HOME)
+    _ensure_cert(config.paths().etc)
+    p1 = pairing.issue("phone1")
+    p2 = pairing.issue("phone2")
+    tok2_box = []
+    orig_emit = pairing.event_sink.emit
+
+    def emit_with_concurrent_pairing(kind, entity, meta):
+        if entity.get("id") == p1.device_id:
+            tok2_box.append(pairing.redeem_code(p2.code))
+            raise dm.DatastoreRefused(
+                "sealed_source",
+                "events.sqlite3: G1 sealed",
+                action=dm.ACTIONS["sealed_source"],
+            )
+        return orig_emit(kind, entity, meta)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pairing.event_sink, "emit", emit_with_concurrent_pairing)
+        with pytest.raises(dm.DatastoreRefused):
+            pairing.redeem_code(p1.code)
+
+    pending_codes = {row["code"] for row in pairing._read("pending.json")}
+    assert p1.code in pending_codes
+    assert p2.code not in pending_codes
+    devs_by_id = {d["id"]: d for d in pairing._read("devices.json")}
+    assert devs_by_id[p1.device_id]["claimed"] is None
+    assert devs_by_id[p2.device_id]["claimed"] is not None
+    assert pairing.authorize(tok2_box[0])[0] == p2.device_id
+    tok1 = pairing.redeem_code(p1.code)
+    assert pairing.authorize(tok1)[0] == p1.device_id
+
+
+@posix_only
+def test_drop_unfetched_concurrent_two_callers(rec, monkeypatch):
+    rec(dm.HOME)
+    _ensure_cert(config.paths().etc)
+    station_requests._UNFETCHED.clear()
+    now_box = [1000.0]
+    monkeypatch.setattr(station_requests.time, "time", lambda: now_box[0])
+
+    for i in range(2):
+        secret = f"{i}" * 64
+        rid = f"{i + 2}" * 64
+        station_requests.ask(rid, station_requests.commitment(secret), f"bench{i}", f"10.0.0.{i + 2}")
+        station_requests.reveal(rid, secret)
+    for req in station_requests.pending():
+        station_requests.decide(req["id"], True)
+    assert len(pairing.devices()) == 2
+
+    now_box[0] = 1000.0 + station_requests.TTL + 10.0
+    barrier = threading.Barrier(2)
+    errors = []
+
+    def worker():
+        try:
+            barrier.wait(timeout=5)
+            station_requests.pending()
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert not errors
+    assert pairing.devices() == []
+    assert pairing._read("station-requests.json") == []
+    assert not station_requests._UNFETCHED
+
+
+@posix_only
+def test_station_decide_cleans_up_unpublished_device_across_restart_when_c15_and_c13_refuse(rec, monkeypatch):
+    rec(dm.HOME)
+    _ensure_cert(config.paths().etc)
+    station_requests._UNFETCHED.clear()
+    now_box = [1000.0]
+    monkeypatch.setattr(station_requests.time, "time", lambda: now_box[0])
+    secret = "a" * 64
+    rid = "b" * 64
+    station_requests.ask(rid, station_requests.commitment(secret), "bench", "10.0.0.2")
+    station_requests.reveal(rid, secret)
+    req_id = station_requests.pending()[0]["id"]
+
+    state = config.paths().state
+    c15_seal = dm.seal_path(state / "station-requests.xml")
+    c13_seal = dm.seal_path(state / "devices.xml")
+    orig_redeem = pairing.redeem_code
+
+    def redeem_then_seal_both(code):
+        tok = orig_redeem(code)
+        c15_seal.write_text("c1", encoding="utf-8")
+        c13_seal.write_text("c1", encoding="utf-8")
+        return tok
+
+    monkeypatch.setattr(pairing, "redeem_code", redeem_then_seal_both)
+    try:
+        with pytest.raises(dm.DatastoreRefused) as e:
+            station_requests.decide(req_id, True)
+        assert "C15" in e.value.detail
+        # Simulate process restart: in-memory queue is lost while both stores were sealed.
+        station_requests._UNFETCHED.clear()
+        now_box[0] += station_requests.CLAIM_GRACE + 1.0
+    finally:
+        c15_seal.unlink(missing_ok=True)
+        c13_seal.unlink(missing_ok=True)
 
     assert station_requests.pending() == []
     assert pairing.devices() == []

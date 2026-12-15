@@ -30,6 +30,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import threading
 import time
 
 from . import config, pairing
@@ -40,6 +41,7 @@ TTL = 600
 # (audit v0.5.0, finding 4).
 MAX_PENDING = 3
 GRACE = 120     # seconds a fetched token can be fetched again (a lost reply); 0 gives it out once, as before
+CLAIM_GRACE = 30  # seconds an in-flight station claim is held before _live treats it as stale
 FILE = "station-requests.json"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 REQUEST_ID = HEX64
@@ -74,7 +76,16 @@ def _clean_name(name) -> str:
     return text or "station"
 
 
-_UNFETCHED: list[str] = []      # tokens of approvals that ran out unfetched: revoked once the lock is released
+_UNFETCHED: list[str | tuple[str, str]] = []      # tokens or ("device", id) of approvals/claims to revoke once unlocked
+_UNFETCHED_LOCK = threading.Lock()  # serializes _UNFETCHED peeks, pops, and appends
+_DROP_LOCK = threading.Lock()  # serializes _drop_unfetched across concurrent callers
+_CLAIM_OWNER = secrets.token_hex(8)  # per-process id to detect stale claims after a restart
+
+
+def _queue_unfetched(item: str | tuple[str, str]) -> None:
+    with _UNFETCHED_LOCK:
+        if item not in _UNFETCHED:
+            _UNFETCHED.append(item)
 
 
 def _live(rows: list, now: float) -> list:
@@ -84,7 +95,20 @@ def _live(rows: list, now: float) -> list:
     for r in rows:
         if not isinstance(r, dict):
             continue
-        if r.get("expires", 0) > now and r.get("state") != "revoke_pending":
+        if r.get("state") == "pending" and r.get("claiming_device") and (
+            r.get("expires", 0) <= now
+            or r.get("claim_owner") != _CLAIM_OWNER
+            or now - r.get("claiming_at", 0) > CLAIM_GRACE
+        ):
+            row = dict(r)
+            dev_id = row.pop("claiming_device")
+            row.pop("claiming_at", None)
+            row.pop("claim_owner", None)
+            row["state"] = "revoke_pending"
+            row["device_id"] = dev_id
+            _queue_unfetched(("device", dev_id))
+            out.append(row)
+        elif r.get("expires", 0) > now and r.get("state") != "revoke_pending":
             row = dict(r)
             if row.get("state") == "fetched" and now - row.get("fetched", 0) > GRACE:
                 row.pop("token", None)      # the grace for a lost reply is over
@@ -92,25 +116,59 @@ def _live(rows: list, now: float) -> list:
         elif r.get("state") in ("approved", "revoke_pending") and r.get("token"):
             row = dict(r)
             row["state"] = "revoke_pending"
-            if row["token"] not in _UNFETCHED:
-                _UNFETCHED.append(row["token"])
+            _queue_unfetched(row["token"])
+            out.append(row)
+        elif r.get("state") == "revoke_pending" and r.get("device_id"):
+            row = dict(r)
+            _queue_unfetched(("device", row["device_id"]))
             out.append(row)
     return out
 
 
 def _drop_unfetched() -> None:
-    while _UNFETCHED:
-        tok = _UNFETCHED[-1]
-        got = pairing.authorize(tok)
-        if got is not None:
-            pairing.revoke(got[0])
-        _UNFETCHED.pop()
-        pairing._guard_list(FILE)
-        with pairing._locked():
-            rows = pairing._read(FILE)
-            kept = [r for r in rows if not (isinstance(r, dict) and r.get("token") == tok)]
-            if len(kept) != len(rows):
-                pairing._write(FILE, kept)
+    with _DROP_LOCK:
+        while True:
+            with _UNFETCHED_LOCK:
+                if not _UNFETCHED:
+                    break
+                item = _UNFETCHED[-1]
+            if isinstance(item, tuple) and len(item) == 2 and item[0] == "device":
+                dev_id = item[1]
+                pairing.revoke(dev_id)
+                with _UNFETCHED_LOCK:
+                    if _UNFETCHED and _UNFETCHED[-1] == item:
+                        _UNFETCHED.pop()
+                    elif item in _UNFETCHED:
+                        _UNFETCHED.remove(item)
+                pairing._guard_list(FILE)
+                with pairing._locked():
+                    rows = pairing._read(FILE)
+                    kept = [
+                        r for r in rows
+                        if not (
+                            isinstance(r, dict)
+                            and r.get("state") == "revoke_pending"
+                            and r.get("device_id") == dev_id
+                        )
+                    ]
+                    if len(kept) != len(rows):
+                        pairing._write(FILE, kept)
+            else:
+                tok = item
+                got = pairing.authorize(tok)
+                if got is not None:
+                    pairing.revoke(got[0])
+                with _UNFETCHED_LOCK:
+                    if _UNFETCHED and _UNFETCHED[-1] == item:
+                        _UNFETCHED.pop()
+                    elif item in _UNFETCHED:
+                        _UNFETCHED.remove(item)
+                pairing._guard_list(FILE)
+                with pairing._locked():
+                    rows = pairing._read(FILE)
+                    kept = [r for r in rows if not (isinstance(r, dict) and r.get("token") == tok)]
+                    if len(kept) != len(rows):
+                        pairing._write(FILE, kept)
 
 
 def _rollback_unpublished_token(token: str) -> None:
@@ -121,8 +179,16 @@ def _rollback_unpublished_token(token: str) -> None:
         if got is not None:
             pairing.revoke(got[0])
     except datastore_mode.DatastoreRefused:
-        if token not in _UNFETCHED:
-            _UNFETCHED.append(token)
+        _queue_unfetched(token)
+
+
+def _rollback_unpublished_device(device_id: str) -> None:
+    """Revoke an issued station device whose claim failed, or queue it if C13 refuses."""
+    from . import datastore_mode
+    try:
+        pairing.revoke(device_id)
+    except datastore_mode.DatastoreRefused:
+        _queue_unfetched(("device", device_id))
 
 
 def _ask(request_id, commit, name, address: str, now: float | None = None) -> dict:
@@ -225,6 +291,18 @@ def _decide(rid: str, approve: bool, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     if not isinstance(rid, str) or not ID.fullmatch(rid):
         raise RequestError(404, "not_found", "no such request")
+    if not approve:
+        pairing._guard_list(FILE)
+        with pairing._locked():
+            rows = _live(pairing._read(FILE), now)
+            mine = next((r for r in rows if r["id"] == rid and r.get("state") == "pending"), None)
+            if mine is None:
+                raise RequestError(404, "not_found", "no such request (it may have run out)")
+            name = mine["name"]
+            mine["state"] = "refused"
+            pairing._write(FILE, rows)
+        return {"name": name, "approved": False}
+
     pairing._guard_list(FILE)
     with pairing._locked():
         rows = _live(pairing._read(FILE), now)
@@ -232,34 +310,58 @@ def _decide(rid: str, approve: bool, now: float | None = None) -> dict:
         if mine is None:
             raise RequestError(404, "not_found", "no such request (it may have run out)")
         name = mine["name"]
-    token = None
-    if approve:
-        p = pairing.issue(device_hint="station" if name == "station" else f"station: {name}", scope="station")
-        token = pairing.redeem_code(p.code)          # claimed now: the device shows as paired at once
+    p = pairing.issue(device_hint="station" if name == "station" else f"station: {name}", scope="station")
     try:
         pairing._guard_list(FILE)
         with pairing._locked():
             rows = _live(pairing._read(FILE), now)
             mine = next((r for r in rows if r["id"] == rid and r.get("state") == "pending"), None)
             if mine is not None:
-                mine["state"] = "approved" if approve else "refused"
-                if token:
-                    mine["token"] = token
+                mine["claiming_device"] = p.device_id
+                mine["claiming_at"] = now
+                mine["claim_owner"] = _CLAIM_OWNER
                 pairing._write(FILE, rows)
     except Exception as exc:
         from . import datastore_mode
-        if token and isinstance(exc, datastore_mode.DatastoreRefused):
+        if isinstance(exc, datastore_mode.DatastoreRefused):
+            _rollback_unpublished_device(p.device_id)
+        raise
+    if mine is None:
+        _rollback_unpublished_device(p.device_id)
+        raise RequestError(404, "not_found", "no such request (it may have run out)")
+
+    try:
+        token = pairing.redeem_code(p.code)          # claimed now: the device shows as paired at once
+    except Exception:
+        _rollback_unpublished_device(p.device_id)
+        raise
+
+    try:
+        pairing._guard_list(FILE)
+        with pairing._locked():
+            rows = _live(pairing._read(FILE), now)
+            mine = next(
+                (r for r in rows if r["id"] == rid and r.get("state") == "pending" and r.get("claiming_device") == p.device_id),
+                None,
+            )
+            if mine is not None:
+                mine["state"] = "approved"
+                mine["token"] = token
+                mine.pop("claiming_device", None)
+                mine.pop("claiming_at", None)
+                mine.pop("claim_owner", None)
+                pairing._write(FILE, rows)
+    except Exception as exc:
+        from . import datastore_mode
+        if isinstance(exc, datastore_mode.DatastoreRefused):
             _rollback_unpublished_token(token)
         raise
     if mine is None:
         # gone between the two sections (answered twice, expired): the device just paired is revoked here, with the lock
         # released: authorize and revoke take it too, and it is not reentrant
-        if token:
-            got = pairing.authorize(token)
-            if got is not None:
-                pairing.revoke(got[0])
+        _rollback_unpublished_token(token)
         raise RequestError(404, "not_found", "no such request (it may have run out)")
-    return {"name": name, "approved": approve}
+    return {"name": name, "approved": True}
 
 
 def _then_drop(fn):

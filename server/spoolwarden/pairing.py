@@ -85,6 +85,7 @@ class Pairing:
     code: str
     expires: float
     qr: str
+    device_id: str = ""  # issued device id for durable station-claim tracking
 
 
 def fingerprint(cert_pem: bytes) -> str:
@@ -565,7 +566,7 @@ def issue(device_hint: str = "", role: str | None = None, scope: str | None = No
         {"h": f"{short_hostname()}.local", "p": port, "t": token, "fp": fp, "ip": local_ips()},
         doseq=True,
     )
-    return Pairing(token=token, code=code, expires=expires, qr=f"fkit://pair?{query}")
+    return Pairing(token=token, code=code, expires=expires, qr=f"fkit://pair?{query}", device_id=device_id)
 
 
 def redeem_code(code: str) -> str:
@@ -604,14 +605,15 @@ def redeem_code(code: str) -> str:
         if target is None:
             log.debug("pairing code rejected: device_id=%s reason=device_missing", match["device"])
             raise PairingError("device for this code no longer exists")
-        orig_pending = copy.deepcopy(allp)
-        orig_spent = copy.deepcopy(raw_spent)
-        orig_devs = copy.deepcopy(devs)
+        match_copy = copy.deepcopy(match)
+        orig_target = {k: target.get(k) for k in ("hash", "paired", "claimed", "last_seen")}
+        code_hash = _hash(match["code"])
         pending.remove(match)
         _write("pending.json", pending)
         _write("spent.json", _spent_add(spent, [match["code"]], now))
         token = _new_token()
-        target["hash"] = _hash(token)
+        token_hash = _hash(token)
+        target["hash"] = token_hash
         target["paired"] = target["claimed"] = target["last_seen"] = now
         _write("devices.json", devs)
         kind = device_type(target) or target.get("role") or "phone"
@@ -624,9 +626,38 @@ def redeem_code(code: str) -> str:
         if isinstance(exc, datastore_mode.DatastoreRefused):
             try:
                 with _locked():
-                    _write("pending.json", orig_pending)
-                    _write("spent.json", orig_spent)
-                    _write("devices.json", orig_devs)
+                    _guard_lists("pending.json", "spent.json", "devices.json")
+                    cur_pending = _read("pending.json")
+                    if not any(
+                        isinstance(p, dict)
+                        and p.get("device") == match_copy["device"]
+                        and hmac.compare_digest(str(p.get("code", "")), match_copy["code"])
+                        for p in cur_pending
+                    ):
+                        cur_pending.append(match_copy)
+                        _write("pending.json", cur_pending)
+
+                    cur_spent = _read("spent.json")
+                    removed_spent = False
+                    kept_spent = []
+                    for entry in cur_spent:
+                        if (
+                            not removed_spent
+                            and isinstance(entry, dict)
+                            and hmac.compare_digest(str(entry.get("hash", "")), code_hash)
+                            and entry.get("at") == now
+                        ):
+                            removed_spent = True
+                            continue
+                        kept_spent.append(entry)
+                    if removed_spent:
+                        _write("spent.json", kept_spent)
+
+                    cur_devs = _read("devices.json")
+                    cur_target = next((d for d in cur_devs if d.get("id") == match_copy["device"]), None)
+                    if cur_target is not None and hmac.compare_digest(str(cur_target.get("hash", "")), token_hash):
+                        cur_target.update(orig_target)
+                        _write("devices.json", cur_devs)
             except datastore_mode.DatastoreRefused:
                 pass
         raise
