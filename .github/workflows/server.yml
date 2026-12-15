@@ -38,8 +38,56 @@ concurrency:
 # end is what a required check names: it passes only when all of them did. server/tests/test_testenv_shards.py proves that the
 # shards, the audit job and the rest together run every test file and that this file runs every one of them.
 jobs:
+  # Where each job below runs. The test boxes are the first choice; when they are busy the surplus jobs go to GitHub-hosted runners
+  # (this repository is public, so those are free). It asks the runners API how many test-box runners are idle and lets that many
+  # jobs times SW_CI_LOCAL_JOBS_PER_RUNNER (default 2, so a little queueing on a box is preferred to a slower cloud runner) start
+  # on the boxes, in job order: shards 1-6, audits 1-4, the other suites last. The rest take ubuntu-24.04.
+  #   - A pull request from a fork never touches the boxes: all of its jobs go to the cloud (a public repository's self-hosted
+  #     runners must not run a stranger's code).
+  #   - Listing a repository's runners needs the secret SW_RUNNER_STATUS_TOKEN (a fine-grained token with Administration: read
+  #     on this repository only; GITHUB_TOKEN cannot do it). Without it, or if the API call fails, everything stays on the boxes,
+  #     as before. SW_CI_FORCE_CLOUD=1 (repository variable) sends everything to the cloud, e.g. while the boxes are down.
+  runners:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      shards: ${{ steps.pick.outputs.shards }}
+      audits: ${{ steps.pick.outputs.audits }}
+      other: ${{ steps.pick.outputs.other }}
+    steps:
+      - name: Count the idle test-box runners
+        id: pick
+        env:
+          GH_TOKEN: ${{ secrets.SW_RUNNER_STATUS_TOKEN }}
+          REPO: ${{ github.repository }}
+          IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          FORCE_CLOUD: ${{ vars.SW_CI_FORCE_CLOUD }}
+          PER_RUNNER: ${{ vars.SW_CI_LOCAL_JOBS_PER_RUNNER || '2' }}
+        run: |
+          slots=99      # 99 = every job on the boxes
+          if [ "$IS_FORK" = true ] || [ "$FORCE_CLOUD" = 1 ]; then
+            slots=0
+            echo "everything goes to the cloud (fork pull request or SW_CI_FORCE_CLOUD)"
+          elif [ -z "$GH_TOKEN" ]; then
+            echo "SW_RUNNER_STATUS_TOKEN is not set: every job stays on the test boxes"
+          elif json=$(gh api "repos/$REPO/actions/runners?per_page=100" 2>/dev/null); then
+            idle=$(jq '[.runners[] | select(.status=="online" and .busy==false and ([.labels[].name] | index("testbox-linux")))] | length' <<<"$json")
+            online=$(jq '[.runners[] | select(.status=="online" and ([.labels[].name] | index("testbox-linux")))] | length' <<<"$json")
+            slots=$(( idle * PER_RUNNER ))
+            echo "test-box runners online: $online, idle: $idle -> $slots job(s) on the boxes, the rest in the cloud"
+          else
+            echo "::warning::could not list the runners; every job stays on the test boxes"
+          fi
+          # the first $slots jobs, in the order shards 1-6, audits 1-4, the other suites, start on the boxes
+          shards=$(( slots < 6 ? slots : 6 ))
+          audits=$(( slots - 6 < 0 ? 0 : (slots - 6 < 4 ? slots - 6 : 4) ))
+          other=$(( slots > 10 ? 1 : 0 ))
+          echo "shards=$shards audits=$audits other=$other"
+          { echo "shards=$shards"; echo "audits=$audits"; echo "other=$other"; } >> "$GITHUB_OUTPUT"
+
   server-shard:
-    runs-on: [self-hosted, Linux, X64, testbox-linux]
+    needs: runners
+    runs-on: ${{ matrix.shard <= fromJSON(needs.runners.outputs.shards) && fromJSON('["self-hosted","Linux","X64","testbox-linux"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     strategy:
       # SW_CI_MAX_PARALLEL (repository variable, Settings > Variables) tunes this without a commit; set it to 2 to get the old cap back
@@ -91,7 +139,8 @@ jobs:
           if-no-files-found: ignore
 
   server-audit:
-    runs-on: [self-hosted, Linux, X64, testbox-linux]
+    needs: runners
+    runs-on: ${{ matrix.audit <= fromJSON(needs.runners.outputs.audits) && fromJSON('["self-hosted","Linux","X64","testbox-linux"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     strategy:
       # SW_CI_MAX_PARALLEL (repository variable, Settings > Variables) tunes this without a commit; set it to 2 to get the old cap back
@@ -141,7 +190,8 @@ jobs:
           if-no-files-found: ignore
 
   other-suites:
-    runs-on: [self-hosted, Linux, X64, testbox-linux]
+    needs: runners
+    runs-on: ${{ fromJSON(needs.runners.outputs.other) > 0 && fromJSON('["self-hosted","Linux","X64","testbox-linux"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
@@ -176,9 +226,9 @@ jobs:
 
   # The required check: its name is the one the single job had before the split.
   test:
-    needs: [server-shard, server-audit, other-suites]
+    needs: [runners, server-shard, server-audit, other-suites]
     if: ${{ always() }}
-    runs-on: [self-hosted, Linux, X64, testbox-linux]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Every job passed
