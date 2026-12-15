@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import csv
 import json
 import os
@@ -125,10 +126,16 @@ def test_at02_3_and_14_damaged_record(site, damage, at02_trace):
         else:
             path.write_bytes(raw)
             path.chmod(0)
+    elif damage == "mode":
+        # Recompute the checksum over the unknown mode so the mode check fails independently.
+        unknown = replace(rec, mode="UNKNOWN")
+        path.write_bytes(dm.render(unknown))
+        assert dm.checksum(unknown).encode() in path.read_bytes()
+        with pytest.raises(dm.RecordDamaged, match="unknown mode"):
+            dm.parse(path.read_bytes())
     elif damage != "missing":
         path.write_bytes({
             "checksum": raw.replace(b"<epoch>2<", b"<epoch>3<"),
-            "mode": raw.replace(b"ENTERPRISE_PG", b"UNKNOWN"),
             "version": raw.replace(b'version="1"', b'version="99"'),
             "short": raw[:len(raw) // 2],
         }[damage])

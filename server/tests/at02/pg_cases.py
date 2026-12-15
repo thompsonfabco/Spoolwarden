@@ -60,7 +60,8 @@ def _standby_rows(rig, psql, port):
     ("AT02-4b", "identity_mismatch"),
     ("AT02-4c", "stale_dataset"),
     ("AT02-4d", "stale_dataset"),
-    ("AT02-4f", "stale_dataset"),
+    # Plan deviation: T04 owns the transition to RECOVERY_REQUIRED and subsequent re-binding.
+    pytest.param("AT02-4f", "stale_dataset", id="AT02-4f-bound-stale_dataset-ENTERPRISE_PG-T04-deviation"),
 ])
 def test_wrong_database_before_write(copies, case, reason, tmp_path, monkeypatch):
     rig, results = copies
@@ -88,8 +89,8 @@ def test_wrong_database_before_write(copies, case, reason, tmp_path, monkeypatch
             rows = _standby_rows(rig, psql, target["port"])
             assert before["in_recovery"] is False
             assert before["epoch"] + 1 == record.epoch == results["primary"]["epoch"]
-            # The rig carries the singleton without the full application schema. Check each
-            # process role before it could use the target for a store operation.
+            # The rig lacks the restore table that pool.run_self_check reads before checking
+            # identity. Verify each role here and exercise live readiness on the full schema below.
             cfg = conninfo.load_config()
             roles = {role for pair in conninfo.PROCESS_ROLE_MAP.values() for role in pair if role}
             for role in sorted(roles):
@@ -113,8 +114,8 @@ def test_wrong_database_before_write(copies, case, reason, tmp_path, monkeypatch
             assert response.status_code == 503
             body = json.loads(response.body)
             assert body["reason"] == "stale_dataset" and body["action"] == dm.ACTIONS["stale_dataset"]
-            # This bound record is not eligible for revalidation. The fresh authority
-            # case below additionally exercises the root cutover-row check.
+            # AT02-4f(a): root rejects a bound record before probing the database.
+            # recovery_required is the command refusal reason. The record stays ENTERPRISE_PG.
             with pytest.raises(dm.DatastoreRefused) as blocked:
                 dm.revalidate(roots=[tmp_path])
             assert (blocked.value.mode, blocked.value.reason) == (dm.ENTERPRISE_PG, "recovery_required")
@@ -125,7 +126,9 @@ def test_wrong_database_before_write(copies, case, reason, tmp_path, monkeypatch
 
 
 def test_at02_4f_stale_store_readiness(pg_db, pg_role_conn, tmp_path, monkeypatch):
-    """Exercise the full-schema store and Checks on a separate database one epoch behind."""
+    """Coverage limit: readiness, Checks and the mounted API use a separate full-schema database
+    one epoch behind. The promoted standby above exercises the API error mapper directly.
+    """
     from starlette.testclient import TestClient
     from spoolwarden import api
     from spoolwarden.enterprise import store
@@ -167,9 +170,12 @@ def test_at02_4f_stale_store_readiness(pg_db, pg_role_conn, tmp_path, monkeypatc
 
 
 def test_at02_4f_revalidate(copies, tmp_path, monkeypatch):
-    """Root refuses the cutover row. Successful re-binding is deferred to T04 and remains unproved here."""
-    _, results = copies
+    """AT02-4f(b): fresh root detects cutover_row. Plan deviation: re-binding remains unproved until T04."""
+    rig, results = copies
     target = results["AT02-4f"]
+    psql = rig._find_pg_binary("psql")
+    db_before = rig._inspect_state(psql, target["port"])
+    rows_before = _standby_rows(rig, psql, target["port"])
     with authority(tmp_path, monkeypatch):
         # The writer case above tests the stale bound target. On a fresh authority the
         # root rules see its cutover row and must not bless it by revalidating.
@@ -186,6 +192,8 @@ def test_at02_4f_revalidate(copies, tmp_path, monkeypatch):
         assert path.read_bytes() == before[1] and path.stat().st_ino == before[0].st_ino
         assert path.stat().st_mtime_ns == before[0].st_mtime_ns
         assert dm.read_mode().record == state.record
+        assert rig._inspect_state(psql, target["port"]) == db_before
+        assert _standby_rows(rig, psql, target["port"]) == rows_before
 
 
 def test_at02_4e_current_copy_limit(copies, tmp_path, monkeypatch):

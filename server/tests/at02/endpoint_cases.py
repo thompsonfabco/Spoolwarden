@@ -1,4 +1,10 @@
-"""Linux outage endpoints. Run explicitly on the isolated testbox with the revision 5 rig."""
+"""Linux outage endpoints. Run explicitly on the isolated testbox with the revision 5 rig.
+
+Hub, web and inventory listeners run in uvicorn threads in the test process. The trace covers
+that process and its descendants, including helper and CLI subprocesses. It cannot establish
+coverage of installed systemd units, setup@ jobs, station or NFC services. Installed-service
+checks require the separate guest lifecycle cases.
+"""
 from __future__ import annotations
 
 import json
@@ -257,13 +263,16 @@ def test_outage_endpoints(unavailable_pg, surface, tmp_path, monkeypatch, at02_t
             elif surface == "helper":
                 _helper_check()
             else:
-                _, readiness = _root_cli("status")
-                assert "RECOVERY_REQUIRED" in readiness or any(
-                    any(key in line.lower() for key in ("database", "postgres", "enterprise"))
-                    and any(word in line.lower() for word in
-                            ("unavailable", "cannot", "not configured", "not reachable", "not found",
-                             "not answering", "unreachable", "missing", "down", "refused"))
-                    for line in readiness.splitlines()), readiness
+                rc, readiness = _root_cli("--json", "status")
+                assert rc == 1, readiness
+                result = json.loads(readiness)
+                assert "rows" in result, result
+                mode, = (row for row in result["rows"] if row["key"] == "hub.datastore-mode")
+                database, = (row for row in result["rows"] if row["key"] == "hub.enterprise-db")
+                generation = dm.read_mode().record.generation
+                assert mode["state"] == "ok" and mode["text"] == f"database mode: ENTERPRISE_PG (generation {generation})"
+                assert database["state"] == "fail" and database["text"].startswith("Enterprise database unreachable since ")
+                assert database["fix"] == "Check the database service: sudo spoolwarden enterprise db status"
 
 
 def _lose_settings(fault):
