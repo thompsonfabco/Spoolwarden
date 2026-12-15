@@ -245,6 +245,43 @@ def test_health_refusal_before_contact_and_after_health_reply(hub, monkeypatch, 
         assert str(path) not in repr(result) and "fixture-value" not in repr(result)
 
 
+@posix_only
+@pytest.mark.parametrize("point", ["pin_get", "pin_set", "after_fingerprint", "auth_token"])
+def test_reader_probe_returns_refusals_during_tls_and_auth(hub, monkeypatch, point):
+    cfg = {"local_intake": {"url": "https://reader.invalid"}}
+    pins = local_reader.station_client._pins_path()
+    token = local_reader.write_token("fixture-value")
+    monkeypatch.setattr(local_reader, "_request", lambda *a, **kw: pytest.fail("unexpected health request"))
+
+    def fingerprint(*args):
+        assert point in ("pin_set", "after_fingerprint")
+        _seal(pins if point == "pin_set" else token)
+        return "ab" * 32
+
+    monkeypatch.setattr(local_reader.station_client, "peer_fingerprint", fingerprint)
+    if point == "auth_token":
+        read_token = local_reader._token
+
+        def late_token():
+            _seal(token)
+            return read_token()
+
+        monkeypatch.setattr(local_reader, "_token", late_token)
+        monkeypatch.setattr(local_reader, "_request", lambda *a, **kw: {
+            "api_version": "1.4", "auth_required": True, "status": "ok"})
+        result = local_reader.health(cfg)
+    else:
+        if point == "pin_get":
+            _seal(pins)
+        result = local_reader.test(cfg)
+        assert result["https"] and result["pin"] is None
+        assert not pins.exists()
+    assert result["ok"] is False and result["code"] == dm.REFUSAL_CODE
+    assert result["reason"] == "sealed_source" and result["action"] == dm.ACTIONS["sealed_source"]
+    assert result["action"] in result["error"]
+    assert str(hub.parent) not in repr(result) and "fixture-value" not in repr(result)
+
+
 @pytest.mark.parametrize("auth", [False, True])
 @pytest.mark.parametrize("seal_on_wait", [False, True])
 def test_reader_busy_retry_rechecks_token(hub, monkeypatch, caplog, auth, seal_on_wait):

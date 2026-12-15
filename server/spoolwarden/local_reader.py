@@ -537,10 +537,10 @@ def test(cfg: dict, timeout: float = HEALTH_TIMEOUT, trust: bool = False) -> dic
     if u.scheme == "https" and u.hostname:
         try:
             datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+            key = _origin(url)
+            known = station_client.pin_get(PIN_KIND, key)
         except datastore_mode.DatastoreRefused as exc:
             return {**_refused_health(url, exc), **out}
-        key = _origin(url)
-        known = station_client.pin_get(PIN_KIND, key)
         try:
             seen = station_client.peer_fingerprint(u.hostname, u.port or 443, CONNECT_TIMEOUT)
         except OSError as e:
@@ -549,11 +549,11 @@ def test(cfg: dict, timeout: float = HEALTH_TIMEOUT, trust: bool = False) -> dic
         if seen:
             try:
                 datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+                out["fp"] = seen
+                if known is None or (known != seen and trust):
+                    station_client.pin_set(PIN_KIND, key, seen)
             except datastore_mode.DatastoreRefused as exc:
                 return {**_refused_health(url, exc), **out}
-            out["fp"] = seen
-            if known is None or (known != seen and trust):
-                station_client.pin_set(PIN_KIND, key, seen)
             out["pin"] = "new" if known is None else "same" if known == seen else "replaced" if trust else "changed"
             if out["pin"] == "changed":
                 log.warning("local reader TLS pin changed at %s (trust=%s)", u.netloc, trust)
