@@ -540,6 +540,16 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         return
 
     if not on:
+        from .. import datastore_mode
+
+        # A plan can outlive the mode it was prepared in. Recheck under the transition lock.
+        current = datastore_mode.read_mode(_under(ex.root, str(datastore_mode.record_path())))
+        if current.mode == datastore_mode.ENTERPRISE_PG:
+            print("Warning: PostgreSQL remains the active database. Use the uninstall flow to turn Enterprise off "
+                  "after the move to PostgreSQL.")
+            return
+        if modules.enterprise_disable_blocked(current):
+            raise current.refusal()
         # only the apply that turns Enterprise off carries the events: a later apply with the module still off
         # connects to nothing and leaves the file store's chain head as it is
         was_on = enterprise_was_on(ex.root)
@@ -863,9 +873,11 @@ def datastore_mode_windows() -> bool:
 def _apply_lock(ex: _Exec, actions: list[Action]):
     """`modules apply` holds the transition lock for the whole run (A12-12): handed down by a named root parent
     (install.sh, the updater), or taken without waiting; refused while a migration has the installation. Only a
-    real run of a plan with the record Action takes it (not a dry run, not Windows)."""
+    real run with the record Action or a standalone database shutdown takes it (not a dry run, not Windows)."""
     from .. import datastore_mode
-    if ex.dry or datastore_mode.windows() or not any(a.kind == "datastore_record" for a in actions):
+    if ex.dry or datastore_mode.windows() or not any(
+            a.kind == "datastore_record" or (a.kind == "enterprise_db" and a.arg in ("off", False))
+            for a in actions):
         return None
     try:
         return datastore_mode.apply_transition_lock(_under(ex.root, str(datastore_mode.record_path())))
@@ -877,6 +889,8 @@ def _apply_lock(ex: _Exec, actions: list[Action]):
 
 
 def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | None) -> None:
+    from .. import datastore_mode
+
     i = 0
     while i < len(actions):
         a = actions[i]
@@ -897,6 +911,9 @@ def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | Non
             continue
         try:
             _step(ex, a)
+        except datastore_mode.DatastoreRefused as e:
+            fields = datastore_mode.refusal_fields(e)
+            _fail(a, ApplyError(f"{fields['message']} ({e.reason}). {e.action}"))
         except (subprocess.CalledProcessError, OSError, ApplyError) as e:
             _fail(a, e)
         i += 1
