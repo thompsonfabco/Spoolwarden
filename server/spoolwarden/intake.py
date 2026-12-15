@@ -33,7 +33,7 @@ import logging
 import time
 from pathlib import Path
 
-from . import config, demo, library, local_reader, locks, modules, read_confidence, tagsources
+from . import config, datastore_mode, demo, library, local_reader, locks, modules, read_confidence, tagsources
 from .envnames import env_for_old
 from .inventory_client import InventoryClient
 from .inventory_port import inventory_provider
@@ -175,8 +175,15 @@ def _old_stamps(rows: list) -> bytes:
     return json.dumps([e if "ticket" in e else e["t"] for e in rows]).encode("utf-8")
 
 
+def _guard_stamps(path: Path) -> None:
+    """The XML counter and its rollback mirror are one store."""
+    datastore_mode.guard_store("S10", statexml.xml_path(path))
+    datastore_mode.guard_store("S10", path)
+
+
 def _read_stamps(path: Path):
     """What reads.xml holds (reads.json, a JSON list, is moved to it on the way), or None."""
+    _guard_stamps(path)
     return statexml.read_list(Path(path), mode=0o644, state_owned=True)
 
 
@@ -210,12 +217,14 @@ class ReadCap:
     def _save(self, stamps: list[dict]) -> None:
         """Written as reads.xml (atomic, 0644, the state's owner), so a crash never resets the cap. The kit's own file:
         the web unit takes its reads through the kit API (/api/intake/cap/take)."""
+        _guard_stamps(self.path)
         statexml.write_list(self.path, [{k: e[k] for k in ("t", "ticket", "device") if k in e} for e in stamps],
                             0o644, state_owned=True, old_format=_old_stamps)
 
     def take(self, device: str | None = None) -> str:
         """Use one read; returns the ticket that may give it back (`refund`)."""
         demo.stop()                     # no read is made in the demo: none is counted in the real cap file
+        _guard_stamps(self.path)
         with self._lock:
             now = time.time()
             stamps = self._load(now)
@@ -232,6 +241,7 @@ class ReadCap:
         demo.stop()
         if not isinstance(ticket, str) or not ticket:
             raise RefundRefused("a refund needs the ticket its take returned")
+        _guard_stamps(self.path)
         with self._lock:
             stamps = self._load(time.time())
             h = _hash(ticket)
@@ -248,6 +258,8 @@ def refund_quietly(cap, ticket, device=None) -> None:
     """A refund on a failure path: logged when refused, never hiding the error being handled."""
     try:
         cap.refund(ticket, device)
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception as e:  # noqa: BLE001 - best effort; the original error is the one to report
         log.warning("cap refund failed: %s", e)
 
@@ -261,6 +273,7 @@ def load_orders(cfg: dict) -> list[dict] | None:
     if not path or "orders" not in modules.enabled(cfg):
         return None
     try:
+        datastore_mode.guard_store("S12", path)
         items = json.loads(Path(path).read_text(encoding="utf-8"))["items"]
     except (OSError, ValueError, KeyError, TypeError):
         log.warning("orders: %s could not be read", path)
@@ -314,8 +327,15 @@ def _failed_dir() -> Path:
     return Path(failed) if failed else config.paths().state / "failed"
 
 
+def _guard_failed(folder: Path) -> Path:
+    datastore_mode.guard_store("S13", folder.parent)
+    datastore_mode.guard_store("S13", folder)
+    return folder
+
+
 def _write_new(path: Path, data: bytes) -> None:
     """Write a file, never through a link someone planted at `path`."""
+    _guard_failed(path.parent)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)
@@ -323,13 +343,14 @@ def _write_new(path: Path, data: bytes) -> None:
 
 def _sweep_failed() -> None:
     root = _failed_dir()
+    datastore_mode.guard_store("S13", root)
     if not root.is_dir():
         return
     cutoff = time.time() - KEEP_FAILED_SECONDS
     for d in root.iterdir():
         try:
             if d.is_dir() and d.stat().st_mtime < cutoff:
-                shutil.rmtree(d, ignore_errors=True)
+                shutil.rmtree(_guard_failed(d), ignore_errors=True)
         except OSError:
             pass
 
@@ -342,7 +363,7 @@ def _kept_meta(d: Path) -> dict:
     damaged note never stops the retry, which then runs without the hint)."""
     for name in (META, OLD_META):
         try:
-            raw = (d / name).read_bytes()
+            raw = (_guard_failed(d) / name).read_bytes()
         except OSError:
             continue
         try:
@@ -356,7 +377,7 @@ def _kept_meta(d: Path) -> dict:
 
 
 def _keep(read_id: str, images: list[bytes], hint: str, tag_uid: str | None) -> None:
-    d = _failed_dir() / read_id
+    d = _guard_failed(_failed_dir() / read_id)
     d.mkdir(parents=True, exist_ok=True)
     for i, data in enumerate(images):
         _write_new(d / f"photo{i}.jpg", data)
@@ -366,7 +387,7 @@ def _keep(read_id: str, images: list[bytes], hint: str, tag_uid: str | None) -> 
 
 
 def _forget(read_id: str) -> None:
-    shutil.rmtree(_failed_dir() / read_id, ignore_errors=True)
+    shutil.rmtree(_guard_failed(_failed_dir() / read_id), ignore_errors=True)
 
 
 # ---------- the readers: Claude (cloud) and the local reader (local_reader.py) ----------
@@ -645,6 +666,8 @@ def _add_lines(items: list[dict], by_id: dict) -> None:
                               store=store, lines=ls)
             it.update(line=p["line"], bambu_parent=p["bambu_parent"], parent_source=p["parent_source"],
                       line_exists=p["exists"])
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception as e:  # noqa: BLE001 - the label read itself succeeded
         log.warning("label read: no line proposal (%s: %s)", e.__class__.__name__, e)
         for it in items:
@@ -665,6 +688,8 @@ def _fallback_line(it: dict, lib) -> str:
         return ""
     try:
         product = lines.product_of(_as_filament(it), lib)
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001 - same reason as the proposal failing
         return ""
     return "" if product == (it.get("name") or "").strip() else product
@@ -681,8 +706,13 @@ def read_labels(sm: InventoryClient, images: list[bytes], hint: str, tag_uid: st
     tag when it is fresh and unknown (`tagsources.fresh_unknown_tag`); `tag_uid` (from the app) wins over it.
     `readers` / `charge`: as `_call` (the reader order, and the daily cap taken only for a cloud read)."""
     demo.stop()                          # before anything is swept or kept under state/failed
-    _sweep_failed()
     rid = read_id or secrets.token_hex(6)
+    _guard_failed(_failed_dir() / rid)
+    if stash:
+        from . import intake_history
+        if intake_history.keep():
+            intake_history._guard_pending(intake_history._pending(rid))
+    _sweep_failed()
     try:
         out = _call(sm, images, hint, tag_uid, client, orders=orders, station_state=station_state,
                     fresh_tag=fresh_tag, readers=readers, charge=charge)
@@ -691,11 +721,10 @@ def read_labels(sm: InventoryClient, images: list[bytes], hint: str, tag_uid: st
         _keep(rid, images, hint, tag_uid or (fresh_tag or {}).get("nfc_id"))
         e.read_id = rid
         raise
-    _forget(rid)
     out["read_id"] = rid
     if stash:
-        from . import intake_history
         intake_history.stash_read(rid, images, out, hint, tag_uid or (fresh_tag or {}).get("nfc_id"))
+    _forget(rid)
     return out
 
 
@@ -703,8 +732,9 @@ def is_kept(read_id: str) -> bool:
     """True when a failed read's photos are still kept (expired reads are swept first)."""
     if not isinstance(read_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", read_id):
         return False
+    d = _guard_failed(_failed_dir() / read_id)
     _sweep_failed()
-    return (_failed_dir() / read_id).is_dir()
+    return _guard_failed(d).is_dir()
 
 
 def retry(read_id: str, sm: InventoryClient, client=None, *, orders: list[dict] | None = None, charge=None) -> dict:
@@ -712,8 +742,11 @@ def retry(read_id: str, sm: InventoryClient, client=None, *, orders: list[dict] 
     demo.stop()
     if not is_kept(read_id):
         raise ReadError("not_found", "those photos are no longer kept (24 h); send them again")
-    d = _failed_dir() / read_id
-    images = [p.read_bytes() for p in sorted(d.glob("photo*.jpg"), key=lambda p: int(p.stem[5:]))]
+    d = _guard_failed(_failed_dir() / read_id)
+    images = []
+    for p in sorted(d.glob("photo*.jpg"), key=lambda p: int(p.stem[5:])):
+        _guard_failed(d)
+        images.append(p.read_bytes())
     meta = _kept_meta(d)
     return read_labels(sm, images, meta.get("hint") or "", meta.get("tag_uid"), client=client, read_id=read_id,
                        orders=orders, charge=charge)
