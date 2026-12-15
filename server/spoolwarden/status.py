@@ -803,7 +803,11 @@ def _local_reader_rows(cfg: dict | None = None) -> Iterator[Row]:
     yield Row(INFO, "label reading: " + (", then ".join(names[r] for r in order) if order else "off"),
               key="label-reader.order")
     from . import cli, share_corrections
-    sc_st = share_corrections.state(cfg, h)
+    try:
+        sc_st = share_corrections.state(cfg, h)
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "label-reader.share-corrections")
+        return
     sc_count = sc_st.get("count") or 0
     if sc_st.get("saved"):
         yield Row(INFO, output.fill(cli._cli_text("cli_status_share_corrections_on"), count=sc_count),

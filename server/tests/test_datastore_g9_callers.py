@@ -10,6 +10,7 @@ from starlette.testclient import TestClient
 
 from spoolwarden import cli, config, datastore_mode as dm, hub_view, modules, output, reader_api, reader_config, status
 from spoolwarden.cli import config_menu, context
+from test_setup_page import env  # noqa: F401
 
 
 @pytest.fixture
@@ -115,8 +116,231 @@ def test_reader_checks_report_safe_failure(settings, monkeypatch, code):
 def test_hub_keeps_overview_and_explains_missing_reader_data(settings, monkeypatch, code, group):
     monkeypatch.setattr(hub_view, "checks", lambda *args: [])
     _refuse(monkeypatch, code)
-    view = hub_view.build(settings, paired=[])
+    from spoolwarden import intake
+    monkeypatch.setattr(intake, "reader_order", lambda cfg: ["local"])
+    view = hub_view.build(settings, paired=[{"id": "42", "kind": "station", "name": "Bench"}])
+    assert view["devices"][0]["name"] == "Bench"
+    assert view["reader"]["engine"] == "local"
+    if code == "S08":
+        assert view["reader"]["key_set"] is False
     assert view["name"] == "Workshop"
     assert any(row["group"] == group and row["state"] == "look" and "sealed_source" in row["text"]
                and row["fix"] == dm.ACTIONS["sealed_source"] for row in view["checks"])
     assert "reader-secret" not in json.dumps(view)
+
+
+@pytest.mark.parametrize("code,name", [("S08", "anthropic_key"), ("S09", "local_intake_token")])
+def test_setup_presence_is_optional_only_for_display(settings, monkeypatch, code, name):
+    from spoolwarden.setup_page import shell_html
+
+    (config.paths().etc / name).write_text("reader-secret")
+    _refuse(monkeypatch, code)
+    assert shell_html._present(name) is False
+    with pytest.raises(dm.DatastoreRefused):
+        shell_html._present(name, strict=True)
+
+
+@pytest.mark.parametrize("code", ["C17", "S08", "S09", "restricted"])
+def test_setup_reader_refusal_does_not_block_settings(env, monkeypatch, code):
+    from test_setup_page import Helper, client, make
+    from spoolwarden.setup_page import app as setup
+
+    cfg = config.load()
+    cfg["modules"]["ai_intake"] = False
+    config.save(cfg)
+    page = client(make(env, Helper()))
+    if code == "restricted":
+        monkeypatch.setattr(setup, "enterprise_restricted", lambda *args: True)
+        monkeypatch.setattr(setup, "_present", lambda *a, **k: pytest.fail("restricted secret access"))
+    else:
+        _refuse(monkeypatch, code)
+    response = page.get("/setup/api/state")
+    assert response.status_code == 200
+    body = response.json()
+    assert "reader-secret" not in response.text
+    if code == "C17":
+        assert body["readers"]["list"] == []
+        assert "sealed_source" in body["readers"]["error"]
+    elif code == "restricted":
+        assert body["enterprise"]["restricted"]
+    elif code == "S08":
+        assert body["anthropic"]["set"] is False
+        preview = page.get("/setup/api/modules/preview?name=ai_intake")
+        assert preview.status_code == 200
+        assert any("sealed_source" in note for note in preview.json()["notes"])
+        assert "reader-secret" not in preview.text
+    else:
+        assert body["local_intake_token"]["set"] is False
+
+
+@pytest.mark.parametrize("code", ["C17", "C18"])
+def test_outdated_devices_does_not_count_refused_store_as_zero(settings, monkeypatch, code):
+    _refuse(monkeypatch, code)
+    with pytest.raises(dm.DatastoreRefused) as exc:
+        status._outdated_devices()
+    assert exc.value.reason == "sealed_source"
+
+
+def test_revoke_rechecks_after_confirmation(settings, monkeypatch):
+    from spoolwarden import reader_tokens
+    from spoolwarden.cli import cmd_reader
+
+    store = SimpleNamespace(list=lambda: [{"id": "1", "name": "Bench"}],
+                            revoke=lambda tid: pytest.fail("unguarded revoke"))
+    monkeypatch.setattr(reader_tokens, "TokenStore", lambda: store)
+    monkeypatch.setattr(context, "_is_root", lambda: True)
+    monkeypatch.setattr(context, "_confirm", lambda *a, **k: _refuse(monkeypatch, "C17"))
+    with pytest.raises(dm.DatastoreRefused):
+        cmd_reader.cmd_reader("revoke", ref="1")
+
+
+def test_usb_rechecks_before_issuing_token(settings, monkeypatch):
+    from spoolwarden import reader_tokens
+    from spoolwarden.cli import reader_usb
+
+    args = SimpleNamespace(ssid="lab", buzzer="high", name="Bench")
+    rs = SimpleNamespace(secrets_h=lambda *a, **k: "")
+    monkeypatch.setattr(reader_usb, "_wifi_password", lambda *a: "wifi")
+    monkeypatch.setattr(reader_usb, "_confirm_usb_flash", lambda *a: _refuse(monkeypatch, "C17"))
+    monkeypatch.setattr(reader_tokens, "TokenStore", lambda: pytest.fail("token access"))
+    with pytest.raises(dm.DatastoreRefused):
+        reader_usb._finish_usb_flash(args, rs, None, reader_tokens, None, None, None, None,
+                                     "port", "base", "home", None, None, None, True)
+
+
+@pytest.fixture
+def local_settings(settings):
+    settings["modules"]["local_intake"] = True
+    config.save(settings)
+    return config.load()
+
+
+def test_correction_commands_and_menu_check_before_contact(local_settings, monkeypatch):
+    from spoolwarden.cli import cmd_intake, intake_corrections
+
+    _refuse(monkeypatch, "S09")
+    with pytest.raises(dm.DatastoreRefused):
+        intake_corrections.cmd_local_intake_corrections_list()
+    with pytest.raises(dm.DatastoreRefused):
+        cmd_intake.cmd_local_intake_share(status=True)
+    menu = config_menu._ConfigMenu(local_settings, SimpleNamespace())
+    text, warning = menu.summary("reader")
+    assert warning and "sealed_source" in text and dm.ACTIONS["sealed_source"] in text
+    assert "reader-secret" not in text
+
+
+@pytest.mark.parametrize("point", ["preflight", "state", "delete_waiting", "apply"])
+def test_share_change_refusal_keeps_staging_and_rolls_back(settings, monkeypatch, point):
+    from contextlib import nullcontext
+    from spoolwarden import share_corrections as sc
+
+    settings["modules"]["local_intake"] = False
+    config.save(settings)
+    errors = []
+    menu = config_menu._ConfigMenu(config.load(), SimpleNamespace(error=errors.append, suspended=nullcontext))
+    proposal = {"name": "Changed", "share_corrections": False}
+    menu.staged.update(proposal)
+    menu._delete_waiting = point == "delete_waiting"
+
+    def refused(*args, **kwargs):
+        assert config.load()["server_name"] == "Changed"
+        raise dm.DatastoreRefused("sealed_source", "/private/reader-secret")
+
+    monkeypatch.setattr(sc, "state", lambda cfg: {"count": 0})
+    if point == "preflight":
+        _refuse(monkeypatch, "S09")
+        monkeypatch.setattr(config, "save", lambda cfg: pytest.fail("premature save"))
+    else:
+        monkeypatch.setattr(sc, point, refused)
+    menu.save()
+    assert config.load()["server_name"] == "Workshop"
+    assert menu.staged == proposal and menu.rc == output.FAILED
+    assert len(errors) == 1 and "sealed_source" in errors[0] and "reader-secret" not in errors[0]
+
+
+def test_health_refusal_is_not_an_outage(local_settings, monkeypatch):
+    from spoolwarden import local_reader, reader_corrections, share_corrections as sc
+
+    monkeypatch.setattr(sc.lii, "installed", lambda: True)
+    fields = dm.refusal_fields(dm.DatastoreRefused("sealed_source", "/private/reader-secret"))
+    monkeypatch.setattr(local_reader, "health", lambda cfg: {"ok": False, "api_version": None, **fields})
+    for read in (reader_corrections._ready, sc.state, sc.actual_opt_in, sc.apply):
+        with pytest.raises(dm.DatastoreRefused) as exc:
+            read(local_settings)
+        assert exc.value.reason == "sealed_source" and exc.value.action == fields["action"]
+
+
+def test_feedback_refusal_after_health_is_a_failed_check(local_settings, monkeypatch):
+    from spoolwarden import local_reader, share_corrections as sc
+
+    def refused(cfg):
+        raise dm.DatastoreRefused("sealed_source", "/private/reader-secret")
+
+    monkeypatch.setattr(sc.lii, "installed", lambda: True)
+    monkeypatch.setattr(local_reader, "health", lambda cfg: {
+        "ok": True, "url": "http://localhost", "version": "1", "api_version": 1, "tiers": {},
+        "degraded": False, "last_read_at": None, "capabilities": {"feedback": True},
+    })
+    monkeypatch.setattr(local_reader, "feedback_list", refused)
+    row = next(r for r in status.local_reader_rows(local_settings) if r.key == "label-reader.share-corrections")
+    assert row.state == status.FAIL and "sealed_source" in row.text
+    assert row.fix == dm.ACTIONS["sealed_source"] and "reader-secret" not in row.text
+
+
+def test_direct_share_off_checks_token_even_when_feature_disabled(settings, monkeypatch):
+    from spoolwarden.cli import cmd_intake
+
+    settings["modules"]["local_intake"] = False
+    config.save(settings)
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(config, "save", lambda cfg: pytest.fail("saved before preflight"))
+    _refuse(monkeypatch, "S09")
+    with pytest.raises(dm.DatastoreRefused):
+        cmd_intake.cmd_local_intake_share("off")
+
+
+@pytest.mark.parametrize("point", ["health", "wait", "menu_wait"])
+def test_share_refusal_rolls_back_only_before_reader_changed(local_settings, monkeypatch, point):
+    from contextlib import nullcontext
+    from spoolwarden import local_reader, share_corrections as sc
+    from spoolwarden.cli import cmd_intake
+
+    commands, errors, replies = [], [], []
+    refused = {"ok": False, **dm.refusal_fields(dm.DatastoreRefused("sealed_source", "/private/reader-secret"))}
+
+    def health(cfg):
+        assert sc.saved(config.load())
+        return refused if point == "health" else {"ok": True, "capabilities": {"feedback": True, "opt_in": False}}
+
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(sc.lii, "installed", lambda: True)
+    monkeypatch.setattr(local_reader, "health", health)
+    monkeypatch.setattr(sc, "config_command", lambda want: ["configure", want])
+    monkeypatch.setattr(sc, "restart_command", lambda: ["restart"])
+    monkeypatch.setattr(sc, "default_run", lambda cmd, log: commands.append(cmd) or 0)
+    monkeypatch.setattr(sc.lii, "wait_healthy", lambda cfg: refused)
+    monkeypatch.setattr(output, "emit", replies.append)
+    if point == "menu_wait":
+        menu = config_menu._ConfigMenu(local_settings, SimpleNamespace(error=errors.append, suspended=nullcontext,
+                                                                       say=lambda message: None))
+        menu.staged["share_corrections"] = True
+        menu.save()
+        assert menu.rc == output.FAILED
+        assert errors and "reader was set" in errors[0].lower() and "reader-secret" not in errors[0]
+    else:
+        assert cmd_intake.cmd_local_intake_share("on") == output.FAILED
+        result = replies[-1]
+        _safe_error(result)
+        assert result["ok"] is False and result["fix"] == refused["action"]
+        assert bool(result.get("changed")) == (point == "wait")
+    assert commands == ([] if point == "health" else [["configure", True], ["restart"]])
+    assert sc.saved(config.load()) == (point != "health")
+
+
+def test_wait_healthy_returns_refusal_without_sleep(local_settings, monkeypatch):
+    from spoolwarden import local_intake_install, local_reader
+
+    refused = {"ok": False, **dm.refusal_fields(dm.DatastoreRefused("sealed_source", "/private/reader-secret"))}
+    monkeypatch.setattr(local_reader, "health", lambda cfg: refused)
+    result = local_intake_install.wait_healthy(local_settings, seconds=30, sleep=lambda _: pytest.fail("retry"))
+    _safe_error(result)

@@ -84,6 +84,10 @@ class _ConfigSaveMixin:
                     output.out(output.fill(_cli_text(key), count=waiting_n))
             try:
                 sc.apply(new, say=output.out)
+            except sc.AppliedButUnverified as exc:
+                fields = datastore_mode.refusal_fields(exc)
+                self.ui.error(f"The reader was set, but verification failed. {fields['message']} ({exc.reason}). {exc.action}")
+                self.rc = self.rc or output.FAILED
             except sc.ShareError as e:
                 self.ui.error(str(e))
 
@@ -116,8 +120,9 @@ class _ConfigSaveMixin:
             if "apikey" in self.staged:
                 datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
             if "share_corrections" in self.staged:
-                from .intake_corrections import _guard_corrections
-                _guard_corrections(new)
+                # Switching sharing off can still contact an installed reader after its feature was disabled.
+                from .. import local_reader
+                datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
         except datastore_mode.DatastoreRefused as exc:
             self._secret_refused(exc, [])
             return
@@ -141,6 +146,13 @@ class _ConfigSaveMixin:
             kept = f" ({', '.join(_ITEMS[i].label for i in done)} had already been written)" if done else ""
             self.ui.error(f"not everything was saved: {str(e).rstrip('.')}. The settings are as before{kept}. Your changes are still here.")
             return
+        if "share_corrections" in self.staged:
+            try:
+                self._apply_share_corrections_change(new, bool(self.staged["share_corrections"]), self._delete_waiting)
+            except datastore_mode.DatastoreRefused as exc:
+                config.save(now)
+                self._secret_refused(exc, done)
+                return
         if "printer_edits" in self.staged:
             from ..helper import ops_storage
             from ..helper.protocol import Refused
@@ -149,12 +161,8 @@ class _ConfigSaveMixin:
             except Refused as e:
                 self.ui.error(str(e))
                 self.rc = self.rc or output.FAILED
-        share_changed = "share_corrections" in self.staged
-        share_want, share_delete = bool(self.staged.get("share_corrections")), self._delete_waiting
         self.cfg, self.staged, self._delete_waiting = new, {}, False
         self.ui.say(f"Saved {_changes_word(len(saved))}: {', '.join(saved)}.")
-        if share_changed:
-            self._apply_share_corrections_change(new, share_want, share_delete)
         if renamed:
             self.ui.say(renamed)
         if applies or restarts:

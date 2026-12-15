@@ -12,7 +12,7 @@ corrections send`, only asks the reader to do it: the Hub names no address and m
     package(cfg)          the zip the reader would send, exactly (bytes) and the name to save it as
     send(cfg)             asks the reader to send what waits; {ok, sent}
 
-Every failure is a CorrectionsError(status, code, text): the text is the Hub's words (shown as they are), the codes are
+Store refusals propagate as DatastoreRefused. Other failures use CorrectionsError(status, code, text): the text is the Hub's words (shown as they are), the codes are
 no_reader | no_feedback | unreachable | unauthorized | feedback_disabled | empty | not_found | too_large |
 upload_failed | conflict | reader_error."""
 from __future__ import annotations
@@ -57,7 +57,9 @@ def _ready(cfg: dict) -> dict:
         raise CorrectionsError(409, demo.NOT_IN_DEMO_CODE, demo.NOT_IN_DEMO)
     if "local_intake" not in modules.enabled(cfg):
         raise CorrectionsError(409, "no_reader", NO_READER)
+    from .share_corrections import check_health_refusal
     h = local_reader.health(cfg)
+    check_health_refusal(h)
     if h["api_version"] is None:
         raise CorrectionsError(503, "unreachable", UNREACHABLE)
     if not h["capabilities"]["feedback"]:

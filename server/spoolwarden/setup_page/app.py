@@ -89,6 +89,12 @@ _SUMMARY_READ_PERMISSIONS = {  # Minimum read permissions for live values in the
 }
 
 
+def _reader_warning(exc: datastore_mode.DatastoreRefused) -> str:
+    """Keep the page usable without exposing a path from the refusal detail."""
+    fields = datastore_mode.refusal_fields(exc)
+    return f"{fields['message']} ({fields['reason']}). {fields['action']}"
+
+
 def _auth_on(cfg: dict) -> bool:
     """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request (plan 4.6:
     ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED, and LEGACY_SPLIT with the settings lost; addendum 3.1, 3.2 B, G)."""
@@ -991,6 +997,8 @@ class SetupPage:
             if not rbac_filter or rbac.allows(role_id, "devices.readers", rbac.RO):
                 try:
                     readers, readers_error = reader_tokens.TokenStore().list(), None
+                except datastore_mode.DatastoreRefused as exc:
+                    readers, readers_error = [], _reader_warning(exc)
                 except reader_tokens.TokenFileError as e:
                     readers, readers_error = [], str(e)
             else:
@@ -1044,7 +1052,7 @@ class SetupPage:
             "passphrase": {"set": settings_visible and _present(cli.WEB_PASSPHRASE), "web": "web" in on},
             "reader_install_pending": getting_started.reader_install_pending(cfg),
             "history": self.history,
-            "local_intake_token": {"set": _present("local_intake_token"), "on": "local_intake" in on},
+            "local_intake_token": {"set": settings_visible and _present("local_intake_token"), "on": "local_intake" in on},
             "printers": {
                 "on": bool(self.families),
                 "bambu": "bambu" in self.families,
@@ -1121,9 +1129,13 @@ class SetupPage:
                 "code": "server_module",
             }
         chosen, notes = modules.toggle(on, name)
-        if "ai_intake" in chosen - on and not _present("anthropic_key"):   # RTA-X0224: warned, not refused
-            notes = [*notes, "No Anthropic API key is set: Cloud reads no labels until you set one in Settings, "
-                             "Label Reader."]
+        if "ai_intake" in chosen - on:   # RTA-X0224: warned, not refused
+            try:
+                if not _present("anthropic_key", strict=True):
+                    notes = [*notes, "No Anthropic API key is set: Cloud reads no labels until you set one in Settings, "
+                                     "Label Reader."]
+            except datastore_mode.DatastoreRefused as exc:
+                notes = [*notes, _reader_warning(exc)]
         conflict = hubport.remote_conflict(cfg) if name == "remote" and name in chosen else None
         if conflict:
             return {"name": name, "on": False, "notes": [], "after": sorted(on), "needs": [], "refused": conflict, "code": "remote_443"}
@@ -1153,7 +1165,7 @@ class SetupPage:
         return {"ok": True}
 
     async def key_set(self, request: Request, body: dict):
-        had = _present("anthropic_key")
+        had = _present("anthropic_key", strict=True)
         await self._helper({"op": "key_set", "code": body.get("code", ""), "key": body.get("key")})
         self.audit(request, "anthropic key replaced" if had else "anthropic key set")
         return {"ok": True, "set": True}
@@ -1332,7 +1344,7 @@ class SetupPage:
         return {"ok": True, "set": True}
 
     async def local_intake_token(self, request: Request, body: dict):
-        had = _present("local_intake_token")
+        had = _present("local_intake_token", strict=True)
         await self._helper({"op": "local_intake_token_set", "code": body.get("code", ""), "token": body.get("token")})
         self.audit(request, "local reader token replaced" if had else "local reader token set")
         return {"ok": True, "set": True}

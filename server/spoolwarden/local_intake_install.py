@@ -36,7 +36,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
-from . import local_reader, output, release
+from . import datastore_mode, local_reader, output, release
 from .envnames import env_for_old
 from .profiles import statexml
 
@@ -700,13 +700,13 @@ def _prune(keep: set) -> None:
 
 
 def wait_healthy(cfg: dict, seconds: float | None = None, sleep: Callable[[float], None] = time.sleep) -> dict:
-    """The reader's health, asked until it is usable or `seconds` have passed."""
+    """The reader's health, asked until usable, refused by the datastore or out of time."""
     if seconds is None:
         seconds = HEALTH_WAIT_GPU if local_reader.settings(cfg)["tier"] == "gpu" else HEALTH_WAIT
     end = time.monotonic() + seconds
     while True:
         h = local_reader.health(cfg)
-        if h["ok"] or time.monotonic() >= end:
+        if h["ok"] or h.get("code") == datastore_mode.REFUSAL_CODE or time.monotonic() >= end:
             return h
         sleep(3)
 

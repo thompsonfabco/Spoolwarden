@@ -5,6 +5,7 @@ from spoolwarden.inventory_backends import configured_client
 
 import argparse
 import contextlib
+import copy
 import sys
 import time
 from pathlib import Path
@@ -223,7 +224,9 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
         return output.NEEDS_SUDO
     deleted = None
     cfg = config.load()
-    _guard_corrections(cfg)
+    # Even after disabling local intake, the installed reader may still need its switch changed.
+    datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+    previous = copy.deepcopy(cfg)
     if value is not None:
         want = value == "on"
         why = sc.refusal(cfg) if want else None
@@ -243,6 +246,16 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
     job = steps.Steps(4)
     try:
         got = sc.apply(config.load(), run=run, wait=wait, step=job.next, say=output.out)
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        applied = isinstance(exc, sc.AppliedButUnverified)
+        if value is not None and not applied:
+            config.save(previous)
+        outcome = "The reader was set, but verification failed. " if applied else "The setting was not changed. "
+        if deleted:
+            outcome += f"{deleted} waiting corrections were deleted. "
+        return failed(f"{outcome}{fields['message']} ({exc.reason}). {exc.action}",
+                      changed=applied, fix=exc.action, **fields, **extra)
     except sc.ShareError as e:
         return failed((f"{deleted} waiting corrections were deleted and the setting is saved, but " if deleted else "") + str(e), **extra)
     output.emit({"ok": True, "share": got["want"], "changed": got["changed"], **extra})

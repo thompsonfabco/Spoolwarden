@@ -53,12 +53,17 @@ PRINTER_PORT = 8883
 BUILT_IN_DEVICES = (INTAKE_DEVICE, CLI_DEVICE)
 
 
-def _present(name: str) -> bool:
+def _present(name: str, *, strict: bool = False) -> bool:
+    """Optional indicators can be unavailable. Writes and preview need the precise refusal."""
     try:
         path = config.paths().etc / name
         if name in ("anthropic_key", "local_intake_token"):
             datastore_mode.guard_store("S08" if name == "anthropic_key" else "S09", path)
         return path.stat().st_size > 0
+    except datastore_mode.DatastoreRefused:
+        if strict:
+            raise
+        return False
     except OSError:
         return False
 
