@@ -1019,11 +1019,11 @@ def _restore_credentials_at_risk(roots: tuple[Path, ...]) -> bool:
             return True
         return any(name.is_relative_to(root) for name in (path, path.resolve()) for root in locations)
 
-    # The default directory is carried even when database.xml names no credentials_dir.
-    # A linked directory or entry would not survive the regular-file-only copy.
-    if replaced(kept) and lstat(kept) is not None:
-        if not is_dir(kept):
-            return True
+    # Even a state-only restore can replace a credential reached through a link in enterprise/db.
+    # Never follow a linked directory to enumerate its contents.
+    carrying = replaced(kept)
+    kept_stat = lstat(kept)
+    if kept_stat is not None and stat.S_ISDIR(kept_stat.st_mode):
         if safe_fs.supported():
             dfd = safe_fs.open_dir(kept)
             try:
@@ -1036,15 +1036,25 @@ def _restore_credentials_at_risk(roots: tuple[Path, ...]) -> bool:
                 os.close(dfd)
         else:
             names = os.listdir(kept)
-        if any((kept / name).is_symlink() for name in names):
-            return True
+        for name in names:
+            path = kept / name
+            entry = lstat(path)
+            if entry is None:
+                return True
+            if stat.S_ISLNK(entry.st_mode) and (carrying or replaced(path)):
+                return True
+            # The no-follow reader cannot carry a regular file with another name.
+            if carrying and stat.S_ISREG(entry.st_mode) and entry.st_nlink != 1:
+                return True
+    elif kept_stat is not None and carrying:
+        return True
 
     systemd = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
-    for name in (live.credentials_dir, live.raw.get("cred_dir"), systemd):
+    for name in (live.credentials_dir or str(kept), live.raw.get("cred_dir"), systemd):
         if not name:
             continue
         folder = Path(name.strip())
-        if folder == kept:
+        if folder == kept and not kept.is_symlink():
             continue
         if replaced(folder):
             return True

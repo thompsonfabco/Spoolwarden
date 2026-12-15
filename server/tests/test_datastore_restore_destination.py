@@ -191,23 +191,55 @@ def test_disabled_enterprise_still_checks_configured_database_before_file_restor
     assert not run.cmds and xml.read_bytes() == live_xml
 
 
-def test_regular_default_credentials_are_preserved_by_preflight(kit, live_xml):
+def _configure_default_credentials(kit, live_xml, explicit=False):
     kept = conninfo.credentials_dir_path()
-    kept.mkdir(parents=True, exist_ok=True)
-    xml = live_xml.replace((kit / "trusted" / "live-db").as_posix().encode(), b"")
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    directory = kept.as_posix().encode() if explicit else b""
+    xml = live_xml.replace((kit / "trusted" / "live-db").as_posix().encode(), directory)
     conninfo.database_xml_path().write_bytes(xml)
+    return kept
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_regular_default_credentials_are_preserved_by_preflight(kit, live_xml, explicit):
+    kept = _configure_default_credentials(kit, live_xml, explicit)
+    kept.mkdir(exist_ok=True)
     (kept / "owner.key").write_bytes(b"live")
     assert not bio._restore_credentials_at_risk((kit / "etc",))
+    assert not bio._restore_credentials_at_risk((kit / "state",))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links")
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("directory_link", [False, True])
+def test_state_only_restore_refuses_default_credentials_targeting_state(kit, live_xml, explicit, directory_link):
+    kept = _configure_default_credentials(kit, live_xml, explicit)
+    state = kit / "state"
+    pin = state / "owner.key"
+    pin.write_bytes(b"live")
+    if directory_link:
+        kept.symlink_to(state, target_is_directory=True)
+    else:
+        kept.mkdir(exist_ok=True)
+        (kept / "owner.key").symlink_to(pin)
+    assert bio._restore_credentials_at_risk((state,))
+
+
+def test_hardlinked_default_credential_refused_only_when_carried(kit, live_xml):
+    kept = _configure_default_credentials(kit, live_xml)
+    kept.mkdir(exist_ok=True)
+    key = kept / "owner.key"
+    key.write_bytes(b"live")
+    (kit / "other-name").hardlink_to(key)
+    assert bio._restore_credentials_at_risk((kit / "etc",))
+    assert not bio._restore_credentials_at_risk((kit / "state",))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX links")
 @pytest.mark.parametrize("link", ["owner.key", "ca.pem", "directory", "db_r.crt", "db_w.pass"])
 def test_linked_credentials_refused_before_swap(kit, monkeypatch, live_xml, link):
     archive = backup.create()
-    kept = conninfo.credentials_dir_path()
-    kept.parent.mkdir(parents=True, exist_ok=True)
-    xml = live_xml.replace((kit / "trusted" / "live-db").as_posix().encode(), b"")
-    conninfo.database_xml_path().write_bytes(xml)
+    kept = _configure_default_credentials(kit, live_xml)
     external = kit / "outside"
     external.mkdir()
     if link == "directory":
