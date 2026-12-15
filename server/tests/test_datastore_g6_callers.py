@@ -193,3 +193,48 @@ def test_cached_manifest_rechecks_stamp_seal(env):
     with pytest.raises(dm.DatastoreRefused) as caught:
         index._build()
     assert caught.value.reason == "sealed_source"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows uses HOME without seals")
+def test_parent_patch_checks_counts_before_commit(env):
+    from starlette.testclient import TestClient
+    from spoolwarden import config, pairing
+    from spoolwarden.api import create_app
+
+    tb.synced(env)
+    stamp = builds.run_build(env, now=tg.NOW)["stamp"]
+    root = tb.profiles_dir()
+    lines = root / "lines.xml"
+    request = root / "rebuild-request"
+    original = lines.read_bytes()
+    previous = request.read_bytes() if request.exists() else None
+    pairing.make_cert("fkhost", [], config.paths().etc)
+    client = TestClient(create_app(sm=env))
+    headers = {"Authorization": "Bearer " + pairing.redeem_code(pairing.issue().code)}
+    dm.seal_path(root / "builds" / stamp).write_text("cutover", encoding="utf-8")
+    response = client.patch(f"/api/profiles/lines/{LID}", headers=headers, json={"bambu_parent": "Generic PLA"})
+    assert response.status_code == 503, response.text
+    assert response.json()["reason"] == "sealed_source"
+    assert lines.read_bytes() == original
+    assert (request.read_bytes() if request.exists() else None) == previous
+
+
+@pytest.mark.parametrize("command", ["add", "update", "rollback"])
+def test_catalog_json_preserves_rebuild_refusal(env, sealed_request, command, capsys, monkeypatch):
+    entry = sealed_request / "entry.json"
+    entry.write_text('{"vendor":"Acme","product":"PLA","material":"PLA","fields":{}}', encoding="utf-8")
+    args = {"add": [str(entry)], "update": [], "rollback": ["--yes"]}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("catalog mutation before rebuild preflight")
+
+    monkeypatch.setattr(library, {"add": "add_local"}.get(command, command), forbidden)
+    capsys.readouterr()
+    rc = cli.main(["catalog", command, *args[command], "--json"], sm_factory=lambda: env)
+    reply = json.loads(capsys.readouterr().out)
+    assert rc == output.FAILED and reply["ok"] is False
+    assert reply["reason"] == "sealed_source" and reply["code"] == dm.REFUSAL_CODE
+    assert reply["mode"] == dm.HOME and reply["message"] == dm.REASONS["sealed_source"]
+    assert reply["message"] in reply["error"]
+    assert reply["fix"] == reply["action"] == dm.ACTIONS["sealed_source"]
+    assert str(sealed_request) not in json.dumps(reply)

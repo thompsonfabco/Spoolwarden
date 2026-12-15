@@ -34,6 +34,9 @@ def _catalog_command(fn):
         try:
             return fn(*args, **kwargs)
         except datastore_mode.DatastoreRefused as exc:
+            if output.json_mode():
+                from . import _datastore_error
+                return _datastore_error(exc)
             fields = datastore_mode.refusal_fields(exc)
             return _failed_row(f"{fields['message']} ({exc.reason})", exc.action)
     return run
@@ -105,8 +108,8 @@ def cmd_library_update(scheduled: bool) -> int:
         return 0
     job.next("Asking for a preset build")
     _request_rebuild(f"library updated to version {r.version}")
-    output.out(f"Installed {r.version} ({r.downloaded} entr{'y' if r.downloaded == 1 else 'ies'} downloaded).")
     text = library.skipped_text()
+    output.out(f"Installed {r.version} ({r.downloaded} entr{'y' if r.downloaded == 1 else 'ies'} downloaded).")
     if text:
         output.out(text)
     return 0
@@ -144,8 +147,8 @@ def cmd_library_rollback(yes: bool = False) -> int:
         return 1
     job.next("Asking for a preset build")
     _request_rebuild(f"library rolled back to version {v}")
-    output.result(f"Back to version {v}.")
     left = library.rolled_back_from()
+    output.result(f"Back to version {v}.")
     if left is not None:
         output.note(
             f"scheduled updates skip version {left} until a newer one is published; "

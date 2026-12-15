@@ -424,6 +424,7 @@ def routes(authed, sm) -> list[Route]:
         def run() -> dict:
             store = builds.system_store() if parent is not None else None
             ostore = builds.orca_store() if oparent is not None else None
+            counts = _preset_counts()  # Read the response data before committing a parent change.
             with lines_mod.transaction() as ls:
                 if lid not in ls:
                     raise ProfileError(404, "not_found", f"no line {lid!r}")
@@ -438,7 +439,7 @@ def routes(authed, sm) -> list[Route]:
                     lines_mod.set_parent(ls, lid, canon, target="orca")
                 line = ls[lid]
             builds.request_rebuild("line parent")
-            return _line_view(line, _preset_counts())
+            return _line_view(line, counts)
         line = await run_in_threadpool(_audit, "line parent", device, run, line=lid)
         return JSONResponse({"line": line})
 
