@@ -224,10 +224,13 @@ def _change(tx, body, activity):
         recipient = _str(body.get("recipient"), 120)
         note = _str(body.get("note", ""), 1000, True)
         refs = [row["id"] for row in activity if (spools if row["kind"].startswith("spool.") else printers)]
-        from .... import printer_care
+        from .... import datastore_mode, printer_care
         maintenance = []
         for pid in _available_printers(printers):
-            if printer_care._path(pid).is_file():
+            path = printer_care._path(pid)
+            datastore_mode.guard_store("O25", path.parent)
+            datastore_mode.guard_store("O25", path)
+            if path.is_file():
                 maintenance.extend((pid, s) for s in printer_care.view(pid)["schedules"] if s["due"] is not False)
             if len(maintenance) >= 100:
                 break

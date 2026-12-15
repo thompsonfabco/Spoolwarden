@@ -25,7 +25,7 @@ import math
 import threading
 import time
 
-from . import alerts, config, event_sink
+from . import alerts, config, datastore_mode, event_sink
 from .bridge import registry, status
 from .bridge.usage import CALIB_PREFIXES
 
@@ -63,6 +63,24 @@ class _Printer:
         self.offline_since: float | None = None
 
 
+def _attempt(paused, name, fn, *args):
+    """Keep independent work running and log only changes to a store's refusal."""
+    try:
+        value = fn(*args)
+    except Exception as exc:
+        refused = datastore_mode.refusal_from(exc)
+        if refused is None:
+            raise
+        state = (refused.reason, refused.action)
+        if paused.get(name) != state:
+            log.warning("watcher: %s paused (%s): %s", name, *state)
+            paused[name] = state
+        return None
+    if paused.pop(name, None) is not None:
+        log.info("watcher: %s resumed", name)
+    return value
+
+
 class Watcher:
     """Turns what the printers report into events. `sink` (default: the sink in force) takes them; `mapping_busy(id)`
     says the kit's own slot mapping runs on a printer (its jobs write no event)."""
@@ -80,6 +98,7 @@ class Watcher:
         from .printer_observations import Recorder
         self._observations = Recorder()  # Retained connection and print-state intervals for this watcher.
         self._extension_seen = set()  # reset after disconnect; never infer unseen job transitions
+        self._paused = {}  # Last refusal per periodic job, cleared when the job recovers.
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -377,12 +396,19 @@ class Watcher:
 
     def poll(self) -> None:
         """Write printer.offline / printer.online, and clear what a removed printer left raised."""
+        _attempt(self._paused, "printer poll", self._poll_printers)
+        if self._production_ingest is not None:
+            _attempt(self._paused, "production ingest", self._production_ingest.tick)
+
+    def _poll_printers(self):
         printers = {s: p for s, p in registry.load().items() if p.configured}
         now = self._clock()
         with self._lock:
             from . import work_admission
             admission = {}
-            requested = work_admission.request_time() if self._thread is not None and printers else 0
+            requested = 0
+            if self._thread is not None and printers:
+                requested = _attempt(self._paused, "admission request", work_admission.request_time) or 0
             for pid, pr in printers.items():
                 on = self._online(pid, pr.family)
                 if pr.family not in ("bambu", "klipper"):
@@ -393,7 +419,8 @@ class Watcher:
                     phase = status.state if fresh else None
                     if fresh and phase not in ACTIVE and getattr(status, "observed_fault", False):
                         phase = "ERROR"
-                    self._observations.observe(pid, on, phase, now, time.time())
+                    _attempt(self._paused, f"observation {pid}", self._observations.observe,
+                             pid, on, phase, now, time.time())
                     source = work_admission.source(pid)
                     if pr.family == "bambu" and requested > source.get("observed", 0) and on is True:
                         self._bambu.request_pushall(pid)
@@ -419,11 +446,9 @@ class Watcher:
                         self._write("printer.offline", pid)
                         p.online, p.offline_told = False, True
             if printers and self._thread is not None and requested:
-                work_admission.publish(admission, time.time())
+                _attempt(self._paused, "admission publish", work_admission.publish, admission, time.time())
             self._extension_seen.intersection_update(printers)
             self._forget_removed(printers)
-        if self._production_ingest is not None:
-            self._production_ingest.tick()
 
     def _forget_removed(self, printers: dict) -> None:
         """A removed printer: its raised conditions are cleared at once (`subject_removed`), its state forgotten."""
@@ -666,6 +691,7 @@ class Loop:
         self.hardware_readers = None  # trusted module polling registry
         self.maintenance = None  # trusted periodic feature tasks
         self.production_health = None  # Optional health publisher on installations without printer families.
+        self._paused = {}  # Last refusal per periodic job, cleared when the job recovers.
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -705,7 +731,7 @@ class Loop:
                  ("maintenance", lambda: self.maintenance.tick() if self.maintenance else None)]
         for name, step in steps:
             try:
-                step()
+                _attempt(self._paused, name, step)
             except Exception:  # noqa: BLE001 - one step must not stop the rest
                 log.exception("the 5-minute round: %s failed", name)
 
@@ -738,10 +764,10 @@ class Loop:
         now = self._clock()
         if self._last_prune is not None and now - self._last_prune < PRUNE_EVERY:
             return
-        self._last_prune = now
         events.prune(keep_days_now(config.load()))
         if self.telemetry is not None:
             self.telemetry.prune()
+        self._last_prune = now
 
 
 def keep_days_now(cfg: dict) -> int:

@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .. import config, envnames, helper, hostlayout, modules, pairing
+from .. import config, datastore_mode, envnames, helper, hostlayout, modules, pairing
 from ..enterprise import policy
 
 log = logging.getLogger(__name__)
@@ -30,6 +30,12 @@ class Refused(Exception):
     def __init__(self, status: int, message: str, **extra):
         super().__init__(message)
         self.status, self.message, self.extra = status, message, extra
+
+    def response_error(self) -> str:
+        if self.status == 503 and self.extra.get("code") == datastore_mode.REFUSAL_CODE:
+            from .auth_gate import _root_recovery_hint
+            return self.message + _root_recovery_hint()
+        return self.message
 
 
 class HelperClient:
@@ -99,15 +105,41 @@ class HelperClient:
             }
 
 
-def _break_glass_active_now() -> bool:
-    if "enterprise" not in modules.enabled(config.load()):
+def auth_settings() -> dict:
+    """Do not let unreadable settings hide the mode refusal or disable the setup sign-in gate."""
+    state = datastore_mode.read_mode()
+    if not state.ok:
+        raise state.refusal()
+    try:
+        return config.load()
+    except (OSError, ValueError, AttributeError) as exc:
+        if not datastore_mode.enterprise_auth_forced():
+            raise
+        raise datastore_mode.DatastoreRefused(
+            "recovery_required", "the Hub settings cannot be read", mode=state.mode,
+            action="Restore the Hub settings and run sudo spoolwarden modules apply.",
+        ) from exc
+
+
+def _auth_on(cfg: dict) -> bool:
+    """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request (plan 4.6:
+    ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED, and LEGACY_SPLIT with the settings lost; addendum 3.1, 3.2 B, G)."""
+    from .. import enterprise
+    return enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg))
+
+
+def _break_glass_active_now(auth_on: bool | None = None) -> bool:
+    # Only a root terminal is local for recovery. A proxy can send HTTP from loopback.
+    if auth_on is None:
+        auth_on = _auth_on(auth_settings())
+    if not auth_on:
         return False
     from ..enterprise.store import break_glass
     return bool(break_glass.is_active())
 
 
 def _read_network_state() -> tuple[tuple | None, tuple[BaseException | None, bool]]:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on(auth_settings()):
         return (), (None, False)
     from ..enterprise.store import break_glass, network_lkg
     from ..enterprise.store.errors import StoreUnavailable
@@ -138,19 +170,20 @@ def _read_network_state() -> tuple[tuple | None, tuple[BaseException | None, boo
 def trusted_proxy_nets(*, refresh: bool = True) -> tuple | None:
     now = time.monotonic()
     gen = policy.network_generation()
-    glass = _break_glass_active_now()
-    if (now < _proxy_cache["until"] and gen == _proxy_cache["gen"] and glass == _proxy_cache.get("glass")) or not refresh:
-        return _proxy_cache["nets"]
+    auth_on = _auth_on(auth_settings())
+    scope = (datastore_mode.read_mode().mode, auth_on)
+    glass = _break_glass_active_now(auth_on)
+    same_scope = scope == _proxy_cache.get("scope")
+    if same_scope and glass == _proxy_cache.get("glass") and gen == _proxy_cache["gen"]:
+        if not refresh or now < _proxy_cache["until"]:
+            return _proxy_cache["nets"]
+    if not refresh:
+        return None
     nets, problem = _read_network_state()
-    if nets is None:
+    if nets is None and same_scope:
         nets = _proxy_cache["last"]
-    else:
-        _proxy_cache["last"] = nets
-    _proxy_cache["nets"] = nets
-    _proxy_cache["probe"] = problem
-    _proxy_cache["gen"] = gen
-    _proxy_cache["glass"] = glass
-    _proxy_cache["until"] = now + TRUSTED_PROXY_TTL_S
+    _proxy_cache.update(last=nets, scope=scope, nets=nets, probe=problem, gen=gen, glass=glass,
+                        until=now + TRUSTED_PROXY_TTL_S)
     return nets
 
 

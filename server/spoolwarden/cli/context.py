@@ -443,6 +443,7 @@ def _run_apply(*, pairing: bool = True) -> int:
     """Plan, execute and finish for the saved config."""
     if not _require_root():
         return output.NEEDS_SUDO
+    from .. import datastore_mode
     cfg = config.load()
     try:
         actions = apply.plan(cfg)
@@ -450,6 +451,16 @@ def _run_apply(*, pairing: bool = True) -> int:
         _err_line(str(e))
         return 1
     on = modules.enabled(cfg)
+    if "enterprise" not in on:
+        state = datastore_mode.read_mode()
+        if modules.enterprise_disable_blocked(state):
+            if state.mode == datastore_mode.ENTERPRISE_PG:
+                output.note("Warning: Enterprise is off in the saved settings. PostgreSQL remains the active database. "
+                            "Use the uninstall flow to turn Enterprise off after the move to PostgreSQL.")
+            else:
+                output.note("Warning: Enterprise is off in the saved settings. Skipping database shutdown "
+                            f"({state.reason}). {state.action}")
+            actions = [a for a in actions if not (a.kind == "enterprise_db" and a.arg == "off")]
     print(f"Setup: {_SETUP_WORDS[modules.mode_of(on)]} ({_titles(n for n in modules.MODULES if n in on)}).")
     for a in actions:
         if a.kind == "install_file" and a.arg[0] == apply.DROPIN:
@@ -487,8 +498,9 @@ def _run_apply(*, pairing: bool = True) -> int:
     return 0
 
 
-def _plan_error(cfg: dict) -> str | None:
+def _plan_error(cfg: dict, saved: dict | None = None) -> str | None:
     try:
+        modules.check_enterprise_disable(cfg, saved)
         apply.plan(cfg)
     except modules.ModuleError as e:
         return str(e)

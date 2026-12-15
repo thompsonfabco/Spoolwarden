@@ -110,9 +110,6 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
                     auth=auth.auth_settings(public))
     mcp_tools.register(mcp, tools)
 
-    async def health(request: Request):
-        return PlainTextResponse("ok")
-
     routes = [*auth.login_routes(store, public, passphrase_file(), lan_cidrs=lan, lockout=lockout,
                                  admin_required=enterprise_login_required,
                                  admin_check=functools.partial(hub_admin_approval, lambda: tools.kit())),
@@ -136,6 +133,20 @@ def _is_store_unavailable(exc: BaseException) -> bool:
         return False
 
 
+async def health(request: Request):
+    """The web unit's /health: the body stays exactly "ok" (cli/context.py reads it strictly); the database mode rides
+    in headers (plan 4.10)."""
+    from .. import datastore_mode
+    try:
+        mode = datastore_mode.health_fields()
+    except Exception:  # noqa: BLE001 - the mode could not be read: say so in the header, keep the body
+        mode = {"mode": "unknown", "state": "refused", "reason": "record_unreadable"}
+    headers = {"X-Spoolwarden-Datastore-Mode": mode["mode"], "X-Spoolwarden-Datastore-State": mode["state"]}
+    if mode.get("reason"):
+        headers["X-Spoolwarden-Datastore-Reason"] = mode["reason"]
+    return PlainTextResponse("ok", headers=headers)
+
+
 def enterprise_login_required() -> bool:
     """The Enterprise module's multi-user login is on: approving a connector then needs an administrator.
 
@@ -143,8 +154,8 @@ def enterprise_login_required() -> bool:
     `RestorePendingError` propagate so `/login` returns HTTP 503 `ent_db_unavailable` and OAuth fails closed.
     Break-glass never turns login off here: the web unit does not read that switch (revision 5 §10.1, §10.2).
     """
-    from .. import modules
-    if "enterprise" not in modules.enabled(config.load()):
+    from .. import enterprise
+    if not enterprise.auth_enabled():    # plan 4.6: the database mode can force it, whatever the settings say
         return False
     from ..enterprise import store
     row = store.get("web").read.public_policy()
@@ -167,6 +178,11 @@ def _ask_approver(kit_factory, body: dict) -> dict | None:
                                                          "Authorization": f"Bearer {kit._token()}"})
     try:
         r = slots._http_json(req, 5, kit._ctx())
+    except urllib.error.HTTPError as exc:
+        # Approval must release the lockout attempt on outage. Grant rechecks still fail closed.
+        if exc.code == 503 and not body.get("recheck"):
+            raise
+        return None
     except (urllib.error.URLError, OSError, ValueError):
         return None
     return r if isinstance(r, dict) and r.get("approver") is True else None
@@ -193,10 +209,19 @@ def hub_approval(kit_factory, user_id: str, approved_at: float, token: str) -> s
 
 
 def _approval_error_key(exc: urllib.error.HTTPError) -> str:
+    from .. import datastore_mode
+
     try:
-        refused = json.loads(exc.read() or b"{}").get("error")
+        body = json.loads(exc.read() or b"{}")
+        refused = body.get("code") or body.get("error")
     except (ValueError, AttributeError):
         refused = None
+    if exc.code == 503 and refused == datastore_mode.REFUSAL_CODE:
+        reason, action = body.get("reason"), body.get("action")
+        if isinstance(reason, str) and reason in datastore_mode.REASONS:
+            raise datastore_mode.DatastoreRefused(
+                reason, mode=str(body.get("mode") or ""), action=action if isinstance(action, str) else None
+            ) from exc
     if exc.code == 503 or refused == "ent_db_unavailable":
         return "ent_db_unavailable_banner"
     if refused == "admins_local_only":
@@ -263,8 +288,7 @@ def hub_admin_approval(kit_factory, username: str, password: str, code: str, cli
         except Exception as exc:  # noqa: BLE001
             if _is_store_unavailable(exc):
                 return "ent_db_unavailable_banner"
-            raise   # a DatastoreRefused: web/auth.py logs it and shows signin_admin_unreachable (fails closed;
-            #         showing the reason there is the authentication lane's, D84 c)
+            raise   # a DatastoreRefused: web/auth.py answers 503 with its reason and action (D84 c)
         if status is None:
             return "signin_admin_wrong"
         is_admin, restricted, row_uid = status

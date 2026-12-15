@@ -227,7 +227,7 @@ def plugin_static_routes(
 ) -> list[Route]:
     """Expose `/setup/plugins/<name>/{path:path}` for plugins that declare a `static_dir`."""
     from .proxy import trusted_proxy_nets
-    from .auth_gate import _is_store_unavailable
+    from .auth_gate import _is_store_unavailable, _store_error_json
 
     found = plugins if plugins is not None else _safe_discover()
     routes: list[Route] = []
@@ -245,6 +245,9 @@ def plugin_static_routes(
             except Exception as exc:  # noqa: BLE001
                 if _is_store_unavailable(exc):
                     return Response(status_code=503)
+                mapped = _store_error_json(exc)
+                if mapped is not None:
+                    return mapped
                 raise
             if not lan_ok:
                 return Response(status_code=403)

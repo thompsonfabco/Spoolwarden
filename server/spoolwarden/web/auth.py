@@ -565,6 +565,7 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
     the Hub accepted it as an administrator's from the browser's address `client` (the admin allow-list applies to it),
     or `{"id": <account id>}` for the same with the approver's identity (recorded on the grant, F-069), else the
     catalogue key of the refusal; with no `admin_check` it is refused."""
+    from .. import datastore_mode
     nets, origin = parse_lan(lan_cidrs), _origin(public_url)
 
     def need_admin() -> bool:
@@ -573,7 +574,7 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
         try:
             return bool(admin_required())
         except Exception as exc:  # noqa: BLE001 - DB outage -> 503; other policy errors fail closed
-            if _is_store_unavailable(exc):
+            if datastore_mode.refusal_from(exc) is not None or _is_store_unavailable(exc):
                 raise
             log.warning("login: the enterprise policy cannot be read; an administrator's sign-in is asked")
             return True
@@ -595,6 +596,10 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
         try:
             admin = await anyio.to_thread.run_sync(need_admin)
         except Exception as exc:  # noqa: BLE001
+            mode_refused = datastore_mode.refusal_from(exc)
+            if mode_refused is not None:
+                fields = datastore_mode.refusal_fields(mode_refused)
+                return _page([fields["message"], fields["action"]], 503, path=request.url.path)
             if _is_store_unavailable(exc):
                 log.warning("login: Enterprise database unavailable while reading policy")
                 return _page(_db_unavailable_text(), 503, path=request.url.path)
@@ -627,6 +632,13 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                         lockout.release(attempt)
                         log.warning("login: Enterprise database unavailable during administrator check")
                         return _page(_db_unavailable_text(), 503, path=request.url.path)
+                    mode_refused = datastore_mode.refusal_from(exc)    # the database mode refuses (D84 c)
+                    if mode_refused is not None:
+                        lockout.release(attempt)
+                        log.warning("login: the database mode refuses the administrator check (%s)",
+                                    mode_refused.reason)
+                        fields = datastore_mode.refusal_fields(mode_refused)
+                        return _page([fields["message"], fields["action"]], 503, path=request.url.path)
                     log.exception("login: the administrator sign-in could not be checked")
                     refused = "signin_admin_unreachable"
             if refused == "ent_db_unavailable_banner":

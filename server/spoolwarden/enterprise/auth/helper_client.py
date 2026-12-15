@@ -39,6 +39,20 @@ class HelperRefused(RuntimeError):
         self.code = str(code or "")
         self.extra = dict(extra or {})
 
+    def datastore_fields(self) -> dict[str, str] | None:
+        """Return public refusal fields without the helper's diagnostic or unrelated reply data."""
+        from ... import datastore_mode
+
+        if self.status != 503 or self.code != datastore_mode.REFUSAL_CODE:
+            return None
+        reason = self.extra.get("reason")
+        if not isinstance(reason, str) or reason not in datastore_mode.REASONS:
+            return None
+        action = self.extra.get("action")
+        return datastore_mode.refusal_fields(datastore_mode.DatastoreRefused(
+            reason, mode=str(self.extra.get("mode") or ""), action=action if isinstance(action, str) else None,
+        ))
+
 
 def root_process() -> bool:
     """True only as root (the setup helper, the root command line): the one OS user `pg_ident` maps to the helper's
@@ -178,6 +192,7 @@ def map_refusal_to_outcome(exc: HelperRefused) -> SignInOutcome:
             state="REFUSED",
             http_status=503,
             error_code=exc.code or "ent_db_unavailable",
+            datastore_refusal=exc.datastore_fields(),
         )
     if status == 429:
         raw_wait = exc.extra.get("wait_s")
