@@ -1096,7 +1096,9 @@ def enterprise_archive_status(sidecar, expected_digest):
         raise ValueError("invalid Enterprise dump manifest") from exc
     if metadata.sha256 != expected_digest:
         raise ValueError("the Enterprise dump and its manifest disagree")
-    prior = drill.last_result()
+    from . import datastore_mode
+    # The optional local drill summary is unavailable after the PostgreSQL cutover.
+    prior = None if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG else drill.last_result()
     return {"integrity": "verified", "restore": "unverified",
             "last_drill": {"ok": prior.ok, "at": prior.at.isoformat()} if prior else None}
 

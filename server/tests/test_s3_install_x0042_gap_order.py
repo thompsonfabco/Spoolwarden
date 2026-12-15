@@ -23,9 +23,25 @@ def drained(tmp_path, monkeypatch):
     monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
     out = {"appended": [], "broken": []}
 
+    class Cursor:
+        def execute(self, sql):
+            if sql != "SELECT pg_catalog.current_database()":
+                raise ValueError(sql)
+
+        def fetchone(self):
+            return ("spoolwarden",)
+
     @contextmanager
     def tx_of(store, source):
-        yield object()
+        from types import SimpleNamespace
+        yield SimpleNamespace(cur=Cursor())
+
+    def broken(store, **kw):
+        source = kw["source"]
+        with tx_of(store, source) as tx:
+            target = audit_spool._verify_drain(tx.cur, audit_spool.spool_dir(source))
+            out["broken"].append(kw["reason"])
+            return target
 
     def append(tx, **kw):
         out["appended"].append(kw["kind"])
@@ -34,7 +50,7 @@ def drained(tmp_path, monkeypatch):
     monkeypatch.setattr(store_pkg, "get", lambda name="service": object())
     monkeypatch.setattr(audit_spool, "_open_drain_tx", tx_of)
     monkeypatch.setattr(events_repo, "append_via_api", append)
-    monkeypatch.setattr(audit_spool, "_emit_spool_broken", lambda store, **kw: out["broken"].append(kw["reason"]))
+    monkeypatch.setattr(audit_spool, "_emit_spool_broken", broken)
     return out
 
 

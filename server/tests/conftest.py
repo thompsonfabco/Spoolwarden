@@ -351,6 +351,10 @@ def _datastore_home_record(request, tmp_path_factory):
     # its own MonkeyPatch, not the test's: a test body's `monkeypatch.undo()` must not take the record away (G1 run)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(dm, "record_path", lambda: path)
+        if os.name == "nt" and mode == dm.LEGACY_SPLIT:
+            # D109: use the fixture record for the fixed Windows state, keeping Windows lock and path behavior.
+            mp.setattr(dm, "_WINDOWS_STATE", dm._read_uncached(path))
+        windows_state = dm._WINDOWS_STATE  # Expected fixture state after the test finishes.
         mp.setenv(DATASTORE_RECORD_ENV, str(path))
         old = os.environ.get("PYTHONPATH")
         hook_path = str(DATASTORE_HARNESS) + (os.pathsep + old if old else "")   # the child hook in front
@@ -364,6 +368,8 @@ def _datastore_home_record(request, tmp_path_factory):
         leaked = [name for name, ok in (("datastore_mode.record_path", dm.record_path() == path),
                                         (DATASTORE_RECORD_ENV, os.environ.get(DATASTORE_RECORD_ENV) == str(path)),
                                         ("PYTHONPATH", os.environ.get("PYTHONPATH") == hook_path)) if not ok]
+        if os.name == "nt" and dm._WINDOWS_STATE is not windows_state:
+            leaked.append("datastore_mode._WINDOWS_STATE")
         if leaked:
             pytest.fail("this test patched the datastore harness's own values without the datastore_record mark: "
                         + ", ".join(leaked), pytrace=False)

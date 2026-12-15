@@ -20,7 +20,7 @@ from typing import Any
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from .... import config
+from .... import config, datastore_mode
 from .. import audit_spool, break_glass
 from ..types import DrillResult
 
@@ -156,6 +156,8 @@ def _last_drill_safe() -> DrillResult | None:
     try:
         from .. import drill
         return drill.last_result()
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001 - health check must never crash on missing drill state
         return None
 
@@ -185,6 +187,8 @@ def _read_ops_note_float(store: Any, name: str) -> float | None:
             row = ops_repo.note_get(tx, name)
         if row is not None:
             return float(row[1])
+    except datastore_mode.DatastoreRefused:
+        raise  # The mode may have changed since the successful health check.
     except Exception:  # noqa: BLE001
         return None
     return None
@@ -225,9 +229,15 @@ def _collect_health_snapshot() -> dict[str, Any]:
     bg_active = break_glass.is_active()
     backlog = audit_spool.backlog_count(source="all")
     refused = audit_spool.refused_count(source="all")
-    last_drill = _last_drill_safe()
+    drill_refusal = None
+    try:
+        last_drill = _last_drill_safe()
+    except datastore_mode.DatastoreRefused as exc:
+        last_drill = None
+        drill_refusal = datastore_mode.refusal_fields(exc)
     req_ver, _ = _schema_requirement_safe()
 
+    store_refusal = None
     connected = False
     pg_major: int | None = None
     schema_version: int | None = None
@@ -286,6 +296,9 @@ def _collect_health_snapshot() -> dict[str, Any]:
                     schema_new = (schema_version, compatible_from)
         elif role_failed is None and not info.get("restore_incomplete"):     # a refusal is not an outage
             unreachable_since = str(info.get("unreachable_since") or _note_unreachable())
+    except datastore_mode.DatastoreRefused as exc:
+        connected = False
+        store_refusal = datastore_mode.refusal_fields(exc)
     except RestorePendingError as exc:
         restore_step = restore_step or str(getattr(exc, "step", None) or "unknown")
     except RoleCheckError as exc:
@@ -333,6 +346,8 @@ def _collect_health_snapshot() -> dict[str, Any]:
         "spool_backlog": backlog,
         "spool_refused": refused,
         "last_drill": last_drill,
+        "drill_refusal": drill_refusal,
+        "store_refusal": store_refusal,
         "disk_percent": disk_percent,
         "bloat_percent": bloat_percent,
     }
