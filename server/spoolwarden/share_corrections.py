@@ -22,7 +22,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
-from . import local_intake_install as lii, local_reader, modules
+from . import datastore_mode, local_intake_install as lii, local_reader, modules
 
 KEY = "label_reader.share_corrections"
 SERVICE = lii.SERVICE
@@ -30,6 +30,23 @@ SERVICE = lii.SERVICE
 
 class ShareError(Exception):
     """The setting cannot be applied; the message says why and what to do."""
+
+
+class AppliedButUnverified(datastore_mode.DatastoreRefused):
+    """The reader was set before the datastore refused the verification request."""
+
+
+class DeleteRefused(datastore_mode.DatastoreRefused):
+    """Carry the number already deleted across a datastore refusal."""
+
+    def __init__(self, exc: datastore_mode.DatastoreRefused, done: int, total: int):
+        super().__init__(exc.reason, mode=exc.mode, action=exc.action)
+        self.done = done      # Confirmed deletions that cannot be rolled back.
+        self.total = total    # Entries selected before deletion began.
+
+    def progress(self) -> str:
+        count = str(self.done) if self.done == self.total else f"{self.done} of {self.total}"
+        return f"{count} waiting corrections were deleted."
 
 
 class DeleteFailed(ShareError):
@@ -59,9 +76,16 @@ def refusal(cfg: dict) -> str | None:
     return None
 
 
+def check_health_refusal(h: dict) -> None:
+    """The reader's health endpoint reports store refusals as data. Keep them distinct from a reader outage."""
+    if h.get("code") == datastore_mode.REFUSAL_CODE:
+        raise datastore_mode.DatastoreRefused(h["reason"], mode=h["mode"], action=h["action"])
+
+
 def actual_opt_in(cfg: dict, h: dict | None = None) -> bool | None:
     """The reader's own opt-in state, or None when it does not answer or does not say."""
     h = h if h is not None else local_reader.health(cfg)
+    check_health_refusal(h)
     caps = h.get("capabilities") or {}
     if isinstance(caps.get("opt_in"), bool):
         return caps["opt_in"]
@@ -79,12 +103,16 @@ def state(cfg: dict, h: dict | None = None) -> dict:
          "reason": None | "off" | "not_installed" | "too_old" | "no_answer"}
     `reason` is why the switch is disabled (the page words it); `differs`: the reader is set differently from the
     Hub. `h` is a health answer already in hand."""
+    if h is not None:
+        check_health_refusal(h)
     out = {"saved": saved(cfg), "actual": None, "differs": False, "count": None, "reason": None}
     if "local_intake" not in modules.enabled(cfg):
         return {**out, "reason": "off"}
     if lii.installed() is None:
         return {**out, "reason": "not_installed"}
-    h = h if h is not None else local_reader.health(cfg)
+    if h is None:
+        h = local_reader.health(cfg)
+        check_health_refusal(h)
     caps = h.get("capabilities") or {}
     if not h.get("ok") and caps.get("known_from", "none") == "none":
         return {**out, "reason": "no_answer"}
@@ -105,6 +133,8 @@ def delete_waiting(cfg: dict) -> int:
     for e in entries:
         try:
             local_reader.feedback_delete(cfg, str(e["id"]))
+        except datastore_mode.DatastoreRefused as exc:
+            raise DeleteRefused(exc, done, len(entries)) from exc
         except local_reader.LocalReaderError as err:
             raise DeleteFailed(done, len(entries), str(err)) from None
         done += 1
@@ -152,6 +182,7 @@ def apply(cfg: dict, *, run: Callable[..., int] | None = None, say: Callable[[st
         return {"want": False, "changed": False}
     step("Checking how the reader is set")
     h = local_reader.health(cfg)
+    check_health_refusal(h)
     caps = h.get("capabilities") or {}
     if h.get("ok") and not caps.get("feedback"):
         if not want:
@@ -171,10 +202,14 @@ def apply(cfg: dict, *, run: Callable[..., int] | None = None, say: Callable[[st
     if rc != 0:
         raise ShareError(f"the reader's service did not restart (exit {rc}); at the Hub: sudo systemctl restart {SERVICE}")
     step("Checking that the reader answers")
-    h = wait(cfg)
-    if not h.get("ok"):
-        raise ShareError(f"the reader was set, but does not answer yet: {h.get('error')}")
-    got = actual_opt_in(cfg, h)
+    try:
+        h = wait(cfg)
+        check_health_refusal(h)
+        if not h.get("ok"):
+            raise ShareError(f"the reader was set, but does not answer yet: {h.get('error')}")
+        got = actual_opt_in(cfg, h)
+    except datastore_mode.DatastoreRefused as exc:
+        raise AppliedButUnverified(exc.reason, mode=exc.mode, action=exc.action) from exc
     if got is not None and got != want:
         raise ShareError(f"the reader restarted but still has sharing of corrections {'on' if got else 'off'}")
     return {"want": want, "changed": True}

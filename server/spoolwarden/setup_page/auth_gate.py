@@ -92,9 +92,13 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
     refused = datastore_mode.refusal_from(exc)     # a database mode refusal: 503 with its reason (A12-4)
     if refused is not None:
         log.warning("setup page: datastore refusal: %s (%s)", refused.reason, refused.detail)
+        from ..share_corrections import DeleteRefused
         fields = datastore_mode.refusal_fields(refused)
         partial = getattr(exc, "partial", None)  # an add that stopped part-way keeps the spools it already made
         extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}
+        if isinstance(refused, DeleteRefused):
+            fields["message"] = f"{refused.progress()} The setting was not changed. {fields['message']}"
+            extra.update(deleted=refused.done, waiting=refused.total - refused.done, changed=False)
         return JSONResponse({"error": fields["message"] + _root_recovery_hint(), **fields, **extra}, 503,
                             headers={"Cache-Control": "no-store"})
     try:

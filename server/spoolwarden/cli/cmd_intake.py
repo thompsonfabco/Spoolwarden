@@ -5,16 +5,18 @@ from spoolwarden.inventory_backends import configured_client
 
 import argparse
 import contextlib
+import copy
 import sys
 import time
 from pathlib import Path
 
-from .. import config, demo, modules, output, secret_input, steps
+from .. import config, datastore_mode, demo, modules, output, secret_input, steps
 from .. import status as status_rows
 from ..spoolman import Spoolman, SpoolmanError
 from . import common, context
-from .common import _err_line, _input_ended
+from .common import KEY_FILE, _err_line, _input_ended
 from .intake_corrections import (
+    _guard_corrections,
     cmd_local_intake_corrections_list,
     cmd_local_intake_corrections_package,
     cmd_local_intake_corrections_remove,
@@ -207,7 +209,9 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
         return output.FAILED
 
     if status:
-        st = sc.state(config.load())
+        cfg = config.load()
+        _guard_corrections(cfg)
+        st = sc.state(cfg)
         output.emit({"ok": True, **st})
         output.out(
             f"Share corrections is {'on' if st['saved'] else 'off'} on this Hub; the reader is "
@@ -219,14 +223,23 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
     if not context._require_root():
         return output.NEEDS_SUDO
     deleted = None
+    cfg = config.load()
+    # Even after disabling local intake, the installed reader may still need its switch changed.
+    datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+    previous = copy.deepcopy(cfg)
     if value is not None:
-        want, cfg = value == "on", config.load()
+        want = value == "on"
         why = sc.refusal(cfg) if want else None
         if why:
             return failed(why)
         if delete_waiting and not want and sc.saved(cfg):
             try:
                 deleted = sc.delete_waiting(cfg)
+            except sc.DeleteRefused as exc:
+                fields = datastore_mode.refusal_fields(exc)
+                return failed(f"{exc.progress()} The setting was not changed. "
+                              f"{fields['message']} ({exc.reason}). {exc.action}",
+                              changed=False, deleted=exc.done, waiting=exc.total - exc.done, fix=exc.action, **fields)
             except sc.DeleteFailed as e:
                 return failed(f"{e}. The setting was NOT changed: run it again to delete the rest.", deleted=e.done, waiting=e.total - e.done)
             except local_reader.LocalReaderError as e:
@@ -238,6 +251,16 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
     job = steps.Steps(4)
     try:
         got = sc.apply(config.load(), run=run, wait=wait, step=job.next, say=output.out)
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        applied = isinstance(exc, sc.AppliedButUnverified)
+        if value is not None and not applied:
+            config.save(previous)
+        outcome = "The reader was set, but verification failed. " if applied else "The setting was not changed. "
+        if deleted:
+            outcome += f"{deleted} waiting corrections were deleted. "
+        return failed(f"{outcome}{fields['message']} ({exc.reason}). {exc.action}",
+                      changed=applied, fix=exc.action, **fields, **extra)
     except sc.ShareError as e:
         return failed((f"{deleted} waiting corrections were deleted and the setting is saved, but " if deleted else "") + str(e), **extra)
     output.emit({"ok": True, "share": got["want"], "changed": got["changed"], **extra})
@@ -249,6 +272,7 @@ def cmd_local_intake_token(remove: bool) -> int:
 
     if not context._is_root() and not context._no_systemd():
         return output.need_sudo(context._sudo_command("sudo spoolwarden local-intake token"))
+    datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
     if remove:
         print("Reader token removed." if local_reader.remove_token() else "No reader token was set.")
         return 0
@@ -257,6 +281,7 @@ def cmd_local_intake_token(remove: bool) -> int:
     except EOFError:
         return _input_ended()
     try:
+        datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
         local_reader.write_token(token)
     except ValueError as e:
         _err_line(f"{e}; nothing was changed")
@@ -302,6 +327,10 @@ def cmd_local_intake_test(photos: list[str], engine: str | None = None, yes: boo
         output.error("the Label Reader is off, so no engine reads labels.", "turn an engine on first:", cmd="sudo spoolwarden features on label-reader")
         return output.FAILED
     readers = [engine] if engine else order
+    if "cloud" in readers:
+        datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
+    if "local" in readers:
+        _guard_corrections(cfg)
     try:
         images = intake.check_photos([(p, Path(p).read_bytes()) for p in photos])
     except OSError as e:

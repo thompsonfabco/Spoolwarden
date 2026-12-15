@@ -3,8 +3,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .. import config, output, steps
+from .. import config, datastore_mode, modules, output, steps
 from . import context
+
+
+def _guard_corrections(cfg: dict) -> None:
+    # A refused token store must not be reported as an unreachable reader.
+    if "local_intake" in modules.enabled(cfg):
+        from .. import local_reader
+        datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
 
 
 def _corrections_failed(e) -> int:
@@ -16,8 +23,10 @@ def _corrections_failed(e) -> int:
 def cmd_local_intake_corrections_list() -> int:
     from .. import reader_corrections
 
+    cfg = config.load()
+    _guard_corrections(cfg)
     try:
-        got = reader_corrections.waiting(config.load())
+        got = reader_corrections.waiting(cfg)
     except reader_corrections.CorrectionsError as e:
         return _corrections_failed(e)
     output.emit({"ok": True, **{k: got[k] for k in ("opt_in", "count", "bytes", "entries", "not_queued")}})
@@ -48,6 +57,7 @@ def cmd_local_intake_corrections_remove(ids: list[str]) -> int:
     cfg = config.load()
     rc, done, failed = output.SUCCESS, [], []
     for eid in ids:
+        _guard_corrections(cfg)
         try:
             reader_corrections.remove(cfg, eid)
             done.append(eid)
@@ -67,6 +77,7 @@ def cmd_local_intake_corrections_retry(records: list[str]) -> int:
         return output.NEEDS_SUDO
     rc, done, failed = output.SUCCESS, [], []
     for rid in records:
+        _guard_corrections(config.load())
         try:
             st = reader_corrections.retry(rid)
         except reader_corrections.CorrectionsError as e:
@@ -87,8 +98,10 @@ def cmd_local_intake_corrections_retry(records: list[str]) -> int:
 def cmd_local_intake_corrections_package(dest: str) -> int:
     from .. import reader_corrections
 
+    cfg = config.load()
+    _guard_corrections(cfg)
     try:
-        data, name = reader_corrections.package(config.load())
+        data, name = reader_corrections.package(cfg)
     except reader_corrections.CorrectionsError as e:
         return _corrections_failed(e)
     path = Path(dest)
@@ -111,6 +124,7 @@ def cmd_local_intake_corrections_send() -> int:
     if not context._require_root():
         return output.NEEDS_SUDO
     cfg = config.load()
+    _guard_corrections(cfg)
     job = steps.Steps(2)
     job.next("Checking the corrections waiting.")
     try:
@@ -118,6 +132,7 @@ def cmd_local_intake_corrections_send() -> int:
         if not n:
             raise reader_corrections.CorrectionsError(409, "empty", reader_corrections.EMPTY)
         job.next(f"Sending {n} correction{'s' if n != 1 else ''}.")
+        _guard_corrections(cfg)
         out = reader_corrections.send(cfg)
     except reader_corrections.CorrectionsError as e:
         return _corrections_failed(e)
