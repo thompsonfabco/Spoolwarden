@@ -14,6 +14,7 @@ def _pkg_fn(name: str, default):
     return getattr(pkg, name, default) if pkg is not None else default
 
 from .. import event_sink, placement, storage, tags
+from ..datastore_mode import DatastoreRefused
 from ..profiles import builds, lines as lines_mod
 from ..profiles.errors import ProfileError
 from ..spoolman import Spoolman, SpoolmanError
@@ -151,34 +152,39 @@ def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict,
     if not parents_checked:
         _check_parents(items)                   # before _LOCK: it may wait on the build's live.lock
     result = AddResult(dry=dry)
-    with event_sink.held(), _LOCK:
-        try:
-            placed = placement.place([{**it, "_i": i} for i, it in enumerate(items)], _used_locations(sm), rules)
-        except placement.NoFreeContainer as e:        # a set named as the location, every container taken
-            raise ItemsInvalid(str(e), [{"item": e.index, "field": "location", "message": str(e)}]) from None
-        vendors = {str(v["name"]).lower(): v for v in inventory_provider(sm).list_vendors()}
-        products = inventory_provider(sm).list_filaments()
-        fils = {(str((f.get("vendor") or {}).get("name", "")).lower(), str(f["name"]).lower()): f for f in products}
-        pinned = _pinned_products(placed, products)
-        exact = {**pinned, **_duplicate_products(sm, placed, products)}
-        for it in placed:
-            _default_weights(it, exact.get(it["_i"]), fils, vendors)
-        # re-check gross against the tare that will really be used (an existing filament's, else the item's)
-        tares = {k: f.get("spool_weight") for k, f in fils.items()}
-        for it in placed:
-            key = (it["vendor"].lower(), it["name"].lower())
-            tares.setdefault(key, it["tare"])
-            product = exact.get(it["_i"])
-            tare = (product.get("spool_weight") if product else tares[key]) or it["tare"]
-            if it.get("gross") is not None and it["gross"] <= tare:
-                msg = (f"{it['vendor']} {it['name']}: gross {it['gross']} g is not above the spool "
-                       f"weight {tare} g used for this filament")
-                raise ItemsInvalid(msg, [{"item": it.get("_i"), "field": "gross", "message": msg}])
-        try:
-            with event_sink.batch_scope():          # the spool.added events of this request share one batch
-                _write_items(sm, placed, vendors, fils, result, dry, exact)
-        except (SpoolmanError, RuntimeError) as e:  # RuntimeError: a written spool did not read back
-            raise AddFailed(f"spoolman failed part-way: {e}", result) from e
+    try:
+        with event_sink.held(), _LOCK:
+            try:
+                placed = placement.place([{**it, "_i": i} for i, it in enumerate(items)], _used_locations(sm), rules)
+            except placement.NoFreeContainer as e:        # a set named as the location, every container taken
+                raise ItemsInvalid(str(e), [{"item": e.index, "field": "location", "message": str(e)}]) from None
+            vendors = {str(v["name"]).lower(): v for v in inventory_provider(sm).list_vendors()}
+            products = inventory_provider(sm).list_filaments()
+            fils = {(str((f.get("vendor") or {}).get("name", "")).lower(), str(f["name"]).lower()): f for f in products}
+            pinned = _pinned_products(placed, products)
+            exact = {**pinned, **_duplicate_products(sm, placed, products)}
+            for it in placed:
+                _default_weights(it, exact.get(it["_i"]), fils, vendors)
+            # re-check gross against the tare that will really be used (an existing filament's, else the item's)
+            tares = {k: f.get("spool_weight") for k, f in fils.items()}
+            for it in placed:
+                key = (it["vendor"].lower(), it["name"].lower())
+                tares.setdefault(key, it["tare"])
+                product = exact.get(it["_i"])
+                tare = (product.get("spool_weight") if product else tares[key]) or it["tare"]
+                if it.get("gross") is not None and it["gross"] <= tare:
+                    msg = (f"{it['vendor']} {it['name']}: gross {it['gross']} g is not above the spool "
+                           f"weight {tare} g used for this filament")
+                    raise ItemsInvalid(msg, [{"item": it.get("_i"), "field": "gross", "message": msg}])
+            try:
+                with event_sink.batch_scope():          # the spool.added events of this request share one batch
+                    _write_items(sm, placed, vendors, fils, result, dry, exact)
+            except (SpoolmanError, RuntimeError, DatastoreRefused) as e:  # RuntimeError: a written spool did not read
+                raise AddFailed(f"spoolman failed part-way: {e}", result) from e    # back; a refusal keeps the spool ids
+    except DatastoreRefused as e:   # the held events, written after the block, were refused (review 243 re-review 3):
+        if result.spool_ids:        # the spools exist; report them so a retry does not add them twice
+            raise AddFailed(f"the spools were added but their events were refused: {e}", result) from e
+        raise
     return result
 
 
@@ -407,7 +413,7 @@ def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dic
             else:
                 try:
                     _pkg_fn("link_tag", link_tag)(sm, result.spool_ids[0], uid, force=False, dry=False, keep_sealed=keep_sealed)
-                except (SpoolmanError, RuntimeError) as e:  # the spool exists; report it so a retry doesn't
+                except (SpoolmanError, RuntimeError, DatastoreRefused) as e:  # the spool exists; so a retry doesn't
                     record = result.added                  # duplicate it, and it joins its line all the same
                     raise AddFailed(f"spool {result.spool_ids[0]} was added but linking tag {uid} failed: {e}",
                                     result) from e

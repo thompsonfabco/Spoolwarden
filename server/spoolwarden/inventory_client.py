@@ -81,7 +81,7 @@ class InventoryClient:
                 raw = resp.read()
         except urllib.error.HTTPError as e:
             log.debug("spoolman %s %s -> %d (%.1fms)", method, path, e.code, (time.monotonic() - t0) * 1000)
-            detail = e.read().decode(errors="replace")[:500]
+            detail = e.read().decode(errors="replace")[:4000 if e.code == 503 else 500]   # a 503 refusal body whole
             raise InventoryError(f"spoolman {method} {path} -> {e.code}: {detail}", status=e.code, body=_object(detail)) from e
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             log.debug("spoolman %s %s -> error=%s (%.1fms)", method, path, type(e).__name__, (time.monotonic() - t0) * 1000)

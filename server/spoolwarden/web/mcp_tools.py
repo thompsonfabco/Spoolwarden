@@ -358,7 +358,9 @@ def error_text(e: BaseException) -> str | None:
     from .. import datastore_mode
     refused = datastore_mode.refusal_from(e)    # a database mode refusal: its sentence and the action (NV13)
     if refused is not None:
-        return f"{datastore_mode.REASONS.get(refused.reason, refused.reason)} {refused.action}".strip()
+        text = f"{datastore_mode.REASONS.get(refused.reason, refused.reason)} {refused.action}".strip()
+        partial = getattr(e, "partial", None)   # an add that stopped part-way: the spools it already made
+        return f"{text} (spools already added: {partial.spool_ids})" if partial is not None else text
     if isinstance(e, TagConflict):
         return f"{e} (force moves it; ask the user first)" if e.reason == "tag_on_other_spool" else str(e)
     if isinstance(e, AddFailed):

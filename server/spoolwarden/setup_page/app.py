@@ -760,6 +760,8 @@ class SetupPage:
                         headers={"Cache-Control": "no-store"},
                     )
                 resp = JSONResponse({"error": e.message, **e.extra}, e.status)
+                if e.status == 503:                 # a refusal (database mode, outage) is never cached
+                    resp.headers["Cache-Control"] = "no-store"
                 if e.extra.get("trust_gone"):
                     self._clear_trust(resp)
                 return resp

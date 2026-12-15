@@ -247,6 +247,7 @@ def held():
     if _held.get() is not None:
         yield
         return
+    _check_event_store()                    # refuse before the change, not after it (DB-01-T02 S0)
     queue: list = []
     token = _held.set(queue)
     try:
@@ -255,6 +256,16 @@ def held():
         _held.reset(token)
         for kind, subject, actor, data, kw in queue:
             _write(kind, subject, actor, data, kw)
+
+
+def _check_event_store() -> None:
+    """Raise DatastoreRefused now when the database mode refuses the event store (RECOVERY_REQUIRED, or MIGRATING
+    without the migration), so a held block refuses before its change instead of losing the events after it. A store
+    that cannot be chosen for another reason (EventError) is left to the write, which spools the event as before."""
+    try:
+        events._use_pg()
+    except events.EventError:
+        pass
 
 
 def _should_audit(kind: str) -> bool:

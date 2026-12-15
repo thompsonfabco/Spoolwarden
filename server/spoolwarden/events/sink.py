@@ -60,6 +60,9 @@ def _use_pg() -> bool:
     if state.mode == datastore_mode.ENTERPRISE_PG:
         _USE_PG_LAST[:] = [True]
         return True
+    if state.mode == datastore_mode.HOME and not datastore_mode.windows():
+        _USE_PG_LAST[:] = [False]           # HOME: the file store (the Windows Hub's fixed HOME keeps the settings rule)
+        return False
     try:
         on = "enterprise" in modules.enabled(config.load())
     except Exception as exc:  # noqa: BLE001 - any failure to read the settings

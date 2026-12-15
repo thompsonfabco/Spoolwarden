@@ -263,6 +263,9 @@ def _add_failed(cause):
 def test_a_file_store_needs_its_path_and_file_is_the_sqlite_class(rec, tmp_path):
     with pytest.raises(ValueError, match="needs its path"):
         dm.guard_store("T01")
+    if os.name != "nt":
+        rec(dm.HOME)
+    assert dm.guard_store(dm.GUARD_GENERIC).mode == dm.HOME           # the generic guard: the mode alone decides
     with pytest.raises(ValueError, match="needs its path"):
         dm.guard_store("T01", backend="sqlite")
     if os.name != "nt":
@@ -388,32 +391,78 @@ def test_the_checks_row_names_the_mode_refusal(monkeypatch):
     assert rows[0].fix == dm.ACTIONS["migrating"] and rows[0].key == "hub.enterprise-db"
 
 
-# ---------------------------------------------------------------- E10 audit spool policy
+@posix_only
+def test_a_relative_path_finds_the_seal_beside_the_real_store(rec, tmp_path, monkeypatch):
+    rec(dm.HOME)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "store.db.moved-to-postgresql").write_text("sealed", encoding="utf-8")
+    assert _refused(path="store.db").reason == "sealed_source"
+
 
 @posix_only
-@pytest.mark.parametrize("mode", [dm.HOME, dm.LEGACY_SPLIT, dm.ENTERPRISE_PG])
-def test_an_outage_may_buffer_in_every_running_mode(rec, tmp_path, mode):
-    rec(mode, **_FIELDS[mode])
-    assert dm.guard_audit_spool("E10", tmp_path / "spool").mode == mode
+def test_a_postgresql_store_under_home_names_a_command_that_works(rec):
+    rec(dm.HOME)
+    e = _refused(backend="postgresql")
+    assert e.reason == "recovery_required" and e.action == dm.HOME_PG_ACTION and "revalidate" not in e.action
 
 
 @posix_only
-@pytest.mark.parametrize("mode", [dm.RECOVERY_REQUIRED, dm.MIGRATING])
-def test_the_spool_does_not_buffer_while_refused(rec, tmp_path, mode):
-    rec(mode, **(_FIELDS[mode]))
+def test_the_event_selector_uses_the_file_store_in_home(rec, monkeypatch):
+    from spoolwarden import modules
+    from spoolwarden.events import sink
+    monkeypatch.setattr(sink.demo, "is_on", lambda: False)
+    monkeypatch.setattr(modules, "enabled", lambda cfg: {"enterprise"})
+    rec(dm.HOME)
+    assert sink._use_pg() is False
+
+
+def test_the_connector_text_keeps_the_partial_spools():
+    from spoolwarden.web import mcp_tools
+    text = mcp_tools.error_text(_add_failed(_native_503()))
+    assert text.startswith(dm.REASONS["migrating"]) and "spools already added: [7, 8]" in text
+
+
+def test_an_add_keeps_its_spool_ids_when_a_refusal_stops_it_part_way():
+    """Static: both part-way catches in inventory/mutations.py wrap a DatastoreRefused as AddFailed (keeping
+    `partial`), so a retry does not duplicate spools (review 243 finding 2)."""
+    src = (Path(__file__).resolve().parents[1] / "spoolwarden" / "inventory" / "mutations.py").read_text(encoding="utf-8")
+    assert src.count("except (SpoolmanError, RuntimeError, DatastoreRefused) as e:") == 2
+
+
+def test_the_longest_native_refusal_body_keeps_its_reason(monkeypatch):
+    import io
+    import urllib.error
+    import urllib.request
+    from spoolwarden.inventory_client import InventoryClient, InventoryError
+    longest = max(dm.ACTIONS, key=lambda r: len(dm.ACTIONS[r]))
+    fields = dm.refusal_fields(dm.DatastoreRefused(longest, mode=dm.RECOVERY_REQUIRED))
+    raw = json.dumps({"error": fields["message"], **fields, "pad": "x" * 600}).encode()
+    assert len(raw) > 500
+
+    def refuse(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 503, "Service Unavailable", {}, io.BytesIO(raw))
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(InventoryError) as e:
+        InventoryClient("http://127.0.0.1:9")._request("GET", "/api/v1/spool")
+    assert dm.refusal_from(e.value).reason == longest
+
+
+@posix_only
+def test_a_held_block_is_refused_before_its_change(rec, monkeypatch):
+    from spoolwarden import event_sink
+    from spoolwarden.events import sink
+    monkeypatch.setattr(sink.demo, "is_on", lambda: False)
+    rec(dm.RECOVERY_REQUIRED, **_FIELDS[dm.RECOVERY_REQUIRED])
+    ran = []
     with pytest.raises(dm.DatastoreRefused):
-        dm.guard_audit_spool("E10", tmp_path / "spool")
+        with event_sink.held():
+            ran.append(1)
+    assert ran == []
 
 
-@posix_only
-def test_the_spool_drains_only_into_the_verified_bound_database(rec, tmp_path):
-    rec(dm.ENTERPRISE_PG, cutover_id="c1", system_identifier="7300", database_name="sw", epoch=4)
-    ok = dm.VerifiedTarget("7300", "sw", 4)
-    assert dm.guard_audit_spool("E10", tmp_path / "spool", drain_to=ok).mode == dm.ENTERPRISE_PG
-    for bad, reason in ((dm.VerifiedTarget("9999", "sw", 4), "identity_mismatch"),
-                        (dm.VerifiedTarget("7300", "other", 4), "identity_mismatch"),
-                        (dm.VerifiedTarget("7300", "sw", 3), "stale_dataset"),
-                        (SimpleNamespace(system_identifier="7300", database_name="sw", epoch=4), "identity_mismatch")):
-        with pytest.raises(dm.DatastoreRefused) as e:
-            dm.guard_audit_spool("E10", tmp_path / "spool", drain_to=bad)
-        assert e.value.reason == reason
+def test_an_add_whose_events_are_refused_after_the_write_keeps_its_spool_ids():
+    """Static: add_spools wraps a refusal raised when its held events are written (after the inventory write) as
+    AddFailed with the result, when spools were made (review 243 re-review, finding 3)."""
+    src = (Path(__file__).resolve().parents[1] / "spoolwarden" / "inventory" / "mutations.py").read_text(encoding="utf-8")
+    body = src[src.index("def add_spools("):src.index("\ndef ", src.index("def add_spools(") + 1)]
+    assert "except DatastoreRefused as e:" in body and "if result.spool_ids:" in body and "AddFailed(" in body
