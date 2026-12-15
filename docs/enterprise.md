@@ -21,6 +21,59 @@ start while the Enterprise module is on.
 When Enterprise is on, its accounts, credentials, sessions, seals, federation state, policy history, roles, configuration
 secrets and audit trail live in PostgreSQL (a dedicated local cluster by default, or an organisation-hosted server).
 
+### Which database holds the current data?
+
+**Current Enterprise installations use split storage.** Enabling Enterprise adds PostgreSQL for the domains below. Inventory
+and other Hub data still use SQLite and files. Back up the whole Hub and keep the keys separately. A PostgreSQL
+dump alone cannot recover the whole installation.
+
+The [datastore mode contract](architecture/datastore-mode.md) describes a staged transition. The first release
+with mode checks will record the existing layout without moving data. Only a separate migration will switch an
+installation to PostgreSQL for all active data. The mode names and recovery rules below apply to builds with
+these checks.
+
+| Mode in Checks | What it means for the operator |
+|---|---|
+| `HOME` | The Hub uses files and SQLite. Windows Hubs stay in this mode. |
+| `LEGACY_SPLIT` | Enterprise database settings exist. Keep both the PostgreSQL and local parts of the backup, even if you turned the feature off. |
+| `MIGRATING` | Only the migration may write. Wait for it to finish. If interrupted, follow the resume instructions in Checks. |
+| `ENTERPRISE_PG` | PostgreSQL holds the active data. The Hub refuses access to the previous stores. Disabling a feature cannot switch storage back. |
+| `RECOVERY_REQUIRED` | Writes have stopped. Run `sudo spoolwarden datastore verify` and follow the instructions for the reported cause. |
+
+**If a request fails**, read the reason in the HTTP 503 response or run `sudo spoolwarden status` on the Hub.
+An authenticated `/api/health` request can itself return 503 when sign-in policy is unavailable. The web unit's
+`/health` body stays `ok` even then. Check its mode header or the Hub's Checks row before resuming work.
+
+**Check the installation first.** On the Hub, `sudo spoolwarden datastore verify` reads the record without
+changing it. Except in `MIGRATING` and `ENTERPRISE_PG`, it also checks the current installation and reports
+the mode those checks indicate. During a demo, `datastore check-start` exits successfully without checking
+or writing the host record.
+
+- If the record is missing, resolve any settings or permissions error first, then restart the Hub or run
+  `sudo spoolwarden modules apply`.
+- For `migration_interrupted`, stop and follow the migration recovery instructions. Revalidation cannot
+  clear an interrupted migration.
+- If the installation reports `sealed_source`, use `verify` to list the seals. Revalidation refuses while
+  any seal remains. If an individual store reports `sealed_source`, use its verified PostgreSQL destination.
+- Run `sudo spoolwarden datastore revalidate` only when `verify` recommends it after the cause is fixed.
+  It can write only `HOME` or `LEGACY_SPLIT`. With Enterprise installed, the database must answer and
+  confirm that there is no cutover row. An unreachable database cannot clear recovery.
+
+Never edit `/etc/filament-kit-authority/datastore-mode.xml` or remove a `.moved-to-postgresql` marker to
+force a different mode.
+
+**If settings are lost**, a split installation with `database.xml` still uses the database sign-in policy.
+If the policy cannot be read, protected requests fail with 503. This also affects a Hub where Enterprise was
+tried and later disabled. A readable setting that explicitly turns Enterprise off keeps its existing behaviour
+in `LEGACY_SPLIT`. After migration, emergency access is limited to the local root CLI or console on the Hub.
+Neither emergency login nor network recovery grants unauthenticated remote access in `ENTERPRISE_PG`.
+
+**Before restoring after migration**, check the database destination, especially when restoring host files.
+The Hub will refuse an archive from before migration or one without a mode, and it must be able to read the
+destination before swapping files. Use the supported reverse export when returning to the old layout. A manual
+snapshot made since the Hub last advanced its hourly database counter (epoch) can escape stale-copy detection. If Checks
+reports `epoch not recorded`, verify the affected backups before relying on them.
+
 ### Database schemas by domain
 
 The `public` schema is dropped. Objects are grouped by domain, and a checked-in manifest (`manifest.xml`) drives grants,
