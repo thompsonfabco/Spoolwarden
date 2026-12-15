@@ -635,8 +635,14 @@ def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
     try:
         from .enterprise.store import health
         row = health.status_row()
-    except Exception:  # noqa: BLE001 - a status view never fails because one row could not be built
+    except Exception as exc:  # noqa: BLE001 - a status view never fails because one row could not be built
         from .station.page import say
+        from . import datastore_mode
+        refused = datastore_mode.refusal_from(exc)
+        if refused is not None:             # the database mode refused: the row names that reason and its action
+            fields = datastore_mode.refusal_fields(refused)
+            yield Row(FAIL, fields["message"], fields["action"] or "", group="Hub", key="hub.enterprise-db")
+            return
         yield Row(FAIL, say("ent_db_unavailable_banner"),
                   say("ent_db_check_unreachable_fix", command="spoolwarden"),
                   group="Hub", key="hub.enterprise-db")

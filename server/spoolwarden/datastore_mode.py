@@ -402,6 +402,8 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
     every call (read_mode re-reads on any change), so a refusal is never answered from a cached allow."""
     if backend not in GUARD_BACKENDS:
         raise ValueError(f"guard_store: unknown backend {backend!r} (one of {', '.join(GUARD_BACKENDS)})")
+    if backend != "postgresql" and path is None:    # a sealable store never goes unchecked by leaving its path out
+        raise ValueError(f"guard_store: {code}: a {backend} store needs its path (its seal is checked)")
     if windows():
         return _WINDOWS_STATE
     state = read_mode()
@@ -414,7 +416,7 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
         raise DatastoreRefused(state.reason or "recovery_required", f"{where} ({state.detail})" if state.detail
                                else where, mode=RECOVERY_REQUIRED, action=state.action or None)
     files = backend != "postgresql"
-    if not storage_backend_allowed(state.mode, "sqlite" if files else "postgresql"):
+    if not storage_backend_allowed(state.mode, "sqlite" if files else "postgresql"):   # "file" is the sqlite class
         if files:   # ENTERPRISE_PG: every authoritative file store has moved to PostgreSQL
             raise DatastoreRefused("sealed_source", f"{where} (the record says {state.mode})", mode=state.mode)
         raise DatastoreRefused("recovery_required", f"{where} (a PostgreSQL store, but the record says {state.mode})",
@@ -433,10 +435,14 @@ def refusal_fields(e: DatastoreRefused) -> dict[str, str]:
 
 
 def refusal_from(exc: BaseException) -> DatastoreRefused | None:
-    """`exc` as a DatastoreRefused: itself, or an inventory error carrying a native 503 refusal (refusal_fields in
-    its body); None for anything else."""
+    """`exc` as a DatastoreRefused: itself; an inventory error carrying a native 503 refusal (refusal_fields in its
+    body); or an error that wraps either (an AddFailed raised `from` it: its partial spool ids stay on `exc`). None for
+    anything else."""
     if isinstance(exc, DatastoreRefused):
         return exc
+    cause = exc.__cause__
+    if cause is not None and cause is not exc and getattr(exc, "partial", None) is not None:
+        return refusal_from(cause)
     body = getattr(exc, "body", None)
     if getattr(exc, "status", None) == 503 and isinstance(body, dict) and body.get("code") == REFUSAL_CODE \
             and body.get("reason") in REASONS:
@@ -444,6 +450,46 @@ def refusal_from(exc: BaseException) -> DatastoreRefused | None:
         return DatastoreRefused(body["reason"], "the inventory service refused", mode=str(body.get("mode") or ""),
                                 action=action if isinstance(action, str) else None)
     return None
+
+
+@dataclass(frozen=True)
+class VerifiedTarget:
+    """A database the connection checks of 4.4 have verified (made only by that lane's code): its binding and the
+    epoch it answered with. guard_audit_spool drains only into one of these."""
+
+    system_identifier: str                      # the PostgreSQL system identifier that answered
+    database_name: str                          # the database name that answered
+    epoch: int                                  # the epoch it answered with
+
+
+def guard_audit_spool(code: str, path: Path | str, *, drain_to: VerifiedTarget | None = None) -> ModeState:
+    """The E10 audit spool's conditional policy (T02-D1; review 242 item 2). Buffering (`drain_to` None): allowed in
+    HOME, LEGACY_SPLIT and ENTERPRISE_PG (a database outage may buffer eligible audit events; the spool is never an
+    authority, and a caller never buffers the event of a refused action); refused in MIGRATING without the
+    migration and in RECOVERY_REQUIRED. Draining, quarantine and unlink: only into `drain_to`, which must match the
+    record's binding and be no older than its epoch; else DatastoreRefused and the queue stays as it is."""
+    if windows():
+        return _WINDOWS_STATE
+    state = read_mode()
+    where = f"{code}: {path}"
+    if state.mode == MIGRATING:
+        raise DatastoreRefused("migrating", where, mode=MIGRATING)
+    if state.mode == RECOVERY_REQUIRED:
+        raise DatastoreRefused(state.reason or "recovery_required", f"{where} ({state.detail})" if state.detail
+                               else where, mode=RECOVERY_REQUIRED, action=state.action or None)
+    if drain_to is None:
+        return state
+    if not isinstance(drain_to, VerifiedTarget):
+        raise DatastoreRefused("identity_mismatch", f"{where} (the drain target is not verified)", mode=state.mode)
+    rec = state.record
+    if rec is not None and rec.system_identifier and (drain_to.system_identifier, drain_to.database_name) != \
+            (rec.system_identifier, rec.database_name):
+        raise DatastoreRefused("identity_mismatch", f"{where} (the drain target is not the bound database)",
+                               mode=state.mode)
+    if rec is not None and drain_to.epoch < rec.epoch:
+        raise DatastoreRefused("stale_dataset", f"{where} (target epoch {drain_to.epoch} < {rec.epoch})",
+                               mode=state.mode)
+    return state
 
 
 # ---- the folder, the lock files and the writer (root) ----

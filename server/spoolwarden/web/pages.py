@@ -112,8 +112,9 @@ def refusal(files: dict[str, bytes], prefix: str, client: str, *, reason: str | 
             "</main></body></html>")
 
 
-def db_unavailable(files: dict[str, bytes], prefix: str) -> str:
-    """Standalone HTTP 503 page shown while the Enterprise database is unavailable."""
+def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = None) -> str:
+    """Standalone HTTP 503 page shown while the Enterprise database is unavailable; with `refused` (a database mode
+    refusal's refusal_fields) the page names that reason and the command that clears it instead."""
     from ..station.page import catalogue_text
 
     cat = catalogue(files)
@@ -122,6 +123,8 @@ def db_unavailable(files: dict[str, bytes], prefix: str) -> str:
         "ent_db_unavailable_banner",
         "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
     )
+    if refused:
+        msg = " ".join(x for x in (refused.get("message"), refused.get("action")) if x) or msg
     return (head(prefix, cat.get("app_name", "")) + "<body><main class=standalone>" + brand(files, cat)
             + f"<h1>{html.escape(title)}</h1><p role=alert>{html.escape(msg)}</p>"
             f"<p><a class='btn btn--primary' href=''>{html.escape(text(cat, 'common_try_again'))}</a></p>"

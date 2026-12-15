@@ -222,14 +222,13 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         refused = datastore_mode.refusal_from(exc)    # a database mode refusal: 503 with its reason (NV13)
         if refused is not None:
             log.warning("intake %s: datastore refusal: %s (%s)", request.url.path, refused.reason, refused.detail)
-            fields = datastore_mode.refusal_fields(refused)
-            return JSONResponse({"error": fields["message"], **fields}, 503, headers={"Cache-Control": "no-store"})
+            return self._datastore_refusal_json(refused, exc)
         if isinstance(exc, CapReached):
             return JSONResponse({"error": str(exc)}, 429)
         if isinstance(exc, ReadError):
             return JSONResponse({"error": exc.message, "read_id": exc.read_id}, 502)
         if self._is_store_unavailable(exc):
-            return self._db_unavailable_json()
+            return self._db_unavailable_json(exc)
         from ... import http_body
 
         if isinstance(exc, http_body.BodyTooLarge):
@@ -263,7 +262,7 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
                 pub = await anyio.to_thread.run_sync(self._public_policy)
             except Exception as exc:  # noqa: BLE001
                 if self._is_store_unavailable(exc):
-                    return self._db_unavailable_json()
+                    return self._db_unavailable_json(exc)   # a mode refusal too: 503 with its reason (NV13)
                 raise
             if pub is not None and "multiuser_login" in pub.toggles_on:
                 user, denied = await self._authorize_api_user(request)

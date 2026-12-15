@@ -230,7 +230,7 @@ def test_the_web_intake_api_answers_503_with_the_reason(exc):
     from spoolwarden.web.intake.app import IntakeApp
     e = dm.DatastoreRefused("record_unreadable", "/etc/x") if exc == "raised" else _native_503()
     req = SimpleNamespace(url=SimpleNamespace(path="/api/reads"))
-    status, body = _json(IntakeApp._handle_api_exception(None, req, e))
+    status, body = _json(IntakeApp._handle_api_exception(IntakeApp.__new__(IntakeApp), req, e))
     assert status == 503 and body["code"] == dm.REFUSAL_CODE and body["reason"] in ("record_unreadable", "migrating")
 
 
@@ -239,3 +239,181 @@ def test_the_connector_tools_show_the_reason_and_the_action():
     text = mcp_tools.error_text(dm.DatastoreRefused("migrating", "/x"))
     assert text == f"{dm.REASONS['migrating']} {dm.ACTIONS['migrating']}"
     assert mcp_tools.error_text(_native_503("sealed_source")).startswith(dm.REASONS["sealed_source"])
+
+
+# ---------------------------------------------------------------- S0 widening (review 242 item 1 and 2)
+
+_FIELDS = {dm.HOME: {}, dm.LEGACY_SPLIT: {},                         # valid record fields per mode (tests below)
+           dm.ENTERPRISE_PG: {"cutover_id": "c1", "system_identifier": "1", "database_name": "d"},
+           dm.MIGRATING: {"earlier_mode": dm.HOME, "generation": 2},
+           dm.RECOVERY_REQUIRED: {"reason": "cutover_row", "generation": 2}}
+
+
+def _add_failed(cause):
+    from spoolwarden.inventory.spoolman_client import AddFailed, AddResult
+    try:
+        try:
+            raise cause
+        except Exception as c:
+            raise AddFailed(f"spoolman failed part-way: {c}", AddResult(spool_ids=[7, 8])) from c
+    except AddFailed as e:
+        return e
+
+
+def test_a_file_store_needs_its_path_and_file_is_the_sqlite_class(rec, tmp_path):
+    with pytest.raises(ValueError, match="needs its path"):
+        dm.guard_store("T01")
+    with pytest.raises(ValueError, match="needs its path"):
+        dm.guard_store("T01", backend="sqlite")
+    if os.name != "nt":
+        rec(dm.HOME)
+    assert dm.guard_store("T01", tmp_path / "store.xml", backend="file").mode == dm.HOME
+
+
+@posix_only
+def test_a_seal_that_appears_between_two_opens_refuses_the_second(rec, tmp_path):
+    rec(dm.HOME)
+    store = tmp_path / "store.db"
+    assert dm.guard_store("O01", store).mode == dm.HOME
+    dm.seal_path(store).write_text("sealed", encoding="utf-8")
+    assert _refused(path=store).reason == "sealed_source"
+
+
+def test_refusal_from_unwraps_an_add_that_stopped_part_way():
+    from spoolwarden.inventory_client import InventoryError
+    assert dm.refusal_from(_add_failed(_native_503())).reason == "migrating"
+    assert dm.refusal_from(_add_failed(dm.DatastoreRefused("sealed_source"))).reason == "sealed_source"
+    assert dm.refusal_from(_add_failed(InventoryError("x", status=500))) is None
+
+
+@pytest.mark.parametrize("case", ["direct", "wrapped", "ordinary"])
+def test_the_api_keeps_the_reason_and_the_partial_spools_before_its_502(case):
+    from spoolwarden.api import middleware
+    from spoolwarden.inventory_client import InventoryError
+    e = {"direct": _native_503(), "wrapped": _add_failed(_native_503()),
+         "ordinary": _add_failed(InventoryError("x", status=500))}[case]
+    status, body = _json(middleware._to_response(e))
+    if case == "ordinary":
+        assert status == 502 and body.get("error") != dm.REFUSAL_CODE
+    else:
+        assert status == 503 and body["error"] == dm.REFUSAL_CODE and body["reason"] == "migrating"
+        assert body.get("partial_spool_ids") == ([7, 8] if case == "wrapped" else None)
+
+
+@pytest.mark.parametrize("case", ["direct", "wrapped", "ordinary"])
+def test_the_setup_console_maps_a_wrapped_refusal_too(case):
+    from spoolwarden.inventory.spoolman_client import AddFailed
+    from spoolwarden.inventory_client import InventoryError
+    from spoolwarden.setup_console import spools_tab
+    e = {"direct": dm.DatastoreRefused("migrating"), "wrapped": _add_failed(_native_503()),
+         "ordinary": _add_failed(InventoryError("x", status=500))}[case]
+    r = spools_tab.inventory_refusal(e)
+    if case == "ordinary":
+        assert r is None and isinstance(e, AddFailed)
+    else:
+        assert r.status == 503 and r.extra["reason"] == "migrating"
+        assert r.extra.get("partial_spool_ids") == ([7, 8] if case == "wrapped" else None)
+
+
+def test_the_setup_page_keeps_the_partial_spools():
+    from spoolwarden.setup_page import auth_gate
+    status, body = _json(auth_gate._store_error_json(_add_failed(dm.DatastoreRefused("migrating"))))
+    assert status == 503 and body["reason"] == "migrating" and body["partial_spool_ids"] == [7, 8]
+
+
+def test_the_web_units_store_paths_answer_503_with_the_reason():
+    from spoolwarden.web.intake.app import IntakeApp
+    app = IntakeApp.__new__(IntakeApp)
+    e = dm.DatastoreRefused("record_missing", "/etc/x")
+    assert IntakeApp._is_store_unavailable(e)
+    status, body = _json(app._db_unavailable_json(e))
+    assert status == 503 and body["reason"] == "record_missing" and body["action"] == dm.ACTIONS["record_missing"]
+    status, body = _json(app._db_unavailable_json(_add_failed(e)))
+    assert status == 503 and body["partial_spool_ids"] == [7, 8]
+    status, body = _json(app._db_unavailable_json())
+    assert status == 503 and body["code"] == "ent_db_unavailable"          # the outage answer is unchanged
+
+
+def test_the_web_units_page_names_the_reason():
+    from spoolwarden.web import pages
+    html = pages.db_unavailable({}, "", dm.refusal_fields(dm.DatastoreRefused("record_missing")))
+    assert dm.REASONS["record_missing"] in html.replace("&#x27;", "'")
+
+
+@posix_only
+@pytest.mark.parametrize("mode", [dm.RECOVERY_REQUIRED, dm.MIGRATING])
+def test_the_event_selector_refuses_and_forgets_its_last_answer(rec, mode, monkeypatch):
+    from spoolwarden.events import sink
+    monkeypatch.setattr(sink.demo, "is_on", lambda: False)
+    rec(mode, **(_FIELDS[mode]))
+    sink._USE_PG_LAST[:] = [False]
+    with pytest.raises(dm.DatastoreRefused):
+        sink._use_pg()
+    assert sink._USE_PG_LAST == []
+
+
+@posix_only
+def test_the_event_selector_uses_postgresql_in_enterprise_pg_without_reading_settings(rec, monkeypatch):
+    from spoolwarden.events import sink
+    monkeypatch.setattr(sink.demo, "is_on", lambda: False)
+    monkeypatch.setattr(sink.config, "load", lambda: (_ for _ in ()).throw(OSError("unreadable")))
+    rec(dm.ENTERPRISE_PG, **_FIELDS[dm.ENTERPRISE_PG])
+    assert sink._use_pg() is True
+
+
+def test_an_event_store_refusal_is_not_spooled(monkeypatch):
+    from spoolwarden.enterprise.store import audit_spool
+    from spoolwarden.enterprise.store.errors import StoreUnavailable
+    from spoolwarden.events import sink
+    spooled = []
+    monkeypatch.setattr(audit_spool, "spool_event", lambda **kw: spooled.append(kw))
+    err = StoreUnavailable("identity")
+    err.reason = "identity_mismatch"
+    st = sink.PgEventStore.__new__(sink.PgEventStore)
+    monkeypatch.setattr(sink.PgEventStore, "_store", lambda self: (_ for _ in ()).throw(err))
+    ev = sink.EventStore._prepare(sink.EventStore(), "spool.added", {"type": "spool", "id": "7", "name": "x"},
+                                  {"type": "hub", "id": "", "name": ""}, {}, None, None, None, None)
+    with pytest.raises(StoreUnavailable):
+        st._pg_commit(ev)
+    assert spooled == []
+
+
+def test_the_checks_row_names_the_mode_refusal(monkeypatch):
+    from spoolwarden import modules, status
+    from spoolwarden.enterprise.store import health
+    monkeypatch.setattr(modules, "enabled", lambda cfg: {"enterprise"})
+    monkeypatch.setattr(health, "status_row", lambda: (_ for _ in ()).throw(dm.DatastoreRefused("migrating")))
+    rows = list(status.enterprise_db_rows({}))
+    assert len(rows) == 1 and rows[0].state == status.FAIL and rows[0].text == dm.REASONS["migrating"]
+    assert rows[0].fix == dm.ACTIONS["migrating"] and rows[0].key == "hub.enterprise-db"
+
+
+# ---------------------------------------------------------------- E10 audit spool policy
+
+@posix_only
+@pytest.mark.parametrize("mode", [dm.HOME, dm.LEGACY_SPLIT, dm.ENTERPRISE_PG])
+def test_an_outage_may_buffer_in_every_running_mode(rec, tmp_path, mode):
+    rec(mode, **_FIELDS[mode])
+    assert dm.guard_audit_spool("E10", tmp_path / "spool").mode == mode
+
+
+@posix_only
+@pytest.mark.parametrize("mode", [dm.RECOVERY_REQUIRED, dm.MIGRATING])
+def test_the_spool_does_not_buffer_while_refused(rec, tmp_path, mode):
+    rec(mode, **(_FIELDS[mode]))
+    with pytest.raises(dm.DatastoreRefused):
+        dm.guard_audit_spool("E10", tmp_path / "spool")
+
+
+@posix_only
+def test_the_spool_drains_only_into_the_verified_bound_database(rec, tmp_path):
+    rec(dm.ENTERPRISE_PG, cutover_id="c1", system_identifier="7300", database_name="sw", epoch=4)
+    ok = dm.VerifiedTarget("7300", "sw", 4)
+    assert dm.guard_audit_spool("E10", tmp_path / "spool", drain_to=ok).mode == dm.ENTERPRISE_PG
+    for bad, reason in ((dm.VerifiedTarget("9999", "sw", 4), "identity_mismatch"),
+                        (dm.VerifiedTarget("7300", "other", 4), "identity_mismatch"),
+                        (dm.VerifiedTarget("7300", "sw", 3), "stale_dataset"),
+                        (SimpleNamespace(system_identifier="7300", database_name="sw", epoch=4), "identity_mismatch")):
+        with pytest.raises(dm.DatastoreRefused) as e:
+            dm.guard_audit_spool("E10", tmp_path / "spool", drain_to=bad)
+        assert e.value.reason == reason

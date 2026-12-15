@@ -121,8 +121,10 @@ def inventory_refusal(e: SpoolmanError):
     if refused is None:
         return None
     fields = datastore_mode.refusal_fields(refused)
+    partial = getattr(e, "partial", None)       # an AddFailed wrapping the refusal keeps the spools it already made
+    extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}
     return Refused(503, fields["message"], code=fields["code"], reason=fields["reason"], mode=fields["mode"],
-                   action=fields["action"])
+                   action=fields["action"], **extra)
 
 
 def routes(page) -> list[tuple]:
@@ -150,6 +152,11 @@ def routes(page) -> list[tuple]:
             if refused is not None:
                 raise refused from None
             raise Refused(502, "The inventory is not reachable" if e.status is None else str(e)) from None
+        except Exception as e:  # noqa: BLE001 - only a database mode refusal (direct or AddFailed-wrapped) is mapped
+            refused = inventory_refusal(e)
+            if refused is not None:
+                raise refused from None
+            raise
 
     def low_g() -> float:
         return alerts.load()["running_low_g"]

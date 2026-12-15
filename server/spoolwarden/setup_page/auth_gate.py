@@ -79,7 +79,9 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
     if refused is not None:
         log.warning("setup page: datastore refusal: %s (%s)", refused.reason, refused.detail)
         fields = datastore_mode.refusal_fields(refused)
-        return JSONResponse({"error": fields["message"], **fields}, 503, headers={"Cache-Control": "no-store"})
+        partial = getattr(exc, "partial", None)  # an add that stopped part-way keeps the spools it already made
+        extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}
+        return JSONResponse({"error": fields["message"], **fields, **extra}, 503, headers={"Cache-Control": "no-store"})
     try:
         from ..enterprise.store.errors import PermissionDenied, RoleCheckError, SchemaIncompatibleError, StoreUnavailable
     except ImportError:

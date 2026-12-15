@@ -263,7 +263,7 @@ def hub_admin_approval(kit_factory, username: str, password: str, code: str, cli
         except Exception as exc:  # noqa: BLE001
             if _is_store_unavailable(exc):
                 return "ent_db_unavailable_banner"
-            raise
+            raise                               # a DatastoreRefused reaches the web unit's 503 handler (NV13)
         if status is None:
             return "signin_admin_wrong"
         is_admin, restricted, row_uid = status

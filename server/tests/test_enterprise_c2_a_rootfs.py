@@ -1976,6 +1976,8 @@ AREA_WRAPPERS = {   # package functions a scope module may call that touch the f
     ("pairing", "make_state_dir"): "as root each part made through its parent's descriptor (safe_fs.open_dir_of)",
     ("inventory", "seed"): "the demo's sample, written only by demo.start(), which refuses first (MOUNTABLE False)",
     ("printers", "seed_usage"): "the demo's sample, written only by demo.start(), which refuses first (MOUNTABLE False)",
+    ("datastore_mode", "read_mode"): "reads only: stat and read of root's own mode record at a fixed root-owned path "
+                                     "(DB-01-T02 4.2); the event selector writes nothing through it",
 }
 OWN_OBJECTS = {"safe_fs", "nofollow"}
 

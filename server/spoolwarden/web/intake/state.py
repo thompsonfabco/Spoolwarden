@@ -251,6 +251,9 @@ class IntakeStateMixin:
 
     @staticmethod
     def _is_store_unavailable(exc: BaseException) -> bool:
+        from ... import datastore_mode
+        if datastore_mode.refusal_from(exc) is not None:   # a database mode refusal: 503 with its reason (NV13)
+            return True
         try:
             from ...enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
 
@@ -258,12 +261,30 @@ class IntakeStateMixin:
         except Exception:  # noqa: BLE001
             return False
 
-    def _db_unavailable_page(self) -> HTMLResponse:
-        return HTMLResponse(pages.db_unavailable(self.shared, self.base), 503, headers=HEADERS)
+    def _db_unavailable_page(self, exc: BaseException | None = None) -> HTMLResponse:
+        from ... import datastore_mode
+        refused = datastore_mode.refusal_from(exc) if exc is not None else None
+        fields = datastore_mode.refusal_fields(refused) if refused is not None else None
+        return HTMLResponse(pages.db_unavailable(self.shared, self.base, fields), 503, headers=HEADERS)
 
     @staticmethod
-    def _db_unavailable_json() -> JSONResponse:
+    def _datastore_refusal_json(refused, source: BaseException | None = None) -> JSONResponse:
+        """A database mode refusal as the web unit answers it: 503, the reason, its action (NV13); an add that stopped
+        part-way also lists the spools it already made."""
+        from ... import datastore_mode
+        fields = datastore_mode.refusal_fields(refused)
+        partial = getattr(source, "partial", None)    # `source` an AddFailed wrapping the refusal: its spools
+        extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}
+        return JSONResponse({"error": fields["message"], **fields, **extra}, 503, headers={"Cache-Control": "no-store"})
+
+    @staticmethod
+    def _db_unavailable_json(exc: BaseException | None = None) -> JSONResponse:
+        from ... import datastore_mode
         from ...station.page import catalogue_text
+
+        refused = datastore_mode.refusal_from(exc) if exc is not None else None
+        if refused is not None:
+            return IntakeStateMixin._datastore_refusal_json(refused, exc)
 
         msg = catalogue_text(
             "ent_db_unavailable_banner",
@@ -436,7 +457,7 @@ class IntakeStateMixin:
             pub = await anyio.to_thread.run_sync(self._public_policy)
         except Exception as exc:  # noqa: BLE001
             if self._is_store_unavailable(exc):
-                return None, self._db_unavailable_page()
+                return None, self._db_unavailable_page(exc)
             raise
         if pub is None or "multiuser_login" not in pub.toggles_on:
             return None, None
@@ -447,7 +468,7 @@ class IntakeStateMixin:
             user = await anyio.to_thread.run_sync(self._session_user, request)
         except Exception as exc:  # noqa: BLE001
             if self._is_store_unavailable(exc):
-                return None, self._db_unavailable_page()
+                return None, self._db_unavailable_page(exc)
             raise
         if user is None:
             if self.origin is not None:
@@ -468,7 +489,7 @@ class IntakeStateMixin:
                 ip_denied = await anyio.to_thread.run_sync(self._admin_allowlist_denied, request)
             except Exception as exc:  # noqa: BLE001
                 if self._is_store_unavailable(exc):
-                    return None, self._db_unavailable_page()
+                    return None, self._db_unavailable_page(exc)
                 raise
             if ip_denied:
                 return None, self._refusal(request, reason="admin IP not allowed")
@@ -491,7 +512,7 @@ class IntakeStateMixin:
             user = await anyio.to_thread.run_sync(self._session_user, request)
         except Exception as exc:  # noqa: BLE001
             if self._is_store_unavailable(exc):
-                return None, self._db_unavailable_json()
+                return None, self._db_unavailable_json(exc)
             raise
         if user is None:
             return None, JSONResponse({"error": "session_expired", "code": "session_expired", "message": "sign in required"}, 401)
@@ -500,7 +521,7 @@ class IntakeStateMixin:
                 ip_denied = await anyio.to_thread.run_sync(self._admin_allowlist_denied, request)
             except Exception as exc:  # noqa: BLE001
                 if self._is_store_unavailable(exc):
-                    return None, self._db_unavailable_json()
+                    return None, self._db_unavailable_json(exc)
                 raise
             if ip_denied:
                 return None, JSONResponse({"error": "admin_ip_denied"}, 403)
@@ -541,7 +562,7 @@ class IntakeStateMixin:
             step_up = await anyio.to_thread.run_sync(lambda: self._step_up_denied(user, request.method, rel_path))
         except Exception as exc:  # noqa: BLE001
             if self._is_store_unavailable(exc):
-                return self._db_unavailable_json()
+                return self._db_unavailable_json(exc)
             raise
         if step_up is not None:
             from ...enterprise.auth import signin

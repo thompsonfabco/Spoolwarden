@@ -43,10 +43,23 @@ def _use_pg() -> bool:
 
     A settings read that fails never sends an event to the file store by itself (a security event would leave the
     chain): the process keeps the store it last found; a process that never read them uses the file store only when no
-    Enterprise database is configured (the base install), and otherwise refuses the event."""
+    Enterprise database is configured (the base install), and otherwise refuses the event.
+
+    The database mode is read first, outside that fallback (DB-01-T02 S0): ENTERPRISE_PG always means PostgreSQL;
+    RECOVERY_REQUIRED or a MIGRATING record raises DatastoreRefused, forgets the remembered answer, and no event is
+    spooled for it (event_sink.write passes the refusal on)."""
     if demo.is_on():
         return False
-    from .. import modules
+    from .. import datastore_mode, modules
+    state = datastore_mode.read_mode()
+    if state.mode in (datastore_mode.RECOVERY_REQUIRED, datastore_mode.MIGRATING):
+        _USE_PG_LAST.clear()                # a refusal is never followed by a remembered store
+        raise datastore_mode.DatastoreRefused(
+            state.reason or ("migrating" if state.mode == datastore_mode.MIGRATING else "recovery_required"),
+            "the event store", mode=state.mode, action=state.action or None)
+    if state.mode == datastore_mode.ENTERPRISE_PG:
+        _USE_PG_LAST[:] = [True]
+        return True
     try:
         on = "enterprise" in modules.enabled(config.load())
     except Exception as exc:  # noqa: BLE001 - any failure to read the settings
@@ -68,7 +81,8 @@ def spool_unplaced(kind: str, subject, actor, data: dict | None = None, *, sever
                    key: str | None = None, now: datetime | None = None, undo_of: int | None = None) -> None:
     """Keep an event whose store cannot be chosen (`_use_pg` refused it: the settings cannot be read on a Hub with an
     Enterprise database) in this process's audit spool; the drain writes it to the database. An event that is not
-    valid, or a spool that cannot be written either, is logged as an error. Never raises."""
+    valid, or a spool that cannot be written either, is logged as an error. Never raises. Never called for a
+    database mode refusal (a DatastoreRefused is not an EventError): a refused action's event is not spooled."""
     from .. import iso_time
     from ..enterprise.store import audit_spool
 
@@ -267,7 +281,10 @@ class PgEventStore:
                     undo_of=ev.get("undo_of"),
                     data=ev["data"],
                 )
-        except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError):
+        except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError) as exc:
+            from .. import datastore_mode
+            if getattr(exc, "reason", None) in datastore_mode.REASONS:
+                raise                           # a mode or identity refusal: no spool fallback (S0, T02-D1)
             try:
                 audit_spool.spool_event(
                     kind=ev["kind"],
