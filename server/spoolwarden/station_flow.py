@@ -22,7 +22,7 @@ import logging
 import textwrap
 import unicodedata
 
-from . import intake, inventory, spoken, tags
+from . import datastore_mode, intake, inventory, spoken, tags
 from .inventory_client import InventoryError
 from .inventory_port import inventory_provider
 from .station.page import catalogue_text as _t
@@ -306,6 +306,8 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
     except inventory.TagConflict as e:
         raise FlowError(409, "tag_in_use", str(e), lines("Tag in use", "linked to another spool")) from e
     except inventory.AddFailed as e:  # Spoolman failed part-way: say which spool exists, so nobody saves it twice
+        if datastore_mode.refusal_from(e) is not None:
+            raise
         if e.partial.spool_ids:
             sid = e.partial.spool_ids[0]
             raise FlowError(502, "tag_not_linked", str(e), lines(f"Saved #{sid}", "tag not linked:",
@@ -318,8 +320,13 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
                 "speak": spoken.speak("Would save", f"{it['vendor']} {it['name']}", mat=it.get("material")),
                 "display": lines("Would save", f"{it['vendor']} {it['name']}", "sealed" if sealed else "opened")}
     from . import intake_history
-    intake_history.record_save(r.saved, source="station", device="intake station", read_id=item.get("read_id"),
-                               tag=uid, weight=gross)
+    try:
+        intake_history.record_save(r.saved, source="station", device="intake station", read_id=item.get("read_id"),
+                                   tag=uid, weight=gross)
+    except Exception as exc:  # noqa: BLE001 - preserve the completed write on a wrapped refusal too
+        if datastore_mode.refusal_from(exc) is None:
+            raise
+        raise inventory.AddFailed("the spool was added but intake history was refused", r) from exc
     v = _spool_view(_read_spool(sm, r.spool_ids[0]))
     return {"spool_id": v["id"], "created": True, "dry": False, "sealed": sealed, "remaining_g": v["remaining_g"],
             "location": v["location"], "speak": spoken.speak("Saved", v["name"], mat=v["material"]),
