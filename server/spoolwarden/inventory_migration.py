@@ -215,6 +215,11 @@ class ImportReport:
     printers_pending: tuple = ()  # OffHub entries still not on the Hub's 7912; never in the hash
     notes: tuple = ()  # cleanup and "cannot see deleted ids" notes; never in the hash
 
+    @staticmethod
+    def guard_destination() -> None:
+        """Check the live report destination before installing a converted archive."""
+        datastore_mode.guard_store("I16", report_path())
+
     def to_dict(self) -> dict:
         return _plain(self)
 
@@ -1336,11 +1341,12 @@ def cleanup_at_start(cfg: dict) -> list[str]:
     datastore_mode.guard_store("I01", target)     # an uncommitted store may be set aside below
     datastore_mode.guard_store("I02", meta_path())
     for folder in sorted(target.parent.parent.glob(STAGE_PREFIX + "*")):
-        if folder.is_symlink():
+        if folder.name.endswith(datastore_mode.SEAL_SUFFIX) or folder.is_symlink() or not folder.is_dir():
             continue
         _guard_staging_report(folder)
         shutil.rmtree(folder, ignore_errors=True)
-        notes.append(f"Removed the unfinished import folder {folder.name}.")
+        if not folder.exists():
+            notes.append(f"Removed the unfinished import folder {folder.name}.")
     if cfg.get("inventory_backend") != "native" and _store_files(target):
         if (_unit_says("is-enabled", NATIVE_UNIT) != "enabled"
                 and _unit_says("is-active", NATIVE_UNIT) not in ("active", "activating")):
@@ -1540,10 +1546,10 @@ def write_missing_report() -> bool:
         return False
     wrote = False
     for folder in sorted(native_db().parent.parent.glob(STAGE_PREFIX + "*")):
-        pending = folder / PENDING_REPORT
-        if folder.is_symlink():
+        if folder.name.endswith(datastore_mode.SEAL_SUFFIX) or folder.is_symlink() or not folder.is_dir():
             continue
         _guard_staging_report(folder)
+        pending = folder / PENDING_REPORT
         if not pending.exists():
             continue
         datastore_mode.guard_store("I16", report_path())
@@ -2232,6 +2238,10 @@ def finish_archive_import(report: ImportReport, run, out) -> None:
     try:
         _write_report(dataclasses.replace(
             report, finished=_now_iso(), printers_pending=pending, notes=report.notes + tuple(notes)))
+    except datastore_mode.DatastoreRefused as e:
+        warning = f"The import report could not be written. {refusal_text(e)}"
+        _log.warning("restore: %s", warning)
+        out(f"warning: {warning}")
     except OSError as e:
         _log.warning("restore: the import report could not be written (%s)", type(e).__name__)
     for text in notes:

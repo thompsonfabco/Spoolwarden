@@ -482,6 +482,11 @@ def _finish_import(report, run, out) -> None:
     finish_archive_import(report, run, out)
 
 
+def _guard_import_report(m: Manifest) -> None:
+    if m.import_report is not None:
+        m.import_report.guard_destination()
+
+
 def _prepare_and_verify_restore(
     zip_path: Path,
     dec_dir: Path,
@@ -632,6 +637,7 @@ def _swap_in_archive(
     db_replaced = meta_replaced = False
     new = None
     try:
+        _guard_import_report(m)    # the backup and service stop may have taken some time
         # Both event operations belong inside the rollback boundary. A refusal must leave the old
         # Hub's keys and sessions in place and restart it, even when the folders have been swapped.
         last_event = _last_event_id()
@@ -815,16 +821,21 @@ def restore(
     step("Checking the backup")
     job_password = _take_job_password(zip_path)
     with bio.scratch_dir(_scratch_parent(), ".restore-dec-") as dec_dir:
-        prep = _prepare_and_verify_restore(
-            zip_path, dec_dir, password=password, password_file=password_file,
-            yes=yes, ask=ask, job_password=job_password, with_host_files=with_host_files, out=out,
-        )
-        if prep is None:
-            return 1
-        work_zip, m, opened_with = prep
-        if m.import_report is not None and not import_ok:
-            out("error: this is a backup of a Hub that used Spoolman. Run the restore again with --import to import "
-                "it. Nothing was changed.")
+        try:
+            prep = _prepare_and_verify_restore(
+                zip_path, dec_dir, password=password, password_file=password_file,
+                yes=yes, ask=ask, job_password=job_password, with_host_files=with_host_files, out=out,
+            )
+            if prep is None:
+                return 1
+            work_zip, m, opened_with = prep
+            if m.import_report is not None and not import_ok:
+                out("error: this is a backup of a Hub that used Spoolman. Run the restore again with --import to import "
+                    "it. Nothing was changed.")
+                return 1
+            _guard_import_report(m)
+        except datastore_mode.DatastoreRefused as e:
+            out(f"error: {_refusal_text(e)}. Nothing was changed.")
             return 1
         ok, other_host, base_kept = _confirm_restore_prompt(
             m, opened_with, with_host_files=with_host_files, yes=yes, ask=ask, out=out,
@@ -965,7 +976,12 @@ def restore(
             "modules": list(m.modules),
             "actor": actor,
         })
-        _emit_event("hub.restored", actor, {"backup": zip_path.name, "made_at": m.created})
+        try:
+            _emit_event("hub.restored", actor, {"backup": zip_path.name, "made_at": m.created})
+        except datastore_mode.DatastoreRefused as e:
+            warning = f"The hub.restored event could not be recorded. {_refusal_text(e)}"
+            log.warning("restore: %s", warning)
+            out(f"warning: {warning}")
         step("Checking that everything answers")
         # the restarted units need a moment: wait (bounded) for the Hub's services, API and inventory, the rows a
         # restore brings back; the whole status is shown, but a row about anything else does not fail the restore

@@ -29,6 +29,7 @@ from spoolwarden import moonraker_takeover as takeover
 from spoolwarden.backup import archive, restore_flow
 from spoolwarden.inventory import observations
 from test_backup import kit  # noqa: F401  (the backup tests' Hub in tmp, with a native store)
+from test_inventory_migration import spoolman_zip  # noqa: F401  (a whole-Hub backup with a real Spoolman database)
 
 pytestmark = [pytest.mark.datastore_record,   # these tests write their own record (plan 4.9 opt-out)
               pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME in code; it has no record")]
@@ -620,6 +621,22 @@ def test_import_cleanup_respects_both_independent_seals(rec, env, operation, sea
     assert not mig.report_path().exists()
 
 
+def test_staging_scans_skip_orphan_seals_and_regular_files(rec, env, guards):
+    from spoolwarden import inventory_backends
+
+    rec(dm.HOME)
+    env.mp.setattr(inventory_backends, "names_spoolman", lambda raw: False)
+    root = env.target.parent.parent
+    seal = dm.seal_path(root / (mig.STAGE_PREFIX + "gone"))
+    other = root / (mig.STAGE_PREFIX + "file")
+    seal.write_text("cutover")
+    other.write_text("untouched")
+    assert not mig.write_missing_report()
+    assert mig.cleanup_at_start({"inventory_backend": "native"}) == []
+    assert not any(code in ("I14", "I15") for code, _, _ in guards)
+    assert seal.read_text() == "cutover" and other.read_text() == "untouched"
+
+
 def test_import_rechecks_report_seal_after_staging_before_install(rec, env):
     from contextlib import nullcontext
 
@@ -640,22 +657,84 @@ def test_import_rechecks_report_seal_after_staging_before_install(rec, env):
     assert exc.value.reason == "sealed_source" and not env.target.exists()
 
 
-@pytest.mark.parametrize("mode", [dm.MIGRATING, dm.RECOVERY_REQUIRED])
-def test_import_check_reports_refusal_and_cleans_scratch(rec, env, mode):
-    from spoolwarden.backup import verifier
+@pytest.fixture
+def import_zip(rec, request):
+    rec(dm.HOME)  # the fixture creates a backup before we simulate a cutover
+    return request.getfixturevalue("spoolman_zip")
 
+
+@pytest.mark.parametrize("mode", [dm.MIGRATING, dm.RECOVERY_REQUIRED])
+def test_import_check_reports_refusal_and_cleans_scratch(rec, import_zip, mode, guards):
     if mode == dm.MIGRATING:
         rec(mode, earlier_mode=dm.HOME, generation=2)
     else:
         rec(mode, reason="cutover_row")
-    env.mp.setattr(verifier, "verify", lambda path: SimpleNamespace(spoolman=True))
-    env.mp.setattr(mig, "convert_archive", lambda path, folder: dm.guard_store("I14", folder))
     lines = []
     with pytest.raises(dm.DatastoreRefused) as refusal:
-        dm.guard_store("I14", env.tmp)
-    assert mig.check_archive(env.tmp / "old.zip", out=lines.append) == 1
+        dm.guard_store("I14", mig._scratch_root())
+    guards.clear()
+    assert mig.check_archive(import_zip, out=lines.append) == 1
+    assert any(code == "I14" and outcome == "refused:" + refusal.value.reason for code, _, outcome in guards)
     assert mig.refusal_text(refusal.value) in lines[0]
-    assert not list(env.target.parent.parent.glob(".import-check-*"))
+    assert not list(mig._scratch_root().glob(".import-check-*"))
+
+
+@pytest.mark.parametrize("point", ["conversion", "report"])
+def test_import_restore_refuses_before_backup_or_stop(import_zip, rec, monkeypatch, point):
+    from test_backup import Runner
+    from spoolwarden import backup
+
+    _stop(monkeypatch, restore_flow, "create")
+    _stop(monkeypatch, restore_flow, "_stop_kit")
+    if point == "conversion":
+        build = mig.build
+
+        def cutover(*args, **kwargs):
+            rec(dm.MIGRATING, earlier_mode=dm.HOME, generation=2)
+            return build(*args, **kwargs)
+
+        monkeypatch.setattr(mig, "build", cutover)
+        reason = "migrating"
+    else:
+        dm.seal_path(mig.report_path()).write_text("cutover")
+        reason = "sealed_source"
+    lines = []
+    assert backup.restore(import_zip, yes=True, import_ok=True, run=Runner(), out=lines.append) == 1
+    assert any(f"(reason {reason})" in line and dm.ACTIONS[reason] in line and "Nothing was changed." in line
+               for line in lines)
+
+
+@pytest.mark.parametrize("point", ["report", "event"])
+def test_import_restore_late_refusal_warns_and_checks_readiness(import_zip, monkeypatch, point):
+    from test_backup import Runner
+    from spoolwarden import backup
+
+    runner = Runner()
+    lines, finished = [], []
+    seal = dm.seal_path(mig.report_path())
+
+    def run(cmd):
+        if point == "report" and cmd[:3] == [backup.WRAPPER, "modules", "apply"]:
+            seal.write_text("cutover")
+        return runner(cmd)
+
+    def emit(name, *args):
+        finished.append(name)
+        if point == "event":
+            raise dm.DatastoreRefused("sealed_source", "private path")
+
+    hooks = SimpleNamespace(pre_restore=lambda info: None, post_restore=lambda info: finished.append("post_restore"))
+    monkeypatch.setattr(restore_flow, "get_providers", lambda: SimpleNamespace(backup_guard=hooks))
+    monkeypatch.setattr(restore_flow, "_emit_event", emit)
+    assert backup.restore(import_zip, yes=True, import_ok=True, run=run, out=lines.append) == 0
+    assert finished == ["post_restore", "hub.restored"]
+    assert runner.cmds[-2:] == [restore_flow.HUB_READY, [backup.WRAPPER, "status"]]
+    warning = "import report" if point == "report" else "hub.restored"
+    assert any(warning in line and "(reason sealed_source)" in line and dm.ACTIONS["sealed_source"] in line
+               for line in lines)
+    assert all("private path" not in line for line in lines)
+    if point == "report":
+        assert seal.read_text() == "cutover" and not mig.report_path().exists()
 
 
 @pytest.mark.parametrize("copy", [archive._spoolman_copy, archive._meta_copy])
