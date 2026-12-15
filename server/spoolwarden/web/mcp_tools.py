@@ -177,7 +177,11 @@ class Tools:
     def _through_hub(self) -> bool:
         """The connector's spool writes go through the Hub (api.ENTERPRISE_WEB_ROUTES) when this unit writes through
         the kit API and the Enterprise module is on; otherwise it writes Spoolman itself, as before."""
-        return self.kit_writes and "enterprise" in modules.enabled(self.cfg())
+        if not self.kit_writes:
+            return False
+        from .. import datastore_mode
+        # Read the mode first so damaged settings cannot divert a write away from the Hub's RBAC.
+        return datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(self.cfg())
 
     def _drop_lines_of_existing(self, items: list) -> list:
         have = {(str((f.get("vendor") or {}).get("name") or "").lower(), str(f.get("name") or "").lower())

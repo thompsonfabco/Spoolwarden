@@ -58,7 +58,7 @@ def routes(page):
             if token:
                 request.state.set_trust = token
         user = getattr(request.state, "enterprise_user", None)
-        decision = audit_read.decide(user, caller=audit_read.hub_caller(request), unlocked=user is None) if enterprise.is_enabled() else None
+        decision = audit_read.decide(user, caller=audit_read.hub_caller(request), unlocked=user is None) if enterprise.auth_enabled() else None
         pid = request.path_params["serial"]
         now = time.time()
         matrix = request.method == "GET" and request.query_params.get("matrix") == "1"

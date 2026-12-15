@@ -426,6 +426,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             yield Row(OK if ok else FAIL, f"Spoolwarden API {'answering' if ok else 'not answering'} at {url}",
                       f"sudo journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')} -n 50", group="Hub", key="hub.api")
 
+    yield from datastore_rows()
     if "server" in on:
         yield from inventory_rows(cfg, on)
     if "enterprise" in on and "server" in on:
@@ -578,22 +579,32 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
     """The Hub group's rows of events and alerts: the Hub's disk ("Storage: 41 GB free of 117 GB
     (65 % used)", needs a look past a limit, fix "Show storage use"), the note "Running low: <n> spools" (none when
     nothing is low), and one row when alerts.xml could not be read or saved. The same rows are the Overview's."""
-    from . import alerts, alerts_api
+    from . import alerts, alerts_api, datastore_mode
     say = alerts_api.say
-    bad = alerts.problem()
+    try:
+        bad = alerts.problem()
+        worst = alerts.worst(alerts.filesystems())
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.alerts-settings")
+        bad = worst = None
     if bad:
         kind, reason = bad
         yield Row(FAIL, say(f"status_alerts_{'unsaved' if kind == 'unsaved' else 'unreadable'}", reason=reason),
                   say(f"status_alerts_{'unsaved' if kind == 'unsaved' else 'unreadable'}_fix"), group="Hub",
                   key="hub.alerts-settings")
-    worst = alerts.worst(alerts.filesystems())
     if worst is not None:
         yield Row(OK if worst["state"] == "ok" else FAIL,
                   say("storage_use_row", free=alerts_api.size_text(worst["free"]),
                       total=alerts_api.size_text(worst["total"]), percent=alerts_api.number(worst["percent_used"])),
                   "" if worst["state"] == "ok" else say("storage_use_fix"), action="" if worst["state"] == "ok"
                   else "storage_use", group="Hub", key="hub.storage")
-    low = low_spools(cfg)
+    try:
+        low = low_spools(cfg)
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.running-low")
+        return
     if low:
         yield Row(INFO, say("status_running_low", count=low), say("status_running_low_fix"), group="Hub",
                   key="hub.running-low")
@@ -634,6 +645,26 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
                   key="hub.siem-not-delivered")
     if "syslog_without_tls" in st["warnings"]:
         yield Row(FAIL, say("check_siem_no_tls"), say("check_siem_no_tls_fix"), group="Hub", key="hub.siem-tls")
+
+
+def datastore_rows() -> Iterator[Row]:
+    """The database mode's Checks row (`hub.datastore-mode`, plan 4.10), shown whether or not the Enterprise module
+    is on: the mode and the generation; when not healthy the reason and the one action that helps ("maintenance" in
+    MIGRATING)."""
+    from . import datastore_mode
+    try:
+        f = datastore_mode.health_fields()
+    except Exception as exc:  # noqa: BLE001 - a status view never fails because one row could not be built
+        yield Row(FAIL, f"database mode could not be read: {exc.__class__.__name__}", "sudo spoolwarden datastore verify",
+                  group="Hub", key="hub.datastore-mode")
+        return
+    gen = f" (generation {f['generation']})" if f.get("generation") else ""
+    if f["state"] == "ok":
+        yield Row(OK, f"database mode: {f['mode']}{gen}", group="Hub", key="hub.datastore-mode")
+        return
+    label = "maintenance" if f["state"] == "maintenance" else f["mode"]
+    yield Row(FAIL, f"database mode: {label}{gen}: {f['message']}", f.get("action") or "", group="Hub",
+              key="hub.datastore-mode")
 
 
 def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:

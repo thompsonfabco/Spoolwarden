@@ -6,7 +6,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from ... import config, demo, http_body, modules
+from ... import demo, http_body, modules
 from ...enterprise import policy, rbac, sessions, users
 from .context import (
     EnterpriseRouteCtx,
@@ -190,6 +190,12 @@ async def users_credentials(ctx: EnterpriseRouteCtx, request: Request, body: dic
     return {"credentials": r.get("credentials", [])}
 
 
+def _auth_on(cfg: dict) -> bool:
+    """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request (plan 4.6)."""
+    from ... import enterprise
+    return enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg))
+
+
 _SCIM_ACTOR = {"type": "service", "id": "scim", "name": "SCIM"}
 _SCIM_MAX_COUNT = 200       # SCIM maxResults: a page that fits the helper's reply
 
@@ -222,6 +228,7 @@ def _scim_too_large() -> JSONResponse:
 async def _scim_gate(ctx: EnterpriseRouteCtx, request: Request):
     from ...enterprise.auth.helper_client import HelperRefused
     from ...setup_page import BAD_HOST, HOME_ONLY, _store_error_json, trusted_proxy_nets
+    from ...setup_page.proxy import auth_settings
     page = ctx.page
     try:
         await anyio.to_thread.run_sync(trusted_proxy_nets)         # any reread off the event loop
@@ -229,8 +236,8 @@ async def _scim_gate(ctx: EnterpriseRouteCtx, request: Request):
             return JSONResponse({"detail": HOME_ONLY}, 403)
         if not page._host_ok(request):
             return JSONResponse({"detail": BAD_HOST}, 403)
-        cfg = await anyio.to_thread.run_sync(config.load)
-        if "enterprise" not in modules.enabled(cfg):
+        cfg = await anyio.to_thread.run_sync(auth_settings)
+        if not _auth_on(cfg):
             return JSONResponse({"error": "enterprise_disabled"}, 404)
         pol = await anyio.to_thread.run_sync(policy.load_policy)
         allowlist = (pol.get("network") or {}).get("admin_allowlist") or []

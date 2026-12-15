@@ -16,7 +16,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from ... import config, demo, event_sink, modules, newnames, pairing, redact
+from ... import demo, event_sink, modules, newnames, pairing, redact
 from ...enterprise import ldap_auth, login_gate, pending_cap, policy, rbac, sessions, users
 
 log = logging.getLogger(__name__)
@@ -54,6 +54,12 @@ _FORBIDDEN_PROOF_KEYS = frozenset({
 })
 
 
+def _auth_on(cfg: dict) -> bool:
+    """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request (plan 4.6)."""
+    from ... import enterprise
+    return enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg))
+
+
 def _sanitize_proof(raw: dict) -> dict:
     """Drop internal override and underscore-prefixed keys from client-supplied factor proofs."""
     return {
@@ -72,11 +78,8 @@ def _admins_local_only_text() -> str:
 
 
 def _db_unavailable_text() -> str:
-    from ...station.page import catalogue_text
-    return catalogue_text(
-        "ent_db_unavailable_banner",
-        "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
-    )
+    from ...setup_page.auth_gate import _db_unavailable_banner
+    return _db_unavailable_banner()
 
 
 def _store_sso_ui_meta(key: str, meta: dict, ttl_s: float = 600.0, *, client: str = "") -> None:
@@ -600,6 +603,7 @@ class EnterpriseRouteCtx:
         """`sign_in`: a sign-in surface, which checks the store (`signin.store_check`) before it answers and answers
         503 `ent_db_unavailable` while the store is down; `page_route`: a browser opens it, so a browser gets the
         503 as a plain page."""
+        from ...setup_page.proxy import auth_settings
         from ...setup_page import (
             BAD_HOST,
             DB_UNAVAILABLE_HEADERS,
@@ -630,8 +634,8 @@ class EnterpriseRouteCtx:
                     return JSONResponse({"error": BAD_HOST}, 403)
                 if check_origin and request.method in ("POST", "DELETE") and not page._origin_ok(request):
                     return JSONResponse({"error": "bad origin"}, 403)
-                cfg = await anyio.to_thread.run_sync(config.load)
-                if "enterprise" not in modules.enabled(cfg):
+                cfg = await anyio.to_thread.run_sync(auth_settings)
+                if not _auth_on(cfg):
                     return JSONResponse({"error": "enterprise_disabled"}, 404)
                 request.state.store_break_glass = False
                 if sign_in:
@@ -684,11 +688,11 @@ class EnterpriseRouteCtx:
             except Refused as e:
                 if e.status == 503 and e.extra.get("code") == "ent_db_unavailable":
                     return JSONResponse(
-                        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": e.message or _db_unavailable_text()},
+                        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_text()},
                         503,
                         headers=DB_UNAVAILABLE_HEADERS,
                     )
-                return JSONResponse({"error": e.message, **e.extra}, e.status, headers={"Cache-Control": "no-store"})
+                return JSONResponse({"error": e.response_error(), **e.extra}, e.status, headers={"Cache-Control": "no-store"})
             except demo.DemoError as e:
                 return JSONResponse({"error": e.message, "code": e.code}, 409)
             except KeyError as e:
@@ -819,6 +823,9 @@ class EnterpriseRouteCtx:
         if state == "REFUSED":
             status = int(outcome.http_status or 401)
             code = outcome.error_code or ("ent_db_unavailable" if status == 503 else "invalid_credentials")
+            if status == 503 and getattr(outcome, "datastore_refusal", None):
+                from ...setup_page.auth_gate import _helper_refusal_json
+                return _helper_refusal_json(outcome.datastore_refusal)
             if status == 503 or code == "ent_db_unavailable":
                 return JSONResponse(
                     {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_text()},
