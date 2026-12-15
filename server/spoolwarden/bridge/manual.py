@@ -166,8 +166,10 @@ class ManualMaps:
             s = self._session(serial, sid)
             if not any(p["id"] == position for p in s.positions):
                 raise ManualError(400, "bad_request", "No such position on this printer.")
+            final = all(p["label"] in s.answers or p["label"] == position for p in s.positions)
+            offer = self._offer(s, skipping=position) if final else None
             s.answers[position] = {"status": "skipped", "reported_label": None, "nozzle": None, "at": _now_iso()}
-            self._next_step(s)
+            self._next_step(s, offer=offer)
             return self._state(s, self._m.wait_report(serial, lambda r: True, 0))
 
     def stop(self, serial: str, sid) -> dict:
@@ -193,12 +195,16 @@ class ManualMaps:
                 "file to an issue."}
 
     # ---------------------------------------------------------------- inside
+    @staticmethod
+    def _offer(s: _Session, *, skipping: str | None = None) -> bool:
+        done = any(a["status"] in ("confirmed", "by_hand") for pos, a in s.answers.items() if pos != skipping)
+        return done and not _offer_path(s.serial).exists()
+
     def _close(self, s: _Session, *, offer: bool | None = None) -> None:
+        if offer is None:
+            offer = self._offer(s)
         s.open = False
         mapping.manual_end(s.serial)
-        if offer is None:
-            done = any(a["status"] in ("confirmed", "by_hand") for a in s.answers.values())
-            offer = done and not _offer_path(s.serial).exists()
         s.offer = offer
 
     def _next_step(self, s: _Session, *, offer: bool | None = None) -> None:

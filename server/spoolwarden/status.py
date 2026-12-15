@@ -680,13 +680,18 @@ def datastore_rows() -> Iterator[Row]:
     MIGRATING)."""
     from . import datastore_mode
     try:
-        from .enterprise.store.datastore_epoch import epoch_warning
         f = datastore_mode.health_fields()
-        warning = epoch_warning() if f["mode"] == datastore_mode.ENTERPRISE_PG else ""
     except Exception as exc:  # noqa: BLE001 - a status view never fails because one row could not be built
         yield Row(FAIL, f"database mode could not be read: {exc.__class__.__name__}", "sudo spoolwarden datastore verify",
                   group="Hub", key="hub.datastore-mode")
         return
+    warning = ""
+    if f["mode"] == datastore_mode.ENTERPRISE_PG:
+        try:
+            from .enterprise.store.datastore_epoch import epoch_warning
+            warning = epoch_warning()
+        except Exception:  # noqa: BLE001 - keep the mode when the separate backup check fails
+            warning = "could not check the backup epoch"
     gen = f" (generation {f['generation']})" if f.get("generation") else ""
     text = f"database mode: {f['mode']}{gen}"
     if f["state"] != "ok":

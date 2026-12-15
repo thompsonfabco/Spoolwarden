@@ -401,8 +401,10 @@ def _forget(read_id: str) -> None:
 # ---------- the readers: Claude (cloud) and the local reader (local_reader.py) ----------
 
 def _api_key() -> str:
+    path = config.paths().etc / "anthropic_key"
+    datastore_mode.guard_store("S08", path)
     try:
-        key = (config.paths().etc / "anthropic_key").read_text(encoding="utf-8").strip()
+        key = path.read_text(encoding="utf-8").strip()
     except OSError:
         key = ""
     if not key:
@@ -595,8 +597,14 @@ def _call(sm: InventoryClient, images: list[bytes], hint: str, tag_uid: str | No
         refund = None
         try:
             if charge is not None:
+                if client is None:
+                    datastore_mode.guard_store("S08", config.paths().etc / "anthropic_key")
                 refund = charge()
             raw = _cloud(cfg, fils, vendors, images, hint, tag, when, client, orders)
+        except datastore_mode.DatastoreRefused:
+            if refund is not None:
+                refund()
+            raise
         except CapReached:
             log.debug("intake: cloud reader cap reached (kept_local=%s, last=%s)",
                       kept is not None, reader == order[-1])

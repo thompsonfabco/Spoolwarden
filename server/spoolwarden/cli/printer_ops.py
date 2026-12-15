@@ -6,7 +6,7 @@ import re
 import urllib.parse
 from types import SimpleNamespace
 
-from .. import address_texts, hostaddr, klipper_cli, output
+from .. import address_texts, datastore_mode, hostaddr, klipper_cli, output
 from ..bridge import registry
 from ..core.constants import Timeouts
 from . import common, context, printer_map
@@ -98,6 +98,8 @@ def _found_printers(klipper: bool) -> tuple[str, int] | None:
         with output.wait(_addr_say("cli_printer_add_looking")):
             hub.page._manager("klipper")
             r = asyncio.run(hub.route("/printers/scan")(SimpleNamespace(path_params={}, headers={}, client=None), {}))
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001
         r = {"found": []}
     printers = registry.load()

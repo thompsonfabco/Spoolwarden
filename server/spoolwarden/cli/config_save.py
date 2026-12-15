@@ -59,11 +59,14 @@ class _ConfigSaveMixin:
         renamed = ""
         if "storage" in self.staged:
             try:
-                renamed = self.storage_editor().save_rows(self.staged["storage"]).get("text", "")
+                saved = self.storage_editor().save_rows(self.staged["storage"])
             except (storage_api.StorageRefused, storage.StorageError, ValueError, SpoolmanError, OSError) as e:
                 self.ui.error(f"nothing was saved: {locations_cli.reason(e).rstrip('.')}. Your changes are still here.")
                 return "", False
             del self.staged["storage"]
+            renamed = saved.get("text", "")
+            if saved.get("counts_refusal"):
+                self.ui.say(locations_cli.counts_problem(saved["counts_refusal"]))
         return renamed, True
 
     def _apply_share_corrections_change(self, new: dict, share_want: bool, share_delete: bool) -> None:

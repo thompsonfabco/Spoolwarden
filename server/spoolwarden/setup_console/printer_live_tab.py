@@ -42,7 +42,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from .. import camera_ticket, config, inventory, storage
+from .. import camera_ticket, config, datastore_mode, inventory, storage
 from ..bridge import camera, family, loading, mapping, pending, registry, usage
 from ..bridge.connection import ACTIONS, DEVELOPER_MODE_REASON, NoReply, PrinterOffline, UnknownPrinter
 from .texts import say
@@ -137,6 +137,8 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         try:
             return await anyio.to_thread.run_sync(fn, *args)
         except Exception as e:  # noqa: BLE001 - mapped, or raised again as it was
+            if datastore_mode.refusal_from(e) is not None:
+                raise  # Keep native 503 details for the shared setup guard.
             mapped = refused(e)
             if mapped is None:
                 raise
@@ -173,7 +175,9 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
             state = "offline"
         try:
             summary = printers.summary(serial)
-        except Exception:  # noqa: BLE001 - one odd report must not fail the view
+        except Exception as exc:  # noqa: BLE001 - one odd report must not fail the view
+            if datastore_mode.refusal_from(exc) is not None:
+                raise
             summary = None
         try:
             raw_status = printers.status(serial)
@@ -209,7 +213,9 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         if kf is not None:
             try:
                 light = bool(kf.model(serial)[0].light_on)
-            except Exception:  # noqa: BLE001 - a printer that cannot say has no light control to show
+            except Exception as exc:  # noqa: BLE001 - a printer that cannot say has no light control to show
+                if datastore_mode.refusal_from(exc) is not None:
+                    raise
                 light = False
         elif status is not None:
             light = status.get("light") is not None

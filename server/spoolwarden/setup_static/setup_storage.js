@@ -49,7 +49,13 @@ function paintPanelNodes(panel, notices, panelData) {
     b.dataset.notice = n.code;
     return b;
   });
-  if (panelData.counts_unavailable) {
+  if (panelData.counts_refusal) {
+    const { reason, message, action } = panelData.counts_refusal;
+    const b = SW.banner({ kind: "bad", inline: true, late: true, title: SW.t("status_failed"),
+      text: [message, reason, action].filter(Boolean).join(" ") });
+    b.dataset.notice = "datastore_refused";
+    list.push(b);
+  } else if (panelData.counts_unavailable) {
     const b = SW.banner({ kind: "warn", inline: true, text: SW.t("common_spoolman_unreachable") });
     b.dataset.notice = "spoolman_unreachable";
     list.push(b);
@@ -183,8 +189,9 @@ export function storageGroup({ st }) {
     v.clash.replaceChildren(...(clash ? [SW.status("needs_look", { small: true, text: SW.t("storage_warn_container_name", { set: clash.set }) })] : []));
     v.badges.replaceChildren(...[row.overflow ? "storage_badge_overflow" : null, row.default_overflow ? "storage_badge_default_overflow" : null,
       row.sealed ? "storage_badge_sealed" : null].filter(Boolean).map((k) => SW.status("note", { small: true, text: SW.t(k) })));
-    v.full.textContent = stFull(row);
-    if (row.used === null) v.full.title = SW.t("common_spoolman_unreachable"); else v.full.removeAttribute("title");
+    v.full.textContent = panelData.counts_refusal ? SW.t("status_failed") : stFull(row);
+    if (panelData.counts_refusal) v.full.title = panelData.counts_refusal.message;
+    else if (row.used === null) v.full.title = SW.t("common_spoolman_unreachable"); else v.full.removeAttribute("title");
     v.takes.textContent = stTakesText(row);
     v.edit.setAttribute("aria-label", SW.t("settings_storage_edit_name", { name: row.name }));
     stRelabel(v.up, SW.t("storage_move_up", { name: row.name })); stRelabel(v.down, SW.t("storage_move_down", { name: row.name }));
@@ -203,7 +210,7 @@ export function storageGroup({ st }) {
   const preview = () => {
     clearTimeout(timer); const n = ++previewing;
     timer = setTimeout(async () => {
-      try { const r = await previewStorage(stPayload(rows)); if (n === previewing) { panelData = r; paintPanelNodes(panel, notices, panelData); } } catch (e) {
+      try { const r = await previewStorage(stPayload(rows)); if (n === previewing) { panelData = { ...r, counts_refusal: panelData.counts_refusal }; paintPanelNodes(panel, notices, panelData); } } catch (e) {
         if (n !== previewing) return;
         const b = SW.banner({ kind: "warn", inline: true, text: SW.t("storage_preview_failed", { reason: hubText(e.message) }) });      // the numbers above stay as they were; the page says so
         b.dataset.notice = "preview_failed";
@@ -303,6 +310,11 @@ export function storageGroup({ st }) {
       throw e;
     }
     lastReply = reply;
+    if (reply.counts_refusal) {
+      // Keep the save result visible even if the quiet refresh cannot reload the editor.
+      panelData = reply;
+      paint();
+    }
     return reply;
   };
   const g = wireGroup(el, "storage", o), undone = g.reset;

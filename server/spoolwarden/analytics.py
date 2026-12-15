@@ -204,7 +204,10 @@ def _spools_finished_in_month(month: str) -> int:
             if len(got) < 1000 or res["next"] <= cur:
                 return n
             cur = res["next"]
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        refused = datastore_mode.refusal_from(exc)
+        if refused is not None:
+            raise refused
         return 0
 
 

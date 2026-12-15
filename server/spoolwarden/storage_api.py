@@ -175,6 +175,18 @@ def current_view(sm, st: Storage | None = None) -> dict:
     return view(st or _base(), taken_or_unknown(sm))
 
 
+def display_view(sm, st: Storage | None = None) -> dict:
+    """Keep the list visible when only its counts are refused, including after a successful save."""
+    from . import datastore_mode
+
+    st = st or _base()
+    try:
+        taken = taken_or_unknown(sm)
+    except datastore_mode.DatastoreRefused as exc:
+        return {**view(st, None), "counts_refusal": datastore_mode.refusal_fields(exc)}
+    return view(st, taken)
+
+
 # ---------------------------------------------------------------- reading a submitted list
 
 def _whole(v) -> tuple[bool, int | None]:
@@ -460,7 +472,7 @@ def save(sm, body) -> dict:
         _job = None                    # an older job's end is not this save's state
         done = _save_all(sm, body, None, plan is not None)
         return {"ok": True, "saved": True, "text": done["text"], "updated": done["updated"],
-                **current_view(sm, storage.current())}
+                **display_view(sm, storage.current())}
     finally:
         if release:
             _lock.release()

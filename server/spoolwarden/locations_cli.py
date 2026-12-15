@@ -2,8 +2,7 @@
 
 Both change the list the way the Hub page does: the whole list goes through `storage_api.save` (the same checks, the
 same refusals, the same rename of the spools, the same job for a rename of more than 20 spools), so a refusal reads the
-same everywhere. `--json` is `storage_api.current_view`: one function behind GET api/storage, the web app's twin and
-this command.
+same everywhere. `--json` includes the Hub's locations even when the inventory refuses their counts.
 
     run(args, sm_factory)    the `locations` command
     StorageEditor            the screens of Settings > Storage locations (a numbered list; a number edits)
@@ -80,8 +79,13 @@ def summary(rows: list[dict]) -> str:
     return text("cli_storage_summary", count=len(rows), limit=limited)
 
 
-def row_line(row: dict, rows: list[dict]) -> str:
-    return output.sym("sep").join(x for x in (how_full(row), takes(row), marks(row, rows)) if x)
+def row_line(row: dict, rows: list[dict], *, counts_refused: bool = False) -> str:
+    count = "Refused" if counts_refused else how_full(row)
+    return output.sym("sep").join(x for x in (count, takes(row), marks(row, rows)) if x)
+
+
+def counts_problem(refusal: dict) -> str:
+    return f"Spool counts refused ({refusal['reason']}). {refusal['action']}"
 
 
 def type_word(kind: str, short: bool = False) -> str:
@@ -94,7 +98,9 @@ def notes(view: dict) -> None:
     """The `Note:` lines of a list (the default overflow without a limit; the converted notice)."""
     for n in view.get("notices", []):
         output.note(n["text"])
-    if view.get("counts_unavailable"):
+    if view.get("counts_refusal"):
+        output.note(counts_problem(view["counts_refusal"]))
+    elif view.get("counts_unavailable"):
         output.note(text("common_spoolman_unreachable"))
 
 
@@ -143,11 +149,11 @@ def _need_root(sub: str, argv_tail: str) -> int | None:
 
 
 def _view(sm) -> dict:
-    return storage_api.current_view(sm)
+    return storage_api.display_view(sm)
 
 
 def cmd_list(sm_factory) -> int:
-    """`locations`: the list in fill order; `--json` is the answer of GET api/storage."""
+    """`locations`: the list in fill order, with a diagnostic if counts are refused."""
     try:
         view = _view(_sm(sm_factory))
     except InventoryError as e:
@@ -161,7 +167,8 @@ def cmd_list(sm_factory) -> int:
     output.out(summary(rows))
     output.out_lines(output.table(
         ["Pos", "Name", "Type", "How full", "Takes", "Marks"],
-        [[r["position"], r["name"], type_word(r["type"], True), how_full(r, True), takes(r), marks(r, rows)]
+        [[r["position"], r["name"], type_word(r["type"], True),
+          "Refused" if view.get("counts_refusal") else how_full(r, True), takes(r), marks(r, rows)]
          for r in rows], long=1, right=(0,)))
     output.out()
     notes(view)
@@ -246,7 +253,7 @@ def _save(sm, rows: list[dict], result: str, *, json_extra: dict | None = None, 
                                  "run the same command again; it finishes where it stopped.")
                 output.error(what, fix)
                 return output.FAILED
-            out = {"saved": True, "text": state.get("text", ""), **storage_api.current_view(sm)}
+            out = {"saved": True, "text": state.get("text", ""), **storage_api.display_view(sm)}
     except storage_api.StorageRefused as e:
         return refused(e)
     except storage.StorageError as e:
@@ -262,7 +269,8 @@ def _save(sm, rows: list[dict], result: str, *, json_extra: dict | None = None, 
     from . import cli
     cli._hub_audit("storage locations changed")
     output.emit({"ok": True, **(json_extra or {}), **{k: out[k] for k in ("locations", "order_by_material",
-                                                                          "everything_else", "notices") if k in out}})
+                                                                          "everything_else", "notices",
+                                                                          "counts_refusal") if k in out}})
     if out.get("text"):
         output.result(out["text"])
     if not (renames and out.get("text")):
@@ -896,7 +904,7 @@ class StorageEditor:
                 state = _wait_for_job(sm, out["job"]["steps"])
             if state["state"] != "done":
                 raise ValueError(state.get("error") or "the rename did not finish.")
-            out = {"saved": True, "text": state.get("text", "")}
+            out = {"saved": True, "text": state.get("text", ""), **storage_api.display_view(sm)}
         return out
 
 

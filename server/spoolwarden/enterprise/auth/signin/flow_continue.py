@@ -844,6 +844,8 @@ def create_pkce_handoff(
                 enterprise_session=str(source_token),
             )
         except HelperRefused as exc:
+            if exc.datastore_fields() is not None:
+                raise  # The setup gate maps the original refusal to a safe, actionable 503.
             raise FactorError(
                 str(exc),
                 code=exc.code or "bad_request",

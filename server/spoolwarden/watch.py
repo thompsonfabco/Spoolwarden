@@ -181,9 +181,8 @@ class Watcher:
         if not isinstance(report.get("gcode_state"), str):
             return
         try:
-            self._step(serial, self.bambu_view(report), first,
-                       lambda: self.bambu_view(self._bambu.wait_report(serial, lambda r: True, 0) or report),
-                       bambu=True)
+            _attempt(self._paused, f"report {serial}", self._step, serial, self.bambu_view(report), first,
+                     lambda: self.bambu_view(self._bambu.wait_report(serial, lambda r: True, 0) or report), True)
         except Exception:  # noqa: BLE001 - never break the printer's report thread
             log.exception("watcher: report of %s", serial)
 
@@ -205,7 +204,7 @@ class Watcher:
         """The KlipperFamily's listener: `status` (a delta arrived) and `job_ended` matter."""
         if event not in ("status", "job_ended") or self._klipper is None:
             return
-        try:
+        def handle():
             v = self._klipper.live(pid, slot=False)
             if v is None:
                 return
@@ -216,6 +215,9 @@ class Watcher:
             elif v["state"] in KLIPPER_ONLINE:
                 self._step(pid, self.klipper_view(v), False,
                            lambda: self.klipper_view(self._klipper.live(pid) or v))
+
+        try:
+            _attempt(self._paused, f"klipper {pid}", handle)
         except Exception:  # noqa: BLE001
             log.exception("watcher: klipper %s", pid)
 
@@ -236,7 +238,6 @@ class Watcher:
         with self._lock:
             p = self._p.setdefault(pid, _Printer())
             prev, new = p.state, obs["state"]
-            p.state = new
             p.observed_at = self._clock()
             p.observed_fault = bool(obs.get("error") or obs.get("hms"))
             if obs["job"]:
@@ -244,6 +245,7 @@ class Watcher:
             if new in ACTIVE and obs.get("percent"):
                 p.percent = obs["percent"]
             if prev is None or first:                         # first sight: learn, write nothing
+                p.state = new
                 p.errors = (set(obs["hms"]) | ({obs["error"]} if obs["error"] else set())) if bambu else set()
                 if new != "PAUSE" and self.sink.is_raised(f"print-paused:{pid}"):
                     self._clear(pid, f"print-paused:{pid}")
@@ -252,10 +254,14 @@ class Watcher:
                 return
             if not self._skip(pid, obs["job"]):
                 if p.pending and prev == new == "PAUSE":          # the stage or sensor that says why may just have come
-                    self._decide(pid, final=False, obs=obs)
+                    self._decide(pid, final=p.timer is None, obs=obs)
                 self._transition(pid, p, prev, new, obs, reader)
+                # A refused transition can retry. A later error event must not repeat a completed transition.
+                p.state = new
                 if bambu:
                     self._errors(pid, p, obs)
+            else:
+                p.state = new
             if new not in ACTIVE and p.pending:
                 self._cancel_pause(p)
 
@@ -271,6 +277,7 @@ class Watcher:
                 p.started_at = time.time()
                 self._write("print.started", pid, {"job": p.job, "printer": pid, "run": run})
         elif new == "PAUSE" and prev == "RUNNING":
+            p.state = new  # A pending pause has its own retry path.
             p.pending = True
             if not self._decide(pid, final=False, obs=obs):
                 p.timer = threading.Timer(self.settle, self._decide, (pid, True, None, reader))
@@ -302,15 +309,23 @@ class Watcher:
             p.timer = None
 
     def _decide(self, pid: str, final: bool, obs: dict | None = None, reader=None) -> bool:
-        """Write the pause's event when its reason is clear (or `final`). True when written."""
+        """Keep a refused pause pending for the next report, timer or flush."""
+        return bool(_attempt(self._paused, f"pause {pid}", self._write_pause, pid, final, obs, reader))
+
+    def _write_pause(self, pid, final, obs, reader) -> bool:
         with self._lock:
             p = self._p.get(pid)
             if p is None or not p.pending or p.state != "PAUSE":
                 return False
+            if final and p.timer is not None:
+                p.timer.cancel()
+                p.timer = None  # If refused, the next pause report is already due for a final decision.
             if obs is None:
                 try:
                     obs = reader() if reader else None
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    if datastore_mode.refusal_from(exc) is not None:
+                        raise
                     log.exception("watcher: reading %s for its pause", pid)
                     obs = None
                 if obs is None:
@@ -320,10 +335,9 @@ class Watcher:
             kind, data = self._reason(obs, final)
             if kind is None:
                 return False
-            p.pending = False
-            p.timer = None
             data.update(job=obs["job"] or p.job, percent=obs["percent"], run=self._run(pid, p.job))
             self._write(kind, pid, data)
+            self._cancel_pause(p)
             return True
 
     @staticmethod

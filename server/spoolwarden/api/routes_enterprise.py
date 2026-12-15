@@ -247,12 +247,15 @@ def _format_api_outcome(outcome, *, client_type: str = "api", exchange_shape: bo
 
 
 def _auth_store_response(exc: Exception) -> JSONResponse | None:
+    from .. import datastore_mode
     from ..enterprise.auth.helper_client import HelperRefused
 
+    refused = datastore_mode.refusal_from(exc)
+    fields = datastore_mode.refusal_fields(refused) if refused is not None else None
     if isinstance(exc, HelperRefused):
         fields = exc.datastore_fields()
-        if fields is not None:
-            return JSONResponse({"error": fields["code"], **fields}, 503, headers={"Cache-Control": "no-store"})
+    if fields is not None:
+        return JSONResponse({"error": fields["code"], **fields}, 503, headers={"Cache-Control": "no-store"})
     return _store_error_response(exc)
 
 
