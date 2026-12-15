@@ -23,7 +23,7 @@ from typing import Callable
 
 from .core.registry import ContributionRegistry
 
-from . import config, demo, events
+from . import config, datastore_mode, demo, events
 
 log = logging.getLogger("spoolwarden.alerts")
 
@@ -218,6 +218,7 @@ def load() -> dict:
     not be written stay in force from memory."""
     f = _path()
     with _lock:
+        datastore_mode.guard_store("O14", f)
         stamp = _stamp(f)
         if _state["problem"] == "unwritten" and _state["values"] is not None:
             return _copy(_state["values"])
@@ -252,6 +253,7 @@ def save(changes: dict) -> dict:
         merged["types"] = {**cur["types"], **((changes or {}).get("types") or {})}
         new = check(merged)
         try:
+            datastore_mode.guard_store("O14", f)
             f.parent.mkdir(parents=True, exist_ok=True)
             events.EventStore()._atomic(f, to_xml(new))
         except (OSError, events.EventError) as e:

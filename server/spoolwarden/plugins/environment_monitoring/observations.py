@@ -5,7 +5,7 @@ import math
 import threading
 import uuid
 
-from ... import config, demo, operational_state
+from ... import config, datastore_mode, demo, operational_state
 from ...iso_time import parse_utc, utc_now
 from .manual import SessionConflict
 from .metrics import METRIC
@@ -30,7 +30,9 @@ def _text(value, field):
 
 
 def _bindings():
-    return operational_state.read(_state(), {})
+    path = _state()
+    datastore_mode.guard_store("O10", path)
+    return operational_state.read(path, {})
 
 
 def station_enrollment(device):
@@ -116,7 +118,9 @@ def enroll(device, scope, body, paired_ids, *, now=None):
                "reference": ref, "battery": detector, "contact": switch, "calibration": calibration, "effective_at": now.isoformat(),
                "revision": len(versions) + 1, "epoch": str(uuid.uuid4()) if new_epoch else prior["epoch"]}
         versions.append(row)
-        operational_state.write(_state(), data)
+        path = _state()
+        datastore_mode.guard_store("O10", path)
+        operational_state.write(path, data)
         return row
 
 

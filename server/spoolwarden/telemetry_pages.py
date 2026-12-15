@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from . import operational_state, safe_fs
+from . import datastore_mode, operational_state, safe_fs
 
 PAGE = 256
 # Room for 20,000 retained samples, a 1,000-sample batch and a partial head.
@@ -36,15 +36,23 @@ def unpack(raw):
     return pages, tail
 
 
+def guarded_page(path, slot):
+    datastore_mode.guard_store("O07", path)
+    page = page_path(path, slot)
+    datastore_mode.guard_store("O08", page)
+    return page
+
+
 def read_page(path, ref):
     slot, skip = ref
-    rows = operational_state.read(page_path(path, slot), None)
+    rows = operational_state.read(guarded_page(path, slot), None)
     if not isinstance(rows, list) or len(rows) != PAGE:
         raise ValueError("invalid telemetry page")
     return rows[skip:]
 
 
 def publish(path, pages, tail, capacity, *, cursors=None, rollups=None):
+    datastore_mode.guard_store("O07", path)
     # Never overwrite a page reachable from the last committed index, even
     # when this batch would evict it. Failed writes can safely reuse free slots.
     old_slots = {slot for slot, _ in pages}
@@ -59,11 +67,14 @@ def publish(path, pages, tail, capacity, *, cursors=None, rollups=None):
         else:
             pages.pop(0)
             overflow -= count
+    evicted = old_slots.difference(ref[0] for ref in pages)
+    for slot in evicted:
+        guarded_page(path, slot)
     tail = tail[overflow:]
     complete = len(tail) // PAGE * PAGE
     for start in range(0, complete, PAGE):
         slot = next(free)
-        operational_state.write(page_path(path, slot), tail[start:start + PAGE])
+        operational_state.write(guarded_page(path, slot), tail[start:start + PAGE])
         pages.append([slot, 0])
     if complete:
         safe_fs.fsync_dir(path.parent)
@@ -73,15 +84,22 @@ def publish(path, pages, tail, capacity, *, cursors=None, rollups=None):
         snapshot["observation_days"] = rollups
     if cursors:
         snapshot["observation_cursors"] = cursors
+    datastore_mode.guard_store("O07", path)
     operational_state.write(path, snapshot)
     safe_fs.fsync_dir(path.parent)
-    discard(path, old_slots.difference(ref[0] for ref in pages))
+    discard(path, evicted, committed=True)
 
 
-def discard(path, slots):
+def discard(path, slots, *, committed=False):
     for slot in slots:
         try:
-            safe_fs.unlink(page_path(path, slot), missing_ok=True)
+            safe_fs.unlink(guarded_page(path, slot), missing_ok=True)
+        except datastore_mode.DatastoreRefused as exc:
+            if not committed:
+                raise
+            # The new index is durable. Leave orphan pages alone without inviting a duplicate append.
+            logging.getLogger(__name__).warning("Telemetry cleanup deferred: %s. %s", exc, exc.action)
+            return
         except OSError:
             # The index already committed. Reuse replaces the unreachable file.
             logging.getLogger(__name__).warning("Could not retire a telemetry page")

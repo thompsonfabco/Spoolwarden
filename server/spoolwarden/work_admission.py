@@ -7,7 +7,7 @@ import time
 import threading
 from contextlib import contextmanager
 
-from . import config, demo, operational_state, pairing
+from . import config, datastore_mode, demo, operational_state, pairing
 
 FRESH_SECONDS = 120  # Maximum age of an actual provider state observation for maintenance admission.
 WATCHER_GRACE = 3.0  # Seconds a running watcher gets to answer a maintenance request before the printers are asked directly.
@@ -84,14 +84,23 @@ def _barrier(pid):
     return demo.where(config.paths().state / "work-admission" / name, "work-admission/" + name)
 
 
+def _guard_barrier(path):
+    datastore_mode.guard_store("O28", path.parent)
+    datastore_mode.guard_store("O28", path)
+    return path
+
+
 @contextmanager
 def command(pid):
+    path = _barrier(pid)
+    _guard_barrier(path)
     with lease(printer_lock()):
-        path = _barrier(pid)
+        _guard_barrier(path)
         operational_state.write(path, time.time())
         try:
             yield
         finally:
+            _guard_barrier(path)
             operational_state.write(path, time.time())
 
 
@@ -116,9 +125,14 @@ def request_path():
     return config.paths().state / "printer-maintenance-request.json"
 
 
+def _guard_status(path):
+    datastore_mode.guard_store("O29", path)
+    return path
+
+
 def request_time():
     try:
-        when = operational_state.read(request_path(), 0)
+        when = operational_state.read(_guard_status(request_path()), 0)
         return when if type(when) in (int, float) and 0 <= time.time()-when <= 20 else 0
     except (ValueError, OSError):
         return 0
@@ -130,12 +144,13 @@ def refresh(printers):
     if any(p.configured and p.family not in ("bambu", "klipper") for p in printers.values()):
         raise WorkBusy("The configured printer provider has no verified live job-state source")
     started = time.time()
-    operational_state.write(request_path(), started)
+    _guard_status(_live_path())
+    operational_state.write(_guard_status(request_path()), started)
     begun = time.monotonic()
     until = begun + 18
     asked = False
     while time.monotonic() < until:
-        state = operational_state.read(_live_path(), {})
+        state = operational_state.read(_guard_status(_live_path()), {})
         rows = state.get("printers", {})
         if state.get("sampled", 0) >= started and all(rows.get(pid, {}).get("observed", 0) >= started
                                                       for pid, p in printers.items() if p.configured):
@@ -154,7 +169,7 @@ def _ask_klipper(printers, started):
     and publish the receipts the way the watcher would. A printer that does not answer is left unconfirmed
     as a state-less receipt, which `check_idle` refuses."""
     from .bridge.klipper.moonraker import Moonraker, MoonrakerError
-    rows = dict(operational_state.read(_live_path(), {}).get("printers", {}))
+    rows = dict(operational_state.read(_guard_status(_live_path()), {}).get("printers", {}))
     for pid, p in printers.items():
         if not p.configured or p.family != "klipper" or rows.get(pid, {}).get("observed", 0) >= started:
             continue
@@ -175,7 +190,7 @@ def _live_path():
 
 def publish(rows, wall):
     if not demo.is_on():
-        operational_state.write(_live_path(), {"sampled": wall, "printers": rows})
+        operational_state.write(_guard_status(_live_path()), {"sampled": wall, "printers": rows})
 
 
 def check_idle(printers, *, now=None):
@@ -183,7 +198,7 @@ def check_idle(printers, *, now=None):
     if not expected:
         return
     now = time.time() if now is None else now
-    state = operational_state.read(_live_path(), {})
+    state = operational_state.read(_guard_status(_live_path()), {})
     if not 0 <= now-state.get("sampled", 0) <= 15:
         raise WorkBusy("Fresh printer connection status is unavailable")
     rows = state.get("printers", {})
@@ -192,5 +207,5 @@ def check_idle(printers, *, now=None):
         if (row.get("family") != family or row.get("online") is not True
                 or row.get("state") not in ("IDLE", "FINISH", "FAILED")
                 or not 0 <= now-row.get("observed", 0) <= FRESH_SECONDS
-                or row.get("observed", 0) <= operational_state.read(_barrier(pid), 0)):
+                or row.get("observed", 0) <= operational_state.read(_guard_barrier(_barrier(pid)), 0)):
             raise WorkBusy("A configured printer is active or has unknown job status")

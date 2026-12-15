@@ -15,7 +15,7 @@ import re
 import threading
 import time
 
-from .. import config, demo, operational_state
+from .. import config, datastore_mode, demo, operational_state
 from .registry import ContributionRegistry
 
 log = logging.getLogger(__name__)
@@ -112,10 +112,20 @@ def health_rows(cfg):
     if demo.is_on():
         return []
     rows = []
-    for spec in configured_checks(cfg).values():
+    try:
+        checks = configured_checks(cfg)
+    except datastore_mode.DatastoreRefused as exc:
+        return [Row(FAIL, datastore_mode.refusal_fields(exc)["message"], exc.action,
+                    group="Hub", key="extension.maintenance")]
+    for spec in checks.values():
         try:
             healthy = spec.check() is True
-        except Exception:
+        except Exception as exc:
+            refused = datastore_mode.refusal_from(exc)
+            if refused is not None:
+                rows.append(Row(FAIL, f'{spec.label}: {datastore_mode.refusal_fields(refused)["message"]}',
+                                refused.action, group=spec.group, key="extension." + spec.key))
+                continue
             log.warning("module health check failed: %s", spec.key)
             healthy = False
         rows.append(Row(OK if healthy else FAIL, spec.label, group=spec.group,
@@ -144,7 +154,9 @@ class MaintenanceLoop:
         return self._path if self._path is not None else config.paths().state / FILE
 
     def _load(self):
-        value = operational_state.read(self._file(), {"version": 1, "tasks": {}})
+        path = self._file()
+        datastore_mode.guard_store("O24", path)
+        value = operational_state.read(path, {"version": 1, "tasks": {}})
         if (not isinstance(value, dict) or value.get("version") != 1
                 or not isinstance(value.get("tasks"), dict) or len(value["tasks"]) > _MAX_CONTRIBUTIONS):
             raise ValueError("invalid maintenance schedule")
@@ -159,7 +171,9 @@ class MaintenanceLoop:
         return value
 
     def _save(self, value):
-        operational_state.write(self._file(), value)
+        path = self._file()
+        datastore_mode.guard_store("O24", path)
+        operational_state.write(path, value)
 
     def tick(self):
         if demo.is_on() or not self._lock.acquire(blocking=False):
@@ -216,8 +230,12 @@ class MaintenanceLoop:
                     with control_gate.forbid_printer_actuation():
                         task.run()
                     count += 1
-                except Exception:
-                    log.warning("module maintenance failed: %s", task.key)
+                except Exception as exc:
+                    refused = datastore_mode.refusal_from(exc)
+                    if refused is not None:
+                        log.warning("module maintenance refused: %s: %s %s", task.key, refused, refused.action)
+                    else:
+                        log.warning("module maintenance failed: %s", task.key)
             return count
         finally:
             self._lock.release()

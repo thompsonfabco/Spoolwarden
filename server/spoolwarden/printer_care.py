@@ -12,12 +12,19 @@ import threading
 import time
 import uuid
 
-from . import config, demo, operational_state, printer_observations
+from . import config, datastore_mode, demo, operational_state, printer_observations
 
 _LOCK = threading.Lock()  # Serialize edits and idempotency receipts for the Hub-owned records.
 UNITS = ("days", "hours", "grams")  # Schedule dimensions supported by the shared maintenance contract.
 DOWNTIME = ("service", "mechanical", "material", "operator", "network", "unknown")  # Manual reason labels.
 FAILURES = ("adhesion", "feed", "mechanical", "material", "thermal", "operator", "cancelled", "unknown")  # Operator taxonomy.
+
+
+def _guarded_path(pid):
+    path = _path(pid)
+    datastore_mode.guard_store("O25", path.parent)
+    datastore_mode.guard_store("O25", path)
+    return path
 
 
 def _path(pid):
@@ -26,7 +33,7 @@ def _path(pid):
 
 
 def _read(pid):
-    state = operational_state.read(_path(pid), {"version": 1, "printer": pid, "schedules": {}, "completions": [],
+    state = operational_state.read(_guarded_path(pid), {"version": 1, "printer": pid, "schedules": {}, "completions": [],
                                                "downtime": [], "failures": {}, "capability": {}, "receipts": {},
                                                "meters": {}})
     if state.get("version") != 1 or state.get("printer") != pid:
@@ -67,13 +74,13 @@ def update_meter(state, unit, sample, source, at):
 def refresh(pid, now):
     """Increment observed lifetime counters from retained transaction IDs and disjoint witnessed print intervals."""
     from . import analytics, enterprise, operating_report
-    if enterprise.is_enabled() or demo.is_on() or not _path(pid).exists():
+    if enterprise.is_enabled() or demo.is_on() or not _guarded_path(pid).exists():
         return
     with _LOCK:
         state = _read(pid)
         if not state["schedules"]:
             return
-        source = operational_state.read(printer_observations._path(pid), {})
+        source = operational_state.read(printer_observations._guarded_path(pid), {})
         if "busy_seconds" in source and state["meters"].get("hours", {}).get("source", "watcher") == "watcher":
             update_meter(state, "hours", source["busy_seconds"] / 3600, "watcher", now)
         if state["meters"].get("grams", {}).get("source", "usage") == "usage":
@@ -95,13 +102,13 @@ def refresh(pid, now):
         for task in state["schedules"].values():
             if task["baseline"] is None:
                 task["baseline"] = _known_meter(state, task["unit"], now)
-        operational_state.write(_path(pid), state)
+        operational_state.write(_guarded_path(pid), state)
 
 
 def due_check():
     from .bridge import registry
     for pid, printer in registry.load().items():
-        if printer.configured and _path(pid).exists():
+        if printer.configured and _guarded_path(pid).exists():
             refresh(pid, time.time())
 
 
@@ -240,5 +247,5 @@ def apply(pid, model, actor, data, evidence=None, now=None):
         else:
             raise ValueError("Unknown maintenance action.")
         state["receipts"][ref] = [action, actor, fingerprint]
-        operational_state.write(_path(pid), state)
+        operational_state.write(_guarded_path(pid), state)
         return view(pid, now)

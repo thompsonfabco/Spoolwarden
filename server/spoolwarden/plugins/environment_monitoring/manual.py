@@ -7,7 +7,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 
-from ... import config, demo, operational_state
+from ... import config, datastore_mode, demo, operational_state
 from ...iso_time import parse_utc
 
 _LOCK = threading.RLock()  # One Hub writer serializes changes to its atomic snapshots.
@@ -16,6 +16,11 @@ PAGE_SIZE = 50  # Limit the number of drying sessions returned by each page.
 
 class SessionConflict(ValueError):
     """A retry or transition conflicts with a previously recorded action."""
+
+
+def _guard(path):
+    datastore_mode.guard_store("O12", path.parent)
+    datastore_mode.guard_store("O12", path)
 
 
 def path_for(scope, authority):
@@ -58,6 +63,7 @@ def properties(body):
 
 def records(path):
     with _LOCK:
+        _guard(path)
         return list(operational_state.read(path, {}).values())
 
 
@@ -73,6 +79,7 @@ def history(path, offset=0, *, allowed=None):
 
 def start(path, sid, definition, *, now=None):
     with _LOCK:
+        _guard(path)
         sessions = operational_state.read(path, {})
         previous = sessions.get(sid)
         if previous:
@@ -83,6 +90,7 @@ def start(path, sid, definition, *, now=None):
                   "started_at": (now or datetime.now(timezone.utc)).isoformat(), "ended_at": None,
                   "duration_seconds": None, "outcome": None}
         sessions[sid] = record
+        _guard(path)
         operational_state.write(path, sessions)
         return record
 
@@ -97,6 +105,7 @@ def finish(path, sid, body, *, now=None):
         raise ValueError("Outcome must be a short plain-text note")
     outcome = outcome.strip()
     with _LOCK:
+        _guard(path)
         sessions = operational_state.read(path, {})
         record = sessions.get(sid)
         if record is None:
@@ -110,5 +119,6 @@ def finish(path, sid, body, *, now=None):
         if duration < 0:
             raise SessionConflict("The Hub clock is earlier than the recorded start")
         record.update(state=state, ended_at=ended.isoformat(), duration_seconds=int(duration), outcome=outcome or None)
+        _guard(path)
         operational_state.write(path, sessions)
         return record
