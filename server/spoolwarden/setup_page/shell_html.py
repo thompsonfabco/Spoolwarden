@@ -10,7 +10,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 
-from .. import config, languages, qr, shared_files
+from .. import config, datastore_mode, languages, qr, shared_files
 from ..web.slots import CLI_DEVICE, INTAKE_DEVICE
 
 STATIC = Path(__file__).resolve().parent.parent / "setup_static"
@@ -132,6 +132,9 @@ async def serve_strings_asset(request: Request) -> Response:
         return Response(status_code=404)
     try:
         data = await anyio.to_thread.run_sync(languages.strings_js, code)
+    except datastore_mode.DatastoreRefused as exc:
+        from .auth_gate import _store_error_json  # auth_gate imports this module's headers
+        return _store_error_json(exc)
     except languages.LanguageError:
         return Response(status_code=404)
     return Response(

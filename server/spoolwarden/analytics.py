@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 from .core.registry import ContributionRegistry
 
-from . import config, demo, events, usage_cost
+from . import config, datastore_mode, demo, events, usage_cost
 from .alerts_api import say
 from .bridge import registry, usage as busage
 from .bridge.klipper import usage as kusage
@@ -103,7 +103,12 @@ def _spool_info(spool_id: Any, sm: InventoryClient | None, cache: dict[int, dict
             ppg = float(raw_price) / float(raw_weight)
         info = {"material": mat, "price_per_g": ppg, "currency": usage_cost.snapshot(spool).get("price_currency"),
                 "authority": getattr(spool, "authority", None), "registered": spool.get("registered")}
+    except datastore_mode.DatastoreRefused:
+        raise
     except InventoryError as e:
+        refused = datastore_mode.refusal_from(e)
+        if refused is not None:
+            raise refused from e
         if e.status != 404:
             state["down"] = True
         info = {"material": None, "price_per_g": None}
