@@ -1012,10 +1012,12 @@ def enterprise_restore_unfinished(module_on: bool, has_dump: bool = False) -> st
     return ""
 
 @contextlib.contextmanager
-def inventory_snapshot():
+def inventory_snapshot(archive_path: Path):
     """Hold the Hub's rotation lock from selected database capture through state capture."""
     from . import config, inventory_identity
-    with inventory_identity._LOCK:
+    from .enterprise.store import datastore_epoch
+    # Name the enclosing zip or tar in epoch warnings, never the temporary dump member.
+    with inventory_identity._LOCK, datastore_epoch.backup_name(archive_path):
         cfg = config.load()
         if cfg.get("inventory_backend", "spoolman") in ("spoolman", "native"):
             inventory_identity.dataset_id(cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"], False)

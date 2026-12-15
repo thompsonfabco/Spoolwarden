@@ -825,3 +825,33 @@ def test_restore_refusal_keeps_the_original_hub_and_restarts_only_after_stop(rec
     assert bool(stopped) == (point != "keep")
     assert runner.cmds == ([[backup.WRAPPER, "modules", "apply", "--no-pair"]] if stopped else [])
     assert all(not target.exists() for target in scratch)
+
+
+@pytest.mark.parametrize("nightly", [False, True])
+def test_epoch_warning_names_the_archive_but_is_not_in_it(rec, kit, monkeypatch, nightly):
+    import tarfile
+    import zipfile
+    from spoolwarden.enterprise.store import datastore_epoch
+
+    rec(dm.HOME)
+    state = kit / "state"
+
+    def failed_raise(writer, scratch):
+        datastore_epoch._warning(failed=True, backup=scratch / "spoolwarden.dump")
+
+    monkeypatch.setattr(archive, "_enterprise_dump", failed_raise)
+    if nightly:
+        dest = kit / "daily.tar.gz"
+        dest.touch(mode=0o600)  # The nightly script passes a file already reserved by mktemp.
+        archive.nightly_tar(dest, kit)
+        with tarfile.open(dest) as tf:
+            members = tf.getnames()
+    else:
+        dest = archive.create()
+        with zipfile.ZipFile(dest) as zf:
+            members = zf.namelist()
+
+    assert (state / "datastore-epoch.warning").read_text() == f"epoch not recorded ({dest.name})"
+    assert (state / "datastore-epoch.lock").is_file()
+    assert any(name.endswith("/devices.json") for name in members)
+    assert not any(name.endswith(("/datastore-epoch.warning", "/datastore-epoch.lock")) for name in members)

@@ -502,7 +502,7 @@ def create(
                 with fh, ExitStack() as stack:
                     w = _Writer(fh)
                     stack.callback(w.zf.close)
-                    _capture_inventory_and_state(w, scratch_dir, step)
+                    _capture_inventory_and_state(w, scratch_dir, step, out)
                     step("Writing the zip")
                     w.finish(
                         kit=__version__,
@@ -532,8 +532,8 @@ def create(
     return out
 
 
-def _capture_inventory_and_state(w, scratch, step):
-    with bio.inventory_snapshot(), bio.production_artifact_snapshot(config.paths().state):
+def _capture_inventory_and_state(w, scratch, step, archive_path):
+    with bio.inventory_snapshot(archive_path), bio.production_artifact_snapshot(config.paths().state):
         step("Copying the Spoolman database")
         _spoolman_copy(w, scratch)
         _enterprise_dump(w, scratch)
@@ -550,7 +550,7 @@ def nightly_tar(dest: Path, scratch: Path) -> None:
         stamp = bio.TarInfo("spoolwarden-capture-time")
         stamp.size = len(capture)
         w.tf.addfile(stamp, bio.BytesIO(capture))
-        _capture_inventory_and_state(w, scratch, lambda _step: None)
+        _capture_inventory_and_state(w, scratch, lambda _step: None, dest)
         w.finish()
         bio.write_all(fh, b"")
 
