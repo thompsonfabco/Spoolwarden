@@ -19,7 +19,7 @@ import logging
 import re
 import threading
 
-from .. import library as library_mod
+from .. import datastore_mode, library as library_mod
 from ..bridge import models as models_mod
 from . import PresetRef, builds, generate, lines as lines_mod
 
@@ -47,11 +47,13 @@ def _build() -> dict | None:
         return None
     with _cache_lock:
         if _cache.get("key") == key and _cache.get("path") == str(path):
+            if _cache["stamp"]:
+                builds._build_folder(_cache["stamp"])  # A seal can appear without changing current.xml.
             return _cache["build"]
     cur = builds.current()
     b = _read_build(cur["stamp"]) if cur else None
     with _cache_lock:
-        _cache.update(key=key, path=str(path), build=b)
+        _cache.update(key=key, path=str(path), stamp=cur["stamp"] if cur else None, build=b)
     return b
 
 
@@ -77,6 +79,8 @@ def _line_of(filament: dict, build: dict) -> str | None:
     if vendor and not explicit:
         try:
             product = lines_mod.product_of(filament, library_mod.load())
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:               # a broken library: only the build's filament-id map is left
             log.warning("preset_for: library unavailable; using the build's filament-id map", exc_info=True)
             product = ""

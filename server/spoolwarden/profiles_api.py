@@ -424,6 +424,7 @@ def routes(authed, sm) -> list[Route]:
         def run() -> dict:
             store = builds.system_store() if parent is not None else None
             ostore = builds.orca_store() if oparent is not None else None
+            counts = _preset_counts()  # Read the response data before committing a parent change.
             with lines_mod.transaction() as ls:
                 if lid not in ls:
                     raise ProfileError(404, "not_found", f"no line {lid!r}")
@@ -431,13 +432,14 @@ def routes(authed, sm) -> list[Route]:
                     lines_mod.check_parent(parent, store)
                 # the Orca store's own spelling: Orca resolves `inherits "<name> @System"` by exact name (fix I1)
                 canon = lines_mod.check_orca_parent(oparent, ostore) if oparent is not None else None
+                builds._request_path()
                 if parent is not None:
                     lines_mod.set_parent(ls, lid, parent)
                 if canon is not None:
                     lines_mod.set_parent(ls, lid, canon, target="orca")
                 line = ls[lid]
             builds.request_rebuild("line parent")
-            return _line_view(line, _preset_counts())
+            return _line_view(line, counts)
         line = await run_in_threadpool(_audit, "line parent", device, run, line=lid)
         return JSONResponse({"line": line})
 
@@ -473,6 +475,7 @@ def routes(authed, sm) -> list[Route]:
             if problems:
                 raise ProfileError(400, "invalid_entry", "; ".join(problems), problems=problems)
             try:
+                builds._request_path()
                 entry, line_id = library_mod.add_local(raw)
             except ValueError as e:
                 raise ProfileError(400, "invalid_entry", str(e), problems=[str(e)]) from None
@@ -612,6 +615,7 @@ def add_local_form(body: dict, device, what: str) -> dict:
     with `problems` [{field, text}] for values that are not an entry."""
     def run() -> dict:
         try:
+            builds._request_path()
             row = library_mod.add_local_form(body)
         except library_mod.FormError as e:
             raise ProfileError(400, "invalid_entry", str(e), problems=e.problems) from None
@@ -625,6 +629,7 @@ def add_local_form(body: dict, device, what: str) -> dict:
 def remove_local(entry_id: str, device, what: str) -> dict:
     """`DELETE /api/library/local/{id}`: {removed: true}, slicer presets are rebuilt. ProfileError 404 when unknown."""
     def run() -> None:
+        builds._request_path()
         if not library_mod.remove_local(entry_id):
             raise ProfileError(404, "not_found", "no such entry of your own")
         builds.request_rebuild("library local removed")

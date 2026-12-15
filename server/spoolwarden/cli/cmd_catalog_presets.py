@@ -34,6 +34,9 @@ def _catalog_command(fn):
         try:
             return fn(*args, **kwargs)
         except datastore_mode.DatastoreRefused as exc:
+            if output.json_mode():
+                from . import _datastore_error
+                return _datastore_error(exc)
             fields = datastore_mode.refusal_fields(exc)
             return _failed_row(f"{fields['message']} ({exc.reason})", exc.action)
     return run
@@ -80,6 +83,7 @@ def cmd_library_update(scheduled: bool) -> int:
             if not library.due(cfg, time.time()):
                 output.out("Not due yet.")
                 return 0
+        builds._request_path()
         library.guard_release()
         job = steps.Steps(4)
         with output.wait("Updating the Filament Catalog…", programs=True):
@@ -102,12 +106,12 @@ def cmd_library_update(scheduled: bool) -> int:
     if not r.changed:
         output.out(f"Up to date: {r.version}.")
         return 0
-    output.out(f"Installed {r.version} ({r.downloaded} entr{'y' if r.downloaded == 1 else 'ies'} downloaded).")
-    text = library.skipped_text()
-    if text:
-        output.out(text)
     job.next("Asking for a preset build")
     _request_rebuild(f"library updated to version {r.version}")
+    text = library.skipped_text()
+    output.out(f"Installed {r.version} ({r.downloaded} entr{'y' if r.downloaded == 1 else 'ies'} downloaded).")
+    if text:
+        output.out(text)
     return 0
 
 
@@ -136,19 +140,20 @@ def cmd_library_rollback(yes: bool = False) -> int:
     job = steps.Steps(2)
     job.next("Putting the previous Filament Catalog back")
     try:
+        builds._request_path()
         v = library.rollback()
     except library.LibraryError as e:
         _err_line(str(e))
         return 1
-    output.result(f"Back to version {v}.")
+    job.next("Asking for a preset build")
+    _request_rebuild(f"library rolled back to version {v}")
     left = library.rolled_back_from()
+    output.result(f"Back to version {v}.")
     if left is not None:
         output.note(
             f"scheduled updates skip version {left} until a newer one is published; "
             "sudo spoolwarden catalog update installs it anyway."
         )
-    job.next("Asking for a preset build")
-    _request_rebuild(f"library rolled back to version {v}")
     return 0
 
 
@@ -168,13 +173,14 @@ def cmd_library_add(source: str) -> int:
         _err_line(f"entry not added: larger than {limit // 1024} KiB.")
         return 1
     try:
+        builds._request_path()
         entry, line = library.add_local(data)
     except ValueError as e:
         _err_line(f"entry not added: {e}")
         return 1
+    _request_rebuild(f"local library addition {line}")
     output.emit({"ok": True, "vendor": entry["vendor"], "product": entry["product"], "line": line})
     output.result(f"Added {entry['vendor']} {entry['product']}. A preset build follows.")
-    _request_rebuild(f"local library addition {line}")
     return 0
 
 
@@ -384,6 +390,7 @@ def set_parent_checked(line_id: str, parent: str, orca: bool = False):
         parent = lines_mod.check_orca_parent(parent, builds.orca_store())
     else:
         lines_mod.check_parent(parent, builds.system_store())
+    builds._request_path()  # Check the rebuild request before changing a saved parent.
     line = lines_mod.set_parent_saved(line_id, parent, target="orca" if orca else "bambu")
     _request_rebuild(f"{'Orca ' if orca else ''}parent of line {line.line_id} set")
     return line
