@@ -5,7 +5,7 @@ from datetime import date
 import json
 import secrets
 
-from .. import config, demo, locks, pairing, safe_fs
+from .. import config, datastore_mode, demo, locks, pairing, safe_fs
 from .advice import _product_key
 
 
@@ -17,8 +17,10 @@ _LOCK = locks.ProcessLock(lambda: _path().with_suffix(".lock"))  # Serialize rec
 
 
 def _data():
+    path = _path()
+    datastore_mode.guard_store("M14", path, backend="file")
     try:
-        return json.loads(safe_fs.read_bytes(_path()))
+        return json.loads(safe_fs.read_bytes(path))
     except FileNotFoundError:
         return {}
 
@@ -33,6 +35,7 @@ def _text(value, maximum, required=True):
 
 def update(authority, products, body):
     path = _path()
+    datastore_mode.guard_store("M14", path, backend="file")
     pairing.make_state_dir(path.parent)
     with _LOCK:
         data = _data()

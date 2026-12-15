@@ -9,7 +9,7 @@ from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
-from . import config, demo, inventory, tags
+from . import config, datastore_mode, demo, inventory, tags
 from .iso_time import parse_utc
 from .inventory_visibility import public_row
 from .inventory_port import inventory_provider
@@ -84,6 +84,7 @@ def dashboard(client, authority, ctx, *, acknowledge=None, now=None, store=None)
     """Expire acknowledgements when their evidence changes or the condition clears."""
     name = "inventory-health.sqlite3"
     path = store or demo.where(config.paths().state / name, name)
+    datastore_mode.guard_store("M15", path, backend="sqlite")
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=15)) as db, db:
         # Serialize observations with acknowledgements so an older overlapping read

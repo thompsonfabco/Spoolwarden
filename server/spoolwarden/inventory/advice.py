@@ -6,7 +6,7 @@ import json
 import math
 import re
 
-from .. import config, demo, locks, pairing, safe_fs
+from .. import config, datastore_mode, demo, locks, pairing, safe_fs
 from ..profiles.values import _nozzle_range
 from .queries import state_of
 
@@ -19,8 +19,10 @@ _LOCK = locks.ProcessLock(lambda: _path().with_suffix(".lock"))  # Serialize rev
 
 
 def policy(authority):
+    path = _path()
+    datastore_mode.guard_store("M13", path, backend="file")
     try:
-        obj = json.loads(safe_fs.read_bytes(_path()))
+        obj = json.loads(safe_fs.read_bytes(path))
     except FileNotFoundError:
         obj = {}
     return obj, obj.get(authority, {"version": 1, "revision": 0, "groups": {}})
@@ -47,6 +49,7 @@ def revise(authority, products, body):
         raise ValueError("Enter a group name.")
     name = name.strip()
     path = _path()
+    datastore_mode.guard_store("M13", path, backend="file")
     pairing.make_state_dir(path.parent)
     with _LOCK:
         all_groups, current = policy(authority)

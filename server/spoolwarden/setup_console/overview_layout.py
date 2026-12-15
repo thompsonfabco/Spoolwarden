@@ -9,7 +9,7 @@ from contextlib import closing
 import anyio
 from starlette.responses import JSONResponse
 
-from .. import config, demo
+from .. import config, datastore_mode, demo
 
 WIDGETS = ("start", "low", "summary", "usage", "checks", "environment")  # Stable IDs, including optional module cards.
 COOKIE = "sw_overview_layout"  # Standalone Hubs have browser profiles and no user accounts.
@@ -82,6 +82,7 @@ def _layout(request, body=None):
     else:
         name = "overview-layout.sqlite3"
         path = demo.where(config.paths().state / name, name)
+        datastore_mode.guard_store("C36", path, backend="sqlite")
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
