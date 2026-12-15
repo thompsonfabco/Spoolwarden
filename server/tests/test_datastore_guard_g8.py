@@ -498,6 +498,83 @@ def test_redeem_code_rollback_preserves_concurrent_mutation(rec, monkeypatch):
 
 
 @posix_only
+def test_failed_pair_event_does_not_revive_a_revoked_devices_code(rec, monkeypatch):
+    rec(dm.HOME)
+    _ensure_cert(config.paths().etc)
+    issued = pairing.issue("phone")
+
+    def revoke_before_refusal(kind, entity, meta):
+        if kind == "device.paired":
+            assert pairing.revoke(issued.device_id)
+            raise dm.DatastoreRefused("sealed_source", "events.sqlite3 sealed", action=dm.ACTIONS["sealed_source"])
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pairing.event_sink, "emit", revoke_before_refusal)
+        with pytest.raises(dm.DatastoreRefused):
+            pairing.redeem_code(issued.code)
+
+    assert not pairing.devices()
+    assert all(row["code"] != issued.code for row in pairing._read("pending.json"))
+    assert any(row["hash"] == pairing._hash(issued.code) for row in pairing._read("spent.json"))
+    with pytest.raises(pairing.CodeSpent):
+        pairing.redeem_code(issued.code)
+
+
+@posix_only
+@pytest.mark.parametrize("approve", [True, False])
+def test_displaced_station_claim_survives_refused_cleanup_and_restart(rec, monkeypatch, approve):
+    rec(dm.HOME)
+    _ensure_cert(config.paths().etc)
+    monkeypatch.setattr(station_requests, "_UNFETCHED", [])
+    secret, rid = "a" * 64, "b" * 64
+    station_requests.ask(rid, station_requests.commitment(secret), "bench", "10.0.0.2")
+    station_requests.reveal(rid, secret)
+    req_id = station_requests.pending()[0]["id"]
+    seal = dm.seal_path(config.paths().state / "devices.xml")
+    redeem, drain = pairing.redeem_code, station_requests._drop_unfetched
+    displaced = []
+
+    def seal_then_drain():
+        # The other tab has written its decision, but cleanup can no longer touch C13.
+        seal.write_text("c1", encoding="utf-8")
+        drain()
+
+    def redeem_then_decide(code):
+        token = redeem(code)
+        displaced.append(token)
+        with monkeypatch.context() as mp:
+            mp.setattr(pairing, "redeem_code", redeem)
+            mp.setattr(station_requests, "_drop_unfetched", seal_then_drain)
+            try:
+                station_requests.decide(req_id, approve)
+            except dm.DatastoreRefused as exc:
+                assert "C13" in exc.detail
+        return token
+
+    monkeypatch.setattr(pairing, "redeem_code", redeem_then_decide)
+    try:
+        with pytest.raises(station_requests.RequestError) as error:
+            station_requests.decide(req_id, True)
+        assert error.value.status == 404
+        assert seal.exists()
+        station_requests._UNFETCHED.clear()
+        monkeypatch.setattr(station_requests, "_CLAIM_OWNER", "restarted")
+    finally:
+        seal.unlink(missing_ok=True)
+
+    assert pairing.authorize(displaced[0]) is not None
+    assert station_requests.pending() == []
+    assert pairing.authorize(displaced[0]) is None
+    status, body = station_requests.poll(rid)
+    if approve:
+        assert status == 200 and pairing.authorize(body["token"]) is not None
+        assert len(pairing.devices()) == 1
+    else:
+        assert status == 410 and not pairing.devices()
+    assert not station_requests._UNFETCHED
+
+
+@posix_only
 def test_drop_unfetched_concurrent_two_callers(rec, monkeypatch):
     rec(dm.HOME)
     _ensure_cert(config.paths().etc)

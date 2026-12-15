@@ -627,6 +627,11 @@ def redeem_code(code: str) -> str:
             try:
                 with _locked():
                     _guard_lists("pending.json", "spent.json", "devices.json")
+                    cur_devs = _read("devices.json")
+                    cur_target = next((d for d in cur_devs if d.get("id") == match_copy["device"]), None)
+                    # A concurrent revocation or token change wins. Its code must stay spent.
+                    if cur_target is None or not hmac.compare_digest(str(cur_target.get("hash", "")), token_hash):
+                        raise
                     cur_pending = _read("pending.json")
                     if not any(
                         isinstance(p, dict)
@@ -653,11 +658,8 @@ def redeem_code(code: str) -> str:
                     if removed_spent:
                         _write("spent.json", kept_spent)
 
-                    cur_devs = _read("devices.json")
-                    cur_target = next((d for d in cur_devs if d.get("id") == match_copy["device"]), None)
-                    if cur_target is not None and hmac.compare_digest(str(cur_target.get("hash", "")), token_hash):
-                        cur_target.update(orig_target)
-                        _write("devices.json", cur_devs)
+                    cur_target.update(orig_target)
+                    _write("devices.json", cur_devs)
             except datastore_mode.DatastoreRefused:
                 pass
         raise

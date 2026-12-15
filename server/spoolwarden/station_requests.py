@@ -286,6 +286,25 @@ def _pending(now: float | None = None) -> list[dict]:
             for r in live if r.get("state") == "pending"]
 
 
+def _save_decision(rows: list, mine: dict, device_id: str | None, now: float) -> None:
+    """Replace an in-flight claim under the pairing lock without losing its revocation on restart."""
+    displaced = mine.pop("claiming_device", None)
+    if displaced:
+        # Keep cleanup separate from the winning decision. Never let this row match a live request.
+        rows.append({"id": mine["id"], "request_id": mine["request_id"], "expires": 0,
+                     "state": "revoke_pending", "device_id": displaced})
+    if device_id is None:
+        mine["state"] = "refused"
+        mine.pop("claiming_at", None)
+        mine.pop("claim_owner", None)
+    else:
+        mine.update(claiming_device=device_id, claiming_at=now, claim_owner=_CLAIM_OWNER)
+    pairing._write(FILE, rows)
+    if displaced:
+        # Only a successful write supersedes the earlier claim. Revoke outside the lock in _then_drop.
+        _queue_unfetched(("device", displaced))
+
+
 def _decide(rid: str, approve: bool, now: float | None = None) -> dict:
     """The owner's answer. Approving pairs a station device (scope station) whose token the station's next poll gets."""
     now = time.time() if now is None else now
@@ -299,8 +318,7 @@ def _decide(rid: str, approve: bool, now: float | None = None) -> dict:
             if mine is None:
                 raise RequestError(404, "not_found", "no such request (it may have run out)")
             name = mine["name"]
-            mine["state"] = "refused"
-            pairing._write(FILE, rows)
+            _save_decision(rows, mine, None, now)
         return {"name": name, "approved": False}
 
     pairing._guard_list(FILE)
@@ -317,10 +335,7 @@ def _decide(rid: str, approve: bool, now: float | None = None) -> dict:
             rows = _live(pairing._read(FILE), now)
             mine = next((r for r in rows if r["id"] == rid and r.get("state") == "pending"), None)
             if mine is not None:
-                mine["claiming_device"] = p.device_id
-                mine["claiming_at"] = now
-                mine["claim_owner"] = _CLAIM_OWNER
-                pairing._write(FILE, rows)
+                _save_decision(rows, mine, p.device_id, now)
     except Exception as exc:
         from . import datastore_mode
         if isinstance(exc, datastore_mode.DatastoreRefused):
