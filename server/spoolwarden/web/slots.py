@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from .. import config, pairing
+from .. import config, datastore_mode, pairing
 from .errors import Problem
 
 log = logging.getLogger(__name__)
@@ -57,6 +57,30 @@ class SlotError(Problem):
         self.code, self.http = code, http
         self.body = body                  # a 400 `invalid_entry` keeps the kit's whole answer, `problems` with it
         self.problems = body.get("problems") if isinstance(body, dict) else None
+
+
+def _datastore_error(err: dict) -> SlotError | None:
+    """Keep only the Hub's public refusal fields, including any spools already saved."""
+    code = datastore_mode.REFUSAL_CODE
+    if code not in (err.get("error"), err.get("code")):
+        return None
+    reason = err.get("reason")
+    if not isinstance(reason, str) or reason not in datastore_mode.REASONS:
+        text = "The Hub refused datastore access. Check the Hub before retrying."
+        body = {"error": code, "code": code, "message": text}
+    else:
+        action = err.get("action")
+        mode = err.get("mode")
+        refused = datastore_mode.DatastoreRefused(reason, mode=mode if isinstance(mode, str) else "",
+                                                  action=action if isinstance(action, str) else None)
+        body = {"error": code, **datastore_mode.refusal_fields(refused)}
+        text = f"{body['message']} {refused.action}".strip()
+    ids = err.get("partial_spool_ids")
+    if isinstance(ids, list) and all(type(i) is int for i in ids):
+        body["partial_spool_ids"] = ids
+        if ids:
+            text += f" (spools already added: {ids})"
+    return SlotError(text, code=code, http=503, body=body)
 
 
 # ---------- ids (port of ops h2d_tools.py) ----------
@@ -186,6 +210,10 @@ class KitApi:
                 self._refuse()
                 raise SlotError(UNPAIRED, code="unpaired", http=401) from None
             err = err if isinstance(err, dict) else {}
+            if e.code == 503:
+                refused = _datastore_error(err)
+                if refused is not None:
+                    raise refused from None
             code = err.get("error") if isinstance(err.get("error"), str) else None
             message = err.get("message")
             if code not in AUTO_UNDO_REFUSALS and err.get("code") in AUTO_UNDO_REFUSALS:

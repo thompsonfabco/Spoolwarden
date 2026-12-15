@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import anyio
 
-from .. import config, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, moonraker_takeover, redact, remote, share_corrections
+from .. import config, datastore_mode, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, moonraker_takeover, redact, remote, share_corrections
 from . import voice_tab
 from .texts import say
 
@@ -29,16 +29,11 @@ from .texts import say
 def _history_use() -> dict:
     """The intake history's records and photo bytes now, for the line beside its setting."""
     from .. import intake_history
-    from ..profiles import statexml
     try:
-        root = intake_history._root()
-        if not root.is_dir():
-            return {"count": 0, "photo_bytes": 0}
-        count = sum(
-            1 for d in root.iterdir()
-            if d.is_dir() and intake_history.ID.fullmatch(d.name) and statexml.exists(d / "record.json")
-        )
+        count = len(intake_history._ids_newest_first())
         return {"count": count, "photo_bytes": intake_history._size()}
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001 - a line beside a setting
         return {"count": 0, "photo_bytes": 0}
 
@@ -50,13 +45,18 @@ def _view() -> dict:
     values["appearance.theme"] = config.look(cfg)       # an unknown stored value reads as Console, as the shells do
     values[share_corrections.KEY] = share_corrections.saved(cfg)       # off until it is set
     values["inventory_printer_edits"] = moonraker_takeover.printer_edits(cfg)       # as the policy reads it: absent is on, false or not a bool is off
+    try:
+        history = _history_use()
+    except datastore_mode.DatastoreRefused as exc:
+        # Only the history hint is unavailable. The other settings remain usable.
+        history = {"available": False, **datastore_mode.refusal_fields(exc)}
     return {"values": values, "station_on": "station" in on or bool(voice_tab.station_url(cfg)), "remote_on": "remote" in on, "web_on": "web" in on,
             "ai_intake_on": "ai_intake" in on, "local_intake_on": "local_intake" in on,
             "local_intake_installed": local_intake_install.installed(),
             "reader_install_pending": getting_started.reader_install_pending(cfg),
             "port": int(cfg.get("port") or hubport.FALLBACK_PORT),
             "native_inventory": cfg.get("inventory_backend") == "native",
-            "intake_history": _history_use()}
+            "intake_history": history}
 
 
 def _deleted(n: int | None) -> dict:

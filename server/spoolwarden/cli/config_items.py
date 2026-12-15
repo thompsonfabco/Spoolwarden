@@ -217,10 +217,12 @@ def _group_note(gid: str) -> str:
 
 
 def _history_use() -> dict:
-    from .. import intake_history
+    from .. import datastore_mode, intake_history
 
     try:
         d = intake_history.list_records(False)
         return {"count": d["count"], "photo_bytes": d["photo_bytes"]}
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001
         return {"count": 0, "photo_bytes": 0}

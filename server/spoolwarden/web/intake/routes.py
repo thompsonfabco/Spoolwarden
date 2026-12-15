@@ -12,7 +12,7 @@ from starlette.routing import Route
 
 from ... import __version__, config, event_sink, shared_files
 from .. import pages
-from ..slots import SlotError
+from ..slots import SlotError, _datastore_error
 from .state import (
     ACCEPT_BODY_CAP,
     EXPORT_MAX,
@@ -331,6 +331,11 @@ class IntakeRoutesMixin:
     @staticmethod
     def _kit_refusal(e) -> JSONResponse:
         st = e.http
+        if st == 503 and isinstance(getattr(e, "body", None), dict):
+            refused = _datastore_error(e.body)
+            if refused is not None:
+                return JSONResponse({**refused.body, "message": str(refused)}, 503,
+                                    headers={"Cache-Control": "no-store"})
         answered = isinstance(st, int) and 400 <= st < 600 and st != 401
         extra = {"field": e.field} if getattr(e, "field", None) else {}
         used = (getattr(e, "body", None) or {}).get("used_by")
