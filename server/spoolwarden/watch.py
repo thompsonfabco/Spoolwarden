@@ -366,12 +366,14 @@ class Watcher:
         """printer.error for each error code that was not there before (HMS codes and the print error)."""
         now = {**obs["hms"], **({obs["error"]: obs.get("stage") or ""} if obs["error"] else {})}
         at = self._clock()
+        # Remember cleared codes and each completed alert even if a later write is refused.
+        p.errors.intersection_update(now)
+        p.told = {c: t for c, t in p.told.items() if at - t < ERROR_REPEAT}
         for code, text in now.items():
-            if code not in p.errors and at - p.told.get(code, -ERROR_REPEAT) >= ERROR_REPEAT:
+            if code not in p.errors and code not in p.told:
                 self._write("printer.error", pid, {"code": code, "text": text})
                 p.told[code] = at
-        p.errors = set(now)
-        p.told = {c: t for c, t in p.told.items() if at - t < ERROR_REPEAT}
+            p.errors.add(code)
 
     # ---- do the printers answer
     def _online(self, pid: str, family: str) -> bool | None:

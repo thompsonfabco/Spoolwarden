@@ -15,8 +15,16 @@ async function saveStorage(list) {
   if (r.saved !== false) return r;
   for (let polls = 0; polls < ST_JOB_POLLS; polls++) {
     await new Promise((done) => setTimeout(done, 600));
-    const j = await api("settings/storage/job");
+    let j;
+    try { j = await api("settings/storage/job"); } catch (e) {
+      // The shared transport rejects job replies with an error even when polling succeeded.
+      if (e.locked || e.data?.state !== "failed" || e.data.code !== "datastore_refused") throw e;
+      j = e.data;
+    }
     if (j.state === "done") return { ...(await loadStorage()), text: j.text || "" };
+    if (j.state === "failed" && j.code === "datastore_refused") {
+      throw new Error([j.message, j.reason, j.action].filter(Boolean).join(" "));
+    }
     if (j.state === "failed" || j.state === "none") throw new Error(j.error || j.text || SW.t("common_hub_no_answer"));
   }
   throw new Error(SW.t("storage_job_waited"));

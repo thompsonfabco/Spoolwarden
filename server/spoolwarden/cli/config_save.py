@@ -60,8 +60,14 @@ class _ConfigSaveMixin:
         if "storage" in self.staged:
             try:
                 saved = self.storage_editor().save_rows(self.staged["storage"])
-            except (storage_api.StorageRefused, storage.StorageError, ValueError, SpoolmanError, OSError) as e:
-                self.ui.error(f"nothing was saved: {locations_cli.reason(e).rstrip('.')}. Your changes are still here.")
+            except (datastore_mode.DatastoreRefused, storage_api.StorageRefused, storage.StorageError,
+                    ValueError, SpoolmanError, OSError) as e:
+                refused = datastore_mode.refusal_from(e)
+                if refused is not None:
+                    self.ui.error(f"Storage update stopped ({refused.reason}). {refused.action.rstrip('.')}. "
+                                  "Your changes are still here. Check the locations, then retry the save.")
+                else:
+                    self.ui.error(f"nothing was saved: {locations_cli.reason(e).rstrip('.')}. Your changes are still here.")
                 return "", False
             del self.staged["storage"]
             renamed = saved.get("text", "")
