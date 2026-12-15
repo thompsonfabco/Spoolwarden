@@ -287,8 +287,8 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
     (kind, text)} tried before the generic mapping (the feedback calls' own words). `raw_cap`: the answer is bytes
     (a download) of at most that many, else `too_large`; without it the answer is a JSON object."""
     demo.stop()                  # the demo never calls a reader (the feedback calls too); health() and test() answer first
-    if auth:
-        datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+    # Health probes do not send a token but still report whether this reader can be used.
+    datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
     _reachable(url)
     opener, pin = _opener_for(url)
     data = None if body is None else json.dumps(body).encode("utf-8")
@@ -301,10 +301,9 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
     actual_method = method or ("GET" if body is None else "POST")
     log.debug("local reader %s %s (timeout=%.1fs, auth=%s)", actual_method, url, timeout, bool(token))
     for attempt in (1, 2):
-        if auth and attempt > 1:
-            # The reader may have asked us to wait across a datastore transition.
-            datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
         req = urllib.request.Request(url, data=data, method=actual_method, headers=headers)
+        # Reachability and the busy retry can both wait across a datastore transition.
+        datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
         try:
             with opener.open(req, timeout=max(1.0, deadline - time.monotonic())) as resp:  # noqa: build-step
                 status = getattr(resp, "status", 200)
@@ -465,20 +464,32 @@ def capabilities(h) -> dict:
         return none
 
 
+def _offline(url: str) -> dict:
+    return {"ok": False, "degraded": False, "url": url, "api_version": None, "version": None, "tiers": {},
+            "revise": False, "auth_required": False, "last_read_at": None, "error": None,
+            "capabilities": capabilities(None)}
+
+
+def _refused_health(url: str, exc: datastore_mode.DatastoreRefused) -> dict:
+    fields = datastore_mode.refusal_fields(exc)
+    return {**_offline(url), **fields, "error": f"{fields['message']} ({fields['reason']}). {fields['action']}"}
+
+
 def health(cfg: dict, timeout: float = HEALTH_TIMEOUT) -> dict:
     """{ok, degraded, url, api_version, version, tiers, revise, auth_required, last_read_at, capabilities, error}:
     never raises (`capabilities`: see capabilities()).
     `ok`: a read can be served now (status ok, or degraded with a usable tier); `error` says why not, or what is
     degraded."""
     s = settings(cfg)
-    out = {"ok": False, "degraded": False, "url": s["url"], "api_version": None, "version": None, "tiers": {},
-           "revise": False, "auth_required": False, "last_read_at": None, "error": None,
-           "capabilities": capabilities(None)}
+    out = _offline(s["url"])
     if demo.is_on():
         out["error"] = demo.NOT_IN_DEMO
         return out
     try:
         h = _request(f"{s['url']}/v1/health", body=None, timeout=timeout)
+        datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+    except datastore_mode.DatastoreRefused as exc:
+        return _refused_health(s["url"], exc)
     except LocalReaderError as e:
         out["error"] = str(e)
         return out
@@ -500,7 +511,11 @@ def health(cfg: dict, timeout: float = HEALTH_TIMEOUT) -> dict:
                                                     for k, t in tiers.items() if not t["usable"])
     else:
         out["error"] = f"the local reader is not ready ({h.get('status')!r})"
-    if out["auth_required"] and out["ok"] and not _token():
+    try:
+        needs_token = out["auth_required"] and out["ok"] and not _token()
+    except datastore_mode.DatastoreRefused as exc:
+        return _refused_health(s["url"], exc)
+    if needs_token:
         out["ok"], out["error"] = False, ("the local reader needs a token: set it on the setup page (Settings, Local "
                                           "label reader) or with sudo spoolwarden local-intake token")
     log.debug("local reader health %s: ok=%s degraded=%s api=%s error=%s",
@@ -516,10 +531,15 @@ def test(cfg: dict, timeout: float = HEALTH_TIMEOUT, trust: bool = False) -> dic
     raises."""
     if demo.is_on():             # no TLS handshake, no pin kept
         return {**health(cfg, timeout), "fp": None, "pin": None, "https": False, "warning": None}
-    u = urlparse(settings(cfg)["url"])
+    url = settings(cfg)["url"]
+    u = urlparse(url)
     out: dict = {"fp": None, "pin": None, "https": u.scheme == "https", "warning": (https_row(cfg) or {}).get("text")}
     if u.scheme == "https" and u.hostname:
-        key = _origin(settings(cfg)["url"])
+        try:
+            datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+        except datastore_mode.DatastoreRefused as exc:
+            return {**_refused_health(url, exc), **out}
+        key = _origin(url)
         known = station_client.pin_get(PIN_KIND, key)
         try:
             seen = station_client.peer_fingerprint(u.hostname, u.port or 443, CONNECT_TIMEOUT)
@@ -527,6 +547,10 @@ def test(cfg: dict, timeout: float = HEALTH_TIMEOUT, trust: bool = False) -> dic
             log.warning("local reader TLS fingerprint probe %s failed: %s", u.netloc, e)
             seen = None         # health below says it does not answer
         if seen:
+            try:
+                datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+            except datastore_mode.DatastoreRefused as exc:
+                return {**_refused_health(url, exc), **out}
             out["fp"] = seen
             if known is None or (known != seen and trust):
                 station_client.pin_set(PIN_KIND, key, seen)

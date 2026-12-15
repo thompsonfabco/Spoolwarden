@@ -169,3 +169,131 @@ def test_late_seal_preserves_old_value_and_removes_temporary_file(hub, monkeypat
         publish()
     assert path.read_bytes() == before
     assert not list(path.parent.glob("*.tmp"))
+
+
+@posix_only
+@pytest.mark.parametrize("mode, reason", [(dm.MIGRATING, "migrating"), (dm.ENTERPRISE_PG, "sealed_source")])
+def test_reader_interfaces_refuse_after_transition(hub, mode, reason, monkeypatch):
+    store = rt.TokenStore()
+    tid, token = store.issue()
+    assert store.check(token)
+    rc.update(tid, {"hub_ip": "192.0.2.1"})
+    batch = [{"id": tid, "build": 42, "seen_at": "2025-01-01T00:00:00Z"}]
+    record = (dm.Record(mode, generation=2, earlier_mode=dm.HOME) if mode == dm.MIGRATING
+              else dm.Record(mode, generation=3, cutover_id="c-1", system_identifier="7311",
+                             database_name="spoolwarden", epoch=1))
+    hub.write_bytes(dm.render(record))
+    dm.forget_cache()
+    monkeypatch.setattr(local_reader, "_reachable", lambda url: pytest.fail("contacted reader"))
+    before = {p: p.read_bytes() for p in hub.parent.rglob("*") if p.is_file()}
+    for call in (partial(store.check, token), partial(store.identify, token), partial(rt.readers, store),
+                 partial(rt.record_seen, batch, store), partial(rc.effective, tid), partial(rc.listing, tid),
+                 partial(rc.pending, tid), context.check_key, local_reader._token):
+        with pytest.raises(dm.DatastoreRefused) as refusal:
+            call()
+        assert refusal.value.reason == reason
+    for probe in (local_reader.health, local_reader.test):
+        result = probe({"local_intake": {"url": "http://127.0.0.1:9090"}})
+        assert result["ok"] is False and result["code"] == dm.REFUSAL_CODE
+        assert result["reason"] == reason and result["action"] == dm.ACTIONS[reason]
+    assert before == {p: p.read_bytes() for p in hub.parent.rglob("*") if p.is_file()}
+
+
+@posix_only
+def test_config_sealed_during_lock_wait(hub, monkeypatch):
+    path = rc._default_path()
+    rc.update("r1", {"hub_ip": "192.0.2.1"})
+    before = path.read_bytes()
+
+    @contextmanager
+    def delayed():
+        _seal(path)
+        yield
+
+    monkeypatch.setattr(rc, "_lock", delayed())
+    with pytest.raises(dm.DatastoreRefused) as refusal:
+        rc.queue_command("r1", "ota")
+    assert refusal.value.reason == "sealed_source" and "C19" in refusal.value.detail
+    assert path.read_bytes() == before
+
+
+@posix_only
+@pytest.mark.parametrize("auth", [False, True])
+@pytest.mark.parametrize("probe", [local_reader.health, local_reader.test])
+def test_health_refusal_before_contact_and_after_health_reply(hub, monkeypatch, auth, probe):
+    cfg = {"local_intake": {"url": "https://reader.invalid"}}
+    path = local_reader.write_token("fixture-value")
+    _seal(path)
+    monkeypatch.setattr(local_reader, "_reachable", lambda url: pytest.fail("contacted reader"))
+    monkeypatch.setattr(local_reader.station_client, "peer_fingerprint",
+                        lambda *args: pytest.fail("attempted TLS handshake"))
+    first = probe(cfg)
+    dm.seal_path(path).unlink()
+    cfg["local_intake"]["url"] = "http://127.0.0.1:9090"
+
+    def reply(url, **kwargs):
+        _seal(path)
+        return {"api_version": "1.4", "auth_required": auth, "status": "ok"}
+
+    monkeypatch.setattr(local_reader, "_request", reply)
+    second = probe(cfg)
+    for result in (first, second):
+        assert result["ok"] is False and result["degraded"] is False
+        assert result["code"] == dm.REFUSAL_CODE and result["reason"] == "sealed_source"
+        assert result["action"] == dm.ACTIONS["sealed_source"]
+        assert result["action"] in result["error"]
+        assert str(path) not in repr(result) and "fixture-value" not in repr(result)
+
+
+@pytest.mark.parametrize("auth", [False, True])
+@pytest.mark.parametrize("seal_on_wait", [False, True])
+def test_reader_busy_retry_rechecks_token(hub, monkeypatch, caplog, auth, seal_on_wait):
+    from io import BytesIO
+    from types import SimpleNamespace
+    from urllib.error import HTTPError
+
+    if seal_on_wait and dm.windows():
+        pytest.skip("Windows always uses HOME")
+    path = local_reader.write_token("fixture-value")
+    calls = []
+    url = "http://127.0.0.1:9090/v1/read"
+
+    def send(request, timeout):
+        calls.append(request.get_header("Authorization"))
+        if len(calls) == 1:
+            raise HTTPError(url, 503, "busy", {"Retry-After": "1"}, BytesIO(b'{"error":"busy"}'))
+        return BytesIO(b'{"status":"ok"}')
+
+    def wait(seconds):
+        assert seconds == 1
+        if seal_on_wait:
+            _seal(path)
+
+    monkeypatch.setattr(local_reader, "_reachable", lambda url: None)
+    monkeypatch.setattr(local_reader, "_opener_for", lambda url: (SimpleNamespace(open=send), None))
+    monkeypatch.setattr(local_reader, "time", SimpleNamespace(monotonic=lambda: 100, sleep=wait))
+    call = partial(local_reader._request, url, body={}, auth=auth, timeout=10)
+    if seal_on_wait:
+        with pytest.raises(dm.DatastoreRefused) as refusal:
+            call()
+        assert refusal.value.reason == "sealed_source" and "S09" in refusal.value.detail
+    else:
+        assert call() == {"status": "ok"}
+    assert calls == ["Bearer fixture-value" if auth else None] * (1 if seal_on_wait else 2)
+    assert "fixture-value" not in caplog.text
+
+
+@posix_only
+def test_reader_listing_and_seen_route_respect_seen_seal(hub):
+    store = rt.TokenStore()
+    tid, _ = store.issue()
+    batch = [{"id": tid, "build": 42, "seen_at": "2025-01-01T00:00:00Z"}]
+    assert rt.record_seen(batch, store) == {"ok": True}
+    path = rt.seen_file()
+    before = path.read_bytes()
+    _seal(path)
+    for call in (partial(rt.readers, store), partial(rt.record_seen, batch, store)):
+        with pytest.raises(dm.DatastoreRefused) as refusal:
+            call()
+        assert "C18" in refusal.value.detail and refusal.value.reason == "sealed_source"
+    assert path.read_bytes() == before
