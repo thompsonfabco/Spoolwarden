@@ -293,8 +293,13 @@ def _library_rows() -> Iterator[Row]:
 
 
 def _library_safe() -> Iterator[Row]:
+    from . import datastore_mode
     try:
         yield from library_rows()
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        yield Row(FAIL, f"Filament Catalog: {fields['message']} ({exc.reason})", fields["action"],
+                  group="Filament Catalog", key="filament-catalog.unreadable")
     except Exception as e:  # noqa: BLE001 - status reports, it does not crash
         yield Row(INFO, f"Filament Catalog: could not be read ({e.__class__.__name__}: {e})", group="Filament Catalog",
                   key="filament-catalog.unreadable")
@@ -305,11 +310,16 @@ def profile_rows() -> Iterator[Row]:
 
 
 def _profile_rows() -> Iterator[Row]:
-    from . import cli
+    from . import cli, datastore_mode
     from .profiles import builds
     yield from _library_safe()
     try:
         st = builds.status()
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        yield Row(FAIL, f"Slicer presets: {fields['message']} ({exc.reason})", fields["action"],
+                  key="slicer-presets.build")
+        return
     except Exception as e:  # noqa: BLE001
         yield Row(FAIL, f"Slicer presets: status could not be read ({e.__class__.__name__}: {e})",
                   "sudo journalctl -u filament-kit-build -n 50", key="slicer-presets.build")

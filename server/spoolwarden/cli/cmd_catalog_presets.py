@@ -80,6 +80,7 @@ def cmd_library_update(scheduled: bool) -> int:
             if not library.due(cfg, time.time()):
                 output.out("Not due yet.")
                 return 0
+        builds._request_path()
         library.guard_release()
         job = steps.Steps(4)
         with output.wait("Updating the Filament Catalog…", programs=True):
@@ -102,12 +103,12 @@ def cmd_library_update(scheduled: bool) -> int:
     if not r.changed:
         output.out(f"Up to date: {r.version}.")
         return 0
+    job.next("Asking for a preset build")
+    _request_rebuild(f"library updated to version {r.version}")
     output.out(f"Installed {r.version} ({r.downloaded} entr{'y' if r.downloaded == 1 else 'ies'} downloaded).")
     text = library.skipped_text()
     if text:
         output.out(text)
-    job.next("Asking for a preset build")
-    _request_rebuild(f"library updated to version {r.version}")
     return 0
 
 
@@ -136,10 +137,13 @@ def cmd_library_rollback(yes: bool = False) -> int:
     job = steps.Steps(2)
     job.next("Putting the previous Filament Catalog back")
     try:
+        builds._request_path()
         v = library.rollback()
     except library.LibraryError as e:
         _err_line(str(e))
         return 1
+    job.next("Asking for a preset build")
+    _request_rebuild(f"library rolled back to version {v}")
     output.result(f"Back to version {v}.")
     left = library.rolled_back_from()
     if left is not None:
@@ -147,8 +151,6 @@ def cmd_library_rollback(yes: bool = False) -> int:
             f"scheduled updates skip version {left} until a newer one is published; "
             "sudo spoolwarden catalog update installs it anyway."
         )
-    job.next("Asking for a preset build")
-    _request_rebuild(f"library rolled back to version {v}")
     return 0
 
 
@@ -168,13 +170,14 @@ def cmd_library_add(source: str) -> int:
         _err_line(f"entry not added: larger than {limit // 1024} KiB.")
         return 1
     try:
+        builds._request_path()
         entry, line = library.add_local(data)
     except ValueError as e:
         _err_line(f"entry not added: {e}")
         return 1
+    _request_rebuild(f"local library addition {line}")
     output.emit({"ok": True, "vendor": entry["vendor"], "product": entry["product"], "line": line})
     output.result(f"Added {entry['vendor']} {entry['product']}. A preset build follows.")
-    _request_rebuild(f"local library addition {line}")
     return 0
 
 

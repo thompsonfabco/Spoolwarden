@@ -155,6 +155,7 @@ def add_ids(sm, line: str, filament_ids: list[int]) -> dict:
         dup = [f["id"] for f in fils if f["id"] in ln.filaments]
         if dup:
             raise PresetProblem(f"filament {dup} is already in line {_name(ln)}")
+        builds._request_path()
         _join(sm, ls, ln, fils, notes)
         view = _view(ln)
     builds.request_rebuild("mcp line add")
@@ -184,6 +185,7 @@ def add_line(sm, name: str, vendor: str, filament_ids: list[int], orca_parent: s
         lid = lines_mod.line_id_for(vendor, product)
         if lid in ls:
             raise PresetProblem(f"line {_name(ls[lid])} exists already: use add_filaments_to_line", param="name")
+        builds._request_path()
         ln = lines_mod.ensure(ls, vendor, product, fils[0].get("material") or "", bambu_parent=bs_template or None,
                               library=library_mod.load(), store=store, used_fids=set(),
                               orca_store=builds.orca_store())

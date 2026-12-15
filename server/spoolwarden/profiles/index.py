@@ -47,11 +47,13 @@ def _build() -> dict | None:
         return None
     with _cache_lock:
         if _cache.get("key") == key and _cache.get("path") == str(path):
+            if _cache["stamp"]:
+                builds._build_folder(_cache["stamp"])  # A seal can appear without changing current.xml.
             return _cache["build"]
     cur = builds.current()
     b = _read_build(cur["stamp"]) if cur else None
     with _cache_lock:
-        _cache.update(key=key, path=str(path), build=b)
+        _cache.update(key=key, path=str(path), stamp=cur["stamp"] if cur else None, build=b)
     return b
 
 

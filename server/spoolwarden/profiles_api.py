@@ -431,6 +431,7 @@ def routes(authed, sm) -> list[Route]:
                     lines_mod.check_parent(parent, store)
                 # the Orca store's own spelling: Orca resolves `inherits "<name> @System"` by exact name (fix I1)
                 canon = lines_mod.check_orca_parent(oparent, ostore) if oparent is not None else None
+                builds._request_path()
                 if parent is not None:
                     lines_mod.set_parent(ls, lid, parent)
                 if canon is not None:
@@ -473,6 +474,7 @@ def routes(authed, sm) -> list[Route]:
             if problems:
                 raise ProfileError(400, "invalid_entry", "; ".join(problems), problems=problems)
             try:
+                builds._request_path()
                 entry, line_id = library_mod.add_local(raw)
             except ValueError as e:
                 raise ProfileError(400, "invalid_entry", str(e), problems=[str(e)]) from None
@@ -612,6 +614,7 @@ def add_local_form(body: dict, device, what: str) -> dict:
     with `problems` [{field, text}] for values that are not an entry."""
     def run() -> dict:
         try:
+            builds._request_path()
             row = library_mod.add_local_form(body)
         except library_mod.FormError as e:
             raise ProfileError(400, "invalid_entry", str(e), problems=e.problems) from None
@@ -625,6 +628,7 @@ def add_local_form(body: dict, device, what: str) -> dict:
 def remove_local(entry_id: str, device, what: str) -> dict:
     """`DELETE /api/library/local/{id}`: {removed: true}, slicer presets are rebuilt. ProfileError 404 when unknown."""
     def run() -> None:
+        builds._request_path()
         if not library_mod.remove_local(entry_id):
             raise ProfileError(404, "not_found", "no such entry of your own")
         builds.request_rebuild("library local removed")

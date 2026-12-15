@@ -28,7 +28,7 @@ import queue
 import threading
 import time
 
-from ... import event_sink, inventory, profiles
+from ... import datastore_mode, event_sink, inventory, profiles
 from ...spoolman import SpoolmanError
 from .. import loading, registry, status as bstatus
 from ..connection import PrinterOffline
@@ -511,6 +511,8 @@ class LoadsMixin:
             gone = lanes.retract(c.client, pl, c.lane_last, c.client.db_get(lanes.NAMESPACE))
             if gone:
                 log.info("klipper %s: lane_data %s removed", pid, ", ".join(gone))
+        except datastore_mode.DatastoreRefused as exc:
+            log.warning("klipper %s: cannot publish lane_data (%s). %s", pid, exc.reason, exc.action)
         except Exception as e:  # noqa: BLE001 - publishing is a convenience: never fail a load over it
             log.warning("klipper %s: cannot publish lane_data (%s)", pid, e)
 
@@ -545,6 +547,8 @@ class LoadsMixin:
         try:
             ref = profiles.preset_for(filament, model.key, nozzle, family="klipper",
                                       printer_name=registry.display_name(p))
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001 - a broken build must not block a load
             log.exception("klipper %s: preset lookup failed", pid)
             return None
