@@ -13,7 +13,9 @@ from typing import Any
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
+from ... import datastore_mode as dm
 from . import conninfo
+from .datastore_identity import check_binding
 from .conninfo import DatabaseConfig, PROCESS_ROLE_MAP
 from .errors import (
     RestorePendingError,
@@ -366,6 +368,9 @@ def run_self_check(
                     compatible_from=actual_compat,
                 )
 
+            # 8. Check the installation binding in the same transaction as the role and schema checks.
+            check_binding(cur)
+
         return SelfCheckInfo(
             role_name=cur_user,
             server_version_num=server_version_num,
@@ -425,6 +430,14 @@ class _PooledConnector:
                     pass
         self._checkout.pending = (str(row[0] or ""), str(row[1] or "unknown")) if row is not None else None
 
+    def _configure(self, conn: Any) -> None:
+        try:
+            run_self_check(conn, self._cfg, self._role_key)
+        except dm.DatastoreRefused:
+            # The binding is checked last. The pool retries configure failures in a background thread,
+            # losing the refusal. Recheck it on this connection in the caller before allowing any use.
+            return
+
     def open(self) -> SelfCheckInfo:
         check_restore_pending_file()
         psycopg, psycopg_pool = _import_psycopg()
@@ -460,7 +473,7 @@ class _PooledConnector:
             max_idle=self._spec.max_idle,
             max_lifetime=self._spec.max_lifetime,
             check=self._check_checkout,
-            configure=lambda conn: run_self_check(conn, self._cfg, self._role_key),
+            configure=self._configure,
             open=False,
         )
         try:
@@ -497,6 +510,13 @@ class _PooledConnector:
                         step=pending[1],
                         restore_id=pending[0],
                     )
+                # Never raise a binding refusal inside the pool's retrying check callback. Leave the
+                # connection idle so the caller can select its own isolation level and transaction mode.
+                try:
+                    with conn.cursor() as cur:
+                        check_binding(cur)
+                finally:
+                    conn.rollback()
                 yield conn
         except Exception as exc:
             translated = translate_db_error(exc)
@@ -559,7 +579,12 @@ class _OnDemandConnector:
                 with conn.cursor() as cur:
                     cur.execute("SELECT restore_id, step FROM restore_state.restore_pending LIMIT 1")
                     row = cur.fetchone()
+                    if row is None:
+                        check_binding(cur)
                 conn.rollback()
+            except dm.DatastoreRefused:
+                conn.rollback()
+                raise
             except Exception:
                 try:
                     conn.close()
@@ -733,6 +758,8 @@ class Store:
                 "write_pool": write_stats,
                 "error": None,
             }
+        except dm.DatastoreRefused:
+            raise
         except Exception as exc:
             return {
                 "process": self.process,

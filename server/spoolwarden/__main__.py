@@ -72,10 +72,13 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
     @asynccontextmanager
     async def lifespan(app):
         from . import webhooks
+        from .enterprise.store.datastore_epoch import EpochWorker
+        epoch_worker = EpochWorker()
         webhook_stop = webhooks.start()
         listener = None
         started = []
         try:
+            epoch_worker.start()
             if manager is not None:
                 if not demo.is_on():          # no listening on the network in the demo
                     try:
@@ -100,7 +103,7 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
         finally:
             webhook_stop.set()
             try:
-                for events_part in (enterprise_scheduler, loop, watcher):
+                for events_part in (epoch_worker, enterprise_scheduler, loop, watcher):
                     if events_part is not None:
                         await anyio.to_thread.run_sync(events_part.stop)
                 if mapper is not None:
