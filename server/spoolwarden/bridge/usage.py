@@ -99,7 +99,7 @@ from pathlib import Path
 from typing import Any
 from defusedxml import ElementTree as SafeET
 
-from .. import config, demo, event_sink, newnames
+from .. import config, datastore_mode, demo, event_sink, newnames
 from ..pairing import _write_atomic, give_to_state_owner, make_state_dir, open_lock
 from ..profiles import statexml
 from ..inventory_client import InventoryError
@@ -232,6 +232,19 @@ def _dir(serial: str) -> Path:
     return demo.where(config.paths().state / "printers" / serial, f"printers/{serial}")
 
 
+def _guard_record(serial: str, rec: dict) -> None:
+    """Preflight the usage entry and its rollback copies before taking a lock or changing inventory."""
+    root = _dir(serial)
+    folder = root / DIR
+    month = _entry_month(rec) or _iso(_now())[:7]
+    datastore_mode.guard_store("I22", folder)
+    datastore_mode.guard_store("I22", folder / f"{month}.xml")
+    datastore_mode.guard_store("I23", root / FILE)
+    datastore_mode.guard_store("I24", folder / MIGRATED)
+    datastore_mode.guard_store("I25", folder / PENDING)
+    datastore_mode.guard_store("I26", folder / DRAINING)
+
+
 def append(serial: str, entry: dict) -> dict:
     """Add an entry (id and at are filled in) to the printer's log; returns the stored line."""
     rec = {'id': uuid.uuid4().hex, 'at': _iso(_now()), **entry}
@@ -242,11 +255,22 @@ def append(serial: str, entry: dict) -> dict:
 def _month_files(serial: str, since: str | None = None) -> list[Path]:
     """The printer's month files, oldest first; `since` ("2026-11") leaves out the months before it."""
     folder = _dir(serial) / DIR
+    datastore_mode.guard_store("I22", folder)
     try:
-        names = sorted(n for n in os.listdir(folder) if MONTH_FILE.fullmatch(n))
+        names = os.listdir(folder)
     except OSError:
         return []
-    return [folder / n for n in names if since is None or n[:7] >= since]
+    # A moved month may have only its seal left. Do not silently report an incomplete history.
+    months = []
+    for name in names:
+        month = name.removesuffix(datastore_mode.SEAL_SUFFIX)
+        if not MONTH_FILE.fullmatch(month) or (since is not None and month[:7] < since):
+            continue
+        if name != month:
+            datastore_mode.guard_store("I22", folder / month)
+        else:
+            months.append(folder / month)
+    return sorted(months)
 
 
 def _report(path: Path, reason: str) -> None:
@@ -275,12 +299,16 @@ def _flocked(serial: str):
     """usage/.lock (flock) so the root CLI and the service do not move or write at once, then the module lock for the body.
     The wait for the file lock is bounded (LockTimeout) and made without the module lock, so a stopped holder does not
     hold up the other printers' writes (a caller that already holds the module lock keeps it while it waits)."""
+    datastore_mode.guard_store("I22", _dir(serial) / DIR)
     with _lock:
         if fcntl is None or serial in _held:        # nothing to take, or this thread has it (the module lock is held)
+            datastore_mode.guard_store("I22", _dir(serial) / DIR)
             yield
             return
     folder = _dir(serial) / DIR
+    datastore_mode.guard_store("I22", folder)
     make_state_dir(folder)
+    datastore_mode.guard_store("I22", folder)
     with open_lock(folder / ".lock") as fh:
         deadline = time.monotonic() + LOCK_WAIT
         while True:
@@ -293,6 +321,7 @@ def _flocked(serial: str):
                 time.sleep(0.05)
         try:
             with _lock:
+                datastore_mode.guard_store("I22", folder)
                 _held.add(serial)
                 try:
                     yield
@@ -308,6 +337,7 @@ def _load(path: Path, for_write: bool = False) -> dict:
     older copies exist: none is replaced), never overwritten, and the problem stays noted under that name. A read that
     fails (permission, I/O) is only noted and reads as empty: the file is a good one, it stays, and a write that needs
     it fails instead of overwriting it."""
+    datastore_mode.guard_store("I22", path)
     empty = {'entries': [], 'undone': []}
     try:
         raw = path.read_bytes()
@@ -328,6 +358,7 @@ def _load(path: Path, for_write: bool = False) -> dict:
         return {k: [x for x in data[k] if isinstance(x, dict)] if isinstance(data.get(k), list) else []
                 for k in ('entries', 'undone')}
     _report(path, reason)
+    datastore_mode.guard_store("I22", path)
     if for_write and path.exists():
         aside = _set_aside(path)
         if aside is None:
@@ -340,11 +371,13 @@ def _load(path: Path, for_write: bool = False) -> dict:
 def _set_aside(path: Path) -> Path | None:
     """Move a damaged file to `<name>.unreadable`, or `.unreadable.1` ... `.4` when that name is taken (an older copy is
     never replaced). The new name, or None when it could not be moved or five copies are there already."""
+    datastore_mode.guard_store("I22", path)
     for n in range(5):
         dest = path.with_name(path.name + ".unreadable" + (f".{n}" if n else ""))
         if dest.exists():
             continue
         try:
+            datastore_mode.guard_store("I22", path)
             os.replace(path, dest)
         except OSError:
             return None
@@ -353,13 +386,17 @@ def _set_aside(path: Path) -> Path | None:
 
 
 def _save(path: Path, data: dict) -> None:
+    datastore_mode.guard_store("I22", path)
     make_state_dir(path.parent)
-    _write_atomic(path, statexml.dumps(TAG, data), 0o600, state_owned=True)
+    raw = statexml.dumps(TAG, data)
+    datastore_mode.guard_store("I22", path)
+    _write_atomic(path, raw, 0o600, state_owned=True)
 
 
 def _read_old(serial: str) -> bytes | None:
     """The bytes of the old usage.jsonl, or None when there is none (or it cannot be read: noted)."""
     path = _dir(serial) / FILE
+    datastore_mode.guard_store("I23", path)
     try:
         return path.read_bytes()
     except FileNotFoundError:
@@ -399,6 +436,7 @@ def _taken(serial: str) -> tuple[int, str | None] | None:
     """(bytes of usage.jsonl taken in, their sha256) from the marker; None without a marker. A marker of the earlier
     form (no numbers) counts as nothing taken in."""
     try:
+        datastore_mode.guard_store("I24", _dir(serial) / DIR / MIGRATED)
         text = (_dir(serial) / DIR / MIGRATED).read_text('ascii', errors='replace')
     except OSError:
         return None
@@ -408,10 +446,11 @@ def _taken(serial: str) -> tuple[int, str | None] | None:
 
 def _write_marker(serial: str, raw: bytes) -> None:
     """Mark the first len(raw) bytes of usage.jsonl as taken in (with their hash, to tell a rewritten file)."""
+    datastore_mode.guard_store("I24", _dir(serial) / DIR / MIGRATED)
     make_state_dir(_dir(serial) / DIR)
-    _write_atomic(_dir(serial) / DIR / MIGRATED,
-                  f"usage.jsonl taken in: {len(raw)} {hashlib.sha256(raw).hexdigest()}\n".encode('ascii'),
-                  0o600, state_owned=True)
+    marker = f"usage.jsonl taken in: {len(raw)} {hashlib.sha256(raw).hexdigest()}\n".encode("ascii")
+    datastore_mode.guard_store("I24", _dir(serial) / DIR / MIGRATED)
+    _write_atomic(_dir(serial) / DIR / MIGRATED, marker, 0o600, state_owned=True)
 
 
 def _start(raw: bytes, taken: tuple[int, str | None] | None) -> int:
@@ -431,7 +470,9 @@ def _migrate(serial: str) -> tuple[list[dict], dict[str, str]] | None:
     first time its whole content, later what the release before wrote after a rollback. None when there was nothing to
     do or it was moved; the not yet taken lines' (entries, undone) when the move failed (read from memory until it works)."""
     d = _dir(serial)
+    datastore_mode.guard_store("I23", d / FILE)
     try:
+        datastore_mode.guard_store("I24", d / DIR / MIGRATED)
         size = (d / FILE).stat().st_size
     except OSError:
         return None
@@ -483,8 +524,10 @@ def _move(serial: str) -> tuple[list[dict], dict[str, str]] | None:
 def _write_line(serial: str, rec: dict) -> None:
     """Store an entry, or an {"undo": id, "at"} / {"undo_failed": id, "at"} record, in its month's file, and (for one
     release) as a line of the old usage.jsonl, so a rollback finds the history current."""
+    _guard_record(serial, rec)
     try:
         with _flocked(serial):
+            _guard_record(serial, rec)
             drained = _drain(serial)            # lines an earlier write could not append go first, in their order
             _store(serial, rec)
             if not (drained and _old_form(serial, rec)):
@@ -518,11 +561,13 @@ def _pend_guard(serial: str):
     """A short lock of its own (not usage/.lock, which can be held for long) around the pending file's open, write and
     close, and the drain's rename of it: a line cannot land in the file a drain has just renamed, read and removed."""
     folder = _dir(serial) / DIR
+    datastore_mode.guard_store("I25", folder / PENDING)
     make_state_dir(folder)
     deadline = time.monotonic() + PEND_WAIT
     if not _pend_lock.acquire(timeout=PEND_WAIT):
         raise PendTimeout(f"{folder / PENDING_LOCK} stayed taken for {PEND_WAIT:g} s")
     try:
+        datastore_mode.guard_store("I25", folder / PENDING)
         if fcntl is None:
             yield
             return
@@ -536,6 +581,7 @@ def _pend_guard(serial: str):
                         raise PendTimeout(f"{folder / PENDING_LOCK} stayed taken for {PEND_WAIT:g} s") from None
                     time.sleep(0.01)
             try:
+                datastore_mode.guard_store("I25", folder / PENDING)
                 yield
             finally:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
@@ -548,14 +594,18 @@ def _pend(serial: str, rec: dict) -> None:
     and nothing is read and rewritten, so a process that holds the lock cannot lose it). The month file is not touched
     here (that is a read and a rewrite). Raises OSError, so the caller's write fails as a failed XML write does."""
     d = _dir(serial) / DIR
+    datastore_mode.guard_store("I25", d / PENDING)
     make_state_dir(d)
     f = d / PENDING
     with _pend_guard(serial):
+        datastore_mode.guard_store("I25", f)
         new = not f.exists()
+        datastore_mode.guard_store("I25", f)
         fd = os.open(f, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
         try:
             if new:
                 give_to_state_owner(f)
+            datastore_mode.guard_store("I25", f)
             os.write(fd, _line(rec))
             os.fsync(fd)
         finally:
@@ -580,11 +630,15 @@ def _drain(serial: str) -> bool:
     d = _dir(serial) / DIR
     for _ in range(2):                      # a leftover of an earlier stop first, then what came in since
         draining = d / DRAINING
+        datastore_mode.guard_store("I25", d / PENDING)
+        datastore_mode.guard_store("I26", d / DRAINING)
         if not draining.exists():
             if not (d / PENDING).exists():
                 break
             try:
                 with _pend_guard(serial):
+                    datastore_mode.guard_store("I25", d / PENDING)
+                    datastore_mode.guard_store("I26", d / DRAINING)
                     os.replace(d / PENDING, draining)   # a line added from now on goes to a new file
             except FileNotFoundError:
                 break
@@ -597,6 +651,7 @@ def _drain(serial: str) -> bool:
         for rec in recs[_appended(serial, recs):]:      # in order, and none after one that failed
             if not _old_form(serial, rec):
                 return False
+        datastore_mode.guard_store("I26", draining)
         draining.unlink()
     _clear_note(serial)
     return True
@@ -606,6 +661,7 @@ def _appended(serial: str, recs: list[dict]) -> int:
     """How many of the first of `recs` the end of usage.jsonl already holds as its last lines (a drain that stopped after
     some appends, or a line whose append was reported failed after it was written): those are not appended again."""
     try:
+        datastore_mode.guard_store("I23", _dir(serial) / FILE)
         with open(_dir(serial) / FILE, 'rb') as fh:
             size = fh.seek(0, os.SEEK_END)
             fh.seek(max(0, size - TAIL))
@@ -645,6 +701,7 @@ def _sync_note(serial: str) -> None:
 
 def _pending_in(f: Path) -> list[dict]:
     out = []
+    datastore_mode.guard_store("I26" if f.name == DRAINING else "I25", f)
     for line in f.read_bytes().splitlines():
         try:
             rec = json.loads(line)
@@ -661,20 +718,25 @@ def _old_form(serial: str, rec: dict) -> bool:
     it could not be appended (noted). A good append clears the note only when no pending line is left (`_drain` clears
     it when the last one is in)."""
     f = _dir(serial) / FILE
+    datastore_mode.guard_store("I23", f)
     try:
         line = _line(rec)
         taken = _taken(serial)
+        datastore_mode.guard_store("I23", f)
         new = not f.exists()
+        datastore_mode.guard_store("I23", f)
         fd = os.open(f, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
         try:
             if new:
                 give_to_state_owner(f)
             before = os.fstat(fd).st_size
+            datastore_mode.guard_store("I23", f)
             os.write(fd, line)
             os.fsync(fd)
         finally:
             os.close(fd)
         if before == 0 or (taken is not None and taken[0] == before):       # nothing was waiting to be taken in
+            datastore_mode.guard_store("I23", f)
             raw = f.read_bytes()
             if len(raw) == before + len(line):
                 _write_marker(serial, raw)
@@ -709,6 +771,7 @@ def _mark(serial: str, eid: str, at: Any, undone: bool) -> None:
 def _store(serial: str, rec: dict, dedupe: bool = False) -> None:
     """Write `rec` to the month files; `dedupe`: an entry already there (a pending record stored before) is not added twice."""
     d = _dir(serial)
+    _guard_record(serial, rec)
     make_state_dir(d / DIR)
     _migrate(serial)
     if 'undo' in rec or 'undo_failed' in rec:
@@ -829,6 +892,7 @@ def _written(rec: dict) -> bool:
 def undo(entry_id: str, sm, *, require_origin=False) -> dict:
     from .. import inventory
 
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC)  # Taking the lock can create inventory.lock.
     # Share the selection/rotation lock through the final credit and local confirmation.
     with inventory._LOCK:
         return _undo(entry_id, sm, require_origin)
@@ -839,19 +903,26 @@ def _pinned_credit(serial, rec, at, sm):
 
     entry = rec["id"]
     intent = _dir(serial) / DIR / ("credit-" + entry + ".json")
+    _guard_record(serial, rec)
     evidence = {k: rec.get(k) for k in ("inventory_authority", "spool_registered", "spool_id", "grams")}
+    datastore_mode.guard_store("I27", intent)
     prior = operational_state.read(intent, None)
     if prior and (prior.get("identity") != evidence or prior.get("state") == "pending"):
         raise SpoolChanged("The previous credit needs reconciliation. No additional credit was sent.")
     if not prior or prior.get("state") != "confirmed":
         _same_spool(sm, rec, at, pinned=True)
+        _guard_record(serial, rec)
+        datastore_mode.guard_store("I27", intent)
         operational_state.write(intent, {"identity": evidence, "state": "pending"})
         try:
+            datastore_mode.guard_store("I27", intent)
             inventory_provider(sm).record_usage(rec["spool_id"], -float(rec["grams"]))
         except InventoryError as exc:
             if exc.status in (400, 401, 403, 404, 405, 409, 422):
+                datastore_mode.guard_store("I27", intent)
                 operational_state.write(intent, {"identity": evidence, "state": "refused"})
             raise
+        datastore_mode.guard_store("I27", intent)
         operational_state.write(intent, {"identity": evidence, "state": "confirmed"})
     _write_line(serial, {"undo": entry, "at": _iso(_now())})
 
@@ -865,6 +936,7 @@ def _undo(entry_id: str, sm, require_origin: bool) -> dict:
         raise UsageNotFound(f"no usage entry {entry_id!r}")
     root = demo.where(config.paths().state / "printers", "printers")
     with _lock:
+        datastore_mode.guard_store(datastore_mode.GUARD_GENERIC)
         found = None
         for d in sorted(root.iterdir()) if root.is_dir() else []:
             if not d.is_dir() or not registry.SERIAL.fullmatch(d.name):
@@ -1201,6 +1273,8 @@ class Tracker:
     def _settle(self, serial: str, job: dict, pct: float) -> None:
         try:
             settle(serial, job, pct, self._sm)
+        except datastore_mode.DatastoreRefused as exc:
+            log.warning("usage: printer %s: settlement refused (%s). %s", serial, exc.reason, exc.action)
         except Exception:
             log.exception("usage: printer %s: settling %s failed", serial, job.get('subtask'))
 
@@ -1290,10 +1364,16 @@ def _apply_settlement_plan(
             entry['error'] = 'ambiguous_spool'
         elif not observe and spool:
             try:
+                _guard_record(serial, entry)
                 inventory_provider(sm).record_usage(spool['id'], grams)
             except InventoryError as e:
-                log.warning("usage: printer %s: cannot deduct %s g from spool %s: %s", serial, grams, spool['id'], e)
-                entry['error'] = 'spoolman_failed'
+                refused = datastore_mode.refusal_from(e)
+                if refused:
+                    log.warning("usage: printer %s: deduction refused (%s). %s", serial, refused.reason, refused.action)
+                    entry['error'] = refused.reason
+                else:
+                    log.warning("usage: printer %s: cannot deduct %s g from spool %s: %s", serial, grams, spool['id'], e)
+                    entry['error'] = 'spoolman_failed'
         log.info("usage: printer %s: %s %s g filament %s (mapping %s, %s) -> %s spool %s%s", serial,
                  'would deduct' if observe else 'deducted', grams, f['id'], g, how, label, entry['spool_id'],
                  f" [{entry['error']}]" if entry.get('error') else '')
@@ -1333,6 +1413,7 @@ def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
         return fail('file_not_found')
     if not isinstance(job.get('mapping'), list) or not job['mapping']:
         return fail('no_mapping')
+    _guard_record(serial, {})
     try:
         data, path = fetch_3mf(p, name, job.get('plate'))
     except tlspin.CertChanged:
@@ -1349,6 +1430,7 @@ def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
     if fils is None:
         return fail('plate_not_found')
 
+    _guard_record(serial, {})
     smap = ams.load_map(serial)
     stamp = smap.updated
     hw = hardware.load()
@@ -1370,8 +1452,13 @@ def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
             rows = inventory_provider(sm).list_spools() or []
             spools = registry.usage_slot_locations(p, rows, sm)
         except (InventoryError, registry.RenameBlocked) as e:
-            log.warning("usage: printer %s: cannot list spools: %s", serial, e)
-            spool_error = 'spoolman_unreachable'
+            refused = datastore_mode.refusal_from(e)
+            if refused:
+                log.warning("usage: printer %s: listing spools refused (%s). %s", serial, refused.reason, refused.action)
+                spool_error = refused.reason
+            else:
+                log.warning("usage: printer %s: cannot list spools: %s", serial, e)
+                spool_error = 'spoolman_unreachable'
         out, deducted = _apply_settlement_plan(
             serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe,
         )
