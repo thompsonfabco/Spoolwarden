@@ -13,10 +13,13 @@ import sqlite3
 import threading
 import time
 
-from . import config, demo, locks, pairing, safe_fs, webhook_transport
+import logging
+
+from . import config, datastore_mode, demo, locks, pairing, safe_fs, webhook_transport
 
 KINDS = ("hub.started", "hub.updated", "backup.finished", "backup.failed")  # Public operational event types permitted for delivery.
 MAX_TRIES = 4  # Stop automatic delivery after this many network attempts.
+log = logging.getLogger(__name__)  # this module's logger (the worker's refusal line)
 
 
 def _path():
@@ -26,8 +29,11 @@ def _path():
 _CONTROL = locks.ProcessLock(lambda: _path().with_suffix(".lock"))  # Serialize rule changes against an in-flight delivery.
 
 
-def _db():
+def _db(code="O21"):
+    """The delivery database, opened only when the database mode allows this file store (DB-01-T02 G13; `code`: O20
+    the rules, O21 the deliveries). A DatastoreRefused keeps its reason and action; nothing is created first."""
     path = _path()
+    datastore_mode.guard_store(code, path, backend="sqlite")
     pairing.make_state_dir(path.parent)
     os.close(safe_fs.open_path(path, os.O_CREAT | os.O_RDWR, 0o600))
     db = sqlite3.connect(path, timeout=6)
@@ -91,7 +97,7 @@ def _public_event(event):
 def configure(data, *, ent=False, issuer=None):
     if demo.is_on():
         raise webhook_transport.Refusal("Webhook delivery is disabled in demo mode.")
-    with _CONTROL, closing(_db()) as db, db:
+    with _CONTROL, closing(_db("O20")) as db, db:
         rid = data.get("id")
         row = db.execute("SELECT * FROM rules WHERE id=?", (rid,)).fetchone() if isinstance(rid, str) else None
         if rid is not None and (not row or type(data.get("version")) is not int or row["version"] != data["version"]):
@@ -125,7 +131,7 @@ def configure(data, *, ent=False, issuer=None):
 def view():
     if demo.is_on() or not _path().is_file():
         return {"rules": [], "deliveries": [], "kinds": KINDS}
-    with closing(_db()) as db:
+    with closing(_db("O20")) as db:
         rules = [dict(r) for r in db.execute("SELECT id, version, url, private_ip, kinds, enabled FROM rules ORDER BY rowid DESC LIMIT 100")]
         for r in rules:
             r["kinds"] = json.loads(r["kinds"])
@@ -206,10 +212,17 @@ def pump_one():
 def start():
     stop = threading.Event()
     def work():
+        refused = None                                  # the reason last logged, so a refusal is one line, not a flood
         while not stop.is_set():
             try:
                 if pump_one():
+                    refused = None
                     continue
+            except datastore_mode.DatastoreRefused as e:
+                if e.reason != refused:                 # the database mode stops delivery: say why once, keep waiting
+                    fields = datastore_mode.refusal_fields(e)
+                    log.warning("webhook delivery paused: %s %s", fields["message"], fields["action"])
+                    refused = e.reason
             except Exception:
                 pass
             stop.wait(5)
