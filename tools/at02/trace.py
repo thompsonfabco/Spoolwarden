@@ -6,6 +6,7 @@ import ast
 from collections import Counter
 import csv
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -26,7 +27,7 @@ _SQL = re.compile(r"\.(?:db|sqlite[0-9]*|db3|sqlite3db)(?:$|[-.])|-(?:journal|wa
 # The two append-only spool locations use the same generated entry, head and lock names.
 _BUFFER = re.compile(r"(?:\.lock|\.chain-head\.xml|\d{8}T\d{6}(?:\d{6})?Z-[0-9a-f-]{36}\.xml)")
 _LIMIT = 512 * 1024 * 1024  # Max raw trace bytes per invocation before rejecting evidence.
-# Pin the reviewed census. Its prose descriptions are printed as-is, not interpreted as literal globs.
+# Pin the reviewed census, including its prose descriptions and special-case path mappings.
 _CENSUS = "0b572cb39b37b3dc3c768b64eaa710ac6ed82a38d6e1462ded3f363756218d5a"
 
 
@@ -40,11 +41,30 @@ def guarded_files():
     lf = data.replace(b"\r\n", b"\n")
     if not any(hashlib.sha256(b).hexdigest() == _CENSUS for b in (lf, lf.replace(b"\n", b"\r\n"))):
         raise TraceRejected("unexpected guard list revision")
-    with path.open(encoding="utf-8-sig", newline="") as fh:
-        files = {(row["code"], row["store"]) for row in csv.DictReader(fh)}
-    print("T02-2 guarded authority files", flush=True)
-    for code, store in sorted(files):
-        print(code, store, flush=True)
+    rows = csv.DictReader(io.StringIO(lf.decode("utf-8-sig")))
+    return {(row["code"], row["store"]) for row in rows}
+
+
+def _guarded_prefixes(files):
+    """State, web, failed and inventory roots are guarded wholesale. Resolve the two mixed roots here."""
+    prefixes = {"etc": set(), "backups": set()}
+    for code, store in files:
+        if code == "E13a":
+            # This entry names the path relative to the settings directory and includes a prose suffix.
+            store = "etc/" + store.partition(" (")[0]
+        root, _, rel = store.partition("/")
+        if root not in prefixes:
+            continue
+        # Match the copy family too (inventory-file.db, inventory-file.*), and hidden atomic replacements.
+        if code == "I12":
+            rel = rel.removesuffix(".db")
+        parent, _, name = rel.rpartition("/")
+        if not name or any(ch in rel for ch in " <>*"):
+            raise TraceRejected(f"unresolved guard-list path for {code}")
+        prefixes[root].update((rel, (parent + "/" if parent else "") + "." + name))
+    if not all(prefixes.values()) or ("E10", "Root and service audit spools") not in files:
+        raise TraceRejected("incomplete mixed-root guard list")
+    return {key: tuple(names) for key, names in prefixes.items()}
 
 
 def _audit_buffer(rel):
@@ -145,7 +165,7 @@ def _roots(meta):
     return sorted(roots.items(), key=lambda pair: -len(pair[0]))
 
 
-def _classify(path, roots):
+def _classify(path, roots, prefixes):
     if _SQL.search(os.path.basename(path)) or "/.native-import-" in path:
         group = "sqlite"
     else:
@@ -157,18 +177,14 @@ def _classify(path, roots):
         if not group:
             if key in ("etc", "state") and _audit_buffer(rel):
                 group = "spool"
-            elif key == "etc":
-                if rel not in ("anthropic_key", "inventory-api-clients.xml", "local_intake_token",
-                               "github_token", "enterprise/last-drill.xml") and "audit-spool" not in rel:
-                    return "settings", key + "/" + rel
-            elif key == "backups" and not rel.startswith(("inventory-file", "klipper-follow-queue")):
-                return "archive", key + "/" + rel
+            elif key in prefixes and not rel.startswith(prefixes[key]) and "audit-spool" not in rel:
+                return ("settings" if key == "etc" else "archive"), key + "/" + rel
             group = group or "authority"
         return group, key + "/" + rel
     return group, path
 
 
-def inspect(base, path):
+def inspect(base, path, prefixes):
     markers = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in base.glob("*.json")}
     if not markers or path.stat().st_size > _LIMIT:
         raise TraceRejected("absent markers or oversized trace")
@@ -211,10 +227,14 @@ def inspect(base, path):
                 role = "parent" if pid == owner else "child"
                 if target.endswith(f"/probe-{role}.txt"):
                     readers.add(role)
-            group, rel = _classify(target, roots)
+            group, rel = _classify(target, roots, prefixes)
             if not group:
                 continue
-            if meta["profile"] == "blocked":
+            if meta["profile"] == "legacy" and "endpoint_cases.py::test_settings_loss[" in meta["name"]:
+                # AT02-7 permits local pairing files. It has no pre-transition comparison window.
+                if writing and group == "sqlite":
+                    raise TraceRejected(f"{meta['name']}: {call} modified {group}")
+            elif meta["profile"] == "blocked":
                 if writing and group not in ("archive", "settings"):
                     if group == "spool" and meta["spool"] and call not in ("link", "linkat", "symlink", "symlinkat"):
                         continue
@@ -245,7 +265,11 @@ def main():
         args = args[1:]
     if not args or not any("at02" in arg for arg in args) or not 0 < opts.timeout <= 3600:
         parser.error("supply explicit AT02 test modules and a bounded timeout")
-    guarded_files()
+    files = guarded_files()
+    prefixes = _guarded_prefixes(files)
+    print("T02-2 guarded authority files", flush=True)
+    for code, store in sorted(files):
+        print(code, store, flush=True)
     with tempfile.TemporaryDirectory(prefix="at02-", dir="/tmp") as tmp:
         base = Path(tmp)
         raw = base / "calls"
@@ -271,7 +295,7 @@ def main():
         if proc.returncode:
             print(f"AT02 trace failed: strace/pytest status {proc.returncode}", flush=True)
             return proc.returncode
-        counts = inspect(base, raw)
+        counts = inspect(base, raw, prefixes)
         if opts.save_baseline:
             if not counts:
                 raise TraceRejected("empty comparison baseline")

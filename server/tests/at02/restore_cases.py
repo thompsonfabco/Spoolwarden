@@ -93,3 +93,31 @@ def test_at02_6_destination(kit, pg_role_conn, monkeypatch, scenario):
         else:
             # The current manifest has no trusted datastore metadata. A row alone must stop it.
             _refused(kit, archive, monkeypatch, "cutover row")
+
+
+@pytest.mark.parametrize("mode", [dm.LEGACY_SPLIT, dm.ENTERPRISE_PG])
+def test_at02_7_restore_admin_floor(kit, pg_role_conn, monkeypatch, mode):
+    """A verified restore that disables Enterprise still needs the built-in administrator after settings loss."""
+    from spoolwarden.helper import access
+
+    pin_etc(kit, monkeypatch)
+    assert dm.read_mode().mode == dm.LEGACY_SPLIT
+    cfg = config.load()
+    cfg["modules"] = {"server": True}
+    config.save(cfg)
+    archive = _plain(backup.create(), kit)
+    manifest = backup.verify(archive, with_host_files=False)
+    assert manifest.enterprise_db is None and "enterprise" not in (manifest.modules or [])
+    monkeypatch.setattr(backup, "pending", lambda: archive)
+    request = {"name": "restore", "with_host_files": False, "sha256": backup_io.sha256_file(archive)}
+
+    # A damaged or mismatched pending file would always require an administrator, even here.
+    assert not access._enterprise_requires_admin("job", request)
+    cfg["modules"]["enterprise"] = True
+    config.save(cfg)
+    if mode == dm.ENTERPRISE_PG:
+        bind(_cut_over(pg_role_conn), 1)
+    assert access._enterprise_requires_admin("job", request)
+    (kit / "etc" / "config.xml").unlink()
+    assert dm.read_mode().mode == mode and dm.enterprise_auth_forced()
+    assert access._enterprise_requires_admin("job", request)

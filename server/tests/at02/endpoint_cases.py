@@ -20,7 +20,7 @@ from pg_fixture import stopped_pg, unavailable_pg  # noqa: F401 - pytest fixture
 from spoolwarden import api, config, datastore_mode as dm, enterprise, modules, moonraker_takeover, pairing
 from spoolwarden import native_inventory_service as native
 from spoolwarden.enterprise import store
-from spoolwarden.enterprise.store import break_glass
+from spoolwarden.enterprise.store import break_glass, network_lkg
 from spoolwarden.profiles import statexml
 from spoolwarden.web import app as web, auth
 
@@ -86,7 +86,8 @@ def _installation(tmp_path, monkeypatch, *, legacy=False, off=False):
     with monkeypatch.context() as seed:
         home = tmp_path / "seed" / dm.RECORD_NAME
         home.parent.mkdir()
-        home.write_bytes(dm.render(dm.Record(mode=dm.HOME)))
+        home_record = dm.render(dm.Record(mode=dm.HOME))
+        home.write_bytes(home_record)
         seed.setattr(dm, "record_path", lambda: home)
         dm.forget_cache()
         phone = pairing.issue("phone").token
@@ -102,6 +103,13 @@ def _installation(tmp_path, monkeypatch, *, legacy=False, off=False):
         saved = dm.record_path().read_bytes()
         yield phone, station
         assert saved == dm.record_path().read_bytes()
+        # Reopen the HOME installation after the outage and verify both original grants.
+        assert home.read_bytes() == home_record
+        with monkeypatch.context() as check:
+            check.setattr(dm, "record_path", lambda: home)
+            dm.forget_cache()
+            assert dm.read_mode().mode == dm.HOME
+            assert pairing.authorize(phone) and pairing.authorize(station)[1] == "station"
     finally:
         store.reset_for_tests()
         if legacy:
@@ -113,10 +121,15 @@ def _hub():
     return api.create_app(setup={"hosts": lambda: {"localhost"}})
 
 
-def _web():
+def _web(*, legacy_grant=False):
     # /login requires a live pending authorization even before looking up policy.
     tokens = auth.Store(web.oauth_file())
     tokens.pending["outage"] = {"t": time.time(), "client_name": "Fixture", "client_id": "local"}
+    if legacy_grant:
+        # A live pre-existing grant without administrator approval must fail closed on policy loss.
+        tokens.d["access"][auth._h("fixture")] = {
+            "expires_at": int(time.time()) + 600, "client_id": "local", "scopes": [auth.SCOPE],
+        }
     return web.build_app(config.load(), store=tokens)
 
 
@@ -253,29 +266,86 @@ def test_outage_endpoints(unavailable_pg, surface, tmp_path, monkeypatch, at02_t
                     for line in readiness.splitlines()), readiness
 
 
+def _lose_settings(fault):
+    settings = config.paths().etc / "config.xml"
+    if fault == "missing":
+        settings.unlink()
+    elif fault == "damaged":
+        settings.write_bytes(b"<config")
+    else:
+        settings.write_bytes(statexml.dumps("config", {"server_name": "AT02"}))
+
+
+def _check_overrides(legacy, at02_trace):
+    """The login overlay alone must leave the last known network restrictions in place."""
+    policy = {"toggles": {"mtls_enabled": True}, "network": {"admin_allowlist": ["192.0.2.1/32"]}}
+    network_lkg.write(policy)
+    saved = network_lkg.from_policy(policy)
+    path = break_glass.break_glass_path()
+    assert not path.exists()
+    try:
+        for network in ("", "open"):
+            path.write_text(f'<break-glass version="1" login="off" network="{network}"/>', encoding="utf-8")
+            with at02_trace(profile="legacy" if legacy else "blocked", allow_spool=not legacy):
+                assert break_glass.read_state()["network"] == network
+                toggles = break_glass.overlay_toggles({"multiuser_login": True, "rbac": True})
+                assert toggles == {"multiuser_login": not legacy, "rbac": not legacy}
+                if legacy and network == "open":
+                    assert network_lkg.fallback() == {"mtls_enabled": False, "admin_allowlist": [], "trusted_proxies": []}
+                else:
+                    assert network_lkg.fallback() == saved
+    finally:
+        path.unlink(missing_ok=True)
+
+
 @pytest.mark.parametrize("mode", [dm.ENTERPRISE_PG, dm.LEGACY_SPLIT])
 @pytest.mark.parametrize("fault", ["missing", "damaged", "no_modules"])
-def test_settings_loss(stopped_pg, mode, fault, tmp_path, monkeypatch):
-    """AT02-7. Start configured, then lose settings without recreating either application."""
-    with _installation(tmp_path, monkeypatch, legacy=mode == dm.LEGACY_SPLIT) as (phone, _):
-        settings = config.paths().etc / "config.xml"
-        with _listen(_hub(), host="localhost") as hub, _listen(_web(), host="localhost") as browser:
-            if fault == "missing":
-                settings.unlink()
-            elif fault == "damaged":
-                settings.write_bytes(b"<config")
+@pytest.mark.parametrize("timing", ["before", "after"])
+def test_settings_loss(stopped_pg, mode, fault, timing, tmp_path, monkeypatch, at02_trace):
+    """AT02-7. Keep the configured web unit running across loss before or after Hub startup."""
+    legacy = mode == dm.LEGACY_SPLIT
+    with _installation(tmp_path, monkeypatch, legacy=legacy) as (phone, _):
+        with _listen(_web(legacy_grant=legacy), host="localhost") as browser:
+            if timing == "before":
+                _lose_settings(fault)
+            if timing == "before" and fault == "damaged":
+                # Without a readable fallback the Hub refuses to start, so there is no HTTP listener.
+                with at02_trace(profile="legacy" if legacy else "blocked", allow_spool=not legacy):
+                    with pytest.raises(ValueError, match=r"config\.xml cannot be read"):
+                        _hub()
             else:
-                settings.write_bytes(statexml.dumps("config", {"server_name": "AT02"}))
-            assert enterprise.auth_enabled(on=False)
-            assert dm.read_mode().mode == mode
-            _refusal(hub.get("/api/spools", headers={"Authorization": f"Bearer {phone}"}))
-            for path in ("/setup/api/state", "/setup/api/auth/me"):
-                _refusal(hub.get(path))
-            _refusal(browser.get("/intake/api/tag"))
-            _refusal(browser.get("/login?req=outage"))
-            token = browser.post("/mcp", headers={"Authorization": "Bearer fixture"}, json={})
-            # A LEGACY_SPLIT OAuth store is still readable. An unknown bearer must never grant access.
-            assert token.status_code in ((401, 503) if mode == dm.LEGACY_SPLIT else (503,))
+                with _listen(_hub(), host="localhost") as hub:
+                    if timing == "after":
+                        _check_spool_auth(hub, phone)
+                        _lose_settings(fault)
+                    with at02_trace(profile="legacy" if legacy else "blocked", allow_spool=not legacy):
+                        _check_spool_auth(hub, phone)
+                        for path in ("/setup/api/state", "/setup/api/auth/me"):
+                            _refusal(hub.get(path))
+            with at02_trace(profile="legacy" if legacy else "blocked", allow_spool=not legacy):
+                assert enterprise.auth_enabled(on=False)
+                assert dm.read_mode().mode == mode
+                _refusal(browser.get("/intake/api/tag"))
+                _refusal(browser.get("/login?req=outage"))
+                token = browser.post("/mcp", headers={"Authorization": "Bearer fixture"}, json={})
+                if legacy:
+                    assert token.status_code == 401 and "bearer" in token.headers["www-authenticate"].lower()
+                else:
+                    _refusal(token)
+                    assert token.json()["code"] == dm.REFUSAL_CODE
+            _check_overrides(legacy, at02_trace)
+
+
+def _check_spool_auth(hub, phone):
+    """A missing bearer stops at authentication. An existing pairing reaches the unavailable store."""
+    anonymous = hub.get("/api/spools")
+    assert anonymous.status_code == 401 and anonymous.json()["error"] == "unauthorized"
+    paired = hub.get("/api/spools", headers={"Authorization": f"Bearer {phone}"})
+    _refusal(paired)
+    if dm.read_mode().mode == dm.ENTERPRISE_PG:
+        assert paired.json()["error"] == dm.REFUSAL_CODE and paired.json()["reason"] == "sealed_source"
+    else:
+        assert paired.json()["code"] == "ent_db_unavailable"
 
 
 def test_explicit_off(stopped_pg, tmp_path, monkeypatch):
@@ -298,8 +368,7 @@ def test_local_recovery_only(stopped_pg, tmp_path, monkeypatch, at02_trace):
             assert not break_glass.network_open() and not break_glass.is_active()
             with _listen(_hub(), host="localhost") as hub:
                 _refusal(hub.get("/setup/api/state"))
-                _refusal(hub.get("/api/spools", headers={"Authorization": f"Bearer {phone}"}))
-                assert hub.get("/api/spools").status_code in (401, 503)
+                _check_spool_auth(hub, phone)
             with _listen(_web(), host="localhost") as browser:
                 _refusal(browser.get("/login?req=outage"))
                 _refusal(browser.get("/intake/api/tag"))
