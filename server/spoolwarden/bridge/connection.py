@@ -25,7 +25,7 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from . import hardware, layout, registry, status, tlspin
-from .. import demo
+from .. import datastore_mode, demo
 from ..inventory_client import InventoryError
 from ..inventory_port import inventory_provider
 
@@ -673,6 +673,9 @@ class Manager:
                 try:
                     self._spools = inventory_provider(self._sm).list_spools() or []
                 except (InventoryError, ValueError) as e:     # ValueError: the inventory changed during the read
+                    refused = datastore_mode.refusal_from(e)
+                    if refused is not None:
+                        raise refused from None
                     log.warning("inventory: cannot list spools for printer slots: %s", e)
                 self._spools_at = time.monotonic()
             return self._spools
