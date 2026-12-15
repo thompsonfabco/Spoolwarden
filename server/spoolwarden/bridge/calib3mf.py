@@ -1219,6 +1219,8 @@ def delete_leftover(serial: str, printer: registry.Printer | None = None) -> lis
                     if "550" not in str(e):      # 550: no such file, nothing left to delete
                         problems.append(f"could not delete {path}: {e}")
         return problems
+    except datastore_mode.DatastoreRefused as exc:
+        return [f"could not delete {path}: {exc.reason} {exc.action}"]
     except tlspin.CertChanged:
         return [f"could not delete {path}: cert_changed"]
     except Exception as e:

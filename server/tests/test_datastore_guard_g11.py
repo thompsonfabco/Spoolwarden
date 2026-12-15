@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import logging
 import os
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from spoolwarden import datastore_mode as dm, inventory_identity, inventory_port, work_admission
+from spoolwarden import datastore_mode as dm, event_sink, events, inventory_identity, inventory_port, work_admission
 from spoolwarden.bridge import ams, calib3mf, manual, mapping, registry, slottest, snapshot
 from spoolwarden.bridge.klipper import manager, manual as kmanual
 
@@ -284,3 +285,204 @@ def test_progress_refusal_stops_testing_restores_changed_slots_and_keeps_snapsho
     assert [i for i, colour in writes if colour != original[i]] == list(range(changed))
     assert len(writes) == 2 * changed and colours == original
     assert [s["setting"]["tray_color"] for s in snapshot.load(SERIAL)["slots"]] == original
+
+
+@posix_only
+def test_warm_printer_caches_recheck_their_own_seals(state):
+    root = state(dm.HOME)
+    folder = root / "printers" / SERIAL
+    registry._write({SERIAL: registry.Printer(SERIAL)})
+    kmanual.save_map(SERIAL, {})
+    family = manager.KlipperFamily(Mock(), hw_loader=lambda: SimpleNamespace(model=lambda key: key, systems={}))
+    family._conns[SERIAL] = SimpleNamespace(detected=manager.detect.Detected("generic", "single", True))
+    assert SERIAL in registry.load()
+    assert registry._cache is not None
+    assert family.verified(SERIAL) and family.model(SERIAL)[0] == "generic"
+    assert family.slot_map(SERIAL) == {} and SERIAL in family._maps
+    for path, code, read in (
+        (root / "printers.xml", "S04", registry.load),
+        (root / "printers.json", "S04", registry.load),
+        (folder / "detected.xml", "M26", lambda: family.verified(SERIAL)),
+        (folder / "detected.xml", "M26", lambda: family.model(SERIAL)),
+        (folder / "slot-map.xml", "M27", lambda: family.slot_map(SERIAL)),
+    ):
+        _seal(path)
+        with pytest.raises(dm.DatastoreRefused, match=code):
+            read()
+        dm.seal_path(path).unlink()
+        read()
+
+
+@posix_only
+def test_registry_sealed_event_store_does_not_publish_printer(state, monkeypatch):
+    root = state(dm.HOME)
+    _seal(root / "events")
+    monkeypatch.setattr(event_sink, "_sink", event_sink.StoreSink(events.EventStore(root / "events")))
+    follow = Mock()
+    monkeypatch.setattr(registry, "_follow_listener", follow)
+    with pytest.raises(dm.DatastoreRefused, match="O01"):
+        registry.add_klipper("Bench", "bench.invalid", actor="cli")
+    assert not (root / "printers.xml").exists() and not (root / "printers.json").exists()
+    follow.assert_not_called()
+
+
+def test_registry_late_event_refusal_restores_both_files_and_cache(state, monkeypatch):
+    root = state(dm.HOME)
+    registry._write({SERIAL: registry.Printer(SERIAL, family="klipper", configured=True, name="Bench")})
+    before = registry.load()
+    original = {path: path.read_bytes() for path in (root / "printers.xml", root / "printers.json")}
+    refusal = dm.DatastoreRefused("sealed_source", "O21")
+    monkeypatch.setattr(event_sink, "emit", Mock(side_effect=refusal))
+    follow = Mock()
+    monkeypatch.setattr(registry, "_follow_listener", follow)
+    with pytest.raises(dm.DatastoreRefused) as caught:
+        registry.remove(SERIAL, actor="cli")
+    assert caught.value is refusal
+    assert {path: path.read_bytes() for path in original} == original
+    assert registry.load() == before
+    follow.assert_not_called()
+
+
+@posix_only
+def test_klipper_start_survives_sealed_registry_and_sync_recovers(state, monkeypatch, caplog):
+    root = state(dm.HOME)
+    _seal(root / "printers.xml")
+    family = manager.KlipperFamily(Mock())
+    monkeypatch.setattr(family, "_follow_start", Mock())
+    thread = Mock()
+    monkeypatch.setattr(manager, "threading", SimpleNamespace(Thread=thread))
+    forget = Mock()
+    monkeypatch.setattr(family, "_forget_twins", forget)
+    ticks = iter(range(4))
+
+    def wait(timeout):
+        n = next(ticks)
+        if n == 2:
+            dm.seal_path(root / "printers.xml").unlink()
+        return n == 3
+
+    monkeypatch.setattr(family._stop_sync, "wait", wait)
+    with caplog.at_level(logging.INFO, logger=manager.__name__):
+        family.start()
+        thread.return_value.start.assert_called_once()
+        thread.call_args.kwargs["target"]()
+    forget.assert_called_once()
+    assert caplog.text.count("sealed_source") == 1
+    assert dm.DatastoreRefused("sealed_source").action in caplog.text
+    assert "resum" in caplog.text.lower()
+    assert not any(r.exc_info for r in caplog.records)
+
+
+@posix_only
+@pytest.mark.parametrize("filename,code", [("mapping.xml", "M05"), ("slotmap.xml", "M03")])
+def test_begin_refuses_before_acquiring_the_printer(state, monkeypatch, filename, code):
+    root = state(dm.HOME)
+    registry._write({SERIAL: registry.Printer(SERIAL)})
+    _seal(root / "printers" / SERIAL / filename)
+    take = Mock()
+    monkeypatch.setattr(mapping, "_take_for_mapping", take)
+    mapper = mapping.Mapper(Mock())
+    with pytest.raises(dm.DatastoreRefused, match=code):
+        mapper._begin(SERIAL)
+    take.assert_not_called()
+    assert not mapper.running(SERIAL) and SERIAL not in mapping._MAPPING_NOW
+
+
+@posix_only
+def test_run_preserves_first_refusal_when_final_status_is_sealed(state, monkeypatch):
+    root = state(dm.HOME)
+    mapper = mapping.Mapper(Mock())
+    job, lock = mapping._Job("job"), Mock()
+    refusal = dm.DatastoreRefused("sealed_source", "M08")
+    monkeypatch.setattr(mapper, "_map", Mock(side_effect=refusal))
+    _seal(root / "printers" / SERIAL / "mapping.xml")
+    with pytest.raises(dm.DatastoreRefused) as caught:
+        mapper._run(SERIAL, job, lock, None)
+    assert caught.value is refusal
+    assert job.state == "failed" and job.released.is_set()
+    lock.release.assert_called_once()
+
+
+def test_recover_reports_snapshot_refusal_without_traceback(state, monkeypatch, caplog):
+    state(dm.HOME)
+    printer, lock = Mock(), Mock()
+    printer.state.return_value = "connected"
+    printer.wait_report.return_value = {"gcode_state": "IDLE"}
+    refusal = dm.DatastoreRefused("migrating", mode=dm.MIGRATING)
+    monkeypatch.setattr(mapping, "_take_for_mapping", lambda serial: lock)
+    monkeypatch.setattr(mapping, "_delete_leftover_job", lambda serial: None)
+    monkeypatch.setattr(slottest, "check_idle", lambda *args: None)
+    monkeypatch.setattr(snapshot, "restore", Mock(side_effect=refusal))
+    mapping.Mapper(printer)._recover(SERIAL, 1)
+    assert refusal.reason in caplog.text and refusal.action in caplog.text
+    assert not any(r.exc_info for r in caplog.records)
+    lock.release.assert_called_once()
+
+
+@pytest.mark.parametrize("refused", ["_check_map", "_due"])
+def test_layout_retries_same_report_after_refusal(state, monkeypatch, caplog, refused):
+    state(dm.HOME)
+    mapper = Mock()
+    mapper.in_progress.return_value = False
+    watch = mapping.LayoutWatch(Mock(), mapper, settle=0, sync=True)
+    report = {"ams": {"ams": []}, "gcode_state": "IDLE"}
+    monkeypatch.setattr(mapping.layout, "build", lambda *args: SimpleNamespace(fingerprint=[], units=[]))
+    refusal = dm.DatastoreRefused("migrating", mode=dm.MIGRATING)
+    for name in ("_check_map", "_due"):
+        check = Mock(side_effect=[refusal, refusal, True]) if name == refused else Mock(return_value=True)
+        monkeypatch.setattr(watch, name, check)
+    watch(SERIAL, report, True)
+    watch(SERIAL, report, False)
+    mapper.start.assert_not_called()
+    assert caplog.text.count(refusal.reason) == 1 and refusal.action in caplog.text
+    assert not any(r.exc_info for r in caplog.records)
+    watch(SERIAL, report, False)
+    mapper.start.assert_called_once_with(SERIAL, auto=True)
+
+
+@posix_only
+def test_final_manual_confirmation_refuses_before_map_or_session_change(state, monkeypatch):
+    root = state(dm.HOME)
+    maps = manual.ManualMaps(Mock())
+    session = manual._Session("session", SERIAL, [{"id": "A1", "label": "A1", "ams_id": 0, "tray_id": 0}], False)
+    maps._sessions[SERIAL] = session
+    monkeypatch.setattr(maps, "_address", lambda *args: (0, 0))
+    write = Mock()
+    monkeypatch.setattr(maps, "_write", write)
+    _seal(root / "printers" / SERIAL / "manual-map-offered")
+    with pytest.raises(dm.DatastoreRefused, match="M04"):
+        maps.confirm(SERIAL, session.id, "A1", "A1")
+    write.assert_not_called()
+    assert session.open and not session.answers
+
+
+def test_rename_event_refusal_restores_pending_intent_and_original_name(state, monkeypatch):
+    root = state(dm.HOME)
+    registry._write({SERIAL: registry.Printer(SERIAL, configured=True, name="Before")})
+    intent = root / "printer-slot-rename.json"
+    original = {path: path.read_bytes() for path in (root / "printers.xml", root / "printers.json")}
+
+    def prepared(*args):
+        intent.write_bytes(b'{"pending":true}')
+        return True
+
+    monkeypatch.setattr(registry, "_slot_rename_lease", lambda active: nullcontext())
+    monkeypatch.setattr(registry, "_prepare_slot_rename", prepared)
+    monkeypatch.setattr(event_sink, "emit", Mock(side_effect=dm.DatastoreRefused("sealed_source", "O01")))
+    with pytest.raises(dm.DatastoreRefused, match="O01"):
+        registry.rename(SERIAL, "After", actor="cli", inventory_client=Mock())
+    assert intent.read_bytes() == b'{"pending":true}'
+    assert {path: path.read_bytes() for path in original} == original
+    assert registry.load()[SERIAL].name == "Before"
+
+
+@posix_only
+def test_delete_leftover_surfaces_registry_refusal_without_opening_ftps(state, monkeypatch):
+    root = state(dm.HOME)
+    _seal(root / "printers.xml")
+    client = Mock()
+    monkeypatch.setattr(calib3mf.ftps, "Client", client)
+    problems = calib3mf.delete_leftover(SERIAL)
+    assert len(problems) == 1 and "sealed_source" in problems[0]
+    assert dm.DatastoreRefused("sealed_source").action in problems[0]
+    client.assert_not_called()

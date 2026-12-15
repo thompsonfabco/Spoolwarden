@@ -46,7 +46,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from .. import __version__, config, datastore_mode, demo
@@ -716,6 +716,9 @@ class Mapper:
                 _distrust(serial)
             else:
                 log.info("mapping on %s: slots restored from the slot snapshot", registry.log_label(serial))
+        except datastore_mode.DatastoreRefused as exc:
+            log.warning("mapping on %s: snapshot recovery paused: %s %s",
+                        registry.log_label(serial), exc.reason, exc.action)
         except Exception:
             log.exception("mapping on %s: restore from the slot snapshot failed", registry.log_label(serial))
         finally:
@@ -731,9 +734,11 @@ class Mapper:
                     on_step(text)
                 except Exception:
                     log.exception("mapping on %s: progress callback failed", registry.log_label(serial))
+        refused = False
         try:
             self._map(serial, job, step)
         except datastore_mode.DatastoreRefused as exc:
+            refused = True
             job.state = "failed"
             job.problems.append(f"{datastore_mode.REASONS.get(exc.reason, exc.reason)} {exc.action}")
             raise
@@ -755,6 +760,9 @@ class Mapper:
             final = ("Mapping finished" if job.state == "done" else "Mapping failed")
             try:
                 step(final)
+            except datastore_mode.DatastoreRefused:
+                if not refused:  # keep the original mapping refusal if status storage is also unavailable
+                    raise
             finally:
                 self._release(serial, job, plock)
             log.info("mapping on %s: job %s %s; problems %s", registry.log_label(serial), job.id, job.state,
@@ -1002,6 +1010,7 @@ class _Seen:
     labels: frozenset | None = None
     since: float = 0.0
     pending: bool = False          # the saved map is stale: an automatic re-map may be due
+    refusal: tuple[str, str] | None = None  # log once per refusal until a report succeeds
     last_try: float | None = None
     tries: int = 0
 
@@ -1035,32 +1044,48 @@ class LayoutWatch:
     def __call__(self, serial: str, report: dict, first: bool) -> None:
         if not isinstance(status._d(status._d(report).get('ams')).get('ams'), list):
             return
+        with self._lock:
+            previous = self._seen.setdefault(serial, _Seen())
+            seen = replace(previous)
+            asked = _take_request(serial)
+            try:
+                self._observe(serial, report, seen, asked)
+            except datastore_mode.DatastoreRefused as exc:
+                if asked:
+                    request_remap(serial)
+                refusal = (exc.reason, exc.action)
+                if previous.refusal != refusal:
+                    log.warning("mapping on %s: layout check paused: %s %s", registry.log_label(serial), *refusal)
+                    previous.refusal = refusal
+                return
+            # Keep the prior fingerprint and retry budget until the full check succeeds.
+            seen.refusal = None
+            self._seen[serial] = seen
+
+    def _observe(self, serial: str, report: dict, seen: _Seen, asked: bool) -> None:
         lay = layout.build(report, self._model(serial))
         fp = lay.fingerprint
         labels = frozenset(s.label for u in lay.units for s in u.slots)
         now = self._clock()
-        with self._lock:
-            seen = self._seen.setdefault(serial, _Seen())
-            if seen.fp is not None and layout.same_layout(seen.fp, fp) and labels == seen.labels:
-                merged = _merge_fp(seen.fp, fp)
-                learned = merged != seen.fp            # a module code told a unit's type: remember it
-                seen.fp, changed = merged, False
-            else:
-                seen.fp, seen.labels, changed, learned = fp, labels, True, False
-                seen.since, seen.tries, seen.last_try = now, 0, None
-            asked = _take_request(serial)
-            if asked and not (changed or learned):
-                seen.tries, seen.last_try = 0, None    # a new reason to re-map: a fresh set of attempts
-            if changed or learned or asked:
-                if self._mapper.in_progress(serial):
-                    seen.fp = None             # look again once the job is over
-                    if asked:
-                        request_remap(serial)
-                    return
-                seen.pending = self._check_map(serial, seen.fp, labels)
-            if seen.pending and self._due(serial, seen, report, now):
-                seen.last_try, seen.tries = now, seen.tries + 1
-                self._start(serial)
+        if seen.fp is not None and layout.same_layout(seen.fp, fp) and labels == seen.labels:
+            merged = _merge_fp(seen.fp, fp)
+            learned = merged != seen.fp            # a module code told a unit's type: remember it
+            seen.fp, changed = merged, False
+        else:
+            seen.fp, seen.labels, changed, learned = fp, labels, True, False
+            seen.since, seen.tries, seen.last_try = now, 0, None
+        if asked and not (changed or learned):
+            seen.tries, seen.last_try = 0, None    # a new reason to re-map: a fresh set of attempts
+        if changed or learned or asked:
+            if self._mapper.in_progress(serial):
+                seen.fp = None             # look again once the job is over
+                if asked:
+                    request_remap(serial)
+                return
+            seen.pending = self._check_map(serial, seen.fp, labels)
+        if seen.pending and self._due(serial, seen, report, now):
+            seen.last_try, seen.tries = now, seen.tries + 1
+            self._start(serial)
 
     def _check_map(self, serial: str, fp: list, labels=None) -> bool:
         """Compare with the saved map, marking it stale or not; True = a re-map is due (stale, or suspect). Stale:

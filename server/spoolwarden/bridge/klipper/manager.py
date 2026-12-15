@@ -354,6 +354,7 @@ class KlipperFamily(LoadsMixin):
         self.sm, self.hw, self.mr_factory, self.backoff = spoolman, hw_loader, mr_factory, backoff
         self.offline_after, self.sync_every = offline_after, sync_every
         self._stop_sync = threading.Event()
+        self._sync_refusal = None  # last registry refusal reported by the periodic sync
         self._sync_thread: threading.Thread | None = None
         self._conns: dict[str, _Conn] = {}
         self._lock = threading.Lock()
@@ -375,17 +376,31 @@ class KlipperFamily(LoadsMixin):
         self._follow_start()
         if self._browser_factory is not None:
             self._browser = self._browser_factory(self._mdns_found).start()
-        self.sync()
+        self._try_sync(starting=True)
         self._stop_sync.clear()
         self._sync_thread = threading.Thread(target=self._sync_loop, daemon=True, name="klipper-sync")
         self._sync_thread.start()
+
+    def _try_sync(self, *, starting: bool = False) -> None:
+        try:
+            self.sync()
+            if not starting:
+                self._forget_twins()
+        except datastore_mode.DatastoreRefused as exc:
+            refusal = (exc.reason, exc.action)
+            if self._sync_refusal != refusal:
+                log.warning("klipper: registry sync paused: %s %s", *refusal)
+                self._sync_refusal = refusal
+        else:
+            if self._sync_refusal is not None:
+                log.info("klipper: registry sync resumed")
+                self._sync_refusal = None
 
     def _sync_loop(self) -> None:
         """Pick up registry changes made by another process (the CLI): add, remove, a new host or API key."""
         while not self._stop_sync.wait(self.sync_every):
             try:
-                self.sync()
-                self._forget_twins()
+                self._try_sync()
             except Exception:  # noqa: BLE001 - an unreadable registry: try again next round
                 log.exception("klipper: registry sync failed")
 
@@ -729,7 +744,6 @@ class KlipperFamily(LoadsMixin):
         with c.lock:
             st, updated, message = dict(c.status), c.updated, c.message
         state = c.effective_state()
-        p = registry.load().get(pid)
         try:
             units = self.slots(pid)
         except datastore_mode.DatastoreRefused:

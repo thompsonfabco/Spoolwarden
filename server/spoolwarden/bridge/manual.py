@@ -151,11 +151,14 @@ class ManualMaps:
             addr = self._address(s, reported, by_hand)
             if nozzle not in (None, "left", "right") or (nozzle is not None and not s.dual):
                 raise ManualError(400, "bad_request", "nozzle is left, right or none, and only on a dual-nozzle printer")
+            # Resolve the final share offer before committing the map or closing the session.
+            final = all(p["label"] in s.answers or p["label"] == pos["label"] for p in s.positions)
+            offer = not _offer_path(serial).exists() if final else None
             self._write(serial, pos["label"], addr, "user-unverified" if by_hand else "user", nozzle)
             s.answers[pos["label"]] = {"status": "by_hand" if by_hand else "confirmed",
                                        "reported_label": layout.label_for(*addr, ams.printer_model(serial)),
                                        "nozzle": nozzle, "at": _now_iso()}
-            self._next_step(s)
+            self._next_step(s, offer=offer)
             return self._state(s, self._m.wait_report(serial, lambda r: True, 0))
 
     def skip(self, serial: str, sid, position) -> dict:
@@ -190,19 +193,21 @@ class ManualMaps:
                 "file to an issue."}
 
     # ---------------------------------------------------------------- inside
-    def _close(self, s: _Session) -> None:
+    def _close(self, s: _Session, *, offer: bool | None = None) -> None:
         s.open = False
         mapping.manual_end(s.serial)
-        done = [a for a in s.answers.values() if a["status"] in ("confirmed", "by_hand")]
-        s.offer = bool(done) and not _offer_path(s.serial).exists()
+        if offer is None:
+            done = any(a["status"] in ("confirmed", "by_hand") for a in s.answers.values())
+            offer = done and not _offer_path(s.serial).exists()
+        s.offer = offer
 
-    def _next_step(self, s: _Session) -> None:
+    def _next_step(self, s: _Session, *, offer: bool | None = None) -> None:
         s.step_since, s.seen = time.time(), None
         report = self._m.wait_report(s.serial, lambda r: True, 0)
         if isinstance(report, dict):
             s.baseline = _loaded(report)[0]
         if self._step(s) is None:
-            self._close(s)
+            self._close(s, offer=offer)
 
     def _step(self, s: _Session) -> dict | None:
         return next((p for p in s.positions if p["label"] not in s.answers), None) if s.open else None
