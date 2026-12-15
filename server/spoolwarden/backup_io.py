@@ -460,10 +460,23 @@ def replace(src: Path, dst: Path) -> None:
         sync_folder_fd(dfd, dst.parent)
 
 
-def replace_folder(src: Path, dst: Path) -> None:
+def _guard_restore_folder(target: Path) -> None:
+    """Reject a sealed folder or a seal beside any store the directory swap would remove."""
+    from . import datastore_mode
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, target)
+    try:
+        if datastore_mode.find_seals([target]):
+            raise datastore_mode.DatastoreRefused("sealed_source")
+    except OSError:
+        raise datastore_mode.DatastoreRefused("record_unreadable") from None
+
+
+def replace_folder(src: Path, dst: Path, *, guard_source: bool = False) -> None:
     """A root folder's swap (`.fk-restore-new` / `.fk-restore-old` beside it, in root's /var/lib or /etc): renamed
-    within the parent's descriptor."""
+    within the parent's descriptor. Check the live root again at removal, never block rollback."""
     src, dst = Path(src), Path(dst)
+    if guard_source:
+        _guard_restore_folder(src)
     if not safe_fs.supported():
         os.replace(src, dst)
         return
@@ -647,6 +660,8 @@ def tar_writer(fh) -> tarfile.TarFile:
 
 def sqlite_ro(path: Path) -> sqlite3.Connection:
     """SQLite's read-only connection by name: the caller checks it holds the descriptor-pinned file open (fds_on)."""
+    from . import datastore_mode
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, path, backend="sqlite")
     with _marked():
         return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
 
@@ -975,10 +990,12 @@ def enterprise_restore(dump_path: Path, *, check_only: bool = False):
     return pg_restore.run(dump_path)
 
 
-def enterprise_restore_next_step() -> str:
+def enterprise_restore_next_step(error: Exception | None = None) -> str:
     """What to do after the zip restore's Enterprise database restore failed: finish or abandon it when it left a
     marker, else (it stopped before changing the database) restore the database again from a dump."""
     from .enterprise.store import conninfo, restore as pg_restore
+    if isinstance(error, pg_restore.DestinationRefused):
+        return "The backup files are in place. The Enterprise database was not changed."
     if conninfo.read_restore_pending_file() is not None or pg_restore.restore_pending_row() is True:
         return ("The Enterprise database stays closed until the restore is finished or abandoned, which only root can "
                 "do on the Hub itself (not from this page): sudo spoolwarden enterprise db restore --resume "
@@ -989,18 +1006,61 @@ def enterprise_restore_next_step() -> str:
             "leave no administrator who can sign in)")
 
 
-def enterprise_restore_unfinished(module_on: bool, has_dump: bool = False) -> str:
+def _restore_credentials_at_risk(roots: tuple[Path, ...]) -> bool:
+    """Only enterprise/db and its immediate regular files are excluded and carried by the swap.
+    Check both the configured name and its target: a link inside a swapped tree can itself be replaced."""
+    from .enterprise.store import conninfo
+    live = conninfo.load_config()
+    kept = conninfo.credentials_dir_path()
+    locations = [*roots, *(root.resolve() for root in roots)]
+
+    def replaced(path: Path) -> bool:
+        if not path.is_absolute() or ".." in path.parts:
+            return True
+        return any(name.is_relative_to(root) for name in (path, path.resolve()) for root in locations)
+
+    for name in (live.credentials_dir, live.raw.get("cred_dir"), os.environ.get("CREDENTIALS_DIRECTORY")):
+        if not name:
+            continue
+        folder = Path(name.strip())
+        if folder != kept and replaced(folder):
+            return True
+        for role in conninfo.LOGIN_ROLE_KEYS:
+            for ext in ("key", "crt", "pass"):
+                credential = folder / f"{role}.{ext}"
+                if credential.is_symlink() and replaced(credential):
+                    return True
+    if live.sslrootcert and live.sslrootcert != "system":
+        cert = Path(live.sslrootcert)
+        if replaced(cert) and (cert.parent != kept or not is_file(cert)):
+            return True
+    return False
+
+
+def enterprise_restore_unfinished(module_on: bool, has_dump: bool = False, *,
+                                  archive_database_xml: bytes | None = None,
+                                  swapped_roots: tuple[Path, ...] = ()) -> str:
     """Why a zip restore waits for an unfinished Enterprise database restore ('' when there is none): swapping etc/
     would drop its marker, and a new restore would then measure never-wider against half-restored data. The marker
-    file is read whatever the modules (an unreadable path counts as present); the database row only with the module
-    on and database.xml present (nothing else opens the store). A backup with a dump (`has_dump`) is refused when the
-    row cannot be read: its database step could not run either, after the files were swapped."""
+    file is read whatever the modules (an unreadable path counts as present). A live database.xml establishes
+    installation even when Enterprise is disabled. A backup with a dump (`has_dump`) is refused when the
+    row cannot be read: its database step could not run either, after the files were swapped. Check the destination
+    separately even without a dump: replacing Hub files must not separate a database from its cutover record."""
     from .enterprise.store import conninfo
     if conninfo.read_restore_pending_file() is not None:
         return ("an Enterprise database restore has not finished: sudo spoolwarden enterprise db restore --resume "
                 "(or --abandon)")
-    if not module_on or not is_file(conninfo.database_xml_path()):
-        return ""
+    for target in swapped_roots:
+        _guard_restore_folder(target)
+    live_xml = conninfo.database_xml_path()
+    if not is_file(live_xml):
+        if lstat(live_xml) is None and archive_database_xml is None and not (module_on and has_dump):
+            return ""
+        return ("the Enterprise database destination cannot be verified; set up the live Enterprise database "
+                "on this Hub before restoring")
+    if swapped_roots and _restore_credentials_at_risk(swapped_roots):
+        return ("the restore would replace live database credentials or TLS settings; move them outside the "
+                "restored folders or into this Hub's enterprise/db directory before restoring")
     from .enterprise.store import restore as pg_restore
     row = pg_restore.restore_pending_row()
     if row is True:
@@ -1009,7 +1069,7 @@ def enterprise_restore_unfinished(module_on: bool, has_dump: bool = False) -> st
     if row is None and has_dump:
         return ("the Enterprise database cannot be read, so this backup's database cannot be restored now; "
                 "restore when the database answers again")
-    return ""
+    return pg_restore.destination_refusal(archive_database_xml)
 
 @contextlib.contextmanager
 def inventory_snapshot(archive_path: Path):

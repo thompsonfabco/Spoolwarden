@@ -448,7 +448,7 @@ def _cmd_db_restore(
         question = "Resume the interrupted Enterprise database restore?"
         doing = "resuming the Enterprise database restore"
     elif disaster:
-        output.out("Disaster mode does not read the live database. It skips:")
+        output.out("Disaster mode still requires a readable destination for the cutover check. It skips:")
         output.out("  the never-wider rules: accounts, credentials, service accounts, roles and policy come back as "
                    "the backup has them")
         output.out("  the pre-restore dump: there is no way back to the database as it is now")

@@ -835,6 +835,7 @@ def init_empty(database: Path, meta: Path) -> None:
 
 
 def _check_store(path):
+    datastore_mode.guard_store("I01", path)
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
         try:
             verify_snapshot(db)

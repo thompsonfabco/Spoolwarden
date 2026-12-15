@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import ssl
 
-from ... import config, inventory_identity, output
+from ... import config, datastore_mode, inventory_identity, output
 from ...backup.policy import native_db
 from ...cli import context
 from ...enterprise.store import StoreError, admin_ops
@@ -32,6 +32,8 @@ def verify(cfg, snapshot_file, fingerprint=None):
     backend = cfg.get("inventory_backend", "spoolman")
     if backend not in {"spoolman", "native"}:
         raise ValueError("This production writer has no inventory conformance record.")
+    if backend == "native":
+        datastore_mode.guard_store("I01", native_db())
     origin = inventory_identity.authority_id(cfg)
     with Path(snapshot_file).open("rb") as stream:
         capture = json.load(stream)
@@ -39,7 +41,9 @@ def verify(cfg, snapshot_file, fingerprint=None):
             isinstance(rows, list) and all(isinstance(row, dict) for row in rows) for rows in capture.values()):
         raise ValueError("Use a released quiesced inventory capture.")
     if backend == "native":
-        uri = native_db().resolve().as_uri() + "?mode=ro"
+        database = native_db()
+        datastore_mode.guard_store("I01", database)
+        uri = database.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as db:
             verify_import(db, **capture)
             staged = NativeInventory(db)
@@ -52,7 +56,8 @@ def verify(cfg, snapshot_file, fingerprint=None):
     if backend=="native":
         from ...native_inventory_service import _store_identity
         proof=client.get("info?writer_authority=true")
-        if proof!={"store":_store_identity(native_db()),"writer_cas":[fingerprint]}:
+        datastore_mode.guard_store("I01", database)
+        if proof!={"store":_store_identity(database),"writer_cas":[fingerprint]}:
             raise ValueError("The selected service does not attest the reviewed database and running remote writer CA.")
     spools = port.list_spools(archived=True)
     if any(inventory_identity.observation(s).get("inventory_authority") != origin for s in spools):
@@ -126,12 +131,19 @@ def command(args):
             fingerprint=hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
         elif args.accept_all_spool_ca or args.client_ca or args.custody_reference:
             raise ValueError("Dedicated-CA options apply to native remote writers.")
+        if fingerprint:
+            datastore_mode.guard_store("I01", native_db())
         lease = work_admission.lease(work_admission.inventory_lock(native_db()), exclusive=True) if fingerprint else nullcontext()
         with lease:
             backend, origin, digest = verify(cfg,args.snapshot,fingerprint)
             with admin_ops.open_owner_connection() as conn, conn.transaction(), conn.cursor() as cur:
+                if backend == "native":
+                    datastore_mode.guard_store("I01", native_db())
                 generation = activate(cur,args.expected_generation,backend,origin,digest,fingerprint,custody)
     except (OSError, ValueError, KeyError, sqlite3.Error, StoreError, InventoryError, work_admission.WorkBusy) as exc:
+        refused = datastore_mode.refusal_from(exc)
+        if refused is not None:
+            raise refused from exc
         output.error(str(exc) if isinstance(exc, ValueError) else "Inventory authority could not be verified.")
         return 1
     print(json.dumps({"backend":backend,"generation":generation,"verified":True}))

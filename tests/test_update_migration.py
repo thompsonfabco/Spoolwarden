@@ -1180,7 +1180,12 @@ def test_steps_after_the_install_check_again_then_run_apply_then_clear_the_state
 def server_env(tmp_path, monkeypatch):
     """The server package against throwaway folders, with NI-5's importer interfaces replaced by fakes."""
     um = pytest.importorskip("spoolwarden.update_migration", reason="the server package needs its dependencies here")
-    from spoolwarden import config, inventory_migration, updates, work_admission
+    from spoolwarden import config, datastore_mode as dm, inventory_migration, updates, work_admission
+    # The root suite does not inherit the server suite's temporary HOME authority.
+    record = tmp_path / dm.RECORD_NAME
+    record.write_bytes(dm.render(dm.Record(mode=dm.HOME, changed_at="2026-01-01T00:00:00Z", release="test")))
+    monkeypatch.setattr(dm, "record_path", lambda: record)
+    dm.forget_cache()
     for n in ("etc", "state", "bk", "opt"):
         (tmp_path / n).mkdir()
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))

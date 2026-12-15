@@ -620,6 +620,8 @@ def test_exclusions_enterprise_db_and_restore_pending(kit_env, tmp_path):
     assert (ent_dir / "restore-pending.xml").is_file() and "has not finished" in said[-1]
     (ent_dir / "restore-pending.xml").unlink()
 
+    # The placeholder above tests archive inclusion, not a configured live database.
+    (ent_dir / "database.xml").unlink()
     # Restore carries host's enterprise/db/* across folder swap.
     assert backup.restore(z, yes=True, run=lambda _cmd: 0) == 0
     assert (db_dir / "service_r.key").read_bytes() == b"SECRET-KEY\n"
