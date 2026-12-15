@@ -48,7 +48,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import __version__, config, demo, event_sink, release, safe_fs
+from . import __version__, config, datastore_mode, demo, event_sink, release, safe_fs
 from .pairing import _write_atomic, give_to_state_owner, make_state_dir, open_lock
 
 try:
@@ -297,9 +297,11 @@ _lock = threading.Lock()
 
 
 @contextmanager
-def _locked():
+def _locked(check):
     """Serialize library state changes between threads and with the CLI in another process."""
+    check()
     with _lock:
+        check()
         if fcntl is None:
             yield
             return
@@ -308,6 +310,7 @@ def _locked():
         with open_lock(lock) as fh:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             try:
+                check()
                 yield
             finally:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
@@ -321,6 +324,62 @@ def _local_dir() -> Path:
     return demo.where(config.paths().state / "library-local", "library-local")
 
 
+def _control(name: str) -> Path:
+    """The control folder and each canonical XML file can be sealed independently."""
+    root = _dir()
+    datastore_mode.guard_store("C09", root)
+    path = root / name
+    datastore_mode.guard_store("C09", path.with_suffix(".xml"))
+    return path
+
+
+def _versions() -> Path:
+    root = _dir() / "versions"
+    datastore_mode.guard_store("C10", root)
+    datastore_mode.guard_store("C09", root.parent)
+    return root
+
+
+def guard_release() -> None:
+    """Check every participant before taking the lock or changing the version pointers."""
+    for name in ("current.json", "previous.json", "rolled_back.json", "last_check.json"):
+        _control(name)
+    _versions()
+
+
+def _guard_change_event() -> None:
+    """Check the selected store before changing a catalog that reports catalog.changed."""
+    from . import events
+
+    sink = event_sink.sink()
+    if not isinstance(sink, event_sink.StoreSink):
+        return
+    try:
+        store = sink.store
+    except events.EventError:
+        return  # StoreSink handles an unknown destination through the existing audit spool.
+    if isinstance(store, events.EventStore):
+        datastore_mode.guard_store("O01", store.root)
+    elif isinstance(store, events.PgEventStore):
+        datastore_mode.guard_store("O01", backend="postgresql")
+
+
+def _guard_release_change() -> None:
+    guard_release()
+    _guard_change_event()
+
+
+def _guard_local(path: Path | None = None) -> None:
+    datastore_mode.guard_store("C11", _local_dir())
+    if path is not None:
+        datastore_mode.guard_store("C11", path.with_suffix(".xml"))
+
+
+def _guard_local_change(path: Path) -> None:
+    _guard_local(path)
+    _guard_change_event()
+
+
 def _read_json(path: Path):
     try:
         return json.loads(safe_fs.read_bytes(path).decode("utf-8"))      # as root (apply) never through a link
@@ -332,18 +391,18 @@ def _read_state(name: str):
     """library/<name> (current.json, previous.json, last_check.json, rolled_back.json) as its XML form; a file that
     only exists as JSON is read and moved to XML."""
     from .profiles import statexml   # not at the top: the release builder imports this module without defusedxml
-    return statexml.read(_dir() / name, keep_version=True)
+    return statexml.read(_control(name), keep_version=True)
 
 
 def _write_state(name: str, obj: dict) -> None:
     from .profiles import statexml   # not at the top: the release builder imports this module without defusedxml
     # one release: v0.6.2 reads these as JSON after `update --rollback` (the pointer, the hold), as it wrote them
-    statexml.write(_dir() / name, obj, old_format={"indent": 2})
+    statexml.write(_control(name), obj, old_format={"indent": 2})
 
 
 def _drop_state(name: str) -> None:
     from .profiles import statexml   # not at the top: the release builder imports this module without defusedxml
-    statexml.unlink(_dir() / name)
+    statexml.unlink(_control(name))
 
 
 def _pointer(name: str) -> dict | None:
@@ -351,7 +410,7 @@ def _pointer(name: str) -> dict | None:
     p = _read_state(name)
     if not (isinstance(p, dict) and isinstance(p.get("dir"), str) and VERSION_DIR.fullmatch(p["dir"])):
         return None
-    index = _dir() / "versions" / p["dir"] / "index.json"
+    index = _versions() / p["dir"] / "index.json"
     try:
         found = safe_fs.is_file(index)
     except safe_fs.Refused:
@@ -416,6 +475,8 @@ class Library:
         path = row.get("path")
         if not isinstance(path, str):
             return None
+        if self.source == "updated":
+            _versions()
         if path not in self._cache:
             e = _read_json(self.root / path) if ROW_PATH.fullmatch(path) else None
             self._cache[path] = e if isinstance(e, dict) else None
@@ -496,6 +557,7 @@ class Library:
 
 def _local_files(root: Path) -> list[Path]:
     """The owner's entries as `<vslug>/<pslug>.json` paths, one per pair whichever form is on disk (XML wins)."""
+    _guard_local()
     names = {p.with_suffix(".json") for p in root.glob("*/*.xml")} | set(root.glob("*/*.json"))
     return sorted(names)
 
@@ -504,6 +566,7 @@ def _local_damaged(xp: Path) -> bool:
     """The XML form of an owner's entry exists and cannot be read."""
     from .profiles import statexml   # not at the top: the release builder imports this module without defusedxml
     try:
+        _guard_local(xp)
         statexml.loads(safe_fs.read_bytes(xp), "entry")
     except FileNotFoundError:
         return False
@@ -519,11 +582,13 @@ def _read_local(path: Path):
     that cannot be read is noted (`statexml.problems()`) and never overwritten: the JSON form beside it is used, or the
     entry is skipped."""
     from .profiles import statexml   # not at the top: the release builder imports this module without defusedxml
+    _guard_local(path)
     return statexml.read(path, tag="entry")
 
 
 def _load_local() -> list[dict]:
     out = []
+    _guard_local()
     root = _local_dir()
     if not root.is_dir():
         return out
@@ -551,7 +616,7 @@ def _bundled() -> tuple[Path, dict]:
 def _current() -> tuple[Path, dict, str]:
     p = _pointer("current.json")
     if p is not None:
-        root = _dir() / "versions" / p["dir"]
+        root = _versions() / p["dir"]
         idx = _read_json(root / "index.json")
         if isinstance(idx, dict) and isinstance(idx.get("library_version"), int):
             return root, idx, "updated"
@@ -573,8 +638,14 @@ def _load_key() -> tuple:
     """What load() reads, as the files stand: the pointer, the packaged index and each local entry (path, mtime,
     size, inode). A downloaded version is a folder that is never changed once it is in place, so the pointer is
     enough for it; an update, rollback, add or removal moves one of these."""
+    _control("current.json")
+    _versions()
+    _guard_local()
     local = _local_dir()
     files = [f for p in _local_files(local) for f in (p.with_suffix(".xml"), p)] if local.is_dir() else []
+    for path in files:
+        if path.suffix == ".xml":
+            _guard_local(path)
     return (str(_dir()), str(BUNDLED), _stat_key(_dir() / "current.xml"),
             _stat_key(_dir() / "current.json"), _stat_key(BUNDLED / "index.json"),
             tuple((str(f), _stat_key(f)) for f in files))
@@ -620,7 +691,7 @@ def add_local(data: bytes) -> tuple[dict, str]:
     entry = canonical(entry)
     from .profiles import statexml   # lazily, see _read_state
     path = _local_dir() / rel_path(entry).removeprefix("library/")
-    with _locked():
+    with _locked(lambda: _guard_local_change(path)):
         # a damaged XML is kept aside as <name>.xml.unreadable; v0.6.2 reads the owner's entries as JSON (the helper's shape)
         statexml.write(path, entry, tag="entry")
     lid = line_id(entry["vendor"], entry["product"])
@@ -776,15 +847,18 @@ def remove_local(entry_id: str) -> bool:
     path = _local_dir() / vslug / f"{pslug}.json"
     from .profiles import statexml   # lazily, see _read_state
     xp = path.with_suffix(".xml")
-    with _locked():
+    with _locked(lambda: _guard_local_change(path)):
         e = _read_local(path)
         damaged = _local_damaged(xp)
         if not (isinstance(e, dict) and not validate(e, local=True)) and not damaged:
             return False
         if damaged:
+            _guard_local_change(path)
             statexml.quarantine(path)             # an XML that cannot be read is kept aside, not deleted
+        _guard_local_change(path)
         statexml.unlink(path)                     # the XML, the JSON and its hash
         try:
+            _guard_local(path)
             path.parent.rmdir()
         except OSError:
             pass                      # other entries of the brand stay
@@ -799,6 +873,7 @@ def adopt(src: Path) -> int | None:
     program version bundled) as the downloaded copy, when none is installed. Every entry is checked like a
     download. Returns the library version adopted, or None when a copy is already installed or `src` has none.
     Raises LibraryError when `src` is damaged; nothing is installed then."""
+    guard_release()
     if _pointer("current.json") is not None:
         return None
     raw_idx = _read_json(Path(src) / "index.json")
@@ -822,25 +897,30 @@ def adopt(src: Path) -> int | None:
     except (_Abort, OSError, ValueError) as e:
         raise LibraryError(f"cannot adopt the old library: {e}") from None
     now = time.time()
-    with _locked():
+    with _locked(guard_release):
         if _pointer("current.json") is not None:
             return None
-        make_state_dir(_dir() / "versions")
+        make_state_dir(_versions())
         name = _new_dir_name(idx["library_version"], now)
-        tmp = _dir() / "versions" / (name + ".tmp")
+        tmp = _versions() / (name + ".tmp")
         try:
             make_state_dir(tmp)
             for path, data in files.items():
                 dest = tmp / path
+                _versions()
                 make_state_dir(dest.parent)
+                _versions()
                 dest.write_bytes(data)
                 give_to_state_owner(dest)
+            guard_release()
             (tmp / "index.json").write_bytes(raw)
             give_to_state_owner(tmp / "index.json")
-            os.replace(tmp, _dir() / "versions" / name)
+            guard_release()
+            os.replace(tmp, _versions() / name)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
+        guard_release()
         _write_state("current.json", {"dir": name, "version": idx["library_version"], "at": now})
     return idx["library_version"]
 
@@ -912,15 +992,22 @@ def _auth_headers(url: str) -> dict:
     return out
 
 
+def _token_path() -> Path:
+    path = config.paths().etc / TOKEN_FILE
+    datastore_mode.guard_store("S26", path)
+    return path
+
+
 def write_token(token: str) -> Path:
     """Store the GitHub token (root; the setup page's helper), root:filament-kit 640 like the Anthropic key, so the
     library update (the service user) can send it. ValueError for one with spaces or control characters."""
     token = (token or "").strip()
     if not token or not token.isprintable() or " " in token or len(token) > 400:
         raise ValueError("a GitHub token is one word of printable characters")
-    dest = config.paths().etc / TOKEN_FILE
+    dest = _token_path()
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".tmp")
+    _token_path()
     try:
         if os.name == "nt":
             tmp.write_bytes((token + "\n").encode())
@@ -936,6 +1023,7 @@ def write_token(token: str) -> Path:
                     shutil.chown(tmp, user="root", group="filament-kit")
                 except (LookupError, OSError):
                     pass
+        _token_path()
         os.replace(tmp, dest)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -945,7 +1033,7 @@ def write_token(token: str) -> Path:
 
 def remove_token() -> bool:
     try:
-        (config.paths().etc / TOKEN_FILE).unlink()
+        _token_path().unlink()
         return True
     except FileNotFoundError:
         return False
@@ -954,7 +1042,7 @@ def remove_token() -> bool:
 def _token() -> str | None:
     """The optional GitHub token (/etc/filament-kit/github_token), only ever sent as a request header."""
     try:
-        t = (config.paths().etc / TOKEN_FILE).read_text(encoding="utf-8").strip()
+        t = _token_path().read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
         return None
     return t if t and t.isprintable() and " " not in t else None
@@ -1206,7 +1294,7 @@ def _record_check(now: float, error: str | None) -> None:
 
 def _new_dir_name(version: int, now: float) -> str:
     base = f"{version}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(now))}"
-    versions = _dir() / "versions"
+    versions = _versions()
     name, n = base, 0
     while (versions / name).exists() or (versions / (name + ".tmp")).exists():
         n += 1
@@ -1215,11 +1303,12 @@ def _new_dir_name(version: int, now: float) -> str:
 
 
 def _prune(keep: set[str]) -> None:
-    versions = _dir() / "versions"
+    versions = _versions()
     if not versions.is_dir():
         return
     for d in versions.iterdir():
         if d.name not in keep:
+            _versions()
             shutil.rmtree(d, ignore_errors=True)
 
 
@@ -1263,7 +1352,9 @@ def _stage_library_entries(
         fetch.remaining()
         path, sha = r["path"], r["sha256"]
         src = cur_root / path
+        _versions()
         if cur_rows.get(path) == sha and _file_sha(src) == sha:
+            _versions()
             data = src.read_bytes()
         elif archive is not None:
             data = archive.get(path)
@@ -1296,7 +1387,9 @@ def _stage_library_entries(
             raise _Abort(f"{path}: the entry belongs at {rel_path(entry)}")
         kept.append({**r, "sha256": sha})
         dest = tmp / path
+        _versions()
         make_state_dir(dest.parent)
+        _versions()
         dest.write_bytes(data)
         give_to_state_owner(dest)
     return kept, dropped, fields_gone, downloaded
@@ -1318,16 +1411,20 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
     except demo.NotInDemo as e:
         raise LibraryError(str(e)) from None
     now = time.time() if now is None else now
-    with _locked():
+    _guard_release_change()
+    if release._host_ok_for_token(base):
+        _token_path()
+    with _locked(_guard_release_change):
         cur_root, cur_idx, _ = _current()
         cur_version = cur_idx["library_version"]
         cur_rows = {r.get("path"): r.get("sha256") for r in cur_idx.get("entries", []) if isinstance(r, dict)}
-        make_state_dir(_dir() / "versions")
+        make_state_dir(_versions())
         tmp = None
         downloaded = 0
         fetch = _Fetcher(opener or _safe_opener(), cur_version)
         try:
             raw, archive, table, note = _fetch_library_index(fetch, base, step)
+            _guard_release_change()
             idx, rows = _parse_index(raw, cur_version)
             new_rows = {r["path"]: r["sha256"] for r in rows}
             held = rolled_back_from()
@@ -1340,8 +1437,9 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
                 return UpdateResult(False, cur_version, 0, None, note=note)
             signed = archive is not None and table is not None
             step("Putting it in place")
+            _guard_release_change()
             name = _new_dir_name(idx["library_version"], now)
-            tmp = _dir() / "versions" / (name + ".tmp")
+            tmp = _versions() / (name + ".tmp")
             make_state_dir(tmp)
             kept, dropped, fields_gone, downloaded = _stage_library_entries(
                 rows, tmp, cur_root=cur_root, cur_rows=cur_rows,
@@ -1354,10 +1452,13 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
             if skipped:
                 raw = json.dumps({**idx, "entries": kept, "signed_rows": new_rows, "read_by": __version__,
                                   "skipped": skipped}, indent=2).encode("utf-8")
+            _guard_release_change()
             (tmp / "index.json").write_bytes(raw)
             give_to_state_owner(tmp / "index.json")
-            os.replace(tmp, _dir() / "versions" / name)
+            _guard_release_change()
+            os.replace(tmp, _versions() / name)
             tmp = None
+            _guard_release_change()
             old = _read_state("current.json") if _pointer("current.json") else None
             if old is not None:
                 _write_state("previous.json", old)
@@ -1373,12 +1474,15 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
         except Exception as e:  # noqa: BLE001 - every failure must clean up and be recorded, never half-swap
             if tmp is not None:
                 shutil.rmtree(tmp, ignore_errors=True)
+            if isinstance(e, datastore_mode.DatastoreRefused):
+                raise
             if isinstance(e, _Abort):
                 error = str(e)
             elif isinstance(e, OSError):
                 error = f"cannot write the library ({type(e).__name__})"
             else:
                 error = f"update failed unexpectedly ({type(e).__name__})"
+            _guard_release_change()
             _record_check(now, error)
             return UpdateResult(False, cur_version, downloaded, error, getattr(e, "http_status", None))
 
@@ -1387,11 +1491,12 @@ def rollback() -> int:
     """Go back to the version before the last update (none if there was no earlier one); returns it.
     The two are swapped, so a second rollback goes forward again. Going back to an older version records the one
     left (`rolled_back_from`), so a scheduled update does not bring it straight back; going forward clears that."""
-    with _locked():
+    with _locked(_guard_release_change):
         cur = _pointer("current.json")
         prev = _pointer("previous.json")
         if cur is None and prev is None:
             raise LibraryError("there is no previous library version to roll back to")
+        _guard_release_change()
         if prev is not None:
             _write_state("current.json", prev)
         else:
