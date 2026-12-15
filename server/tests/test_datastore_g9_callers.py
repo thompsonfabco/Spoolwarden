@@ -344,3 +344,110 @@ def test_wait_healthy_returns_refusal_without_sleep(local_settings, monkeypatch)
     monkeypatch.setattr(local_reader, "health", lambda cfg: refused)
     result = local_intake_install.wait_healthy(local_settings, seconds=30, sleep=lambda _: pytest.fail("retry"))
     _safe_error(result)
+
+
+def test_retry_does_not_record_reader_outage_for_refused_store(local_settings, monkeypatch):
+    from spoolwarden import intake_history, local_reader, reader_corrections, share_queue
+
+    monkeypatch.setattr(intake_history, "_load", lambda rid: {})
+    monkeypatch.setattr(intake_history, "_photos", lambda folder: ["photo"])
+    monkeypatch.setattr(share_queue, "want", lambda cfg: True)
+    monkeypatch.setattr(share_queue, "_wanted", lambda record: {"entry": {}})
+    monkeypatch.setattr(share_queue, "_fail", lambda *args: pytest.fail("recorded an outage"))
+    refused = dm.refusal_fields(dm.DatastoreRefused("sealed_source", "/private/reader-secret"))
+    monkeypatch.setattr(local_reader, "health", lambda cfg: {
+        "ok": False, "capabilities": {"known_from": "none"}, **refused,
+    })
+    with pytest.raises(dm.DatastoreRefused) as exc:
+        reader_corrections.retry("abcdef123456")
+    assert exc.value.reason == "sealed_source"
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_setup_reader_refusal_without_local_install(env, monkeypatch, saved):
+    from test_setup_page import Helper, client, make, post
+    from spoolwarden import local_intake_install, local_reader
+
+    cfg = config.load()
+    cfg["modules"]["local_intake"] = True
+    cfg.setdefault("local_intake", {})["url"] = "https://reader.local:7915"
+    config.save(cfg)
+    page = client(make(env, Helper()))
+    monkeypatch.setattr(local_intake_install, "installed", lambda: None)
+    monkeypatch.setattr(local_reader, "_request", lambda *a, **k: pytest.fail("contacted the reader"))
+    _refuse(monkeypatch, "S09")
+    if saved:
+        result = page.get("/setup/api/settings/local-intake")
+    else:
+        result = post(page, "settings/local-intake/test", {"url": "https://reader.local:7915", "tier": "auto"})
+    assert result.status_code == 503
+    _safe_error(result.json())
+
+
+@pytest.mark.parametrize("menu_mode", [False, True])
+def test_share_partial_deletion_reports_count_and_keeps_setting(local_settings, monkeypatch, menu_mode):
+    from contextlib import nullcontext
+    from spoolwarden import local_reader, share_corrections as sc
+    from spoolwarden.cli import cmd_intake
+
+    local_settings.setdefault("label_reader", {})["share_corrections"] = True
+    config.save(local_settings)
+    deleted, replies, errors = [], [], []
+
+    def delete(cfg, eid):
+        if eid == "b":
+            raise dm.DatastoreRefused("sealed_source", "/private/reader-secret")
+        deleted.append(eid)
+
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(output, "emit", replies.append)
+    monkeypatch.setattr(sc, "state", lambda cfg: {"count": 3})
+    monkeypatch.setattr(sc, "apply", lambda *a, **k: pytest.fail("applied after refusal"))
+    monkeypatch.setattr(local_reader, "feedback_list", lambda cfg: {"entries": [{"id": key} for key in "abc"]})
+    monkeypatch.setattr(local_reader, "feedback_delete", delete)
+    if menu_mode:
+        menu = config_menu._ConfigMenu(config.load(), SimpleNamespace(error=errors.append, suspended=nullcontext))
+        menu.staged["share_corrections"] = False
+        menu._delete_waiting = True
+        menu.save()
+        assert menu.rc == output.FAILED and menu.staged["share_corrections"] is False
+        message = " ".join(errors)
+        assert "1 of 3 waiting corrections were deleted" in message
+        assert "sealed_source" in message and "reader-secret" not in message
+    else:
+        assert cmd_intake.cmd_local_intake_share("off", delete_waiting=True) == output.FAILED
+        result = replies[-1]
+        _safe_error(result)
+        assert result["deleted"] == 1 and result["waiting"] == 2 and result["changed"] is False
+    assert deleted == ["a"]
+    assert sc.saved(config.load())
+
+
+def test_setup_partial_deletion_preserves_progress_on_refusal(env, monkeypatch):
+    from test_setup_page import Helper, client, make, post
+    from spoolwarden import local_reader, share_corrections as sc
+
+    cfg = config.load()
+    cfg["modules"]["local_intake"] = True
+    cfg.setdefault("label_reader", {})["share_corrections"] = True
+    config.save(cfg)
+    deleted = []
+
+    def delete(cfg, eid):
+        if eid == "b":
+            raise dm.DatastoreRefused("sealed_source", "/private/reader-secret")
+        deleted.append(eid)
+
+    monkeypatch.setattr(local_reader, "feedback_list", lambda cfg: {"entries": [{"id": key} for key in "abc"]})
+    monkeypatch.setattr(local_reader, "feedback_delete", delete)
+    page = client(make(env, Helper()))
+    result = post(page, "settings/general", {"values": {sc.KEY: False}, "delete_waiting": True})
+    assert result.status_code == 503
+    assert result.headers["cache-control"] == "no-store"
+    body = result.json()
+    _safe_error(body)
+    assert body["deleted"] == 1 and body["waiting"] == 2 and body["changed"] is False
+    for key in ("message", "error"):
+        assert "1 of 3 waiting corrections were deleted" in body[key]
+        assert "setting was not changed" in body[key]
+    assert deleted == ["a"] and sc.saved(config.load())

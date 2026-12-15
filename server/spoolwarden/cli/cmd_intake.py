@@ -235,6 +235,11 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
         if delete_waiting and not want and sc.saved(cfg):
             try:
                 deleted = sc.delete_waiting(cfg)
+            except sc.DeleteRefused as exc:
+                fields = datastore_mode.refusal_fields(exc)
+                return failed(f"{exc.progress()} The setting was not changed. "
+                              f"{fields['message']} ({exc.reason}). {exc.action}",
+                              changed=False, deleted=exc.done, waiting=exc.total - exc.done, fix=exc.action, **fields)
             except sc.DeleteFailed as e:
                 return failed(f"{e}. The setting was NOT changed: run it again to delete the rest.", deleted=e.done, waiting=e.total - e.done)
             except local_reader.LocalReaderError as e:

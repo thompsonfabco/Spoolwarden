@@ -69,6 +69,7 @@ class _ConfigSaveMixin:
     def _apply_share_corrections_change(self, new: dict, share_want: bool, share_delete: bool) -> None:
         from .. import local_reader, share_corrections as sc
 
+        n_del = 0
         with self.ui.suspended():
             if not share_want:
                 waiting_n = sc.state(new).get("count") or 0
@@ -86,15 +87,23 @@ class _ConfigSaveMixin:
                 sc.apply(new, say=output.out)
             except sc.AppliedButUnverified as exc:
                 fields = datastore_mode.refusal_fields(exc)
-                self.ui.error(f"The reader was set, but verification failed. {fields['message']} ({exc.reason}). {exc.action}")
+                progress = f"{n_del} waiting corrections were deleted. " if n_del else ""
+                self.ui.error(f"{progress}The reader was set, but verification failed. "
+                              f"{fields['message']} ({exc.reason}). {exc.action}")
                 self.rc = self.rc or output.FAILED
+            except datastore_mode.DatastoreRefused as exc:
+                if n_del:
+                    raise sc.DeleteRefused(exc, n_del, n_del) from exc
+                raise
             except sc.ShareError as e:
                 self.ui.error(str(e))
 
     def _secret_refused(self, exc: datastore_mode.DatastoreRefused, done: list[str]) -> None:
+        from .. import share_corrections as sc
         fields = datastore_mode.refusal_fields(exc)
+        progress = exc.progress() + " " if isinstance(exc, sc.DeleteRefused) else ""
         kept = f" Already written: {', '.join(_ITEMS[i].label for i in done)}." if done else ""
-        self.ui.error(f"{fields['message']} ({exc.reason}). {exc.action}{kept} Your changes are still here.")
+        self.ui.error(f"{progress}{fields['message']} ({exc.reason}). {exc.action}{kept} Your changes are still here.")
         self.rc = self.rc or output.FAILED
 
     def save(self) -> None:

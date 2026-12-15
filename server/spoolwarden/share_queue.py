@@ -207,7 +207,9 @@ def _sync(rid: str, cfg: dict) -> dict:
     if not wanted and not st["entries"] and not st["failed"] and not lookup:
         return state(rid)
     if wanted or lookup:
+        from . import share_corrections
         h = local_reader.health(cfg)
+        share_corrections.check_health_refusal(h)
         caps = h["capabilities"]
         if not caps.get("feedback"):
             if lookup:

@@ -36,6 +36,19 @@ class AppliedButUnverified(datastore_mode.DatastoreRefused):
     """The reader was set before the datastore refused the verification request."""
 
 
+class DeleteRefused(datastore_mode.DatastoreRefused):
+    """Carry the number already deleted across a datastore refusal."""
+
+    def __init__(self, exc: datastore_mode.DatastoreRefused, done: int, total: int):
+        super().__init__(exc.reason, mode=exc.mode, action=exc.action)
+        self.done = done      # Confirmed deletions that cannot be rolled back.
+        self.total = total    # Entries selected before deletion began.
+
+    def progress(self) -> str:
+        count = str(self.done) if self.done == self.total else f"{self.done} of {self.total}"
+        return f"{count} waiting corrections were deleted."
+
+
 class DeleteFailed(ShareError):
     """Deleting the waiting corrections stopped part-way: `done` of `total` are gone, the rest are still waiting."""
 
@@ -90,13 +103,16 @@ def state(cfg: dict, h: dict | None = None) -> dict:
          "reason": None | "off" | "not_installed" | "too_old" | "no_answer"}
     `reason` is why the switch is disabled (the page words it); `differs`: the reader is set differently from the
     Hub. `h` is a health answer already in hand."""
+    if h is not None:
+        check_health_refusal(h)
     out = {"saved": saved(cfg), "actual": None, "differs": False, "count": None, "reason": None}
     if "local_intake" not in modules.enabled(cfg):
         return {**out, "reason": "off"}
     if lii.installed() is None:
         return {**out, "reason": "not_installed"}
-    h = h if h is not None else local_reader.health(cfg)
-    check_health_refusal(h)
+    if h is None:
+        h = local_reader.health(cfg)
+        check_health_refusal(h)
     caps = h.get("capabilities") or {}
     if not h.get("ok") and caps.get("known_from", "none") == "none":
         return {**out, "reason": "no_answer"}
@@ -117,6 +133,8 @@ def delete_waiting(cfg: dict) -> int:
     for e in entries:
         try:
             local_reader.feedback_delete(cfg, str(e["id"]))
+        except datastore_mode.DatastoreRefused as exc:
+            raise DeleteRefused(exc, done, len(entries)) from exc
         except local_reader.LocalReaderError as err:
             raise DeleteFailed(done, len(entries), str(err)) from None
         done += 1
