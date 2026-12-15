@@ -353,10 +353,20 @@ def _datastore_home_record(request, tmp_path_factory):
         mp.setattr(dm, "record_path", lambda: path)
         mp.setenv(DATASTORE_RECORD_ENV, str(path))
         old = os.environ.get("PYTHONPATH")
-        mp.setenv("PYTHONPATH", str(DATASTORE_HARNESS) + (os.pathsep + old if old else ""))
+        hook_path = str(DATASTORE_HARNESS) + (os.pathsep + old if old else "")   # the child hook in front
+        mp.setenv("PYTHONPATH", hook_path)
         dm.forget_cache()
         yield
         dm.forget_cache()
+        # self-check (review 250 should-fix 1): a test without the mark that patched these through its own
+        # `monkeypatch` would put the harness's values back after this context restored the real ones, leaking the
+        # record into later tests of the worker. Fail loudly instead.
+        leaked = [name for name, ok in (("datastore_mode.record_path", dm.record_path() == path),
+                                        (DATASTORE_RECORD_ENV, os.environ.get(DATASTORE_RECORD_ENV) == str(path)),
+                                        ("PYTHONPATH", os.environ.get("PYTHONPATH") == hook_path)) if not ok]
+        if leaked:
+            pytest.fail("this test patched the datastore harness's own values without the datastore_record mark: "
+                        + ", ".join(leaked), pytrace=False)
 
 
 @pytest.fixture(autouse=True)

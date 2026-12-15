@@ -86,6 +86,29 @@ def test_the_worker_logs_a_refusal_once_with_its_reason(rec, monkeypatch, caplog
     assert len(lines) == 1 and dm.REASONS["cutover_row"] in lines[0] and dm.ACTIONS["cutover_row"] in lines[0]
 
 
+
+@posix_only
+def test_the_worker_says_resumed_and_logs_the_same_reason_again_later(rec, monkeypatch, caplog):
+    rec(dm.HOME)
+    script = ["refuse", "refuse", "empty", "refuse"]      # refused, fixed with an empty queue, refused again
+    done = []
+
+    def step():
+        what = script.pop(0) if script else "refuse"   # then refused for good: no fourth line
+        done.append(what)
+        if what == "refuse":
+            raise dm.DatastoreRefused("cutover_row", mode=dm.RECOVERY_REQUIRED)
+        return False
+    monkeypatch.setattr(webhooks, "pump_one", step)
+    real_wait = threading.Event.wait
+    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: real_wait(self, min(t or 0.001, 0.001)))
+    with caplog.at_level(logging.WARNING, logger="spoolwarden.webhooks"):
+        stop = webhooks.start()
+        assert _until(lambda: len(done) >= 5)
+        stop.set()
+    lines = [r.getMessage().split(":")[0] for r in caplog.records if "webhook delivery" in r.getMessage()]
+    assert lines == ["webhook delivery paused", "webhook delivery resumed", "webhook delivery paused"]
+
 def _until(cond, limit=5.0):
     import time
     end = time.monotonic() + limit

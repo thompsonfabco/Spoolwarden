@@ -215,8 +215,11 @@ def start():
         refused = None                                  # the reason last logged, so a refusal is one line, not a flood
         while not stop.is_set():
             try:
-                if pump_one():
+                delivered = pump_one()
+                if refused is not None:                 # any pass that is not refused: delivery works again
+                    log.warning("webhook delivery resumed: the database mode allows the delivery queue again")
                     refused = None
+                if delivered:
                     continue
             except datastore_mode.DatastoreRefused as e:
                 if e.reason != refused:                 # the database mode stops delivery: say why once, keep waiting
