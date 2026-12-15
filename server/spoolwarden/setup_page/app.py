@@ -29,6 +29,7 @@ from .auth_gate import (
     _is_store_unavailable,
     _principal_from_session_dict,
     _public_policy,
+    _root_recovery_hint,
     _setup_code_principal,
     _store_error_json,
     _toggles_from_public,
@@ -855,7 +856,7 @@ class SetupPage:
             refused = datastore_mode.refusal_from(exc)
             if refused is not None:
                 fields = datastore_mode.refusal_fields(refused)
-                text = f"{fields['message']} {fields['action']}"
+                text = f"{fields['message']} {fields['action']}{_root_recovery_hint()}"
                 return HTMLResponse(f"<!doctype html><p>{_html.escape(text)}</p>", 503,
                                     headers={**HEADERS, "Cache-Control": "no-store"})
             if _is_store_unavailable(exc):

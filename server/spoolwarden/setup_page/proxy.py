@@ -123,8 +123,7 @@ def _auth_on(cfg: dict) -> bool:
 
 
 def _break_glass_active_now() -> bool:
-    # A12-7 console exception pending a trusted local transport. Every setup request, including
-    # loopback and forwarded traffic, stays on the network rule until the Hub can prove locality.
+    # Only a root terminal is local for recovery. A proxy can send HTTP from loopback.
     if not _auth_on(auth_settings()):
         return False
     from ..enterprise.store import break_glass

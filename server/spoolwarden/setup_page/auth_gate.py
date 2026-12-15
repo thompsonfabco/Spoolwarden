@@ -33,12 +33,21 @@ def current_setup_code_grant() -> str:
     return _SETUP_CODE_GRANT.get()
 
 
+def _root_recovery_hint() -> str:
+    """Keep the network refusal separate from the command the owner can run on the Hub."""
+    from .. import datastore_mode
+    if datastore_mode.network_break_glass_allowed():
+        return ""
+    return (" Emergency access requires a root terminal on the Hub. "
+            "At its keyboard or over SSH, run sudo spoolwarden datastore verify.")
+
+
 def _db_unavailable_banner() -> str:
     from ..station.page import catalogue_text
     return catalogue_text(
         "ent_db_unavailable_banner",
         "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
-    )
+    ) + _root_recovery_hint()
 
 
 def db_unavailable_reply(request: Request, *, page: bool = False) -> Response:
@@ -81,7 +90,8 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
         fields = datastore_mode.refusal_fields(refused)
         partial = getattr(exc, "partial", None)  # an add that stopped part-way keeps the spools it already made
         extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}
-        return JSONResponse({"error": fields["message"], **fields, **extra}, 503, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"error": fields["message"] + _root_recovery_hint(), **fields, **extra}, 503,
+                            headers={"Cache-Control": "no-store"})
     try:
         from ..enterprise.store.errors import PermissionDenied, RoleCheckError, SchemaIncompatibleError, StoreUnavailable
     except ImportError:

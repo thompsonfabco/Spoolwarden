@@ -377,6 +377,36 @@ def test_setup_guards_report_migration_and_damaged_settings(rec, etc, monkeypatc
 
 
 @posix_only
+@pytest.mark.parametrize("peer", ["127.0.0.1", "::1", "192.0.2.20"])
+def test_setup_recovery_requires_a_root_terminal_even_from_loopback(rec, monkeypatch, peer):
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from spoolwarden.enterprise.store import break_glass
+    from spoolwarden.enterprise.store.errors import StoreUnavailable
+    from spoolwarden.setup_page import SetupPage, proxy
+
+    rec(dm.ENTERPRISE_PG)
+    monkeypatch.setattr(break_glass, "read_state", lambda: {"login": "off", "network": "open"})
+    monkeypatch.setattr(proxy, "_proxy_cache", {"until": 0, "gen": -1, "glass": False, "nets": None, "last": None})
+
+    def offline(**kwargs):
+        raise StoreUnavailable("offline")
+
+    monkeypatch.setattr(proxy.policy, "load_policy", offline)
+    page = SetupPage(hosts=lambda: {"kit.local"})
+    client = TestClient(Starlette(routes=page.routes()), base_url="https://kit.local", client=(peer, 50000))
+    for path in ("/setup", "/setup/api/state"):
+        reply = client.get(path, headers={"X-Forwarded-For": "127.0.0.1"})
+        assert reply.status_code == 503
+        assert "root terminal" in reply.text and "sudo spoolwarden datastore verify" in reply.text
+    rec(dm.MIGRATING)
+    reply = client.get("/setup")
+    assert reply.status_code == 503
+    assert dm.REASONS["migrating"] in reply.text and dm.ACTIONS["migrating"] in reply.text
+    assert "root terminal" in reply.text and "sudo spoolwarden datastore verify" in reply.text
+
+
+@posix_only
 def test_mounted_display_and_assets_refuse_when_migration_starts(rec, tmp_path, monkeypatch):
     import html
     from types import SimpleNamespace
