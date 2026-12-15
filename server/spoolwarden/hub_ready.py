@@ -22,11 +22,12 @@ def _core(key: str) -> bool:
 
 
 def failing(cfg: dict | None = None) -> list:
-    """The Hub's own rows that do not answer now. `status.rows` yields them first; it is left at the first other row,
-    so the slower checks of the other groups never run."""
+    """Check the core rows, skipping the diagnostics between API and inventory. Stop before the slower groups."""
     from . import status
     bad = []
     for row in status.rows(cfg, live_key=False):
+        if row.key in ("hub.datastore-mode", "hub.ignored-emergency-files"):
+            continue
         if not _core(row.key):
             break
         if row.state == status.FAIL:

@@ -11,10 +11,7 @@ from .schema_table import DEFAULTS
 # on while it is active.
 BREAK_GLASS_OVERLAY_KEYS = ("multiuser_login", "rbac")
 
-# I4 (F-006): once an active administrator account exists, the setup code stops being an administrator
-# credential under multi-user login; only `sudo spoolwarden enterprise setup-code-fallback on` at the Hub turns it
-# back on (break-glass). This switch file stays a root-owned file outside PG (§13.2) so a compromised kit service
-# cannot re-enable setup-code fallback on its own.
+# The setup code is for bootstrap only. A legacy root switch cannot replace administrator sign-in.
 SETUP_CODE_FALLBACK_AFTER_ADMIN = False
 
 
@@ -35,7 +32,7 @@ def _outage_toggles() -> dict[str, bool]:
 
 
 def _setup_code_fallback_path() -> Path:
-    """The break-glass switch: written by root only (the command line), read by the kit server and the helper."""
+    """The location of the legacy switch, retained for local inspection and cleanup."""
     return config.paths().etc / "enterprise" / "setup_code_fallback"
 
 
@@ -71,9 +68,7 @@ def _active_admin_exists(user_list: list[dict] | None = None, *, admins_local_on
 
 
 def setup_code_fallback_effective(toggles: dict | None = None, user_list: list[dict] | None = None) -> bool:
-    """May the setup code stand in for an enterprise login (multi-user login)? The policy toggle can only turn it off;
-    while an active built-in administrator exists (via `ctx.public_policy()` pre-sign-in or `user_list`) it is on only when the
-    root command line switched it on (I4)."""
+    """Allow the setup code only for bootstrap when policy permits it and no active built-in admin exists."""
     from . import store as _store
 
     tg = _store.get_toggles() if toggles is None else toggles
@@ -81,5 +76,4 @@ def setup_code_fallback_effective(toggles: dict | None = None, user_list: list[d
         return False
     if not _active_admin_exists(user_list, admins_local_only=bool(tg.get("admins_local_only", False))):
         return True
-    glass = setup_code_fallback_break_glass()
-    return SETUP_CODE_FALLBACK_AFTER_ADMIN if glass is None else glass
+    return SETUP_CODE_FALLBACK_AFTER_ADMIN

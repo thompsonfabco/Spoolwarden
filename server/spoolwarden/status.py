@@ -462,6 +462,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                       f"sudo journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')} -n 50", group="Hub", key="hub.api")
 
     yield from datastore_rows()
+    yield from _ignored_emergency_files()
     if "server" in on:
         yield from inventory_rows(cfg, on)
     if "enterprise" in on and "server" in on:
@@ -695,6 +696,34 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
                   key="hub.siem-not-delivered")
     if "syslog_without_tls" in st["warnings"]:
         yield Row(FAIL, say("check_siem_no_tls"), say("check_siem_no_tls_fix"), group="Hub", key="hub.siem-tls")
+
+
+def _ignored_emergency_files() -> Iterator[Row]:
+    """Report obsolete overrides independently of database availability and the Enterprise module flag."""
+    from . import safe_fs
+
+    folder = config.paths().etc / "enterprise"
+    ignored = []
+    for name in ("break-glass.xml", "setup_code_fallback"):
+        path = folder / name
+        try:
+            if safe_fs.lstat(path) is None:
+                continue
+        except OSError:
+            continue  # An inaccessible directory does not prove a file is present.
+        if name == "setup_code_fallback":
+            try:
+                # The supported off command can leave a disabled switch. Never display file contents.
+                if safe_fs.is_file(path) and safe_fs.read_bytes(path, max_bytes=64).strip().lower() == b"off":
+                    continue
+            except OSError:
+                pass  # An unreadable switch still cannot grant access.
+        ignored.append(name)
+    if ignored:
+        yield Row(FAIL, "Emergency sign-in files ignored: " + ", ".join(ignored),
+                  "At a root terminal on the Hub, run sudo spoolwarden enterprise reset-password <username> "
+                  "or, if no administrator exists, sudo spoolwarden enterprise create-admin <username>.",
+                  group="Hub", key="hub.ignored-emergency-files")
 
 
 def datastore_rows() -> Iterator[Row]:

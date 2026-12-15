@@ -10,10 +10,8 @@ from .. import config, demo, modules, output
 from . import context, enterprise_ops
 from .common import _err_line
 from .enterprise_ops import (
-    _BREAK_GLASS_CLEAR_HINT,
     _enterprise_audit,
     _enterprise_create_admin,
-    _enterprise_db_reachable,
     _enterprise_db_unavailable,
     _enterprise_devices,
     _enterprise_egress,
@@ -29,59 +27,37 @@ from .registry import ArgSpec, CommandSpec, add_yes_arg
 
 
 def _disable_login(args) -> int:
-    from ..enterprise.store import break_glass
+    from ..enterprise import db_cli
 
-    if not _enterprise_module_on():
+    if not db_cli.recovery_applies():
         return _enterprise_off_refusal("disable")
-    stop = context._confirm("Disable login requirement for the Hub?", "disabling enterprise login", yes=getattr(args, "yes", False))
-    if stop is not None:
-        return stop
-    uid = str(getattr(os, "getuid", lambda: "")())
-    who = os.environ.get("SUDO_USER") or uid or "root"
-    break_glass.set_login_off(reason="disable_login", actor=who)
-    db_reachable = _enterprise_db_reachable()
-    if not db_reachable:
-        output.note("Enterprise database is unreachable; break-glass file written to pause login enforcement.")
-    _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "disable_login", "db_reachable": "true" if db_reachable else "false"})
-    output.emit({"multiuser_login": False, "break_glass": True, "db_reachable": db_reachable})
-    output.result("Enterprise login requirement disabled (break-glass)." if db_reachable else "Enterprise login enforcement paused via break-glass (database unreachable).")
-    output.out(_BREAK_GLASS_CLEAR_HINT)
-    return 0
+    return db_cli.refuse_login_override(_err_line)
 
 
 def _emergency_unlock(args, sessions, users) -> int:
-    from ..enterprise.store import break_glass
+    from ..enterprise import db_cli
     from ..enterprise.store.errors import StoreUnavailable
 
-    if not _enterprise_module_on():
+    if not db_cli.recovery_applies():
         return _enterprise_off_refusal("unlock")
-    stop = context._confirm("Unlock all lockouts, revoke active sessions, and disable login requirement?", "emergency unlock", yes=getattr(args, "yes", False))
+    stop = context._confirm("Clear all lockouts and revoke active sessions? Sign-in stays unchanged.",
+                            "emergency unlock", yes=getattr(args, "yes", False))
     if stop is not None:
         return stop
-    uid = str(getattr(os, "getuid", lambda: "")())
-    who = os.environ.get("SUDO_USER") or uid or "root"
-    break_glass.set_login_off(reason="emergency_unlock", actor=who)
-    db_reachable = True
     try:
-        if hasattr(sessions, "revoke_all_sessions"):
-            sessions.revoke_all_sessions()
-        else:
-            for sess in sessions.list_sessions():
-                sessions.revoke_session(sess["id"])
+        sessions.revoke_all_sessions()
         sessions.clear_seals()
-        if hasattr(users, "clear_user_fails"):
-            users.clear_user_fails()
-        if hasattr(sessions, "clear_rate_limits"):
-            sessions.clear_rate_limits()
-    except StoreUnavailable:
-        db_reachable = False
-        output.note("Enterprise database is unreachable; break-glass file written. Sessions and lockout counters were not cleared in the database.")
-    _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "emergency_unlock", "db_reachable": "true" if db_reachable else "false"})
-    if db_reachable:
-        _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "emergency_unlock"})
-    output.emit({"unlocked": True, "break_glass": True, "db_reachable": db_reachable})
-    output.result("Emergency unlock complete." if db_reachable else "Emergency unlock complete (break-glass active; database unreachable).")
-    output.out(_BREAK_GLASS_CLEAR_HINT)
+        users.clear_user_fails()
+        sessions.clear_rate_limits()
+    except StoreUnavailable as exc:
+        _enterprise_audit("enterprise.break_glass", {"action": "emergency_unlock", "db_reachable": "false"})
+        return _enterprise_db_unavailable(exc)
+    _enterprise_audit("enterprise.break_glass", {"action": "emergency_unlock", "db_reachable": "true"})
+    _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "emergency_unlock"})
+    hint = "To reset a local password, run sudo spoolwarden enterprise reset-password <username>"
+    output.emit({"unlocked": True, "break_glass": False, "db_reachable": True, "message": hint})
+    output.result("Sessions revoked and lockouts cleared. Sign-in is unchanged.")
+    output.out(hint)
     return 0
 
 
@@ -246,17 +222,16 @@ def _ldap_claim(args, users) -> int:
 
 
 def _setup_code_fallback(args, policy) -> int:
-    if not _enterprise_module_on():
+    from ..enterprise import db_cli
+
+    if not db_cli.recovery_applies():
         return _enterprise_module_off_refusal()
-    on = args.state == "on"
-    if on:
-        stop = context._confirm("Let the setup code stand in for an administrator login under multi-user login?", "turning the setup code fallback on", yes=getattr(args, "yes", False))
-        if stop is not None:
-            return stop
-    policy.set_setup_code_fallback_break_glass(on)
-    _enterprise_audit("enterprise.setup_code_fallback", {"state": "on" if on else "off"})
-    output.emit({"setup_code_fallback": on})
-    output.result("Setup code fallback " + ("on: every use is recorded as a bad event." if on else "off."))
+    if args.state == "on":
+        return db_cli.refuse_login_override(_err_line)
+    policy.set_setup_code_fallback_break_glass(False)
+    _enterprise_audit("enterprise.setup_code_fallback", {"state": "off"})
+    output.emit({"setup_code_fallback": False})
+    output.result("Setup code fallback off.")
     return 0
 
 
@@ -474,8 +449,8 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _ent("status", "show enterprise status, login policy, user and session counts", requires_root=False),
     _ent("create-admin", "create an admin user (root; password typed twice, hidden)", (ArgSpec(("username",), {"help": "username for the new admin"}), ArgSpec(("--display-name",), {"help": "optional display name"}))),
     _ent("reset-password", "reset a local user's password (root; typed twice, hidden)", (ArgSpec(("username",), {"help": "username whose password to reset"}),)),
-    _ent("disable-login", "disable login requirement in enterprise policy (root)", (_YES,)),
-    _ent("emergency-unlock", "emergency recovery: disable login and revoke sessions (root)", (_YES,)),
+    _ent("disable-login", "retired login override (refused, use reset-password)", (_YES,)),
+    _ent("emergency-unlock", "clear lockouts and revoke sessions without changing sign-in (root)", (_YES,)),
     _ent("enable-local-accounts", "break-glass: turn local account sign-in back on (root)", (_YES,)),
     _ent("reset-mfa", "clear MFA enrollment for a user (root)", (ArgSpec(("username",), {"help": "username whose MFA to reset"}),)),
     _ent("mfa-enrol-code", "issue a local user's single-use MFA enrolment code (root)", (ArgSpec(("username",), {"help": "username who will enrol an authenticator"}),)),
@@ -486,7 +461,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _ent("clear-allowlist", "clear the enterprise admin IP allowlist (root)", (_YES,)),
     _ent("devices", "show or set how paired devices sign in under multi-user login (root to change)", (ArgSpec(("--legacy",), {"choices": ("allow", "block"), "help": "devices paired before multi-user sign-in: allow or block"}), ArgSpec(("--role",), {"action": "append", "metavar": "KIND=ROLE", "help": "the role a kind of device gets"})), requires_root=False),
     _ent("revoke-all-sessions", "revoke all active enterprise sessions (root)", (_YES,)),
-    _ent("setup-code-fallback", "let the setup code stand in for a login once an admin exists, or stop it (root)", (ArgSpec(("state",), {"choices": ("on", "off"), "help": "on (break-glass) or off"}), _YES)),
+    _ent("setup-code-fallback", "turn off the old setup code fallback (root), on is refused", (ArgSpec(("state",), {"choices": ("on", "off"), "help": "off, or on (refused)"}), _YES)),
     _ent("ldap-sync", "run one LDAP sync pass now; --confirm applies removals the share guard stopped (root)", (ArgSpec(("--confirm",), {"action": "store_true", "help": "the directory is right: remove the accounts whose entries are gone"}), ArgSpec(("--scheduled",), {"action": "store_true", "help": "the hourly timer's run"}), _YES)),
     _ent("ldap-claim", "the LDAP server was renamed: re-key the accounts of its old host to the directory configured now (root)", (ArgSpec(("old_host",), {"help": "the old directory host name or ldap(s):// URL"}), _YES)),
     _ent("egress", "rewrite the kit service's outbound allow-list from the enterprise endpoints, or set its egress proxy (root)", (ArgSpec(("--proxy",), {"metavar": "HOST:PORT", "help": "send OIDC, ACME and SIEM traffic through this HTTP CONNECT proxy"}, group="eg"), ArgSpec(("--no-proxy",), {"action": "store_true", "help": "connect to the endpoints directly again"}, group="eg"), ArgSpec(("--scheduled",), {"action": "store_true", "help": "the hourly timer's run"}, group="eg"))),

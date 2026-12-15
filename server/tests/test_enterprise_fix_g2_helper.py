@@ -251,17 +251,20 @@ def test_f006_page_get_with_only_the_setup_code_answers_401():
         assert r.status_code == 401, (path, r.status_code, r.text[:200])
 
 
-def test_f006_break_glass_is_the_root_command_line_and_every_use_is_a_bad_event(monkeypatch, emitted):
+def test_f006_root_fallback_file_grants_no_code_only_access(monkeypatch, emitted):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     # as root the command line writes its events through the helper role (the only writer of the command-line actor)
     monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda st: get_store("helper").write.helper()))
-    assert cli._main(["enterprise", "setup-code-fallback", "on", "--yes"]) == 0
-    assert ("enterprise.setup_code_fallback", {"state": "on"}) in _stored_events()
-    assert helper_access._access({"op": "enterprise_policy_set", "code": CODE, "client": "10.0.0.9"}) is None
-    used = [d for k, d in _stored_events() if k == "auth.setup_code_used"]
-    assert used and used[-1]["op"] == "enterprise_policy_set" and used[-1]["ip"] == "10.0.0.9"
+    assert cli._main(["enterprise", "setup-code-fallback", "on", "--yes"]) == 1
+    assert ("enterprise.setup_code_fallback", {"state": "on"}) not in _stored_events()
+    # D125: a lingering file from an older installation grants no HTTP access.
+    policy.set_setup_code_fallback_break_glass(True)
+    with pytest.raises(setup_helper.Refused) as denied:
+        helper_access._access({"op": "enterprise_policy_set", "code": CODE, "client": "10.0.0.9"})
+    assert denied.value.status == 401
+    assert not any(k == "auth.setup_code_used" for k, _ in _stored_events())
     from spoolwarden import event_kinds
     assert event_kinds.get("auth.setup_code_used").severity == "bad"
     assert cli._main(["enterprise", "setup-code-fallback", "off"]) == 0
@@ -291,7 +294,8 @@ def test_f006_trusted_computer_token_is_refused_under_multiuser_login():
 def test_f006_setup_code_never_gets_around_a_local_second_factor(monkeypatch):
     """The owner's MFA rule, limit 2: even with the break-glass switch on, the code alone resets no second factor and sets no
     password of an account that has one."""
-    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    # D125: bootstrap allows the code but cannot reset this operator's MFA.
+    boss = users.create_user("boss", "operator", password=ADMIN_PW)
     enterprise_seal.enrol_totp(boss["id"])
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
@@ -835,7 +839,7 @@ def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch
     import logging
     import stat
     from spoolwarden import alerts
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+    # D125: code-only audit events require first-admin bootstrap.
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
     monkeypatch.setattr(event_sink, "_sink", event_sink.StoreSink())
@@ -868,7 +872,7 @@ def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch
 def test_n2b_the_helper_reply_carries_its_security_events_and_the_kit_takes_only_those():
     """With Enterprise on the helper stores its security event itself (storage design 8.6) and its reply carries
     none for the kit to drop; a reply that does carry events (Enterprise off) still gives the kit security kinds only."""
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+    # D125: code-only audit events require first-admin bootstrap.
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
     r = setup_helper.handle({"op": "check", "code": CODE, "client": "10.0.0.9"})
@@ -995,7 +999,7 @@ def test_r6_the_journal_line_survives_log_level_error():
     import io
     import logging
     from spoolwarden import logging_cfg
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+    # D125: code-only audit events require first-admin bootstrap.
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
     buf = io.StringIO()

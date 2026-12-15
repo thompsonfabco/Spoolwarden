@@ -10,7 +10,6 @@ from .. import apply, config, event_sink, modules, output, secret_input
 from . import context
 from .common import _ask_new_password, _err_line, _input_ended
 
-_BREAK_GLASS_CLEAR_HINT = "Login comes back as the saved policy has it with: sudo spoolwarden enterprise break-glass clear"
 _DEVICE_ROLE_KINDS = (
     ("legacy", "legacy_role"),
     ("web", "web_role"),
@@ -81,17 +80,6 @@ def _enterprise_off_refusal(what: str) -> int:
 def _enterprise_module_off_refusal() -> int:
     _err_line("Enterprise is off on this Hub; nothing was changed")
     return 1
-
-
-def _enterprise_db_reachable() -> bool:
-    from ..enterprise import policy
-    from ..enterprise.store.errors import StoreUnavailable
-
-    try:
-        policy.load_policy(apply_break_glass=False)
-    except StoreUnavailable:
-        return False
-    return True
 
 
 def _enterprise_devices(args) -> int:

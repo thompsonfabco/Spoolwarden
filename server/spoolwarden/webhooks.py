@@ -32,8 +32,7 @@ _CONTROL = locks.ProcessLock(lambda: _path().with_suffix(".lock"))  # Serialize 
 def _db(code="O21"):
     """The delivery database, opened only when the database mode allows this file store (DB-01-T02 G13; `code`: O20
     the rules, O21 the deliveries). A DatastoreRefused keeps its reason and action; nothing is created first."""
-    path = _path()
-    datastore_mode.guard_store(code, path, backend="sqlite")
+    path = _guarded_path(code)
     pairing.make_state_dir(path.parent)
     os.close(safe_fs.open_path(path, os.O_CREAT | os.O_RDWR, 0o600))
     db = sqlite3.connect(path, timeout=6)
@@ -128,8 +127,22 @@ def configure(data, *, ent=False, issuer=None):
         return {"id": rid, "signing_key": key}
 
 
+def _guarded_path(code):
+    """A missing queue means no subscriptions only if we may consult this store."""
+    path = _path()
+    datastore_mode.guard_store(code, path, backend="sqlite")
+    return path
+
+
+def check_delivery(kind, subject):
+    """Refuse before the journal allocates an id. Only Hub events in KINDS can reach the outbox."""
+    subject_type = subject.get("type") if isinstance(subject, dict) else subject
+    if kind in KINDS and subject_type in (None, "hub") and not demo.is_on():
+        _guarded_path("O21")
+
+
 def view():
-    if demo.is_on() or not _path().is_file():
+    if demo.is_on() or not _guarded_path("O20").is_file():
         return {"rules": [], "deliveries": [], "kinds": KINDS}
     with closing(_db("O20")) as db:
         rules = [dict(r) for r in db.execute("SELECT id, version, url, private_ip, kinds, enabled FROM rules ORDER BY rowid DESC LIMIT 100")]
@@ -140,7 +153,7 @@ def view():
 
 
 def enqueue(event):
-    if demo.is_on() or not _public_event(event) or not _path().is_file():
+    if demo.is_on() or not _public_event(event) or not _guarded_path("O21").is_file():
         return
     fp = _signature_facts(event)
     with closing(_db()) as db, db:
@@ -177,7 +190,7 @@ def _original(rule, eid):
 
 
 def pump_one():
-    if demo.is_on() or not _path().is_file():
+    if demo.is_on() or not _guarded_path("O21").is_file():
         return False
     now = time.time()
     with _CONTROL, closing(_db()) as db, db:

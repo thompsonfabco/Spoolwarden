@@ -163,7 +163,7 @@ add_trust() {
 pf_check() {               # the preflight of plan 2.7 step 1 (after the program install: without the version check)
     python3 -I "$MIGRATE_PREFLIGHT" check --etc "$SAVED_ETC" --state "$STATE_DIR" --opt "$OPT_DIR" --lib "$LIB_DIR" "$@" ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"}
 }
-migrate_phase() { printf '%s\n' "$1" > "$SELF_DIR/.phase"; }
+migrate_phase() { printf '%s\n' "$1" > "$SELF_DIR/.phase"; }   # the last step the run started; read by the failure rule
 AUTHORITY_DIR=/etc/filament-kit-authority                  # the database mode record's folder (root-owned 0755)
 TL_FD=""                                                   # the transition lock's descriptor once this run holds it
 # The transition lock (DB-01-T02 A12-12): this run holds it while it replaces the program, without waiting. The updater
@@ -186,7 +186,7 @@ take_transition_lock() {
     ( umask 077 && : >> "$lock" ) || die "the transition lock could not be made: $lock"
     exec {TL_FD}>>"$lock"
     flock -n "$TL_FD" || die "a database migration holds the transition lock ($lock); nothing was changed"
-}   # the last step the run started; read by the failure rule
+}
 
 # `--migrate` only, before phase 4 and before anything of the 0.7.x program is touched: download the program wheel and
 # everything `install_program` installs with it (the same extras, the same Enterprise-lock pins, the second wheel of a

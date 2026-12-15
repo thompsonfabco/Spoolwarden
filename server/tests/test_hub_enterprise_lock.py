@@ -53,15 +53,14 @@ def _start_enterprise_hub(mode: str):
     else:
         _multiuser(mfa_require_admins=False, mfa_require_all_local=False)
     tok = ""
-    if mode == "unsealed_rc6":
+    # D125: the legacy file cannot replace an authenticated session.
+    if mode in ("unsealed_rc6", "break_glass"):
         tok, _ = enterprise_seal.mint_test_session(
             users.get_user(boss["id"]), kind="browser", auth_method="local", seal=False
         )
-    elif mode == "break_glass":
+    if mode == "break_glass":
         break_glass.set_login_off(reason="locked out", actor="pytest")
-    elif mode == "non_multiuser":
-        pass
-    else:
+    elif mode not in ("non_multiuser", "unsealed_rc6"):
         raise ValueError(f"unknown mode: {mode}")
 
     port = [0]
@@ -255,7 +254,7 @@ const relocked = {
 return { lockedTabs, unlocked, relockedUsers, unlockedOverview, unlockedCerts, relocked };
 """
         ).replace("__ENT_CODE__", ENT_CODE).replace(
-            "__ALL_LOCKED__", "true" if mode in ("break_glass", "non_multiuser") else "false"
+            "__ALL_LOCKED__", "true" if mode == "non_multiuser" else "false"
         )
         out = _drive(running.url + "/setup", tmp_path, script)
     finally:
@@ -265,7 +264,7 @@ return { lockedTabs, unlocked, relockedUsers, unlockedOverview, unlockedCerts, r
         assert info["lockState"] == "locked", (tab, info)
         assert info["skeletons"] == 0, (tab, info)
         assert info["busy"] == 0, (tab, info)
-        if mode in ("break_glass", "non_multiuser") or tab in ("users", "overview", "certs"):
+        if mode == "non_multiuser" or tab in ("users", "overview", "certs"):
             assert info["hasBanner"] is True, (tab, info)
             assert info["bannerText"] == T("lock_hidden_note"), (tab, info)
             assert info["unlockBtn"] is True, (tab, info)

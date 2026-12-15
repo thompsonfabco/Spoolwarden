@@ -93,11 +93,10 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
 
     ent_bg = entsub.add_parser("break-glass", help="manage the Enterprise break-glass override (root)")
     ent_bg.add_argument("--network-open", action="store_true", dest="network_open",
-                        help="turn login off and also drop client certificates, the admin allow-list and the trusted "
-                             "proxies while the database is unreachable (root)")
+                        help="retired network override (refused, use clear-allowlist at the root terminal)")
     add_yes(ent_bg)
     bgsub = ent_bg.add_subparsers(dest="break_glass_cmd", required=False)
-    bg_cl = bgsub.add_parser("clear", help="clear the break-glass override and resume normal login enforcement (root)")
+    bg_cl = bgsub.add_parser("clear", help="remove the ignored Enterprise break-glass file (root)")
     add_yes(bg_cl)
 
     ent_au = entsub.add_parser("audit", help="export or verify the Enterprise PostgreSQL audit trail (root)")
@@ -139,10 +138,11 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
     add_yes(pol_set)
 
 
-def _enterprise_module_on() -> bool:
-    from .. import config, modules
+def recovery_applies() -> bool:
+    """A forced sign-in policy takes precedence over disabled or unreadable module settings."""
+    from .. import config, datastore_mode, modules
 
-    return "enterprise" in modules.enabled(config.load())
+    return datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(config.load())
 
 
 def _handle_store_error(exc: Exception, *, err_line: Callable[[str], None]) -> int:
@@ -638,36 +638,23 @@ def _cmd_db_rotate_context_key(
     return 0
 
 
+def refuse_login_override(err_line: Callable[[str], None], *, network: bool = False) -> int:
+    """Old recovery flags remain parseable so scripts get an actionable refusal."""
+    message = ("Emergency access requires the root terminal. Run sudo spoolwarden enterprise reset-password "
+               "<username> or, if no administrator exists, sudo spoolwarden enterprise create-admin <username>.")
+    if network:
+        message += " To remove the administrator allow-list, run sudo spoolwarden enterprise clear-allowlist."
+    err_line(message)
+    return 1
+
+
 def _cmd_break_glass_network_open(
     args: Any,
     *,
     confirm: Callable[..., int | None],
     err_line: Callable[[str], None],
 ) -> int:
-    from .store import break_glass
-
-    stop = confirm(
-        "Turn Enterprise login off and open the network controls (no client certificates, no admin allow-list, no "
-        "trusted proxies) while the database is unreachable?",
-        "opening the network controls under break-glass",
-        yes=bool(getattr(args, "yes", False)),
-    )
-    if stop is not None:
-        return stop
-
-    who = _cli_actor_name()
-    try:
-        break_glass.set_login_off(reason="network_open", actor=who, network_open=True)
-    except OSError as exc:
-        err_line(f"could not write the break-glass override: {exc}")
-        return 1
-
-    output.emit({"ok": True, "break_glass": True, "network_open": True})
-    output.result(
-        "Enterprise break-glass is on with the network controls open. "
-        "Clear it once the database is back: sudo spoolwarden enterprise break-glass clear"
-    )
-    return 0
+    return refuse_login_override(err_line, network=True)
 
 
 def _cmd_break_glass_clear(
@@ -679,7 +666,7 @@ def _cmd_break_glass_clear(
     from .store import break_glass
 
     stop = confirm(
-        "Clear the Enterprise break-glass override and resume normal login enforcement?",
+        "Remove the ignored Enterprise break-glass file?",
         "clearing the break-glass override",
         yes=bool(getattr(args, "yes", False)),
     )
@@ -695,9 +682,9 @@ def _cmd_break_glass_clear(
 
     output.emit({"ok": True, "cleared": cleared, "break_glass": False})
     output.result(
-        "Enterprise break-glass override cleared."
+        "Enterprise break-glass file removed."
         if cleared
-        else "Enterprise break-glass override was not active."
+        else "No Enterprise break-glass file was present."
     )
     return 0
 
@@ -828,7 +815,7 @@ def _cmd_policy_set(
             helper_client.require_root("setting the Enterprise policy")     # the helper's role is root's only
             with get_store("helper").write.helper() as tx:
                 policy_repo.lock_saves(tx)   # before the read this save builds on (RTA-X0009)
-                # the stored policy: break-glass's overlay (login and RBAC off) is never saved as the policy
+                # read the stored policy before saving changes
                 pol = policy.load_policy(tx=tx, apply_break_glass=False)
                 current_toggles = dict(pol.get("toggles") or {})
                 was = bool(pol.get("toggles", {}).get("admins_local_only", pol.get("admins_local_only", False)))
@@ -902,7 +889,7 @@ def dispatch(
         return output.USAGE
 
     if sub == "break-glass":
-        if not _enterprise_module_on():
+        if not recovery_applies():
             # a base install: no break-glass file is written or removed, nothing is spooled
             err_line("Enterprise is off on this Hub, so there is no login to break glass on; nothing was changed")
             return 1

@@ -1,9 +1,7 @@
-"""Break-glass login override (`/etc/filament-kit/enterprise/break-glass.xml`).
+"""Legacy break-glass file management and audit.
 
-Root at the Hub can pause Enterprise login enforcement when PostgreSQL is unreachable or
-administrators are locked out. While `break-glass.xml` holds `login="off"`,
-`overlay_toggles()` overlays `multiuser_login = False` and `rbac = False` so the Hub falls
-back to base-install setup-code operation without touching the database.
+A leftover file never changes sign-in or network policy. Root can inspect and
+clear it locally without first getting a database connection.
 
 The file is always XML (never JSON), written atomically with symlink refusal (`0640`
 root:filament-kit), and every activation or clear emits an `enterprise.break_glass` audit
@@ -209,8 +207,7 @@ def read_state() -> dict[str, str] | None:
 
 
 def is_active() -> bool:
-    """Return True iff `break-glass.xml` is present, valid XML, and sets `login="off"`, and the database mode lets
-    break-glass answer requests (plan 4.6, T02-D2: never in ENTERPRISE_PG, MIGRATING or RECOVERY_REQUIRED)."""
+    """A legacy login override cannot authorize requests, even on a local HTTP connection."""
     from ... import datastore_mode
     if not datastore_mode.network_break_glass_allowed():
         return False
@@ -219,10 +216,7 @@ def is_active() -> bool:
 
 
 def network_open() -> bool:
-    """True iff break-glass is active and root also opened the network controls (`break-glass --network-open`): while
-    the store is unavailable, mTLS, the admin allow-list and the trusted proxies then fall back to the open defaults
-    instead of the last known network policy (network_lkg.py). Never in ENTERPRISE_PG, MIGRATING or RECOVERY_REQUIRED
-    (plan 4.6, T02-D2)."""
+    """A legacy network override cannot relax the last known network policy during an outage."""
     from ... import datastore_mode
     if not datastore_mode.network_break_glass_allowed():
         return False
@@ -299,8 +293,7 @@ def _emit_break_glass_event(
 
 
 def set_login_off(*, reason: str, actor: str, network_open: bool = False) -> None:
-    """Write `/etc/filament-kit/enterprise/break-glass.xml` with `login="off"` and audit it. `network_open`: also open
-    the network controls while the store is unavailable (`break-glass --network-open`, root only)."""
+    """Write and audit the legacy format. The file no longer changes request handling."""
     now = datetime.now(timezone.utc)
     clean_actor = _clean_text(actor, limit=MAX_ACTOR_LEN, default="cli")
     clean_reason = _clean_text(reason, limit=MAX_REASON_LEN, default="emergency unlock")

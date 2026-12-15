@@ -86,33 +86,36 @@ def _signed_in(c: TestClient, user: dict, **kw) -> TestClient:
 
 
 def test_rg001_break_glass_refuses_toggles_save_on_helper_and_setup_page(enterprise_env):
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     break_glass.set_login_off(reason="administrators locked out", actor="pytest")
 
     _, client = _make_page_and_client()
-    r_ov = client.get("/setup/api/enterprise/overview", headers={"X-Setup-Code": CODE})
+    # D125: the file alone grants neither overview access nor permission to edit settings.
+    assert client.get("/setup/api/enterprise/overview", headers={"X-Setup-Code": CODE}).status_code == 401
+    r_ov = _signed_in(client, boss, seal=True).get("/setup/api/enterprise/overview", headers={"X-Setup-Code": CODE})
     assert r_ov.status_code == 200, r_ov.text
     ov_toggles = r_ov.json()["toggles"]
     assert ov_toggles["multiuser_login"] is True and ov_toggles["rbac"] is True
     ov_pol_toggles = r_ov.json()["policy"]["toggles"]
     assert ov_pol_toggles["multiuser_login"] is True and ov_pol_toggles["rbac"] is True
 
+    client.cookies.clear()
     r_helper = _call(
         "enterprise_policy_set",
         code=CODE,
         toggles={"multiuser_login": False, "rbac": False},
     )
-    assert r_helper.get("ok") is False and r_helper["status"] == 400, r_helper
+    assert r_helper.get("ok") is False and r_helper["status"] == 401, r_helper
 
     r_page = client.post(
         "/setup/api/enterprise/toggles",
         headers=ORIGIN,
         json={"toggles": {"multiuser_login": False, "rbac": False}, "code": CODE},
     )
-    assert r_page.status_code == 400, r_page.text
+    assert r_page.status_code == 401, r_page.text
 
-    r_unrelated = client.post(
+    r_unrelated = _signed_in(client, boss, seal=True).post(
         "/setup/api/enterprise/toggles",
         headers=ORIGIN,
         json={"toggles": {"siem_forwarding": True}, "code": CODE},

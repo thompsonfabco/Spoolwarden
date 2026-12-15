@@ -4,6 +4,9 @@
 
 The installation has one storage decision. A feature toggle selects functionality. It cannot select a different copy of the data. These contracts describe the transition from the current split layout to unified PostgreSQL. The initial guard release records existing layouts and enforces the boundaries below. It provides no command to activate migration or unified storage on a real installation. A fixture demonstrating a refusal does not demonstrate that the replacement repository exists.
 
+Emergency access in every mode requires a root terminal. Legacy break-glass and setup-code fallback files
+cannot relax HTTP sign-in, even on loopback. See the [recovery commands](../enterprise.md#9-break-glass-runbook).
+
 ## 1. Select the authority
 
 | Recorded mode | Allowed data access |

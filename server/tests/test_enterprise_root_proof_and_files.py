@@ -1242,12 +1242,12 @@ def _run_cli(monkeypatch, capsys, argv: list[str]):
 
 
 @pytest.mark.parametrize("sub", ["emergency-unlock", "disable-login"])
-def test_break_glass_clear_brings_login_back_with_the_database_up(enterprise_env, monkeypatch, capsys, sub):
+def test_break_glass_clear_keeps_login_on_with_the_database_up(enterprise_env, monkeypatch, capsys, sub):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", sub, "--yes"])
-    assert rc == 0, err
-    assert policy.get_toggles()["multiuser_login"] is False                  # the overlay is on
+    assert rc == (1 if sub == "disable-login" else 0), err
+    assert policy.get_toggles()["multiuser_login"] is True  # D125: no HTTP overlay.
     assert policy.get_toggles(apply_break_glass=False)["multiuser_login"] is True
     rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "break-glass", "clear", "--yes"])
     assert rc == 0, err

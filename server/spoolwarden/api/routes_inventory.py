@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .. import config, demo, hub_view, redact
+from .. import config, datastore_mode, demo, hub_view, redact
 from ..inventory import admin
 from .context import get_ctx
 from .middleware import BadRequest, _err, _json
@@ -24,7 +24,9 @@ OLD_DATA_DIR = Path("/var/lib/spoolman")      # the managed old inventory's data
 def _safe(what: str, fn, default):
     try:
         return fn()
-    except Exception:  # noqa: BLE001 - one part must not take the answer down
+    except Exception as exc:  # noqa: BLE001 - one part must not take the answer down
+        if datastore_mode.refusal_from(exc) is not None:
+            raise
         log.debug("inventory state: cannot read %s", what, exc_info=True)
         return default
 

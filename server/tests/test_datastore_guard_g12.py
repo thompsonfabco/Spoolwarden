@@ -184,11 +184,15 @@ def test_refresh_rechecks_after_wait_before_the_next_read(state, monkeypatch):
 
 
 @posix_only
-def test_barrier_checks_again_at_command_exit(state):
-    with pytest.raises(dm.DatastoreRefused) as caught:
-        with work_admission.command("p"):
-            _seal(work_admission._barrier("p"))
-    assert caught.value.reason == "sealed_source"
+def test_barrier_checks_again_at_command_exit(state, caplog, monkeypatch):
+    # A seal after dispatch must prevent the second write without inviting a retry of the command.
+    barrier = work_admission._barrier("p")
+    monkeypatch.setattr(work_admission, "time", SimpleNamespace(time=lambda: 10))
+    with work_admission.command("p"):
+        _seal(barrier)
+        monkeypatch.setattr(work_admission, "time", SimpleNamespace(time=lambda: 20))
+    assert operational_state.read(barrier, None) == 10
+    assert "sealed_source" in caplog.text
 
 
 def test_check_and_maintenance_runner_keep_refusal_reason(state, monkeypatch, caplog):

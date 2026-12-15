@@ -114,15 +114,15 @@ def test_a_mode_change_is_seen_at_the_next_request(rec, etc):
 # ---- break-glass (plan 4.6, T02-D2 default)
 
 @posix_only
-@pytest.mark.parametrize("mode,allowed", [(dm.HOME, True), (dm.LEGACY_SPLIT, True), (dm.ENTERPRISE_PG, False),
-                                          (dm.MIGRATING, False), (dm.RECOVERY_REQUIRED, False)])
-def test_break_glass_answers_no_request_in_the_postgresql_modes(rec, monkeypatch, mode, allowed):
+# D125: root-terminal recovery only, including HOME and LEGACY_SPLIT.
+@pytest.mark.parametrize("mode", [dm.HOME, dm.LEGACY_SPLIT, dm.ENTERPRISE_PG, dm.MIGRATING, dm.RECOVERY_REQUIRED])
+def test_break_glass_answers_no_request_in_any_mode(rec, monkeypatch, mode):
     from spoolwarden.enterprise.store import break_glass
     rec(mode)
     monkeypatch.setattr(break_glass, "read_state", lambda: {"login": "off", "network": "open"})
-    assert break_glass.is_active() is allowed and break_glass.network_open() is allowed
+    assert break_glass.is_active() is False and break_glass.network_open() is False
     toggles = break_glass.overlay_toggles({"multiuser_login": True, "rbac": True})
-    assert toggles == ({"multiuser_login": not allowed, "rbac": not allowed})
+    assert toggles == {"multiuser_login": True, "rbac": True}
 
 
 # ---- gates read per request
