@@ -317,9 +317,14 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
         return {"spool_id": None, "created": True, "dry": True, "sealed": sealed, "lines": r.lines,
                 "speak": spoken.speak("Would save", f"{it['vendor']} {it['name']}", mat=it.get("material")),
                 "display": lines("Would save", f"{it['vendor']} {it['name']}", "sealed" if sealed else "opened")}
-    from . import intake_history
-    intake_history.record_save(r.saved, source="station", device="intake station", read_id=item.get("read_id"),
-                               tag=uid, weight=gross)
+    from . import datastore_mode, intake_history
+    try:
+        intake_history.record_save(r.saved, source="station", device="intake station", read_id=item.get("read_id"),
+                                   tag=uid, weight=gross)
+    except Exception as exc:  # noqa: BLE001 - preserve the completed write on a wrapped refusal too
+        if datastore_mode.refusal_from(exc) is None:
+            raise
+        raise inventory.AddFailed("the spool was added but intake history was refused", r) from exc
     v = _spool_view(_read_spool(sm, r.spool_ids[0]))
     return {"spool_id": v["id"], "created": True, "dry": False, "sealed": sealed, "remaining_g": v["remaining_g"],
             "location": v["location"], "speak": spoken.speak("Saved", v["name"], mat=v["material"]),

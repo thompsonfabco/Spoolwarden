@@ -15,6 +15,7 @@ from starlette.routing import Route
 from .. import (
     address_texts,
     config,
+    datastore_mode,
     http_body,
     intake,
     intake_history,
@@ -169,11 +170,14 @@ async def intake_add(request: Request):
 
     def run():
         r = inventory.add_and_link(ctx.sm, body.get("items"), ctx.rules(), dry, uid)
-        hid = (
-            None
-            if r.dry
-            else intake_history.record_save(r.saved, source="phone", device=_device_name(device), read_id=read_id, tag=uid)
-        )
+        hid = None
+        if not r.dry:
+            try:
+                hid = intake_history.record_save(r.saved, source="phone", device=_device_name(device), read_id=read_id, tag=uid)
+            except Exception as exc:  # noqa: BLE001 - preserve the completed write on a wrapped refusal too
+                if datastore_mode.refusal_from(exc) is None:
+                    raise
+                raise inventory.AddFailed("the spools were added but intake history was refused", r) from exc
         return r, hid
 
     r, hid = await run_in_threadpool(run)
