@@ -168,9 +168,17 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
                         _open_artifact(review.artifact_digest, review.byte_count)
                     )
                 except ports.PreSendAborted as exc:
-                    _release_lease(command_id, lease_gen, worker_id)
+                    with store.get("service").write.task(_TASK_DISPATCH) as tx:
+                        result = production_dispatch.record_outcome(
+                            tx,
+                            command_id,
+                            lease_gen,
+                            worker_id,
+                            "rejected",
+                            {"reason": str(exc) or "approved_artifact_unavailable"},
+                        )
                     outcome_recorded = True
-                    return {"outcome": "pre_send_aborted", "reason_code": str(exc) or "approved_artifact_unavailable"}
+                    return result
 
             with store.get("service").write.task(_TASK_DISPATCH) as tx:
                 admitted = production_dispatch.admit_send(

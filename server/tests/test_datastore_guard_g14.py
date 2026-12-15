@@ -696,3 +696,102 @@ def test_dispatch_execute_command_full_lease_lifecycle(rec, monkeypatch):
     res_post = dispatch.execute_command(printers_post, uuid.uuid4(), worker_id="w1")
     assert res_post["outcome"] == "uncertain"
     assert [state for state, _detail in recorded_outcomes] == ["uncertain"]
+
+
+@posix_only
+def test_dispatch_artifact_validation_rejects_and_releases_reservations(rec, monkeypatch):
+    rec(dm.HOME)
+    payload = b"gcode"
+    digest = hashlib.sha256(payload).hexdigest()
+    artifacts_dir = config.paths().state / "production" / "artifacts"
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+
+    admit_calls = []
+    released_leases = []
+    recorded_outcomes = []
+    reservations = {"state": "held"}
+
+    def fake_record_outcome(_tx, _cid, _gen, _wid, state, detail):
+        recorded_outcomes.append((state, detail))
+        if state == "rejected":
+            reservations["state"] = "released"
+        return {"outcome": state}
+
+    monkeypatch.setattr(dispatch, "_read_epoch", lambda: 1)
+    monkeypatch.setattr(dispatch.service, "require_capability", lambda *_a, **_kw: None)
+    monkeypatch.setattr(dispatch.control_gate, "acquire_printer", lambda *_a, **_kw: nullcontext())
+    monkeypatch.setattr(
+        dispatch.production_dispatch,
+        "release_lease",
+        lambda _tx, cid, gen, wid: released_leases.append((cid, gen, wid)),
+    )
+    monkeypatch.setattr(
+        dispatch.production_dispatch,
+        "admit_send",
+        lambda *_a, **_kw: admit_calls.append(1) or {"outcome": "admitted"},
+    )
+    monkeypatch.setattr(dispatch.production_dispatch, "record_outcome", fake_record_outcome)
+    monkeypatch.setattr(
+        dispatch.store,
+        "get",
+        lambda *_a, **_kw: SimpleNamespace(write=SimpleNamespace(task=lambda *_a2, **_kw2: nullcontext(None))),
+    )
+    port = SimpleNamespace(inspect_preflight=lambda *_a, **_kw: {"configuration_digest": "b" * 64})
+    printers = SimpleNamespace(production_dispatch_port=lambda _pid: port)
+
+    def run_stage(byte_count):
+        claim = {
+            "outcome": "claimed",
+            "printer_id": "p1",
+            "attempt_id": str(uuid.uuid4()),
+            "action": "stage",
+            "lease_generation": 1,
+            "artifact_digest": digest,
+            "byte_count": byte_count,
+            "configuration_digest": "b" * 64,
+            "configuration_revision": 1,
+        }
+        monkeypatch.setattr(dispatch.production_dispatch, "claim", lambda *_a, **_kw: claim)
+        return dispatch.execute_command(printers, uuid.uuid4(), worker_id="w1")
+
+    # 1. Missing approved artifact records "rejected" (releasing reservations), not release_lease.
+    res_missing = run_stage(len(payload))
+    assert res_missing["outcome"] == "rejected"
+    assert recorded_outcomes == [("rejected", {"reason": "approved artifact unavailable"})]
+    assert reservations["state"] == "released"
+    assert released_leases == []
+    assert admit_calls == []
+
+    # 2. Digest-mismatched approved artifact (same byte_count, corrupt content) records "rejected".
+    recorded_outcomes.clear()
+    reservations["state"] = "held"
+    (artifacts_dir / digest).write_bytes(b"corru")
+    res_digest = run_stage(len(payload))
+    assert res_digest["outcome"] == "rejected"
+    assert recorded_outcomes == [("rejected", {"reason": "approved artifact unavailable"})]
+    assert reservations["state"] == "released"
+    assert released_leases == []
+    assert admit_calls == []
+
+    # 3. Size-mismatched approved artifact records "rejected".
+    recorded_outcomes.clear()
+    reservations["state"] = "held"
+    (artifacts_dir / digest).write_bytes(payload)
+    res_size = run_stage(len(payload) + 1)
+    assert res_size["outcome"] == "rejected"
+    assert recorded_outcomes == [("rejected", {"reason": "approved artifact unavailable"})]
+    assert reservations["state"] == "released"
+    assert released_leases == []
+    assert admit_calls == []
+
+    # 4. Pre-admission DatastoreRefused still releases the lease cleanly without recording an outcome.
+    recorded_outcomes.clear()
+    reservations["state"] = "held"
+    dm.seal_path(artifacts_dir).write_text("c1", encoding="utf-8")
+    with pytest.raises(dm.DatastoreRefused) as exc_refused:
+        run_stage(len(payload))
+    assert exc_refused.value.reason == "sealed_source" and "O40" in exc_refused.value.detail
+    assert len(released_leases) == 1
+    assert recorded_outcomes == []
+    assert admit_calls == []
+    assert reservations["state"] == "held"
