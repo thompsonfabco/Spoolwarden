@@ -142,6 +142,19 @@ def enabled(cfg: dict) -> frozenset[str]:
     return frozenset(n for n, v in mods.items() if v and n in MODULES)
 
 
+def check_enterprise_disable(cfg: dict, saved: dict | None = None) -> None:
+    """Check a proposed settings change, leaving previews and already-saved settings alone."""
+    from . import config, datastore_mode
+
+    if "enterprise" in enabled(cfg):
+        return
+    # A new installation can save its first settings before the mode record exists.
+    if datastore_mode.read_mode().mode not in (datastore_mode.ENTERPRISE_PG, datastore_mode.MIGRATING):
+        return
+    if "enterprise" in enabled(config.load() if saved is None else saved):
+        raise ModuleError("turning Enterprise off after the move to PostgreSQL is the uninstall flow")
+
+
 # Modules newer than an earlier release, with the version that added them. That release's `validate` refuses the
 # name even when false, and `update --rollback` ends in its `modules apply`.
 NEWER: dict[str, tuple[int, int, int]] = {"klipper": (0, 4, 0), "local_intake": (0, 5, 3), "enterprise": (0, 7, 0),
