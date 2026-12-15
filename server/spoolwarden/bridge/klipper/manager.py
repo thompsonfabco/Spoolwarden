@@ -27,7 +27,7 @@ from uuid import uuid4
 import urllib.parse
 from pathlib import Path
 
-from ... import config, demo, hostaddr, moonraker_takeover
+from ... import config, datastore_mode, demo, hostaddr, moonraker_takeover
 from .. import registry
 from ..connection import PrinterOffline, UnknownPrinter
 from . import adapters, detect, discovery, lanes
@@ -71,6 +71,12 @@ def generic_note(system_key: str) -> str:
 
 def printer_dir(pid: str) -> Path:
     return config.paths().state / "printers" / pid
+
+
+def _detected_path(pid: str) -> Path:
+    path = printer_dir(pid) / "detected.xml"
+    datastore_mode.guard_store("M26", path)
+    return path
 
 
 class _Conn:
@@ -142,7 +148,7 @@ class _Conn:
             namespaces = [n for n in namespaces if n != lanes.NAMESPACE]   # the kit's own publishing
         d = detect.detect(objs, namespaces, str(info.get("hostname") or ""), hw)
         try:
-            detect.save(d, printer_dir(self.p.serial) / "detected.xml")
+            detect.save(d, _detected_path(self.p.serial))
         except OSError as e:
             log.warning("klipper %s: cannot save detected.xml: %s", self.p.serial, e)
         try:
@@ -202,6 +208,11 @@ class _Conn:
             ok = False
             try:
                 ok = self._setup()
+            except datastore_mode.DatastoreRefused as exc:
+                # A late status delta from an earlier subscription cannot undo a refused setup.
+                with self.lock:
+                    self.detected = None
+                self._set("offline", f"{exc.reason}: {exc.action}")
             except Unauthorized:
                 self._set("unauthorized", "Moonraker wants an API key: add it with `spoolwarden klipper api-key`")
             except Offline as e:
@@ -216,8 +227,19 @@ class _Conn:
                 delay = self.fam.backoff[0]
                 from ... import work_admission
                 handled = 0
+                refused = None
                 while not self._again.wait(2) and not self._stop.is_set():
-                    requested = work_admission.request_time()
+                    try:
+                        requested = work_admission.request_time()
+                    except datastore_mode.DatastoreRefused as exc:
+                        if refused != exc.reason:
+                            log.warning("klipper %s: maintenance polling paused: %s %s",
+                                        self.p.serial, exc.reason, exc.action)
+                            refused = exc.reason
+                        continue
+                    if refused is not None:
+                        log.warning("klipper %s: maintenance polling resumed", self.p.serial)
+                        refused = None
                     if requested > handled:
                         handled = requested
                         try:
@@ -332,6 +354,7 @@ class KlipperFamily(LoadsMixin):
         self.sm, self.hw, self.mr_factory, self.backoff = spoolman, hw_loader, mr_factory, backoff
         self.offline_after, self.sync_every = offline_after, sync_every
         self._stop_sync = threading.Event()
+        self._sync_refusal = None  # last registry refusal reported by the periodic sync
         self._sync_thread: threading.Thread | None = None
         self._conns: dict[str, _Conn] = {}
         self._lock = threading.Lock()
@@ -353,17 +376,31 @@ class KlipperFamily(LoadsMixin):
         self._follow_start()
         if self._browser_factory is not None:
             self._browser = self._browser_factory(self._mdns_found).start()
-        self.sync()
+        self._try_sync(starting=True)
         self._stop_sync.clear()
         self._sync_thread = threading.Thread(target=self._sync_loop, daemon=True, name="klipper-sync")
         self._sync_thread.start()
+
+    def _try_sync(self, *, starting: bool = False) -> None:
+        try:
+            self.sync()
+            if not starting:
+                self._forget_twins()
+        except datastore_mode.DatastoreRefused as exc:
+            refusal = (exc.reason, exc.action)
+            if self._sync_refusal != refusal:
+                log.warning("klipper: registry sync paused: %s %s", *refusal)
+                self._sync_refusal = refusal
+        else:
+            if self._sync_refusal is not None:
+                log.info("klipper: registry sync resumed")
+                self._sync_refusal = None
 
     def _sync_loop(self) -> None:
         """Pick up registry changes made by another process (the CLI): add, remove, a new host or API key."""
         while not self._stop_sync.wait(self.sync_every):
             try:
-                self.sync()
-                self._forget_twins()
+                self._try_sync()
             except Exception:  # noqa: BLE001 - an unreadable registry: try again next round
                 log.exception("klipper: registry sync failed")
 
@@ -496,14 +533,16 @@ class KlipperFamily(LoadsMixin):
 
     def verified(self, pid: str) -> bool | None:
         c = self._conn(pid)
-        d = c.detected if c is not None else detect.read(printer_dir(pid) / "detected.xml")
+        path = _detected_path(pid)
+        d = c.detected if c is not None else detect.read(path)
         return d.verified if d is not None else None
 
     def model(self, pid: str):
         """(Model, System, adapter) for the printer, from its last detection (generic single when unknown)."""
         hw = self.hw()
         c = self._conn(pid)
-        d = c.detected if c is not None and c.detected else detect.read(printer_dir(pid) / "detected.xml")
+        path = _detected_path(pid)
+        d = c.detected if c is not None and c.detected else detect.read(path)
         model = hw.model(d.model_key if d else "generic")
         system = hw.systems.get(d.system_key if d else "single") or hw.systems.get("single")
         return model, system, adapters.get(system.adapter if system else "single")
@@ -522,8 +561,10 @@ class KlipperFamily(LoadsMixin):
 
     def slot_map(self, pid: str) -> dict:
         """The owner's slot map (kmanual.load_map), read again only when the file changed."""
+        path = kmanual._path(pid)
+        datastore_mode.guard_store("M27", path)
         try:
-            mtime = kmanual._path(pid).stat().st_mtime_ns
+            mtime = path.stat().st_mtime_ns
         except OSError:
             mtime = None
         with self._lock:
@@ -592,6 +633,8 @@ class KlipperFamily(LoadsMixin):
         active = None
         try:
             units = self.slots(pid) if slot else []
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001 - an odd status must not stop the watcher
             units = []
         for u in units:
@@ -701,9 +744,10 @@ class KlipperFamily(LoadsMixin):
         with c.lock:
             st, updated, message = dict(c.status), c.updated, c.message
         state = c.effective_state()
-        p = registry.load().get(pid)
         try:
             units = self.slots(pid)
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001 - an odd status must not fail the whole answer
             log.exception("klipper %s: cannot read slots", pid)
             units = []
@@ -739,6 +783,8 @@ class KlipperFamily(LoadsMixin):
         from .. import auto_slot
         try:
             adapter_name = self.model(pid)[2].name
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001
             adapter_name = None
         return auto_slot.annotate(pid, out, adapter=adapter_name)

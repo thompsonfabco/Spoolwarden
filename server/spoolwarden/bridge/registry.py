@@ -25,7 +25,7 @@ from copy import deepcopy
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 
-from .. import config, demo, event_sink, hostaddr, safe_fs
+from .. import config, datastore_mode, demo, event_sink, hostaddr, safe_fs
 from . import xmlfile
 from ..pairing import _write_atomic, open_lock
 
@@ -61,6 +61,14 @@ def check_fields(serial: str, code: str) -> str | None:
 _lock = threading.Lock()
 
 
+def _guard_registry():
+    """XML and its rollback mirror are one store. Either seal closes both."""
+    state = config.paths().state
+    datastore_mode.guard_store("S04", state / FILE)
+    datastore_mode.guard_store("S04", state / OLD_FILE)
+    return state
+
+
 @contextmanager
 def _locked():
     """Serialize registry access between threads and with the CLI in another process."""
@@ -69,11 +77,12 @@ def _locked():
         if fcntl is None:
             yield
             return
-        state = config.paths().state
+        state = _guard_registry()
         state.mkdir(parents=True, exist_ok=True)
         with open_lock(state / "printers.lock") as fh:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             try:
+                _guard_registry()
                 yield
             finally:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
@@ -227,7 +236,7 @@ def _from_json(raw: bytes) -> dict[str, Printer]:
 def _read(write: bool = True) -> dict[str, Printer]:
     """Read the registry (printers.json: see the module docstring). Raises RegistryError when the file in use exists
     but cannot be understood; caller holds _locked(), and `write=False` (peek) is what needs no lock."""
-    state = config.paths().state
+    state = _guard_registry()
     f, old = state / FILE, state / OLD_FILE
     if not f.exists():
         try:
@@ -250,6 +259,7 @@ def _read(write: bool = True) -> dict[str, Printer]:
         printers, sha = _from_xml_sha(f.read_bytes(), f)
     except Exception as e:  # noqa: BLE001 - ParseError, DTDForbidden, ValueError ...
         raise RegistryError(f"{f} is unreadable ({e}); fix or remove it, nothing was changed") from e
+    _guard_registry()
     try:
         raw = old.read_bytes()
     except FileNotFoundError:
@@ -284,12 +294,48 @@ def _read(write: bool = True) -> dict[str, Printer]:
 def _write(printers: dict[str, Printer]) -> None:
     """printers.json first (the release before this one reads it), then printers.xml with that file's hash: a stop
     in between leaves a hash that doesn't match, and the next read takes the newer JSON's Bambu printers."""
+    state = _guard_registry()
     _LABELS.clear()            # a log line names the printer by its place and model in the list as it is now
-    state = config.paths().state
     state.mkdir(parents=True, exist_ok=True)
     js = _to_json(printers)
+    _guard_registry()
     _write_atomic(state / OLD_FILE, js, 0o600, state_owned=True)
+    _guard_registry()
     _write_atomic(state / FILE, _to_xml(printers, _sha(js)), 0o600, state_owned=True)
+
+
+@contextmanager
+def _write_with_event(printers: dict[str, Printer], pending: bool = False):
+    """Keep registry changes and their audit event together under the caller's registry lock.
+
+    A rename may already have moved inventory slots. Restore its pending intent as well so a
+    retry can finish the move. Never restore across a newly closed registry or intent guard.
+    """
+    state = _guard_registry()
+    paths = [state / OLD_FILE, state / FILE]
+    if pending:
+        paths.append(_guard_rename())
+    before = {}
+    for path in paths:
+        try:
+            before[path] = safe_fs.read_bytes(path)
+        except FileNotFoundError:
+            before[path] = None
+    _write_after_slot_rename(printers, pending)
+    try:
+        yield
+    except datastore_mode.DatastoreRefused:
+        _LABELS.clear()
+        for path, data in before.items():
+            if path == state / _RENAME_FILE:
+                _guard_rename()
+            else:
+                _guard_registry()
+            if data is None:
+                safe_fs.unlink(path, missing_ok=True)
+            else:
+                _write_atomic(path, data, 0o600, state_owned=True)
+        raise
 
 
 def _demo_printers() -> dict[str, Printer]:
@@ -310,7 +356,7 @@ _cache: tuple | None = None    # (signature of the two files, the registry read 
 def _signature() -> tuple | None:
     """Where the registry files stand (path, mtime, size, inode of both), or None when printers.xml is not there:
     then a read may have to migrate printers.json and nothing is cached."""
-    state = config.paths().state
+    state = _guard_registry()
     sig: list = [str(state)]
     for name in (FILE, OLD_FILE):
         try:
@@ -363,10 +409,10 @@ def add_extension(p: Printer, *, actor=None) -> Printer:
             raise AlreadyConfigured(p.serial)
         p = replace(p, name=_free_name(p.name, printers))
         printers[p.serial] = p
-        _write(printers)
-        if actor is not None or event_sink._actor.get() is not None:
-            event_sink.emit("printer.added", {"type": "printer", "id": p.serial, "name": display_name(p)},
-                            {"family": p.family}, actor=actor)
+        with _write_with_event(printers):
+            if actor is not None or event_sink._actor.get() is not None:
+                event_sink.emit("printer.added", {"type": "printer", "id": p.serial, "name": display_name(p)},
+                                {"family": p.family}, actor=actor)
         return p
 
 
@@ -392,10 +438,10 @@ def remove(serial: str, *, actor=None) -> bool:
         _check_reset_allowed(serial)
         old = printers[serial]
         del printers[serial]
-        _write(printers)
-        if old.configured and (actor is not None or event_sink._actor.get() is not None):
-            event_sink.emit("printer.removed", {"type": "printer", "id": serial, "name": display_name(old)},
-                            {"family": old.family}, actor=actor)
+        with _write_with_event(printers):
+            if old.configured and (actor is not None or event_sink._actor.get() is not None):
+                event_sink.emit("printer.removed", {"type": "printer", "id": serial, "name": display_name(old)},
+                                {"family": old.family}, actor=actor)
     if old.family == "klipper" and old.configured:
         _follow_listener(serial, added=False)
     return True
@@ -405,9 +451,15 @@ def _rename_path():
     return config.paths().state / _RENAME_FILE
 
 
+def _guard_rename():
+    path = _rename_path()
+    datastore_mode.guard_store("M07", path)
+    return path
+
+
 def _pending_slot_rename():
     try:
-        return json.loads(safe_fs.read_bytes(_rename_path(), max_bytes=_RENAME_MAX_BYTES))
+        return json.loads(safe_fs.read_bytes(_guard_rename(), max_bytes=_RENAME_MAX_BYTES))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as e:
@@ -490,7 +542,8 @@ def _move_slot_locations(p: Printer, name: str, printers: dict[str, Printer], sm
         data = json.dumps(plan).encode("utf-8")
         if len(data) > _RENAME_MAX_BYTES:
             raise RenameBlocked("There are too many spool locations to rename in one operation.")
-        _write_atomic(_rename_path(), data, 0o600, state_owned=True)
+        _guard_registry()
+        _write_atomic(_guard_rename(), data, 0o600, state_owned=True)
     here = {row["id"]: row.get("location") for row in rows}
     moved_ids = {sid for sid, _, _ in plan["moves"]}
     target_prefix = _slot_prefix(name)
@@ -499,6 +552,8 @@ def _move_slot_locations(p: Printer, name: str, printers: dict[str, Printer], sm
         raise RenameBlocked("A spool now uses a destination slot. Move it and retry the printer rename.")
     for sid, previous, target in plan["moves"]:
         if here.get(sid) == previous:
+            _guard_registry()
+            _guard_rename()
             inventory.update_spool(sid, {"location": target})
     return True
 
@@ -530,6 +585,8 @@ def _name_change_lock(inventory_client):
     move_slots = inventory_client is not None
     if move_slots:
         demo.stop()
+        _guard_registry()
+        _guard_rename()
     with _slot_rename_lease(move_slots), (inventory._LOCK if move_slots else nullcontext()), _locked():
         yield
 
@@ -540,6 +597,9 @@ def _prepare_slot_rename(p: Printer, name: str, printers: dict[str, Printer], in
     try:
         return _move_slot_locations(p, name, printers, inventory_client)
     except InventoryError as e:
+        refused = datastore_mode.refusal_from(e)
+        if refused is not None:
+            raise refused from e
         raise RenameBlocked("The inventory could not finish moving the printer slots. Retry the same name.") from e
 
 
@@ -553,9 +613,11 @@ def _replacement_name(p: Printer, name: str, printers: dict[str, Printer], inven
 
 
 def _write_after_slot_rename(printers: dict[str, Printer], pending: bool) -> None:
+    if pending:
+        _guard_rename()
     _write(printers)
     if pending:
-        safe_fs.unlink(_rename_path(), missing_ok=True)
+        safe_fs.unlink(_guard_rename(), missing_ok=True)
 
 
 def rename(serial: str, name: str, *, actor=None, inventory_client=None) -> bool:
@@ -571,10 +633,10 @@ def rename(serial: str, name: str, *, actor=None, inventory_client=None) -> bool
         if p.family == "bambu" and p.configured and inventory_client is not None:
             pending = _prepare_slot_rename(p, name, printers, inventory_client)
         p.name = name
-        _write_after_slot_rename(printers, pending)
-        if p.configured and (actor is not None or event_sink._actor.get() is not None):
-            event_sink.emit("printer.changed", {"type": "printer", "id": serial, "name": display_name(p)},
-                            {"family": p.family, "names": "name"}, actor=actor)
+        with _write_with_event(printers, pending):
+            if p.configured and (actor is not None or event_sink._actor.get() is not None):
+                event_sink.emit("printer.changed", {"type": "printer", "id": serial, "name": display_name(p)},
+                                {"family": p.family, "names": "name"}, actor=actor)
         return True
 
 
@@ -643,11 +705,11 @@ def set_code(serial: str, code: str, name: str | None = None, replace: bool = Fa
         p.configured = True
         p.cert_fp = ""          # adding the printer again with its code = trust the leaf it presents next
         printers[serial] = p
-        _write_after_slot_rename(printers, pending)
-        if actor is not None or event_sink._actor.get() is not None:
-            event_sink.emit("printer.added" if first else "printer.changed",
-                            {"type": "printer", "id": serial, "name": display_name(p)},
-                            {"family": p.family, **({} if first else {"names": "access_code"})}, actor=actor)
+        with _write_with_event(printers, pending):
+            if actor is not None or event_sink._actor.get() is not None:
+                event_sink.emit("printer.added" if first else "printer.changed",
+                                {"type": "printer", "id": serial, "name": display_name(p)},
+                                {"family": p.family, **({} if first else {"names": "access_code"})}, actor=actor)
         return p
 
 
@@ -669,11 +731,11 @@ def add_bambu(serial: str, name: str, model: str, ip: str, code: str, *, actor=N
             name = _free_name(given or serial, printers, serial)
         p = Printer(serial, name, model, ip, code, True)
         printers[serial] = p
-        _write_after_slot_rename(printers, pending)
-        if actor is not None or event_sink._actor.get() is not None:
-            event_sink.emit("printer.added" if (old is None or not old.configured) else "printer.changed",
-                            {"type": "printer", "id": serial, "name": display_name(p)},
-                            {"family": "bambu"}, actor=actor)
+        with _write_with_event(printers, pending):
+            if actor is not None or event_sink._actor.get() is not None:
+                event_sink.emit("printer.added" if (old is None or not old.configured) else "printer.changed",
+                                {"type": "printer", "id": serial, "name": display_name(p)},
+                                {"family": "bambu"}, actor=actor)
         return p
 
 
@@ -758,10 +820,10 @@ def add_klipper(name: str, host: str, port: int = 7125, *, actor=None) -> Printe
             p = Printer(serial=slug(name, set(printers)), name=_free_name(name, printers), family="klipper",
                         host=host, port=int(port), configured=True)
         printers[p.serial] = p
-        _write(printers)
-        if actor is not None or event_sink._actor.get() is not None:
-            event_sink.emit("printer.added", {"type": "printer", "id": p.serial, "name": display_name(p)},
-                            {"family": "klipper"}, actor=actor)
+        with _write_with_event(printers):
+            if actor is not None or event_sink._actor.get() is not None:
+                event_sink.emit("printer.added", {"type": "printer", "id": p.serial, "name": display_name(p)},
+                                {"family": "klipper"}, actor=actor)
     _follow_listener(p.serial, added=True)
     return p
 
@@ -774,10 +836,10 @@ def set_api_key(pid: str, key: str, *, actor=None) -> bool:
         if p is None or p.family != "klipper":
             return False
         p.api_key = key.strip()
-        _write(printers)
-        if p.configured and (actor is not None or event_sink._actor.get() is not None):
-            event_sink.emit("printer.changed", {"type": "printer", "id": pid, "name": display_name(p)},
-                            {"family": p.family, "names": "api_key"}, actor=actor)
+        with _write_with_event(printers):
+            if p.configured and (actor is not None or event_sink._actor.get() is not None):
+                event_sink.emit("printer.changed", {"type": "printer", "id": pid, "name": display_name(p)},
+                                {"family": p.family, "names": "api_key"}, actor=actor)
         return True
 
 
@@ -791,10 +853,10 @@ def configure_klipper(pid: str, name: str = "", *, actor=None) -> bool:
         first = not p.configured
         p.configured = True
         p.name = name.strip() or p.name
-        _write(printers)
-        if first and (actor is not None or event_sink._actor.get() is not None):
-            event_sink.emit("printer.added", {"type": "printer", "id": pid, "name": display_name(p)},
-                            {"family": p.family}, actor=actor)
+        with _write_with_event(printers):
+            if first and (actor is not None or event_sink._actor.get() is not None):
+                event_sink.emit("printer.added", {"type": "printer", "id": pid, "name": display_name(p)},
+                                {"family": p.family}, actor=actor)
     if first:
         _follow_listener(pid, added=True)       # a scan-found printer goes into use: the listener follows like an add
     return True
@@ -813,10 +875,10 @@ def set_address(serial: str, host: str, port: int | None = None, *, actor=None) 
             p.port = int(port) if port else p.port
         else:
             p.ip = host
-        _write(printers)
-        if p.configured and (actor is not None or event_sink._actor.get() is not None):
-            event_sink.emit("printer.changed", {"type": "printer", "id": serial, "name": display_name(p)},
-                            {"family": p.family, "names": "address"}, actor=actor)
+        with _write_with_event(printers):
+            if p.configured and (actor is not None or event_sink._actor.get() is not None):
+                event_sink.emit("printer.changed", {"type": "printer", "id": serial, "name": display_name(p)},
+                                {"family": p.family, "names": "address"}, actor=actor)
     if p.family == "klipper" and p.configured:
         _follow_listener(serial, added=True, moved=True)    # the old address goes out and the new one comes in, in one policy write
     return True
@@ -837,10 +899,10 @@ def set_lane_data(pid: str, mode: str, *, actor=None) -> bool:
         if p is None or p.family != "klipper":
             return False
         p.lane_data = mode
-        _write(printers)
-        if p.configured and (actor is not None or event_sink._actor.get() is not None):
-            event_sink.emit("printer.changed", {"type": "printer", "id": pid, "name": display_name(p)},
-                            {"family": p.family, "names": "lane_data"}, actor=actor)
+        with _write_with_event(printers):
+            if p.configured and (actor is not None or event_sink._actor.get() is not None):
+                event_sink.emit("printer.changed", {"type": "printer", "id": pid, "name": display_name(p)},
+                                {"family": p.family, "names": "lane_data"}, actor=actor)
         return True
 
 

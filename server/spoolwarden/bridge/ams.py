@@ -17,7 +17,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from .. import config, demo
+from .. import config, datastore_mode, demo
 from ..profiles import statexml
 from . import hardware, layout, registry
 from .status import EXT, EXT_ID, HT_BASE, _s  # noqa: F401 - EXT/EXT_ID re-exported
@@ -119,6 +119,8 @@ def printer_model(serial: str) -> str | None:
     """The model code or name the registry has for a printer (None when unknown)."""
     try:
         p = registry.load().get(serial)
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001 - a broken registry file: generic handling, never a crash here
         return None
     return (p.model or None) if p is not None else None
@@ -126,6 +128,12 @@ def printer_model(serial: str) -> str | None:
 
 def _file(serial: str):
     return demo.where(config.paths().state / "printers" / serial / FILE, f"printers/{serial}/{FILE}")
+
+
+def _guard_map(serial: str):
+    path = _file(serial)
+    datastore_mode.guard_store("M03", statexml.xml_path(path))
+    return path
 
 
 def _current_labels(slots: dict, model) -> dict:
@@ -148,7 +156,7 @@ def _old_form(data) -> bytes:
 
 def load_map(serial: str) -> SlotMap:
     with _SAVE_LOCK:        # a read that rewrites the XML (a JSON an older release changed) must not undo a save
-        d = statexml.read(_file(serial), mode=0o600)        # slotmap.xml; a slotmap.json from before is moved on the way
+        d = statexml.read(_guard_map(serial), mode=0o600)        # slotmap.xml; a slotmap.json from before is moved on the way
     if d is None:
         return SlotMap()
     slots = d.get('slots')
@@ -183,12 +191,13 @@ _last_updated = 0.0
 def save_map(serial: str, m: SlotMap) -> None:
     global _last_updated
     with _SAVE_LOCK:
+        path = _guard_map(serial)
         m.updated = _last_updated = max(time.time(), _last_updated + 0.001)
         data = {'slots': m.slots, 'calibrated': m.calibrated, 'observe': m.observe, 'updated': m.updated,
                 'fingerprint': m.fingerprint, 'stale': m.stale, 'scheme': m.scheme, 'learned': m.learned,
                 'mismatch_streak': m.mismatch_streak, 'suspect': m.suspect, 'by_user': m.by_user,
                 'job_file': m.job_file}
-        statexml.write(_file(serial), data, mode=0o600, old_format=_old_form)
+        statexml.write(path, data, mode=0o600, old_format=_old_form)
 
 
 def save_map_if(serial: str, m: SlotMap, stamp) -> bool:
