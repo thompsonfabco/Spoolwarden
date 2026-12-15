@@ -41,7 +41,7 @@ jobs:
   # Where each job below runs. The test boxes are the first choice; when they are busy the surplus jobs go to GitHub-hosted runners
   # (this repository is public, so those are free). It asks the runners API how many test-box runners are idle and lets that many
   # jobs times SW_CI_LOCAL_JOBS_PER_RUNNER (default 2, so a little queueing on a box is preferred to a slower cloud runner) start
-  # on the boxes, in job order: shards 1-6, audits 1-4, the other suites last. The rest take ubuntu-24.04.
+  # on the boxes, in job order: shards 1-6, then the other suites. The rest take ubuntu-24.04. The browser audits always stay on the boxes.
   #   - A pull request from a fork never touches the boxes: all of its jobs go to the cloud (a public repository's self-hosted
   #     runners must not run a stranger's code).
   #   - Listing a repository's runners needs the secret SW_RUNNER_STATUS_TOKEN (a fine-grained token with Administration: read
@@ -52,7 +52,6 @@ jobs:
     timeout-minutes: 3
     outputs:
       shards: ${{ steps.pick.outputs.shards }}
-      audits: ${{ steps.pick.outputs.audits }}
       other: ${{ steps.pick.outputs.other }}
     steps:
       - name: Count the idle test-box runners
@@ -79,12 +78,11 @@ jobs:
           else
             echo "::warning::could not list the runners; every job stays on the test boxes"
           fi
-          # the first $slots jobs, in the order shards 1-6, audits 1-4, the other suites, start on the boxes
+          # the first $slots jobs, in the order shards 1-6, then the other suites, start on the boxes (the audits are always on the boxes)
           shards=$(( slots < 6 ? slots : 6 ))
-          audits=$(( slots - 6 < 0 ? 0 : (slots - 6 < 4 ? slots - 6 : 4) ))
-          other=$(( slots > 10 ? 1 : 0 ))
-          echo "shards=$shards audits=$audits other=$other"
-          { echo "shards=$shards"; echo "audits=$audits"; echo "other=$other"; } >> "$GITHUB_OUTPUT"
+          other=$(( slots > 6 ? 1 : 0 ))
+          echo "shards=$shards other=$other"
+          { echo "shards=$shards"; echo "other=$other"; } >> "$GITHUB_OUTPUT"
 
   server-shard:
     needs: runners
@@ -140,8 +138,9 @@ jobs:
           if-no-files-found: ignore
 
   server-audit:
-    needs: runners
-    runs-on: ${{ matrix.audit <= fromJSON(needs.runners.outputs.audits) && fromJSON('["self-hosted","Linux","X64","testbox-linux"]') || 'ubuntu-24.04' }}
+    # always the test boxes: test_enterprise_ldap_live needs the boxes' OpenLDAP fixture (ldap.spoolwarden.test, /etc/ldap/certs/ca.crt),
+    # and the browser audits wait on timers that a slower cloud runner trips
+    runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 30
     strategy:
       # SW_CI_MAX_PARALLEL (repository variable, Settings > Variables) tunes this without a commit; set it to 2 to get the old cap back
