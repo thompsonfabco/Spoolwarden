@@ -406,8 +406,10 @@ class IntakeStateMixin:
     def _emit_auth_denied(path: str, method: str, actor: dict) -> None:
         try:
             event_sink.emit("auth.denied", {"type": "hub", "id": path}, {"method": method, "path": path}, actor=actor)
-        except Exception:
-            pass
+        except Exception as exc:
+            from ... import datastore_mode
+            if datastore_mode.refusal_from(exc) is not None:
+                raise
 
     @classmethod
     def _rbac_denied(cls, user: dict, method: str, path: str) -> bool:
