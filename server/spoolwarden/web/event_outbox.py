@@ -15,6 +15,7 @@ holds more than MAX_ITEMS. Nothing here raises into the request that changed the
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import errno
 import logging
 import os
@@ -24,7 +25,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from .. import config, event_kinds, event_sink, events
+from .. import config, datastore_mode, event_kinds, event_sink, events
 from .slots import SlotError
 
 log = logging.getLogger(__name__)
@@ -53,9 +54,28 @@ class Outbox:
         self._items: list[dict] | None = None
         self._next = 1
 
+    def _guard(self, f: Path) -> None:
+        datastore_mode.guard_store("O18", self.path)
+        if f == self.rejected:
+            datastore_mode.guard_store("O19", self.rejected)
+
+    @contextmanager
+    def _change(self):
+        with self.lock:
+            self._guard(self.path)
+            # A late refusal must not leave an unsaved change for the next flush.
+            before = None if self._items is None else self._items.copy()
+            nxt = self._next
+            try:
+                yield
+            except datastore_mode.DatastoreRefused:
+                self._items, self._next = before, nxt
+                raise
+
     # ---- the file
     def _read(self, f: Path) -> tuple[list[dict], int]:
         try:
+            self._guard(f)
             raw = events._read_bytes(f)
         except FileNotFoundError:
             return [], 1
@@ -86,6 +106,7 @@ class Outbox:
         return items, max(nxt, top + 1)
 
     def _write(self, f: Path, items: list[dict], nxt: int) -> None:
+        self._guard(f)
         root = ET.Element("outbox", version="1", next=str(nxt))
         for it in items:
             el = ET.SubElement(root, "event", n=str(it["n"]), queued=f"{it['queued']:.0f}", kind=events._text(it["kind"]),
@@ -96,12 +117,16 @@ class Outbox:
             for k, v in it["data"].items():
                 ET.SubElement(d, "v", name=events._text(k)).text = events._text(v)
         data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+        self._guard(f)
         f.parent.mkdir(parents=True, exist_ok=True)
+        self._guard(f)
         with events._FileLock(f.with_name("events-outbox.lock"), needed=True):
+            self._guard(f)
             events._refuse_link(f)
             for _ in range(20):
                 tmp = events._tmp_name(f)
                 try:
+                    self._guard(f)
                     fd = events._open(tmp, events._NEW, 0o600)
                     break
                 except FileExistsError:
@@ -113,6 +138,7 @@ class Outbox:
                     fh.write(data)
                     fh.flush()
                     os.fsync(fh.fileno())
+                self._guard(f)
                 events._replace(tmp, f)
                 events._sync_dir(f.parent)
             except BaseException:
@@ -123,13 +149,16 @@ class Outbox:
                 raise
 
     def _load(self) -> list[dict]:
+        self._guard(self.path)
         if self._items is None:
             try:
                 self._items, self._next = self._read(self.path)
             except ValueError as e:         # not ours to guess at: keep it aside for the owner and start empty
                 log.warning("the event outbox cannot be used (%s); it is kept as %s.unreadable", e, self.path.name)
                 try:
+                    self._guard(self.path)
                     with events._FileLock(self.path.with_name("events-outbox.lock"), needed=True):
+                        self._guard(self.path)
                         events._replace(self.path, self.path.with_name(self.path.name + ".unreadable"))
                         events._sync_dir(self.path.parent)
                 except (OSError, events.EventError):
@@ -159,7 +188,7 @@ class Outbox:
 
     # ---- the use
     def add(self, kind: str, subject: dict, actor: dict | None, data: dict, at: str) -> None:
-        with self.lock:
+        with self._change():
             items = self._load()
             items.append({"n": self._next, "queued": self.clock(), "kind": kind, "at": at,
                           "subject": {k: str(v) for k, v in (subject or {}).items() if v is not None},
@@ -171,20 +200,20 @@ class Outbox:
 
     def pending(self, limit: int = BATCH) -> list[dict]:
         """The first `limit` items (copies), after dropping the ones too old."""
-        with self.lock:
+        with self._change():
             items = self._load()
             if self._prune():
                 self._save()
             return [dict(i) for i in items[:limit]]
 
     def __len__(self) -> int:
-        with self.lock:
+        with self._change():
             return len(self._load())
 
     def done(self, ns) -> None:
         """The Hub took these items."""
         ns = set(ns)
-        with self.lock:
+        with self._change():
             self._items = [i for i in self._load() if i["n"] not in ns]
             self._save()
 
@@ -192,10 +221,13 @@ class Outbox:
         """The Hub refused this item for good: out of the queue, into the rejected file (the newest MAX_REJECTED)."""
         log.warning("event %s of %s refused by the Hub and set aside in %s: %s", item["kind"], item["at"],
                     self.rejected.name, why)
-        with self.lock:
+        with self._change():
             try:
                 old, nxt = self._read(self.rejected)
-                self._write(self.rejected, (old + [item])[-MAX_REJECTED:], nxt)
+                # A previous attempt may have published the rejection before the queue was sealed.
+                fields = ("n", "kind", "at", "subject", "actor", "data")  # queued is rounded on disk
+                if not any(all(i[k] == item[k] for k in fields) for i in old):
+                    self._write(self.rejected, (old + [item])[-MAX_REJECTED:], nxt)
             except (ValueError, OSError, events.EventError) as e:
                 log.warning("the rejected event could not be kept (%s)", e)
             self._items = [i for i in self._load() if i["n"] != item["n"]]
@@ -229,6 +261,8 @@ class OutboxSink(event_sink.NullSink):
             self.outbox.add(kind, subject or {"type": "spool"}, actor if isinstance(actor, dict) else None, data or {}, at)
             if self.wake is not None:
                 self.wake.set()
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001 - a spool change must not fail because its history could not be queued
             log.exception("event %s not queued", kind)
         return None
@@ -265,6 +299,9 @@ class Sender(threading.Thread):
                         return False
                     continue
                 self.outbox.done(i["n"] for i in items)
+            return False
+        except datastore_mode.DatastoreRefused as exc:
+            log.warning("event outbox: %s. %s", exc.reason, exc.action)
             return False
         except Exception as e:  # noqa: BLE001 - the sender never dies and never reaches a request
             log.warning("event outbox: %s: %s", type(e).__name__, e)

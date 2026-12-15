@@ -186,15 +186,27 @@ def _native_init(ex: _Exec, db: str, *, meta: bool = False) -> None:
     Idempotent: an existing file is never opened or changed, and no inventory lease is taken (the 0.7.x updater holds
     it during the install, plan 2.3)."""
     folder = str(PurePosixPath(db).parent)  # the service's state folder (its unit's StateDirectory)
+    from .. import datastore_mode
+    store, meta_file = (f"{folder}/inventory.db", db) if meta else (db, f"{folder}/inventory-meta.db")
+
+    def guard_native() -> None:
+        if not ex.dry:  # the child receives both paths, whichever file is being initialized
+            datastore_mode.guard_store("I01", _under(ex.root, store), backend="sqlite")
+            datastore_mode.guard_store("I02", _under(ex.root, meta_file), backend="sqlite")
+
+    guard_native()
     if not meta:
         _repair_locks(ex, folder)
+        guard_native()
     if _under(ex.root, db).exists():
         return
     if not ex.dry:
         _under(ex.root, folder).mkdir(parents=True, exist_ok=True)
+    guard_native()
     ex.cmd(["chown", f"{NATIVE_USER}:{NATIVE_USER}", folder])
+    guard_native()
     ex.cmd(["chmod", "0700", folder])
-    store, meta_file = (f"{folder}/inventory.db", db) if meta else (db, f"{folder}/inventory-meta.db")  # both, always
+    guard_native()
     ex.cmd(["runuser", "-u", NATIVE_USER, "--", NATIVE_PYTHON, "-I", "-m", "spoolwarden.native_inventory_service",
             "--init-empty", "--db", store, "--meta", meta_file])
 
@@ -463,7 +475,7 @@ def _reader_fw_plain(ex: _Exec, src: Path, dest: Path, shipped: int) -> None:
 def _web_state(ex: _Exec) -> None:
     """The web unit as its own user: stop it, copy its files to its folder (once), the shared files, its kit
     token, its ACLs (web_access.py). Before the unit is (re)started with the new user."""
-    from .. import web_access
+    from .. import datastore_mode, web_access
     print("\n==> The web unit's own user and files")
     if ex.dry:
         print(f"would copy the web unit's files to {config.paths().web} and grant {config.WEB_USER} its files")
@@ -473,9 +485,11 @@ def _web_state(ex: _Exec) -> None:
         web = pwd.getpwnam(config.WEB_USER)
     except (ImportError, KeyError):
         raise ApplyError(f"the user {config.WEB_USER} does not exist (the user step makes it)") from None
+    web_access.guard_migration()
     state = config.paths().state
     state.mkdir(parents=True, exist_ok=True)
     kit = os.stat(state)
+    web_access.guard_migration()
     ex.ok(["systemctl", "stop", WEB_UNIT])          # it must not write the old place while its files are copied
     copied = web_access.migrate(web.pw_uid, web.pw_gid)
     if copied:
@@ -485,6 +499,9 @@ def _web_state(ex: _Exec) -> None:
         web_access.mark_web_device()              # a pairing from before roles: the web-only routes serve it
         web_access.pair(web.pw_uid, web.pw_gid)
     except Exception as e:  # noqa: BLE001 - the web unit says how to pair later; the rest of the apply goes on
+        refused = datastore_mode.refusal_from(e)
+        if refused is not None:
+            raise refused
         print(f"the web unit could not be paired with the kit server now ({type(e).__name__}); "
               "the next `sudo spoolwarden modules apply` tries again")
     web_access.grant(web.pw_uid, kit.st_uid)

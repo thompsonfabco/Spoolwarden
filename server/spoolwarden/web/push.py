@@ -24,7 +24,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlparse
 
-from .. import alert_delivery, config, demo, events
+from .. import alert_delivery, config, datastore_mode, demo, events
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +60,11 @@ def state_dir() -> Path:
     return config.paths().web
 
 
+def _guard_vapid(path: Path) -> None:
+    datastore_mode.guard_store("O17", path)
+    datastore_mode.guard_store("C35", path)
+
+
 class Store:
     """endpoint -> {"info": {endpoint, keys}, "created"}; kept in `push.xml` (the web unit's folder, 0600), written
     atomically through a new file, under a lock, never through a symbolic link (the same rules as events.py). The
@@ -73,9 +78,14 @@ class Store:
         self._mem: dict | None = None    # the migrated list while push.xml could not be written
         self._bad = False                # push.xml exists and could not be read: a save keeps it aside
 
+    def _guard(self) -> None:
+        datastore_mode.guard_store("O16", self.path)
+        datastore_mode.guard_store("C34", self.path)
+
     def _read_xml(self) -> dict | None:
         """The subscriptions in push.xml; None when the file does not exist; ValueError when it cannot be used."""
         try:
+            self._guard()
             raw = events._read_bytes(self.path)
         except FileNotFoundError:
             return None
@@ -106,6 +116,7 @@ class Store:
 
     def _read_legacy(self) -> dict:
         try:
+            self._guard()
             d = json.loads(self.legacy.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
@@ -134,7 +145,7 @@ class Store:
             self._mem = None
             return subs
         if self._mem is not None:
-            return self._mem
+            return copy.deepcopy(self._mem)
         if self.legacy is None:
             return {}
         subs = self._read_legacy()          # the old file, read this once: from now on push.xml is the list
@@ -143,10 +154,11 @@ class Store:
                 self._save(subs)
             except (OSError, events.EventError) as e:
                 log.warning("push.xml could not be written (%s); the phones of push.json are kept in memory", e)
-                self._mem = subs
+                self._mem = copy.deepcopy(subs)
         return subs
 
     def _save(self, subs: dict) -> None:
+        self._guard()
         demo.stop()             # a phone's subscription is not kept in the demo (push.xml is the real Hub's)
         root = ET.Element("push", version="2")
         for ep, sub in subs.items():
@@ -159,15 +171,20 @@ class Store:
                 ET.SubElement(el, "delivery").text = json.dumps(sub["delivery"], separators=(",", ":"))
         data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
         f = self.path
+        self._guard()
         f.parent.mkdir(parents=True, exist_ok=True)
+        self._guard()
         with events._FileLock(f.with_name("push.lock"), needed=True):
+            self._guard()
             events._refuse_link(f)
             if self._bad:
+                self._guard()
                 os.replace(f, f.with_name(f.name + ".unreadable"))
                 self._bad = False
             for _ in range(20):
                 tmp = events._tmp_name(f)
                 try:
+                    self._guard()
                     fd = events._open(tmp, events._NEW, 0o600)
                     break
                 except FileExistsError:
@@ -179,6 +196,7 @@ class Store:
                     fh.write(data)
                     fh.flush()
                     os.fsync(fh.fileno())
+                self._guard()
                 events._replace(tmp, f)
                 events._sync_dir(f.parent)
             except BaseException:
@@ -311,16 +329,28 @@ def vapid() -> tuple[str, str]:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     path = state_dir() / "vapid.pem"
+    _guard_vapid(path)
     if not path.exists():
         demo.stop()             # no key is made in the demo
+        _guard_vapid(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         key = ec.generate_private_key(ec.SECP256R1())
         tmp = path.with_name("vapid.pem.tmp")
+        _guard_vapid(path)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                      serialization.NoEncryption()))
-        os.replace(tmp, path)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+            _guard_vapid(path)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
+    _guard_vapid(path)
     key = serialization.load_pem_private_key(path.read_bytes(), None)
     pub = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
     return str(path), base64.urlsafe_b64encode(pub).rstrip(b"=").decode()
@@ -377,6 +407,8 @@ def send_all(store: Store, title: str, body: str, tag: str, *, sender, url: str 
                     got = texts(lang)
                     if got:
                         t, b = got
+                except datastore_mode.DatastoreRefused:
+                    raise
                 except Exception as e:  # noqa: BLE001 - the Hub's own words are sent instead
                     log.warning("alert texts in %s: %s", lang, type(e).__name__)
             payloads[lang] = json.dumps({"title": t, "body": b, "tag": tag, "url": url,
@@ -393,13 +425,19 @@ def send_all(store: Store, title: str, body: str, tag: str, *, sender, url: str 
         payload = payload_for(sub.get("lang") if texts else None)
         try:
             use = None if host in NO_TOPIC else topic
+            store._guard()
+            _guard_vapid(state_dir() / "vapid.pem")
             code = sender(sub["info"], payload, topic=use, ttl=ttl)
             if use and _topic_refused(code):
+                store._guard()
+                _guard_vapid(state_dir() / "vapid.pem")
                 again = sender(sub["info"], payload, topic=None, ttl=ttl)
                 if 200 <= again < 300:
                     NO_TOPIC.add(host)
                     log.info("push service %s refused the Topic header: left out for it from now on", host)
                 code = again
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception as e:  # noqa: BLE001 - one dead service must not stop the rest
             log.warning("push to %s failed: %s", urlparse(ep).hostname, type(e).__name__)
             failed.append(f"cannot reach {urlparse(ep).hostname} ({type(e).__name__})")
@@ -467,9 +505,10 @@ class Feed(threading.Thread):
         notify = (key.split(":")[0] in REPLACED_BY_ENDING and bool(event.get("title"))) if ending else event.get("alert") is True
         if not ending and not notify:
             return
-        targets = self.pending.pop(event["id"], (None, None))[1]
+        targets = self.pending.get(event["id"], (None, None))[1]
         recipients, receipts = self.store.recipients(event, notify=notify, targets=targets)
         if not recipients:
+            self.pending.pop(event["id"], None)
             return
         outstanding = dict(recipients)
 
@@ -478,13 +517,18 @@ class Feed(threading.Thread):
             outstanding.pop(ep, None)
 
         title, body = event_text(event)
-        send_all(self.store, title, body, TAG_CONDITION + key if key else f"{TAG_EVENT}{event['id']}", sender=self.sender,
-                 url=event_url(self.url.rstrip("/"), event), replace=ending, recipients=recipients,
-                 confirmed=confirmed, texts=lambda lang: self.texts_in(event, lang))
-        if outstanding:
-            self.pending[event["id"]] = (event, outstanding)
-            while len(self.pending) > alert_delivery.MAX_KEYS:
-                self.pending.pop(next(iter(self.pending)))
+        try:
+            send_all(self.store, title, body, TAG_CONDITION + key if key else f"{TAG_EVENT}{event['id']}",
+                     sender=self.sender, url=event_url(self.url.rstrip("/"), event), replace=ending,
+                     recipients=recipients, confirmed=confirmed, texts=lambda lang: self.texts_in(event, lang))
+        finally:
+            # The cursor may already be past this event. Keep only targets without a saved receipt.
+            if outstanding:
+                self.pending[event["id"]] = (event, outstanding)
+                while len(self.pending) > alert_delivery.MAX_KEYS:
+                    self.pending.pop(next(iter(self.pending)))
+            else:
+                self.pending.pop(event["id"], None)
 
     def texts_in(self, event: dict, lang: str) -> tuple[str, str] | None:
         """(title, body) of `event` in a phone's language: the same event asked of the Hub again with `lang` (the Hub
@@ -512,6 +556,8 @@ class Feed(threading.Thread):
                 continue
             try:
                 self.send(ev)
+            except datastore_mode.DatastoreRefused:
+                raise
             except Exception as e:  # noqa: BLE001 - one bad event must not stop the rest
                 log.warning("push of event %s: %s: %s", ev.get("id"), type(e).__name__, e)
             self.last = ev["id"]

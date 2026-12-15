@@ -68,7 +68,7 @@ def _origin(public_url: str) -> str:
 # ---------- LAN (lan.py: the kit server's /setup page uses the same checks) ----------
 
 from ..lan import IPV6_HINT, Networks, is_lan, over_ipv6, parse_lan  # noqa: E402,F401  (re-exported)
-from .. import shared_files  # noqa: E402
+from .. import datastore_mode, shared_files  # noqa: E402
 from ..profiles import statexml  # noqa: E402
 from . import pages  # noqa: E402
 
@@ -79,6 +79,31 @@ REFUSAL_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; frame-an
 # ---------- store ----------
 
 OLD_FORMAT = {}   # v0.6.2 wrote oauth.json with json.dump(d, f): compact, no newline
+
+
+class _StoreEdit:
+    """Use a class so frozen OAuth errors propagate without a generator rewriting their traceback."""
+
+    def __init__(self, store: Store):
+        self.store = store  # Store whose lock protects this edit.
+
+    def __enter__(self) -> None:
+        self.store.lock.acquire()
+        try:
+            self.store.guard()
+            # Snapshot for refusal rollback. Provider operations replace entries rather than mutating them.
+            self.before = {k: self.store.d[k].copy() for k in _KEYS}
+        except BaseException:
+            self.store.lock.release()
+            raise
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            if isinstance(exc, datastore_mode.DatastoreRefused):
+                self.store.d.update(self.before)
+        finally:
+            self.store.lock.release()
+
 
 class Store:
     """Clients, codes and hashed tokens in one XML file (single user, tiny volume; statexml, tag `oauth`). Same data as
@@ -95,21 +120,32 @@ class Store:
             self.d.setdefault(k, {})
         self.pending: dict[str, dict[str, Any]] = {}  # authorize requests waiting on /login (memory only)
 
+    def guard(self) -> None:
+        datastore_mode.guard_store("C29", statexml.xml_path(self.path))
+
+    def edit(self) -> _StoreEdit:
+        """Recheck under the lock and undo refused token changes before another request sees them."""
+        return _StoreEdit(self)
+
     def _load(self) -> dict[str, Any]:
         """The stored data; a start never fails for it. An XML file that cannot be read gives an empty store (the
         JSON form is older than the XML one: it could bring back a token that was revoked since) and is kept as
         `oauth.xml.unreadable` by the next save."""
         xp = statexml.xml_path(self.path)
+        self.guard()
         if xp.exists():
+            self.guard()
             d = statexml.read(self.path, mode=0o600, state_owned=False)
             if any(p.startswith(f"{xp} (") for p in statexml.problems()):
                 print(f"{xp.name} cannot be read; starting without sign-ins (reconnect in Claude)",
                       file=sys.stderr, flush=True)
                 return {}
             return d or {}
+        self.guard()
         if not self.path.exists():
             return {}
         try:
+            self.guard()
             d = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(d, dict):
                 raise ValueError("not an object")
@@ -119,6 +155,7 @@ class Store:
             return {}
         try:
             # the old file stays byte for byte (a rollback reads it); 0600: the helper's default mode is 0644
+            self.guard()
             statexml.migrate(self.path, d, mode=0o600, state_owned=False, old_format=OLD_FORMAT)
         except (OSError, statexml.StateXmlError, TypeError, ValueError) as e:
             print(f"{self.path.name} could not be converted ({type(e).__name__}); the next save writes the XML form",
@@ -127,10 +164,14 @@ class Store:
 
     def save(self) -> None:
         """Drop expired entries and write atomically; the file is 0600 from the moment it exists."""
+        self.guard()
         now = time.time()
+        updated = self.d.copy()
         for k in _EXPIRING:
-            self.d[k] = {t: v for t, v in self.d[k].items() if (v.get("expires_at") or now + 1) > now}
-        statexml.write(self.path, self.d, mode=0o600, state_owned=False, old_format=OLD_FORMAT)
+            updated[k] = {t: v for t, v in self.d[k].items() if (v.get("expires_at") or now + 1) > now}
+        self.guard()
+        statexml.write(self.path, updated, mode=0o600, state_owned=False, old_format=OLD_FORMAT)
+        self.d.update(updated)
 
 
 # ---------- OAuth provider ----------
@@ -191,9 +232,12 @@ class Provider:
         return False
 
     async def _grant_ok(self, entry: dict) -> bool:
-        return await anyio.to_thread.run_sync(self._grant_ok_sync, dict(entry))
+        ok = await anyio.to_thread.run_sync(self._grant_ok_sync, dict(entry))
+        self.store.guard()
+        return ok
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        self.store.guard()
         c = self.store.d["clients"].get(client_id)
         return OAuthClientInformationFull.model_validate(c) if c else None
 
@@ -203,7 +247,7 @@ class Provider:
             log.debug("oauth register refused: invalid_redirect_uri")
             raise RegistrationError("invalid_redirect_uri", "only Claude's connector callback is accepted")
         st = self.store
-        with st.lock:
+        with st.edit():
             # forget clients that never got a token within the hour (abandoned or foreign registrations); when
             # still full, make room by dropping the oldest of those, so a flood can't lock the real connector out
             in_use = {v["client_id"] for v in st.d["refresh"].values()}
@@ -224,6 +268,7 @@ class Provider:
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         st, now = self.store, time.time()
         rid = secrets.token_urlsafe(24)
+        self.store.guard()
         st.pending = {k: v for k, v in st.pending.items() if v["t"] > now - PENDING_TTL}
         if len(st.pending) >= MAX_PENDING:
             log.debug("oauth authorize refused: max_pending")
@@ -235,6 +280,7 @@ class Provider:
 
     async def load_authorization_code(self, client: OAuthClientInformationFull,
                                       authorization_code: str) -> AuthorizationCode | None:
+        self.store.guard()
         c = self.store.d["codes"].get(_h(authorization_code))
         if not c or c["client_id"] != client.client_id or c["expires_at"] < time.time():
             log.debug("oauth code refused: missing_or_expired")
@@ -261,9 +307,10 @@ class Provider:
 
     async def exchange_authorization_code(self, client: OAuthClientInformationFull,
                                           authorization_code: AuthorizationCode) -> OAuthToken:
+        self.store.guard()
         peek = self.store.d["codes"].get(_h(authorization_code.code))
         ok = peek is not None and await self._grant_ok(peek)       # the Hub is asked outside the store's lock
-        with self.store.lock:
+        with self.store.edit():
             c = self.store.d["codes"].pop(_h(authorization_code.code), None)
             if c is None:
                 log.debug("oauth code exchange refused: already_used")
@@ -277,6 +324,7 @@ class Provider:
 
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str) -> RefreshToken | None:
         st, key = self.store, _h(refresh_token)
+        self.store.guard()
         r = st.d["refresh"].get(key)
         if not r:
             used = st.d["used"].get(key)
@@ -297,9 +345,10 @@ class Provider:
     async def exchange_refresh_token(self, client: OAuthClientInformationFull, refresh_token: RefreshToken,
                                      scopes: list[str]) -> OAuthToken:
         st = self.store
+        self.store.guard()
         peek = st.d["refresh"].get(_h(refresh_token.token))
         ok = peek is not None and await self._grant_ok(peek)       # the Hub is asked outside the store's lock
-        with st.lock:
+        with st.edit():
             old = st.d["refresh"].pop(_h(refresh_token.token), None)  # rotate
             if old is None:
                 log.debug("oauth refresh exchange refused: already_used")
@@ -317,7 +366,7 @@ class Provider:
     def _end_client(self, client_id: str) -> None:
         """Revoke every token of a client whose rotated-out refresh token came back (the copy leaked)."""
         st = self.store
-        with st.lock:
+        with st.edit():
             for k in ("access", "refresh"):
                 st.d[k] = {t: v for t, v in st.d[k].items() if v["client_id"] != client_id}
             st.save()
@@ -325,6 +374,7 @@ class Provider:
               file=sys.stderr, flush=True)
 
     async def load_access_token(self, token: str) -> AccessToken | None:
+        self.store.guard()
         a = self.store.d["access"].get(_h(token))
         if not a or a["expires_at"] < time.time():
             log.debug("oauth access token refused: missing_or_expired")
@@ -336,7 +386,7 @@ class Provider:
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         st = self.store
-        with st.lock:
+        with st.edit():
             key = _h(token.token)
             r = st.d["refresh"].pop(key, None)
             st.d["access"].pop(key, None)
@@ -565,7 +615,6 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
     the Hub accepted it as an administrator's from the browser's address `client` (the admin allow-list applies to it),
     or `{"id": <account id>}` for the same with the approver's identity (recorded on the grant, F-069), else the
     catalogue key of the refusal; with no `admin_check` it is refused."""
-    from .. import datastore_mode
     nets, origin = parse_lan(lan_cidrs), _origin(public_url)
 
     def need_admin() -> bool:
@@ -658,18 +707,22 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                     return _page(intro, 403, **ask, form=_form(rid, _admins_local_only_text(), admin=True))
                 return _page(intro, 401, **ask, form=_form(rid, _say(refused), admin=True))
         lockout.release(attempt)
-        store.pending.pop(rid, None)
         p, now = pend["params"], time.time()
         code = secrets.token_urlsafe(32)
-        with store.lock:
-            store.d["codes"][_h(code)] = {"scopes": p.get("scopes") or [SCOPE], "expires_at": now + CODE_TTL,
-                                          "client_id": pend["client_id"], "code_challenge": p["code_challenge"],
-                                          "redirect_uri": p["redirect_uri"],
-                                          "redirect_uri_provided_explicitly": p["redirect_uri_provided_explicitly"],
-                                          "resource": p.get("resource"),
-                                          **({"approved_by": approved_by, "approved_at": approved_at or now,
-                                              "approval": approval} if approved_by else {})}
-            store.save()
+        try:
+            with store.edit():
+                store.d["codes"][_h(code)] = {"scopes": p.get("scopes") or [SCOPE], "expires_at": now + CODE_TTL,
+                                              "client_id": pend["client_id"], "code_challenge": p["code_challenge"],
+                                              "redirect_uri": p["redirect_uri"],
+                                              "redirect_uri_provided_explicitly": p["redirect_uri_provided_explicitly"],
+                                              "resource": p.get("resource"),
+                                              **({"approved_by": approved_by, "approved_at": approved_at or now,
+                                                  "approval": approval} if approved_by else {})}
+                store.save()
+        except datastore_mode.DatastoreRefused as exc:
+            fields = datastore_mode.refusal_fields(exc)
+            return _page([fields["message"], fields["action"]], 503, path=request.url.path)
+        store.pending.pop(rid, None)
         return RedirectResponse(construct_redirect_uri(p["redirect_uri"], code=code, state=p.get("state")), 302)
 
     return [Route("/login", login, methods=["GET", "POST"])]
