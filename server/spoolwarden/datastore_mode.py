@@ -503,11 +503,20 @@ def refusal_from(exc: BaseException) -> DatastoreRefused | None:
     if cause is not None and cause is not exc and getattr(exc, "partial", None) is not None:
         return refusal_from(cause)
     body = getattr(exc, "body", None)
-    if getattr(exc, "status", None) == 503 and isinstance(body, dict) and body.get("code") == REFUSAL_CODE \
-            and body.get("reason") in REASONS:
-        action = body.get("action")
-        return DatastoreRefused(body["reason"], "the inventory service refused", mode=str(body.get("mode") or ""),
-                                action=action if isinstance(action, str) else None)
+    if getattr(exc, "status", None) == 503 and isinstance(body, dict) and body.get("code") == REFUSAL_CODE:
+        # Callers handle malformed replies as upstream failures.
+        reason = body.get("reason")
+        mode = body.get("mode", "")
+        detail = "the inventory service refused"
+        if not isinstance(reason, str) or reason not in REASONS or (mode != "" and mode not in MODES):
+            return None
+        # Allow room for longer instructions, but only one printable line per field.
+        for field_name in ("action", "hint"):
+            if field_name in body:
+                value = body[field_name]
+                if not isinstance(value, str) or len(value) > 512 or not value.isprintable():
+                    return None
+        return DatastoreRefused(reason, detail, mode=mode, action=body.get("action"))
     return None
 
 
