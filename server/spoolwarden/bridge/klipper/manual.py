@@ -24,6 +24,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from ... import datastore_mode
 from .. import xmlfile
 from ..manual import NO_REPORT_AFTER, SETTLE, ManualError
 
@@ -41,9 +42,11 @@ def _path(pid: str) -> Path:
 
 def load_map(pid: str) -> dict[str, dict]:
     """owner label -> {"printer": label, "by": "user" | "user-unverified" | None, "at": str | None}. {} when none."""
+    path = _path(pid)
+    datastore_mode.guard_store("M27", path)
     try:
         from defusedxml.ElementTree import fromstring
-        root = fromstring(_path(pid).read_bytes(), forbid_dtd=True, forbid_entities=True, forbid_external=True)
+        root = fromstring(path.read_bytes(), forbid_dtd=True, forbid_entities=True, forbid_external=True)
     except FileNotFoundError:
         return {}
     except Exception:  # noqa: BLE001 - a broken file: no map, said in the log
@@ -68,9 +71,16 @@ def save_map(pid: str, entries: dict[str, dict]) -> None:
             attrs["at"] = xmlfile.clean(e.get("at") or "")
         ET.SubElement(root, "slot", attrs)
     path = _path(pid)
+    datastore_mode.guard_store("M27", path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
+    datastore_mode.guard_store("M27", path)
     tmp.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
+    try:
+        datastore_mode.guard_store("M27", path)
+    except datastore_mode.DatastoreRefused:
+        tmp.unlink(missing_ok=True)
+        raise
     tmp.replace(path)
 
 

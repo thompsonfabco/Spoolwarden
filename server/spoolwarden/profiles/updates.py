@@ -38,6 +38,7 @@ import shutil
 import unicodedata
 from pathlib import Path
 
+from .. import config, datastore_mode, demo
 from . import generate, inapp as inapp_mod, statexml
 
 log = logging.getLogger(__name__)
@@ -49,6 +50,25 @@ TREES = ("base", generate.ORCA)
 TARGET = {"base": generate.BAMBU_STUDIO, generate.ORCA: generate.ORCA}
 # what the apps write on their own; never a difference
 STATUS_IGNORE = {"updated_time", "setting_id", "user_id", "base_id", "is_custom_defined", "instantiation"}
+
+
+def guard_build(folder: Path) -> Path:
+    """The build stamp is the authority even while its output is still in a .tmp folder."""
+    if folder.parent.name == "builds":
+        datastore_mode.guard_store("C04", folder.parent)
+        if folder.name.endswith(".tmp"):
+            datastore_mode.guard_store("C04", folder.with_name(folder.name.split(".", 1)[0]))
+    datastore_mode.guard_store("C04", folder)
+    return folder
+
+
+def _guard_held(path: Path) -> None:
+    """Held files have their own seals inside the build being assembled or read."""
+    if path.parent.parent.name == HELD:
+        guard_build(path.parents[2])
+        datastore_mode.guard_store("M18", path.parent.parent)
+    datastore_mode.guard_store("M18", path.parent)
+    datastore_mode.guard_store("M18", path)
 
 
 def _read_state(path: Path):
@@ -80,6 +100,7 @@ def fold(name: str) -> str:
 
 def preset_hash(path: Path) -> str | None:
     """The hash of a generated preset's values (bookkeeping keys aside), or None when unreadable."""
+    guard_build(path.parent.parent)
     cfg = _read_json(path)
     if not isinstance(cfg, dict):
         return None
@@ -87,15 +108,26 @@ def preset_hash(path: Path) -> str | None:
     return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+def _guard_live(folder: Path) -> None:
+    """A slicer subtree or a private build copy still belongs to the live store."""
+    canonical = demo.where(config.paths().state / "profiles", "profiles") / "live"
+    datastore_mode.guard_store("C02", canonical)
+    if folder != canonical:
+        datastore_mode.guard_store("C02", folder)
+
+
 def _live_index(live: Path | None) -> tuple[dict[str, str], dict[str, str]]:
     """({folded file stem: real file name}, {folded preset `name`: real file name}), as the PC's installer reads."""
     by_file, by_name = {}, {}
+    if live is not None:
+        _guard_live(live)
     if live is None or not live.is_dir():
         return by_file, by_name
     for p in sorted(live.iterdir()):
         if not (p.is_file() and p.suffix.casefold() == ".json"):
             continue
         by_file.setdefault(fold(p.stem), p.name)
+        _guard_live(live)
         cfg = _read_json(p)
         n = cfg.get("name") if isinstance(cfg, dict) else None
         if isinstance(n, str) and n:
@@ -114,17 +146,24 @@ def _hold(src: Path, dest: Path, gen, now) -> None:
             mine = [x for x in lines[lines.index(inapp_mod.MARK) + 1:] if not x.startswith(inapp_mod.IDS_PREFIXES)]
     from .. import pairing
     if not mine or not isinstance(now, dict):
-        pairing._write_atomic(dest, src.read_bytes(), 0o644)
+        _guard_held(dest)
+        _guard_live(src.parent)
+        data = src.read_bytes()
+        _guard_held(dest)
+        pairing._write_atomic(dest, data, 0o644)
         return
     have = [x for x in inapp_mod.notes_text(now.get("filament_notes")).splitlines()
             if x != inapp_mod.MARK and x not in mine]
     cfg = dict(now, filament_notes="\n".join(have + [inapp_mod.MARK] + mine))
+    _guard_held(dest)
     pairing._write_atomic(dest, json.dumps(cfg, indent=4, ensure_ascii=False).encode("utf-8"), 0o644)
 
 
 def classify(out_tree: Path, live: Path | None, held: Path, root: Path | None = None) -> dict[str, dict]:
     """Every generated preset in `out_tree` against the live folder `live` (None: no upload, all new) and, for Bambu
     Studio, its filament/ folder `root`; the live copies of the ones found under their own file name go to `held`."""
+    guard_build(out_tree.parent)
+    datastore_mode.guard_store("M18", held)
     by_file, by_name = _live_index(live)
     top_file, top_name = _live_index(root)
     out: dict[str, dict] = {}
@@ -140,12 +179,15 @@ def classify(out_tree: Path, live: Path | None, held: Path, root: Path | None = 
         if fname is None:
             out[name] = {"status": "new"}
             continue
+        guard_build(out_tree.parent)
+        _guard_live(folder)
         gen, now = _read_json(p), _read_json(folder / fname)
         keys = differs(gen, now) if isinstance(gen, dict) and isinstance(now, dict) else ["(unreadable)"]
         row = {"status": "update" if keys else "same", "keys": keys}
         if folder == root:
             row.update(file=fname, root=True)
         elif fname == f"{name}.json":           # its own file (as the PC: exactly <name>.json)
+            _guard_held(held / f"{name}.json")
             held.mkdir(parents=True, exist_ok=True)
             _hold(live / fname, held / f"{name}.json", gen, now)
         else:
@@ -157,17 +199,19 @@ def classify(out_tree: Path, live: Path | None, held: Path, root: Path | None = 
 def record(build_dir: Path, live: Path | None, orca_live: Path | None, orca: bool) -> dict:
     """Classify a build's trees (before it is renamed in place) and write its SLICER.json. `live`: the uploaded
     Bambu Studio user filament folder (its base/ and the folder itself)."""
+    guard_build(build_dir)
     rec = {"base": classify(build_dir / "base", live / "base" if live is not None else None,
                             build_dir / HELD / "base", root=live)}
     if orca:
         rec[generate.ORCA] = classify(build_dir / generate.ORCA, orca_live, build_dir / HELD / generate.ORCA)
+    guard_build(build_dir)
     statexml.write_plain(build_dir / SLICER, rec, also_json=True)       # both forms stay for one release
     return rec
 
 
 def slicer(build_dir: Path) -> dict[str, dict]:
     """A build's SLICER.json ({} for a build made before it)."""
-    d = _read_state(build_dir / SLICER)
+    d = _read_state(guard_build(build_dir) / SLICER)
     if not isinstance(d, dict):
         return {}
     return {t: v for t, v in d.items() if t in TREES and isinstance(v, dict)}
@@ -180,6 +224,8 @@ def view(build_dir: Path, tree: str, written, dest: Path) -> Path:
     if written is None or rows is None:
         return build_dir
     done = {fold(n) for n in written if isinstance(n, str)}
+    guard_build(build_dir)
+    guard_build(dest)
     shutil.copytree(build_dir, dest, ignore=lambda d, names: [n for n in names if Path(d) == build_dir
                                                               and n in (HELD, SLICER)])
     for name, row in rows.items():
@@ -187,22 +233,27 @@ def view(build_dir: Path, tree: str, written, dest: Path) -> Path:
             continue
         target = dest / tree / f"{name}.json"
         held = build_dir / HELD / tree / f"{name}.json"
+        guard_build(dest)
         if row.get("file") is not None:         # lives under another file name: not ours to diff
             target.unlink(missing_ok=True)
             (dest / tree / f"{name}.info").unlink(missing_ok=True)
         elif fold(name) in done:
             continue                            # the PC wrote the build's copy (an accepted update)
-        elif held.is_file():
-            shutil.copyfile(held, target)
         else:
-            target.unlink(missing_ok=True)
+            _guard_held(held)
+            if held.is_file():
+                shutil.copyfile(held, target)
+            else:
+                target.unlink(missing_ok=True)
     return dest
 
 
 # ---------- the list and the owner's acceptance ----------
 
 def _accepted_path(profiles_dir: Path) -> Path:
-    return profiles_dir / "updates.json"
+    path = profiles_dir / "updates.json"
+    datastore_mode.guard_store("C07", statexml.xml_path(path))
+    return path
 
 
 def accepted(profiles_dir: Path) -> dict[str, dict[str, str]]:

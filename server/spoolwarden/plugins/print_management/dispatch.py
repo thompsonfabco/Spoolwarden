@@ -76,10 +76,8 @@ def _release_lease(command_id, lease_gen, worker_id):
         log.warning("failed to release dispatch lease")
 
 
-def _execute_port_io(port, attempt_id, operation, review, pre_send_check, *, artifact_stream=None):
+def _execute_port_io(port, attempt_id, operation, review, pre_send_check):
     if operation == "stage":
-        if artifact_stream is not None:
-            return port.stage(attempt_id, artifact_stream, review=review, pre_send_check=pre_send_check)
         with _open_artifact(review.artifact_digest, review.byte_count) as stream:
             return port.stage(attempt_id, stream, review=review, pre_send_check=pre_send_check)
     if operation == "start":
@@ -161,24 +159,10 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
 
             observed_config_digest = preflight["configuration_digest"]
 
-            artifact_stream = None
             if operation == "stage":
-                try:
-                    artifact_stream = stack.enter_context(
-                        _open_artifact(review.artifact_digest, review.byte_count)
-                    )
-                except ports.PreSendAborted as exc:
-                    with store.get("service").write.task(_TASK_DISPATCH) as tx:
-                        result = production_dispatch.record_outcome(
-                            tx,
-                            command_id,
-                            lease_gen,
-                            worker_id,
-                            "rejected",
-                            {"reason": str(exc) or "approved_artifact_unavailable"},
-                        )
-                    outcome_recorded = True
-                    return result
+                # Refuse a sealed store before admission. Validate the file after admission so
+                # rejection can cancel the staging attempt and release its reservations.
+                guard_store("O40", config.paths().state / "production" / "artifacts", backend="file")
 
             with store.get("service").write.task(_TASK_DISPATCH) as tx:
                 admitted = production_dispatch.admit_send(
@@ -255,7 +239,6 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
                     operation,
                     review,
                     _pre_send_check,
-                    artifact_stream=artifact_stream,
                 )
                 if operation == "stage":
                     outcome_state = "confirmed"

@@ -13,11 +13,18 @@ from __future__ import annotations
 
 import anyio
 
-from .. import config, modules, trusted
+from .. import modules, trusted
+
+
+def _auth_on(cfg: dict) -> bool:
+    """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request (plan 4.6)."""
+    from .. import enterprise
+    return enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg))
 
 
 def routes(page) -> list[tuple]:
     from ..setup_page import Refused, _public_policy, _toggles_from_public
+    from ..setup_page.proxy import auth_settings
 
     hw = lambda fn: page.guard(fn, write="helper")  # noqa: E731
 
@@ -28,8 +35,8 @@ def routes(page) -> list[tuple]:
         return did
 
     async def state(request, body):
-        cfg = await anyio.to_thread.run_sync(config.load)
-        if "enterprise" in modules.enabled(cfg):
+        cfg = await anyio.to_thread.run_sync(auth_settings)
+        if _auth_on(cfg):
             pub = await anyio.to_thread.run_sync(_public_policy)
             toggles = _toggles_from_public(pub) if pub is not None else {}
             if bool(toggles.get("multiuser_login")):

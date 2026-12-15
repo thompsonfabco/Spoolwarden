@@ -55,7 +55,7 @@ def routes(page) -> list[tuple]:
 
     async def report_decision(request):
         decision = None
-        if enterprise.is_enabled():
+        if enterprise.auth_enabled():
             caller = audit_read.hub_caller(request)
             if caller is None:
                 from .history_tab import _require_get_code
@@ -92,7 +92,7 @@ def routes(page) -> list[tuple]:
         from ..enterprise import sessions, workshop
         from ..enterprise.store.errors import ConstraintViolation, PermissionDenied
         user = getattr(request.state, "enterprise_user", None)
-        if not enterprise.is_enabled() or not user:
+        if not enterprise.auth_enabled() or not user:
             raise Refused(403, "Sign in to Enterprise to access workshop operations.")
         try:
             result = await anyio.to_thread.run_sync(workshop.request, sessions.session_token(request.cookies),

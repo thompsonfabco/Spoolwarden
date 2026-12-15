@@ -20,9 +20,9 @@ def main(args: list[str] | None = None) -> int:
         return 0
     if len(args) == 3 and args[0] == "encrypt":
         return nightly_encrypt(Path(args[1]), Path(args[2]))
-    if len(args) == 3 and args[0] == "nightly-tar":
+    if len(args) in (3, 4) and args[0] == "nightly-tar":
         try:
-            nightly_tar(Path(args[1]), Path(args[2]))
+            nightly_tar(Path(args[1]), Path(args[2]), Path(args[3]) if len(args) == 4 else None)
         except (OSError, bio.SqliteError, bio.TarError, BackupError) as e:
             print(f"error: the nightly backup could not be written ({type(e).__name__}: {e})", file=sys.stderr)
             return 1

@@ -98,7 +98,7 @@ def _last_use(spool: dict, authority: str) -> dict | None:
     """The newest usage entry that names the spool, over every printer's log (the logs the kit keeps for undo)."""
     from ..bridge import usage
     from .. import enterprise, spool_passport
-    if enterprise.is_enabled():
+    if enterprise.auth_enabled():
         return None
     best = None
     try:
@@ -287,7 +287,7 @@ def routes(page) -> list[tuple]:
     async def get_passport(request, body):
         from .. import audit_read, demo, enterprise, spool_passport
 
-        enterprise_on = enterprise.is_enabled()
+        enterprise_on = enterprise.auth_enabled()
         user = getattr(request.state, "enterprise_user", None)
         if enterprise_on and user is not None and not await anyio.to_thread.run_sync(
                 page._rbac_allowed, user, "GET", "/setup/api/activity"):

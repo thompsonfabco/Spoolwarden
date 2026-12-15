@@ -60,7 +60,7 @@ def routes(page) -> list[tuple]:
         # F-016, F-076: security events only for the audit right, whatever the toggles, as on the activity feed: a
         # signed-in user whose role holds enterprise.audit read, or with no user the page unlocked with the code. A
         # verified caller's feed is read in that caller's own database context (v_auditor.event or v_self.event)
-        if enterprise.is_enabled():
+        if enterprise.auth_enabled():
             who = audit_read.hub_caller(request)
             if user is not None:
                 decision = await anyio.to_thread.run_sync(lambda: audit_read.decide(user, caller=who))
@@ -131,7 +131,7 @@ def routes(page) -> list[tuple]:
         change = {k: v for k, v in body.items() if k != "code"}
         caller = getattr(request.state, "enterprise_user", None) or {}
         # with multi-user login off the setup code (checked by the guard) is the administrator's credential
-        administrator = (not enterprise.is_enabled() or caller.get("role") == "administrator"
+        administrator = (not enterprise.auth_enabled() or caller.get("role") == "administrator"
                          or (not caller and not getattr(request.state, "multiuser_login", False)))
         try:
             view = await anyio.to_thread.run_sync(lambda: alerts_api.save(change, administrator=administrator))

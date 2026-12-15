@@ -46,10 +46,10 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
-from .. import __version__, config, demo
+from .. import __version__, config, datastore_mode, demo
 from ..pairing import make_state_dir, open_lock
 from ..profiles import statexml
 from . import ams, calib3mf, hardware, layout, printer_report, registry, slottest, snapshot, status
@@ -330,13 +330,19 @@ def _old_form(data) -> bytes:
     return json.dumps(data, indent=2).encode("utf-8")
 
 
+def _status_path(serial: str):
+    path = _dir(serial) / STATUS_FILE
+    datastore_mode.guard_store("M05", statexml.xml_path(path))
+    return path
+
+
 def _save_status(serial: str, job: _Job) -> None:
     try:
         data = {"kit": __version__, "job_id": job.id, "state": job.state, "step": job.step, "problems": job.problems,
                 "notes": job.notes, "scheme_unsettled": job.scheme_unsettled,
                 "report_wanted": job.report_wanted, "reason": job.reason, "trail": job.trail, "started": job.started,
                 "finished": job.finished}
-        statexml.write(_dir(serial) / STATUS_FILE, data, mode=0o600, old_format=_old_form)
+        statexml.write(_status_path(serial), data, mode=0o600, old_format=_old_form)
     except OSError:
         log.exception("mapping on %s: cannot write the status file", registry.log_label(serial))
 
@@ -347,7 +353,7 @@ def job_held_elsewhere(serial: str) -> bool:
 
 
 def _load_status(serial: str) -> dict | None:
-    d = statexml.read(_dir(serial) / STATUS_FILE, mode=0o600)       # mapping.xml; a mapping.json from before is moved on the way
+    d = statexml.read(_status_path(serial), mode=0o600)       # mapping.xml; a mapping.json from before is moved on the way
     if d is None or d.get("state") not in ("running", "done", "failed"):
         return None
     probs, notes = d.get("problems"), d.get("notes")
@@ -540,6 +546,8 @@ class Mapper:
             raise UnknownPrinter(serial)
         from ..plugins.print_management import control_gate
 
+        _status_path(serial)
+        ams._guard_map(serial)
         with control_gate.acquire_printer(serial, "map_start"):
             self.manual.expire(serial)      # a manual session nobody has touched for a while no longer blocks this
             with self._lock:
@@ -551,9 +559,14 @@ class Mapper:
                         raise ManualRunning(serial)
                     _MAPPING_NOW.add(serial)
                 try:
+                    _status_path(serial)
                     plock = _take_for_mapping(serial)
                     try:
                         check_ready(self._m, serial)
+                        job = _Job(uuid.uuid4().hex, auto=auto)
+                        if auto:
+                            saved = ams.load_map(serial)
+                            job.step = REMAP_SUSPECT_STEP if saved.suspect and not saved.stale else REMAP_STEP
                     except BaseException:
                         _give_back(serial, plock)
                         raise
@@ -561,34 +574,49 @@ class Mapper:
                     with _MANUAL_GUARD:
                         _MAPPING_NOW.discard(serial)
                     raise
-                job = _Job(uuid.uuid4().hex, auto=auto)
-                if auto:
-                    saved = ams.load_map(serial)
-                    job.step = REMAP_SUSPECT_STEP if saved.suspect and not saved.stale else REMAP_STEP
                 self._jobs[serial] = job        # registered first: an abort from now on reaches it directly
                 asked = self._abort_pending.pop(serial, None)
                 if self._closing.is_set() or (asked is not None and time.monotonic() - asked <= ABORT_PENDING_TTL):
                     job.abort.set()
-            _save_status(serial, job)
+            try:
+                _save_status(serial, job)
+            except datastore_mode.DatastoreRefused:
+                job.state, job.finished = "failed", time.time()
+                self._release(serial, job, plock)
+                raise
             log.info("mapping on %s: job %s started", registry.log_label(serial), job.id)
             return job, plock
+
+    @staticmethod
+    def _release(serial: str, job: _Job, plock: _ProcessLock) -> None:
+        try:
+            _give_back(serial, plock)
+        finally:
+            with _MANUAL_GUARD:
+                _MAPPING_NOW.discard(serial)
+            job.released.set()
+
+    def _run_background(self, serial: str, job: _Job, plock: _ProcessLock) -> None:
+        try:
+            self._run(serial, job, plock, None)
+        except datastore_mode.DatastoreRefused as exc:
+            log.warning("mapping on %s refused: %s %s", registry.log_label(serial), exc.reason, exc.action)
 
     def start(self, serial: str, auto: bool = False) -> str:
         """Start the job on a background thread; returns its id. `auto`: started because the printer's layout
         changed (`LayoutWatch`)."""
         job, plock = self._begin(serial, auto)
-        t = threading.Thread(target=self._run, args=(serial, job, plock, None), name=f"mapping-{serial}",
+        t = threading.Thread(target=self._run_background, args=(serial, job, plock), name=f"mapping-{serial}",
                              daemon=True)
         try:
             t.start()
         except BaseException as e:            # no thread: the job never ran, and must not hold the printer
             job.state, job.finished = "failed", time.time()
             job.problems.append(f"error: the mapping job could not start ({type(e).__name__}: {e})")
-            _save_status(serial, job)
-            _give_back(serial, plock)
-            with _MANUAL_GUARD:
-                _MAPPING_NOW.discard(serial)
-            job.released.set()
+            try:
+                _save_status(serial, job)
+            finally:
+                self._release(serial, job, plock)
             raise
         with self._lock:
             self._threads = [x for x in self._threads if x.is_alive()] + [t]
@@ -688,6 +716,9 @@ class Mapper:
                 _distrust(serial)
             else:
                 log.info("mapping on %s: slots restored from the slot snapshot", registry.log_label(serial))
+        except datastore_mode.DatastoreRefused as exc:
+            log.warning("mapping on %s: snapshot recovery paused: %s %s",
+                        registry.log_label(serial), exc.reason, exc.action)
         except Exception:
             log.exception("mapping on %s: restore from the slot snapshot failed", registry.log_label(serial))
         finally:
@@ -703,8 +734,14 @@ class Mapper:
                     on_step(text)
                 except Exception:
                     log.exception("mapping on %s: progress callback failed", registry.log_label(serial))
+        refused = False
         try:
             self._map(serial, job, step)
+        except datastore_mode.DatastoreRefused as exc:
+            refused = True
+            job.state = "failed"
+            job.problems.append(f"{datastore_mode.REASONS.get(exc.reason, exc.reason)} {exc.action}")
+            raise
         except BaseException as e:            # a bug, or Ctrl-C / SystemExit: failed, never a trusted map
             log.exception("mapping on %s: job failed", registry.log_label(serial))
             job.state = "failed"
@@ -723,13 +760,11 @@ class Mapper:
             final = ("Mapping finished" if job.state == "done" else "Mapping failed")
             try:
                 step(final)
+            except datastore_mode.DatastoreRefused:
+                if not refused:  # keep the original mapping refusal if status storage is also unavailable
+                    raise
             finally:
-                try:
-                    _give_back(serial, plock)
-                finally:
-                    with _MANUAL_GUARD:
-                        _MAPPING_NOW.discard(serial)
-                    job.released.set()
+                self._release(serial, job, plock)
             log.info("mapping on %s: job %s %s; problems %s", registry.log_label(serial), job.id, job.state,
                      calib3mf.scrub_problems(serial, job.problems))
 
@@ -837,7 +872,7 @@ class Mapper:
             path = printer_report.save(serial, data, model)
             return {"name": path.name, "xml": data.decode("utf-8"), "path": str(path), "live": True, "saved_until": None}
         smap = ams.load_map(serial)
-        status_file = statexml.xml_path(_dir(serial) / STATUS_FILE)
+        status_file = statexml.xml_path(_status_path(serial))
         stamps = [t for t in (smap.updated, saved.get("finished"),
                               status_file.stat().st_mtime if status_file.exists() else None) if isinstance(t, (int, float))]
         if not smap.slots and not saved:
@@ -975,6 +1010,7 @@ class _Seen:
     labels: frozenset | None = None
     since: float = 0.0
     pending: bool = False          # the saved map is stale: an automatic re-map may be due
+    refusal: tuple[str, str] | None = None  # log once per refusal until a report succeeds
     last_try: float | None = None
     tries: int = 0
 
@@ -1008,32 +1044,48 @@ class LayoutWatch:
     def __call__(self, serial: str, report: dict, first: bool) -> None:
         if not isinstance(status._d(status._d(report).get('ams')).get('ams'), list):
             return
+        with self._lock:
+            previous = self._seen.setdefault(serial, _Seen())
+            seen = replace(previous)
+            asked = _take_request(serial)
+            try:
+                self._observe(serial, report, seen, asked)
+            except datastore_mode.DatastoreRefused as exc:
+                if asked:
+                    request_remap(serial)
+                refusal = (exc.reason, exc.action)
+                if previous.refusal != refusal:
+                    log.warning("mapping on %s: layout check paused: %s %s", registry.log_label(serial), *refusal)
+                    previous.refusal = refusal
+                return
+            # Keep the prior fingerprint and retry budget until the full check succeeds.
+            seen.refusal = None
+            self._seen[serial] = seen
+
+    def _observe(self, serial: str, report: dict, seen: _Seen, asked: bool) -> None:
         lay = layout.build(report, self._model(serial))
         fp = lay.fingerprint
         labels = frozenset(s.label for u in lay.units for s in u.slots)
         now = self._clock()
-        with self._lock:
-            seen = self._seen.setdefault(serial, _Seen())
-            if seen.fp is not None and layout.same_layout(seen.fp, fp) and labels == seen.labels:
-                merged = _merge_fp(seen.fp, fp)
-                learned = merged != seen.fp            # a module code told a unit's type: remember it
-                seen.fp, changed = merged, False
-            else:
-                seen.fp, seen.labels, changed, learned = fp, labels, True, False
-                seen.since, seen.tries, seen.last_try = now, 0, None
-            asked = _take_request(serial)
-            if asked and not (changed or learned):
-                seen.tries, seen.last_try = 0, None    # a new reason to re-map: a fresh set of attempts
-            if changed or learned or asked:
-                if self._mapper.in_progress(serial):
-                    seen.fp = None             # look again once the job is over
-                    if asked:
-                        request_remap(serial)
-                    return
-                seen.pending = self._check_map(serial, seen.fp, labels)
-            if seen.pending and self._due(serial, seen, report, now):
-                seen.last_try, seen.tries = now, seen.tries + 1
-                self._start(serial)
+        if seen.fp is not None and layout.same_layout(seen.fp, fp) and labels == seen.labels:
+            merged = _merge_fp(seen.fp, fp)
+            learned = merged != seen.fp            # a module code told a unit's type: remember it
+            seen.fp, changed = merged, False
+        else:
+            seen.fp, seen.labels, changed, learned = fp, labels, True, False
+            seen.since, seen.tries, seen.last_try = now, 0, None
+        if asked and not (changed or learned):
+            seen.tries, seen.last_try = 0, None    # a new reason to re-map: a fresh set of attempts
+        if changed or learned or asked:
+            if self._mapper.in_progress(serial):
+                seen.fp = None             # look again once the job is over
+                if asked:
+                    request_remap(serial)
+                return
+            seen.pending = self._check_map(serial, seen.fp, labels)
+        if seen.pending and self._due(serial, seen, report, now):
+            seen.last_try, seen.tries = now, seen.tries + 1
+            self._start(serial)
 
     def _check_map(self, serial: str, fp: list, labels=None) -> bool:
         """Compare with the saved map, marking it stale or not; True = a re-map is due (stale, or suspect). Stale:

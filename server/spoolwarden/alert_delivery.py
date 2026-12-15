@@ -108,10 +108,11 @@ def change(state, values, now):
 
 def hub_schedule(user_id, values=None):
     """Store a signed-in user's Hub schedule independently of device/push preferences."""
-    from . import config, demo, events
+    from . import config, datastore_mode, demo, events
     ref = hashlib.sha256(user_id.encode()).hexdigest()
     name = f"alert-schedule-{ref}.json"
     path = demo.where(config.paths().state / name, name)
+    datastore_mode.guard_store("O15", path)
     if values is None:
         try:
             saved = json.loads(events._read_bytes(path))

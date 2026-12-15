@@ -290,7 +290,21 @@ class IntakeRoutesMixin:
         return config.look(self.tools.cfg())
 
     def _manifest(self, appearance: str) -> JSONResponse:
-        surface, bg = self.colours[self._look()][appearance]
+        from ... import datastore_mode
+
+        state = datastore_mode.read_mode()
+        if not state.ok:
+            return self._datastore_refusal_json(state.refusal())
+        try:
+            look = self._look()
+        except datastore_mode.DatastoreRefused as exc:
+            return self._datastore_refusal_json(exc)
+        except (OSError, ValueError, AttributeError):
+            return self._datastore_refusal_json(datastore_mode.DatastoreRefused(
+                "recovery_required", mode=state.mode,
+                action="Restore the Hub settings and run sudo spoolwarden modules apply.",
+            ))
+        surface, bg = self.colours[look][appearance]
         return JSONResponse(
             {
                 "name": self.app_name,

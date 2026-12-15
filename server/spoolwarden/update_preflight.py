@@ -6,6 +6,7 @@ import tarfile
 import time
 from contextlib import ExitStack, contextmanager
 
+from . import datastore_mode
 from . import config, inventory_backends, operational_state, release, telemetry_history, telemetry_pages, work_admission
 from .iso_time import parse_utc
 from .inventory_identity import authority_id
@@ -33,6 +34,12 @@ def migrated_refusal(cfg, target):
             "(the 0.7.7 get.sh line, then restore the pre-update backup).")
 
 
+def refusal_text(exc: datastore_mode.DatastoreRefused) -> str:
+    """The Updates tab is visible without a setup code. Keep store paths out of it."""
+    fields = datastore_mode.refusal_fields(exc)
+    return f"{fields['message']} (reason {fields['reason']}). {fields['action']}"
+
+
 def site(cfg, *, older=False, target=None, live=True):
     try:
         inventory_backends.validate_selection(cfg)
@@ -50,8 +57,10 @@ def site(cfg, *, older=False, target=None, live=True):
         if legacy and cfg.get("inventory_backend") == "native":
             return "The rollback target predates the configured native inventory backend."
         path = config.paths().state / telemetry_history.FILE
+        datastore_mode.guard_store("O07", path)
         if path.exists():
             with telemetry_history.snapshot_lock(path):
+                datastore_mode.guard_store("O07", path)
                 snapshot = operational_state.read(path, {})
                 pages, _ = telemetry_pages.unpack(snapshot)
                 for ref in pages:
@@ -62,6 +71,8 @@ def site(cfg, *, older=False, target=None, live=True):
                     return "The rollback target predates this site's inventory or telemetry format."
         if live:
             work_admission.check_idle(printers)
+    except datastore_mode.DatastoreRefused as exc:
+        return refusal_text(exc)
     except work_admission.WorkBusy as exc:
         return str(exc)
     except (ValueError, OSError, registry.RegistryError):
@@ -86,6 +97,8 @@ def require_backup(cfg, target):
     backend = cfg.get("inventory_backend", "spoolman")
     local = backend == "native" or (backend == "spoolman" and modules._not_a_remote_url(cfg.get("spoolman_url") or ""))
     database = native_db() if backend == "native" else spoolman_db()
+    if backend == "native":
+        datastore_mode.guard_store("I01", database)
     need_inventory = local and (database.exists() or backend == "native")
     need_enterprise = False
     if updates._enterprise_on():
@@ -123,9 +136,12 @@ def admission(cfg, version, *, older=False):
         try:
             held.enter_context(work_admission.lease(work_admission.printer_lock(), exclusive=True))
             if cfg.get("inventory_backend") == "native":
-                if not native_db().is_file():
+                database = native_db()
+                datastore_mode.guard_store("I01", database)
+                if not database.is_file():
                     raise release.ReleaseError("The configured native inventory database is missing")
-                held.enter_context(work_admission.lease(work_admission.inventory_lock(native_db()), exclusive=True))
+                held.enter_context(work_admission.lease(work_admission.inventory_lock(database), exclusive=True))
+                datastore_mode.guard_store("I01", database)
             work_admission.refresh(registry.peek())
             problem = site(cfg, older=older, target=version)
             if problem:
@@ -133,6 +149,8 @@ def admission(cfg, version, *, older=False):
             tarball = release.verify_dir(updates.store()/version, version)
             package_space(tarball, version, updates.store())
             require_backup(cfg, version)
+        except datastore_mode.DatastoreRefused as exc:
+            raise release.ReleaseError(refusal_text(exc)) from exc
         except work_admission.WorkBusy as exc:
             raise release.ReleaseError("Active managed work prevents updating") from exc
         except (OSError, ValueError, tarfile.TarError, BackupError) as exc:
