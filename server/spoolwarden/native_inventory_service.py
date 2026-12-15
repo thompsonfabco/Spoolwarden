@@ -29,7 +29,7 @@ from starlette.routing import Route, WebSocketRoute
 
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
                                  verify_snapshot)
-from . import http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover, tags
+from . import datastore_mode, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover, tags
 from .inventory_client import InventoryError
 from .spoolman import EXTRA_FIELDS, SpoolmanError
 
@@ -162,6 +162,9 @@ def clients_from_file(path):
         now = time.monotonic()
         if now - seen[0] >= SWITCH_TTL:
             seen[:] = [now, inventory_api_clients.EMPTY if path is None else inventory_api_clients.read(path)]
+        elif path is not None:
+            # Cache the parsed list but never the decision to serve it.
+            datastore_mode.guard_store("I06", path, backend="file")
         return seen[1]
 
     return read
@@ -675,7 +678,10 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return client_failure(exc)
 
     async def endpoint(request):
-        status, printer, role = standing(request)
+        try:
+            status, printer, role = standing(request)
+        except datastore_mode.DatastoreRefused as exc:
+            return JSONResponse(datastore_mode.refusal_fields(exc), status_code=503)
         if status != 200:
             return JSONResponse({"message": "printer not allowed or inventory not ready"}, status_code=status)
         if legacy:
@@ -686,7 +692,10 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             host = request.client.host if request.client is not None else None
             # A registered printer writes as a client only through an entry for its exact address (R6-S1): a network
             # entry that covers it gives reads.
-            writes = (clients_now().exact_role(host) if printer else role) == inventory_api_clients.READ_WRITE
+            try:
+                writes = (clients_now().exact_role(host) if printer else role) == inventory_api_clients.READ_WRITE
+            except datastore_mode.DatastoreRefused as exc:
+                return JSONResponse(datastore_mode.refusal_fields(exc), status_code=503)
             if role is not None and (method == "GET" or writes):
                 return await client_endpoint(request, method, operation)
             if role is not None and method != "GET" and client_route(method, operation) == "none":
@@ -732,7 +741,11 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         async def serve(socket):
             # Moonraker gates extrusion reporting on the spool connection; clients follow every kind through it.
             # Events come from writes made through this listener.
-            status, printer, _ = standing(socket)
+            try:
+                status, printer, _ = standing(socket)
+            except datastore_mode.DatastoreRefused:
+                await socket.close(code=1013)
+                return
             host = socket.client.host if socket.client is not None else None
             held = [s for group in listeners.values() for s in group]
             # One address holds few sockets, and the last slots are for printers' spool sockets (a printer reports

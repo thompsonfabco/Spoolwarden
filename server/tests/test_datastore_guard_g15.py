@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from starlette.testclient import TestClient
 
 from spoolwarden import (
     config,
@@ -25,6 +27,7 @@ from spoolwarden import (
     voice_state,
 )
 from spoolwarden.api import context as api_context
+from spoolwarden.apply.plan import _api_clients
 from spoolwarden.inventory import advice, recalls
 from spoolwarden.setup_console import inventory_preferences_tab, overview_layout
 
@@ -308,6 +311,8 @@ def test_i06_read_refuses_sealed_home_and_listener_cache(env):
     )
     inventory_api_clients.save(clients)
     target = paths.etc / inventory_api_clients.FILE_NAME
+    listener_reader = native_inventory_service.clients_from_file(target)
+    assert listener_reader() == clients
     dm.seal_path(target).write_text("c1", encoding="utf-8")
 
     with pytest.raises(dm.DatastoreRefused) as exc:
@@ -315,7 +320,6 @@ def test_i06_read_refuses_sealed_home_and_listener_cache(env):
     assert exc.value.reason == "sealed_source"
     assert "I06" in exc.value.detail
 
-    listener_reader = native_inventory_service.clients_from_file(target)
     with pytest.raises(dm.DatastoreRefused) as listener_exc:
         listener_reader()
     assert listener_exc.value.reason == "sealed_source"
@@ -335,9 +339,9 @@ def test_i06_read_refuses_blocked_modes(env, mode, reason):
 
 @posix_only
 def test_i06_read_allows_unsealed_bootstrap_before_record_exists(env):
-    _write, paths = env
+    write, paths = env
     assert not dm.record_path().exists()
-    assert inventory_api_clients.read() == inventory_api_clients.EMPTY
+    assert _api_clients() == inventory_api_clients.EMPTY
 
     target = paths.etc / inventory_api_clients.FILE_NAME
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -346,20 +350,86 @@ def test_i06_read_allows_unsealed_bootstrap_before_record_exists(env):
         (inventory_api_clients.Client("192.168.1.40", "HA", "read"),),
     )
     target.write_bytes(inventory_api_clients.dump(clients))
-    assert inventory_api_clients.read() == clients
+    assert _api_clients() == clients
+    with pytest.raises(dm.DatastoreRefused) as runtime_exc:
+        inventory_api_clients.read()
+    assert runtime_exc.value.reason == "record_missing"
 
     dm.seal_path(target).write_text("c1", encoding="utf-8")
     with pytest.raises(dm.DatastoreRefused) as exc:
-        inventory_api_clients.read()
+        _api_clients()
     assert exc.value.reason == "record_missing"
     assert "I06" in exc.value.detail
 
-    write = _write
     write(dm.HOME)
     with pytest.raises(dm.DatastoreRefused) as sealed_exc:
-        inventory_api_clients.read()
+        _api_clients()
     assert sealed_exc.value.reason == "sealed_source"
     assert "I06" in sealed_exc.value.detail
+
+
+@posix_only
+@pytest.mark.parametrize("mode,reason", [*_REFUSED_MODES, (None, "record_missing")])
+def test_i06_warm_credential_cannot_authorize_after_mode_change(env, tmp_path, monkeypatch, mode, reason):
+    write, _paths = env
+    write(dm.HOME)
+    address = "192.168.1.40"
+    clients = inventory_api_clients.add(inventory_api_clients.EMPTY, address, "HA")
+    inventory_api_clients.save(clients)
+    credentials = tmp_path / "credentials"
+    credentials.mkdir()
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(credentials))
+    copy = inventory_api_clients.listener_path()
+    copy.write_bytes(inventory_api_clients.dump(clients))
+    clock = [100.0]
+    monkeypatch.setattr(native_inventory_service, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    reader = native_inventory_service.clients_from_file(copy)
+    assert reader() == clients
+    monkeypatch.setattr(native_inventory_service.takeover, "read_admission", lambda path: (None, True))
+    app = native_inventory_service.create_app(
+        tmp_path / "unused.sqlite", legacy_policy=tmp_path / "policy", api_clients=reader)
+    if mode is None:
+        dm.record_path().unlink()
+    else:
+        write(mode)
+    with pytest.raises(dm.DatastoreRefused) as exc:
+        reader()
+    assert exc.value.reason == reason
+    assert "I06" in exc.value.detail
+    with TestClient(app, client=(address, 4000)) as client:
+        for elapsed in (0, native_inventory_service.SWITCH_TTL + 1):
+            clock[0] = 100.0 + elapsed
+            response = client.get("/api/v1/info")
+            assert response.status_code == 503
+            body = response.json()
+            assert body["code"] == dm.REFUSAL_CODE
+            assert body["reason"] == reason
+            assert body["action"] == dm.ACTIONS[reason]
+            assert str(copy) not in response.text
+
+
+@posix_only
+@pytest.mark.parametrize("mode,reason", [*_REFUSED_MODES, (dm.HOME, "sealed_source")])
+def test_i06_root_prestart_guards_original_before_listener_uses_credential(env, tmp_path, monkeypatch, mode, reason):
+    unit = Path(__file__).resolve().parents[2] / "install/systemd/filament-kit-moonraker-inventory.service"
+    lines = unit.read_text(encoding="utf-8").splitlines()
+    check = next(line for line in lines if line.startswith("ExecStartPre=+") and "check_listener_credential()" in line)
+    assert lines.index(check) < next(i for i, line in enumerate(lines) if line.startswith("ExecStart="))
+    write, paths = env
+    write(dm.HOME)
+    original = paths.etc / inventory_api_clients.FILE_NAME
+    inventory_api_clients.save(inventory_api_clients.add(inventory_api_clients.EMPTY, "192.168.1.40", "HA"))
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path / "credentials"))
+    assert not inventory_api_clients.listener_path().exists()
+    native_inventory_service.takeover.check_listener_credential()
+    if mode == dm.HOME:
+        dm.seal_path(original).write_text("c1", encoding="utf-8")
+    else:
+        write(mode)
+    with pytest.raises(SystemExit) as exc:
+        native_inventory_service.takeover.check_listener_credential()
+    assert reason in str(exc.value)
+    assert dm.ACTIONS[reason] in str(exc.value)
 
 
 @posix_only

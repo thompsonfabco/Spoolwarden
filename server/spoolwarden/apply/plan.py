@@ -40,10 +40,10 @@ def _library_missing() -> bool:
 
 
 def _api_clients():
-    """The D12 client list (`inventory_api_clients.read`: a broken file admits nobody, so it starts nothing)."""
+    """Plan the listener even on first install, before the Hub has written its mode record."""
     from .. import inventory_api_clients
 
-    return inventory_api_clients.read()
+    return inventory_api_clients.read_for_install()
 
 
 def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,

@@ -226,14 +226,26 @@ BOOTSTRAP_READS = (
 )   # D102 named bootstrap-only readers allowed when the mode record does not yet exist and the store is unsealed
 
 
-def read(file: Path | None = None) -> ClientList:
-    """The listener's reader: like `load`, but a file that cannot be read or is broken admits nobody. Never raises
-    for OSError or ClientsError; fails closed with DatastoreRefused once a mode record exists or the store is sealed."""
-    file = path() if file is None else file
-    if datastore_mode.record_path().exists() or datastore_mode.is_sealed(file):
-        datastore_mode.guard_store("I06", file, backend="file")
+def read_for_install() -> ClientList:
+    """Only apply.plan._api_clients may plan a fresh installation before the first mode record exists."""
+    file = path()
     try:
-        return _load_raw(file)
+        datastore_mode.record_path().lstat()
+    except FileNotFoundError:
+        if not datastore_mode.is_sealed(file):
+            try:
+                return _load_raw(file)
+            except (OSError, ClientsError):
+                return EMPTY
+    except OSError:
+        pass    # let the guard report an unreadable record
+    return read(file)
+
+
+def read(file: Path | None = None) -> ClientList:
+    """Unreadable client lists admit nobody. Mode and seal refusals propagate to the listener."""
+    try:
+        return load(file)
     except (OSError, ClientsError):
         return EMPTY
 
