@@ -1,7 +1,9 @@
 # DB-01-T02 D81: test files that configure Enterprise/PostgreSQL; the conftest gives their tests a temporary
 # LEGACY_SPLIT record (plan 4.9) instead of HOME. Explicit list, one file name per line; reviewed with the harness.
-# Built 2026-12-14 from: test_enterprise_*.py, plus files naming psycopg, enterprise.store, EnterpriseStorageProvider,
-# _use_pg or postgresql. The T02 tests that manage the record themselves (datastore_record mark) are left out.
+# Rule: every test_enterprise_*.py; every file naming psycopg, EnterpriseStorageProvider, _use_pg or postgresql; and
+# every file that uses a PostgreSQL fixture of tools/testenv_plugin/sw_pg.py (pg_store, pg_role_conn, pg_db, ...) or
+# imports the `enterprise_env` fixture (which depends on pg_store). test_datastore_harness.py checks the fixture and
+# import part. The T02 tests that manage the record themselves (datastore_record mark) are left out.
 test_core_plugins_and_hooks.py
 test_enterprise_a1_alarm_state.py
 test_enterprise_a1_fix_alarm.py
@@ -182,15 +184,22 @@ test_enterprise_webauthn.py
 test_enterprise_workshop.py
 test_enterprise_workshop_pagination.py
 test_enterprise_workshop_usage.py
+test_environment_visibility_upstream.py
 test_hub_enterprise_lock.py
+test_hub_enterprise_passkeys.py
 test_mr_w4l_gateway_client_revoke.py
+test_mr_w4l_x0176_service_token_refusal_pg.py
+test_pc_sync_scoped_pairing.py
 test_print_management_admission_anchor.py
+test_print_management_assignment.py
+test_print_management_circuits.py
 test_print_management_companion_identity.py
 test_print_management_control_gate.py
 test_print_management_dispatch.py
 test_print_management_drain_at090.py
 test_print_management_endpoints.py
 test_print_management_feature.py
+test_print_management_gateway_boundary.py
 test_print_management_gateway_client_pg_row.py
 test_print_management_gateway_client_rows.py
 test_print_management_gateway_control_media.py
@@ -204,11 +213,14 @@ test_print_management_load_at027.py
 test_print_management_meter_bind_row.py
 test_print_management_ml_gateway_control.py
 test_print_management_ml_native_status.py
+test_print_management_ml_rule_publish.py
 test_print_management_multivlan.py
 test_print_management_nb_regressions.py
 test_print_management_ownership.py
+test_print_management_pm213_dispatch_boundary.py
 test_print_management_pm703_recovery.py
 test_print_management_pm706_release.py
+test_print_management_pm707_gateway_qual.py
 test_print_management_prod_rows.py
 test_print_management_queue_api.py
 test_print_management_readiness.py
@@ -220,11 +232,13 @@ test_print_management_scope_matrix.py
 test_print_management_stage4_assignment.py
 test_print_management_stage5_automation_work_orders.py
 test_print_management_stage6_analytics_metering.py
+test_print_management_uploads.py
 test_print_management_usage_links.py
 test_print_management_w4l_prod_pg_row.py
 test_print_management_webhooks.py
 test_print_management_webhooks_rows.py
 test_rename_b3_env.py
+test_review_fixes_surfaces.py
 test_s1_install_backup_spool.py
 test_s1_install_pg_upgrade_health.py
 test_s2_install_audit_spool_order.py
@@ -233,6 +247,6 @@ test_s3_install_x0101_store_health.py
 test_s3_install_x0203_cluster_boot.py
 test_s3_install_x0240_owner_creds.py
 test_s3_install_x0258_pg_default.py
-test_stub_dist.py
 test_w4l_srv_a_x0009_egress_lock.py
+test_w4l_srv_a_x0009_policy_version.py
 test_w4l_srv_a_x0009_policy_version_r1.py

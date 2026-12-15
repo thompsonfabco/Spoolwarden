@@ -86,3 +86,24 @@ def test_the_legacy_split_list_names_existing_enterprise_files_only():
     assert "test_enterprise_pg_remote.py" in names and "test_print_management_webhooks_rows.py" in names
     assert not {"test_datastore_harness.py", "test_datastore_mode.py", "test_datastore_wiring.py"} & names
     assert all((here / n).is_file() for n in names)
+    missing = sorted(p.name for p in here.glob("test_*.py") if p.name not in names and _uses_postgresql_fixture(p))
+    assert not missing, f"PostgreSQL tests not on legacy_split_files.txt: {missing}"
+
+
+_PG_FIXTURES = {"pg_data_root", "pg_cluster", "pg_template_db", "pg_db", "pg_ident_db", "pg_ro_db", "pg_store",
+                "pg_role_conn"}      # the PostgreSQL fixtures of tools/testenv_plugin/sw_pg.py
+
+
+def _uses_postgresql_fixture(path: Path) -> bool:
+    """Static: the file takes a sw_pg fixture (as an argument, or by name in usefixtures) or imports `enterprise_env`."""
+    import ast
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and \
+                {a.arg for a in n.args.args + n.args.kwonlyargs} & _PG_FIXTURES:
+            return True
+        if isinstance(n, ast.ImportFrom) and any(a.name == "enterprise_env" for a in n.names):
+            return True
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in _PG_FIXTURES:
+            return True
+    return False
