@@ -482,6 +482,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
     --compress=6 --enable-row-security``, verifies the TOC with ``pg_restore --list``,
     and writes a sibling ``.manifest.xml`` sidecar beside ``out_path``.
     """
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, backend="postgresql")
     psycopg, _sql, TransactionStatus = _psycopg()
     out_path = Path(out_path)
     if safe_fs.supported():

@@ -963,7 +963,7 @@ def test_r3_helper_unit_is_hardened():
                  "ProtectKernelLogs=yes", "ProtectControlGroups=yes", "PrivateDevices=yes", "RestrictNamespaces=yes",
                  "RestrictSUIDSGID=yes", "LockPersonality=yes", "MemoryDenyWriteExecute=yes", "UMask=0077",
                  "IPAddressDeny=any", "NoNewPrivileges=yes", "ProtectSystem=strict",
-                 "ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit"):
+                 "ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit -/etc/filament-kit-authority"):
         assert line + "\n" in svc, line
 
 

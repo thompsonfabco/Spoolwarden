@@ -101,6 +101,9 @@ def _raise_epoch(source: VerifiedTarget | None) -> VerifiedTarget:
 def record_epoch(*, source: VerifiedTarget | None = None, backup: Path | None = None) -> None:
     """Keep a completed dump on operational failure, but never hide a datastore refusal."""
     before = dm.read_mode()
+    if (source is not None and source.mode == dm.ENTERPRISE_PG
+            and before.mode in (dm.MIGRATING, dm.RECOVERY_REQUIRED)):
+        raise before.refusal()
     if before.mode != dm.ENTERPRISE_PG or demo.is_on():
         return
     if source is not None and source.mode != dm.ENTERPRISE_PG:

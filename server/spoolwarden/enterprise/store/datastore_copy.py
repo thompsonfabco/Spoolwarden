@@ -7,6 +7,7 @@ from dataclasses import replace
 from ... import datastore_mode as dm
 from ..auth import helper_client
 from . import conninfo, datastore_identity
+from .errors import StoreUnavailable
 
 
 def _read_target() -> datastore_identity.VerifiedTarget:
@@ -20,10 +21,14 @@ def _read_target() -> datastore_identity.VerifiedTarget:
         # helper_r defaults to read-only even on the primary. Exclude standbys without requiring write access.
         params["target_session_attrs"] = "primary"
     args = {**params, **dm.PROBE_KEEPALIVES, "options": dm.PROBE_OPTIONS}
-    with psycopg.connect(**args, autocommit=False) as conn:
-        conn.read_only = True
-        with conn.cursor() as cur:
-            return datastore_identity.verify_target(cur)
+    try:
+        with psycopg.connect(**args, autocommit=False) as conn:
+            conn.read_only = True
+            with conn.cursor() as cur:
+                return datastore_identity.verify_target(cur)
+    except psycopg.Error as exc:
+        # Binding refusals carry their own reason and action. Only driver failures use the outage response.
+        raise StoreUnavailable(reason="epoch_probe_failed") from exc
 
 
 def copy_epoch_root() -> None:

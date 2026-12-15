@@ -254,3 +254,78 @@ def test_remote_helper_probe_accepts_read_only_role_on_primary(bound, monkeypatc
     build.assert_called_once_with(remote, "helper_r")
     assert params["target_session_attrs"] == "primary"
     assert target.epoch == bound.epoch
+
+
+@pytest.mark.parametrize("mode,reason", [
+    (None, "record_missing"), (dm.HOME, "recovery_required"), (dm.MIGRATING, "migrating"),
+])
+def test_store_and_dump_refuse_before_configuration_or_connection(authority, tmp_path, monkeypatch, mode, reason):
+    if mode == dm.MIGRATING:
+        _write(dm.transition(None, mode, earlier_mode=dm.LEGACY_SPLIT))
+    elif mode:
+        _write(dm.transition(None, mode))
+    config = Mock(side_effect=AssertionError("configuration read before mode check"))
+    monkeypatch.setattr(pool.conninfo, "require_config", config)
+    monkeypatch.setattr(pg_dump_restore, "_build_conninfo_for_role", config)
+    with pytest.raises(dm.DatastoreRefused) as opening:
+        pool.open_store("service")
+    with pytest.raises(dm.DatastoreRefused) as dumping:
+        pg_dump_restore.dump_to_file(tmp_path / "refused.dump")
+    assert opening.value.reason == dumping.value.reason == reason
+    config.assert_not_called()
+
+
+@pytest.mark.parametrize("process", ["service", "helper"])
+def test_transition_refuses_before_checkout_or_reuse(bound, process, monkeypatch):
+    with closing(pool.open_store(process)) as store:
+        connector = store._read_connector
+        with connector.connection():
+            pass
+        _write(dm.transition(bound, dm.MIGRATING, earlier_mode=bound.mode))
+        access = Mock(side_effect=AssertionError("used a connection after migration started"))
+        with monkeypatch.context() as patch:
+            if process == "service":
+                patch.setattr(connector._pool, "connection", access)
+            else:
+                cached = Mock(closed=False, cursor=access)
+                patch.setattr(connector, "_conn", cached)
+            with pytest.raises(dm.DatastoreRefused) as caught:
+                with connector.connection():
+                    pytest.fail("checkout allowed while migrating")
+            assert caught.value.reason == "migrating"
+        access.assert_not_called()
+
+
+@pytest.mark.parametrize("during", ["connect", "query"])
+def test_helper_epoch_outage_returns_unavailable_without_changing_record(bound, monkeypatch, during):
+    psycopg, _ = pool._import_psycopg()
+    failure = Mock(side_effect=psycopg.OperationalError("epoch probe unavailable"))
+    with monkeypatch.context() as patch:
+        if during == "connect":
+            patch.setattr(psycopg, "connect", failure)
+        else:
+            patch.setattr(datastore_identity, "verify_target", failure)
+        patch.setattr(helper_server, "_is_enterprise_request", lambda: False)
+        patch.setattr(helper_server._jobs, "_sweep_stale_reader_pending", lambda: None)
+        reply = helper_server._handle({"op": "datastore_copy_epoch"})
+    failure.assert_called_once()
+    assert not reply["ok"] and reply["status"] == 503 and reply["code"] == "ent_db_unavailable"
+    assert dm.read_mode().record == bound
+
+
+@pytest.mark.parametrize("mode,reason", [
+    (dm.MIGRATING, "migrating"), (dm.RECOVERY_REQUIRED, "cutover_unreadable"),
+])
+def test_bound_dump_refuses_transition_before_epoch_raise(bound, pg_role_conn, tmp_path, monkeypatch, mode, reason):
+    with pg_role_conn("sw_backup") as conn, conn.cursor() as cur:
+        source = datastore_identity.verify_target(cur)
+    if mode == dm.MIGRATING:
+        _write(dm.transition(bound, mode, earlier_mode=bound.mode))
+    else:
+        _write(dm.transition(bound, mode, reason=reason))
+    bump = Mock()
+    monkeypatch.setattr(datastore_epoch, "_raise_epoch", bump)
+    with pytest.raises(dm.DatastoreRefused) as caught:
+        datastore_epoch.record_epoch(source=source, backup=tmp_path / "late.dump")
+    assert caught.value.reason == reason
+    bump.assert_not_called()
