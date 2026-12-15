@@ -331,6 +331,7 @@ NOT_CREDENTIALS = {
     "station/page.py:open_session": "the station's own LAN page (station process, no Hub or Enterprise right)",
     "station/pair_request.py:run_once": "a pairing request id and nonce (owner approves on the Hub)",
     "station/panel_setup.py:new_token": "the station panel's serial-link token (hardware, no Hub right)",
+    "station_requests.py:_CLAIM_OWNER": "a per-process identifier for detecting stale claims after a restart",
     "station_requests.py:_ask": "a pairing request id and nonce (owner approves on the Hub)",
     "storage.py:_tmp_name": "a temporary file name",
     "trusted.py:add": "trusted_computer",
@@ -389,18 +390,24 @@ _SITE_KINDS = {"session": ("session", "seal"), "device_token": ("device_token", 
 
 
 def _mint_sites() -> dict[str, int]:
-    """module:function -> line of every call to secrets.token_urlsafe/token_hex/token_bytes in the package."""
+    """File and function or module-level assignment name for each secrets token mint."""
     out: dict[str, int] = {}
 
-    def walk(node, rel: str, fn: str) -> None:
+    def walk(node, rel: str, fn: str, assignment: str | None = None) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 walk(child, rel, child.name)        # the innermost function names the site
                 continue
+            if isinstance(node, ast.Module) and isinstance(child, (ast.Assign, ast.AnnAssign)):
+                targets = child.targets if isinstance(child, ast.Assign) else [child.target]
+                if len(targets) == 1 and isinstance(targets[0], ast.Name) and isinstance(child.value, ast.Call):
+                    walk(child, rel, fn, targets[0].id)
+                    continue
             if (isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
                     and child.func.attr in ("token_urlsafe", "token_hex", "token_bytes")
                     and ast.unparse(child.func.value) == "secrets"):
-                out.setdefault(f"{rel}:{fn}", child.lineno)
+                site = assignment if assignment and child is node.value else fn
+                out.setdefault(f"{rel}:{site}", child.lineno)
             walk(child, rel, fn)
 
     for path in sorted(PKG.rglob("*.py")):
