@@ -531,19 +531,28 @@ def test_displaced_before_station_redemption_retires_the_code(rec, monkeypatch, 
     station_requests.reveal(rid, secret)
     req_id = station_requests.pending()[0]["id"]
     redeem = pairing.redeem_code
+    phone = pairing.issue("phone")
+    for _ in range(pairing.MAX_ATTEMPTS - 1):
+        with pytest.raises(pairing.PairingError):
+            redeem("wrong")
+    remaining = pairing._read("pending.json")
+    assert len(remaining) == 1 and remaining[0]["attempts"] == pairing.MAX_ATTEMPTS - 1
     displaced = []
 
-    def decide_before_redeem(code):
-        displaced.append(code)
+    def decide_before_redeem(issued):
+        displaced.append(next(p["code"] for p in pairing._read("pending.json") if p["device"] != phone.device_id))
         monkeypatch.setattr(pairing, "redeem_code", redeem)
         assert station_requests.decide(req_id, approve)["approved"] is approve
-        assert pairing._read("pending.json") == []
-        return redeem(code)
+        assert pairing._read("pending.json") == remaining
+        return redeem(issued)
 
     monkeypatch.setattr(pairing, "redeem_code", decide_before_redeem)
     with pytest.raises(station_requests.RequestError) as error:
         station_requests.decide(req_id, True)
     assert error.value.status == 404
+    assert pairing._read("pending.json") == remaining
+    assert pairing.authorize(redeem(phone.code))[0] == phone.device_id
+    pairing.revoke(phone.device_id)
     assert pairing._read("pending.json") == []
     with pytest.raises(pairing.CodeSpent):
         redeem(displaced[0])
@@ -554,6 +563,39 @@ def test_displaced_before_station_redemption_retires_the_code(rec, monkeypatch, 
         assert len(pairing.devices()) == 1
     else:
         assert status == 410 and not pairing.devices()
+
+
+@posix_only
+def test_station_code_locked_out_before_redemption_releases_claim_for_retry(rec, monkeypatch):
+    rec(dm.HOME)
+    _ensure_cert(config.paths().etc)
+    monkeypatch.setattr(station_requests, "_UNFETCHED", [])
+    secret, rid = "a" * 64, "b" * 64
+    station_requests.ask(rid, station_requests.commitment(secret), "bench", "10.0.0.2")
+    station_requests.reveal(rid, secret)
+    req_id = station_requests.pending()[0]["id"]
+    redeem = pairing.redeem_code
+
+    def lock_out_before_redeem(issued):
+        for _ in range(pairing.MAX_ATTEMPTS):
+            with pytest.raises(pairing.PairingError):
+                redeem("wrong")
+        assert pairing._read("pending.json") == []
+        return redeem(issued)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pairing, "redeem_code", lock_out_before_redeem)
+        with pytest.raises(station_requests.RequestError) as error:
+            station_requests.decide(req_id, True)
+    assert error.value.status == 409
+    row, = pairing._read("station-requests.json")
+    assert row["id"] == req_id and row["state"] == "pending"
+    assert not {"claiming_device", "claiming_at", "claim_owner"}.intersection(row)
+    assert not pairing.devices()
+    assert station_requests.decide(req_id, True)["approved"]
+    status, body = station_requests.poll(rid)
+    assert status == 200 and pairing.authorize(body["token"]) is not None
+    assert len(pairing.devices()) == 1
 
 
 @posix_only

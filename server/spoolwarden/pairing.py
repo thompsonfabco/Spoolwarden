@@ -569,7 +569,11 @@ def issue(device_hint: str = "", role: str | None = None, scope: str | None = No
     return Pairing(token=token, code=code, expires=expires, qr=f"fkit://pair?{query}", device_id=device_id)
 
 
-def redeem_code(code: str) -> str:
+def redeem_code(code: str | Pairing) -> str:
+    """Redeem a submitted code or the Hub's own just-issued station pairing."""
+    issued = code if isinstance(code, Pairing) else None
+    if issued is not None:
+        code = issued.code
     _guard_lists("pending.json", "spent.json", "devices.json")
     with _locked():
         now = time.time()
@@ -585,6 +589,10 @@ def redeem_code(code: str) -> str:
         match = None
         if well_formed:
             match = next((p for p in pending if hmac.compare_digest(p["code"], code)), None)
+        if issued is not None and (match is None or match["device"] != issued.device_id):
+            # The Hub already issued this code. A competing decision may have retired it
+            # or it may now belong to somebody else. Neither case is a public guess.
+            raise CodeSpent("station pairing code no longer active")
         if match is None:
             # A wrong guess counts against every live code; at the limit a code is dropped.
             for p in pending:

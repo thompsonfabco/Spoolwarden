@@ -286,7 +286,7 @@ def _pending(now: float | None = None) -> list[dict]:
             for r in live if r.get("state") == "pending"]
 
 
-def _save_decision(rows: list, mine: dict, device_id: str | None, now: float) -> None:
+def _save_decision(rows: list, mine: dict, device_id: str | None, now: float, *, retry: bool = False) -> None:
     """Replace an in-flight claim under the pairing lock without losing its revocation on restart."""
     displaced = mine.pop("claiming_device", None)
     if displaced:
@@ -294,7 +294,7 @@ def _save_decision(rows: list, mine: dict, device_id: str | None, now: float) ->
         rows.append({"id": mine["id"], "request_id": mine["request_id"], "expires": 0,
                      "state": "revoke_pending", "device_id": displaced})
     if device_id is None:
-        mine["state"] = "refused"
+        mine["state"] = "pending" if retry else "refused"
         mine.pop("claiming_at", None)
         mine.pop("claim_owner", None)
     else:
@@ -346,8 +346,18 @@ def _decide(rid: str, approve: bool, now: float | None = None) -> dict:
         raise RequestError(404, "not_found", "no such request (it may have run out)")
 
     try:
-        token = pairing.redeem_code(p.code)          # claimed now: the device shows as paired at once
+        token = pairing.redeem_code(p)          # bind the internal redemption to this device
     except pairing.PairingError as exc:
+        # A locked-out code leaves the owner's request open for another attempt. Retire
+        # only our claim, keeping its cleanup durable even if the device store refuses.
+        pairing._guard_list(FILE)
+        with pairing._locked():
+            rows = _live(pairing._read(FILE), now)
+            mine = next((r for r in rows if r["id"] == rid and r.get("state") == "pending"
+                         and r.get("claiming_device") == p.device_id), None)
+            if mine is not None:
+                _save_decision(rows, mine, None, now, retry=True)
+                raise RequestError(409, "conflict", "the station pairing code is no longer active; try again") from exc
         _rollback_unpublished_device(p.device_id)
         raise RequestError(404, "not_found", "no such request (it may have run out)") from exc
     except Exception:
