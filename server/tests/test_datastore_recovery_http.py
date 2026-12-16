@@ -18,7 +18,6 @@ from spoolwarden.setup_page import auth_gate
 @pytest.fixture(params=[dm.HOME, dm.LEGACY_SPLIT])
 def lingering_files(request, tmp_path, monkeypatch):
     etc = tmp_path / "etc"
-    monkeypatch.setenv("FK_ETC", str(etc))
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(etc))
     monkeypatch.setattr(dm, "windows", lambda: False)
     monkeypatch.setattr(dm, "read_mode", lambda: SimpleNamespace(mode=request.param))

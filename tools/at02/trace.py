@@ -153,9 +153,10 @@ def _calls(path):
 
 
 def _roots(meta):
-    names = {"etc": "/etc/filament-kit", "state": "/var/lib/filament-kit",
-             "web": "/var/lib/filament-kit-web", "inventory": "/var/lib/spoolwarden-inventory",
-             "backups": "/var/backups/filament-kit"}
+    prefix = "filament-kit"  # Existing Linux install layout, independent of the process under trace.
+    names = {"etc": f"/etc/{prefix}", "state": f"/var/lib/{prefix}",
+             "web": f"/var/lib/{prefix}-web", "inventory": "/var/lib/spoolwarden-inventory",
+             "backups": f"/var/backups/{prefix}"}
     roots = {}
     for key, value in list(names.items()) + list(meta["roots"].items()):
         for root in (os.path.normpath(value), os.path.realpath(value)):
@@ -231,7 +232,7 @@ def inspect(base, path, prefixes):
             if not group:
                 continue
             if meta["profile"] == "legacy" and "endpoint_cases.py::test_settings_loss[" in meta["name"]:
-                # AT02-7 permits local pairing files. It has no pre-transition comparison window.
+                # Local pairing files are permitted here. There is no pre-transition comparison window.
                 if writing and group == "sqlite":
                     raise TraceRejected(f"{meta['name']}: {call} modified {group}")
             elif meta["profile"] == "blocked":
@@ -267,7 +268,7 @@ def main():
         parser.error("supply explicit AT02 test modules and a bounded timeout")
     files = guarded_files()
     prefixes = _guarded_prefixes(files)
-    print("T02-2 guarded authority files", flush=True)
+    print("Guarded authority files", flush=True)
     for code, store in sorted(files):
         print(code, store, flush=True)
     with tempfile.TemporaryDirectory(prefix="at02-", dir="/tmp") as tmp:

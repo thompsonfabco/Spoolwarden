@@ -47,6 +47,8 @@ On the Hub, read the reason and suggested fix in Checks. On a remote station, us
 For `maintenance` or `refused`, the Hub returns HTTP 503 with `reason`, `message` and `action`.
 If the Hub cannot read its sign-in policy, it can return 503 before the health check runs.
 
+Public `GET /api/ready` returns HTTP 200 with `ready` and `mode` or HTTP 503 with `reason` and `action` added. In `ENTERPRISE_PG` it verifies the database binding.
+
 The web service always answers `/health` with HTTP 200 and the body `ok`. This confirms the web service
 is running. For storage readiness, read `X-Spoolwarden-Datastore-Mode` and
 `X-Spoolwarden-Datastore-State` (`ok`, `maintenance` or `refused`). When a reason is available,
@@ -83,7 +85,7 @@ or writing the host record.
   It can write only `HOME` or `LEGACY_SPLIT`. With Enterprise installed, the database must answer and
   confirm that there is no cutover row. An unreachable database cannot clear recovery.
 
-Never edit `/etc/filament-kit-authority/datastore-mode.xml` or remove a `.moved-to-postgresql` marker to
+Never edit `/etc/spoolwarden-authority/datastore-mode.xml` or remove a `.moved-to-postgresql` marker to
 force a different mode.
 
 **If settings are lost**, a split installation with `database.xml` still uses the database sign-in policy.
@@ -581,6 +583,8 @@ Checks reports ignored legacy files. On each affected host, use `sudo spoolwarde
 to remove `break-glass.xml` and `sudo spoolwarden enterprise setup-code-fallback off` to turn off the old
 fallback. Both commands work without PostgreSQL. During an outage the Hub keeps the last known network
 policy in `network-lkg.xml`. Without that file, the presence of `mtls_ca.pem` requires client certificates.
+
+- **Works without the database:** `break-glass clear`, `setup-code [--new] [--revoke-trusted]`, `enterprise setup-code-fallback off`, `enterprise key-mode`, `enterprise key-export`, and `enterprise db status|start|restore|upgrade`.
 
 ### Audit spools during outages
 

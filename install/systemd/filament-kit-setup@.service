@@ -2,9 +2,9 @@
 Description=Spoolwarden Hub page helper (one request)
 # Started by filament-kit-setup.socket per connection. Reads one JSON request from the socket, answers one line,
 # exits. A closed list of operations (spoolwarden/helper/), never a command or a path.
-# The database mode check runs first (DB-01-T02 4.1): it writes a missing mode record before this starts.
-Wants=filament-kit-datastore-check.service
-After=filament-kit-datastore-check.service
+# The database mode check runs first: it writes a missing mode record before this starts.
+Wants=spoolwarden-datastore-check.service
+After=spoolwarden-datastore-check.service
 
 [Service]
 Type=simple
@@ -20,7 +20,7 @@ RuntimeMaxSec=120
 CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit -/etc/filament-kit-authority
+ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit -/etc/spoolwarden-authority
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

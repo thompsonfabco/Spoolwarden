@@ -233,7 +233,7 @@ def _is_root() -> bool:
 def _handle_restore(args, **_kw) -> int:
     if not bool(getattr(args, "check", False)) and _is_root():
         from .cmd_datastore import establish_first
-        if establish_first("the restore") != 0:     # the record first, before anything is swapped (A12-8)
+        if establish_first("the restore") != 0:     # the record first, before anything is swapped
             return 1
     return cmd_restore(
         args.zip,

@@ -1,4 +1,4 @@
-"""DB-01-T02 plan 4.9: the test harness's temporary HOME record, in this process and in child processes."""
+"""The test harness's temporary HOME record, in this process and in child processes."""
 from __future__ import annotations
 
 import os
@@ -43,15 +43,15 @@ def test_a_child_process_reads_the_same_record():
 def test_the_environments_own_sitecustomize_still_runs(tmp_path):
     other = tmp_path / "site"
     other.mkdir()
-    (other / "sitecustomize.py").write_text("import os\nos.environ['FK_CHAINED'] = 'yes'\n", encoding="utf-8")
+    (other / "sitecustomize.py").write_text("import os\nos.environ['SPOOLWARDEN_TEST_CHAINED'] = 'yes'\n", encoding="utf-8")
     env = dict(os.environ, PYTHONPATH=os.environ["PYTHONPATH"] + os.pathsep + str(other))
-    out = _run(["-c", PRINT_PATH + "; import os; print(os.environ.get('FK_CHAINED'))"], env)
+    out = _run(["-c", PRINT_PATH + "; import os; print(os.environ.get('SPOOLWARDEN_TEST_CHAINED'))"], env)
     assert out[-2:] == [str(dm.record_path()), "yes"]
 
 
 def test_an_isolated_child_needs_its_named_launch_line():
     assert _run(["-I", "-c", PRINT_PATH])[-1] == str(dm.AUTHORITY_DIR / dm.RECORD_NAME)    # -I ignores PYTHONPATH
-    line = (f"import sys; sys.path.insert(0, {str(HARNESS)!r}); import fk_record_hook; fk_record_hook.install(); "
+    line = (f"import sys; sys.path.insert(0, {str(HARNESS)!r}); import spoolwarden_record_hook; spoolwarden_record_hook.install(); "
             + PRINT_PATH)
     assert _run(["-I", "-c", line])[-1] == str(dm.record_path())
 
@@ -71,7 +71,7 @@ def test_the_mark_opts_out():
 @pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME whatever the record says (fixed in code)")
 @pytest.mark.datastore_legacy_split
 def test_an_enterprise_test_reads_a_legacy_split_record():
-    """D81: the conftest gives a test with the datastore_legacy_split mark a LEGACY_SPLIT record (both stores
+    """The conftest gives a test with the datastore_legacy_split mark a LEGACY_SPLIT record (both stores
     allowed, as today), in this process and in a child."""
     assert dm.read_mode().mode == dm.LEGACY_SPLIT
     assert dm.storage_backend_allowed(dm.read_mode().mode, "postgresql")

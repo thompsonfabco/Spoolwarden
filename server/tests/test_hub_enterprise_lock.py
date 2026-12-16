@@ -53,7 +53,7 @@ def _start_enterprise_hub(mode: str):
     else:
         _multiuser(mfa_require_admins=False, mfa_require_all_local=False)
     tok = ""
-    # D125: the legacy file cannot replace an authenticated session.
+    # the legacy file cannot replace an authenticated session.
     if mode in ("unsealed_rc6", "break_glass"):
         tok, _ = enterprise_seal.mint_test_session(
             users.get_user(boss["id"]), kind="browser", auth_method="local", seal=False

@@ -2,9 +2,9 @@
 Description=Spoolwarden filament library update (skips unless config library.schedule says it is due)
 After=network-online.target
 Wants=network-online.target
-# The database mode check runs first (DB-01-T02 4.1): it writes a missing mode record before this starts.
-Wants=filament-kit-datastore-check.service
-After=filament-kit-datastore-check.service
+# The database mode check runs first: it writes a missing mode record before this starts.
+Wants=spoolwarden-datastore-check.service
+After=spoolwarden-datastore-check.service
 
 [Service]
 Type=oneshot

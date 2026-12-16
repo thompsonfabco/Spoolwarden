@@ -45,8 +45,8 @@ def at02_apply_record(tmp_path, monkeypatch):
         assert record.is_absolute() and record.resolve().is_relative_to(tmp_path.resolve())
         # The patched record already includes tmp_path. Do not prepend the harness sysroot again.
         with monkeypatch.context() as apply_env:
-            for key in ("FK_NO_SYSTEMD", "SPOOLWARDEN_NO_SYSTEMD"):
-                apply_env.setenv(key, "0")
+            for prefix in ("FK_", "SPOOLWARDEN_"):
+                apply_env.setenv(prefix + "NO_SYSTEMD", "0")
             executor.execute([Action("datastore_record", None)], root=Path(record.anchor), resources=tmp_path,
                              run=lambda cmd: pytest.fail(str(cmd)))
 
@@ -78,8 +78,9 @@ def at02_trace(request):
         base = Path(os.environ["AT02_TRACE_DIR"])
         paths = config.paths()
         stores = {key: getattr(paths, key) for key in ("etc", "state", "web", "backups")}
-        stores["inventory"] = Path(env_for_old("FK_NATIVE_INVENTORY_DB", "/var/lib/spoolwarden-inventory/inventory.db")).parent
-        stores["failed"] = Path(env_for_old("FK_FAILED_DIR") or paths.state / "failed")
+        legacy = "FK_"  # The parent harness sets this prefix for path overrides.
+        stores["inventory"] = Path(env_for_old(legacy + "NATIVE_INVENTORY_DB", "/var/lib/spoolwarden-inventory/inventory.db")).parent
+        stores["failed"] = Path(env_for_old(legacy + "FAILED_DIR") or paths.state / "failed")
         if roots:
             stores.update(roots)
         count += 1

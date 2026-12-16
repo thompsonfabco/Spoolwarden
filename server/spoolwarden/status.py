@@ -727,7 +727,7 @@ def _ignored_emergency_files() -> Iterator[Row]:
 
 
 def datastore_rows() -> Iterator[Row]:
-    """The database mode's Checks row (`hub.datastore-mode`, plan 4.10), shown whether or not the Enterprise module
+    """The database mode's Checks row (`hub.datastore-mode`), shown whether or not the Enterprise module
     is on: the mode and the generation; when not healthy the reason and the one action that helps ("maintenance" in
     MIGRATING)."""
     from . import datastore_mode

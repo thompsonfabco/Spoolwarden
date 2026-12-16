@@ -1,4 +1,4 @@
-"""PostgreSQL binding, epoch raise and independent record copy (DB-01-T02, section 4.4)."""
+"""PostgreSQL binding, epoch raise and independent record copy."""
 from __future__ import annotations
 
 import os
@@ -28,7 +28,7 @@ def _write(record):
 
 @pytest.fixture
 def authority(tmp_path, monkeypatch):
-    monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
     monkeypatch.setattr(dm, "record_path", lambda: tmp_path / "authority" / dm.RECORD_NAME)
     dm.forget_cache()
     dm.ensure_folder()

@@ -1,9 +1,12 @@
 """Run one acceptance case inside a fresh, isolated swt-* Linux guest. Never run on the shared testbox.
 
-Controller prerequisites: verify inventory folder spoolwarden-test, host 192.168.1.102, and firewall isolation
-before first power-on. Use a separate disposable clone per case and install this script as
+Controller prerequisites: verify inventory folder spoolwarden-test and host 192.168.1.102. Isolate each
+guest at first boot, verifying active rules and home LAN denial before any download or install. Record
+the first boot ID, guest, method (bootcmd or w01), rules_sha256 and the three successful checks
+(active, lan_denied, verified_before_install) in root-owned 0600 /root/at02/firewall.json. Keep that
+file, including the guest_probe counter and ruleset evidence, unchanged across the deliberate reboot. Use a separate disposable clone per case and install this script as
 /root/at02/lifecycle_guest.py. Supply the candidate release unpacked into /root/at02/release (install.sh,
-wheels and systemd units). The baseline for update-* is a pre-T02 installation in the named layout with no
+wheels and systemd units). The baseline for update-* is a prior installation in the named layout with no
 record. Boot cases and toggle start with the candidate in HOME. bound-off requires the real cutover fixture
 and a matching reachable PostgreSQL target. No guest may contain production settings, pairings or data.
 
@@ -30,18 +33,19 @@ import time
 
 BASE = Path("/root/at02")  # Private directory in the disposable guest.
 RELEASE = BASE / "release"  # Unpacked candidate distribution.
-ETC = Path("/etc/filament-kit")  # Installed settings.
-RECORD = Path("/etc/filament-kit-authority/datastore-mode.xml")  # Root-owned mode record.
+PREFIX = "filament-kit"  # Existing Linux install layout on both upgrade and fresh images.
+ETC = Path("/etc") / PREFIX  # Installed settings.
+RECORD = Path("/etc/spoolwarden-authority/datastore-mode.xml")  # Root-owned mode record.
 DATABASE = ETC / "enterprise/database.xml"  # Enterprise configuration retained when off.
 NATIVE = Path("/var/lib/spoolwarden-inventory/inventory.db")  # Initial native inventory.
-PYTHON = "/opt/filament-kit/venv/bin/python"  # Installed interpreter.
+PYTHON = f"/opt/{PREFIX}/venv/bin/python"  # Installed interpreter.
 CLI = "/usr/local/bin/spoolwarden"  # Installed CLI.
-CHECK = "filament-kit-datastore-check.service"  # Root check on each boot.
+CHECK = "spoolwarden-datastore-check.service"  # Root check on each boot.
 SYSTEM = Path("/etc/systemd/system")  # Local systemd overrides.
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")  # Proves verification happened after a real boot.
 # All scenarios use a native server. Optional long-running writers depend on the modules installed.
-WRITERS = ("filament-kit.service", "filament-kit-inventory.service", "filament-kit-web.service",
-           "filament-kit-moonraker-inventory.service", "filament-kit-station.service")
+WRITERS = (f"{PREFIX}.service", f"{PREFIX}-inventory.service", f"{PREFIX}-web.service",
+           f"{PREFIX}-moonraker-inventory.service", f"{PREFIX}-station.service")
 CASES = ("toggle", "bound-off", "fresh", "update-home", "update-legacy", "update-off",
          "boot-missing", "boot-unreadable", "boot-failed")  # Each starts from an independent image.
 
@@ -84,6 +88,29 @@ def permit(name, case):
     require(command("systemd-detect-virt", "--vm")[1].strip() == "vmware", "wrong hypervisor")
     require(not (BASE / "result.json").exists(), "do not reuse a completed fixture")
     return data
+
+
+def firewall_proof(name):
+    """Accept only a private controller record of isolation before installation."""
+    path = BASE / "firewall.json"
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o600,
+            "missing private firewall evidence")
+    proof = json.loads(path.read_text())
+    require(proof["guest"] == name and proof["method"] in ("bootcmd", "w01")
+            and proof["active"] is True and proof["lan_denied"] is True
+            and proof["verified_before_install"] is True
+            and re.fullmatch("[0-9a-f]{64}", proof["rules_sha256"]),
+            "invalid pre-install isolation evidence")
+    probe = proof["guest_probe"]
+    require(probe["target"] == "192.168.1.106" and probe["port"] == 443
+            and type(probe["errno"]) is int and 1 <= probe["errno"] <= 65535
+            and type(probe["handle"]) is int and probe["handle"] > 0
+            and type(probe["before"]) is int and type(probe["after"]) is int
+            and 0 <= probe["before"] < probe["after"]
+            and all(isinstance(probe[k], str) and probe[k].strip() for k in ("ruleset_before", "ruleset_after")),
+            "missing firewall counter increase or ruleset evidence")
+    return proof
 
 
 def installed(expression):
@@ -130,7 +157,7 @@ def expect_off():
     rows = command("pg_lsclusters", "--no-header")[1].splitlines()
     states = [r.split()[3] for r in rows if len(r.split()) >= 4 and r.split()[1] == cluster]
     require(states == ["down"], "local Enterprise cluster was not stopped")
-    for unit in ("filament-kit.service", "filament-kit-web.service", "filament-kit-setup@.service"):
+    for unit in (f"{PREFIX}.service", f"{PREFIX}-web.service", f"{PREFIX}-setup@.service"):
         for drop in ("40-enterprise-db.conf", "41-enterprise-db-remote.conf"):
             require(not (SYSTEM / (unit + ".d") / drop).exists(), "Enterprise drop-in remained")
     require(not (SYSTEM / (CHECK + ".d") / "41-enterprise-db-remote.conf").exists(), "remote check remained")
@@ -189,13 +216,20 @@ def toggles(case):
     require(installed("config.load()['modules']['enterprise']") == "True", "wrong bound fixture")
     before = [(ETC / f).read_bytes() for f in ("config.xml", "config.json")]
     rc, output = command(CLI, "modules", "disable", "enterprise", "--yes", success=False)
-    require(rc == 1 and "uninstall flow" in output, "Enterprise disable did not report its refusal")
+    require(rc == 1 and "uninstall flow" in " ".join(output.split()), "Enterprise disable did not report its refusal")
     require(before == [(ETC / f).read_bytes() for f in ("config.xml", "config.json")], "settings changed")
-    command(CLI, "modules", "apply", "--no-pair", timeout=1200)
-    return {"mode": mode("ENTERPRISE_PG"), "disable_refused": True}
+    rc, output = command(CLI, "modules", "apply", "--no-pair", timeout=1200, success=False)
+    stop = "RLS gate failed: unmanifested table sw_meta.datastore_singleton"
+    # The CLI wraps Error lines with a seven-space hanging indent when piped.
+    errors = re.findall(r"^Error: (.*(?:\n       .*)*)", output, re.MULTILINE)
+    require(rc == 1 and [" ".join(error.split()) for error in errors] == ["enterprise_db on: " + stop],
+            "unexpected bound apply failure")
+    require(before == [(ETC / f).read_bytes() for f in ("config.xml", "config.json")], "settings changed")
+    return {"mode": mode("ENTERPRISE_PG"), "disable_refused": True, "settings_unchanged": True,
+            "apply_rc": rc, "apply_stop": stop, "full_apply": "NOT_RUN", "full_apply_reason": "DEFERRED_T05_T06"}
 
 
-def boot(case, phase):
+def boot(case, firewall, phase):
     evidence = BASE / "boot.json"
     if phase == "prepare":
         mode("HOME")
@@ -204,27 +238,30 @@ def boot(case, phase):
         roots = (RELEASE / "install/systemd", RELEASE / "systemd")
         source = next((root for root in roots if (root / CHECK).is_file()), None)
         require(source is not None, "missing release systemd directory")
-        units = sorted(u for u in source.glob("filament-kit*") if u.is_file())
+        units = sorted(u for u in source.iterdir() if u.is_file() and (u.name.startswith(PREFIX) or u.name == CHECK))
         require(units and any(u.name == CHECK for u in units), "unit set missing")
         _, diagnostics = command("systemd-analyze", "verify", *units)
         require("ordering cycle" not in diagnostics.lower(), "ordering cycle")
         folder = SYSTEM / (CHECK + ".d")
         folder.mkdir(exist_ok=True)
         if case != "boot-missing":
-            change = ("InaccessiblePaths=/etc/filament-kit/config.xml\n"
+            change = (f"InaccessiblePaths={ETC}/config.xml\n"
                       "CapabilityBoundingSet=~CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH\n"
                       if case == "boot-unreadable" else "ExecStart=\nExecStart=/bin/false\n")
             with (folder / "90-at02.conf").open("x") as f:
                 f.write("[Service]\n" + change)
         # The fixture is a disposable clone. Retain the old record beside the canonical record.
         RECORD.rename(RECORD.with_name("at02-before.xml"))
-        evidence.write_text(json.dumps({"before": BOOT_ID.read_text().strip(), "units": len(units)}))
+        with evidence.open("x") as f:
+            json.dump({"before": BOOT_ID.read_text().strip(), "units": len(units), "firewall": firewall}, f)
         return None
     require(phase == "verify", "boot case needs prepare then verify")
     data = json.loads(evidence.read_text())
     require(data["before"] != BOOT_ID.read_text().strip(), "guest did not reboot")
+    require(data["before"] == firewall["boot"] and data["firewall"] == firewall,
+            "pre-install isolation evidence changed across reboot")
     command("systemctl", "is-active", "multi-user.target")
-    command("systemctl", "is-active", "filament-kit-setup.socket")
+    command("systemctl", "is-active", f"{PREFIX}-setup.socket")
     started = command("systemctl", "show", CHECK, "-p", "ExecMainStartTimestampMonotonic", "--value")[1]
     require(int(started) > 0, "oneshot did not execute")
     result = command("systemctl", "show", CHECK, "-p", "Result", "--value")[1].strip()
@@ -238,7 +275,7 @@ def boot(case, phase):
     expected = "HOME" if case == "boot-missing" else "RECOVERY_REQUIRED"
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(30)
-        sock.connect("/run/filament-kit-setup/setup.sock")
+        sock.connect(f"/run/{PREFIX}-setup/setup.sock")
         sock.sendall(b"null\n")
         with sock.makefile("rb") as stream:
             reply = json.loads(stream.readline(65536))
@@ -248,7 +285,7 @@ def boot(case, phase):
 
 
 def install(case):
-    require(not RECORD.exists(), "expected pre-T02 fixture")
+    require(not RECORD.exists(), "expected an installation without a mode record")
     fresh = case == "fresh"
     require((ETC / "config.xml").is_file() != fresh and NATIVE.exists() != fresh, "wrong installation baseline")
     require(DATABASE.is_file() == (case in ("update-legacy", "update-off")), "wrong Enterprise baseline")
@@ -280,14 +317,18 @@ def install(case):
 def main():
     name, case, *extra = sys.argv[1:]
     metadata = permit(name, case)
+    firewall = firewall_proof(name)
+    if not (case.startswith("boot-") and extra == ["verify"]):
+        require(firewall["boot"] == BOOT_ID.read_text().strip(), "firewall evidence from another boot")
     if case.startswith("boot-"):
-        result = boot(case, *extra)
+        result = boot(case, firewall, *extra)
     elif case in ("toggle", "bound-off"):
         result = toggles(case)
     else:
         result = install(case)
     if result is not None:
-        result.update(case=case, guest=name, revision=metadata["revision"], boot=BOOT_ID.read_text().strip())
+        result.update(case=case, guest=name, revision=metadata["revision"],
+                      boot=BOOT_ID.read_text().strip(), firewall=firewall)
         with (BASE / "result.json").open("x") as f:
             json.dump(result, f, sort_keys=True)
 

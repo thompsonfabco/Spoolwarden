@@ -69,7 +69,7 @@ def test_rg001_the_proof_sequence_cannot_store_the_overlay():
     _login_and_rbac_on()
     assert _stored_toggles() == {"multiuser_login": True, "rbac": True, "typed_on": ["multiuser_login", "rbac"]}
     break_glass.set_login_off(reason="administrators locked out", actor="pytest")
-    # D125: no overlay exists to save, so the legitimate edit can proceed.
+    # no overlay exists to save, so the legitimate edit can proceed.
     with get_store("helper").write.helper() as tx:
         pol = policy.load_policy(tx=tx)
         assert pol["toggles"]["multiuser_login"] and pol["toggles"]["rbac"]
@@ -91,7 +91,7 @@ def test_rg001_root_policy_commands_during_break_glass_keep_login_and_rbac(argv,
     no multi-user sign-in and no role checks."""
     _login_and_rbac_on(admin_allowlist=["10.9.0.0/16"])
     break_glass.set_login_off(reason="administrators locked out", actor="pytest")
-    # D125: the legacy marker cannot turn off sign-in or role checks.
+    # the legacy marker cannot turn off sign-in or role checks.
     assert break_glass.read_state()["login"] == "off"
     toggles = policy.get_toggles()
     assert toggles["multiuser_login"] is True and toggles["rbac"] is True
@@ -119,7 +119,7 @@ def test_rg001_explicit_policy_edits_ignore_the_legacy_marker():
     pol = policy.load_policy(apply_break_glass=False)
     pol["toggles"]["rbac"] = False
     break_glass.set_login_off(reason="test", actor="pytest")
-    policy.save_policy(pol)  # D125: explicit edits no longer resemble an overlay.
+    policy.save_policy(pol)  # explicit edits no longer resemble an overlay.
     assert _stored_toggles()["rbac"] is False
     keep = policy.load_policy(apply_break_glass=False)
     keep["password"]["min_length"] = 14

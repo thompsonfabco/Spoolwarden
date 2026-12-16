@@ -247,7 +247,7 @@ def held():
     if _held.get() is not None:
         yield
         return
-    _check_event_store()                    # refuse before the change, not after it (DB-01-T02 S0)
+    _check_event_store()                    # refuse before the change, not after it
     queue: list = []
     token = _held.set(queue)
     try:
@@ -301,7 +301,7 @@ def _write(kind, subject, actor, data, kw, to=None):
     except Exception as e:  # noqa: BLE001
         from . import datastore_mode, safe_fs
         if isinstance(e, datastore_mode.DatastoreRefused):
-            raise           # a mode refusal keeps its reason: the caller's boundary answers it (A12-4)
+            raise           # a mode refusal keeps its reason: the caller's boundary answers it
         if isinstance(e, safe_fs.LockWaitExpired) and event_kinds.is_security(kind) and _is_root():
             # root gave up on the store's lock (another process holds it): a security event is never dropped in
             # silence, the caller fails (E13); the change it reports may already be made, so say so

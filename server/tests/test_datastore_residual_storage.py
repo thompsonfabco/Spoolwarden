@@ -5,12 +5,19 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 from test_setup_page import env, post  # noqa: F401
-from test_storage_api import FakeSm, _app_client, body_of, fk_env, hub, listing, saved  # noqa: F401
+from test_storage_api import FakeSm, _app_client, body_of, hub, listing, saved  # noqa: F401
 
 from spoolwarden import config, datastore_mode as dm, inventory, pairing, storage, storage_api
 from spoolwarden.inventory_client import InventoryError
 from spoolwarden.web import mcp_tools
 from spoolwarden.web.intake import IntakeApp
+
+
+@pytest.fixture(autouse=True)
+def storage_paths(tmp_path, monkeypatch):
+    for name in ("etc", "state", "opt"):
+        (tmp_path / name).mkdir(exist_ok=True)
+        monkeypatch.setenv(f"SPOOLWARDEN_{name.upper()}", str(tmp_path / name))
 
 
 @pytest.fixture(params=["direct", "native"])
@@ -30,7 +37,7 @@ def _assert_partial(reply):
 
 
 @pytest.mark.parametrize("surface", ["api", "web"])
-def test_storage_reads_still_refuse(fk_env, monkeypatch, refusal, surface):
+def test_storage_reads_still_refuse(monkeypatch, refusal, surface):
     storage.save(listing())
     sm = FakeSm([])
     monkeypatch.setattr(inventory, "_used_locations", Mock(side_effect=refusal))
@@ -79,7 +86,7 @@ def test_post_save_refusal_preserves_completed_save(hub, monkeypatch, refusal):
     _assert_partial(reply)
 
 
-def test_display_keeps_pending_rename_and_propagates_base_refusal(fk_env, monkeypatch):
+def test_display_keeps_pending_rename_and_propagates_base_refusal(monkeypatch):
     storage.save(listing())
     denied = dm.DatastoreRefused("migrating")
     monkeypatch.setattr(inventory, "_used_locations", Mock(side_effect=denied))

@@ -115,7 +115,7 @@ def _drops_enterprise(op: str, req: dict) -> bool:
         cfg = config.load()
         on = modules.enabled(cfg)
         if "enterprise" not in on:
-            # the settings read off while the database mode keeps Enterprise sign-in (plan 4.6, addendum 3.2 D):
+            # the settings read off while the database mode keeps Enterprise sign-in:
             # a module, mode or apply request cannot be judged from them, so it needs the fresh proof (fail closed)
             return _enterprise_enabled()
         if op == "module":

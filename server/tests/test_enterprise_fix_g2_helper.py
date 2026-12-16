@@ -259,7 +259,7 @@ def test_f006_root_fallback_file_grants_no_code_only_access(monkeypatch, emitted
     monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda st: get_store("helper").write.helper()))
     assert cli._main(["enterprise", "setup-code-fallback", "on", "--yes"]) == 1
     assert ("enterprise.setup_code_fallback", {"state": "on"}) not in _stored_events()
-    # D125: a lingering file from an older installation grants no HTTP access.
+    # a lingering file from an older installation grants no HTTP access.
     policy.set_setup_code_fallback_break_glass(True)
     with pytest.raises(setup_helper.Refused) as denied:
         helper_access._access({"op": "enterprise_policy_set", "code": CODE, "client": "10.0.0.9"})
@@ -294,7 +294,7 @@ def test_f006_trusted_computer_token_is_refused_under_multiuser_login():
 def test_f006_setup_code_never_gets_around_a_local_second_factor(monkeypatch):
     """The owner's MFA rule, limit 2: even with the break-glass switch on, the code alone resets no second factor and sets no
     password of an account that has one."""
-    # D125: bootstrap allows the code but cannot reset this operator's MFA.
+    # bootstrap allows the code but cannot reset this operator's MFA.
     boss = users.create_user("boss", "operator", password=ADMIN_PW)
     enterprise_seal.enrol_totp(boss["id"])
     _multiuser()
@@ -839,7 +839,7 @@ def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch
     import logging
     import stat
     from spoolwarden import alerts
-    # D125: code-only audit events require first-admin bootstrap.
+    # code-only audit events require first-admin bootstrap.
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
     monkeypatch.setattr(event_sink, "_sink", event_sink.StoreSink())
@@ -872,7 +872,7 @@ def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch
 def test_n2b_the_helper_reply_carries_its_security_events_and_the_kit_takes_only_those():
     """With Enterprise on the helper stores its security event itself (storage design 8.6) and its reply carries
     none for the kit to drop; a reply that does carry events (Enterprise off) still gives the kit security kinds only."""
-    # D125: code-only audit events require first-admin bootstrap.
+    # code-only audit events require first-admin bootstrap.
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
     r = setup_helper.handle({"op": "check", "code": CODE, "client": "10.0.0.9"})
@@ -999,7 +999,7 @@ def test_r6_the_journal_line_survives_log_level_error():
     import io
     import logging
     from spoolwarden import logging_cfg
-    # D125: code-only audit events require first-admin bootstrap.
+    # code-only audit events require first-admin bootstrap.
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
     buf = io.StringIO()

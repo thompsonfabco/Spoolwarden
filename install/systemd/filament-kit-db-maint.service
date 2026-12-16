@@ -1,9 +1,9 @@
 [Unit]
 Description=Spoolwarden Enterprise: database maintenance (spool drain, partitions, retention, cleanup, drill)
 After=network-online.target
-# The database mode check runs first (DB-01-T02 4.1): it writes a missing mode record before this starts.
-Wants=filament-kit-datastore-check.service
-After=filament-kit-datastore-check.service
+# The database mode check runs first: it writes a missing mode record before this starts.
+Wants=spoolwarden-datastore-check.service
+After=spoolwarden-datastore-check.service
 
 [Service]
 Type=oneshot
@@ -14,7 +14,7 @@ IOSchedulingClass=idle
 # folder (drill/scratch), the top-level kit state folder and the root-owned authority folder (post-dump epoch).
 # Connecting to /run/spoolwarden-db is unaffected by ProtectSystem=strict.
 ProtectSystem=strict
-ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit -/var/lib/filament-kit -/etc/filament-kit-authority
+ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit -/var/lib/filament-kit -/etc/spoolwarden-authority
 ProtectHome=yes
 NoNewPrivileges=yes
 PrivateTmp=yes

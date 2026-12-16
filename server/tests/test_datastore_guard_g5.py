@@ -29,8 +29,7 @@ def _mode(mode, **fields):
 
 @pytest.fixture
 def printer(tmp_path, monkeypatch):
-    for key in ("FK_STATE", "SPOOLWARDEN_STATE"):
-        monkeypatch.setenv(key, str(tmp_path / "state"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
     monkeypatch.setattr(dm, "record_path", lambda: tmp_path / dm.RECORD_NAME)
     monkeypatch.setattr(demo, "is_on", lambda: False)
     monkeypatch.setattr(klipper.registry, "load", lambda: {})
@@ -229,7 +228,7 @@ def _prepare_job(monkeypatch):
 
 
 @pytest.mark.parametrize("operation", ["list", "debit"])
-def test_native_refusal_survives_inventory_transport_and_settlement(printer, monkeypatch, caplog, operation):
+def test_native_refusal_survives_inventory_transport_and_settlement(printer, monkeypatch, caplog, operation, inventory_api):
     job = _prepare_job(monkeypatch)
     client = InventoryClient("http://inventory.invalid")
     refused = dm.DatastoreRefused("migrating", mode=dm.MIGRATING)
@@ -255,7 +254,7 @@ def test_native_refusal_survives_inventory_transport_and_settlement(printer, mon
 
     result = usage.settle(SERIAL, job, 100, client)
     expected = ("GET", "spool") if operation == "list" else ("PUT", "spool/7/use")
-    assert requests == [(expected[0], client.base_url + "/api/v1/" + expected[1])]
+    assert requests == [(expected[0], client.base_url + inventory_api + expected[1])]
     assert [row["error"] for row in result] == [refused.reason]
     assert [row["error"] for row in usage.entries(SERIAL)] == [refused.reason]
     assert refused.reason in caplog.text and refused.action in caplog.text

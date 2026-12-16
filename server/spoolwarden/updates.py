@@ -50,7 +50,7 @@ try:
 except ImportError:  # Windows dev PCs: tests only
     fcntl = None
 
-from . import __version__, config, demo, envnames, event_sink, modules, output, release, steps
+from . import __version__, config, demo, envnames, event_sink, hostlayout, modules, output, release, steps
 from .profiles import statexml
 from . import update_preflight
 from .release import ReleaseError
@@ -213,7 +213,7 @@ _HAND_DOWN: list[tuple[dict[str, str], tuple[int, ...]]] = []   # (env, pass_fds
 
 
 def default_run(cmd: list[str]) -> int:
-    """Run `cmd`. While _install runs install.sh (a named root child, A12-12) it gets the transition lock's
+    """Run `cmd`. While _install runs install.sh (a named root child) it gets the transition lock's
     descriptor and its variable; every other command gets neither (subprocess closes the descriptor)."""
     if _HAND_DOWN:
         env, fds = _HAND_DOWN[-1]
@@ -235,7 +235,7 @@ def _handing_down(lock):
 
 
 def _take_transition_lock():
-    """The updater holds the transition lock while it installs (A12-12): taken without waiting, refused while a
+    """The updater holds the transition lock while it installs: taken without waiting, refused while a
     database migration has the installation (DatastoreRefused). None on the Windows Hub (no transitions there)."""
     from . import datastore_mode
     if datastore_mode.windows():
@@ -347,7 +347,8 @@ def _remove_units_left_behind(before: set[str], version: str, run: Callable[[lis
     if envnames.env_for_old("FK_NO_SYSTEMD") == "1" or not after:     # no list: nothing says what `version` ships
         return
     removed = []
-    for unit in sorted(u for u in before - after if u.startswith("filament-kit")):
+    for unit in sorted(u for u in before - after
+                       if u.startswith("filament-kit") or u == hostlayout.DATASTORE_CHECK_UNIT):
         try:
             run(["systemctl", "disable", unit] if unit.endswith("@.service")
                 else ["systemctl", "disable", "--now", unit])

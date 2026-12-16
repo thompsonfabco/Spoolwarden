@@ -223,7 +223,7 @@ def load(file: Path | None = None) -> ClientList:
 UNREADABLE = "The client list could not be read"   # said by the console op and the apps' route when `load` fails
 BOOTSTRAP_READS = (
     ("spoolwarden.apply.plan._api_clients", "pre-record install planning before datastore_record is written"),
-)   # D102 named bootstrap-only readers allowed when the mode record does not yet exist and the store is unsealed
+)   # bootstrap-only readers allowed when the mode record does not yet exist and the store is unsealed
 
 
 def read_for_install() -> ClientList:

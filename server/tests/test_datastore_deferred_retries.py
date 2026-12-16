@@ -148,9 +148,9 @@ def test_export_surfaces_report_native_refusal(monkeypatch, capsys, surface, app
     from spoolwarden import cli, config, history_cli, output, pairing
     from spoolwarden.api import create_app
     from spoolwarden.setup_console import history_tab
-    from spoolwarden.spoolman import Spoolman
+    from spoolwarden.inventory_client import InventoryClient
 
-    sm = Spoolman("http://inventory.invalid")
+    sm = InventoryClient("http://inventory.invalid")
     fields = dm.refusal_fields(dm.DatastoreRefused("cutover_row", "/private/db", mode=dm.RECOVERY_REQUIRED))
     fields["message"] = "database /private/db refused"
     error = HTTPError(sm.base_url, 503, "unavailable", {}, io.BytesIO(json.dumps(fields).encode()))

@@ -45,7 +45,7 @@ def _use_pg() -> bool:
     chain): the process keeps the store it last found; a process that never read them uses the file store only when no
     Enterprise database is configured (the base install), and otherwise refuses the event.
 
-    The database mode is read first, outside that fallback (DB-01-T02 S0): ENTERPRISE_PG always means PostgreSQL;
+    The database mode is read first, outside that fallback: ENTERPRISE_PG always means PostgreSQL;
     RECOVERY_REQUIRED or a MIGRATING record raises DatastoreRefused, forgets the remembered answer, and no event is
     spooled for it (event_sink.write passes the refusal on)."""
     if demo.is_on():
@@ -284,7 +284,7 @@ class PgEventStore:
         except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError) as exc:
             from .. import datastore_mode
             if getattr(exc, "reason", None) in datastore_mode.REASONS:
-                raise                           # a mode or identity refusal: no spool fallback (S0, T02-D1)
+                raise                           # a mode or identity refusal: no spool fallback
             try:
                 audit_spool.spool_event(
                     kind=ev["kind"],

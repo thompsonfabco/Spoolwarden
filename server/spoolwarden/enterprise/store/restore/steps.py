@@ -492,7 +492,7 @@ class DestinationRefused(StoreError):
 # Current archives do not carry a verified datastore identity.
 _REVERSE_EXPORT = (
     "Current dumps have no trusted datastore mode, cutover ID or epoch. "
-    "Use the T07 reverse export to return to a legacy datastore before restoring."
+    "Use the reverse export to return to a legacy datastore before restoring."
 )
 
 

@@ -1,4 +1,4 @@
-"""G11 printer state: check the exact store on each operation and preserve a refusal across retries."""
+"""Printer state: check the exact store on each operation and preserve a refusal across retries."""
 from __future__ import annotations
 
 import logging
@@ -21,7 +21,7 @@ SERIAL = "test-printer"  # Isolated printer directory under the temporary state 
 @pytest.fixture
 def state(tmp_path, monkeypatch):
     root = tmp_path / "state"
-    monkeypatch.setenv("FK_STATE", str(root))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(root))
     record = tmp_path / dm.RECORD_NAME
     monkeypatch.setattr(dm, "record_path", lambda: record)
     dm.forget_cache()

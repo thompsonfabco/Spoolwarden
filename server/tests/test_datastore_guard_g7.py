@@ -21,8 +21,8 @@ _ENTRY = Path(__file__).parent / "data/library/library/elegoo/petg-cf.json"    #
 def catalog(tmp_path, monkeypatch, no_library):
     record = tmp_path / dm.RECORD_NAME
     monkeypatch.setattr(dm, "record_path", lambda: record)
-    monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
-    monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
     monkeypatch.setattr(library, "_load_cache", None)
     monkeypatch.setattr(library.event_sink, "_sink", library.event_sink.NullSink())
     monkeypatch.setattr(commands, "_request_rebuild", lambda reason: None)

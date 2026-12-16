@@ -1,10 +1,11 @@
 """Pure apply planner: config.json -> ordered install actions."""
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import config, hostlayout, modules, remote
+from .. import config, datastore_mode, hostlayout, modules, remote
 from ..backup.policy import native_db
 from ..core.hooks import get_providers
 from ..inventory_backends import NATIVE_UNIT, NATIVE_URL
@@ -31,8 +32,51 @@ class Action:
     arg: str | tuple = ""
 
 
+NATIVE_INFO = NATIVE_URL + "/api/v1/info"  # Only this readiness probe reads the native inventory.
+# Apply operations that depend on retired local stores once PostgreSQL is authoritative.
+ENTERPRISE_PG_SKIPS = {
+    "read_for_install": "I06",
+    "listener": "I06",
+    "native_init": "I01",
+    "native_meta_init": "I02",
+    "wait_http": "I01",
+    "ensure_fields": "I01",
+    "import_from_files": "O01",
+    "_library_missing": "C09/C10/C11",
+    "library_fetch": "C09/C10/C11",
+    "web_state": "C17",
+}
+
+
+def log_retired_store(kind: str) -> None:
+    logging.getLogger(__name__).info("Skipping %s because ENTERPRISE_PG retired local store %s",
+                                     kind, ENTERPRISE_PG_SKIPS[kind])
+
+
+def _listener_action(a: Action) -> bool:
+    if a.kind in ("install_unit", "enable", "disable"):
+        return a.arg == takeover.UNIT
+    if a.kind == "install_file":
+        return a.arg[0] in (takeover.DROPIN, str(takeover.POLICY))
+    return a.kind == "wait_http" and a.arg == takeover.URL + takeover.READY
+
+
+def bound_actions(actions: list[Action]) -> list[Action]:
+    """Keep unit management but leave the existing printer listener and retired stores untouched."""
+    kept = []
+    for action in actions:
+        if _listener_action(action):
+            log_retired_store("listener")
+        elif action.kind in ("native_init", "native_meta_init", "ensure_fields", "library_fetch", "web_state") or (
+                action.kind == "wait_http" and action.arg == NATIVE_INFO):
+            log_retired_store(action.kind)
+        else:
+            kept.append(action)
+    return kept
+
+
 def _library_missing() -> bool:
-    from .. import datastore_mode, library
+    from .. import library
     try:
         return library.load().source == "none"
     except datastore_mode.DatastoreRefused as exc:
@@ -63,13 +107,19 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     addrs = _resolve_all(cfg, resolve) if "station" in on else []
 
     A = Action
-    # The database mode record first (DB-01-T02 4.2): written by the root rules when absent, before native_init starts
+    # The database mode record first: written by the root rules when absent, before native_init starts
     # the inventory service as its own user, which reads it. An Action, never work in plan(): previews call plan().
     acts: list[Action] = [A("datastore_record")]
     native_inventory = cfg.get("inventory_backend") == "native"
     native_store = native_db()  # the store; the meta file sits beside it
     # The printer listener is on when either list has entries: Klipper printers (the policy) or D12 API clients (3.3).
-    listener_install, listener_start = (takeover.listener_actions(cfg, _api_clients()) if "server" in on else ([], []))
+    bound = datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
+    listener_install, listener_start = [], []
+    if "server" in on:
+        if bound:
+            log_retired_store("read_for_install")
+        else:
+            listener_install, listener_start = takeover.listener_actions(cfg, _api_clients())
     if native_inventory:
         # Both files are made before the unit exists; an existing file is never touched, and no lease is taken.
         acts += [A("user", "spoolwarden-inventory"), A("native_init", str(native_store)),
@@ -148,18 +198,19 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("enterprise_db", "on"))
     elif "enterprise" in configured:
         acts.append(A("enterprise_db", "off"))
-    acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
     # After enterprise_db (which writes or keeps database.xml) and before any writer unit is enabled or restarted:
     # HOME <-> LEGACY_SPLIT follows database.xml; MIGRATING, ENTERPRISE_PG and RECOVERY_REQUIRED are never changed.
-    # The boot check's unit (4.1): every writer unit wants it, so it is installed whatever the modules are.
+    # The boot check's unit: every writer unit wants it, so it is installed whatever the modules are.
     acts.append(A("install_unit", hostlayout.DATASTORE_CHECK_UNIT))
     acts.append(A("datastore_recompute"))
+    # LDAP egress reads the remote database address published after the guarded helper check.
+    acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
     acts.append(A("daemon_reload"))
     acts.append(A("datastore_check_enable"))     # enabled before any writer unit is (re)started
 
     # Phase 2: start things, the inventory first.
     if native_inventory:
-        acts += [A("enable", NATIVE_UNIT), A("wait_http", NATIVE_URL + "/api/v1/info"),
+        acts += [A("enable", NATIVE_UNIT), A("wait_http", NATIVE_INFO),
                  A("retire_spoolman", "spoolman.service")]  # the installer's own program and unit, marker-verified
     acts += listener_start
     if "server" in on:
@@ -182,9 +233,13 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("enable", hostlayout.STATION_OTA_PATH))
     if rs:  # last, so the rules are the final thing on screen before the closing line
         acts.append(A("remote_print", (rs["hostname"], rs["route"], rs["window"] or "", tuple(rs["lan"]))))
-    if "library" in on and _library_missing():
-        acts.append(A("library_fetch"))      # switching the library on downloads it (never fatal)
+    if "library" in on:
+        if bound:
+            log_retired_store("_library_missing")
+            log_retired_store("library_fetch")
+        elif _library_missing():
+            acts.append(A("library_fetch"))      # switching the library on downloads it (never fatal)
     if "presets" in on:
         acts.append(A("first_build"))
-    return acts
+    return bound_actions(acts) if bound else acts
 

@@ -1,4 +1,4 @@
-"""DB-01-T02 T02-5 S0: the store guard (datastore_mode.guard_store) and the shared refusal paths that keep its
+"""The store guard (datastore_mode.guard_store) and the shared refusal paths that keep its
 reason: API translation, the setup console's inventory wrapper, the root helper, the setup page guard, the event sink
 (append and webhook enqueue), the mapping recovery at Hub start and the web unit (intake API and connector tools)."""
 from __future__ import annotations
@@ -12,8 +12,9 @@ from types import SimpleNamespace
 import pytest
 
 from spoolwarden import datastore_mode as dm
+from spoolwarden.inventory import AddFailed, AddResult
 
-pytestmark = pytest.mark.datastore_record   # these tests write their own record (plan 4.9 opt-out)
+pytestmark = pytest.mark.datastore_record   # these tests write their own record
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME in code; it has no record")  # mark
 
 
@@ -241,7 +242,7 @@ def test_the_connector_tools_show_the_reason_and_the_action():
     assert mcp_tools.error_text(_native_503("sealed_source")).startswith(dm.REASONS["sealed_source"])
 
 
-# ---------------------------------------------------------------- S0 widening (review 242 item 1 and 2)
+# ---------------------------------------------------------------- shared refusal paths
 
 _FIELDS = {dm.HOME: {}, dm.LEGACY_SPLIT: {},                         # valid record fields per mode (tests below)
            dm.ENTERPRISE_PG: {"cutover_id": "c1", "system_identifier": "1", "database_name": "d"},
@@ -250,7 +251,6 @@ _FIELDS = {dm.HOME: {}, dm.LEGACY_SPLIT: {},                         # valid rec
 
 
 def _add_failed(cause):
-    from spoolwarden.inventory.spoolman_client import AddFailed, AddResult
     try:
         try:
             raise cause
@@ -305,7 +305,6 @@ def test_the_api_keeps_the_reason_and_the_partial_spools_before_its_502(case):
 
 @pytest.mark.parametrize("case", ["direct", "wrapped", "ordinary"])
 def test_the_setup_console_maps_a_wrapped_refusal_too(case):
-    from spoolwarden.inventory.spoolman_client import AddFailed
     from spoolwarden.inventory_client import InventoryError
     from spoolwarden.setup_console import spools_tab
     e = {"direct": dm.DatastoreRefused("migrating"), "wrapped": _add_failed(_native_503()),
@@ -412,7 +411,7 @@ def test_the_connector_text_keeps_the_partial_spools():
     assert text.startswith(dm.REASONS["migrating"]) and "spools already added: [7, 8]" in text
 
 
-def test_the_longest_native_refusal_body_keeps_its_reason(monkeypatch):
+def test_the_longest_native_refusal_body_keeps_its_reason(monkeypatch, inventory_api):
     import io
     import urllib.error
     import urllib.request
@@ -426,7 +425,7 @@ def test_the_longest_native_refusal_body_keeps_its_reason(monkeypatch):
         raise urllib.error.HTTPError(req.full_url, 503, "Service Unavailable", {}, io.BytesIO(raw))
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
     with pytest.raises(InventoryError) as e:
-        InventoryClient("http://127.0.0.1:9")._request("GET", "/api/v1/spool")
+        InventoryClient("http://127.0.0.1:9")._request("GET", inventory_api + "spool")
     assert dm.refusal_from(e.value).reason == longest
 
 
@@ -445,7 +444,7 @@ def test_a_held_block_is_refused_before_its_change(rec, monkeypatch):
 
 @posix_only
 def test_home_with_enterprise_still_selects_postgresql(rec, monkeypatch):
-    """D87: HOME keeps the module-flag rule; a PostgreSQL store opened under HOME is G1's guard's to refuse."""
+    """HOME keeps the module-flag rule; a PostgreSQL store opened under HOME is refused by the event store guard."""
     from spoolwarden import modules
     from spoolwarden.events import sink
     monkeypatch.setattr(sink.demo, "is_on", lambda: False)
@@ -477,12 +476,11 @@ def _bare_add(monkeypatch, write_items):
 @posix_only
 @pytest.mark.parametrize("when", ["during_the_write", "at_the_event_flush"])
 def test_an_add_stopped_by_a_refusal_keeps_its_spool_ids_through_the_api(rec, monkeypatch, when):
-    """Behavioural (review 243 re-review 2): spools are made, then the database mode refuses, either inside the write
+    """Spools are made, then the database mode refuses, either inside the write
     or when the held events are written after it; add_spools raises AddFailed with the ids, and the API answers 503
     with partial_spool_ids."""
     from spoolwarden import event_sink
     from spoolwarden.api import middleware
-    from spoolwarden.inventory.spoolman_client import AddFailed
     rec(dm.HOME)
 
     def write_items(sm, placed, vendors, fils, result, dry, exact):

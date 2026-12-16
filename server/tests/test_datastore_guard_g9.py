@@ -1,4 +1,4 @@
-"""DB-01-T02 G9 reader state, settings repair and local credential boundaries."""
+"""Reader state, settings repair and local credential boundaries."""
 from contextlib import contextmanager
 from functools import partial
 import os
@@ -18,7 +18,7 @@ def hub(tmp_path, monkeypatch):
     for name in ("etc", "state"):
         folder = tmp_path / name
         folder.mkdir()
-        monkeypatch.setenv("FK_" + name.upper(), str(folder))
+        monkeypatch.setenv("SPOOLWARDEN_" + name.upper(), str(folder))
     record = tmp_path / dm.RECORD_NAME
     monkeypatch.setattr(dm, "record_path", lambda: record)
     record.write_bytes(dm.render(dm.Record(dm.HOME)))

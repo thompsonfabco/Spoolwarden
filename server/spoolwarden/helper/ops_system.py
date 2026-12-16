@@ -414,7 +414,7 @@ def _inventory_file_upload(req: dict) -> dict:
     import hashlib
     import stat
     from spoolwarden import backup_io as bio, datastore_mode, inventory_migration as mig, safe_fs
-    datastore_mode.guard_store("I12", mig.inventory_file_path())     # GL:34: before the sweep, the copy and the pin (503 with the reason)
+    datastore_mode.guard_store("I12", mig.inventory_file_path())  # before the sweep, the copy and the pin (503 with the reason)
     mig.sweep_import_scratch()      # what a killed earlier check left in the backups folder (only the import's own names)
     src = config.paths().state / "inventory-upload" / "import.bin"  # where the console stages the upload
     try:

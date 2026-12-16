@@ -41,7 +41,7 @@ ENTERPRISE_DB_UNITS = ("filament-kit.service", "filament-kit-web.service", "fila
 ENTERPRISE_DB_DROPIN = "/etc/systemd/system/{unit}.d/40-enterprise-db.conf"
 ENTERPRISE_DB_REMOTE_DROPIN = "/etc/systemd/system/{unit}.d/41-enterprise-db-remote.conf"
 DATASTORE_CHECK_REMOTE_DROPIN = ENTERPRISE_DB_REMOTE_DROPIN.format(
-    unit=hostlayout.DATASTORE_CHECK_UNIT)    # the mode check's network lines, remote layouts only (A12-17)
+    unit=hostlayout.DATASTORE_CHECK_UNIT)    # the mode check's network lines, remote layouts only
 POSTGRES_CORE_DROPIN = "/etc/systemd/system/postgresql@{major}-spoolwarden.service.d/40-spoolwarden.conf"
 _ENTERPRISE_EGRESS_TOGGLES = ("oidc_sso", "acme_enabled", "ldap_sso", "siem_forwarding")
 # station.page_from: which addresses the station's unit admits for its page, besides station.allow
@@ -146,9 +146,9 @@ _HINTS = {
     "apt_lean": f"check the network and run `sudo apt-get update`, then {_AGAIN}",
     "user": f"see the useradd message above, then {_AGAIN}",
     "datastore_record": "a leftover record: `sudo spoolwarden datastore verify`, then `sudo spoolwarden datastore "
-                        f"clear`; a write failure: check /etc/filament-kit-authority is writable, then {_AGAIN}",
+                        f"clear`; a write failure: check /etc/spoolwarden-authority is writable, then {_AGAIN}",
     "datastore_check_enable": f"see: systemctl status {hostlayout.DATASTORE_CHECK_UNIT}, then {_AGAIN}",
-    "datastore_recompute": "`sudo spoolwarden datastore verify` shows the facts; check /etc/filament-kit-authority "
+    "datastore_recompute": "`sudo spoolwarden datastore verify` shows the facts; check /etc/spoolwarden-authority "
                            f"is writable, then {_AGAIN}",
     "native_init": f"check /var/lib/spoolwarden-inventory is writable and its disk is not full, then {_AGAIN}",
     "native_meta_init": f"check /var/lib/spoolwarden-inventory is writable and its disk is not full, then {_AGAIN}",
@@ -405,7 +405,7 @@ def _write_enterprise_db_dropins(
             if f.exists() and not ex.dry:
                 f.unlink()
                 changed = True
-    f = _under(ex.root, DATASTORE_CHECK_REMOTE_DROPIN)          # the mode check's network lines go with them (A12-17)
+    f = _under(ex.root, DATASTORE_CHECK_REMOTE_DROPIN)          # the mode check's network lines go with them
     if f.exists() and not ex.dry:
         f.unlink()
         changed = True

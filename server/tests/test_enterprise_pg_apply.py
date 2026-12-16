@@ -668,7 +668,7 @@ def test_db_maint_service_and_timer_and_egress_hardening():
     assert svc["LimitCORE"] == "0"
     rw_paths = svc["ReadWritePaths"].split()
     assert rw_paths == ["/etc/filament-kit", "-/var/backups/filament-kit", "-/var/lib/filament-kit",
-                        "-/etc/filament-kit-authority"]
+                        "-/etc/spoolwarden-authority"]
     assert not any(p.lstrip("-").startswith("/var/lib/filament-kit/") for p in rw_paths)
 
     tmr = _unit("filament-kit-db-maint.timer")

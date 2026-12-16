@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from pg_fixture import bind, checked_xml, isolated_pg_paths, load_rig, pin_etc, second_cluster  # noqa: F401
+from .pg_fixture import bind, checked_xml, isolated_pg_paths, load_rig, pin_etc, second_cluster  # noqa: F401
 from test_backup import Runner
 from test_enterprise_c2r_restore_zip import PASSWORD, _plain, kit  # noqa: F401 - real encrypted Hub backup fixture
 
@@ -18,8 +18,8 @@ pytestmark = [pytest.mark.datastore_legacy_split, pytest.mark.skipif(os.name != 
 
 @pytest.fixture(autouse=True)
 def _archive_paths(isolated_pg_paths, pg_store, tmp_path, monkeypatch):
-    # kit copies pg_db's XML from FK_ETC into its own fresh etc directory, then
-    # redirects FK_ETC there. Point the preferred alias at that destination first.
+    # kit copies the database configuration into its own settings directory, then
+    # redirects the legacy alias there. Point the preferred alias at that destination first.
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
     assert checked_xml(tmp_path) == tmp_path / "etc" / "enterprise" / "database.xml"
     for name in ("STATE", "OPT", "WEB_STATE", "BACKUPS", "CREDSTORE", "NATIVE_INVENTORY_DB"):
@@ -118,6 +118,10 @@ def test_at02_7_restore_admin_floor(kit, pg_role_conn, monkeypatch, mode):
     if mode == dm.ENTERPRISE_PG:
         bind(_cut_over(pg_role_conn), 1)
     assert access._enterprise_requires_admin("job", request)
+    # Simulate settings loss without removing the installed Enterprise database configuration.
     (kit / "etc" / "config.xml").unlink()
+    (kit / "etc" / "config.json").unlink(missing_ok=True)
+    assert "modules" not in config.load_raw()
+    assert (kit / "etc" / "enterprise" / "database.xml").is_file()
     assert dm.read_mode().mode == mode and dm.enterprise_auth_forced()
     assert access._enterprise_requires_admin("job", request)

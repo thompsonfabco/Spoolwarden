@@ -213,7 +213,7 @@ def _bridge_error(e: Exception) -> JSONResponse | None:
 
 def _datastore_refusal_response(e: Exception) -> JSONResponse | None:
     """A database mode refusal (raised here, or the native inventory service's 503 that carries one): 503 with its
-    reason and action, never 500 or 502 (plan 4.5 and A12-3). The detail goes to the log only."""
+    reason and action, never 500 or 502. The detail goes to the log only."""
     refused = datastore_mode.refusal_from(e)
     if refused is None:
         return None
@@ -434,6 +434,7 @@ _WEB_ONLY_PATH_SET = frozenset(WEB_ONLY_PATHS)
 
 VIEWER_ROUTES = (
     ("GET", "/api/info"),
+    ("GET", "/api/ready"),
     ("GET", "/api/hub"),
     ("GET", "/api/voice"),
     ("GET", "/api/events"),
@@ -528,7 +529,7 @@ def _actor_name(actor: dict, device: str) -> str:
 def _auth_on() -> bool:
     """Whether a sign-in or authorization gate applies Enterprise rules, read per request: the database mode decides
     in ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED and in LEGACY_SPLIT with the settings lost, the module flag
-    otherwise (plan 4.6; enterprise.auth_enabled)."""
+    otherwise (see enterprise.auth_enabled)."""
     from .. import enterprise
     return enterprise.auth_enabled()
 
@@ -585,7 +586,7 @@ def _web_printer_changes_ok(device: str) -> bool:
 
 def _enterprise_info(cfg: dict, on: frozenset[str], client=None) -> dict:
     """Enterprise auth capabilities for ``GET /api/info``. `on` is the startup set; the database mode can force
-    sign-in per request (plan 4.6, addendum 3.2 A)."""
+    sign-in per request."""
     from .. import enterprise as _ent
     if not _ent.auth_enabled(on="enterprise" in on):
         return {"enabled": False, "login_required": False, "methods": []}

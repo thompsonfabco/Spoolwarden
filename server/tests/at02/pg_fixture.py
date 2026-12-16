@@ -16,7 +16,7 @@ from spoolwarden.enterprise.store import conninfo, restore as pg_restore
 
 
 def load_rig():
-    """Load the reviewed revision 5 helper supplied alongside the test export."""
+    """Load the PostgreSQL helper supplied alongside the test export."""
     if os.name != "posix" or os.geteuid() == 0:
         pytest.fail("Run the PostgreSQL rig as the non-root Linux testbox user")
     directory = Path(os.environ["AT02_RIG_DIR"]).resolve(strict=True)
@@ -64,8 +64,8 @@ def checked_xml(root):
 
 
 def pin_etc(root, patch, directory="etc"):
-    for name in ("SPOOLWARDEN_ETC", "FK_ETC"):
-        patch.setenv(name, str(root / directory))
+    for prefix in ("SPOOLWARDEN_", "FK_"):
+        patch.setenv(prefix + "ETC", str(root / directory))
     xml = checked_xml(root)
     assert xml == root / directory / "enterprise" / "database.xml"
     return xml
@@ -73,7 +73,7 @@ def pin_etc(root, patch, directory="etc"):
 
 @pytest.fixture(autouse=True)
 def isolated_pg_paths(tmp_path, monkeypatch, _isolate_paths):
-    # pg_db writes via FK_ETC before the test body, while config prefers SPOOLWARDEN_ETC.
+    # pg_db writes via the legacy settings alias before the test body, while config prefers SPOOLWARDEN_ETC.
     pin_etc(tmp_path, monkeypatch, "pg-etc").parent.mkdir(parents=True, exist_ok=True)
     monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
 

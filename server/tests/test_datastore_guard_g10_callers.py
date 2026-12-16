@@ -14,12 +14,12 @@ from spoolwarden.inventory_client import InventoryClient
 @pytest.mark.parametrize("source,wrapped,at_link", [
     (source, wrapped, False) for source in ("phone", "station", "web") for wrapped in (False, True)
 ] + [("station", True, True)])
-def test_history_refusal_after_save_keeps_created_ids(source, wrapped, at_link, monkeypatch, tmp_path, spoolman_url):
+def test_history_refusal_after_save_keeps_created_ids(source, wrapped, at_link, monkeypatch, tmp_path, fake_inventory):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir()
-        monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
+        monkeypatch.setenv(f"SPOOLWARDEN_{name.upper()}", str(tmp_path / name))
     config.save({"placement": {"box_count": 2}})
-    sm = InventoryClient(spoolman_url)
+    sm = InventoryClient(fake_inventory)
     sm.ensure_fields()
     ids = [31] if source == "station" else [31, 32]
     item = {"vendor": "SUNLU", "name": "PETG Grey", "material": "PETG", "net": 1000,

@@ -14,8 +14,8 @@ def hub(tmp_path, monkeypatch):
     for key in ("ETC", "STATE", "OPT", "BACKUPS"):
         directory = tmp_path / key.lower()
         directory.mkdir()
-        monkeypatch.setenv("FK_" + key, str(directory))
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+        monkeypatch.setenv("SPOOLWARDEN_" + key, str(directory))
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(cli.context, "_hub_audit", lambda what: None)
     storage.save(storage.Storage([

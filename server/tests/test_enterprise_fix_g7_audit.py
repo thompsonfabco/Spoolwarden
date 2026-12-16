@@ -376,8 +376,9 @@ def _enterprise_subcommands():
     return out
 
 
-def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path):
+def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path, capsys):
     from spoolwarden.enterprise import store as ent_store
+    from spoolwarden.enterprise.store import break_glass
     from spoolwarden.enterprise.store.repos import credentials as cred_repo
 
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
@@ -420,10 +421,29 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
         positional = [a for a in parser._actions if not a.option_strings and a.dest != "help"]
         flags = ["--yes"] if any("--yes" in a.option_strings for a in parser._actions) else []
         flags += forms.get(name, [])
+        if name == "break-glass clear":
+            # Only older installations leave this override. Exclude its creation from the clear command's audit.
+            break_glass.set_login_off(reason="legacy override", actor="fixture")
+            assert break_glass.break_glass_path().is_file()
         before = events.last_id()
+        # Retired login overrides must refuse before writing policy, a marker or an audit event.
+        if name in ("disable-login", "setup-code-fallback"):
+            from spoolwarden.enterprise.policy.break_glass import _setup_code_fallback_path
+            marker = break_glass.break_glass_path() if name == "disable-login" else _setup_code_fallback_path()
+            assert not marker.exists()
+            original_policy = policy.load_policy()
+            capsys.readouterr()
+            extra = ["on"] if name == "setup-code-fallback" else []
+            assert cli._main(["enterprise", name, *extra, *flags]) == 1
+            assert "reset-password" in capsys.readouterr().err
+            assert policy.load_policy() == original_policy and not marker.exists()
+            assert events.last_id() == before
+            if name == "disable-login":
+                continue
+            positional_overrides[name] = ["off"]
         rc = None
         for who in ("alice_g7", f"new_{name.replace('-', '_')}"):
-            # a positional with fixed choices (setup-code-fallback on|off) takes its first choice
+            # Use the first supported choice unless the command needs a particular state.
             values = positional_overrides.get(name) or [a.choices[0] if a.choices else files.get(name, who) for a in positional]
             argv = ["enterprise", *name.split(" ")] + list(values) + flags
             rc = cli._main(argv)
@@ -432,6 +452,9 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
         assert rc == 0, f"enterprise {name} failed ({rc})"
         evs = [e for e in events.read(since=before, limit=1000, **_EXPORT_AUDIT)["events"] if e["kind"].startswith("enterprise.")]
         ok = [e for e in evs if e["actor"]["type"] == "cli" and e["actor"]["name"] == "opsadmin"]
+        if name == "break-glass clear":
+            assert not break_glass.break_glass_path().exists()
+            assert any(e["kind"] == "enterprise.break_glass" for e in ok)
         if not ok:
             missing[name] = [e["kind"] for e in evs]
     assert not missing, f"break-glass commands without an audit event: {missing}"

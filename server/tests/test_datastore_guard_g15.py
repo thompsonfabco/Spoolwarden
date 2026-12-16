@@ -1,4 +1,4 @@
-"""DB-01-T02 G15: single-file Hub state and storage.xml (C36, I06, I08, M12-M16, M19-M22) are guarded by
+"""Single-file Hub state and storage.xml (C36, I06, I08, M12-M16, M19-M22) are guarded by
 datastore_mode, and storage.migrate_at_start() logs a refusal once without crashing Hub startup."""
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from spoolwarden.apply.plan import _api_clients
 from spoolwarden.inventory import advice, recalls
 from spoolwarden.setup_console import inventory_preferences_tab, overview_layout
 
-pytestmark = pytest.mark.datastore_record   # these tests write their own record (plan 4.9 opt-out)
+pytestmark = pytest.mark.datastore_record   # these tests write their own record
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME in code; it has no record")  # mark
 
 _FIELDS = {                                 # valid record fields per mode
@@ -84,7 +84,7 @@ def _user_request():
 
 
 def _store_ops(paths, monkeypatch):
-    """Return `(code, target_path, reader, writer)` for every G15 store."""
+    """Return `(code, target_path, reader, writer)` for every guarded store."""
     monkeypatch.setattr(inventory_health, "findings", lambda *a, **kw: [])
     monkeypatch.setattr(
         inventory_preferences_tab,
@@ -370,7 +370,7 @@ def test_i06_read_allows_unsealed_bootstrap_before_record_exists(env):
 
 @posix_only
 @pytest.mark.parametrize("mode,reason", [*_REFUSED_MODES, (None, "record_missing")])
-def test_i06_warm_credential_cannot_authorize_after_mode_change(env, tmp_path, monkeypatch, mode, reason):
+def test_i06_warm_credential_cannot_authorize_after_mode_change(env, tmp_path, monkeypatch, mode, reason, inventory_api):
     write, _paths = env
     write(dm.HOME)
     address = "192.168.1.40"
@@ -399,7 +399,7 @@ def test_i06_warm_credential_cannot_authorize_after_mode_change(env, tmp_path, m
     with TestClient(app, client=(address, 4000)) as client:
         for elapsed in (0, native_inventory_service.SWITCH_TTL + 1):
             clock[0] = 100.0 + elapsed
-            response = client.get("/api/v1/info")
+            response = client.get(inventory_api + "info")
             assert response.status_code == 503
             body = response.json()
             assert body["code"] == dm.REFUSAL_CODE
@@ -411,7 +411,8 @@ def test_i06_warm_credential_cannot_authorize_after_mode_change(env, tmp_path, m
 @posix_only
 @pytest.mark.parametrize("mode,reason", [*_REFUSED_MODES, (dm.HOME, "sealed_source")])
 def test_i06_root_prestart_guards_original_before_listener_uses_credential(env, tmp_path, monkeypatch, mode, reason):
-    unit = Path(__file__).resolve().parents[2] / "install/systemd/filament-kit-moonraker-inventory.service"
+    from spoolwarden import hostlayout
+    unit = Path(__file__).resolve().parents[2] / "install/systemd" / hostlayout.MOONRAKER_INVENTORY_UNIT
     lines = unit.read_text(encoding="utf-8").splitlines()
     check = next(line for line in lines if line.startswith("ExecStartPre=+") and "check_listener_credential()" in line)
     assert lines.index(check) < next(i for i, line in enumerate(lines) if line.startswith("ExecStart="))

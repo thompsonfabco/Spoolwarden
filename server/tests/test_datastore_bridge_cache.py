@@ -17,7 +17,7 @@ def bridge(request, monkeypatch):
     monkeypatch.setattr(csv_io.registry, "load", lambda: {"P1": printer})
     if request.param == "bambu":
         module = connection
-        family = connection.Manager(spoolman=Mock())
+        family = connection.Manager(connection.paho_client, Mock())
         family._conns["P1"] = SimpleNamespace(report=lambda: {})
     else:
         module = manager

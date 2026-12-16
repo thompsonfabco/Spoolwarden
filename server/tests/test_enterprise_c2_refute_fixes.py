@@ -91,7 +91,7 @@ def test_rg001_break_glass_refuses_toggles_save_on_helper_and_setup_page(enterpr
     break_glass.set_login_off(reason="administrators locked out", actor="pytest")
 
     _, client = _make_page_and_client()
-    # D125: the file alone grants neither overview access nor permission to edit settings.
+    # the file alone grants neither overview access nor permission to edit settings.
     assert client.get("/setup/api/enterprise/overview", headers={"X-Setup-Code": CODE}).status_code == 401
     r_ov = _signed_in(client, boss, seal=True).get("/setup/api/enterprise/overview", headers={"X-Setup-Code": CODE})
     assert r_ov.status_code == 200, r_ov.text

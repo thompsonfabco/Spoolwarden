@@ -33,7 +33,7 @@ log = logging.getLogger("spoolwarden.api")
 
 
 def _ent_auth(on) -> bool:
-    """Enterprise audit scope applies: the startup module set, or the database mode per request (plan 4.6)."""
+    """Enterprise audit scope applies: the startup module set, or the database mode per request."""
     from .. import enterprise
     return enterprise.auth_enabled(on="enterprise" in on)
 
@@ -216,7 +216,7 @@ async def export_csv(request: Request):
     kw: dict = {"printer": printer, "sm": ctx.sm, "printers_mgr": ctx.printers}
     if days is not None:
         kw["days"] = days
-    if set_name == "activity" and _ent_auth(ctx.on):   # plan 4.6
+    if set_name == "activity" and _ent_auth(ctx.on):
         if not await run_in_threadpool(_can_read_audit, request):
             kw["exclude_prefixes"] = _AUDIT_EVENT_PREFIXES
     try:

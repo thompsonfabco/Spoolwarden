@@ -95,7 +95,7 @@ def _helper_refusal_json(fields: dict[str, str]) -> JSONResponse:
 
 def _store_error_json(exc: BaseException) -> JSONResponse | None:
     from .. import datastore_mode
-    refused = datastore_mode.refusal_from(exc)     # a database mode refusal: 503 with its reason (A12-4)
+    refused = datastore_mode.refusal_from(exc)     # a database mode refusal: 503 with its reason
     if refused is not None:
         log.warning("setup page: datastore refusal: %s (%s)", refused.reason, refused.detail)
         from ..share_corrections import DeleteRefused

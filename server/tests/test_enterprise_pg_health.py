@@ -194,10 +194,12 @@ def test_all_11_enterprise_db_check_states_match_contract_strings(
 
 def test_status_row_maps_store_exceptions_and_marker_files(
     env_paths: dict[str, Path],
+    provision_audit_parent,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import spoolwarden.enterprise.store as store_mod
 
+    provision_audit_parent()
     # Unreachable store -> StoreUnavailable
     monkeypatch.setattr(store_mod, "get", lambda proc="service": (_ for _ in ()).throw(StoreUnavailable("down")))
     r1 = health.status_row()

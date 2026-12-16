@@ -155,7 +155,7 @@ def handle(req) -> dict:
 
 def _translate_store_error(exc: Exception) -> Refused | None:
     from .. import datastore_mode
-    refused = datastore_mode.refusal_from(exc)     # a database mode refusal: 503 with its reason (plan 4.5, A12-4)
+    refused = datastore_mode.refusal_from(exc)     # a database mode refusal: 503 with its reason
     if refused is not None:
         log.warning("setup helper: datastore refusal: %s (%s)", refused.reason, refused.detail)
         fields = datastore_mode.refusal_fields(refused)

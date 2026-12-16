@@ -14,8 +14,8 @@ from .context import get_ctx
 
 
 def _auth_on(request: Request) -> bool:
-    """Enterprise sign-in applies to this request: the startup module set, or the database mode per request (plan 4.6,
-    addendum 3.2 A: in ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED these routes answer as on, never "module off")."""
+    """Enterprise sign-in applies to this request: the startup module set, or the database mode per request.
+    In ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED these routes answer as on, never "module off"."""
     from .. import enterprise
     return enterprise.auth_enabled(on="enterprise" in get_ctx(request).on)
 from .middleware import (

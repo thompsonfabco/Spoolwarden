@@ -21,7 +21,6 @@ def authority(tmp_path, monkeypatch):
     monkeypatch.setattr(dm, "record_path", lambda: record)
     for name in ("STATE", "ETC", "FAILED_DIR"):
         monkeypatch.setenv("SPOOLWARDEN_" + name, str(tmp_path / name.lower()))
-        monkeypatch.setenv("FK_" + name, str(tmp_path / name.lower()))
     monkeypatch.setattr(history, "keep", lambda cfg=None: 0 if cfg == {"prune": True} else 5)
     monkeypatch.setattr(share_queue, "want", lambda cfg: False)
     monkeypatch.setattr(share_queue, "INLINE", True)
@@ -269,7 +268,7 @@ def test_missing_order_history_still_checks_seal(authority, tmp_path, monkeypatc
 
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)
-    monkeypatch.setenv("FK_OPT", str(tmp_path / "opt"))
+    monkeypatch.setenv("SPOOLWARDEN_OPT", str(tmp_path / "opt"))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     cfg = config.load()
     modules.native_settings(cfg)

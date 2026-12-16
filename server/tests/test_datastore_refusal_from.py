@@ -5,7 +5,7 @@ import pytest
 
 from spoolwarden import datastore_mode as dm
 from spoolwarden.api import middleware
-from spoolwarden.inventory.spoolman_client import AddFailed, AddResult
+from spoolwarden.inventory import AddFailed, AddResult
 from spoolwarden.inventory_client import InventoryError
 
 

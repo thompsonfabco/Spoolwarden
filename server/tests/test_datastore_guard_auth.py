@@ -1,5 +1,4 @@
-"""DB-01-T02 T02-5 authentication and readiness lane (contract W07-W10, plan 4.6 and 4.10, addendum 3.0-3.3): sign-in
-follows the database mode, not the module flag, in ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED and in LEGACY_SPLIT
+"""Sign-in follows the database mode, not the module flag, in ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED and in LEGACY_SPLIT
 with the settings lost; break-glass gives no network answer in those modes; the mode is on the Checks row, /api/health
 and the web unit's /health header."""
 from __future__ import annotations
@@ -10,7 +9,7 @@ import pytest
 
 from spoolwarden import datastore_mode as dm
 
-pytestmark = pytest.mark.datastore_record   # these tests write their own record (plan 4.9 opt-out)
+pytestmark = pytest.mark.datastore_record   # these tests write their own record
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME in code; it has no record")  # mark
 
 _FIELDS = {dm.HOME: {}, dm.LEGACY_SPLIT: {},                         # valid record fields per mode (tests below)
@@ -25,7 +24,6 @@ def etc(tmp_path, monkeypatch):
     """A settings folder of the test's own, with Enterprise saved off."""
     d = tmp_path / "etc"
     d.mkdir()
-    monkeypatch.setenv("FK_ETC", str(d))
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(d))
     (d / "config.json").write_text('{"modules": {"server": true}}', encoding="utf-8")
     from spoolwarden import config
@@ -62,7 +60,7 @@ def _install_enterprise(etc):
     (etc / "enterprise" / "database.xml").write_text("<database/>", encoding="utf-8")
 
 
-# ---- the decision (plan 4.6)
+# ---- the decision
 
 @posix_only
 @pytest.mark.parametrize("mode", FORCED)
@@ -89,7 +87,7 @@ def test_home_keeps_the_module_flag(rec, etc):
 def test_legacy_split_closes_only_the_failure_cases(rec, etc):
     from spoolwarden import enterprise
     rec(dm.LEGACY_SPLIT)
-    assert not enterprise.auth_enabled()                        # a readable "off" keeps today's behaviour (AT02-7b)
+    assert not enterprise.auth_enabled()                        # a readable "off" keeps today's behaviour
     _lose_settings(etc)
     assert not enterprise.auth_enabled()                        # no database.xml: Enterprise was never installed
     _install_enterprise(etc)
@@ -111,10 +109,10 @@ def test_a_mode_change_is_seen_at_the_next_request(rec, etc):
     assert enterprise.auth_enabled()
 
 
-# ---- break-glass (plan 4.6, T02-D2 default)
+# ---- break-glass
 
 @posix_only
-# D125: root-terminal recovery only, including HOME and LEGACY_SPLIT.
+# root-terminal recovery only, including HOME and LEGACY_SPLIT.
 @pytest.mark.parametrize("mode", [dm.HOME, dm.LEGACY_SPLIT, dm.ENTERPRISE_PG, dm.MIGRATING, dm.RECOVERY_REQUIRED])
 def test_break_glass_answers_no_request_in_any_mode(rec, monkeypatch, mode):
     from spoolwarden.enterprise.store import break_glass
@@ -180,7 +178,7 @@ def test_a_request_that_turns_enterprise_off_needs_the_fresh_proof_after_a_setti
     assert floors._drops_enterprise("apply", {}) is True
 
 
-# ---- readiness (plan 4.10)
+# ---- readiness
 
 @posix_only
 @pytest.mark.parametrize("mode,state", [(dm.HOME, "ok"), (dm.LEGACY_SPLIT, "ok"), (dm.ENTERPRISE_PG, "ok"),
@@ -255,7 +253,7 @@ def test_web_health_keeps_the_body_ok_and_carries_the_mode_in_headers(rec, mode,
     assert ("x-spoolwarden-datastore-reason" in r.headers) is (state != "ok")
 
 
-# ---- per-request policy failures through the mounted handlers (review 251)
+# ---- per-request policy failures through the mounted handlers
 
 
 @posix_only

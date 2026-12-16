@@ -1,4 +1,4 @@
-"""DB-01-T02 T02-5 G13: the webhook delivery database (webhooks.py _db, guard rows O20 rules and O21 deliveries) is
+"""The webhook delivery database (webhooks.py _db, guard rows O20 rules and O21 deliveries) is
 opened only when the database mode allows it; the delivery worker logs a refusal once, with its reason, and waits."""
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 from spoolwarden import datastore_mode as dm
 from spoolwarden import webhooks
 
-pytestmark = pytest.mark.datastore_record   # these tests write their own record (plan 4.9 opt-out)
+pytestmark = pytest.mark.datastore_record   # these tests write their own record
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME in code; it has no record")  # mark
 
 _FIELDS = {dm.HOME: {}, dm.LEGACY_SPLIT: {},                         # valid record fields per mode (tests below)

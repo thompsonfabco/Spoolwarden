@@ -194,7 +194,7 @@ def test_emergency_unlock_refuses_but_break_glass_clear_works_with_db_down(monke
     )
 
     rc, out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "emergency-unlock", "--yes", "--json"])
-    # D126: a failed database recovery cannot be replaced by switching HTTP sign-in off.
+    # a failed database recovery cannot be replaced by switching HTTP sign-in off.
     assert rc == 1
     doc = json.loads(out)
     assert doc["ok"] is False and doc["error"] == "ent_db_unavailable"

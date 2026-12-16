@@ -1,9 +1,8 @@
-"""DB-01-T02 T02-4: the database mode reader, the record and its root writer, the root rules, seals, the transition
+"""The database mode reader, the record and its root writer, the root rules, seals, the transition
 and record locks, the freeze helpers, check-start, the amended StorageProvider contract and the `datastore` CLI.
 
-Every test points `datastore_mode.record_path()` at a temporary folder (the harness replacement of plan 4.9 is
-T02-5's; these tests do it themselves). The record writer, the locks and check-start are POSIX-only (the Windows Hub
-has no record: HOME is fixed in code), so those tests skip on Windows and the Windows tests check the fixed HOME."""
+Each test uses a temporary mode record. The record writer, locks and check-start are POSIX-only.
+Windows tests check the fixed HOME mode."""
 from __future__ import annotations
 
 import os
@@ -14,11 +13,11 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden import apply, datastore_mode as dm
+from spoolwarden import apply, config, datastore_mode as dm
 from spoolwarden.apply import executor as apply_executor
 from spoolwarden.apply.plan import Action
 
-pytestmark = pytest.mark.datastore_record   # these tests point record_path() at their own folders (plan 4.9 opt-out)
+pytestmark = pytest.mark.datastore_record   # these tests point record_path() at their own folders
 POSIX = os.name != "nt"     # the record writer, the locks and check-start exist only on the Linux Hub
 posix_only = pytest.mark.skipif(not POSIX, reason="the Windows Hub has no record writer (HOME is fixed in code)")  # marks the POSIX-only tests
 SERVER = Path(__file__).resolve().parents[1]    # the folder that holds the spoolwarden package, for child processes
@@ -26,14 +25,14 @@ SERVER = Path(__file__).resolve().parents[1]    # the folder that holds the spoo
 
 @pytest.fixture
 def rec_dir(tmp_path, monkeypatch):
-    """A temporary authority folder; record_path() points into it, FK_ETC and the seal roots are temporary too."""
+    """A temporary authority folder; record_path() points into it, the settings and seal roots are temporary too."""
     d = tmp_path / "authority"
     monkeypatch.setattr(dm, "record_path", lambda: d / dm.RECORD_NAME)
     etc = tmp_path / "etc"
     etc.mkdir()
-    monkeypatch.setenv("FK_ETC", str(etc))
-    monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(tmp_path / "inv" / "inventory.db"))
-    monkeypatch.setattr(dm, "seal_roots", lambda: (etc, tmp_path / "fk-state", tmp_path / "inv"))
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(etc))
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(tmp_path / "inv" / "inventory.db"))
+    monkeypatch.setattr(dm, "seal_roots", lambda: (etc, config.paths().state, tmp_path / "inv"))
     dm.forget_cache()
     yield d
     dm.forget_cache()
@@ -134,7 +133,7 @@ def test_a_temporary_file_left_by_a_killed_writer_does_not_change_the_record(rec
 
 @posix_only
 def test_a_temporary_file_with_the_writers_process_id_does_not_block_it(rec_dir):
-    """Review 235 F8: a file left at a power loss under the old name (pid only) never blocks a later writer."""
+    """A file left at a power loss under the old name (pid only) never blocks a later writer."""
     dm.ensure_folder()
     p = dm.record_path()
     (p.parent / f".{p.name}.{os.getpid()}.tmp").write_bytes(b"left")
@@ -171,7 +170,7 @@ def test_the_folder_is_fsynced_after_the_rename(rec_dir, monkeypatch):
     assert order == ["rename", ("fsync_dir", rec_dir)]
 
 
-# ---------------------------------------------------------------- the non-root table (plan 4.2)
+# ---------------------------------------------------------------- the non-root table
 
 @posix_only
 def test_an_absent_record_is_recovery_required_record_missing(rec_dir):
@@ -241,9 +240,9 @@ def test_the_reader_does_not_reparse_an_unchanged_record(rec_dir, monkeypatch):
     assert calls == []
 
 
-# ---------------------------------------------------------------- the root table (plan 4.2)
+# ---------------------------------------------------------------- the root table
 
-ROOT_ROWS = [    # the rows of the root table of plan 4.2, one case each
+ROOT_ROWS = [    # the rows of the root table, one case each
     # (case, seal, unreadable settings, database.xml, probe answer, expected mode or None = nothing written)
     ("seal found", True, False, False, None, dm.RECOVERY_REQUIRED),
     ("seal found, Enterprise installed", True, False, True, dm.DB_NO_ROW, dm.RECOVERY_REQUIRED),
@@ -384,13 +383,12 @@ def _fake_psycopg(seen, *, table_exists=True, has_row=False, connect_fails=None,
 
 @posix_only
 def test_the_real_probe_uses_the_real_connection_settings_and_the_contract_table(rec_dir, tmp_path, monkeypatch):
-    """probe_database with the real conninfo.load_config and build_conninfo_params on a local database.xml (they
-    already set connect_timeout: review 235 F1), the schema-qualified contract table sw_meta.datastore_singleton
-    (F2), the server-side limits (F5), and every answer of D79 and D80 (F6)."""
+    """probe_database with the real conninfo.load_config and build_conninfo_params on a local database.xml,
+    with server-side limits and all outcomes of probing sw_meta.datastore_singleton."""
     xml = _local_database_xml(tmp_path)
     from spoolwarden.enterprise.store import conninfo
     real = conninfo.build_conninfo_params(conninfo.load_config(xml), "helper_r")
-    assert "connect_timeout" in real                     # the case the stand-in of round 1 hid
+    assert "connect_timeout" in real                     # required by the real connection settings
 
     def run(**kw):
         seen: dict = {}
@@ -423,13 +421,13 @@ def test_the_real_probe_uses_the_real_connection_settings_and_the_contract_table
                       ({"lookup_fails": op}, dm.DB_NO_ANSWER),                 # a lock wait cancelled: no answer
                       ({"lookup_fails": denied}, dm.DB_UNREADABLE),            # F6: answered, schema denied
                       ({"read_fails": op}, dm.DB_NO_ANSWER),
-                      ({"read_fails": denied}, dm.DB_UNREADABLE),              # D79: the table is there, not read
+                      ({"read_fails": denied}, dm.DB_UNREADABLE),              # the table is there, not read
                       ({"table_exists": False, "read_fails": denied}, dm.DB_NO_ROW)):
         (answer, note), seen = run(**kw_)
         assert answer == want, (kw_, note)
         if "connect_fails" not in kw_:
             assert seen["closed"]
-    # a program error is never read as an answer (F1: the TypeError of round 1 hid as "does not answer")
+    # A programming error must propagate instead of looking like a database outage.
     with pytest.raises(RuntimeError):
         run(lookup_fails=lambda O, P: RuntimeError("bug"))
     # no settings and no client stay "does not answer"
@@ -439,7 +437,7 @@ def test_the_real_probe_uses_the_real_connection_settings_and_the_contract_table
 
 
 def test_a_remote_database_is_probed_on_the_primary_without_libpq_read_write_check(rec_dir, tmp_path, monkeypatch):
-    """D92: a remote layout's settings carry target_session_attrs=read-write, which libpq answers by refusing any
+    """A remote layout's settings carry target_session_attrs=read-write, which libpq answers by refusing any
     session whose default_transaction_read_only is on (the probe's own option and sw_helper_r's role default). The
     probe asks for the primary instead; a local layout (no such key) is unchanged."""
     from spoolwarden.enterprise.store import conninfo
@@ -501,7 +499,7 @@ def _record_lock_is_free() -> bool:
 
 @posix_only
 def test_the_facts_are_read_without_holding_the_record_lock(rec_dir, tmp_path):
-    """Review 235 F5: a slow probe never holds the record lock, so other record writers do not time out."""
+    """A slow probe never holds the record lock, so other record writers do not time out."""
     _db_xml(tmp_path)
     free = []
 
@@ -531,7 +529,7 @@ def test_a_damaged_record_is_never_overwritten_by_root(rec_dir):
     assert not out.written and dm.record_path().read_text(encoding="utf-8") == "garbage"
 
 
-# ---------------------------------------------------------------- lifecycle lines (plan 4.2)
+# ---------------------------------------------------------------- lifecycle lines
 
 @posix_only
 @pytest.mark.parametrize("mode", [dm.ENTERPRISE_PG, dm.MIGRATING, dm.RECOVERY_REQUIRED])
@@ -541,10 +539,11 @@ def test_install_refuses_a_leftover_record_without_enterprise(rec_dir, tmp_path,
     with pytest.raises(dm.LeftoverRecord, match="earlier installation"):
         dm.establish(probe=lambda p: (dm.DB_NO_ROW, ""))
     # modules apply: the first Action stops the apply with the reason and the command that clears it
-    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    monkeypatch.setattr(dm, "record_path", lambda: Path("/etc/filament-kit-authority") / dm.RECORD_NAME)
+    for prefix in ("FK_", "SPOOLWARDEN_"):
+        monkeypatch.delenv(prefix + "NO_SYSTEMD", raising=False)
+    monkeypatch.setattr(dm, "record_path", lambda: Path("/etc/spoolwarden-authority") / dm.RECORD_NAME)
     root = tmp_path / "sysroot"
-    target = root / "etc" / "filament-kit-authority"
+    target = root / "etc" / "spoolwarden-authority"
     target.mkdir(parents=True)
     (target / dm.RECORD_NAME).write_bytes(dm.render(rec))
     with pytest.raises(apply.ApplyError, match="datastore clear"):
@@ -579,8 +578,9 @@ def test_clear_removes_only_a_leftover(rec_dir, tmp_path):
 def _purge_line() -> str:
     """The authority line of uninstall.sh, checked to sit right after the purge's main `rm -rf` (inside the branch)."""
     lines = (SERVER.parent / "install" / "uninstall.sh").read_text(encoding="utf-8").splitlines()
-    (i,) = [n for n, ln in enumerate(lines) if "filament-kit-authority" in ln]
-    assert lines[i - 1].strip().startswith("rm -rf /etc/filament-kit /etc/filament-kit-station")
+    (i,) = [n for n, ln in enumerate(lines) if "spoolwarden-authority" in ln]
+    from spoolwarden import hostlayout
+    assert lines[i - 1].strip().startswith(f"rm -rf {hostlayout.ETC_DIR} {hostlayout.STATION_ETC_DIR}")
     opener = max(n for n, ln in enumerate(lines[:i]) if ln.startswith("if "))
     assert lines[opener] == 'if [ "$PURGE" -eq 1 ]; then'
     return lines[i].strip()
@@ -588,8 +588,8 @@ def _purge_line() -> str:
 
 def test_purge_removes_the_authority_folder_inside_the_purge_branch_only():
     text = (SERVER.parent / "install" / "uninstall.sh").read_text(encoding="utf-8")
-    assert text.count("filament-kit-authority") == 1
-    assert _purge_line().startswith('rm -rf "${AUTHORITY_DIR:-/etc/filament-kit-authority}"')
+    assert text.count("spoolwarden-authority") == 1
+    assert _purge_line().startswith('rm -rf "${AUTHORITY_DIR:-/etc/spoolwarden-authority}"')
 
 
 @posix_only
@@ -598,7 +598,7 @@ def test_purge_line_removes_the_folder_with_its_record_and_locks(tmp_path):
     bash = shutil.which("bash")
     if bash is None:
         pytest.skip("no bash")
-    d = tmp_path / "filament-kit-authority"
+    d = tmp_path / "spoolwarden-authority"
     d.mkdir()
     for name in (dm.RECORD_NAME, dm.TRANSITION_LOCK_NAME, dm.RECORD_LOCK_NAME):
         (d / name).write_text("x", encoding="utf-8")
@@ -614,7 +614,7 @@ def test_the_record_action_is_first_and_the_recompute_follows_enterprise_db():
     for mode in modules.MODES:
         cfg = modules.set_mode(config._merge(config.DEFAULTS, dict(NATIVE)), mode)
         if mode == "station":
-            cfg["station"]["allow"] = ["spoolman.example.lan"]      # station-only needs the server's address
+            cfg["station"]["allow"] = ["inventory.example.lan"]      # station-only needs the server's address
         acts = apply.plan(cfg, resolve=lambda h: [h])
         kinds = [a.kind for a in acts]
         assert kinds[0] == "datastore_record" and kinds.count("datastore_record") == 1
@@ -642,14 +642,15 @@ def test_enterprise_on_plan_keeps_the_recompute_after_enterprise_db():
 
 @posix_only
 def test_apply_writes_home_then_legacy_split_after_enterprise_appears(tmp_path, monkeypatch):
-    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    for prefix in ("FK_", "SPOOLWARDEN_"):
+        monkeypatch.delenv(prefix + "NO_SYSTEMD", raising=False)
     etc = tmp_path / "etc-fk"
     etc.mkdir()
-    monkeypatch.setenv("FK_ETC", str(etc))
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(etc))
     monkeypatch.setattr(dm, "seal_roots", lambda: (etc,))
     monkeypatch.setattr(dm, "probe_database", lambda p: (dm.DB_NO_ROW, "no cutover table"))
     root = tmp_path / "sysroot"
-    rec = root / "etc" / "filament-kit-authority" / dm.RECORD_NAME
+    rec = root / "etc" / "spoolwarden-authority" / dm.RECORD_NAME
     dm.forget_cache()
     apply.execute([Action("datastore_record")], run=lambda c: None, resources=tmp_path, root=root)
     assert dm.read_mode(rec).mode == dm.HOME
@@ -662,7 +663,7 @@ def test_apply_writes_home_then_legacy_split_after_enterprise_appears(tmp_path, 
 
 @posix_only
 def test_the_recompute_never_refuses_and_only_the_first_action_does(tmp_path, monkeypatch):
-    """Review 235 F7: the leftover refusal belongs to the first Action, before anything ran; the recompute late in
+    """The leftover refusal belongs to the first Action, before anything ran; the recompute late in
     the plan keeps the record. Both Actions have a hint that matches what to do."""
     from spoolwarden.apply import systemd_units
     calls = []
@@ -690,20 +691,21 @@ def test_a_seal_on_this_machine_is_not_a_leftover_record(rec_dir, tmp_path):
 
 
 def test_a_dry_run_writes_no_record(tmp_path, monkeypatch):
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     root = tmp_path / "sysroot"
     apply.execute([Action("datastore_record"), Action("datastore_recompute")], run=lambda c: None,
                   resources=tmp_path, root=root)
-    assert not (root / "etc" / "filament-kit-authority").exists()
+    assert not (root / "etc" / "spoolwarden-authority").exists()
 
 
 @posix_only
 def test_a_failed_record_write_stops_the_apply_with_its_reason(tmp_path, monkeypatch):
     from spoolwarden import safe_fs
-    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    for prefix in ("FK_", "SPOOLWARDEN_"):
+        monkeypatch.delenv(prefix + "NO_SYSTEMD", raising=False)
     etc = tmp_path / "etc-fk"
     etc.mkdir()
-    monkeypatch.setenv("FK_ETC", str(etc))
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(etc))
     monkeypatch.setattr(dm, "seal_roots", lambda: (etc,))
     monkeypatch.setattr(safe_fs, "fsync_dir", lambda p: (_ for _ in ()).throw(OSError(5, "Input/output error")))
     ran = []
@@ -713,7 +715,7 @@ def test_a_failed_record_write_stops_the_apply_with_its_reason(tmp_path, monkeyp
     assert ran == []                                    # nothing after the failed write ran
 
 
-# ---------------------------------------------------------------- the transition lock (A12-12)
+# ---------------------------------------------------------------- the transition lock
 
 # a child process that tries the transition lock and prints what it got
 CHILD = r"""
@@ -793,7 +795,7 @@ def test_a_forged_descriptor_is_not_taken_for_the_lock(rec_dir, tmp_path):
         os.close(other)
 
 
-# ---------------------------------------------------------------- the freeze helpers (plan 4.3)
+# ---------------------------------------------------------------- the freeze helpers
 
 def test_the_freeze_lists_its_own_units_with_both_inventory_units():
     from spoolwarden import hostlayout as h
@@ -845,7 +847,7 @@ def test_no_command_moves_an_installation_to_migrating_or_enterprise_pg():
     assert "transition(rec, ENTERPRISE_PG" not in text and "transition(cur, ENTERPRISE_PG" not in text
 
 
-# ---------------------------------------------------------------- check-start (plan 4.1)
+# ---------------------------------------------------------------- check-start
 
 @posix_only
 def test_check_start_with_migrating_and_a_free_lock_restores_the_earlier_mode(rec_dir):
@@ -902,7 +904,7 @@ def test_a_seal_sits_beside_its_store(tmp_path):
 
 
 def test_find_seals_counts_a_seal_that_is_a_folder_or_a_link(tmp_path):
-    """Review 235 F9: anything at a seal's name counts, a folder and a link to a folder included."""
+    """Anything at a seal's name counts, a folder and a link to a folder included."""
     state = tmp_path / "state"
     (state / "a.db.moved-to-postgresql").mkdir(parents=True)
     target = tmp_path / "elsewhere"
@@ -1023,13 +1025,13 @@ def test_the_wrapper_runs_datastore_as_root(tmp_path):
         assert _route(tmp_path, args) == "AS-ROOT " + " ".join(args)
 
 
-# ---------------------------------------------------------------- readable by every account (plan 4.2)
+# ---------------------------------------------------------------- readable by every account
 
 @posix_only
 def test_the_record_and_its_folder_are_readable_by_any_account_and_hold_no_secret(rec_dir):
-    """The five accounts (Hub, web, inventory, the 7912 inventory variant, station) are "other" to a root-owned
+    """The five accounts (Hub, web, inventory, the printer inventory listener, station) are "other" to a root-owned
     0755 folder and 0644 file: read and search bits for others are what each of them uses. The run as each real
-    account needs an installed fixture with those users (T02-6, AT02-14)."""
+    account needs an installed fixture with those users."""
     _write(dm.transition(None, dm.HOME))
     assert os.stat(rec_dir).st_mode & 0o005 == 0o005
     assert os.stat(dm.record_path()).st_mode & 0o004 == 0o004
@@ -1043,8 +1045,8 @@ def test_the_record_and_its_folder_are_readable_by_any_account_and_hold_no_secre
 def test_each_service_account_reads_the_record(rec_dir):
     import pwd
     import shutil
-    from spoolwarden import config, hostlayout
-    accounts = [config.KIT_USER, config.WEB_USER, hostlayout.INVENTORY_USER, "filament-kit-station"]
+    from spoolwarden import hostlayout
+    accounts = [config.KIT_USER, config.WEB_USER, hostlayout.INVENTORY_USER, hostlayout.STATION_USER]
     present = [a for a in accounts if _has_user(pwd, a)]
     if len(present) < len(accounts) or shutil.which("runuser") is None:
         pytest.skip("the service accounts are not installed here")
@@ -1064,8 +1066,8 @@ def _has_user(pwd, name: str) -> bool:
 
 @posix_only
 def test_a_cutover_table_root_cannot_read_writes_recovery_required_with_its_reason(rec_dir, tmp_path):
-    """D79: the database answers and has the cutover table, but reading it fails: RECOVERY_REQUIRED, reason
-    cutover_unreadable; a refused connection or a timeout stays "does not answer" (LEGACY_SPLIT, T02-D6)."""
+    """The database answers and has the cutover table, but reading it fails: RECOVERY_REQUIRED, reason
+    cutover_unreadable; a refused connection or a timeout stays "does not answer" (LEGACY_SPLIT)."""
     _db_xml(tmp_path)
     out = dm.establish(probe=lambda p: (dm.DB_UNREADABLE, "cutover_unreadable: the cutover table exists but was not "
                                                              "read (PermissionError)"))
@@ -1079,7 +1081,7 @@ def test_a_cutover_table_root_cannot_read_writes_recovery_required_with_its_reas
     assert out.written and out.state.mode == dm.RECOVERY_REQUIRED
 
 
-# ---------------------------------------------------------------- the reason field, revalidate, verify (D80)
+# ---------------------------------------------------------------- the reason field, revalidate, verify
 
 def test_the_reason_field_is_checksummed_and_only_with_recovery_required():
     rec = dm.Record(mode=dm.RECOVERY_REQUIRED, reason="cutover_row", generation=3)
@@ -1188,7 +1190,7 @@ def test_verify_prints_the_facts_for_recovery_required_and_names_revalidate(rec_
 
 @posix_only
 def test_check_start_with_the_demo_on_exits_0_and_writes_nothing(rec_dir, monkeypatch, capsys):
-    """Review 235 F4, D80: with the demo on, check-start prints one line, exits 0 and writes no host record."""
+    """With the demo on, check-start prints one line, exits 0 and writes no host record."""
     from spoolwarden import cli, demo
     from spoolwarden.cli import context
     monkeypatch.setattr(context, "_require_root", lambda: True)
@@ -1201,13 +1203,13 @@ def test_check_start_with_the_demo_on_exits_0_and_writes_nothing(rec_dir, monkey
     assert cli.main(["datastore", "check-start"]) == 0 and dm.read_mode().mode == dm.MIGRATING
 
 
-# ---------------------------------------------------------------- re-review 1 of brief 235 (R1, S1-S4)
+# ---------------------------------------------------------------- recovery and seal handling
 
 @posix_only
 @pytest.mark.parametrize("answer", [dm.DB_ROW, dm.DB_UNREADABLE])
 def test_revalidate_refuses_when_the_database_does_not_answer(rec_dir, tmp_path, monkeypatch, capsys, answer):
-    """R1: a cutover_row or cutover_unreadable record is never left while the database does not answer: the
-    T02-D6 fallback (LEGACY_SPLIT) is for the boot, never for the manual way out. verify says why, not `revalidate`."""
+    """A cutover_row or cutover_unreadable record is never left while the database does not answer: the
+    fallback (LEGACY_SPLIT) is for the boot, never for the manual way out. verify says why, not `revalidate`."""
     from spoolwarden import cli
     from spoolwarden.cli import context
     _db_xml(tmp_path)
@@ -1239,7 +1241,7 @@ def test_a_damaged_record_with_enterprise_is_not_revalidated_without_an_answer(r
 @posix_only
 def test_a_sealed_store_shows_the_contract_action_and_a_sealed_record_its_own(rec_dir, tmp_path, monkeypatch,
                                                                                 capsys):
-    """S1: the store guard's sealed_source action is the contract's; the record's state, its refusal, `revalidate`
+    """The store guard's sealed_source action is the contract's; the record's state, its refusal, `revalidate`
     and verify name verify and revalidate, never the store-guard text."""
     guard = dm.ACTIONS["sealed_source"]
     assert "verified target" in dm.ModeState(dm.HOME, "sealed_source").action
@@ -1269,7 +1271,7 @@ def test_a_sealed_store_shows_the_contract_action_and_a_sealed_record_its_own(re
 
 @posix_only
 def test_clear_refuses_a_sealed_source_record_and_the_cli_agrees(rec_dir, tmp_path, monkeypatch, capsys):
-    """S2: `clear` uses the apply's leftover test (D9): a record written for a seal on this machine is not removed."""
+    """`clear` uses the apply's leftover test: a record written for a seal on this machine is not removed."""
     from spoolwarden import cli
     from spoolwarden.cli import context
     _write(dm.Record(mode=dm.RECOVERY_REQUIRED, reason="sealed_source", generation=2))
@@ -1286,7 +1288,7 @@ def test_clear_refuses_a_sealed_source_record_and_the_cli_agrees(rec_dir, tmp_pa
 
 @posix_only
 def test_an_interrupted_migration_writes_its_reason_and_revalidate_refuses_it(rec_dir, monkeypatch):
-    """S3: past the point of no return check-start writes RECOVERY_REQUIRED (migration_interrupted), which only the
+    """Past the point of no return check-start writes RECOVERY_REQUIRED (migration_interrupted), which only the
     migration's recovery leaves."""
     monkeypatch.setattr(dm, "past_point_of_no_return", lambda rec: True)
     _write(dm.Record(mode=dm.MIGRATING, earlier_mode=dm.LEGACY_SPLIT, generation=4))
@@ -1300,7 +1302,7 @@ def test_an_interrupted_migration_writes_its_reason_and_revalidate_refuses_it(re
 
 
 def test_a_folder_seal_at_the_deepest_level_is_found(tmp_path):
-    """S4: a folder seal exactly at the scan's depth limit is found, like a file seal there."""
+    """A folder seal exactly at the scan's depth limit is found, like a file seal there."""
     deep = tmp_path.joinpath(*[f"d{i}" for i in range(dm.SEAL_SCAN_MAX_DEPTH)])
     (deep / "f.db.moved-to-postgresql").mkdir(parents=True)
     (deep / "g.db.moved-to-postgresql").write_text("c", encoding="utf-8")

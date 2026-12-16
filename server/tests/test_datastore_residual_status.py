@@ -12,7 +12,7 @@ from spoolwarden.inventory_client import InventoryError
 
 def test_bound_server_keeps_status_rows(monkeypatch, tmp_path):
     for name in ("ETC", "STATE"):
-        monkeypatch.setenv("FK_" + name, str(tmp_path / name))
+        monkeypatch.setenv("SPOOLWARDEN_" + name, str(tmp_path / name))
     state = dm.ModeState(dm.ENTERPRISE_PG, record=dm.Record(dm.ENTERPRISE_PG, generation=17))
     monkeypatch.setattr(dm, "windows", lambda: False)
     monkeypatch.setattr(dm, "read_mode", lambda: state)

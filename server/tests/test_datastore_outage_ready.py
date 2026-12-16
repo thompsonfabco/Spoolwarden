@@ -32,8 +32,8 @@ def test_restore_refuses_sealed_inventory(tmp_path, monkeypatch):
     etc.mkdir()
     store = tmp_path / "inventory" / "inventory.db"
     store.parent.mkdir()
-    monkeypatch.setenv("FK_ETC", str(etc))
-    monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(store))
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(etc))
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(store))
     monkeypatch.setattr(dm, "record_path", lambda: tmp_path / "authority" / dm.RECORD_NAME)
     monkeypatch.setattr(dm, "seal_roots", lambda: (etc, store.parent))
     dm.seal_path(store).write_text("cutover-1", encoding="utf-8")

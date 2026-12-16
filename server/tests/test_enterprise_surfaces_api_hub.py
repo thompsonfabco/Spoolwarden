@@ -492,7 +492,7 @@ def test_client_login_json_consent_form_on_login_and_mfa_verify(monkeypatch):
         assert r_redir.cookies.get(newnames.CONSENT_COOKIE)
 
 
-def test_api_auth_exchange_frozen_wire_shape_and_errors(monkeypatch):
+def test_api_auth_exchange_frozen_wire_shape_and_errors(monkeypatch, provision_audit_parent):
     app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
     seen_args = []
 
@@ -545,6 +545,7 @@ def test_api_auth_exchange_frozen_wire_shape_and_errors(monkeypatch):
         assert r_down.json()["error"] == "ent_db_unavailable"
 
         # a store that does not answer the policy read: 503 before any code is exchanged
+        provision_audit_parent()
         tries = len(seen_args)
         monkeypatch.setattr("spoolwarden.enterprise.store.get",
                             lambda proc="service": _fake_store(read_error=StoreUnavailable("pg down")))
@@ -760,8 +761,10 @@ def test_b02_mfa_disable_enrol_code_op_and_ldap_directory_url_text(monkeypatch):
 
 
 @pytest.mark.parametrize("exc_cls", [StoreUnavailable, RestorePendingError])
-def test_store_unavailable_and_restore_pending_map_to_503_never_401(monkeypatch, exc_cls):
+def test_store_unavailable_and_restore_pending_map_to_503_never_401(monkeypatch, exc_cls, provision_audit_parent):
     app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
+    if exc_cls is StoreUnavailable:
+        provision_audit_parent()
     err = exc_cls("database offline")
     monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store(read_error=err))
     monkeypatch.setattr("spoolwarden.enterprise.sessions.validate_session", lambda tok, **kw: (_ for _ in ()).throw(err))

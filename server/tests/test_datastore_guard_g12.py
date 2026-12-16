@@ -1,4 +1,4 @@
-"""G12 operational state rejects writes and reads at the affected store, including between attempts."""
+"""Operational state rejects writes and reads at the affected store, including between attempts."""
 from __future__ import annotations
 
 import hashlib
@@ -24,7 +24,6 @@ posix_only = pytest.mark.skipif(os.name == "nt", reason="Windows has fixed HOME"
 @pytest.fixture
 def state(tmp_path, monkeypatch):
     folder = tmp_path / "state"
-    monkeypatch.setenv("FK_STATE", str(folder))
     monkeypatch.setenv("SPOOLWARDEN_STATE", str(folder))
     assert config.paths().state == folder
     monkeypatch.setattr(dm, "record_path", lambda: tmp_path / dm.RECORD_NAME)
@@ -371,11 +370,13 @@ def _print_config():
 
 @pytest.mark.parametrize("sealed", [False, pytest.param(True, marks=posix_only)])
 def test_real_plugin_health_and_validation_survive_tracking_refusal(state, monkeypatch, sealed):
+    from fakes.hub_settings import native_at
     from spoolwarden.inventory_backends import NATIVE_URL
     from spoolwarden.plugins.print_management import service
 
     cfg = _print_config()
-    cfg.update(inventory_backend="native", spoolman_url=NATIVE_URL)
+    cfg.update(native_at(NATIVE_URL))
+    cfg.pop("inventory_url")  # Exercise settings saved with only the older address key.
     operations_assurance.activate(False)
     if sealed:
         _seal(operations_assurance.path())

@@ -1,6 +1,6 @@
-"""Root's read-only check of the PostgreSQL cutover row for the database mode record (DB-01-T02 plan 4.2).
+"""Read-only PostgreSQL checks for root's mode record and Hub readiness.
 
-Lives under enterprise/store/ because only the store modules import psycopg (invariant 13, ruling D85);
+Lives under enterprise/store/ because only the store modules import psycopg;
 datastore_mode.probe_database calls it. The answers, timeouts and error mapping are datastore_mode's."""
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def probe_cutover(database_xml: Path) -> tuple[str, str]:
         from . import conninfo
         cfg = conninfo.load_config(database_xml)
         params = conninfo.build_conninfo_params(cfg, "helper_r")
-    except Exception as e:  # noqa: BLE001 - no settings to connect with is "does not answer" (T02-D6 row)
+    except Exception as e:  # noqa: BLE001 - no settings to connect with is "does not answer"
         return DB_NO_ANSWER, f"no connection settings ({type(e).__name__})"
     try:
         import psycopg
@@ -36,7 +36,7 @@ def probe_cutover(database_xml: Path) -> tuple[str, str]:
         return DB_NO_ANSWER, f"no PostgreSQL client ({type(e).__name__})"
     args = {**params, **PROBE_KEEPALIVES, "connect_timeout": str(DB_PROBE_TIMEOUT_S), "options": PROBE_OPTIONS}
     if args.get("target_session_attrs") == "read-write":
-        # D92: libpq's "read-write" refuses a session whose default_transaction_read_only is on, which is what this
+        # libpq's "read-write" refuses a session whose default_transaction_read_only is on, which is what this
         # probe asks for (PROBE_OPTIONS) and what sw_helper_r's role default sets: a remote database would always
         # read as "does not answer". "primary" keeps the intent (never a hot standby) without that check.
         args["target_session_attrs"] = "primary"
@@ -64,3 +64,27 @@ def probe_cutover(database_xml: Path) -> tuple[str, str]:
         with contextlib.suppress(Exception):
             conn.close()
     return (DB_ROW, "cutover row found") if has_row else (DB_NO_ROW, "no cutover row")
+
+
+def check_service_binding() -> None:
+    """Check the Hub's configured read role against the binding without opening a guarded pool."""
+    import psycopg
+
+    from ... import datastore_mode as dm
+    from . import conninfo, datastore_identity
+
+    state = dm.read_mode()
+    if state.mode != dm.ENTERPRISE_PG or state.record is None:
+        raise dm.DatastoreRefused("identity_mismatch", mode=state.mode)
+    params = conninfo.build_conninfo_params(conninfo.load_config(), "service_r")
+    params.update(PROBE_KEEPALIVES, connect_timeout="2",
+                  options="-c default_transaction_read_only=on -c statement_timeout=1000 "
+                          "-c lock_timeout=500 -c idle_in_transaction_session_timeout=2000")
+    with psycopg.connect(**params, autocommit=False) as conn:
+        conn.read_only = True
+        with conn.cursor() as cursor:
+            target = datastore_identity._bound_target(cursor, state)
+    # Pool checks allow roles without cluster metadata access. Readiness must prove the entire binding.
+    if target.system_identifier is None:
+        raise dm.DatastoreRefused("identity_mismatch", mode=state.mode)
+    target.require_current(dm.read_mode())

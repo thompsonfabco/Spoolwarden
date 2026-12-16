@@ -9,7 +9,6 @@ from spoolwarden import cli, safe_fs, status
 @pytest.fixture
 def folder(tmp_path, monkeypatch):
     etc = tmp_path / "etc"
-    monkeypatch.setenv("FK_ETC", str(etc))
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(etc))
     path = etc / "enterprise"
     path.mkdir(parents=True, exist_ok=True)

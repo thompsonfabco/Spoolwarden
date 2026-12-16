@@ -15,7 +15,7 @@ from spoolwarden.enterprise.store import audit_spool, break_glass
 
 
 @pytest.fixture
-def env_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+def env_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provision_audit_parent) -> dict[str, Path]:
     etc = tmp_path / "etc"
     state = tmp_path / "state"
     backups = tmp_path / "backups"
@@ -25,6 +25,7 @@ def env_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path
     monkeypatch.setenv("FK_ETC", str(etc))
     monkeypatch.setenv("FK_STATE", str(state))
     monkeypatch.setenv("FK_BACKUPS", str(backups))
+    provision_audit_parent()
     return {"etc": etc, "state": state, "backups": backups}
 
 
@@ -58,7 +59,7 @@ def test_break_glass_set_login_off_writes_xml_without_overriding_toggles(
     assert root.get("reason") == "database unreachable"
     assert root.get("set_at", "").endswith("Z")
 
-    assert break_glass.is_active() is False  # D125: the file grants no HTTP access.
+    assert break_glass.is_active() is False  # the file grants no HTTP access.
     state = break_glass.read_state()
     assert state is not None and state["login"] == "off" and state["set_by"] == "cli-root"
 
@@ -88,7 +89,7 @@ def test_break_glass_clear_removes_file_and_returns_status(
     assert break_glass.clear(actor="cli-root") is False
 
     break_glass.set_login_off(reason="maintenance", actor="cli-root")
-    assert break_glass.is_active() is False  # D125: the file grants no HTTP access.
+    assert break_glass.is_active() is False  # the file grants no HTTP access.
 
     caplog.clear()
     caplog.set_level(logging.INFO, logger="spoolwarden.enterprise.break_glass.security")
@@ -304,7 +305,7 @@ def test_pg_break_glass_and_spool_drain_idempotency(
 
     # 2. Break-glass while DB is up writes enterprise.break_glass directly to PostgreSQL.
     break_glass.set_login_off(reason="live test", actor="admin-cli")
-    assert break_glass.is_active() is False  # D125: the file grants no HTTP access.
+    assert break_glass.is_active() is False  # the file grants no HTTP access.
     assert break_glass.clear(actor="admin-cli") is True
     assert break_glass.is_active() is False
 
@@ -314,11 +315,12 @@ def test_pg_break_glass_and_spool_drain_idempotency(
 
 
 def test_pg_audit_spool_detects_broken_local_chain_on_missing_or_tampered_file(
-    pg_store: dict,
+    pg_store: dict, provision_audit_parent,
 ) -> None:
     """Deleting a middle file, tampering a file, or removing the tail emits `audit.spool_broken`."""
     from spoolwarden.enterprise.store.repos import events as events_repo
 
+    provision_audit_parent()
     t0 = datetime(2026, 11, 29, 11, 0, 0, tzinfo=timezone.utc)
     for i in range(3):
         audit_spool.spool_event(

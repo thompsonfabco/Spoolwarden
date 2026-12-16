@@ -708,7 +708,7 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                         lockout.release(attempt)
                         log.warning("login: Enterprise database unavailable during administrator check")
                         return _page(_db_unavailable_text(), 503, path=request.url.path)
-                    mode_refused = datastore_mode.refusal_from(exc)    # the database mode refuses (D84 c)
+                    mode_refused = datastore_mode.refusal_from(exc)    # the database mode refuses
                     if mode_refused is not None:
                         lockout.release(attempt)
                         log.warning("login: the database mode refuses the administrator check (%s)",

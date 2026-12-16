@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from fakes import loopback_pair, spoolman_fake
+from fakes import loopback_pair, spoolman_fake as inventory_fake
 
 loopback_pair.install()     # Windows: a socketpair whose wait is bounded, so a used-up loopback cannot hang a worker
 # a skip, skipif or xfail in test_enterprise_*.py fails the run (enterprise_no_skip.py)
@@ -33,6 +33,8 @@ from sw_pg import (  # noqa: E402, F401
 )
 from sw_lanes import is_browser_file  # noqa: E402
 
+collect_ignore = ["at02"]  # Acceptance cases run separately by explicit file path.
+
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
@@ -42,7 +44,7 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if is_browser_file(item.path.name):
             item.add_marker(pytest.mark.browser_audit)
-        if item.path.name in legacy_split:      # D81: Enterprise/PostgreSQL tests read a LEGACY_SPLIT record
+        if item.path.name in legacy_split:      # Enterprise/PostgreSQL tests read a LEGACY_SPLIT record
             item.add_marker(pytest.mark.datastore_legacy_split)
 
 
@@ -263,9 +265,15 @@ def dead_port():
 
 
 @pytest.fixture
+def inventory_api():
+    """Base path defined independently of the product by the inventory protocol fake."""
+    return inventory_fake.V1 + "/"
+
+
+@pytest.fixture
 def spoolman_fake_store():
     """In-memory data behind the fake Spoolman; seed or inspect it directly (reset per test)."""
-    return spoolman_fake.new_store()
+    return inventory_fake.new_store()
 
 
 fake_inventory = pytest.fixture(lambda spoolman_url: spoolman_url)  # the same address under a name that needs no old word
@@ -276,7 +284,7 @@ def spoolman_url(spoolman_fake_store, monkeypatch):
     """The fake inventory's address. A Hub's settings reach it as they reach the built-in inventory (backend `native`
     at this address): for the test, this address is the native one."""
     from spoolwarden import inventory_backends
-    for url in _serve(spoolman_fake.app(spoolman_fake_store)):
+    for url in _serve(inventory_fake.app(spoolman_fake_store)):
         monkeypatch.setattr(inventory_backends, "NATIVE_URL", url)
         yield url
 
@@ -320,9 +328,9 @@ def _one_job_per_test(monkeypatch):
     monkeypatch.setattr(steps, "_made_here", False)
 
 
-DATASTORE_HARNESS = Path(__file__).resolve().parent / "datastore_harness"  # the child hook folder (plan 4.9)
-DATASTORE_RECORD_ENV = "SPOOLWARDEN_TEST_DATASTORE_RECORD"  # the record path a child's hook reads (fk_record_hook.ENV)
-LEGACY_SPLIT_LIST = DATASTORE_HARNESS / "legacy_split_files.txt"  # the files whose tests get LEGACY_SPLIT (D81)
+DATASTORE_HARNESS = Path(__file__).resolve().parent / "datastore_harness"  # the child hook folder
+DATASTORE_RECORD_ENV = "SPOOLWARDEN_TEST_DATASTORE_RECORD"  # the record path a child process reads
+LEGACY_SPLIT_LIST = DATASTORE_HARNESS / "legacy_split_files.txt"  # the files whose tests get LEGACY_SPLIT
 _TEST_RECORDS: dict[str, bytes] = {}  # the rendered temporary records by mode (HOME, LEGACY_SPLIT), made once each
 
 
@@ -334,10 +342,10 @@ def _legacy_split_files() -> frozenset[str]:
 
 @pytest.fixture(autouse=True)
 def _datastore_home_record(request, tmp_path_factory):
-    """DB-01-T02 plan 4.9: every test reads a temporary HOME record instead of /etc/filament-kit-authority, so tests
-    that set their own FK_ETC need no change. Tests of the files in LEGACY_SPLIT_LIST (Enterprise/PostgreSQL, D81)
+    """Use a temporary HOME record independent of each test's settings directory.
+    Tests in LEGACY_SPLIT_LIST (Enterprise/PostgreSQL)
     read a LEGACY_SPLIT record instead: the mode in which both stores are allowed, as today. A child Python process gets the same record through the test-only
-    sitecustomize on PYTHONPATH (a `python -I` child only through its named launch line). The T02 tests that manage
+    sitecustomize on PYTHONPATH (a `python -I` child only through its named launch line). Tests that manage
     the record themselves opt out with the `datastore_record` mark."""
     if request.node.get_closest_marker("datastore_record"):
         yield
@@ -348,11 +356,11 @@ def _datastore_home_record(request, tmp_path_factory):
         _TEST_RECORDS[mode] = dm.render(dm.Record(mode=mode, changed_at="2026-01-01T00:00:00Z", release="test"))
     path = tmp_path_factory.mktemp("authority") / dm.RECORD_NAME
     path.write_bytes(_TEST_RECORDS[mode])
-    # its own MonkeyPatch, not the test's: a test body's `monkeypatch.undo()` must not take the record away (G1 run)
+    # its own MonkeyPatch, not the test's: a test body's `monkeypatch.undo()` must not take the record away
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(dm, "record_path", lambda: path)
         if os.name == "nt" and mode == dm.LEGACY_SPLIT:
-            # D109: use the fixture record for the fixed Windows state, keeping Windows lock and path behavior.
+            # use the fixture record for the fixed Windows state, keeping Windows lock and path behavior.
             mp.setattr(dm, "_WINDOWS_STATE", dm._read_uncached(path))
         windows_state = dm._WINDOWS_STATE  # Expected fixture state after the test finishes.
         mp.setenv(DATASTORE_RECORD_ENV, str(path))
@@ -362,7 +370,7 @@ def _datastore_home_record(request, tmp_path_factory):
         dm.forget_cache()
         yield
         dm.forget_cache()
-        # self-check (review 250 should-fix 1): a test without the mark that patched these through its own
+        # self-check: a test without the mark that patched these through its own
         # `monkeypatch` would put the harness's values back after this context restored the real ones, leaking the
         # record into later tests of the worker. Fail loudly instead.
         leaked = [name for name, ok in (("datastore_mode.record_path", dm.record_path() == path),
@@ -380,6 +388,26 @@ def _state_dir(tmp_path, monkeypatch):
     """Tests that read the printer registry indirectly (camera sources pin TLS leaves through it) never touch the
     real /var/lib/filament-kit; a test's own FK_STATE still wins."""
     monkeypatch.setenv("FK_STATE", str(tmp_path / "fk-state"))
+
+
+@pytest.fixture
+def provision_audit_parent(monkeypatch):
+    """Prepare only the service parent after the test has selected its temporary state folder."""
+    def provision():
+        from spoolwarden import perms
+        from spoolwarden.apply import executor
+        from spoolwarden.enterprise.store import audit_spool
+
+        parent = audit_spool.spool_dir("service").parent
+        if os.name == "nt":
+            # Windows has no Enterprise installer. The temporary folder belongs to the test account.
+            parent.mkdir(parents=True, exist_ok=True, mode=perms.get("state/enterprise").mode)
+        else:
+            with monkeypatch.context() as patch:
+                patch.setattr(perms, "ids", lambda perm: (os.getuid(), os.getgid()))
+                executor._ensure_service_spool_parent()
+
+    return provision
 
 
 @pytest.fixture(autouse=True)

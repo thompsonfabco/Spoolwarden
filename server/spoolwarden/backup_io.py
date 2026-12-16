@@ -668,7 +668,7 @@ def sqlite_ro(path: Path) -> sqlite3.Connection:
 
 def sqlite_scratch(path: Path) -> sqlite3.Connection:
     """A new database in root-only scratch (the online copy's target). DatastoreRefused, before the file is made, when
-    the database mode refuses SQLite writes (GL:305: the shared backup SQLite write, plan 4.5)."""
+    the database mode refuses SQLite writes."""
     from . import datastore_mode
     datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, path)
     return sqlite3.connect(path)

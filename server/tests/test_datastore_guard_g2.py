@@ -1,4 +1,4 @@
-"""G2 audit buffering, verified drains and last-drill guards (GL 244–247 and 249–251)."""
+"""Audit buffering, verified drains and last-drill guards."""
 from __future__ import annotations
 
 import os
