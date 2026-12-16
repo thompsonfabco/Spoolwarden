@@ -147,6 +147,15 @@ def test_poller_cursor_dedupe_rhythm_and_failure(site, tmp_path):
     assert out["stopped"] is True
 
 
+def test_deferred_conditions_toast_once_after_quiet_hours(site, tmp_path):
+    counts = _drive(site, "deferred_conditions", tmp_path)
+    assert counts == {
+        "warn": [0, 0, 0, 1, 1],
+        "bad": [0, 0, 0, 1, 1],
+        "escalation": [1, 1, 1, 2, 2],
+    }
+
+
 def test_arrival_toast_once_per_alert(site, tmp_path):
     out = _drive(site, "arrivals", tmp_path)
     assert out["historyToasts"] == 0
