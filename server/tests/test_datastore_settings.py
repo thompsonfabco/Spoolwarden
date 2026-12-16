@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import json
 import os
-from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -106,6 +107,31 @@ def test_feature_change_stops_before_saving_or_applying(record, monkeypatch, ent
     assert "uninstall flow" in errors.call_args.args[0]
     save.assert_not_called()
     execute.assert_not_called()
+
+
+@posix_only
+def test_enterprise_disable_reports_uninstall_flow_through_a_pipe(record, monkeypatch):
+    record(dm.ENTERPRISE_PG)
+    monkeypatch.setattr(config, "load_raw", lambda: _settings(True))
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setenv("COLUMNS", "80")
+    save, apply_settings = Mock(), Mock()
+    monkeypatch.setattr(config, "save", save)
+    monkeypatch.setattr(context, "_run_apply", apply_settings)
+    read_fd, write_fd = os.pipe()
+    try:
+        with os.fdopen(read_fd, encoding="utf-8") as reader, ThreadPoolExecutor(max_workers=1) as pool:
+            with os.fdopen(write_fd, "w", encoding="utf-8") as writer:
+                captured = pool.submit(reader.read)
+                with redirect_stdout(writer), redirect_stderr(writer):
+                    rc = cli.main(["modules", "disable", "enterprise", "--yes"])
+            text = captured.result()
+    finally:
+        output.reset()
+    assert rc == 1
+    assert "uninstall flow" in " ".join(text.split())
+    save.assert_not_called()
+    apply_settings.assert_not_called()
 
 
 @posix_only

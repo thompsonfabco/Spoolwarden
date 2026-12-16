@@ -216,7 +216,7 @@ def toggles(case):
     require(installed("config.load()['modules']['enterprise']") == "True", "wrong bound fixture")
     before = [(ETC / f).read_bytes() for f in ("config.xml", "config.json")]
     rc, output = command(CLI, "modules", "disable", "enterprise", "--yes", success=False)
-    require(rc == 1 and "uninstall flow" in output, "Enterprise disable did not report its refusal")
+    require(rc == 1 and "uninstall flow" in " ".join(output.split()), "Enterprise disable did not report its refusal")
     require(before == [(ETC / f).read_bytes() for f in ("config.xml", "config.json")], "settings changed")
     command(CLI, "modules", "apply", "--no-pair", timeout=1200)
     return {"mode": mode("ENTERPRISE_PG"), "disable_refused": True}
