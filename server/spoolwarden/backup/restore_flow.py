@@ -168,7 +168,7 @@ def _refusal_text(exc: datastore_mode.DatastoreRefused) -> str:
     """Keep the operator's recovery action without exposing the guard's path detail."""
     text = f"{datastore_mode.REASONS.get(exc.reason, exc.reason)} (reason {exc.reason}); {exc.action}"
     if exc.reason in ("sealed_source", "cutover_row"):
-        text += ". To return to pre-cutover data, use the authorized reverse export (T07)"
+        text += ". To return to pre-cutover data, use the authorized reverse export"
     return text
 
 

@@ -25,6 +25,7 @@ at or under the running-low weight of Settings > Alerts) when the kit's own view
 from __future__ import annotations
 
 from spoolwarden.inventory_backends import configured_client
+from spoolwarden.inventory_client import InventoryError
 from spoolwarden.inventory_identity import authority_id
 from spoolwarden.inventory_port import inventory_provider
 
@@ -113,9 +114,9 @@ def _last_use(spool: dict, authority: str) -> dict | None:
     return {"at": best[0].get("at"), "printer": best[1], "grams": best[0].get("grams")} if best else None
 
 
-def inventory_refusal(e: SpoolmanError):
+def inventory_refusal(e: InventoryError):
     """The native inventory service's database mode refusal as the page's Refused(503) with its reason and action
-    (A12-3: never 502); None for any other inventory error."""
+    (never 502); None for any other inventory error."""
     from ..setup_page import Refused
     refused = datastore_mode.refusal_from(e)
     if refused is None:

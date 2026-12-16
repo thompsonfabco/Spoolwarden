@@ -28,7 +28,7 @@ REGISTRY_ERROR_EVERY = 60.0  # seconds between log lines about an unreadable pri
 
 def recover_mapping(mapper) -> None:
     """Check for pending slot snapshots at Hub start. A database mode refusal is logged with its reason and action
-    and the Hub still starts (A12-4: diagnostics stay reachable); any other failure is logged as before."""
+    and the Hub still starts (diagnostics stay reachable); any other failure is logged as before."""
     try:
         mapper.recover_pending()
     except datastore_mode.DatastoreRefused as e:

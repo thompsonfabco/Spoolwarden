@@ -361,7 +361,7 @@ def error_text(e: BaseException) -> str | None:
     """The text a caller may see for a deliberate refusal; None for a crash (logged, not shown)."""
     from .. import datastore_mode
     if isinstance(e, slots.SlotError) and e.http == 503 and e.code == datastore_mode.REFUSAL_CODE:
-        return str(e)  # KitApi already rendered the safe reason, action and any spools added by the Hub.
+        return str(e)  # The Hub client already rendered the safe reason, action and any spools added by the Hub.
     refused = datastore_mode.refusal_from(e)    # a database mode refusal: its sentence and the action (NV13)
     if refused is not None:
         text = f"{datastore_mode.REASONS.get(refused.reason, refused.reason)} {refused.action}".strip()

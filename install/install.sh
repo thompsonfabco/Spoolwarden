@@ -166,7 +166,7 @@ pf_check() {               # the preflight of plan 2.7 step 1 (after the program
 migrate_phase() { printf '%s\n' "$1" > "$SELF_DIR/.phase"; }   # the last step the run started; read by the failure rule
 AUTHORITY_DIR=/etc/filament-kit-authority                  # the database mode record's folder (root-owned 0755)
 TL_FD=""                                                   # the transition lock's descriptor once this run holds it
-# The transition lock (DB-01-T02 A12-12): this run holds it while it replaces the program, without waiting. The updater
+# The transition lock: this run holds it while it replaces the program, without waiting. The updater
 # hands its own down (descriptor + variable); it is checked to be the lock file and taken again on that same open file.
 # Only the named root children get the variable (`modules apply`, `update-migrate run`); service-account children
 # get the descriptor closed (`{TL_FD}>&-`). A record that says MIGRATING refuses the run while Enterprise is installed
@@ -640,7 +640,7 @@ rm -f "$FK_MARKER"
 "$VENV/bin/python" -m pip install -q --upgrade pip
 install_program
 "$VENV/bin/python" -m compileall -q "$VENV/lib" >/dev/null || true
-# The database mode record first (DB-01-T02 A12-8), before the first guarded write below (library adopt, firstrun,
+# The database mode record first, before the first guarded write below (library adopt, firstrun,
 # the restore and the update's steps); a refusal stops the run with its reason.
 install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden     # first: a refusal below names its commands
 "$VENV/bin/filament-kit" datastore establish {TL_FD}>&- || die "the database mode record is not in place (the reason and the command that clears it are above); the new program is installed, nothing else was changed"

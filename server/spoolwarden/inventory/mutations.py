@@ -181,7 +181,7 @@ def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict,
                     _write_items(sm, placed, vendors, fils, result, dry, exact)
             except (SpoolmanError, RuntimeError, DatastoreRefused) as e:  # RuntimeError: a written spool did not read
                 raise AddFailed(f"spoolman failed part-way: {e}", result) from e    # back; a refusal keeps the spool ids
-    except DatastoreRefused as e:   # the held events, written after the block, were refused (review 243 re-review 3):
+    except DatastoreRefused as e:   # the held events, written after the block, were refused:
         if result.spool_ids:        # the spools exist; report them so a retry does not add them twice
             raise AddFailed(f"the spools were added but their events were refused: {e}", result) from e
         raise

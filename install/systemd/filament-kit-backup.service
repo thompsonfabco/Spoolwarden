@@ -1,6 +1,6 @@
 [Unit]
 Description=Spoolwarden daily backup (inventory database, settings, state)
-# The database mode check runs first (DB-01-T02 4.1): it writes a missing mode record before this starts.
+# The database mode check runs first: it writes a missing mode record before this starts.
 Wants=filament-kit-datastore-check.service
 After=filament-kit-datastore-check.service
 

@@ -96,8 +96,8 @@ def _reader_warning(exc: datastore_mode.DatastoreRefused) -> str:
 
 
 def _auth_on(cfg: dict) -> bool:
-    """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request (plan 4.6:
-    ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED, and LEGACY_SPLIT with the settings lost; addendum 3.1, 3.2 B, G)."""
+    """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request. This includes
+    ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED, and LEGACY_SPLIT with the settings lost."""
     from .. import enterprise
     return enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg))
 

@@ -379,7 +379,7 @@ def _worker_loop() -> None:
 
 def _note_refusal(e: datastore_mode.DatastoreRefused | None) -> None:
     """Log a database mode refusal once per change of state (paused with its reason and action, then resumed), never
-    a traceback per poll (DB-01-T02 G1, D88)."""
+    a traceback per poll."""
     global _refused_reason
     reason = e.reason if e is not None else ""
     if reason == _refused_reason:

@@ -73,7 +73,7 @@ def pin_etc(root, patch, directory="etc"):
 
 @pytest.fixture(autouse=True)
 def isolated_pg_paths(tmp_path, monkeypatch, _isolate_paths):
-    # pg_db writes via FK_ETC before the test body, while config prefers SPOOLWARDEN_ETC.
+    # pg_db writes via the legacy settings alias before the test body, while config prefers SPOOLWARDEN_ETC.
     pin_etc(tmp_path, monkeypatch, "pg-etc").parent.mkdir(parents=True, exist_ok=True)
     monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
 

@@ -11,7 +11,7 @@ def _enterprise_enabled() -> bool:
     from spoolwarden import enterprise
 
     try:
-        return enterprise.auth_enabled()   # plan 4.6: the database mode can force Enterprise rules
+        return enterprise.auth_enabled()   # the database mode can force Enterprise rules
     except Exception:  # noqa: BLE001 - unreadable/corrupt config must fail closed as Enterprise ON
         return True
 

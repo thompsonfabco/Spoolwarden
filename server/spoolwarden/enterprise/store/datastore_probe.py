@@ -1,6 +1,6 @@
-"""Root's read-only check of the PostgreSQL cutover row for the database mode record (DB-01-T02 plan 4.2).
+"""Root's read-only check of the PostgreSQL cutover row for the database mode record.
 
-Lives under enterprise/store/ because only the store modules import psycopg (invariant 13, ruling D85);
+Lives under enterprise/store/ because only the store modules import psycopg;
 datastore_mode.probe_database calls it. The answers, timeouts and error mapping are datastore_mode's."""
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def probe_cutover(database_xml: Path) -> tuple[str, str]:
         from . import conninfo
         cfg = conninfo.load_config(database_xml)
         params = conninfo.build_conninfo_params(cfg, "helper_r")
-    except Exception as e:  # noqa: BLE001 - no settings to connect with is "does not answer" (T02-D6 row)
+    except Exception as e:  # noqa: BLE001 - no settings to connect with is "does not answer"
         return DB_NO_ANSWER, f"no connection settings ({type(e).__name__})"
     try:
         import psycopg
@@ -36,7 +36,7 @@ def probe_cutover(database_xml: Path) -> tuple[str, str]:
         return DB_NO_ANSWER, f"no PostgreSQL client ({type(e).__name__})"
     args = {**params, **PROBE_KEEPALIVES, "connect_timeout": str(DB_PROBE_TIMEOUT_S), "options": PROBE_OPTIONS}
     if args.get("target_session_attrs") == "read-write":
-        # D92: libpq's "read-write" refuses a session whose default_transaction_read_only is on, which is what this
+        # libpq's "read-write" refuses a session whose default_transaction_read_only is on, which is what this
         # probe asks for (PROBE_OPTIONS) and what sw_helper_r's role default sets: a remote database would always
         # read as "does not answer". "primary" keeps the intent (never a hot standby) without that check.
         args["target_session_attrs"] = "primary"

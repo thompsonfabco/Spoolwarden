@@ -301,7 +301,7 @@ class EventStore:
 
     # ---- the folder
     def _check_mode(self, code: str) -> None:
-        """The database mode allows this file store (DB-01-T02 G1): every open of events/ (read or write) passes here
+        """The database mode allows this file store: every open of events/ (read or write) passes here
         first, at each call, so a seal or a mode change between two calls is seen. Raises DatastoreRefused (its
         reason and action) before anything is opened; never cached."""
         datastore_mode.guard_store(code, self.root, backend="file", holder=self._holder)

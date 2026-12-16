@@ -321,7 +321,7 @@ def _one_job_per_test(monkeypatch):
 
 
 DATASTORE_HARNESS = Path(__file__).resolve().parent / "datastore_harness"  # the child hook folder (plan 4.9)
-DATASTORE_RECORD_ENV = "SPOOLWARDEN_TEST_DATASTORE_RECORD"  # the record path a child's hook reads (fk_record_hook.ENV)
+DATASTORE_RECORD_ENV = "SPOOLWARDEN_TEST_DATASTORE_RECORD"  # the record path a child process reads
 LEGACY_SPLIT_LIST = DATASTORE_HARNESS / "legacy_split_files.txt"  # the files whose tests get LEGACY_SPLIT (D81)
 _TEST_RECORDS: dict[str, bytes] = {}  # the rendered temporary records by mode (HOME, LEGACY_SPLIT), made once each
 
@@ -334,10 +334,10 @@ def _legacy_split_files() -> frozenset[str]:
 
 @pytest.fixture(autouse=True)
 def _datastore_home_record(request, tmp_path_factory):
-    """DB-01-T02 plan 4.9: every test reads a temporary HOME record instead of /etc/filament-kit-authority, so tests
-    that set their own FK_ETC need no change. Tests of the files in LEGACY_SPLIT_LIST (Enterprise/PostgreSQL, D81)
+    """Use a temporary HOME record independent of each test's settings directory.
+    Tests in LEGACY_SPLIT_LIST (Enterprise/PostgreSQL)
     read a LEGACY_SPLIT record instead: the mode in which both stores are allowed, as today. A child Python process gets the same record through the test-only
-    sitecustomize on PYTHONPATH (a `python -I` child only through its named launch line). The T02 tests that manage
+    sitecustomize on PYTHONPATH (a `python -I` child only through its named launch line). Tests that manage
     the record themselves opt out with the `datastore_record` mark."""
     if request.node.get_closest_marker("datastore_record"):
         yield

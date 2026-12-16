@@ -297,7 +297,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
     log = logging.getLogger("uvicorn.error")
 
     def guard():
-        """The database mode allows the store (I01): before every open, read or write (plan 4.5, A12-6)."""
+        """The database mode allows the store (I01): before every open, read or write."""
         datastore_mode.guard_store("I01", database)
 
     def refused(exc, headers=None):

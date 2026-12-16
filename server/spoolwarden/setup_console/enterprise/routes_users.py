@@ -191,7 +191,7 @@ async def users_credentials(ctx: EnterpriseRouteCtx, request: Request, body: dic
 
 
 def _auth_on(cfg: dict) -> bool:
-    """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request (plan 4.6)."""
+    """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request."""
     from ... import enterprise
     return enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg))
 

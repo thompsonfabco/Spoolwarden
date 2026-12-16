@@ -603,6 +603,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         return
 
     print("\n==> Enterprise database")
+    _ensure_service_spool_parent()
     _ensure_root_audit_spool()
     # off to on: the drop-ins below are written only by this action and removed only by the off one
     was_off = _enterprise_db_was_off(ex)
@@ -638,6 +639,32 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         raise
     except RuntimeError as e:
         raise ApplyError(str(e)) from e
+
+
+def _ensure_service_spool_parent() -> None:
+    """Provision the service-owned parent before either database setup can encounter an outage."""
+    from .. import perms, safe_fs
+    from ..enterprise.store import audit_spool
+
+    if os.name == "nt":  # The Windows Hub has no Enterprise service installation.
+        return
+    spool = audit_spool.spool_dir("service")
+    audit_spool.guard_spool_buffer("E10", spool)
+    key = "state/enterprise"
+    if not safe_fs.supported() or (safe_fs.really_root() and -1 in perms.ids(perms.get(key))):
+        raise ApplyError("Cannot safely provision the Enterprise service folder. Check the service account.")
+    try:
+        directory = safe_fs.open_dir_of(spool.parent, create=True)
+        try:
+            fd = safe_fs.reopen_dir(directory, spool.parent)
+            try:
+                perms.apply(key, fd)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(directory)
+    except (OSError, safe_fs.Refused) as exc:
+        raise ApplyError(f"Cannot provision the Enterprise service folder: {exc}") from exc
 
 
 def _ensure_root_audit_spool() -> None:
@@ -704,8 +731,8 @@ def refresh_enterprise_key_mode(*, run: Callable[[list[str]], None] = run_checke
 def _datastore_record(ex: _Exec, recompute: bool) -> None:
     """The shared root function of the database mode (datastore_mode.establish), as an executor Action: skipped in
     a dry run and on Windows. A leftover ENTERPRISE_PG, MIGRATING or RECOVERY_REQUIRED record with Enterprise not
-    installed stops the apply (DB-01-T02 4.2), in the first Action only, before anything has run: the recompute
-    late in the plan never refuses (review 235 F7). A failed record write stops it with its reason."""
+    installed stops the apply, in the first Action only, before anything has run: the recompute
+    late in the plan never refuses. A failed record write stops it with its reason."""
     from .. import datastore_mode
     if ex.dry or datastore_mode.windows():
         return
@@ -725,7 +752,7 @@ def _step(ex: _Exec, a: Action) -> None:
     if k in ("datastore_record", "datastore_recompute"):
         _datastore_record(ex, recompute=k == "datastore_recompute")
     elif k == "datastore_check_enable":
-        # enabled, not started here: the writer units restarted below want it and order after it (DB-01-T02 4.1)
+        # enabled, not started here: the writer units restarted below want it and order after it
         if not datastore_mode_windows():
             ex.cmd(["systemctl", "enable", hostlayout.DATASTORE_CHECK_UNIT])
     elif k == "user":
@@ -901,7 +928,7 @@ def datastore_mode_windows() -> bool:
 
 
 def _apply_lock(ex: _Exec, actions: list[Action]):
-    """`modules apply` holds the transition lock for the whole run (A12-12): handed down by a named root parent
+    """`modules apply` holds the transition lock for the whole run: handed down by a named root parent
     (install.sh, the updater), or taken without waiting; refused while a migration has the installation. Only a
     real run with the record Action or a standalone database shutdown takes it (not a dry run, not Windows)."""
     from .. import datastore_mode

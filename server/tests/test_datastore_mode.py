@@ -26,7 +26,7 @@ SERVER = Path(__file__).resolve().parents[1]    # the folder that holds the spoo
 
 @pytest.fixture
 def rec_dir(tmp_path, monkeypatch):
-    """A temporary authority folder; record_path() points into it, FK_ETC and the seal roots are temporary too."""
+    """A temporary authority folder; record_path() points into it, the settings and seal roots are temporary too."""
     d = tmp_path / "authority"
     monkeypatch.setattr(dm, "record_path", lambda: d / dm.RECORD_NAME)
     etc = tmp_path / "etc"
@@ -614,7 +614,7 @@ def test_the_record_action_is_first_and_the_recompute_follows_enterprise_db():
     for mode in modules.MODES:
         cfg = modules.set_mode(config._merge(config.DEFAULTS, dict(NATIVE)), mode)
         if mode == "station":
-            cfg["station"]["allow"] = ["spoolman.example.lan"]      # station-only needs the server's address
+            cfg["station"]["allow"] = ["inventory.example.lan"]      # station-only needs the server's address
         acts = apply.plan(cfg, resolve=lambda h: [h])
         kinds = [a.kind for a in acts]
         assert kinds[0] == "datastore_record" and kinds.count("datastore_record") == 1
@@ -1027,7 +1027,7 @@ def test_the_wrapper_runs_datastore_as_root(tmp_path):
 
 @posix_only
 def test_the_record_and_its_folder_are_readable_by_any_account_and_hold_no_secret(rec_dir):
-    """The five accounts (Hub, web, inventory, the 7912 inventory variant, station) are "other" to a root-owned
+    """The five accounts (Hub, web, inventory, the printer inventory listener, station) are "other" to a root-owned
     0755 folder and 0644 file: read and search bits for others are what each of them uses. The run as each real
     account needs an installed fixture with those users (T02-6, AT02-14)."""
     _write(dm.transition(None, dm.HOME))

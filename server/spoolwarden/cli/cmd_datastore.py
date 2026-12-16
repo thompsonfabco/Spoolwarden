@@ -1,4 +1,4 @@
-"""`spoolwarden datastore`: show and verify the database mode (DB-01-T02), and the boot check (root).
+"""`spoolwarden datastore`: show and verify the database mode, and the boot check (root).
 
 No command here moves an installation to MIGRATING or ENTERPRISE_PG: `check-start` only writes what the root rules
 give (HOME, LEGACY_SPLIT, RECOVERY_REQUIRED) or restores the mode a dead migration left, and `clear` only removes a
@@ -33,8 +33,8 @@ def _handle_verify(args, **_kw) -> int:
 
 
 def _handle_check_start(args, **_kw) -> int:
-    """The oneshot's command: always exits 0, so the boot is never blocked (DB-01-T02 4.1). With the demo on it
-    writes nothing: the demo does not change the installation's mode (plan 4.1, D80)."""
+    """The oneshot's command: always exits 0, so the boot is never blocked. With the demo on it
+    writes nothing: the demo does not change the installation's mode."""
     if demo.is_on():
         print("datastore check-start: the demo is on; the installation's mode was not checked or written", flush=True)
         return 0
@@ -52,7 +52,7 @@ def _refusal_error(exc: datastore_mode.DatastoreRefused, prefix: str = "") -> No
 
 
 def establish_first(what: str) -> int:
-    """The shared root record function, run first by a root entry (A12-8: install.sh, `update-migrate run`, the
+    """The shared root record function, run first by a root entry (install.sh, `update-migrate run`, the
     restore entry): 0 when the record is in place; 1 after printing the refusal with its reason and action."""
     try:
         out = datastore_mode.establish()
@@ -68,7 +68,7 @@ def establish_first(what: str) -> int:
 
 
 def _handle_establish(args, **_kw) -> int:
-    """install.sh's first step after the program install (A12-8): the record, before any guarded write."""
+    """install.sh's first step after the program install: the record, before any guarded write."""
     demo.stop()  # the record is the host's, never the demo's
     if not _require_root():
         return output.NEEDS_SUDO
@@ -76,7 +76,7 @@ def _handle_establish(args, **_kw) -> int:
 
 
 def _handle_revalidate(args, **_kw) -> int:
-    """Leave RECOVERY_REQUIRED once the facts allow it (plan 4.1, D80)."""
+    """Leave RECOVERY_REQUIRED once the facts allow it."""
     demo.stop()  # the record is the host's, never the demo's
     if not _require_root():
         return output.NEEDS_SUDO
@@ -97,7 +97,7 @@ def _handle_clear(args, **_kw) -> int:
     if not _require_root():
         return output.NEEDS_SUDO
     state = datastore_mode.read_mode()
-    if not datastore_mode.is_leftover_record(state.record):    # the same test as the apply's refusal (D9)
+    if not datastore_mode.is_leftover_record(state.record):    # the same test as the apply's refusal
         _err_line(f"nothing to clear: the record says {state.mode}{' (' + state.reason + ')' if state.reason else ''}")
         return 1
     from . import context

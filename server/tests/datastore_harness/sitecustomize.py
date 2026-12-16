@@ -20,8 +20,8 @@ def _chain():
 
 sys.path.insert(0, _HERE)
 try:
-    import fk_record_hook
-    fk_record_hook.install()
+    import spoolwarden_record_hook
+    spoolwarden_record_hook.install()
 finally:
     sys.path.remove(_HERE)
 _chain()

@@ -315,7 +315,7 @@ def _c_restore():
     return (prep, call, ["I01", "I02"], lambda e, lines: True)
 
 
-def _c_put_spoolman_db():
+def _c_restore_inventory_db():
     def prep(e):
         _stop(e.mp, restore_flow.bio, "put_spoolman_db")
         _stop(e.mp, restore_flow.bio, "plain_put_spoolman_db")
@@ -331,7 +331,7 @@ def _c_put_meta():
             ["I02"], lambda e, _: True)
 
 
-def _c_spoolman_copy():
+def _c_copy_inventory():
     def prep(e):
         e.mp.setattr(archive.config, "load", lambda: {"inventory_backend": "native"})
         _stop(e.mp, archive, "_spoolman_pin")
@@ -376,9 +376,9 @@ CASES = {  # writer -> its case (GL rows in the comment)
     "inventory_migration.run_cli_import": _c_run_cli_import,     # GL:36
     "inventory_migration._run_import": _c_run_import,            # GL:12, GL:24, GL:37
     "backup.restore_flow.restore": _c_restore,                   # GL:2, GL:15
-    "backup.restore_flow._put_spoolman_db": _c_put_spoolman_db,  # GL:14
+    "backup.restore_flow._put_spoolman_db": _c_restore_inventory_db,  # GL:14
     "backup.restore_flow._put_meta": _c_put_meta,                # GL:22
-    "backup.archive._spoolman_copy": _c_spoolman_copy,           # GL:11
+    "backup.archive._spoolman_copy": _c_copy_inventory,           # GL:11
     "backup_io.sqlite_scratch": _c_sqlite_scratch,               # GL:305
     "helper.ops_system._inventory_file_upload": _c_inventory_file_upload,   # GL:34
 }
@@ -570,8 +570,8 @@ def test_restore_refuses_with_the_reason_before_anything_is_kept_or_swapped(rec,
     assert kept == [] and "(reason migrating)" in lines[0] and lines[0].endswith("Nothing was changed.")
 
 
-def test_a_spoolman_restore_target_is_not_the_native_store(rec, guards, env):
-    """_put_spoolman_db guards I01 only for the native store; a Spoolman file is not on the guard list."""
+def test_a_legacy_restore_target_is_not_the_native_store(rec, guards, env):
+    """The restore guard covers only the native store, not a legacy inventory file."""
     rec(dm.HOME)
     env.mp.setattr(restore_flow.bio, "put_spoolman_db", lambda *a, **k: None)
     env.mp.setattr(restore_flow.bio, "plain_put_spoolman_db", lambda *a, **k: None)

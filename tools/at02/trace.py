@@ -267,7 +267,7 @@ def main():
         parser.error("supply explicit AT02 test modules and a bounded timeout")
     files = guarded_files()
     prefixes = _guarded_prefixes(files)
-    print("T02-2 guarded authority files", flush=True)
+    print("Guarded authority files", flush=True)
     for code, store in sorted(files):
         print(code, store, flush=True)
     with tempfile.TemporaryDirectory(prefix="at02-", dir="/tmp") as tmp:

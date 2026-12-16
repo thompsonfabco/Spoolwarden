@@ -80,6 +80,11 @@ def _installation(tmp_path, monkeypatch, *, legacy=False, off=False):
         monkeypatch.setenv(prefix + "SETUP_SOCKET", str(tmp_path / "unused.sock"))
         monkeypatch.setenv(prefix + "NO_SYSTEMD", "1")
         monkeypatch.setenv(prefix + "NATIVE_INVENTORY_DB", str(tmp_path / "inventory" / "inventory.db"))
+    if not off:
+        # Mirror Enterprise apply before the outage. The service creates the audit buffer on first use.
+        from spoolwarden.apply.executor import _ensure_service_spool_parent
+        _ensure_service_spool_parent()
+        assert not (config.paths().state / "enterprise" / "audit-spool").exists()
     (tmp_path / "inventory").mkdir()
     cfg = {"modules": {"server": True, "printers": True, "enterprise": not off, "web": True},
            "web": {"public_url": "https://localhost", "lan": ["127.0.0.0/8"]},

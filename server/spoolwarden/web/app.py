@@ -180,7 +180,7 @@ def _is_store_unavailable(exc: BaseException) -> bool:
 
 async def health(request: Request):
     """The web unit's /health: the body stays exactly "ok" (cli/context.py reads it strictly); the database mode rides
-    in headers (plan 4.10)."""
+    in headers."""
     from .. import datastore_mode
     try:
         mode = datastore_mode.health_fields()
@@ -200,7 +200,7 @@ def enterprise_login_required() -> bool:
     Break-glass never turns login off here: the web unit does not read that switch (revision 5 §10.1, §10.2).
     """
     from .. import enterprise
-    if not enterprise.auth_enabled():    # plan 4.6: the database mode can force it, whatever the settings say
+    if not enterprise.auth_enabled():    # the database mode can force it, whatever the settings say
         return False
     from ..enterprise import store
     row = store.get("web").read.public_policy()
@@ -333,7 +333,7 @@ def hub_admin_approval(kit_factory, username: str, password: str, code: str, cli
         except Exception as exc:  # noqa: BLE001
             if _is_store_unavailable(exc):
                 return "ent_db_unavailable_banner"
-            raise   # a DatastoreRefused: web/auth.py answers 503 with its reason and action (D84 c)
+            raise   # a DatastoreRefused: web/auth.py answers 503 with its reason and action
         if status is None:
             return "signin_admin_wrong"
         is_admin, restricted, row_uid = status

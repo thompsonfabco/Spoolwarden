@@ -1889,7 +1889,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "usage_cost.py": "service-owned cost settings folder for the selected reporting currency",
     "webhooks.py": "service-owned SQLite subscription state and outbound delivery queue",
     "work_admission.py": "local service writer and maintenance lock, with private owner permissions",
-    "datastore_mode.py": "the database mode record and its root-only locks in /etc/filament-kit-authority (root's, "
+    "datastore_mode.py": "the database mode record and locks in the authority folder (root's, "
                          "0755, written by root only, O_NOFOLLOW opens); every other process only reads the record",
     "enterprise/store/health/__init__.py": READ,
     "enterprise/store/health/pg_checks.py": READ + " (bundled manifest.xml and backups dir probe)",

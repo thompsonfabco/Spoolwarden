@@ -55,7 +55,7 @@ def is_enabled(cfg: dict | None = None) -> bool:
 
 
 def auth_enabled(cfg: dict | None = None, *, on: bool | None = None) -> bool:
-    """Whether a sign-in or authorization gate applies Enterprise rules (plan 4.6): always when the database mode
+    """Whether a sign-in or authorization gate applies Enterprise rules: always when the database mode
     forces them (datastore_mode.enterprise_auth_forced: ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED, and LEGACY_SPLIT
     with the settings lost), otherwise the module flag as today. `on`: a flag the caller already read (the startup
     snapshot), used instead of reading the settings again. Read per request."""

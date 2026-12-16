@@ -1,6 +1,6 @@
-"""The database mode: which store is the authority for this installation (DB-01-T02, plan sections 4.1 to 4.4).
+"""The database mode: which store is the authority for this installation.
 
-One small file, the record (`/etc/filament-kit-authority/datastore-mode.xml`), states the mode. Only root works the
+The record (`datastore-mode.xml`) states the mode. Only root works the
 mode out and writes the record; every other process reads it, at each store open (`read_mode` re-reads it when its
 size, mtime or inode changed). A record that is missing, unreadable, damaged or of an unknown format reads as
 RECOVERY_REQUIRED: writes stop, and no other store is chosen quietly.
@@ -9,17 +9,17 @@ What lives here:
   - the modes, the record (fields, checksum, reader, the one atomic root writer with its folder fsync);
   - the root rules that decide the mode when the record is absent or says HOME or LEGACY_SPLIT (`decide_root_mode`)
     and the one shared root function that applies them (`establish`), called by `modules apply` and `check-start`
-    (and, from T02-5, by `update-migrate run`/`recover` and the restore entry);
+    (and by `update-migrate run`/`recover` and the restore entry);
   - seals (`<store>.moved-to-postgresql`) and the scan for them;
   - the transition lock (root-only, taken without waiting, handed to named root children through an inherited
     descriptor) and the record lock (innermost, held around every record write);
-  - the freeze helpers of section 4.3 (units to stop, open-handle scan);
+  - the freeze helpers (units to stop, open-handle scan);
   - `check_start`, the boot-time oneshot's work, which never fails the boot;
   - `DatastoreRefused`, the refusal every guard raises (outside `spoolwarden.enterprise.store` on purpose: the event
     sink silently logs exceptions from that package).
 
 Nothing here moves an installation to MIGRATING or ENTERPRISE_PG: `enter_migrating` exists for the migration tool
-(T05/T06) and no command calls it. The Windows Hub has no record and no writer: its mode is HOME, fixed in code.
+and no command calls it. The Windows Hub has no record and no writer: its mode is HOME, fixed in code.
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)    # this module's log (record writes, check-start errors)
 
-# ---- modes (plan 4.1) ----
+# ---- modes ----
 HOME = "HOME"                              # files and SQLite are the authority; Enterprise is not installed
 LEGACY_SPLIT = "LEGACY_SPLIT"              # today's Enterprise layout: Enterprise tables in PostgreSQL, the rest in files
 MIGRATING = "MIGRATING"                    # a maintenance window is open; only the migration writes
@@ -48,9 +48,9 @@ RECOVERY_REQUIRED = "RECOVERY_REQUIRED"    # the mode cannot be established; not
 MODES = (HOME, LEGACY_SPLIT, MIGRATING, ENTERPRISE_PG, RECOVERY_REQUIRED)    # every mode a record may name
 FILE_MODES = (HOME, LEGACY_SPLIT)          # the modes in which today's file and SQLite stores stay the authority
 POSTGRES_ONLY = (ENTERPRISE_PG,)           # the modes in which only PostgreSQL may be written
-LEFTOVER_MODES = (ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED)   # a record in these without Enterprise is a leftover (4.2)
+LEFTOVER_MODES = (ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED)   # a record in these without Enterprise is a leftover
 
-# ---- refusal reasons (plan 4.10; the final wording is T09's) ----
+# ---- refusal reasons ----
 REASONS = {                                # reason code -> one plain sentence
     "record_missing": "The database mode record is missing.",
     "record_unreadable": "The database mode record cannot be read or is damaged.",
@@ -81,7 +81,7 @@ ACTIONS = {                                # reason code -> the one action that 
     "migration_interrupted": "follow the migration's recovery instructions; `datastore revalidate` refuses this record",
 }
 HOME_PG_ACTION = ("`sudo spoolwarden datastore verify` shows the facts; `sudo spoolwarden modules apply` (or a restart) "
-                  "works the mode out again from the settings")   # a PostgreSQL store under a HOME record (D82)
+                  "works the mode out again from the settings")   # a PostgreSQL store under a HOME record
 BUSY_ACTION = ("another Spoolwarden update, apply or migration holds the transition lock; wait until it ends, "
                "then run this again")   # TransitionBusy's action: restarting the check unit does not help there
 RECORD_ACTIONS = {                         # a RECOVERY_REQUIRED record's reason -> the action for the whole installation
@@ -92,7 +92,7 @@ RECORD_ACTIONS = {                         # a RECOVERY_REQUIRED record's reason
     "migration_interrupted": ACTIONS["migration_interrupted"],
 }
 
-# ---- the record (plan 4.2) ----
+# ---- the record ----
 AUTHORITY_DIR = Path("/etc/filament-kit-authority")    # root-owned 0755, outside every restore root; no override
 RECORD_NAME = "datastore-mode.xml"         # the record's file name in AUTHORITY_DIR
 TRANSITION_LOCK_NAME = "transition.lock"   # the mode-transition lock's file name (root-only, 0600)
@@ -105,7 +105,7 @@ LOCK_MODE = 0o600                          # the lock files are root's alone
 RECORD_LOCK_WAIT_S = 5.0                   # the record lock is held for one write; a writer waits at most this long
 SEAL_SUFFIX = ".moved-to-postgresql"       # a seal is `<store><SEAL_SUFFIX>` beside the store, holding the cutover id
 TRANSITION_FD_ENV = "SPOOLWARDEN_TRANSITION_LOCK_FD"    # tells a named root child which inherited descriptor is the lock
-SINGLETON_SCHEMA = "sw_meta"               # the cutover row's schema (contract datastore_singleton.sql, T02-3)
+SINGLETON_SCHEMA = "sw_meta"               # the cutover row's schema (see datastore_singleton.sql)
 SINGLETON_NAME = "datastore_singleton"     # the cutover row's table in that schema
 SINGLETON_TABLE = f"{SINGLETON_SCHEMA}.{SINGLETON_NAME}"    # the qualified name root looks up
 DB_PROBE_TIMEOUT_S = 5                     # root's read-only database check waits at most this long to connect
@@ -134,7 +134,7 @@ def record_lock_path() -> Path:
 
 
 def windows() -> bool:
-    """The Windows Hub: no record, no root writer, mode HOME fixed in code (plan 4.1)."""
+    """The Windows Hub: no record, no root writer, mode HOME fixed in code."""
     return os.name == "nt"
 
 
@@ -143,7 +143,7 @@ def windows() -> bool:
 class DatastoreRefused(Exception):
     """A store was not opened (or a mode was not changed) because of the database mode. Derived from Exception
     directly: not a StorageError (a ValueError) and not a RuntimeError, which broad handlers report as "unreachable"
-    or "failed part-way" (plan 4.4). `reason` is one of REASONS; `action` defaults to the reason's ACTIONS text and is
+    or "failed part-way". `reason` is one of REASONS; `action` defaults to the reason's ACTIONS text and is
     given when the refusal comes from a record (RECORD_ACTIONS), whose action differs from a store guard's."""
 
     def __init__(self, reason: str, detail: str = "", *, mode: str = RECOVERY_REQUIRED, action: str | None = None):
@@ -170,7 +170,7 @@ class TransitionBusy(DatastoreRefused):
 
 class LeftoverRecord(DatastoreRefused):
     """A record from an earlier installation says ENTERPRISE_PG, MIGRATING or RECOVERY_REQUIRED and Enterprise is not
-    installed (plan 4.2 lifecycle line): install and `modules apply` refuse until root clears it."""
+    installed: install and `modules apply` refuse until root clears it."""
 
     def __init__(self, mode: str):
         super().__init__("recovery_required",
@@ -183,7 +183,7 @@ class LeftoverRecord(DatastoreRefused):
 
 @dataclass(frozen=True)
 class Record:
-    """The fields of plan 4.2. The checksum is not a field: it is computed over these when written and checked when
+    """The stored record fields. The checksum is not a field: it is computed over these when written and checked when
     read."""
 
     mode: str                                   # one of MODES
@@ -193,7 +193,7 @@ class Record:
     cutover_id: str = ""                        # random, set when ENTERPRISE_PG is first entered
     system_identifier: str = ""                 # the PostgreSQL system identifier it is bound to
     database_name: str = ""                     # the PostgreSQL database name it is bound to
-    epoch: int = 0                              # the highest database epoch seen (4.4)
+    epoch: int = 0                              # the highest database epoch seen
     changed_at: str = ""                        # UTC time of the last transition, ISO 8601
     release: str = ""                           # the release that made the last transition
     version: int = FORMAT_VERSION               # the record format
@@ -326,9 +326,9 @@ def _state_of(rec: Record) -> ModeState:
 
 
 def read_mode(path: Path | None = None) -> ModeState:
-    """The mode as the record states it (plan 4.2, non-root table). Re-read whenever the record's size, mtime, inode
+    """The mode as the record states it. Re-read whenever the record's size, mtime, inode
     or device changed since the last read in this process, so a transition is seen at the next store open. The
-    identity check of 4.4 for ENTERPRISE_PG is the store's own (T02-5), not this reader's."""
+    identity check for ENTERPRISE_PG is the store's own, not this reader's."""
     if windows():
         return _WINDOWS_STATE
     p = Path(path) if path is not None else record_path()
@@ -390,23 +390,23 @@ def storage_backend_allowed(mode: str, backend_name: str) -> bool:
     return False
 
 
-# ---- sign-in while the database is unavailable (T02-5 authentication lane; plan 4.6, addendum 3.0-3.3) ----
+# ---- sign-in while the database is unavailable ----
 
 AUTH_MODES = (ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED)    # the modes in which sign-in never reads the module flag
 
 
 def _settings_lost() -> bool:
-    """The settings say nothing about the modules: both files gone, the `modules` key lost, or a damaged file (plan
-    4.6, LEGACY_SPLIT). A readable file that turns Enterprise off is not lost."""
+    """The settings say nothing about the modules: both files gone, the `modules` key lost, or a damaged file in
+    LEGACY_SPLIT. A readable file that turns Enterprise off is not lost."""
     from . import config
     try:
         return "modules" not in config.load_raw()
-    except Exception:  # noqa: BLE001 - any settings read failure is a loss here (addendum 3.0: a damaged file raises)
+    except Exception:  # noqa: BLE001 - any settings read failure is a loss here
         return True
 
 
 def enterprise_auth_forced() -> bool:
-    """Plan 4.6: True when Enterprise sign-in applies whatever the module flag and the settings file say, so every
+    """True when Enterprise sign-in applies whatever the module flag and the settings file say, so every
     sign-in gate takes the database policy (503 with the reason when it cannot be read) and never "module off":
     ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED; LEGACY_SPLIT when etc/enterprise/database.xml exists and the
     settings are lost. HOME, and LEGACY_SPLIT with readable settings, keep today's module-flag rule (False).
@@ -432,7 +432,7 @@ def network_break_glass_allowed() -> bool:
 
 
 def health_fields() -> dict[str, str]:
-    """What /api/health, the CLI status and the web unit's /health header carry (plan 4.10): the mode, and when not
+    """What /api/health, the CLI status and the web unit's /health header carry: the mode, and when not
     healthy the reason, its plain sentence and the one action that helps. MIGRATING reads "maintenance"."""
     state = read_mode()
     out = {"mode": state.mode, "state": "ok" if state.ok else ("maintenance" if state.mode == MIGRATING else "refused")}
@@ -443,7 +443,7 @@ def health_fields() -> dict[str, str]:
     return out
 
 
-# ---- the store guard (T02-5 S0; contract datastore-mode.md section 4) ----
+# ---- the store guard (see datastore-mode.md section 4) ----
 GUARD_BACKENDS = ("file", "sqlite", "postgresql")    # what a guarded store is kept in; file and sqlite are one class
 GUARD_GENERIC = "(generic)"                # the guard-list code of a shared writer that serves several stores
 REFUSAL_CODE = "datastore_refused"         # the error code every interface answers a mode refusal with (503)
@@ -563,7 +563,7 @@ def _open_lock_file(path: Path) -> int:
 
 @contextlib.contextmanager
 def record_lock(*, wait_s: float = RECORD_LOCK_WAIT_S) -> Iterator[None]:
-    """The innermost lock (plan 4.3): every record writer takes it, re-reads the record under it, and only then
+    """The innermost lock: every record writer takes it, re-reads the record under it, and only then
     writes. Held for one read-and-write, so a writer waits at most `wait_s` for another."""
     import fcntl
     ensure_folder()
@@ -585,7 +585,7 @@ def record_lock(*, wait_s: float = RECORD_LOCK_WAIT_S) -> Iterator[None]:
 
 
 def write_record(rec: Record, path: Path | None = None) -> None:
-    """Write `rec` atomically (plan 4.2, A12-10): a temporary file in the same folder, fsync, rename over the
+    """Write `rec` atomically: a temporary file in the same folder, fsync, rename over the
     record, then fsync of the folder. Any failure, the folder fsync included, raises RecordWriteError with its
     reason; success is reported only after the folder fsync. The caller holds the record lock. The temporary
     name carries a random part, so a file a writer left at a power loss never blocks a later one."""
@@ -646,7 +646,7 @@ def transition(current: Record | None, mode: str, **fields) -> Record:
                    version=FORMAT_VERSION, **fields)
 
 
-# ---- seals (plan 4.2) ----
+# ---- seals ----
 
 def seal_path(store: Path | str) -> Path:
     """The seal beside `store`."""
@@ -725,12 +725,12 @@ def find_seals(roots: Iterable[Path] | None = None, *, max_depth: int = SEAL_SCA
     return sorted(found)
 
 
-# ---- the root rules (plan 4.2) ----
+# ---- the root rules ----
 
 DB_ROW = "row"                             # the database answered and holds the cutover row
 DB_NO_ROW = "no_row"                       # the database answered; no cutover row, or no cutover table
 DB_NO_ANSWER = "no_answer"                 # the database did not answer
-DB_UNREADABLE = "cutover_unreadable"       # the database answered and has the cutover table, but reading it failed (D79)
+DB_UNREADABLE = "cutover_unreadable"       # the database answered and has the cutover table, but reading it failed
 
 
 @dataclass(frozen=True)
@@ -739,7 +739,7 @@ class Facts:
 
     seals: tuple[Path, ...] = ()               # seals found beside stores
     unreadable: str = ""                       # the settings or the Enterprise folder could not be read (the error)
-    enterprise_installed: bool = False         # etc/enterprise/database.xml exists (T02-D9)
+    enterprise_installed: bool = False         # etc/enterprise/database.xml exists
     database: str = ""                         # DB_ROW, DB_NO_ROW, DB_NO_ANSWER or DB_UNREADABLE; "" when not asked
     notes: tuple[str, ...] = field(default=())  # what the probe saw, for the report
 
@@ -755,9 +755,9 @@ def decide_root(f: Facts) -> tuple[str | None, str]:
         return HOME, ""
     if f.database == DB_ROW:
         return RECOVERY_REQUIRED, "cutover_row"
-    if f.database == DB_UNREADABLE:             # a cutover table root cannot read (D79, D80)
+    if f.database == DB_UNREADABLE:             # a cutover table root cannot read
         return RECOVERY_REQUIRED, "cutover_unreadable"
-    return LEGACY_SPLIT, ""                     # no cutover row, no cutover table, or no answer and no seal (T02-D6)
+    return LEGACY_SPLIT, ""                     # no cutover row, no cutover table, or no answer and no seal
 
 
 def decide_root_mode(f: Facts) -> str | None:
@@ -781,16 +781,16 @@ def _readable(path: Path) -> str:
 
 
 def probe_database(database_xml: Path) -> tuple[str, str]:
-    """Root's read-only database check (plan 4.2): does the database answer, and does it hold the cutover row
+    """Root's read-only database check: does the database answer, and does it hold the cutover row
     (sw_meta.datastore_singleton)? It connects as root's read role (sw_helper_r), in a read-only session, without
     `require_config` (so no spool event is written). Returns (DB_ROW | DB_NO_ROW | DB_NO_ANSWER | DB_UNREADABLE, note).
 
     Bounded: connect_timeout, TCP keepalives, and server-side statement, lock and idle timeouts, so a migration
-    holding a lock or a stalled remote session cannot hang the boot check. Mapping (D79, D80): no settings, a
+    holding a lock or a stalled remote session cannot hang the boot check. Mapping: no settings, a
     failed connection, psycopg.OperationalError (timeouts, a lock wait cancelled, a dropped connection) and
     TimeoutError are "does not answer"; any other psycopg.Error after connecting (permission denied for the schema
     or the table) is DB_UNREADABLE. Anything else is a program error and is raised, never read as an answer."""
-    from .enterprise.store import datastore_probe   # psycopg lives only under enterprise/store/ (invariant 13, D85)
+    from .enterprise.store import datastore_probe   # psycopg lives only under enterprise/store/
     return datastore_probe.probe_cutover(database_xml)
 
 
@@ -814,7 +814,7 @@ def gather_facts(*, probe: Callable[[Path], tuple[str, str]] | None = None,
     return Facts(enterprise_installed=True, database=answer, notes=(note,))
 
 
-# ---- the shared root function (A12-8) ----
+# ---- the shared root function ----
 
 @dataclass(frozen=True)
 class Outcome:
@@ -855,7 +855,7 @@ def _is_leftover(rec: Record, installed: bool) -> bool:
 def establish(*, recompute: bool = False, path: Path | None = None,
               probe: Callable[[Path], tuple[str, str]] | None = None,
               roots: Iterable[Path] | None = None, refuse_leftover: bool = True) -> Outcome:
-    """The one shared root function (A12-8). It reads the facts (the seal scan and the database probe, which can
+    """The one shared root function. It reads the facts (the seal scan and the database probe, which can
     take seconds) without holding the record lock, then takes the lock, re-reads the record, and acts only if the
     record is still the one the facts were read for (else it reads again, once):
 
@@ -913,7 +913,7 @@ def _establish_locked(p: Path, cur: ModeState, facts: Facts | None, refuse_lefto
 def revalidate_blocker(facts: Facts, mode: str | None) -> str:
     """Why `revalidate` must not write `mode` from `facts` ("" when it may). Only a file mode is written, and with
     Enterprise installed only when the database answered that it holds no cutover row: "does not answer" lets the boot
-    go on as LEGACY_SPLIT (T02-D6), but it is never enough to leave RECOVERY_REQUIRED (re-review 235 R1)."""
+    go on as LEGACY_SPLIT, but it is never enough to leave RECOVERY_REQUIRED."""
     if mode is None:
         return f"the facts cannot be read: {facts.unreadable}"
     if mode not in FILE_MODES:
@@ -925,7 +925,7 @@ def revalidate_blocker(facts: Facts, mode: str | None) -> str:
 
 def revalidate(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]] | None = None,
                roots: Iterable[Path] | None = None) -> Outcome:
-    """`spoolwarden datastore revalidate` (plan 4.1, D80): the explicit root command that leaves RECOVERY_REQUIRED.
+    """`spoolwarden datastore revalidate`: the explicit root command that leaves RECOVERY_REQUIRED.
     It reads the facts again for a RECOVERY_REQUIRED record (a valid one, or a damaged or unreadable file) and,
     under the record lock, writes the mode the root rules now give: HOME or LEGACY_SPLIT only, never MIGRATING or
     ENTERPRISE_PG. It refuses (DatastoreRefused) while the rules still give RECOVERY_REQUIRED (a seal, a cutover row,
@@ -1021,7 +1021,7 @@ def clear_leftover(*, path: Path | None = None) -> Record | None:
         return rec
 
 
-# ---- the transition lock (plan 4.3, A12-12) ----
+# ---- the transition lock ----
 
 @dataclass
 class TransitionLock:
@@ -1070,7 +1070,7 @@ def _inherited_lock() -> TransitionLock | None:
 
 
 def take_transition_lock() -> TransitionLock:
-    """The transition lock, taken without waiting (A12-12). A named root child uses the descriptor its parent
+    """The transition lock, taken without waiting. A named root child uses the descriptor its parent
     handed down (TRANSITION_FD_ENV) after checking that it is the lock file and holds the lock; anyone else opens
     the file and takes it. TransitionBusy when another process holds it."""
     if windows():
@@ -1103,7 +1103,7 @@ def transition_lock() -> Iterator[TransitionLock]:
 
 
 def apply_transition_lock(path: Path | None = None) -> TransitionLock:
-    """The transition lock for `modules apply` and the updater (A12-12): the one a named root parent handed down, or
+    """The transition lock for `modules apply` and the updater: the one a named root parent handed down, or
     taken without waiting; refused (DatastoreRefused, reason migrating) while the record says MIGRATING. `path` is
     the executor's `root=` record (tests): the lock beside it, never inherited. The caller releases it."""
     p = Path(path) if path is not None else record_path()
@@ -1117,7 +1117,7 @@ def apply_transition_lock(path: Path | None = None) -> TransitionLock:
     return lock
 
 
-# ---- the freeze (plan 4.3) ----
+# ---- the freeze ----
 
 def freeze_units() -> tuple[str, ...]:
     """The units the freeze stops, its own list (not the updater's, which leaves out both inventory units): the
@@ -1166,7 +1166,7 @@ def open_handles_inside(folders: Iterable[Path], proc_root: Path = Path("/proc")
 
 
 def enter_migrating(lock: TransitionLock, *, path: Path | None = None) -> Record:
-    """Freeze step 2, for the migration tool (T05/T06) only: under the held transition lock, write MIGRATING with the
+    """Freeze step 2, for the migration tool only: under the held transition lock, write MIGRATING with the
     current mode as the earlier mode. No command of this release calls it."""
     if lock.fd < 0:
         raise TransitionBusy("the transition lock is not held")
@@ -1181,10 +1181,10 @@ def enter_migrating(lock: TransitionLock, *, path: Path | None = None) -> Record
         return new
 
 
-# ---- check-start (plan 4.1) ----
+# ---- check-start ----
 
 def past_point_of_no_return(rec: Record) -> bool:
-    """Whether an interrupted migration already touched data past the point of no return. T05/T06 define that
+    """Whether an interrupted migration already touched data past the point of no return. The migration tool will define that
     point; until then no migration exists, so nothing is past it."""
     return False
 
@@ -1226,7 +1226,7 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
                 lock.release()
         out = establish(recompute=True, path=path, probe=probe, roots=roots, refuse_leftover=False)
         return 0, out.message
-    except Exception as e:  # noqa: BLE001 - the boot is never failed by this check (plan 4.1)
+    except Exception as e:  # noqa: BLE001 - the boot is never failed by this check
         log.error("datastore check-start: %s: %s", type(e).__name__, e)
         return 0, f"check-start did not finish ({type(e).__name__}: {e}); the record was left as it is"
 

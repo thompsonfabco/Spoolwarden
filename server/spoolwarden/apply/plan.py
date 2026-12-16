@@ -63,7 +63,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     addrs = _resolve_all(cfg, resolve) if "station" in on else []
 
     A = Action
-    # The database mode record first (DB-01-T02 4.2): written by the root rules when absent, before native_init starts
+    # The database mode record first: written by the root rules when absent, before native_init starts
     # the inventory service as its own user, which reads it. An Action, never work in plan(): previews call plan().
     acts: list[Action] = [A("datastore_record")]
     native_inventory = cfg.get("inventory_backend") == "native"
@@ -151,7 +151,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
     # After enterprise_db (which writes or keeps database.xml) and before any writer unit is enabled or restarted:
     # HOME <-> LEGACY_SPLIT follows database.xml; MIGRATING, ENTERPRISE_PG and RECOVERY_REQUIRED are never changed.
-    # The boot check's unit (4.1): every writer unit wants it, so it is installed whatever the modules are.
+    # The boot check's unit: every writer unit wants it, so it is installed whatever the modules are.
     acts.append(A("install_unit", hostlayout.DATASTORE_CHECK_UNIT))
     acts.append(A("datastore_recompute"))
     acts.append(A("daemon_reload"))

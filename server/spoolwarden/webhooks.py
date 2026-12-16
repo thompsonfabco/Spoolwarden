@@ -30,7 +30,7 @@ _CONTROL = locks.ProcessLock(lambda: _path().with_suffix(".lock"))  # Serialize 
 
 
 def _db(code="O21"):
-    """The delivery database, opened only when the database mode allows this file store (DB-01-T02 G13; `code`: O20
+    """The delivery database, opened only when the database mode allows this file store (`code`: O20
     the rules, O21 the deliveries). A DatastoreRefused keeps its reason and action; nothing is created first."""
     path = _guarded_path(code)
     pairing.make_state_dir(path.parent)

@@ -18,8 +18,8 @@ pytestmark = [pytest.mark.datastore_legacy_split, pytest.mark.skipif(os.name != 
 
 @pytest.fixture(autouse=True)
 def _archive_paths(isolated_pg_paths, pg_store, tmp_path, monkeypatch):
-    # kit copies pg_db's XML from FK_ETC into its own fresh etc directory, then
-    # redirects FK_ETC there. Point the preferred alias at that destination first.
+    # kit copies the database configuration into its own settings directory, then
+    # redirects the legacy alias there. Point the preferred alias at that destination first.
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
     assert checked_xml(tmp_path) == tmp_path / "etc" / "enterprise" / "database.xml"
     for name in ("STATE", "OPT", "WEB_STATE", "BACKUPS", "CREDSTORE", "NATIVE_INVENTORY_DB"):

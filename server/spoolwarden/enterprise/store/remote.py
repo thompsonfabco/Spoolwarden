@@ -657,11 +657,11 @@ def render_remote_dropins(cfg: dict[str, Any]) -> dict[Path, str]:
     }
 
 
-DATASTORE_CHECK_UNIT = "filament-kit-datastore-check.service"   # the root mode check oneshot (DB-01-T02 4.1)
+DATASTORE_CHECK_UNIT = "filament-kit-datastore-check.service"   # the root mode check oneshot
 
 
 def render_check_remote_dropin(cfg: dict[str, Any]) -> dict[Path, str]:
-    """The mode check's `41-enterprise-db-remote.conf` (DB-01-T02 A12-17): `[Unit]` network lines only, so the boot
+    """The mode check's `41-enterprise-db-remote.conf`: `[Unit]` network lines only, so the boot
     check waits for the network only where the database is remote. Written beside render_remote_dropins' three and
     removed with them in the local and off branches."""
     server, _roles = _normalize_cfg(cfg)
