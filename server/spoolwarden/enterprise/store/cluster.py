@@ -1099,6 +1099,7 @@ def migrate_and_import_events(
     events_dir: Path | None = None,
     run_self_check: bool = True,
     end_sessions: bool = False,
+    import_events: bool = True,
 ) -> tuple[int, int]:
     """Run migrations as sw_owner, import file-store events, and run the §7.7 start-up self-check.
 
@@ -1106,6 +1107,7 @@ def migrate_and_import_events(
     committed before the import (an import that fails cannot keep them) and before any unit starts, so nothing minted
     while the module was last on, or brought back by a restore made while it was off, is honoured again.
 
+    Skip the file import when PostgreSQL already owns the events.
     Returns (schema_version, imported_event_count).
     """
     import psycopg
@@ -1117,7 +1119,7 @@ def migrate_and_import_events(
         if end_sessions:
             end_all_sessions(conn)
             conn.commit()
-        imported = event_import.import_from_files(conn, events_dir=events_dir)
+        imported = event_import.import_from_files(conn, events_dir=events_dir) if import_events else 0
     if run_self_check:
         check_helper_health()
     return version, imported

@@ -47,6 +47,8 @@ On the Hub, read the reason and suggested fix in Checks. On a remote station, us
 For `maintenance` or `refused`, the Hub returns HTTP 503 with `reason`, `message` and `action`.
 If the Hub cannot read its sign-in policy, it can return 503 before the health check runs.
 
+Public `GET /api/ready` returns HTTP 200 with `ready` and `mode` or HTTP 503 with `reason` and `action` added. In `ENTERPRISE_PG` it verifies the database binding.
+
 The web service always answers `/health` with HTTP 200 and the body `ok`. This confirms the web service
 is running. For storage readiness, read `X-Spoolwarden-Datastore-Mode` and
 `X-Spoolwarden-Datastore-State` (`ok`, `maintenance` or `refused`). When a reason is available,

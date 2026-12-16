@@ -11,6 +11,7 @@ import ssl
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path, PurePosixPath
 from typing import Callable
@@ -18,7 +19,7 @@ from typing import Callable
 from .. import config, demo, envnames, firstrun, hostlayout, hubport, modules, pairing, remote, secret_input
 from ..core.constants import FileMode, Timeouts
 from .egress import _enterprise_deps, _enterprise_egress_dropin
-from .plan import Action
+from .plan import Action, bound_actions, log_retired_store
 from .station_sync import (
     _dropin_says,
     _remote_install,
@@ -93,6 +94,13 @@ def _http_ok(url: str) -> bool:
         return False
 
 
+class _DirectProbe(urllib.request.HTTPRedirectHandler):
+    """A redirect does not establish that the local server answered the probe."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _https_local_ok(url: str) -> bool:
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
@@ -107,12 +115,16 @@ def _https_local_ok(url: str) -> bool:
             )
         except (OSError, ssl.SSLError):
             pass
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _DirectProbe(),
+                                         urllib.request.HTTPSHandler(context=ctx))
     try:
-        with urllib.request.urlopen(url, timeout=3, context=ctx) as r:
-            return 200 <= r.status < 300
+        with opener.open(url, timeout=3) as response:
+            return response.status == 200 if url.endswith("/api/ready") else 200 <= response.status < 300
+    except urllib.error.HTTPError as error:
+        error.close()
+        return False
     except (OSError, ValueError, http.client.HTTPException):
         return False
-
 
 
 def _enable(ex: _Exec, unit: str) -> None:
@@ -570,11 +582,11 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
                    "DB/key drop-ins")
         return
 
-    if not on:
-        from .. import datastore_mode
+    from .. import datastore_mode
 
-        # A plan can outlive the mode it was prepared in. Recheck under the transition lock.
-        current = datastore_mode.read_mode(_under(ex.root, str(datastore_mode.record_path())))
+    # A plan can outlive the mode it was prepared in. Recheck under the transition lock.
+    current = datastore_mode.read_mode(_under(ex.root, str(datastore_mode.record_path())))
+    if not on:
         if current.mode == datastore_mode.ENTERPRISE_PG:
             print("Warning: PostgreSQL remains the active database. Use the uninstall flow to turn Enterprise off "
                   "after the move to PostgreSQL.")
@@ -608,6 +620,10 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
     _ensure_root_audit_spool()
     # off to on: the drop-ins below are written only by this action and removed only by the off one
     was_off = _enterprise_db_was_off(ex)
+    migration = {}
+    if current.mode == datastore_mode.ENTERPRISE_PG:
+        log_retired_store("import_from_files")
+        migration["import_events"] = False
     try:
         db_cfg = cluster.read_database_config()
         if db_cfg is not None and db_cfg.get("mode") == "remote":
@@ -623,7 +639,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             if render_check is not None:
                 remote_dropins = {**remote_dropins, **render_check(eff_cfg)}
             cluster.migrate_and_import_events(db_cfg=eff_cfg, end_sessions=was_off,
-                                              run_self_check=after_recompute is None)
+                                              run_self_check=after_recompute is None, **migration)
             dropins = dict(local=False, remote_dropins=remote_dropins)
         else:
             info, _changed = cluster.provision_local_cluster(
@@ -632,7 +648,8 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
                 preexisting_packages=ex.pg_prep.get("preexisting_packages", ()),
                 preexisting_main_clusters=ex.pg_prep.get("preexisting_main_clusters"),   # None: prep did not run, no drop
             )
-            cluster.migrate_and_import_events(end_sessions=was_off, run_self_check=after_recompute is None)
+            cluster.migrate_and_import_events(end_sessions=was_off, run_self_check=after_recompute is None,
+                                              **migration)
             dropins = dict(major=info.major, local=True)
 
         deferred = after_recompute is not None
@@ -965,6 +982,11 @@ def _apply_lock(ex: _Exec, actions: list[Action]):
 def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | None) -> None:
     from .. import datastore_mode
 
+    # Filter a stale full plan under the transition lock. Standalone operations keep their own guards.
+    if any(a.kind == "datastore_record" for a in actions):
+        current = datastore_mode.read_mode(_under(ex.root, str(datastore_mode.record_path())))
+        if current.mode == datastore_mode.ENTERPRISE_PG:
+            actions = bound_actions(actions)
     after_recompute: list[Callable[[], None]] = []
     i = 0
     while i < len(actions):
@@ -1043,8 +1065,11 @@ def _wait_for_server(port: int) -> None:
     tty = _is_tty()
     print("\n==> Waiting for Spoolwarden to start")
     seconds = SERVER_WAIT_TERMINAL if tty else SERVER_WAIT_NO_TERMINAL
+    from .. import datastore_mode
+
+    endpoint = "ready" if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG else "info"
     for _ in range(seconds):
-        if _https_local_ok(f"https://127.0.0.1:{port}/api/info"):
+        if _https_local_ok(f"https://127.0.0.1:{port}/api/{endpoint}"):
             return
         time.sleep(1)
     if not tty:

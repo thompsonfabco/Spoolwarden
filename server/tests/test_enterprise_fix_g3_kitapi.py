@@ -268,7 +268,9 @@ def test_module_off_devices_never_reach_the_role_decision(sm, monkeypatch):
 
 # ---------- the route table: every non-public route reaches the decision for every caller ----------
 
-PUBLIC = {("GET", "/api/info"), ("POST", "/api/pair"), ("POST", "/api/auth/login"), ("POST", "/api/auth/exchange"),
+# Routes available before authentication.
+PUBLIC = {("GET", "/api/info"), ("GET", "/api/ready"),
+          ("POST", "/api/pair"), ("POST", "/api/auth/login"), ("POST", "/api/auth/exchange"),
           ("POST", "/api/auth/mfa/verify"),             # the second step of a login: no session yet
           # the one sign-in engine's generic steps (any registered provider): login and mfa/verify for every factor
           ("POST", "/api/auth/factor/begin"), ("POST", "/api/auth/factor/verify"),
@@ -731,7 +733,7 @@ def test_every_real_call_of_each_device_passes_its_default_role(sm, toggles):
         "web": (_device("web (MCP)", role=pairing.WEB_ROLE), _web_calls(False), [("PATCH", "/api/spools/1")]),
         "intake": (_device(INTAKE_DEVICE, role=pairing.WEB_ROLE), _web_calls(True), [("DELETE", "/api/pair")]),
         "ha": (_device("ha", role=pairing.HA_CONTROL_ROLE),
-               [(m, _example(t)) for m, t in sorted(api.HA_CONTROL_ROUTES) if t != "/api/info"],
+               [(m, _example(t)) for m, t in sorted(api.HA_CONTROL_ROUTES) if t not in ("/api/info", "/api/ready")],
                [("DELETE", "/api/printers/1")]),
     }
     _toggles(**toggles)

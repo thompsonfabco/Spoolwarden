@@ -434,6 +434,7 @@ _WEB_ONLY_PATH_SET = frozenset(WEB_ONLY_PATHS)
 
 VIEWER_ROUTES = (
     ("GET", "/api/info"),
+    ("GET", "/api/ready"),
     ("GET", "/api/hub"),
     ("GET", "/api/voice"),
     ("GET", "/api/events"),

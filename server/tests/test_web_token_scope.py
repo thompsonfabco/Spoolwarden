@@ -14,7 +14,9 @@ from spoolwarden.api import middleware as api
 from spoolwarden.spoolman import Spoolman
 
 WEB = Path(api.__file__).resolve().parents[1] / "web"
-PUBLIC = {("GET", "/api/info"), ("POST", "/api/pair"), ("POST", "/api/auth/login"), ("POST", "/api/auth/exchange"),
+# Routes available before authentication.
+PUBLIC = {("GET", "/api/info"), ("GET", "/api/ready"),
+          ("POST", "/api/pair"), ("POST", "/api/auth/login"), ("POST", "/api/auth/exchange"),
           ("POST", "/api/station/pair-request"),
           ("GET", "/api/station/pair-request/{request_id}"),
           ("POST", "/api/station/pair-request/{request_id}/reveal")}      # a station with no token yet

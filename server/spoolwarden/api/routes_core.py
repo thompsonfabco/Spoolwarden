@@ -55,6 +55,13 @@ async def info(request: Request):
     return JSONResponse(await run_in_threadpool(info_body, ctx, request))
 
 
+async def ready(request: Request):
+    from .. import readiness
+
+    body = await run_in_threadpool(readiness.probe)
+    return JSONResponse(body, status_code=200 if body["ready"] else 503, headers={"Cache-Control": "no-store"})
+
+
 async def hub_get(request: Request):
     if request.query_params.get("view") == "inventory-origin":
         from .. import demo, inventory_identity
@@ -145,6 +152,7 @@ async def http_error(request: Request, exc: HTTPException):
 
 ROUTES = (
     route("GET", "/api/info", info, auth_policy="public"),
+    route("GET", "/api/ready", ready, auth_policy="public"),
     route("GET", "/api/hub", hub_get),
     route("GET", "/api/health", health_get),
     route("GET", "/api/analytics", analytics_get),

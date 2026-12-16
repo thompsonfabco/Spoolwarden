@@ -1,4 +1,4 @@
-"""Root's read-only check of the PostgreSQL cutover row for the database mode record.
+"""Read-only PostgreSQL checks for root's mode record and Hub readiness.
 
 Lives under enterprise/store/ because only the store modules import psycopg;
 datastore_mode.probe_database calls it. The answers, timeouts and error mapping are datastore_mode's."""
@@ -64,3 +64,27 @@ def probe_cutover(database_xml: Path) -> tuple[str, str]:
         with contextlib.suppress(Exception):
             conn.close()
     return (DB_ROW, "cutover row found") if has_row else (DB_NO_ROW, "no cutover row")
+
+
+def check_service_binding() -> None:
+    """Check the Hub's configured read role against the binding without opening a guarded pool."""
+    import psycopg
+
+    from ... import datastore_mode as dm
+    from . import conninfo, datastore_identity
+
+    state = dm.read_mode()
+    if state.mode != dm.ENTERPRISE_PG or state.record is None:
+        raise dm.DatastoreRefused("identity_mismatch", mode=state.mode)
+    params = conninfo.build_conninfo_params(conninfo.load_config(), "service_r")
+    params.update(PROBE_KEEPALIVES, connect_timeout="2",
+                  options="-c default_transaction_read_only=on -c statement_timeout=1000 "
+                          "-c lock_timeout=500 -c idle_in_transaction_session_timeout=2000")
+    with psycopg.connect(**params, autocommit=False) as conn:
+        conn.read_only = True
+        with conn.cursor() as cursor:
+            target = datastore_identity._bound_target(cursor, state)
+    # Pool checks allow roles without cluster metadata access. Readiness must prove the entire binding.
+    if target.system_identifier is None:
+        raise dm.DatastoreRefused("identity_mismatch", mode=state.mode)
+    target.require_current(dm.read_mode())

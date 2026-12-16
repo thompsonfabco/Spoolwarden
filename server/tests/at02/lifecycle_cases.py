@@ -62,7 +62,11 @@ def evidence():
 
 def test_at02_7b_and_16(evidence):
     assert evidence["toggle"]["network_login"] is False
-    assert evidence["bound-off"]["disable_refused"] is True
+    row = evidence["bound-off"]
+    assert row["disable_refused"] is True and row["settings_unchanged"] is True
+    assert row["apply_rc"] == 1
+    assert row["apply_stop"] == "RLS gate failed: unmanifested table sw_meta.datastore_singleton"
+    assert row["full_apply"] == "NOT_RUN" and row["full_apply_reason"] == "DEFERRED_T05_T06"
 
 
 @pytest.mark.parametrize("case", ["boot-missing", "boot-unreadable", "boot-failed"])

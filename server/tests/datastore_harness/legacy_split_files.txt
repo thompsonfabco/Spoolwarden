@@ -6,6 +6,7 @@
 # import part. The tests that manage the record themselves (datastore_record mark) are left out.
 test_core_plugins_and_hooks.py
 test_datastore_conn.py
+test_datastore_ready.py
 test_enterprise_a1_alarm_state.py
 test_enterprise_a1_fix_alarm.py
 test_enterprise_a1_fix_helper.py

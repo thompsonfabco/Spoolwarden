@@ -519,9 +519,15 @@ def test_http_probes_return_false_on_http_exception(monkeypatch):
     import http.client
 
     for exc in (http.client.BadStatusLine("bad"), http.client.IncompleteRead(b"part")):
+        attempts = []
+
         def _raise(*args, _exc=exc, **kwargs):
+            attempts.append(_exc)
             raise _exc
 
         monkeypatch.setattr(apply_executor.urllib.request, "urlopen", _raise)
+        monkeypatch.setattr(apply_executor.urllib.request.OpenerDirector, "open", _raise)
         assert apply_executor._http_ok("http://127.0.0.1:8710/api/health") is False
+        assert attempts == [exc]
         assert apply_executor._https_local_ok("https://127.0.0.1:8710/api/health") is False
+        assert attempts == [exc, exc]
