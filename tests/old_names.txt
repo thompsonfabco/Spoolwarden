@@ -154,8 +154,8 @@ KEEP | server/spoolwarden/cli/cmd_inventory.py | (?i)spoolman|7912|/api/v1/ | 8 
 KEEP | tools/e2e/fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 16 | S9 | pinned fixture Spoolman v0.27.0, import source for e2e only, removed after each run
 KEEP | tools/e2e/scenarios_import.py | (?i)spoolman|7912|/api/v1/ | 15 | S9 | e2e scenarios V5, V7, V8: imports from the fixture Spoolman
 KEEP | tools/e2e/test_fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 13 | S9 | tests of the fixture Spoolman and of the import scenarios' refusal rule
-KEEP | server/tests/at02/compat_cases.py | ^[ \t]*response = client\.get\("/api/v1/spool/1"\)\r?$ | 1 | S3 | Standalone subprocess or baseline comparison, without a shared fixture
-KEEP | server/tests/at02/mode_cases.py | ^[ \t]*r = client\.get\("/api/v1/spool/1"\)\r?$ | 1 | S3 | Standalone subprocess or baseline comparison, without a shared fixture
+KEEP | server/tests/at02/compat_cases.py | ^[ \t]*response = client\.get\("/api/v1/spool/1"\)\r?$ | 1 | S3 | Spoolman-compatible wire path for inventory spool lookup
+KEEP | server/tests/at02/mode_cases.py | ^[ \t]*r = client\.get\("/api/v1/spool/1"\)\r?$ | 1 | S3 | Spoolman-compatible wire path for inventory spool lookup
 KEEP | server/tests/at02/mode_cases.py | ^[ \t]*demo\.start\(spoolman=SimpleNamespace\(get=lambda path: \[\]\), registry_load=lambda: \{\}\)\r?$ | 1 | S3 | Required keyword-only argument to the demo API
 KEEP | server/tests/test_datastore_deferred.py | ^[ \t]*assert "/private/store" not in caplog\.text and "Spoolman could not follow" not in caplog\.text\r?$ | 1 | S3 | Exact historical diagnostic whose absence is asserted
 KEEP | server/tests/test_datastore_deferred_retries.py | ^[ \t]*@pytest\.mark\.parametrize\("name", \["inventory-spools", "spoolman-spools", "spoolman-filaments"\]\)\r?$ | 1 | S3 | Published export key or download URL
