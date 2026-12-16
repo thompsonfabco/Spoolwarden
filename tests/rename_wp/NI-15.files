@@ -1,0 +1,12 @@
+STATE | open
+# NI-15: Inventory protocol and backup compatibility tests
+server/tests/at02/compat_cases.py
+server/tests/at02/mode_cases.py
+server/tests/test_datastore_deferred.py
+server/tests/test_datastore_deferred_retries.py
+server/tests/test_datastore_guard_g3.py
+server/tests/test_datastore_guard_s0.py
+server/tests/test_datastore_refusal_from.py
+server/tests/test_datastore_residual_rename.py
+server/tests/test_datastore_restore_sources.py
+server/tests/test_hub_datastore_residual_setup.py
