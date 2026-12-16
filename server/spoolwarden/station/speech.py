@@ -73,6 +73,14 @@ def piper_voice(opts=None):
         return piper["voice"]
 
 
+def voice_status():
+    """Report the loaded voice, without disclosing the station's model path."""
+    loaded = piper_voice()
+    if loaded is None:
+        return {"engine": "espeak", "speakers": 1, "fallback": st.settings["tts"] != "espeak"}
+    return {"engine": "piper", "speakers": getattr(loaded.config, "num_speakers", 1) or 1}
+
+
 def engine():
     """Which voice speaks: for the log at start (which also preloads Piper's)."""
     if piper_voice():
