@@ -451,7 +451,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _ent("reset-password", "reset a local user's password (root; typed twice, hidden)", (ArgSpec(("username",), {"help": "username whose password to reset"}),)),
     _ent("disable-login", "retired login override (refused, use reset-password)", (_YES,)),
     _ent("emergency-unlock", "clear lockouts and revoke sessions without changing sign-in (root)", (_YES,)),
-    _ent("enable-local-accounts", "break-glass: turn local account sign-in back on (root)", (_YES,)),
+    _ent("enable-local-accounts", "turn local account sign-in back on (root)", (_YES,)),
     _ent("reset-mfa", "clear MFA enrollment for a user (root)", (ArgSpec(("username",), {"help": "username whose MFA to reset"}),)),
     _ent("mfa-enrol-code", "issue a local user's single-use MFA enrolment code (root)", (ArgSpec(("username",), {"help": "username who will enrol an authenticator"}),)),
     _ent("rotate-master-key", "rotate the enterprise secrets master key (root)", (_YES,)),

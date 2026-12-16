@@ -4,7 +4,7 @@ A leftover file never changes sign-in or network policy. Root can inspect and
 clear it locally without first getting a database connection.
 
 The file is always XML (never JSON), written atomically with symlink refusal (`0640`
-root:filament-kit), and every activation or clear emits an `enterprise.break_glass` audit
+root:filament-kit), and every Enterprise activation or clear emits an `enterprise.break_glass` audit
 event (directly to PostgreSQL when reachable, otherwise to the root audit spool) plus a
 root journal line.
 """
@@ -320,8 +320,8 @@ def set_login_off(*, reason: str, actor: str, network_open: bool = False) -> Non
     )
 
 
-def clear(*, actor: str) -> bool:
-    """Remove `/etc/filament-kit/enterprise/break-glass.xml` if present and audit the clear.
+def clear(*, actor: str, audit: bool = True) -> bool:
+    """Remove `/etc/filament-kit/enterprise/break-glass.xml` if present and audit the clear on Enterprise Hubs.
 
     Returns True if an override file was present and removed, False if already absent.
     """
@@ -338,6 +338,9 @@ def clear(*, actor: str) -> bool:
     else:
         path.unlink(missing_ok=True)
 
+    if not audit:
+        # Base installs have no Enterprise event store or root audit spool.
+        return True
     now = datetime.now(timezone.utc)
     clean_actor = _clean_text(actor, limit=MAX_ACTOR_LEN, default="cli")
     _emit_break_glass_event(

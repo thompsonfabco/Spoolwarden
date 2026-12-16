@@ -5,7 +5,7 @@ import pytest
 
 from spoolwarden import cli, config
 from spoolwarden.enterprise import policy, scheduler
-from spoolwarden.enterprise.store import break_glass
+from spoolwarden.enterprise.store import audit_spool, break_glass
 
 
 @pytest.fixture
@@ -32,6 +32,7 @@ def test_rg045_break_glass_clear_removes_ignored_file_on_a_base_install(base_ins
     path.write_text('<break-glass version="1" login="off"/>', encoding="utf-8")
     assert cli.main(["enterprise", "break-glass", "clear", "--yes"]) == 0
     assert not path.exists()
+    assert not audit_spool.spool_dir("root").exists()
 
 
 def test_setup_code_fallback_off_cleans_up_on_a_base_install(base_install):

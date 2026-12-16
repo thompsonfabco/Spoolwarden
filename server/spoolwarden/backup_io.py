@@ -935,8 +935,9 @@ def carry_dir_files(folder: Path, files: dict[str, bytes]) -> None:
 
 
 def break_glass_dropped(why: str) -> None:
-    """A restore could not keep this Hub's break-glass override: a security event (to the root spool when the database
-    is down), never silent."""
+    """Record the loss of the Hub's ignored legacy break-glass file during a restore.
+
+    The security event goes to the root spool when the database is unavailable."""
     import logging
     from datetime import datetime, timezone
     try:

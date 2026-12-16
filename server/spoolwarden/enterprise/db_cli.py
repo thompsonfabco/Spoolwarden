@@ -247,7 +247,7 @@ def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
             f"Local cluster: {cinfo.name} (PostgreSQL {cinfo.major}, port {cinfo.port}, "
             f"{'running' if cinfo.running else 'stopped'})"
         )
-    output.out(f"Break-glass override: {'active' if bg_active else 'off'}")
+    output.out("Emergency access requires a root terminal on the Hub.")
     output.out(f"Audit spool backlog: {backlog}")
     if refused:
         output.out(f"Audit spool files the database refused (not in the trail): {refused}")
@@ -675,7 +675,7 @@ def _cmd_break_glass_clear(
 
     who = _cli_actor_name()
     try:
-        cleared = bool(break_glass.clear(actor=who))
+        cleared = bool(break_glass.clear(actor=who, audit=recovery_applies()))
     except OSError as exc:
         err_line(f"could not remove the break-glass file: {exc}")
         return 1

@@ -365,6 +365,12 @@ def test_db_status_healthy_and_fail_and_db_down(monkeypatch, capsys):
     assert doc["ok"] is True
     assert doc["cluster"]["major"] == 16
     assert doc["spool_backlog"] == 0
+    assert doc["break_glass"] is False
+
+    rc, out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "db", "status"])
+    assert rc == 0
+    assert "Emergency access requires a root terminal" in out
+    assert "Break-glass override" not in out
 
     # Fail state when DB unreachable still produces diagnostic JSON and returns 1.
     monkeypatch.setattr(health, "status_row", lambda: (_ for _ in ()).throw(StoreUnavailable("connection refused")))
