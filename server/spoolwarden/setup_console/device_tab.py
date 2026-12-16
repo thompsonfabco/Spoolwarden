@@ -243,10 +243,10 @@ def routes(page) -> list[tuple]:
             tid = device_id.removeprefix("reader-")
             pend = reader_config.pending(tid)
             out["settings"] = reader_config.listing(tid)
-            out["ota_capable"] = True
             out["pending_ota"] = pend["ota_now"]
             out["pending_reboot"] = pend["reboot_now"]
             out["offered_build"] = reader_tokens.offered_build()
+            out["ota_capable"] = out["offered_build"] is not None
         return out
 
     async def one(request, body):
@@ -346,6 +346,8 @@ def routes(page) -> list[tuple]:
                 raise Refused(e.status or 502, e.message) from None
         if row["kind"] == "reader":
             tid = device_id.removeprefix("reader-")
+            if reader_tokens.offered_build() is None:
+                raise Refused(409, "No signed reader firmware is available on the Hub.")
             reader_config.queue_command(tid, "ota")
             return {"ok": True, "queued": "ota"}
         raise Refused(404, "this device does not support remote updates")

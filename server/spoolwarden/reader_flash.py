@@ -329,16 +329,22 @@ def setup(port: str, settings: dict, *, reflash: bool = False, device: Device | 
         return Result(False, str(e), flashed)
     step("Joining the Wi-Fi")
     say("Settings written; the reader is restarting and joining the Wi-Fi...")
-    reaching = []
+    reaching = False
+    failure = None
 
     def tried(h) -> bool:
-        # done once it tried: no Wi-Fi means it never tries the kit, so server stays "-"
-        if h.configured and h.wifi == "ok" and not reaching:
-            reaching.append(True)
+        nonlocal reaching, failure
+        if not h.configured:
+            return False
+        if h.wifi == "ok" and not reaching:
+            reaching = True
             step("Reaching the Hub")
-        return h.configured and (h.wifi == "fail" or (h.wifi != "-" and h.server != "-"))
+        # Firmware retries network failures. Keep the diagnostic for the end of the window.
+        if h.wifi == "fail" or (h.wifi == "ok" and h.server == "fail"):
+            failure = h
+        return h.wifi == "ok" and h.server in ("ok", "unauth")
 
-    h = dev.hello(wait=60.0, done=tried)
+    h = dev.hello(wait=60.0, done=tried) or failure
     ssid = settings.get("ssid", "")
     if h is None:
         return Result(False, "The reader did not answer in time. It took its settings but sent no report within a "

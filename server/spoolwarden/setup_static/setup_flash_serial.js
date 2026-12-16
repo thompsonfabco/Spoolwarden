@@ -93,7 +93,7 @@ async function askHello(s, ms, stopCheck, done = () => true) {
     const l = await s.line(Math.min(1000, Math.max(1, end - Date.now())));
     const h = l == null ? null : parseHello(l);
     if (h && done(h)) return h;
-    if (!h) await nap(300);
+    await nap(300);
   }
   return null;
 }
@@ -126,7 +126,12 @@ async function provisionOverSerial(info, settings, step, stopCheck) {
     return { ok: false, code: "answer" };
   } finally { await s.close(); }
   step("report");
-  const done = (hello) => hello.configured && (hello.wifi === "fail" || (hello.wifi !== "-" && hello.server !== "-"));
+  let failure = null;
+  const done = (h) => {
+    if (!h.configured) return false;
+    if (h.wifi === "fail" || (h.wifi === "ok" && h.server === "fail")) failure = h;
+    return h.wifi === "ok" && (h.server === "ok" || h.server === "unauth");
+  };
   const end = Date.now() + 60000;
   let hello = null;
   while (!hello && Date.now() < end) {
@@ -135,6 +140,7 @@ async function provisionOverSerial(info, settings, step, stopCheck) {
     if (!s) break;
     try { hello = await askHello(s, end - Date.now(), stopCheck, done); } finally { await s.close(); }
   }
+  if (!hello) hello = failure;
   if (!hello) return { ok: false, code: "late" };
   if (hello.wifi !== "ok") return { ok: false, code: "wifi" };
   if (hello.server === "unauth") return { ok: false, code: "hub_refused" };

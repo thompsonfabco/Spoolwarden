@@ -416,7 +416,7 @@ const src = require("fs").readFileSync(process.argv[2], "utf8")
   .replace(/^\s*import\s+[\s\S]*?from\s+["'][^"']+["'];\s*/gm, "")
   .replace(/^\s*export\s+(?=(?:const|let|var|function|async\s+function|class)\b)/gm, "");
 const scenario = JSON.parse(process.argv[3]);
-const board = { settings: null, gone: false, lines: [], opens: 0 };
+const board = { settings: null, gone: false, lines: [], opens: 0, reports: 0 };
 function makePort() {
   let ctl = null;
   const enc = new TextEncoder();
@@ -433,9 +433,10 @@ function makePort() {
           const line = buf.slice(0, i); buf = buf.slice(i + 1); board.lines.push(line.slice(0, 7));
           if (line === "FK?") {
             const done = board.settings !== null;
+            const report = done && !board.reports++ && scenario.first ? scenario.first : scenario;
             // scenario.line: what a reader that joined the Wi-Fi sends after its settings (a late or cut-short report)
             say(done && scenario.line ? scenario.line + "\n"
-              : `FK-READER 1794501335 configured=${done ? 1 : 0} wifi=${done ? scenario.wifi : "-"} server=${done ? scenario.server : "-"}\n`);
+              : `FK-READER 1794501335 configured=${done ? 1 : 0} wifi=${done ? report.wifi : "-"} server=${done ? report.server : "-"}\n`);
           } else if (line.startsWith("FK-SET ")) {
             if (scenario.refuse) { say(`FK-ERR ${scenario.refuse}\n`); continue; }
             board.settings = JSON.parse(line.slice(7));
@@ -452,7 +453,7 @@ function makePort() {
 // a minute of waiting for the report passes in about a second when the scenario sends a line
 const t0 = Date.now(), FastDate = { now: () => t0 + (Date.now() - t0) * 60 };
 const ctx = { navigator: { serial: { getPorts: async () => [makePort()] } }, window: { isSecureContext: true },
-  TextEncoder, TextDecoder, setTimeout, clearTimeout, console, Date: scenario.line ? FastDate : Date, JSON, Promise, Math };
+  TextEncoder, TextDecoder, setTimeout, clearTimeout, console, Date: FastDate, JSON, Promise, Math };
 vm.createContext(ctx);
 vm.runInContext(src, ctx);
 const settings = { ssid: "Home", pass: "pw", base: "https://kit.example.net/filament/reader", token: "t".repeat(43), buzzer_low: false };
@@ -466,6 +467,8 @@ ctx.provisionOverSerial({ usbVendorId: 0x303a, usbProductId: 0x1001 }, settings,
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 @pytest.mark.parametrize("scenario, ok, code", [
     ({"wifi": "ok", "server": "ok"}, True, None),
+    ({"first": {"wifi": "fail", "server": "-"}, "wifi": "ok", "server": "ok"}, True, None),
+    ({"first": {"wifi": "ok", "server": "fail"}, "wifi": "ok", "server": "ok"}, True, None),
     ({"wifi": "fail", "server": "-"}, False, "wifi"),
     ({"wifi": "ok", "server": "unauth"}, False, "hub_refused"),
     ({"wifi": "ok", "server": "fail"}, False, "hub_unreachable"),
