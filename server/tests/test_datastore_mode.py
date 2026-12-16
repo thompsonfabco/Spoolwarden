@@ -427,7 +427,7 @@ def test_the_real_probe_uses_the_real_connection_settings_and_the_contract_table
         assert answer == want, (kw_, note)
         if "connect_fails" not in kw_:
             assert seen["closed"]
-    # a program error is never read as an answer (F1: the TypeError of round 1 hid as "does not answer")
+    # A programming error must propagate instead of looking like a database outage.
     with pytest.raises(RuntimeError):
         run(lookup_fails=lambda O, P: RuntimeError("bug"))
     # no settings and no client stay "does not answer"

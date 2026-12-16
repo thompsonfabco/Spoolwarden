@@ -582,6 +582,8 @@ to remove `break-glass.xml` and `sudo spoolwarden enterprise setup-code-fallback
 fallback. Both commands work without PostgreSQL. During an outage the Hub keeps the last known network
 policy in `network-lkg.xml`. Without that file, the presence of `mtls_ca.pem` requires client certificates.
 
+- **Works without the database:** `break-glass clear`, `setup-code [--new] [--revoke-trusted]`, `enterprise setup-code-fallback off`, `enterprise key-mode`, `enterprise key-export`, and `enterprise db status|start|restore|upgrade`.
+
 ### Audit spools during outages
 
 While PostgreSQL is unreachable, root commands and the root helper append hash-chained XML files to

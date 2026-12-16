@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from itertools import product
 from pathlib import Path
 
 from spoolwarden import cli
@@ -20,9 +21,17 @@ def _parses(words: list[str]) -> bool:
 
 def test_x0329_the_commands_that_work_without_the_database_exist(capsys):
     text = (DOCS / "enterprise.md").read_text(encoding="utf-8")
-    paragraph = next(part for part in text.split("\n\n") if "Both commands work without PostgreSQL." in part)
-    commands = re.findall(r"`sudo spoolwarden ([^`]+)`", paragraph)
-    assert commands == ["enterprise break-glass clear", "enterprise setup-code-fallback off"]
-    for command in commands:
-        assert _parses(command.split()), command
+    line = next(ln for ln in text.splitlines() if ln.startswith("- **Works without the database:**"))
+    commands = re.findall(r"`([^`]+)`", line)
+    assert commands == [
+        "break-glass clear", "setup-code [--new] [--revoke-trusted]", "enterprise setup-code-fallback off",
+        "enterprise key-mode", "enterprise key-export", "enterprise db status|start|restore|upgrade",
+    ]
+    unknown = []
+    for cmd in commands:
+        parts = [w.split("|") for w in re.sub(r"\[[^\]]*\]", "", cmd).split() if w != "..."]
+        for words in product(*parts):
+            if not (_parses(list(words)) or _parses(["enterprise", *words])):
+                unknown.append(" ".join(words))
     capsys.readouterr()
+    assert unknown == []
