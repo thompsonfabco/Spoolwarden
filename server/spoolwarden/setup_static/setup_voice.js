@@ -92,14 +92,15 @@ function voiceRows(v, a) {
   // one write of a value in voice.xml, only the changed one; the Hub refuses a value out of range and `back` puts the control back
   const putVoice = (values, back, after) => needCode(async () => {
     working(box, SW.t("common_saving"));
-    try { await api("station/voice", { ...values, code: theCode() }); } catch (e) {
+    let answer;
+    try { answer = await api("station/voice", { ...values, code: theCode() }); } catch (e) {
       back();
       if (e.locked) { SW.result(box, null); throw e; }
       say(box, hubText(e.message), false);
       return;
     }
     say(box, SW.t("common_saved"), true);
-    if (after) after();
+    if (after) after(answer);
   }, back);
 
   const speak = SW.toggle({ label: SW.t("settings_voice_speak"), checked: a.speech !== false,
@@ -130,8 +131,10 @@ function voiceRows(v, a) {
   const rows = [speak, pick, speaker, speed, volume, h("div", { class: "voice__test" }, test, box)];
 
   const nowChoice = () => pick._control.value;
-  const paint = () => { speaker.hidden = nowChoice() !== "many"; };
+  const paint = () => { speaker.hidden = nowChoice() !== "many" || (remote && !a.speaker_range); };
   paint();
+  if (a.voice_fallback) say(box, SW.t("settings_voice_piper") + " — " + SW.t("common_not_available"), "warn");
+  else if (a.voice_unconfirmed) say(box, SW.t("settings_voice_label") + " — " + SW.t("common_unknown"), "warn");
 
   // each row applies when it changes; a refused one goes back to what was kept
   pick._control.addEventListener("change", () => {
@@ -139,7 +142,10 @@ function voiceRows(v, a) {
     paint();
     const back = () => { pick._control.value = was; paint(); };
     if (remote) {
-      putVoice(REMOTE_VOICE_PAYLOAD[value], back, () => { saved.choice = value; });
+      putVoice(REMOTE_VOICE_PAYLOAD[value], back, (answer) => {
+        // Rebuild the picker and speaker limits from the model the station actually loaded.
+        pick.parentElement?.replaceChildren(...voiceRows(v, answer));
+      });
     } else {
       put(VOICE_CHOICES.find((c) => c[0] === value)[2], back, () => { saved.choice = value; followApply(true); });
     }
@@ -169,7 +175,7 @@ function voiceRows(v, a) {
     testing = true;
     try {
       const sent = { speed: Number(speed._control.value), volume: Number(volume._control.value) };
-      if (nowChoice() === "many") sent.speaker = Number(speaker._control.value);
+      if (!speaker.hidden) sent.speaker = Number(speaker._control.value);
       await needCode(async () => {
         working(box, SW.t("common_testing"));
         try {

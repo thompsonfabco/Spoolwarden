@@ -92,22 +92,32 @@ def voice_row(cfg: dict) -> dict:
     return {"value": voice_name(cfg), "editable": True, "text": None}
 
 
+def _speaker_config(cfg: dict) -> dict:
+    """A remote speaker number must survive even when this Hub uses espeak locally."""
+    if not station_remote(cfg):
+        return cfg
+    return {**cfg, "station": {**cfg["station"], "tts": "auto", "voice": voice_state.VOICE_MODEL_CHOICES[0]}}
+
+
 def hello_voice(cfg: dict) -> dict:
     """`voice` in the answer of `GET /api/station/hello`: `{speech, speaker, speed, volume}` (and `tts`/`voice` when set) from voice.xml."""
-    return voice_state.handover_values(cfg)
+    return voice_state.handover_values(_speaker_config(cfg))
 
 
-def hand_over(cfg: dict, only: tuple | list | None = None) -> bool:
+def hand_over(cfg: dict, only: tuple | list | None = None, *, reply=None) -> bool:
     """Send the values to the station (`POST /voice`); True when it took them. False when no station is set or it does
     not answer or refuses them: the values are saved either way."""
     url = station_url(cfg)
     if not url:
         return False
-    values = voice_state.handover_values(cfg)
+    values = hello_voice(cfg)
     if only is not None:
         values = {k: v for k, v in values.items() if k in only}
     try:
-        station_client.send_voice(url, values)
+        if reply is None:
+            station_client.send_voice(url, values)
+        else:
+            reply.update(station_client.call_json(url, "POST", "/voice", values))
     except (station_client.StationCallError, OSError, ValueError) as e:
         log.warning("Weigh Station voice: not handed over (%s)", e)
         return False
@@ -116,22 +126,46 @@ def hand_over(cfg: dict, only: tuple | list | None = None) -> bool:
 
 # ---- the kit routes' logic ----
 
-def get_voice(cfg: dict) -> dict:
+def get_voice(cfg: dict, *, reply=None) -> dict:
     """`GET /api/voice`; `station: false` when the Hub has no Weigh Station (the rest is then left out). The values are
     voice.xml's; `voice` (the voice and engine as a person sees them), `remote` (the Weigh Station runs on another
-    computer) and `speaker_range` come from the settings, read-only. The Hub page's group reads only this answer."""
+    computer) and `speaker_range` reflect the remote station's loaded engine when available."""
     if not station_url(cfg):
         return {"station": False}
-    name = voice_name(cfg)
-    return {"station": True, **voice_state.values(cfg), "voice": name,
-            "remote": station_remote(cfg), "speaker_range": voice_state.speaker_range(cfg)}
+    remote = station_remote(cfg)
+    out = {"station": True, **voice_state.values(_speaker_config(cfg)), "voice": voice_name(cfg),
+           "remote": remote, "speaker_range": voice_state.speaker_range(cfg)}
+    if not remote:
+        return out
+    if reply is None:
+        try:
+            reply = station_client.call_json(station_url(cfg), "GET", "/state?voice=1")
+        except (station_client.StationCallError, OSError, ValueError):
+            reply = {}
+    count = reply.get("speakers")
+    if reply.get("engine") == "piper" and type(count) is int and 1 <= count <= voice_state.SPEAKER_MAX + 1:
+        out.update(voice=VOICE_MANY if count > 1 else VOICE_ONE, speaker_range=[0, count - 1] if count > 1 else None)
+    elif reply.get("engine") == "espeak":
+        out.update(voice=VOICE_ESPEAK, speaker_range=None, voice_fallback=reply.get("fallback") is True)
+    else:
+        # Older stations and offline saves confirm only the saved preference.
+        out.update(voice_unconfirmed=True, speaker_range=None)
+    if not out["speaker_range"] or out["speaker"] > out["speaker_range"][1]:
+        out["speaker"] = 0
+    return out
 
 
 def check_values(body, cfg: dict) -> dict:
     """The fields of a save or a test, checked: `{field: value}` for `speech`, `speaker`, `speed`, `volume` (a field
     that is not sent stays out). VoiceError 400 (with `field`) for a value out of range or of another type."""
     try:
-        return voice_state.check(body, cfg)
+        values = voice_state.check(body, _speaker_config(cfg))
+        if "speaker" in values and not {"tts", "voice"}.intersection(values) and station_remote(cfg):
+            current = get_voice(cfg)
+            top = (current["speaker_range"] or [0, 0])[1]
+            if not current.get("voice_unconfirmed") and values["speaker"] > top:
+                raise voice_state.BadValue("speaker", f"speaker must be a whole number from 0 to {top}")
+        return values
     except voice_state.BadValue as e:
         raise VoiceError(400, "bad_value" if e.field else "bad_request", str(e), field=e.field or None) from None
 
@@ -144,11 +178,14 @@ def save_voice(body, *, load=None) -> dict:
     new = check_values(body, cfg)
     if not station_url(cfg):
         raise VoiceError(409, "no_station", TEXT_VOICE_NO_STATION)
+    reply = None
     if new:
-        if not voice_state.save(new, cfg):
+        if not voice_state.save(new, _speaker_config(cfg)):
             raise VoiceError(500, "not_saved", TEXT_VOICE_NOT_SAVED)
-        hand_over(cfg, tuple(new))
-    return get_voice(cfg)
+        if station_remote(cfg) and ("tts" in new or "voice" in new):
+            reply = {}
+        hand_over(cfg, tuple(new), reply=reply)
+    return get_voice(cfg, reply=reply)
 
 
 patch_voice = save_voice        # `PATCH /api/voice`
