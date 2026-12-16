@@ -134,11 +134,23 @@ def _guarded_path(code):
     return path
 
 
-def check_delivery(kind, subject):
-    """Refuse before the journal allocates an id. Only Hub events in KINDS can reach the outbox."""
+def check_delivery(kind, subject) -> bool:
+    """Refuse before journal append, or skip optional delivery when PostgreSQL has no local outbox."""
     subject_type = subject.get("type") if isinstance(subject, dict) else subject
     if kind in KINDS and subject_type in (None, "hub") and not demo.is_on():
-        _guarded_path("O21")
+        path = _path()
+        try:
+            datastore_mode.guard_store("O21", path, backend="sqlite")
+        except datastore_mode.DatastoreRefused as exc:
+            if exc.mode == datastore_mode.ENTERPRISE_PG and exc.reason == "sealed_source":
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    return False
+                except OSError:
+                    pass  # If absence cannot be proved, keep the original refusal.
+            raise
+    return True
 
 
 def view():

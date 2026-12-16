@@ -224,9 +224,9 @@ def _ldap_claim(args, users) -> int:
 def _setup_code_fallback(args, policy) -> int:
     from ..enterprise import db_cli
 
-    if not db_cli.recovery_applies():
-        return _enterprise_module_off_refusal()
     if args.state == "on":
+        if not db_cli.recovery_applies():
+            return _enterprise_module_off_refusal()
         return db_cli.refuse_login_override(_err_line)
     policy.set_setup_code_fallback_break_glass(False)
     _enterprise_audit("enterprise.setup_code_fallback", {"state": "off"})

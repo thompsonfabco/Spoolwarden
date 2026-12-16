@@ -293,9 +293,10 @@ def _write(kind, subject, actor, data, kw, to=None):
         return None
     try:
         target = to or _sink
+        deliver = True
         if isinstance(target, StoreSink):
             from . import webhooks
-            webhooks.check_delivery(kind, subject)
+            deliver = webhooks.check_delivery(kind, subject)
         ev = target.write(kind, subject, actor, data, **kw)
     except Exception as e:  # noqa: BLE001
         from . import datastore_mode, safe_fs
@@ -311,7 +312,8 @@ def _write(kind, subject, actor, data, kw, to=None):
     if ev is not None:
         try:
             from . import webhooks
-            webhooks.enqueue(ev)
+            if deliver:
+                webhooks.enqueue(ev)
         except Exception as e:  # noqa: BLE001
             from . import datastore_mode
             if isinstance(e, datastore_mode.DatastoreRefused):

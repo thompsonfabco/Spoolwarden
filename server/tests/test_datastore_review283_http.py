@@ -48,6 +48,7 @@ def test_sign_in_and_network_controls_stay_on(lingering_files, monkeypatch):
         middleware._enterprise_info({}, enabled)
     with pytest.raises(StoreUnavailable):
         auth_gate._public_policy()
+    monkeypatch.setattr("spoolwarden.enterprise.is_enabled", lambda: True)
     hint = auth_gate._root_recovery_hint()
     assert "sudo spoolwarden datastore verify" in hint
     assert "sudo spoolwarden enterprise reset-password <username>" in hint

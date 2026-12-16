@@ -91,7 +91,7 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
                              help="rotate the HMAC key protecting per-transaction database security contexts (root)")
     add_yes(db_rk)
 
-    ent_bg = entsub.add_parser("break-glass", help="manage the Enterprise break-glass override (root)")
+    ent_bg = entsub.add_parser("break-glass", help="remove the ignored Enterprise break-glass file (root)")
     ent_bg.add_argument("--network-open", action="store_true", dest="network_open",
                         help="retired network override (refused, use clear-allowlist at the root terminal)")
     add_yes(ent_bg)
@@ -667,7 +667,7 @@ def _cmd_break_glass_clear(
 
     stop = confirm(
         "Remove the ignored Enterprise break-glass file?",
-        "clearing the break-glass override",
+        "removing the ignored break-glass file",
         yes=bool(getattr(args, "yes", False)),
     )
     if stop is not None:
@@ -677,7 +677,7 @@ def _cmd_break_glass_clear(
     try:
         cleared = bool(break_glass.clear(actor=who))
     except OSError as exc:
-        err_line(f"could not clear break-glass override: {exc}")
+        err_line(f"could not remove the break-glass file: {exc}")
         return 1
 
     output.emit({"ok": True, "cleared": cleared, "break_glass": False})
@@ -889,14 +889,13 @@ def dispatch(
         return output.USAGE
 
     if sub == "break-glass":
+        if args.break_glass_cmd == "clear":
+            return _cmd_break_glass_clear(args, confirm=confirm, err_line=err_line)
         if not recovery_applies():
-            # a base install: no break-glass file is written or removed, nothing is spooled
             err_line("Enterprise is off on this Hub, so there is no login to break glass on; nothing was changed")
             return 1
         if getattr(args, "network_open", False) and not args.break_glass_cmd:
             return _cmd_break_glass_network_open(args, confirm=confirm, err_line=err_line)
-        if args.break_glass_cmd == "clear":
-            return _cmd_break_glass_clear(args, confirm=confirm, err_line=err_line)
         return output.USAGE
 
     if sub == "audit":

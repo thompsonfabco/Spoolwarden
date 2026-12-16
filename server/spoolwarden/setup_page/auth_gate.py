@@ -35,6 +35,13 @@ def current_setup_code_grant() -> str:
 
 def _root_recovery_hint() -> str:
     """Keep the network refusal separate from the command the owner can run on the Hub."""
+    from .. import enterprise
+    try:
+        if not enterprise.auth_enabled():
+            return ""
+    except (OSError, ValueError, AttributeError):
+        # A settings error must not mask the original storage refusal.
+        return ""
     return (" Emergency access requires a root terminal on the Hub. "
             "At its keyboard or over SSH, run sudo spoolwarden datastore verify. "
             "Once the database is available, recover access with sudo spoolwarden enterprise reset-password <username> "

@@ -1,4 +1,4 @@
-"""Break-glass toggle overlay and setup-code fallback state (I4 / F-006)."""
+"""Legacy file cleanup and setup-code bootstrap policy."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,8 +7,7 @@ from typing import Any
 from ... import config
 from .schema_table import DEFAULTS
 
-# The toggles break-glass overlays off (store/break_glass.overlay_toggles): a policy save never stores them off from
-# on while it is active.
+# Policy saves still guard against persisting a legacy overlay.
 BREAK_GLASS_OVERLAY_KEYS = ("multiuser_login", "rbac")
 
 # The setup code is for bootstrap only. A legacy root switch cannot replace administrator sign-in.
@@ -22,8 +21,7 @@ def _apply_break_glass_toggles(toggles: dict[str, bool]) -> dict[str, bool]:
 
 
 def _outage_toggles() -> dict[str, bool]:
-    """The toggles while the store is unavailable under break-glass: the defaults with login and RBAC overlaid off,
-    and `mtls_enabled` from the last known network policy (store/network_lkg.py), never the default's off."""
+    """Use the last known network policy for mTLS. Legacy files cannot override sign-in."""
     from ..store import network_lkg
 
     base = dict(DEFAULTS["toggles"])
