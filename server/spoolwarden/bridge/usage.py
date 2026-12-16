@@ -543,6 +543,26 @@ def _pend_guard(serial: str):
         _pend_lock.release()
 
 
+def _append_line(fd: int, line: bytes) -> int:
+    """Append under the caller's file lock. Return the size before this record for marker accounting."""
+    before = os.fstat(fd).st_size
+    written = 0
+    try:
+        while written < len(line):
+            count = os.write(fd, line[written:])
+            if count <= 0:
+                raise OSError("no progress appending usage record")
+            written += count
+    except OSError:
+        # A partial line would swallow the next record. Never trim an unexpected concurrent append.
+        if written and os.fstat(fd).st_size == before + written:
+            os.ftruncate(fd, before)
+            os.fsync(fd)
+        raise
+    os.fsync(fd)
+    return before
+
+
 def _pend(serial: str, rec: dict) -> None:
     """Keep `rec` for usage.jsonl until a locked write can append it: one appended, fsynced line (it survives a restart,
     and nothing is read and rewritten, so a process that holds the lock cannot lose it). The month file is not touched
@@ -556,8 +576,7 @@ def _pend(serial: str, rec: dict) -> None:
         try:
             if new:
                 give_to_state_owner(f)
-            os.write(fd, _line(rec))
-            os.fsync(fd)
+            _append_line(fd, _line(rec))
         finally:
             os.close(fd)
 
@@ -669,9 +688,7 @@ def _old_form(serial: str, rec: dict) -> bool:
         try:
             if new:
                 give_to_state_owner(f)
-            before = os.fstat(fd).st_size
-            os.write(fd, line)
-            os.fsync(fd)
+            before = _append_line(fd, line)
         finally:
             os.close(fd)
         if before == 0 or (taken is not None and taken[0] == before):       # nothing was waiting to be taken in
