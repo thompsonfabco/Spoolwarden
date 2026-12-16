@@ -574,7 +574,7 @@ ATTRIBUTES = {
     "bio": {"BadZip", "BytesIO", "DAMAGED", "DIRTYPE", "Element", "REGTYPE", "RESTORE_ERRORS", "SqliteError",
             "StatResult", "SubElement", "TarError", "TarInfo", "ZIP_DEFLATED", "ZipInfo", "ask_hidden", "chmod_folder",
             # a zip restore keeps this Hub's audit spools (read and written back by descriptor) and says when it
-            # could not keep an active break-glass
+            # could not keep an active break-glass. audit_restore_guard excludes service drains during carry-over.
             "read_dir_files", "carry_dir_files", "break_glass_dropped", "audit_restore_guard",
             # Fixed Hub locks, archive member mapping, restored epoch rotation, and isolated dump sidecar check.
             "inventory_snapshot", "telemetry_snapshot", "inventory_epoch_member", "rotate_restored_inventory",
