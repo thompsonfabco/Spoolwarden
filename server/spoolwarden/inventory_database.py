@@ -91,7 +91,7 @@ def link_new_file(write, path):
 
 def create_empty(path: Path) -> None:
     """Write an empty v1 store at `path` (temp file, fsync, link). Never opens or replaces an existing file.
-    DatastoreRefused, before anything is written, when the database mode refuses the store (I01, GL:3, GL:7)."""
+    DatastoreRefused, before anything is written, when the database mode refuses the store (I01)."""
     path = Path(path)
     datastore_mode.guard_store("I01", path)
     for name in (path.name, *(path.name + suffix for suffix in SIDECARS)):

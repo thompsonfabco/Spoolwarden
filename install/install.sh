@@ -164,7 +164,7 @@ pf_check() {               # the preflight of plan 2.7 step 1 (after the program
     python3 -I "$MIGRATE_PREFLIGHT" check --etc "$SAVED_ETC" --state "$STATE_DIR" --opt "$OPT_DIR" --lib "$LIB_DIR" "$@" ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"}
 }
 migrate_phase() { printf '%s\n' "$1" > "$SELF_DIR/.phase"; }   # the last step the run started; read by the failure rule
-AUTHORITY_DIR=/etc/filament-kit-authority                  # the database mode record's folder (root-owned 0755)
+AUTHORITY_DIR=/etc/spoolwarden-authority                  # the database mode record's folder (root-owned 0755)
 TL_FD=""                                                   # the transition lock's descriptor once this run holds it
 # The transition lock: this run holds it while it replaces the program, without waiting. The updater
 # hands its own down (descriptor + variable); it is checked to be the lock file and taken again on that same open file.
@@ -643,7 +643,7 @@ install_program
 # The database mode record first, before the first guarded write below (library adopt, firstrun,
 # the restore and the update's steps); a refusal stops the run with its reason.
 install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden     # first: a refusal below names its commands
-"$VENV/bin/filament-kit" datastore establish {TL_FD}>&- || die "the database mode record is not in place (the reason and the command that clears it are above); the new program is installed, nothing else was changed"
+"$VENV/bin/spoolwarden" datastore establish {TL_FD}>&- || die "the database mode record is not in place (the reason and the command that clears it are above); the new program is installed, nothing else was changed"
 if [ -n "$LEGACY_LIB" ]; then
     runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB" {TL_FD}>&- || echo "warning: could not keep the earlier library (the reason is above); run: sudo spoolwarden library update"
     rm -rf "$LEGACY_LIB"

@@ -16,7 +16,7 @@ RemainAfterExit=yes
 # only want this unit, so a timed-out check does not block the boot either.
 TimeoutStartSec=90
 # Always exits 0: on an error of its own it leaves the record as it is and logs.
-ExecStart=/opt/filament-kit/venv/bin/filament-kit datastore check-start
+ExecStart=/opt/filament-kit/venv/bin/spoolwarden datastore check-start
 NoNewPrivileges=yes
 PrivateTmp=yes
 

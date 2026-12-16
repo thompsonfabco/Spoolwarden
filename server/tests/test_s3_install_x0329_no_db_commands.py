@@ -20,11 +20,9 @@ def _parses(words: list[str]) -> bool:
 
 def test_x0329_the_commands_that_work_without_the_database_exist(capsys):
     text = (DOCS / "enterprise.md").read_text(encoding="utf-8")
-    line = next(ln for ln in text.splitlines() if ln.startswith("- **Works without the database:**"))
-    unknown = []
-    for cmd in re.findall(r"`([^`]+)`", line):
-        words = [w.split("|")[0] for w in re.sub(r"\[[^\]]*\]", "", cmd).split() if w != "..."]
-        if not (_parses(words) or _parses(["enterprise", *words])):
-            unknown.append(cmd)
+    paragraph = next(part for part in text.split("\n\n") if "Both commands work without PostgreSQL." in part)
+    commands = re.findall(r"`sudo spoolwarden ([^`]+)`", paragraph)
+    assert commands == ["enterprise break-glass clear", "enterprise setup-code-fallback off"]
+    for command in commands:
+        assert _parses(command.split()), command
     capsys.readouterr()
-    assert unknown == []

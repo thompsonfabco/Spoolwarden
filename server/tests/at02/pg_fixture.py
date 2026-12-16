@@ -16,7 +16,7 @@ from spoolwarden.enterprise.store import conninfo, restore as pg_restore
 
 
 def load_rig():
-    """Load the reviewed revision 5 helper supplied alongside the test export."""
+    """Load the PostgreSQL helper supplied alongside the test export."""
     if os.name != "posix" or os.geteuid() == 0:
         pytest.fail("Run the PostgreSQL rig as the non-root Linux testbox user")
     directory = Path(os.environ["AT02_RIG_DIR"]).resolve(strict=True)
@@ -64,8 +64,8 @@ def checked_xml(root):
 
 
 def pin_etc(root, patch, directory="etc"):
-    for name in ("SPOOLWARDEN_ETC", "FK_ETC"):
-        patch.setenv(name, str(root / directory))
+    for prefix in ("SPOOLWARDEN_", "FK_"):
+        patch.setenv(prefix + "ETC", str(root / directory))
     xml = checked_xml(root)
     assert xml == root / directory / "enterprise" / "database.xml"
     return xml

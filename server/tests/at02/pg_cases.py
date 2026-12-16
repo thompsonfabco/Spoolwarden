@@ -1,4 +1,4 @@
-"""Linux PostgreSQL acceptance cases. Run explicitly in a single worker with revision 5 of the rig."""
+"""Linux PostgreSQL acceptance cases. Run explicitly in a single worker with the PostgreSQL rig."""
 from __future__ import annotations
 
 import json
@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from pg_fixture import authority, bind, isolated_pg_paths, load_rig, point_at, second_cluster, unavailable_pg  # noqa: F401
+from .pg_fixture import authority, bind, isolated_pg_paths, load_rig, point_at, second_cluster, unavailable_pg  # noqa: F401
 from spoolwarden import datastore_mode as dm
 from spoolwarden.enterprise.store import conninfo, datastore_epoch, datastore_identity
 from spoolwarden.enterprise.store.restore import pg_dump_restore
@@ -22,7 +22,7 @@ def copies(tmp_path_factory):
     rig = load_rig()
     stage = tmp_path_factory.mktemp("at02-pg") / "rig"
     owner = uuid4().hex
-    # Reuse the exact recreation, promotion and teardown protocol from the reviewed rig.
+    # Reuse the exact recreation, promotion and teardown protocol from the PostgreSQL rig.
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("SW_RIG_OWNER", owner)
         results = rig.run_all(stage, keep=True)["results"]
@@ -60,8 +60,8 @@ def _standby_rows(rig, psql, port):
     ("AT02-4b", "identity_mismatch"),
     ("AT02-4c", "stale_dataset"),
     ("AT02-4d", "stale_dataset"),
-    # Plan deviation: T04 owns the transition to RECOVERY_REQUIRED and subsequent re-binding.
-    pytest.param("AT02-4f", "stale_dataset", id="AT02-4f-bound-stale_dataset-ENTERPRISE_PG-T04-deviation"),
+    # The transition to RECOVERY_REQUIRED and subsequent re-binding are deferred.
+    pytest.param("AT02-4f", "stale_dataset", id="AT02-4f-bound-stale_dataset-ENTERPRISE_PG-transition-deferred"),
 ])
 def test_wrong_database_before_write(copies, case, reason, tmp_path, monkeypatch):
     rig, results = copies
@@ -170,7 +170,7 @@ def test_at02_4f_stale_store_readiness(pg_db, pg_role_conn, tmp_path, monkeypatc
 
 
 def test_at02_4f_revalidate(copies, tmp_path, monkeypatch):
-    """AT02-4f(b): fresh root detects cutover_row. Plan deviation: re-binding remains unproved until T04."""
+    """AT02-4f(b): fresh root detects cutover_row. Re-binding is deferred."""
     rig, results = copies
     target = results["AT02-4f"]
     psql = rig._find_pg_binary("psql")

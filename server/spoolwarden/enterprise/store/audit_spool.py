@@ -188,7 +188,54 @@ def _verify_drain(cursor: Any, directory: Path) -> VerifiedTarget:
     return target
 
 
+def _service_spool_dir(path: Path, *, create: bool) -> None:
+    """Only provisioning may make the service parent. Checks and sign-in inspect it without writing."""
+    state = guard_spool_buffer("E10", path)
+    try:
+        if safe_fs.supported():
+            with contextlib.ExitStack() as stack:
+                parent = safe_fs.open_dir_of(path.parent)
+                stack.callback(os.close, parent)
+                if create:
+                    safe_fs.mkdir_at(parent, path.name, DIR_MODE)
+                try:
+                    directory = safe_fs.open_dir_of(path)
+                except FileNotFoundError:
+                    if create:
+                        raise
+                    return  # the service can make the leaf on its first append
+                stack.callback(os.close, directory)
+                if create:
+                    fd = safe_fs.reopen_dir(directory, path)
+                    stack.callback(os.close, fd)
+                    os.fchmod(fd, DIR_MODE)
+        else:
+            for folder in (path.parent.parent, path.parent, path):
+                info = safe_fs.lstat(folder)
+                if info is None and folder == path:
+                    break
+                if (info is None or not stat.S_ISDIR(info.st_mode)
+                        or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise NotADirectoryError(folder)
+            if create:
+                path.mkdir(mode=DIR_MODE, exist_ok=True)
+                os.chmod(path, DIR_MODE)
+    except OSError as exc:
+        raise dm.DatastoreRefused(
+            "recovery_required", "E10", mode=state.mode,
+            action="Check the service audit spool folder and run `sudo spoolwarden modules apply`.",
+        ) from exc
+
+
+def check_service_spool_parent() -> None:
+    """Report a missing or unsafe service parent during a database outage."""
+    _service_spool_dir(spool_dir("service"), create=False)
+
+
 def _ensure_spool_dir(path: Path) -> None:
+    if path == spool_dir("service"):
+        _service_spool_dir(path, create=True)
+        return
     guard_spool_buffer("E10", path)
     if safe_fs.is_link(path):
         raise OSError(errno.ELOOP, f"{path} is a symbolic link")

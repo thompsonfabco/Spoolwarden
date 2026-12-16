@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Remove Spoolwarden, its inventory and its station (and a Spoolman the kit installed before 0.8). Run as root: sudo ./uninstall.sh
-# Keeps settings (/etc/filament-kit), data (/var/lib/filament-kit, /var/lib/spoolman),
-# any local Enterprise PostgreSQL cluster (`spoolwarden`) and backups (/var/backups/filament-kit) unless --purge.
+# Unless --purge is set, keep settings, inventory data, the local Enterprise PostgreSQL cluster and backups.
 set -euo pipefail
 
 # ---- Configuration ----
@@ -58,7 +57,7 @@ if [ -x "$FK_VENV/bin/filament-kit" ]; then
 fi
 if [ -z "$UNITS" ]; then
     UNITS="filament-kit-setup.socket filament-kit-setup@.service filament-kit-setup-job@.service filament-kit-setup-apply.service filament-kit-web.service filament-kit-station.service filament-kit-station-pair.path filament-kit-station-pair.service filament-kit-station-ota.path filament-kit-station-ota.service filament-kit-build.path filament-kit-build.service filament-kit-library.timer filament-kit-library.service filament-kit-backup.timer filament-kit-backup.service filament-kit-update.timer filament-kit-update.service filament-kit-egress.timer filament-kit-egress.service filament-kit-db-maint.timer filament-kit-db-maint.service filament-kit-ldap-sync.timer filament-kit-ldap-sync.service filament-kit.service spoolman.service"
-    UNITS="$UNITS filament-kit-moonraker-inventory.service filament-kit-inventory.service filament-kit-datastore-check.service"
+    UNITS="$UNITS filament-kit-moonraker-inventory.service filament-kit-inventory.service spoolwarden-datastore-check.service"
 fi
 for u in $UNITS; do
     if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then
@@ -242,7 +241,7 @@ fi
 
 if [ "$PURGE" -eq 1 ]; then
     rm -rf /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web /var/lib/filament-kit-station /var/backups/filament-kit
-    rm -rf "${AUTHORITY_DIR:-/etc/filament-kit-authority}"   # the database mode record and its locks
+    rm -rf "${AUTHORITY_DIR:-/etc/spoolwarden-authority}"   # the database mode record and its locks
     # BEGIN enterprise-db purge
     # Local Enterprise PostgreSQL cluster: drop ONLY clusters with the .fk-installed marker and remove ONLY the
     # packages recorded in that marker as installed by Spoolwarden (design §15.3).
@@ -274,7 +273,7 @@ if [ "$PURGE" -eq 1 ]; then
     if getent group spoolwarden-db >/dev/null 2>&1; then
         groupdel spoolwarden-db || true
     fi
-    for d in "${SYSTEMD_DIR:-/etc/systemd/system}"/filament-kit*.service.d "${SYSTEMD_DIR:-/etc/systemd/system}"/postgresql@*-spoolwarden.service.d; do
+    for d in "${SYSTEMD_DIR:-/etc/systemd/system}"/filament-kit*.service.d "${SYSTEMD_DIR:-/etc/systemd/system}"/spoolwarden-datastore-check.service.d "${SYSTEMD_DIR:-/etc/systemd/system}"/postgresql@*-spoolwarden.service.d; do
         [ -e "$d" ] || continue
         rm -rf "$d"
     done

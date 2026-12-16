@@ -1119,15 +1119,20 @@ def migrate_and_import_events(
             conn.commit()
         imported = event_import.import_from_files(conn, events_dir=events_dir)
     if run_self_check:
-        from . import get as get_store
-        st = get_store("helper")
-        try:
-            health = st.health()
-            if isinstance(health, dict) and not health.get("connected"):
-                raise ClusterError(str(health.get("error") or "Enterprise database self-check failed"))
-        finally:
-            st.close()
+        check_helper_health()
     return version, imported
+
+
+def check_helper_health() -> None:
+    """Open the guarded helper pool and verify the migrated database before starting writers."""
+    from . import get as get_store
+    st = get_store("helper")
+    try:
+        health = st.health()
+        if isinstance(health, dict) and not health.get("connected"):
+            raise ClusterError(str(health.get("error") or "Enterprise database self-check failed"))
+    finally:
+        st.close()
 
 
 def carry_events_to_files(

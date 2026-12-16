@@ -1,4 +1,4 @@
-"""Test harness only (DB-01-T02 plan 4.9): point `spoolwarden.datastore_mode.record_path()` at the temporary HOME
+"""Test harness only: point `spoolwarden.datastore_mode.record_path()` at the temporary HOME
 record of the parent test, in a child Python process.
 
 The product has no override for the record's path; this module is loaded only by the test-only `sitecustomize.py`

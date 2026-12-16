@@ -1,4 +1,4 @@
-"""Test harness only (DB-01-T02 plan 4.9): Python runs this at start-up in a child process whose PYTHONPATH holds
+"""Test harness only: Python runs this at start-up in a child process whose PYTHONPATH holds
 this folder (the conftest puts it there). It installs the record hook, then runs the environment's own
 sitecustomize, if there is one, so nothing that one does is lost."""
 import os

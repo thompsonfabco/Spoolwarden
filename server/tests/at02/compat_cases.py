@@ -1,6 +1,6 @@
 """Paired store workload for the reference export and current AT02 build.
 
-The release-wide suite result is a separate gate. Matching this workload alone cannot certify AT02-10.
+The release-wide suite result is a separate gate. Matching this workload alone cannot certify release-wide compatibility.
 """
 from __future__ import annotations
 

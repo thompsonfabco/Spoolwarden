@@ -18,7 +18,7 @@ def settings(tmp_path, monkeypatch):
     for name in ("etc", "state", "opt"):
         folder = tmp_path / name
         folder.mkdir()
-        monkeypatch.setenv(f"FK_{name.upper()}", str(folder))
+        monkeypatch.setenv(f"SPOOLWARDEN_{name.upper()}", str(folder))
     config.save({"modules": {n: True for n in modules.MODES["server"]}, "server_name": "Workshop"})
     return config.load()
 

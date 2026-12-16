@@ -69,7 +69,7 @@ class SettingsResult:
 
 def create(path: Path) -> None:
     """Write the meta file with the built-in field definitions (temp file, fsync, link). FileExistsError when it exists.
-    DatastoreRefused, before anything is written, when the database mode refuses the store (I02, GL:16, GL:20, GL:23)."""
+    DatastoreRefused, before anything is written, when the database mode refuses the store (I02)."""
     path = Path(path)
     datastore_mode.guard_store("I02", path)
     if path.exists():
@@ -94,7 +94,7 @@ def create(path: Path) -> None:
 
 def open_meta(path: Path = PATH, *, write: bool = False) -> sqlite3.Connection:
     """Open the meta file and check its format. ValueError on a file that is not one. Autocommit: see `_tx`.
-    DatastoreRefused, before the open, when the database mode refuses the store (I02, GL:21): reads and writes."""
+    DatastoreRefused, before the open, when the database mode refuses the store (I02): reads and writes."""
     datastore_mode.guard_store("I02", path)
     uri = Path(path).resolve().as_uri() + ("?mode=rw" if write else "?mode=ro")
     db = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)

@@ -73,7 +73,7 @@ ACTIONS = {                                # reason code -> the one action that 
     "cutover_row": "this installation was moved to PostgreSQL and its record was lost: `sudo spoolwarden datastore "
                    "verify` shows the facts; revalidate refuses while the row exists",
     "migrating": "finish the migration with its resume command, or run "
-                 "`sudo systemctl restart filament-kit-datastore-check`",
+                 "`sudo systemctl restart spoolwarden-datastore-check`",
     "recovery_required": "`sudo spoolwarden datastore verify` shows the facts; when they are right, "
                          "`sudo spoolwarden datastore revalidate`",
     "cutover_unreadable": "check the database roles and the cutover table, then run "
@@ -93,7 +93,7 @@ RECORD_ACTIONS = {                         # a RECOVERY_REQUIRED record's reason
 }
 
 # ---- the record ----
-AUTHORITY_DIR = Path("/etc/filament-kit-authority")    # root-owned 0755, outside every restore root; no override
+AUTHORITY_DIR = Path("/etc/spoolwarden-authority")    # root-owned 0755, outside every restore root; no override
 RECORD_NAME = "datastore-mode.xml"         # the record's file name in AUTHORITY_DIR
 TRANSITION_LOCK_NAME = "transition.lock"   # the mode-transition lock's file name (root-only, 0600)
 RECORD_LOCK_NAME = "record.lock"           # the innermost record lock's file name (root-only, 0600)
@@ -479,8 +479,9 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
         raise DatastoreRefused("recovery_required", f"{where} (a PostgreSQL store, but the record says {state.mode})",
                                mode=state.mode, action=HOME_PG_ACTION)
     if files and absolute is not None:
+        from . import safe_fs
         # A seal beside either the configured name or its symlink target closes the store.
-        for source in dict.fromkeys((absolute, Path(os.path.realpath(path)))):
+        for source in dict.fromkeys((absolute, safe_fs.seal_target(path))):
             if is_sealed(source):
                 raise DatastoreRefused("sealed_source", f"{where} (sealed: {read_seal(source) or 'no cutover id'})",
                                        mode=state.mode)
@@ -1301,7 +1302,7 @@ def verify(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]]
             lines.append(f"fix: {RECORD_ACTIONS.get(why) or ACTIONS.get(why, ACTIONS['recovery_required'])}")
         return False, lines
     if want != cur.mode:
-        lines.append("fix: sudo spoolwarden modules apply (or restart filament-kit-datastore-check)")
+        lines.append("fix: sudo spoolwarden modules apply (or restart spoolwarden-datastore-check)")
         ok = False
     return ok, lines
 

@@ -1108,7 +1108,7 @@ def test_f107_the_backup_unit_is_read_only_but_for_what_it_writes():
     assert d["ProtectSystem"] == "strict" and d["ProtectHome"] == "yes"
     paths = d["ReadWritePaths"].split()
     assert paths == ["/var/backups/filament-kit", "-/var/lib/filament-kit", "-/var/lib/spoolwarden-inventory",
-                     "-/etc/filament-kit/enterprise/audit-spool", "-/etc/filament-kit-authority"]
+                     "-/etc/filament-kit/enterprise/audit-spool", "-/etc/spoolwarden-authority"]
     assert not any(p.lstrip("-").startswith("/var/lib/filament-kit/") for p in paths)   # never below the state folder
     assert d["PrivateTmp"] == "yes" and d["NoNewPrivileges"] == "yes"
 
@@ -1977,7 +1977,7 @@ AREA_WRAPPERS = {   # package functions a scope module may call that touch the f
     ("inventory", "seed"): "the demo's sample, written only by demo.start(), which refuses first (MOUNTABLE False)",
     ("printers", "seed_usage"): "the demo's sample, written only by demo.start(), which refuses first (MOUNTABLE False)",
     ("datastore_mode", "read_mode"): "reads only: stat and read of root's own mode record at a fixed root-owned path "
-                                     "(DB-01-T02 4.2); the event selector writes nothing through it",
+                                     "(4.2); the event selector writes nothing through it",
 }
 OWN_OBJECTS = {"safe_fs", "nofollow"}
 

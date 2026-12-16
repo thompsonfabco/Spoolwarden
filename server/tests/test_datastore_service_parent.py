@@ -7,7 +7,9 @@ import pytest
 
 from spoolwarden import datastore_mode as dm, perms
 from spoolwarden.apply import executor
-from spoolwarden.enterprise.store import audit_spool, cluster
+from spoolwarden.enterprise import store
+from spoolwarden.enterprise.store import audit_spool, cluster, health
+from spoolwarden.enterprise.store.errors import StoreUnavailable
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="Linux service permissions")  # Service installs only.
 
@@ -82,3 +84,65 @@ def test_symlink_parent_refused(parent, tmp_path):
 def test_dry_run_does_not_create_parent(parent):
     executor._enterprise_db(SimpleNamespace(dry=True), "on")
     assert not parent.exists()
+
+
+@pytest.mark.parametrize("mode", [dm.HOME, dm.LEGACY_SPLIT, dm.ENTERPRISE_PG])
+def test_service_never_provisions_its_parent(parent, monkeypatch, mode):
+    monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(mode))
+    with pytest.raises(dm.DatastoreRefused) as refused:
+        audit_spool.spool_event(kind="hub.started", severity="info", subject={}, actor={}, source="service")
+    assert refused.value.reason == "recovery_required"
+    assert not list(parent.parent.iterdir())
+
+
+def test_outage_with_missing_service_parent_reaches_checks_and_api(parent, monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from spoolwarden.api import middleware, routes_enterprise
+    from spoolwarden.enterprise.store.health import probes
+
+    def down(process):
+        raise StoreUnavailable(reason="unreachable")
+
+    monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(dm.ENTERPRISE_PG))
+    monkeypatch.setattr(store, "get", down)
+    monkeypatch.setattr(probes, "_read_database_xml", lambda: {"mode": "remote", "server": {}})
+    monkeypatch.setattr(probes, "_restore_pending_file_step", lambda: None)
+    monkeypatch.setattr(probes, "_last_drill_safe", lambda: None)
+    monkeypatch.setattr(probes, "_UNREACHABLE_SINCE", None)
+    monkeypatch.setattr(routes_enterprise, "_auth_on", lambda request: True)
+
+    row = health.status_row()
+    assert row["state"] == "fail" and "recovery_required" in row["text"]
+    assert "modules apply" in row["fix"]
+    route = Route("/api/auth/login", middleware._handle(routes_enterprise.auth_login), methods=["POST"])
+    with TestClient(Starlette(routes=[route])) as client:
+        for _ in range(2):
+            reply = client.post("/api/auth/login", json={})
+            assert reply.status_code == 503
+            assert reply.json()["error"] == dm.REFUSAL_CODE
+            assert reply.json()["reason"] == "recovery_required"
+            assert reply.json()["action"] == row["fix"]
+            assert str(parent) not in reply.text
+    assert not list(parent.parent.iterdir())
+
+
+@pytest.mark.parametrize("link", ["parent", "spool"])
+def test_service_refuses_links_without_changing_target(parent, monkeypatch, tmp_path, link):
+    monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(dm.ENTERPRISE_PG))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o750)
+    if link == "spool":
+        parent.mkdir()
+        audit_spool.spool_dir("service").symlink_to(outside, target_is_directory=True)
+    else:
+        parent.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(dm.DatastoreRefused):
+        audit_spool.spool_event(kind="hub.started", severity="info", subject={}, actor={}, source="service")
+    with pytest.raises(dm.DatastoreRefused):
+        audit_spool.check_service_spool_parent()
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o750
+    assert not list(outside.iterdir())

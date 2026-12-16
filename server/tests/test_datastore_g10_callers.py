@@ -63,7 +63,9 @@ def test_history_totals_never_show_false_zero_on_refusal(step, monkeypatch, refu
 @pytest.mark.parametrize("partial", [[], [31, 32]])
 def test_hub_intake_refusal_keeps_recovery_and_saved_ids(partial, refused, monkeypatch):
     monkeypatch.setattr(config, "load", lambda: {})
-    kit = slots.KitApi("http://hub.invalid")
+    tools = mcp_tools.Tools(Mock(), kit_writes=True)
+    kit = tools.kit()
+    kit.base = "http://hub.invalid"
     monkeypatch.setattr(kit, "_token", lambda: "fixture")
     fields = dm.refusal_fields(refused)
     payload = {"error": fields.pop("code"), **fields, "detail": "/private/history"}
@@ -72,7 +74,6 @@ def test_hub_intake_refusal_keeps_recovery_and_saved_ids(partial, refused, monke
     failure = urllib.error.HTTPError("http://hub.invalid", 503, "Unavailable", {}, io.BytesIO(json.dumps(payload).encode()))
     request = Mock(side_effect=failure)
     monkeypatch.setattr(slots, "_http_json", request)
-    tools = mcp_tools.Tools(Mock(), kit_api=kit, kit_writes=True)
     monkeypatch.setattr(tools, "_through_hub", lambda: True)
     with pytest.raises(slots.SlotError) as caught:
         tools.add_spools([{"name": "PETG"}], dry_run=False, via_hub=True)
@@ -133,7 +134,8 @@ def phone(monkeypatch, refused):
     web = IntakeApp.__new__(IntakeApp)
     web._lan = web._origin_ok = lambda request: True
     web._public_policy = lambda: None
-    web._kit = slots.KitApi("http://hub.invalid")
+    web._kit = None
+    web.kit.base = "http://hub.invalid"
     monkeypatch.setattr(web.kit, "_token", lambda: "fixture")
     payload = {**dm.refusal_fields(refused), "error": dm.REFUSAL_CODE, "message": "/private/history",
                "partial_spool_ids": [81]}
@@ -215,8 +217,8 @@ def test_setup_state_keeps_unaffected_sections_available(monkeypatch, refused, s
     from spoolwarden import cli, modules
     from test_setup_page import Helper, client, make
 
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_SETUP_RUN", str(tmp_path / "run"))
     cfg = config.load()
     modules.native_settings(cfg)
     cfg["modules"] = {n: n in modules.MODES["server"] for n in modules.MODULES}

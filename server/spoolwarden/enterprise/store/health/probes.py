@@ -322,6 +322,12 @@ def _collect_health_snapshot() -> dict[str, Any]:
         connected = False
         unreachable_since = _note_unreachable()
 
+    if unreachable_since is not None:
+        try:
+            audit_spool.check_service_spool_parent()
+        except datastore_mode.DatastoreRefused as exc:
+            store_refusal = datastore_mode.refusal_fields(exc)
+
     if disk_percent is None and mode == "local":
         disk_percent = _measure_disk_percent(mode)
 

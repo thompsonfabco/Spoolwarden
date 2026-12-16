@@ -1,4 +1,4 @@
-"""DB-01-T02 plan 4.9: the test harness's temporary HOME record, in this process and in child processes."""
+"""The test harness's temporary HOME record, in this process and in child processes."""
 from __future__ import annotations
 
 import os
@@ -71,7 +71,7 @@ def test_the_mark_opts_out():
 @pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME whatever the record says (fixed in code)")
 @pytest.mark.datastore_legacy_split
 def test_an_enterprise_test_reads_a_legacy_split_record():
-    """D81: the conftest gives a test with the datastore_legacy_split mark a LEGACY_SPLIT record (both stores
+    """The conftest gives a test with the datastore_legacy_split mark a LEGACY_SPLIT record (both stores
     allowed, as today), in this process and in a child."""
     assert dm.read_mode().mode == dm.LEGACY_SPLIT
     assert dm.storage_backend_allowed(dm.read_mode().mode, "postgresql")

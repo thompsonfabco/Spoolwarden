@@ -146,9 +146,9 @@ _HINTS = {
     "apt_lean": f"check the network and run `sudo apt-get update`, then {_AGAIN}",
     "user": f"see the useradd message above, then {_AGAIN}",
     "datastore_record": "a leftover record: `sudo spoolwarden datastore verify`, then `sudo spoolwarden datastore "
-                        f"clear`; a write failure: check /etc/filament-kit-authority is writable, then {_AGAIN}",
+                        f"clear`; a write failure: check /etc/spoolwarden-authority is writable, then {_AGAIN}",
     "datastore_check_enable": f"see: systemctl status {hostlayout.DATASTORE_CHECK_UNIT}, then {_AGAIN}",
-    "datastore_recompute": "`sudo spoolwarden datastore verify` shows the facts; check /etc/filament-kit-authority "
+    "datastore_recompute": "`sudo spoolwarden datastore verify` shows the facts; check /etc/spoolwarden-authority "
                            f"is writable, then {_AGAIN}",
     "native_init": f"check /var/lib/spoolwarden-inventory is writable and its disk is not full, then {_AGAIN}",
     "native_meta_init": f"check /var/lib/spoolwarden-inventory is writable and its disk is not full, then {_AGAIN}",

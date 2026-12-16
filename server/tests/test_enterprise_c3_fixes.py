@@ -276,7 +276,7 @@ def test_rh003_rh017_break_glass_hub_routes_preserve_lockout_and_overview_refuse
     enterprise_env, monkeypatch
 ):
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    _multiuser(multiuser_login=False)  # D125: test lockout with an explicit code-based policy.
+    _multiuser(multiuser_login=False)  # test lockout with an explicit code-based policy.
     break_glass.set_login_off(reason="administrators locked out", actor="pytest")
 
     _, client = _make_page_and_client()
@@ -457,7 +457,7 @@ def test_rh009_setup_css_503_on_store_unavailable_and_proxy_cache_invalidated_on
     assert client.get("/setup").status_code == 503
 
     break_glass.set_login_off(reason="pg down", actor="pytest")
-    assert client.get("/setup").status_code == 503  # D125: no HTTP outage exception.
+    assert client.get("/setup").status_code == 503  # no HTTP outage exception.
 
     break_glass.clear(actor="pytest")
     assert client.get("/setup").status_code == 503
@@ -571,7 +571,7 @@ def test_ri001_federated_and_client_admin_overview_and_sealed_code_not_burned(en
 def test_ri002_state_and_users_wrong_code_propagate_403_and_429(enterprise_env, mode):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     if mode == "break_glass":
-        _multiuser(multiuser_login=False)  # D125: exercise code lockout with a lingering file.
+        _multiuser(multiuser_login=False)  # exercise code lockout with a lingering file.
         break_glass.set_login_off(reason="locked out", actor="pytest")
     else:
         pol = policy.load_policy()

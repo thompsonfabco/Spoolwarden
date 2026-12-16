@@ -18,7 +18,7 @@ STATION_USER = "filament-kit-station"        # the station's user and group
 INVENTORY_USER = "spoolwarden-inventory"     # the inventory services' user and group
 
 # ---- systemd units (file names under install/systemd/) ----
-UNIT_PREFIX = "filament-kit"                     # every unit the Hub ships starts with this (updates.py unit scan)
+UNIT_PREFIX = "filament-kit"                     # legacy Hub unit prefix for rollback; the database check has its own name
 HUB_UNIT = "filament-kit.service"                # the Hub
 WEB_UNIT = "filament-kit-web.service"            # the web unit
 STATION_UNIT = "filament-kit-station.service"    # the Weigh Station
@@ -44,7 +44,7 @@ LIBRARY_TIMER = "filament-kit-library.timer"     # starts the library unit
 UPDATE_UNIT = "filament-kit-update.service"      # scheduled update
 UPDATE_TIMER = "filament-kit-update.timer"       # starts the update unit
 SETUP_SOCKET_UNIT = "filament-kit-setup.socket"  # the setup helper's socket
-DATASTORE_CHECK_UNIT = "filament-kit-datastore-check.service"   # root oneshot before the writers
+DATASTORE_CHECK_UNIT = "spoolwarden-datastore-check.service"   # root oneshot before the writers
 SETUP_TEMPLATE_UNIT = "filament-kit-setup@.service"          # the setup helper, one instance per connection
 SETUP_JOB_TEMPLATE_UNIT = "filament-kit-setup-job@.service"  # a setup job, one instance per job name
 UNIT_FILES = (                                   # every unit file the install ships, in install/systemd/

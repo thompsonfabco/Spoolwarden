@@ -1047,7 +1047,7 @@ def _wal_alone(path: Path, beside: bool = True) -> bool:
 def _flatten(db, scratch: Path, into: Path) -> None:
     """Write what `db` reads (the -wal included) as one self-contained rollback-journal file `into` (new, mode 0600),
     so a -wal put beside the pin later is never read."""
-    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, into)     # GL:306: before the scratch copy and the flattened file
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, into)  # before the scratch copy and the flattened file
     flat = scratch / "flat.db"
     datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, flat)
     with closing(sqlite3.connect(flat)) as out:
@@ -1106,7 +1106,7 @@ def check_file(path: Path, into: Path | None = None) -> str:
 
 
 def _capture_file(path: Path) -> Snapshot:
-    datastore_mode.guard_store("I12", path)     # GL:35: before the read folder and the copy
+    datastore_mode.guard_store("I12", path)  # before the read folder and the copy
     pinned = Path(path).name == PENDING_FILE  # the pin lies where the Hub user can write: its neighbours are ignored
     folder = Path(_scratch_root()) / (SCRATCH_PREFIX + secrets.token_hex(6))
     folder.mkdir(mode=0o700)
@@ -1233,8 +1233,8 @@ def _service_ids() -> tuple[int, int]:
 def prepare_native_folder() -> None:
     """Make the service user and its data folder (the user's, mode 0700) before the admission lock is taken in it: a
     lock made while the folder is absent or root's is root's, and the service could not take it (F-06). Idempotent."""
-    datastore_mode.guard_store("I01", native_db())     # GL:4
-    datastore_mode.guard_store("I02", meta_path())     # GL:17
+    datastore_mode.guard_store("I01", native_db())
+    datastore_mode.guard_store("I02", meta_path())
     apply.execute([apply.Action("user", USER)])
     folder = native_db().parent
     if folder.is_symlink():
@@ -1264,7 +1264,7 @@ def build(snapshot: Snapshot, folder: Path, *, own: bool = False) -> Staged:
     """Build and verify the store and the meta file of `snapshot` in the existing folder `folder`; the report says
     what was found. `own` gives both files to the inventory service user (root, staging for a cutover)."""
     rows = {"vendors": snapshot.vendors, "filaments": snapshot.filaments, "spools": snapshot.spools}
-    datastore_mode.guard_store("I14", folder)     # GL:41: before the store and the meta file are made in the staging folder
+    datastore_mode.guard_store("I14", folder)  # before the store and the meta file are made in the staging folder
     store, meta = folder / "inventory.db", folder / META_NAME
     with closing(sqlite3.connect(store)) as db:
         import_inventory(db, **rows)
@@ -1296,11 +1296,11 @@ def stage(snapshot: Snapshot) -> Staged:
     """Build and verify store and meta file in `<native parent's parent>/.native-import-<token>/` on the target's
     filesystem. Links nothing to the target; the folder stays until the cutover renames the files out of it."""
     target = native_db()
-    datastore_mode.guard_store("I01", target)     # GL:5
-    datastore_mode.guard_store("I02", meta_path())     # GL:18
+    datastore_mode.guard_store("I01", target)
+    datastore_mode.guard_store("I02", meta_path())
     parent = target.parent
     folder = parent.parent / (STAGE_PREFIX + secrets.token_hex(8))
-    datastore_mode.guard_store("I14", folder)     # GL:38: before the folder is made
+    datastore_mode.guard_store("I14", folder)  # before the folder is made
     if parent.is_symlink():
         raise MigrationError("The native data directory is a symbolic link.")
     parent.mkdir(mode=0o700, exist_ok=True)
@@ -1362,8 +1362,8 @@ def leases(cfg: dict | None = None):
 
 def _guard_staging_report(folder: Path) -> None:
     """A recursive removal touches both the staging folder and its independently sealed pending report."""
-    datastore_mode.guard_store("I14", folder)     # GL:39
-    datastore_mode.guard_store("I15", folder / PENDING_REPORT)     # GL:43
+    datastore_mode.guard_store("I14", folder)
+    datastore_mode.guard_store("I15", folder / PENDING_REPORT)
 
 
 def cleanup_at_start(cfg: dict) -> list[str]:
@@ -1510,11 +1510,11 @@ def cutover(staged: Staged, raw: dict, candidate: dict, *, units: list[str], pol
     save it reverts (old config, new files aside, the managed Spoolman enabled and started again unless
     `reenable_source` is False) and raises MigrationError; after it, it never reverts."""
     target = native_db()
-    datastore_mode.guard_store("I01", target)     # GL:6
-    datastore_mode.guard_store("I02", meta_path())     # GL:19
-    datastore_mode.guard_store("I14", staged.folder)     # GL:40
-    datastore_mode.guard_store("I15", staged.folder / PENDING_REPORT)     # GL:42
-    datastore_mode.guard_store("I16", report_path())     # GL:44
+    datastore_mode.guard_store("I01", target)
+    datastore_mode.guard_store("I02", meta_path())
+    datastore_mode.guard_store("I14", staged.folder)
+    datastore_mode.guard_store("I15", staged.folder / PENDING_REPORT)
+    datastore_mode.guard_store("I16", report_path())
     managed = staged.report.kind == "managed"
     step("Installing the native service")
     actions = [apply.Action("user", USER), apply.Action("install_unit", NATIVE_UNIT)]
@@ -1650,7 +1650,7 @@ def inventory_file_path() -> Path:
 
 
 def _write_report(report: ImportReport) -> None:
-    datastore_mode.guard_store("I16", report_path())     # GL:45
+    datastore_mode.guard_store("I16", report_path())
     bio.write_file(report_path(), report.to_xml(), 0o644, owner_root=True)
 
 
@@ -1727,8 +1727,8 @@ def follow_queue_path() -> Path:
 def queue_follow(pid: str, change: str) -> None:
     """Add one change (`add` or `remove`, and the printer's id: never an address) to the queue the follow job drains
     (root 0600, written by the helper). Running it twice for one change does no harm: the job reads the registry."""
-    datastore_mode.guard_store("I18", follow_queue_path())     # GL:47
-    datastore_mode.guard_store("I19", follow_work_path())     # GL:50
+    datastore_mode.guard_store("I18", follow_queue_path())
+    datastore_mode.guard_store("I19", follow_work_path())
     try:
         fd = _open_root_file(follow_queue_path(), "queue")
         with os.fdopen(fd, "rb") as fh:
@@ -1750,8 +1750,8 @@ def take_follow_queue() -> list[tuple[str, bool]]:
     file, renamed first so a change queued while this one is applied stays for the next drain. The batch file stays until
     `drop_follow_batch` is called after the change was applied. A file that is not root's is dropped unread."""
     path, work = follow_queue_path(), follow_work_path()
-    datastore_mode.guard_store("I18", path)     # GL:46: at each take (the job takes again while the queue fills)
-    datastore_mode.guard_store("I19", work)     # GL:48
+    datastore_mode.guard_store("I18", path)  # at each take (the job takes again while the queue fills)
+    datastore_mode.guard_store("I19", work)
     if not work.exists():
         try:
             os.replace(path, work)
@@ -1777,7 +1777,7 @@ def take_follow_queue() -> list[tuple[str, bool]]:
 
 def drop_follow_batch() -> None:
     """The batch `take_follow_queue` returned was applied: remove it. A job that fails or is killed first leaves it for the next run."""
-    datastore_mode.guard_store("I19", follow_work_path())     # GL:49
+    datastore_mode.guard_store("I19", follow_work_path())
     bio.unlink(follow_work_path())
 
 
@@ -1973,7 +1973,7 @@ def run_cli_import(*, url: str | None = None, path: str | None = None, trust_cer
                 return refuse(f"{path}: no such file")
             lone_wal = _wal_alone(src)   # decided here, from the given file: the pin is flattened and says nothing of it
             dest = inventory_file_path()
-            datastore_mode.guard_store("I12", dest)     # GL:36: before the part file and the pin
+            datastore_mode.guard_store("I12", dest)  # before the part file and the pin
             part = dest.with_name(dest.name + ".part")
             bio.unlink(part)
             try:
@@ -2037,9 +2037,9 @@ def _refuse_line(text: str, out) -> int:
 
 
 def _run_import(req: dict) -> int:
-    datastore_mode.guard_store("I01", native_db())     # GL:12
-    datastore_mode.guard_store("I02", meta_path())     # GL:24
-    datastore_mode.guard_store("I12", inventory_file_path())     # GL:37
+    datastore_mode.guard_store("I01", native_db())
+    datastore_mode.guard_store("I02", meta_path())
+    datastore_mode.guard_store("I12", inventory_file_path())
     datastore_mode.guard_store("I16", report_path())     # do not install inventory with a sealed report
     cfg = config.load()
     if demo.is_on():

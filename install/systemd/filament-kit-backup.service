@@ -1,8 +1,8 @@
 [Unit]
 Description=Spoolwarden daily backup (inventory database, settings, state)
 # The database mode check runs first: it writes a missing mode record before this starts.
-Wants=filament-kit-datastore-check.service
-After=filament-kit-datastore-check.service
+Wants=spoolwarden-datastore-check.service
+After=spoolwarden-datastore-check.service
 
 [Service]
 Type=oneshot
@@ -18,7 +18,7 @@ IOSchedulingClass=idle
 # own events go to root's audit spool in the settings folder while the database cannot be reached (root-owned, 0700; the
 # apply makes it, so it is there when the unit starts). Root records the post-dump epoch in the authority folder. "-": skipped when not there.
 ProtectSystem=strict
-ReadWritePaths=/var/backups/filament-kit -/var/lib/filament-kit -/var/lib/spoolwarden-inventory -/etc/filament-kit/enterprise/audit-spool -/etc/filament-kit-authority
+ReadWritePaths=/var/backups/filament-kit -/var/lib/filament-kit -/var/lib/spoolwarden-inventory -/etc/filament-kit/enterprise/audit-spool -/etc/spoolwarden-authority
 ProtectHome=yes
 NoNewPrivileges=yes
 PrivateTmp=yes

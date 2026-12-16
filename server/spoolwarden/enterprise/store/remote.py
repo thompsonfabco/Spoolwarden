@@ -657,7 +657,7 @@ def render_remote_dropins(cfg: dict[str, Any]) -> dict[Path, str]:
     }
 
 
-DATASTORE_CHECK_UNIT = "filament-kit-datastore-check.service"   # the root mode check oneshot
+DATASTORE_CHECK_UNIT = "spoolwarden-datastore-check.service"   # the root mode check oneshot
 
 
 def render_check_remote_dropin(cfg: dict[str, Any]) -> dict[Path, str]:

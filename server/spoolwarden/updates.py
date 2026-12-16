@@ -50,7 +50,7 @@ try:
 except ImportError:  # Windows dev PCs: tests only
     fcntl = None
 
-from . import __version__, config, demo, envnames, event_sink, modules, output, release, steps
+from . import __version__, config, demo, envnames, event_sink, hostlayout, modules, output, release, steps
 from .profiles import statexml
 from . import update_preflight
 from .release import ReleaseError
@@ -347,7 +347,8 @@ def _remove_units_left_behind(before: set[str], version: str, run: Callable[[lis
     if envnames.env_for_old("FK_NO_SYSTEMD") == "1" or not after:     # no list: nothing says what `version` ships
         return
     removed = []
-    for unit in sorted(u for u in before - after if u.startswith("filament-kit")):
+    for unit in sorted(u for u in before - after
+                       if u.startswith("filament-kit") or u == hostlayout.DATASTORE_CHECK_UNIT):
         try:
             run(["systemctl", "disable", unit] if unit.endswith("@.service")
                 else ["systemctl", "disable", "--now", unit])

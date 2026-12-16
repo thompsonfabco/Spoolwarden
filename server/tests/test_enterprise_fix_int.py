@@ -85,7 +85,7 @@ def test_policy_turning_local_accounts_off_with_only_a_local_admin_is_refused_un
     pol = _local_off_saml_on()
     with pytest.raises(policy.PolicyError, match="no active administrator can sign in"):
         policy.validate_policy_change(pol, users.list_users())
-    # D125: an old fallback marker cannot supply a working administrator.
+    # an old fallback marker cannot supply a working administrator.
     policy.set_setup_code_fallback_break_glass(True)
     with pytest.raises(policy.PolicyError, match="no active administrator can sign in"):
         policy.validate_policy_change(pol, users.list_users())

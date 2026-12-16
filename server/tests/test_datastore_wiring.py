@@ -1,8 +1,4 @@
-"""DB-01-T02 T02-5 part 1 (B): the wiring of the database mode record. The shared root function runs first
-(A12-8); the transition lock is handed down to named root children (A12-12); the boot check unit and its ordering
-(4.1, AT02-15 static part); the remote drop-in (A12-17, AT02-22); an update from one T02 build to the next under the
-updater's lock (AT02-18, simulated); the restore and migrate_finish entries write the record first (AT02-19).
-The boot cases of AT02-15 and the real update of AT02-18 run in T02-6 (marked there)."""
+"""Boot ordering, transition locks and datastore record writes during installation, update and restore."""
 from __future__ import annotations
 
 import os
@@ -19,19 +15,20 @@ from spoolwarden import apply, datastore_mode as dm, hostlayout
 from spoolwarden.apply import executor as apply_executor
 from spoolwarden.apply.plan import Action
 
-pytestmark = pytest.mark.datastore_record   # these tests point record_path() at their own folder (plan 4.9 opt-out)
+pytestmark = pytest.mark.datastore_record   # these tests point record_path() at their own folder
 POSIX = os.name != "nt"                     # the record writer, the locks and install.sh exist only on the Linux Hub
 posix_only = pytest.mark.skipif(not POSIX, reason="the Windows Hub has no record writer and no install.sh")  # marks
 ROOT = Path(__file__).resolve().parents[2]  # the repository
 UNITS = ROOT / "install" / "systemd"        # the shipped unit files
 INSTALL_SH = ROOT / "install" / "install.sh"    # the installer
 SERVER = ROOT / "server"                    # the folder that holds the spoolwarden package, for child processes
-WRITERS = ("filament-kit.service", "filament-kit-web.service", "filament-kit-inventory.service",
-           "filament-kit-moonraker-inventory.service", "filament-kit-station.service", "filament-kit-setup@.service",
-           "filament-kit-setup-job@.service", "filament-kit-backup.service", "filament-kit-build.service",
-           "filament-kit-db-maint.service", "filament-kit-egress.service", "filament-kit-ldap-sync.service",
-           "filament-kit-library.service", "filament-kit-update.service", "filament-kit-station-ota.service",
-           "filament-kit-station-pair.service")    # the writer services of plan 4.1
+# Services that write to a store, including the templates that run on demand.
+WRITERS = (hostlayout.HUB_UNIT, hostlayout.WEB_UNIT, hostlayout.INVENTORY_UNIT,
+           hostlayout.MOONRAKER_INVENTORY_UNIT, hostlayout.STATION_UNIT, hostlayout.SETUP_TEMPLATE_UNIT,
+           hostlayout.SETUP_JOB_TEMPLATE_UNIT, hostlayout.BACKUP_UNIT, hostlayout.BUILD_UNIT,
+           hostlayout.DB_MAINT_UNIT, hostlayout.EGRESS_UNIT, hostlayout.LDAP_SYNC_UNIT,
+           hostlayout.LIBRARY_UNIT, hostlayout.UPDATE_UNIT, hostlayout.STATION_OTA_UNIT,
+           hostlayout.STATION_PAIR_UNIT)
 
 
 @pytest.fixture
@@ -40,7 +37,7 @@ def rec_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(dm, "record_path", lambda: d / dm.RECORD_NAME)
     etc = tmp_path / "etc"
     etc.mkdir()
-    monkeypatch.setenv("FK_ETC", str(etc))
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(etc))
     monkeypatch.setattr(dm, "seal_roots", lambda: (etc, tmp_path / "inv"))
     monkeypatch.delenv(dm.TRANSITION_FD_ENV, raising=False)
     dm.forget_cache()
@@ -74,7 +71,7 @@ def _values(unit: dict[str, list[str]], section: str, key: str) -> list[str]:
             for v in line.split("=", 1)[1].split()]
 
 
-# ---------------------------------------------------------------- the boot check unit (4.1, AT02-15 static part)
+# ---------------------------------------------------------------- the boot check unit
 
 def test_the_check_unit_is_a_root_oneshot_after_postgresql_before_the_writers_only():
     u = _unit(hostlayout.DATASTORE_CHECK_UNIT)
@@ -107,8 +104,8 @@ def test_the_services_behind_every_timer_and_path_unit_are_writers():
 
 @pytest.mark.skipif(not (POSIX and shutil.which("systemd-analyze")), reason="needs systemd-analyze (Linux)")
 def test_systemd_analyze_finds_no_ordering_cycle(tmp_path):
-    """AT02-15 (static part): `systemd-analyze verify` over every shipped unit reports no ordering cycle. Missing
-    program paths on a test box are reported too and are not what this checks; the boot cases are T02-6's."""
+    """`systemd-analyze verify` over every shipped unit reports no ordering cycle. Missing
+    program paths on a test box are reported too and are not what this checks."""
     for f in UNITS.iterdir():
         shutil.copy(f, tmp_path / f.name)
     units = [str(p) for p in sorted(tmp_path.iterdir()) if "@" not in p.name]
@@ -138,7 +135,7 @@ def test_the_check_unit_is_enabled_not_started_by_the_apply(tmp_path):
     assert hostlayout.DATASTORE_CHECK_UNIT in systemd_units._HINTS["datastore_check_enable"]
 
 
-# ---------------------------------------------------------------- the remote drop-in (A12-17, AT02-22)
+# ---------------------------------------------------------------- the remote drop-in
 
 def test_the_check_unit_waits_for_the_network_only_with_a_remote_database(tmp_path):
     from spoolwarden.apply import systemd_units
@@ -164,7 +161,7 @@ def test_the_apply_adds_the_check_drop_in_to_the_remote_ones():
     assert "render_check_remote_dropin" in src[i:i + 400]
 
 
-# ---------------------------------------------------------------- modules apply holds the lock (A12-12)
+# ---------------------------------------------------------------- modules apply holds the lock
 
 @posix_only
 def test_modules_apply_holds_the_transition_lock_and_refuses_during_migrating(rec_dir, tmp_path, monkeypatch):
@@ -202,7 +199,7 @@ def _exec_init(dry: bool):
     return init
 
 
-# ---------------------------------------------------------------- the updater hands the lock down (AT02-18)
+# ---------------------------------------------------------------- the updater hands the lock down
 
 CHECK_CHILD = r"""
 import json, os, sys
@@ -222,7 +219,7 @@ except dm.TransitionBusy:
 @posix_only
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 def test_an_update_hands_the_lock_to_install_sh_and_its_apply(rec_dir, tmp_path, monkeypatch):
-    """AT02-18, simulated: the updater holds the lock while install.sh runs; install.sh and its `modules apply`
+    """Simulate an update. The updater holds the lock while install.sh runs; install.sh and its `modules apply`
     inherit it (nothing refuses itself); another process is refused meanwhile; no other command gets it."""
     import json
     from spoolwarden import updates
@@ -240,7 +237,7 @@ def test_an_update_hands_the_lock_to_install_sh_and_its_apply(rec_dir, tmp_path,
     monkeypatch.setattr(updates.release, "verify_dir", lambda d, v: tmp_path / "tarball")
     monkeypatch.setattr(updates.release, "extract", lambda t, v, w: script.parent)
     monkeypatch.setattr(updates, "store", lambda: tmp_path / "store")
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     others = []
 
     def run(cmd):
@@ -272,7 +269,7 @@ def test_the_updater_refuses_while_a_migration_has_the_installation(rec_dir, tmp
     assert ran == [] and "migration" in capsys.readouterr().err
 
 
-# ---------------------------------------------------------------- install.sh (A12-8, A12-12, AT02-19)
+# ---------------------------------------------------------------- install.sh
 
 def _sh() -> str:
     return INSTALL_SH.read_text(encoding="utf-8")
@@ -292,8 +289,8 @@ def test_install_sh_writes_the_record_before_any_guarded_write():
                 and (ln.strip() == text if exact else text in ln)]
         return i
     lock = at("take_transition_lock                  ")
-    record = at('"$VENV/bin/filament-kit" datastore establish')
-    assert at('install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden') < record   # S2: `clear` exists
+    record = at('"$VENV/bin/spoolwarden" datastore establish')
+    assert at('install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden') < record   # `clear` exists
     assert lock < at("install_program", exact=True) < record < at("library adopt") < at("spoolwarden.firstrun new")
     assert record < at("exec /usr/local/bin/spoolwarden restore --yes \"$RESTORE\"")
     assert "|| die" in lines[record]
@@ -328,7 +325,7 @@ def test_install_sh_hands_the_lock_only_to_the_named_root_children():
 def test_install_sh_takes_or_inherits_the_lock_without_waiting(tmp_path, case):
     """install.sh's take_transition_lock: its own lock; the updater's handed down; refused at once when another
     holds it; refused when the record says MIGRATING with Enterprise installed; a leftover MIGRATING record (no
-    database.xml) is left to `datastore establish`, which refuses it with its `clear` command (review 240 S1)."""
+    database.xml) is left to `datastore establish`, which refuses it with its `clear` command."""
     auth = tmp_path / "authority"
     auth.mkdir()
     lock = auth / "transition.lock"
@@ -366,7 +363,7 @@ def test_install_sh_takes_or_inherits_the_lock_without_waiting(tmp_path, case):
         assert r.returncode == 1 and "MIGRATING" in r.stdout
 
 
-# ---------------------------------------------------------------- the root entries write the record first (AT02-19)
+# ---------------------------------------------------------------- the root entries write the record first
 
 @posix_only
 def test_update_migrate_run_writes_the_record_first_and_shows_a_refusal(rec_dir, monkeypatch, capsys):
@@ -432,7 +429,7 @@ def test_a_state_refusal_falls_back_to_the_reasons_action():
     assert dm.ModeState(dm.HOME, "record_missing").refusal().action == dm.ACTIONS["record_missing"]
 
 
-# ---------------------------------------------------------------- review 240 (M1, S3, S4)
+# ---------------------------------------------------------------- unit installation and timeouts
 
 def test_uninstall_removes_the_check_unit(capsys):
     """M1: the check unit belongs to no module; `modules units` (what uninstall.sh disables and deletes) and the
@@ -441,7 +438,7 @@ def test_uninstall_removes_the_check_unit(capsys):
     assert cmd_features.cmd_modules_units() == 0
     assert hostlayout.DATASTORE_CHECK_UNIT in capsys.readouterr().out.split()
     fallback = next(ln for ln in (ROOT / "install" / "uninstall.sh").read_text(encoding="utf-8").splitlines()
-                    if "filament-kit-inventory.service" in ln and "UNITS=" in ln)
+                    if hostlayout.INVENTORY_UNIT in ln and "UNITS=" in ln)
     assert hostlayout.DATASTORE_CHECK_UNIT in fallback.split('"')[1].split()
 
 

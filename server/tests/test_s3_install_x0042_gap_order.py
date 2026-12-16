@@ -17,10 +17,11 @@ T0 = datetime(2026, 12, 11, 22, 0, 0, tzinfo=timezone.utc)      # a whole second
 
 
 @pytest.fixture
-def drained(tmp_path, monkeypatch):
+def drained(tmp_path, monkeypatch, provision_audit_parent):
     """The drain with the database left out: what it appended, and every broken-chain report it made."""
     (tmp_path / "state").mkdir()
     monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
+    provision_audit_parent()
     out = {"appended": [], "broken": []}
 
     class Cursor:

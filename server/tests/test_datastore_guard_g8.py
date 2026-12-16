@@ -1,4 +1,4 @@
-"""DB-01-T02 G8: pairing, devices, station requests, and station pins (guard rows C12-C16, C21) are accessed only
+"""Pairing, devices, station requests, and station pins (guard rows C12-C16, C21) are accessed only
 when the database mode allows file stores and the store is not sealed."""
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from spoolwarden import config
 from spoolwarden import datastore_mode as dm
 from spoolwarden import pairing, station_client, station_requests
 
-pytestmark = pytest.mark.datastore_record   # these tests write their own record (plan 4.9 opt-out)
+pytestmark = pytest.mark.datastore_record   # these tests write their own record
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME in code; it has no record")  # mark
 
 _FIELDS = {dm.HOME: {}, dm.LEGACY_SPLIT: {},                         # valid record fields per mode (tests below)

@@ -334,7 +334,7 @@ def test_break_glass_file_ignored_on_public_policy(monkeypatch):
 
     monkeypatch.setattr(
         break_glass,
-        "read_state",  # D125: use the actual gate with a lingering marker.
+        "read_state",  # use the actual gate with a lingering marker.
         lambda: {"login": "off", "network": "open"},
     )
     fake_read = MagicMock()

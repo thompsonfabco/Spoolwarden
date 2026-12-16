@@ -2,8 +2,8 @@
 Description=Spoolwarden native inventory
 Before=filament-kit.service filament-kit-web.service
 # The database mode check runs first: it writes a missing mode record before this starts.
-Wants=filament-kit-datastore-check.service
-After=filament-kit-datastore-check.service
+Wants=spoolwarden-datastore-check.service
+After=spoolwarden-datastore-check.service
 
 [Service]
 Type=simple

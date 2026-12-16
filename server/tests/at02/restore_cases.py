@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from pg_fixture import bind, checked_xml, isolated_pg_paths, load_rig, pin_etc, second_cluster  # noqa: F401
+from .pg_fixture import bind, checked_xml, isolated_pg_paths, load_rig, pin_etc, second_cluster  # noqa: F401
 from test_backup import Runner
 from test_enterprise_c2r_restore_zip import PASSWORD, _plain, kit  # noqa: F401 - real encrypted Hub backup fixture
 

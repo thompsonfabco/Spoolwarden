@@ -623,7 +623,7 @@ def test_rf022_break_glass_with_the_store_down_still_requires_client_certificate
     _store_down(monkeypatch)
     opts = main_mod.serve_options(config.load(), tmp_path)
     assert opts.get("ssl_cert_reqs") == ssl.CERT_REQUIRED
-    with pytest.raises(StoreUnavailable):  # D125: root-terminal recovery only.
+    with pytest.raises(StoreUnavailable):  # root-terminal recovery only.
         policy.get_toggles()
 
 
@@ -651,7 +651,7 @@ def test_rf022_network_open_refuses_and_legacy_file_cannot_relax_network_control
     args = SimpleNamespace(yes=True, network_open=True, break_glass_cmd=None)
     assert db_cli._cmd_break_glass_network_open(args, confirm=lambda *a, **k: None, err_line=print) == 1
     assert not break_glass.break_glass_path().exists()
-    # D125: an old override remains auditable and removable, but cannot change the network policy.
+    # an old override remains auditable and removable, but cannot change the network policy.
     break_glass.set_login_off(reason="network_open", actor="pytest", network_open=True)
     assert break_glass.network_open() is False and break_glass.is_active() is False
     assert network_lkg.fallback() == {"mtls_enabled": False, "admin_allowlist": ["10.9.0.0/16"], "trusted_proxies": []}

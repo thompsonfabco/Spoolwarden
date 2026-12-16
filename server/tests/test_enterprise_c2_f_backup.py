@@ -195,7 +195,7 @@ def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
     no_secrets = {
         "filament-kit-backup.service": "PostgreSQL dump via sw_backup: no master key needed",
         "filament-kit-build.service": "profiles build as the kit user: no enterprise secret",
-        "filament-kit-datastore-check.service": "the database mode check (root): reads the record and probes "
+        "spoolwarden-datastore-check.service": "the database mode check (root): reads the record and probes "
                                                 "read-only; no master key needed",
         "filament-kit-db-maint.service": "PostgreSQL maintenance timer (root): no master key needed",
         "filament-kit-egress.service": "egress rewrite (root, no User=): the CA bundle its OIDC discovery reads is "
@@ -596,7 +596,7 @@ ATTRIBUTES = {
             "xattrs_fd", "zip_writer"},
     "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "load", "paths"},
     "conninfo": {"database_xml_path"},
-    # DB-01-T02 G3: the store guard reads the mode record and checks for a seal; it opens no store and writes nothing
+    # the store guard reads the mode record and checks for a seal; it opens no store and writes nothing
     "datastore_mode": {"guard_store", "DatastoreRefused", "REASONS"},
     "demo": {"NOT_IN_DEMO", "is_on"},
     "event_sink": {"current_actor", "emit_stored"},

@@ -71,7 +71,7 @@ class Manifest:
         return sorted(i.path for i in self.files if i.root == "etc/filament-kit")
 
     def host_files(self) -> list[str]:
-        """Every host-bound file under /etc/filament-kit in the archive that `--with-host-files` would write."""
+        """Every host-bound settings file in the archive that `--with-host-files` would write."""
         return sorted(self.host_etc_files)
 
     def summary(self) -> dict:

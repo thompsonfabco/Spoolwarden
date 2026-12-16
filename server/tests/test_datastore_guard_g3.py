@@ -1,6 +1,6 @@
-"""DB-01-T02 T02-5 G3: the store guards of the native inventory, the migration runner, restore and the backup SQLite
-write (guard-list rows GL:2-12, 14-24, 26-29, 34-50, 305-306), and the native service's 503 answers with the reason
-(S0 handoff: NFC, readiness, metadata, both dispatch paths, --init-empty).
+"""The store guards of the native inventory, the migration runner, restore and the backup SQLite
+write, and the native service's 503 answers with the reason
+(NFC, readiness, metadata, both dispatch paths, --init-empty).
 
 Each guarded writer: allowed in HOME and LEGACY_SPLIT (the guard is called with its code and lets the call go on),
 refused in RECOVERY_REQUIRED before its first side effect; a seal beside a store refuses it in HOME; a seal that
@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from spoolwarden import datastore_mode as dm
+from spoolwarden import datastore_mode as dm, hostlayout
 from spoolwarden import inventory_database as idb
 from spoolwarden import inventory_identity as ident
 from spoolwarden import inventory_meta as imeta
@@ -28,14 +28,17 @@ from spoolwarden import native_inventory_service as nis
 from spoolwarden import moonraker_takeover as takeover
 from spoolwarden.backup import archive, restore_flow
 from spoolwarden.inventory import observations
+from fakes.hub_settings import native_at
 from test_backup import kit  # noqa: F401  (the backup tests' Hub in tmp, with a native store)
 from test_inventory_migration import spoolman_zip  # noqa: F401  (a whole-Hub backup with a real Spoolman database)
 
-pytestmark = [pytest.mark.datastore_record,   # these tests write their own record (plan 4.9 opt-out)
+pytestmark = [pytest.mark.datastore_record,   # these tests write their own record
               pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME in code; it has no record")]
 ALLOWING = (dm.HOME, dm.LEGACY_SPLIT)       # the modes in which today's file and SQLite stores stay the authority
 PRINTER = "192.168.50.18"                   # a registered printer's address in the listener cases
 READER = "192.168.50.19"                    # an NFC reader's address in the listener cases
+PRINTER_URL = f"http://print-hub.home.arpa:{takeover.PORT}"  # LAN inventory listener.
+LOCAL_URL = mig.SOURCE_URL         # Local inventory listener.
 UID = "04:A1:B2:C3"                         # a tag the NFC case looks up
 
 
@@ -83,12 +86,12 @@ def env(tmp_path, monkeypatch):
     """A Hub in tmp: settings, state, backups and the native folder; no systemd; the service user is the test user."""
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)
-        monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
-    monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
+        monkeypatch.setenv(f"SPOOLWARDEN_{name.upper()}", str(tmp_path / name))
+    monkeypatch.setenv("SPOOLWARDEN_BACKUPS", str(tmp_path / "backups"))
     (tmp_path / "backups").mkdir(mode=0o700, exist_ok=True)
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     target = tmp_path / "var" / "native" / "inventory.db"
-    monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(target))
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(target))
     target.parent.parent.mkdir(parents=True)
     monkeypatch.setattr(mig, "_service_ids", lambda: (os.getuid(), os.getgid()))
     monkeypatch.setattr(mig, "release_freeze", lambda: None)
@@ -135,21 +138,23 @@ def _c_observations():
     def call(e, _):
         observations._db().close()
     return (lambda e: None, call, ["I03"],
-            lambda e, _: not (Path(os.environ["FK_STATE"]) / "inventory-observations.sqlite3").exists())
+            lambda e, _: not (Path(os.environ["SPOOLWARDEN_STATE"]) / "inventory-observations.sqlite3").exists())
 
 
 def _c_dataset_id():
     def call(e, _):
         ident.dataset_id("native", "http://127.0.0.1:7913", False)
     return (lambda e: None, call, ["I05"],
-            lambda e, _: not (Path(os.environ["FK_STATE"]) / "inventory-epochs").exists())
+            lambda e, _: not (Path(os.environ["SPOOLWARDEN_STATE"]) / "inventory-epochs").exists())
 
 
 def _c_rotate():
     def prep(e):
         e.mp.setattr(ident, "validate_selection", lambda cfg: None)
         _stop(e.mp, ident.pairing, "make_state_dir")
-    return (prep, lambda e, _: ident.rotate({"inventory_backend": "native", "spoolman_url": "http://127.0.0.1:7913"}),
+    cfg = native_at("http://127.0.0.1:7913")
+    cfg.pop("inventory_url")  # Settings saved with only the older address key.
+    return (prep, lambda e, _: ident.rotate(cfg),
             ["I05"], lambda e, _: True)
 
 
@@ -352,35 +357,35 @@ def _c_inventory_file_upload():
     return (prep, lambda e, ops: ops._inventory_file_upload({}), ["I12"], lambda e, ops: True)
 
 
-CASES = {  # writer -> its case (GL rows in the comment)
-    "inventory_database.create_empty": _c_create_empty,          # GL:3, GL:7
-    "inventory_meta.create": _c_meta_create,                     # GL:16, GL:20, GL:23
-    "inventory_meta.open_meta": _c_open_meta,                    # GL:21
-    "inventory.observations._db": _c_observations,               # GL:26
-    "inventory_identity.dataset_id": _c_dataset_id,              # GL:28
-    "inventory_identity.rotate": _c_rotate,                      # GL:29
-    "inventory_identity._new_epoch": _c_new_epoch,               # GL:27
-    "native_inventory_service.init_empty": _c_init_empty,        # --init-empty (S0 handoff, W48)
-    "inventory_migration._flatten": _c_flatten,                  # GL:306
-    "inventory_migration._capture_file": _c_capture_file,        # GL:35
-    "inventory_migration.prepare_native_folder": _c_prepare_native_folder,   # GL:4, GL:17
-    "inventory_migration.build": _c_build,                       # GL:41
-    "inventory_migration.stage": _c_stage,                       # GL:5, GL:18, GL:38
-    "inventory_migration.cleanup_at_start": _c_cleanup_at_start,   # GL:39
-    "inventory_migration.cutover": _c_cutover,                   # GL:6, GL:19, GL:40, GL:42, GL:44
-    "inventory_migration.write_missing_report": _c_write_missing_report,   # GL:43
-    "inventory_migration._write_report": _c_write_report,        # GL:45
-    "inventory_migration.queue_follow": _c_queue_follow,         # GL:47, GL:50
-    "inventory_migration.take_follow_queue": _c_take_follow_queue,   # GL:46, GL:48
-    "inventory_migration.drop_follow_batch": _c_drop_follow_batch,   # GL:49
-    "inventory_migration.run_cli_import": _c_run_cli_import,     # GL:36
-    "inventory_migration._run_import": _c_run_import,            # GL:12, GL:24, GL:37
-    "backup.restore_flow.restore": _c_restore,                   # GL:2, GL:15
-    "backup.restore_flow._put_spoolman_db": _c_restore_inventory_db,  # GL:14
-    "backup.restore_flow._put_meta": _c_put_meta,                # GL:22
-    "backup.archive._spoolman_copy": _c_copy_inventory,           # GL:11
-    "backup_io.sqlite_scratch": _c_sqlite_scratch,               # GL:305
-    "helper.ops_system._inventory_file_upload": _c_inventory_file_upload,   # GL:34
+CASES = {  # writer -> its guard case
+    "inventory_database.create_empty": _c_create_empty,
+    "inventory_meta.create": _c_meta_create,
+    "inventory_meta.open_meta": _c_open_meta,
+    "inventory.observations._db": _c_observations,
+    "inventory_identity.dataset_id": _c_dataset_id,
+    "inventory_identity.rotate": _c_rotate,
+    "inventory_identity._new_epoch": _c_new_epoch,
+    "native_inventory_service.init_empty": _c_init_empty,        # --init-empty
+    "inventory_migration._flatten": _c_flatten,
+    "inventory_migration._capture_file": _c_capture_file,
+    "inventory_migration.prepare_native_folder": _c_prepare_native_folder,
+    "inventory_migration.build": _c_build,
+    "inventory_migration.stage": _c_stage,
+    "inventory_migration.cleanup_at_start": _c_cleanup_at_start,
+    "inventory_migration.cutover": _c_cutover,
+    "inventory_migration.write_missing_report": _c_write_missing_report,
+    "inventory_migration._write_report": _c_write_report,
+    "inventory_migration.queue_follow": _c_queue_follow,
+    "inventory_migration.take_follow_queue": _c_take_follow_queue,
+    "inventory_migration.drop_follow_batch": _c_drop_follow_batch,
+    "inventory_migration.run_cli_import": _c_run_cli_import,
+    "inventory_migration._run_import": _c_run_import,
+    "backup.restore_flow.restore": _c_restore,
+    "backup.restore_flow._put_spoolman_db": _c_restore_inventory_db,
+    "backup.restore_flow._put_meta": _c_put_meta,
+    "backup.archive._spoolman_copy": _c_copy_inventory,
+    "backup_io.sqlite_scratch": _c_sqlite_scratch,
+    "helper.ops_system._inventory_file_upload": _c_inventory_file_upload,
 }
 
 
@@ -453,22 +458,22 @@ def _refusal_body(reply, reason="sealed_source"):
     assert set(body) == {"code", "reason", "mode", "action", "message"}       # refusal_fields only: no detail, no path
     assert body["code"] == dm.REFUSAL_CODE and body["reason"] == reason and body["message"] == dm.REASONS[reason]
     assert body["action"] and "inventory" not in body["message"] and ".db" not in reply.text   # the detail stays in the log
-    assert len(reply.content) < 4000       # the Hub keeps 503 bodies up to 4000 characters (S0 Revision 2)
+    assert len(reply.content) < 4000       # the Hub keeps 503 bodies up to 4000 characters
     return body
 
 
 @pytest.mark.parametrize("mode", ALLOWING)
-def test_the_native_service_serves_reads_writes_and_metadata_in_the_file_modes(mode, rec, tmp_path):
+def test_the_native_service_serves_reads_writes_and_metadata_in_the_file_modes(mode, rec, tmp_path, inventory_api):
     rec(mode)
     path = _store(tmp_path / "inventory.db")
     imeta.create(tmp_path / "inventory-meta.db")
     with TestClient(nis.create_app(path), base_url="http://localhost") as client:
-        assert client.get("/api/v1/spool").status_code == 200
-        assert client.post("/api/v1/vendor", json={"name": "Workshop"}).status_code == 200
-        assert client.get("/api/v1/setting/currency").status_code == 200
+        assert client.get(inventory_api + "spool").status_code == 200
+        assert client.post(inventory_api + "vendor", json={"name": "Workshop"}).status_code == 200
+        assert client.get(inventory_api + "setting/currency").status_code == 200
 
 
-def test_the_native_service_answers_503_with_the_reason_and_opens_nothing(rec, tmp_path, monkeypatch):
+def test_the_native_service_answers_503_with_the_reason_and_opens_nothing(rec, tmp_path, monkeypatch, inventory_api):
     rec(dm.HOME)
     path = _store(tmp_path / "inventory.db")
     imeta.create(tmp_path / "inventory-meta.db")
@@ -477,20 +482,20 @@ def test_the_native_service_answers_503_with_the_reason_and_opens_nothing(rec, t
     monkeypatch.setattr(nis.sqlite3, "connect", lambda *a, **k: opened.append(a[0]) or real(*a, **k))
     rec(dm.RECOVERY_REQUIRED, reason="sealed_source")
     with TestClient(nis.create_app(path), base_url="http://localhost") as client:
-        _refusal_body(client.get("/api/v1/spool"))                                   # dispatch, read
-        _refusal_body(client.post("/api/v1/vendor", json={"name": "Workshop"}))      # dispatch, write
-        _refusal_body(client.get("/api/v1/setting/currency"))                        # metadata
+        _refusal_body(client.get(inventory_api + "spool"))                                   # dispatch, read
+        _refusal_body(client.post(inventory_api + "vendor", json={"name": "Workshop"}))      # dispatch, write
+        _refusal_body(client.get(inventory_api + "setting/currency"))                        # metadata
     assert opened == []
     assert not list(tmp_path.glob("*.admission-lock")) and not list(tmp_path.glob(".*admission-lock"))
 
 
-def test_the_native_service_sees_a_seal_that_appears_between_two_requests(rec, tmp_path):
+def test_the_native_service_sees_a_seal_that_appears_between_two_requests(rec, tmp_path, inventory_api):
     rec(dm.HOME)
     path = _store(tmp_path / "inventory.db")
     with TestClient(nis.create_app(path), base_url="http://localhost") as client:
-        assert client.get("/api/v1/spool").status_code == 200
+        assert client.get(inventory_api + "spool").status_code == 200
         dm.seal_path(path).write_text("c1")
-        assert _refusal_body(client.get("/api/v1/spool"))["mode"] == dm.HOME
+        assert _refusal_body(client.get(inventory_api + "spool"))["mode"] == dm.HOME
 
 
 def _listener(tmp_path):
@@ -503,37 +508,37 @@ def _listener(tmp_path):
 
 
 @pytest.mark.parametrize("mode", ALLOWING)
-def test_the_listener_paths_answer_in_the_file_modes(mode, rec, tmp_path):
+def test_the_listener_paths_answer_in_the_file_modes(mode, rec, tmp_path, inventory_api):
     rec(mode)
     app = _listener(tmp_path)
-    with TestClient(app, base_url="http://print-hub.home.arpa:7912", client=(PRINTER, 4000)) as printer:
-        assert printer.get("/api/v1/spool/1").status_code == 200                     # client dispatch
-    with TestClient(app, base_url="http://127.0.0.1:7912", client=("127.0.0.1", 4000)) as local:
+    with TestClient(app, base_url=PRINTER_URL, client=(PRINTER, 4000)) as printer:
+        assert printer.get(inventory_api + "spool/1").status_code == 200                     # client dispatch
+    with TestClient(app, base_url=LOCAL_URL, client=("127.0.0.1", 4000)) as local:
         assert local.get(takeover.READY).status_code == 200                           # readiness
-    with TestClient(app, base_url="http://print-hub.home.arpa:7912", client=(READER, 4000)) as reader:
-        assert reader.get(f"/api/v1/nfc/{UID}").status_code != 503                    # NFC lookup
+    with TestClient(app, base_url=PRINTER_URL, client=(READER, 4000)) as reader:
+        assert reader.get(inventory_api + f"nfc/{UID}").status_code != 503                    # NFC lookup
 
 
-def test_the_listener_paths_answer_503_with_the_reason(rec, tmp_path):
+def test_the_listener_paths_answer_503_with_the_reason(rec, tmp_path, inventory_api):
     rec(dm.HOME)
     app = _listener(tmp_path)
     rec(dm.RECOVERY_REQUIRED, reason="sealed_source")
-    with TestClient(app, base_url="http://print-hub.home.arpa:7912", client=(PRINTER, 4000)) as printer:
-        _refusal_body(printer.get("/api/v1/spool/1"))
-        _refusal_body(printer.get("/api/v1/setting/currency"))
-    with TestClient(app, base_url="http://127.0.0.1:7912", client=("127.0.0.1", 4000)) as local:
+    with TestClient(app, base_url=PRINTER_URL, client=(PRINTER, 4000)) as printer:
+        _refusal_body(printer.get(inventory_api + "spool/1"))
+        _refusal_body(printer.get(inventory_api + "setting/currency"))
+    with TestClient(app, base_url=LOCAL_URL, client=("127.0.0.1", 4000)) as local:
         _refusal_body(local.get(takeover.READY))
-    with TestClient(app, base_url="http://print-hub.home.arpa:7912", client=(READER, 4000)) as reader:
-        _refusal_body(reader.get(f"/api/v1/nfc/{UID}"))
+    with TestClient(app, base_url=PRINTER_URL, client=(READER, 4000)) as reader:
+        _refusal_body(reader.get(inventory_api + f"nfc/{UID}"))
 
 
-def test_the_hub_reads_the_native_refusal_back_with_its_reason(rec, tmp_path):
+def test_the_hub_reads_the_native_refusal_back_with_its_reason(rec, tmp_path, inventory_api):
     """W06 end to end on the native side: the body the service sends is what refusal_from reads back."""
     rec(dm.HOME)
     path = _store(tmp_path / "inventory.db")
     rec(dm.MIGRATING, earlier_mode=dm.HOME, generation=2)
     with TestClient(nis.create_app(path), base_url="http://localhost") as client:
-        reply = client.get("/api/v1/spool")
+        reply = client.get(inventory_api + "spool")
     err = SimpleNamespace(status=reply.status_code, body=reply.json(), __cause__=None)
     back = dm.refusal_from(err)
     assert back is not None and back.reason == "migrating" and back.action == dm.ACTIONS["migrating"]
@@ -582,7 +587,7 @@ def test_a_legacy_restore_target_is_not_the_native_store(rec, guards, env):
 
 
 def test_a_seal_that_appears_before_the_swap_rolls_the_restore_back(rec, kit, monkeypatch, capsys):
-    """GL:14 at the swap: the entry check passed, then the store was sealed; the restore puts back what was here."""
+    """At the swap: the entry check passed, then the store was sealed; the restore puts back what was here."""
     from test_backup import Runner, _spools
     from spoolwarden import backup
     rec(dm.HOME)
@@ -595,7 +600,7 @@ def test_a_seal_that_appears_before_the_swap_rolls_the_restore_back(rec, kit, mo
     def sealed_first(zf, db_target, it, *, native=False):
         dm.seal_path(db_target).write_text("c1")
         return real(zf, db_target, it, native=native)
-    monkeypatch.setattr(restore_flow, "_put_spoolman_db", sealed_first)
+    monkeypatch.setattr(restore_flow, real.__name__, sealed_first)
     assert backup.restore(archive, yes=True, run=Runner()) == 1
     said = capsys.readouterr()
     assert "(reason sealed_source)" in said.out + said.err
@@ -774,7 +779,7 @@ def test_legacy_restore_rechecks_meta_seal_before_setting_current_meta_aside(rec
         dm.seal_path(meta).write_text("cutover")
         return old
 
-    monkeypatch.setattr(restore_flow, "_put_spoolman_db", seal_after_inventory)
+    monkeypatch.setattr(restore_flow, real.__name__, seal_after_inventory)
     lines = []
     assert backup.restore(saved, yes=True, run=Runner(), out=lines.append) == 1
     assert any("(reason sealed_source)" in line for line in lines)
@@ -839,7 +844,7 @@ def test_epoch_warning_names_the_archive_but_is_not_in_it(rec, kit, monkeypatch,
     temporary = ("datastore-epoch.warning.012345abcdef.tmp", "datastore-epoch.warning.a3k4q_8b.tmp")
     for name in temporary:
         (state / name).write_text("interrupted")
-        assert policy._excluded("var/lib/filament-kit", name)
+        assert policy._excluded(hostlayout.STATE_DIR.lstrip("/"), name)
 
     def failed_raise(writer, scratch):
         datastore_epoch._warning(failed=True, backup=scratch / "spoolwarden.dump")

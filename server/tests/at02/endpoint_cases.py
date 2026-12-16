@@ -1,4 +1,4 @@
-"""Linux outage endpoints. Run explicitly on the isolated testbox with the revision 5 rig.
+"""Linux outage endpoints. Run explicitly on the isolated testbox with the PostgreSQL rig.
 
 Hub, web and inventory listeners run in uvicorn threads in the test process. The trace covers
 that process and its descendants, including helper and CLI subprocesses. It cannot establish
@@ -22,7 +22,7 @@ import httpx
 import pytest
 import uvicorn
 
-from pg_fixture import stopped_pg, unavailable_pg  # noqa: F401 - pytest fixture registration
+from .pg_fixture import stopped_pg, unavailable_pg  # noqa: F401 - pytest fixture registration
 from spoolwarden import api, config, datastore_mode as dm, enterprise, modules, moonraker_takeover, pairing
 from spoolwarden import native_inventory_service as native
 from spoolwarden.enterprise import store
@@ -183,20 +183,20 @@ def _web_requests(client):
     _refusal(client.get("/authorize", params={"client_id": "local", "response_type": "code"}))
 
 
-def _inventory(tmp_path):
+def _inventory(tmp_path, api_root):
     db = tmp_path / "inventory" / "inventory.db"
     with _listen(native.create_app(db)) as service:
-        for path in ("/api/v1/info", "/api/v1/spool"):
+        for path in (api_root + "info", api_root + "spool"):
             _refusal(service.get(path))
-        _refusal(service.put("/api/v1/spool/1/use", json={"use_weight": 1}))
+        _refusal(service.put(api_root + "spool/1/use", json={"use_weight": 1}))
     with _listen(native.create_app(db, moonraker_only=True)) as printer:
-        _refusal(printer.put("/api/v1/spool/1/use", json={"use_weight": 1}))
+        _refusal(printer.put(api_root + "spool/1/use", json={"use_weight": 1}))
     with _listen(native.create_app(db, legacy_policy=tmp_path / "policy.json")) as takeover:
         ready = takeover.get(moonraker_takeover.READY)
         _refusal(ready)
         assert ready.json()["code"] == dm.REFUSAL_CODE
     with _listen(native.create_app(db, nfc_read_only=True), mtls=(config.paths().etc, tmp_path / "reader")) as nfc:
-        _refusal(nfc.get("/api/v1/nfc/04:A1:B2:C3"))
+        _refusal(nfc.get(api_root + "nfc/04:A1:B2:C3"))
     assert not db.exists() and not list(db.parent.glob("inventory*.db*"))
 
 
@@ -251,7 +251,7 @@ def _helper_check():
 
 
 @pytest.mark.parametrize("surface", ["hub", "web", "inventory", "helper", "status"])
-def test_outage_endpoints(unavailable_pg, surface, tmp_path, monkeypatch, at02_trace):
+def test_outage_endpoints(unavailable_pg, surface, tmp_path, monkeypatch, at02_trace, inventory_api):
     """AT02-1/2. The Linux rig proves the binding before removing XML or stopping PostgreSQL."""
     with _installation(tmp_path, monkeypatch) as (phone, station):
         assert (config.paths().etc / "enterprise/database.xml").exists() == (unavailable_pg == "AT02-2")
@@ -265,7 +265,7 @@ def test_outage_endpoints(unavailable_pg, surface, tmp_path, monkeypatch, at02_t
                 with _listen(_web(), host="localhost") as client:
                     _web_requests(client)
             elif surface == "inventory":
-                _inventory(tmp_path)
+                _inventory(tmp_path, inventory_api)
             elif surface == "helper":
                 _helper_check()
             else:

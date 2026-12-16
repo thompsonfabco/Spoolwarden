@@ -90,7 +90,7 @@ def guard_native_stores(*, holder=None) -> None:
 
 def _put_spoolman_db(zf, db_target: Path, it: Item, *, native: bool = False) -> Path | None:
     if native:
-        datastore_mode.guard_store("I01", db_target)     # GL:14: again at the swap (the restore entry checked first)
+        datastore_mode.guard_store("I01", db_target)  # again at the swap (the restore entry checked first)
     mode = 0o600 if native else it.mode & 0o664
     member = NATIVE_MEMBER if native else "spoolman/spoolman.db"
     if safe_fs.supported():
@@ -103,7 +103,7 @@ def _put_spoolman_db(zf, db_target: Path, it: Item, *, native: bool = False) -> 
 
 def _put_meta(zf, meta_target: Path, it: Item) -> Path | None:
     """The archive's meta file in place of this Hub's (None when there was none)."""
-    datastore_mode.guard_store("I02", meta_target)     # GL:22: again at the swap
+    datastore_mode.guard_store("I02", meta_target)  # again at the swap
     if safe_fs.supported():
         return bio.put_spoolman_db(zf, meta_target, 0o600, new_suffix=NEW, old_suffix=OLD,
                                    token=secrets.token_hex(8), member=META_MEMBER)
@@ -831,7 +831,7 @@ def restore(
     if demo.is_on():
         out(f"Error: {demo.NOT_IN_DEMO}")
         return 1
-    try:     # GL:2, GL:15: the native store and its meta file, before anything is read, kept or swapped
+    try:  # the native store and its meta file, before anything is read, kept or swapped
         guard_native_stores()
     except datastore_mode.DatastoreRefused as e:
         out(f"error: {_refusal_text(e)}. Nothing was changed.")

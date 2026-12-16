@@ -1,4 +1,4 @@
-"""DB-01-T02 T02-5 G1: the file event store (events/sqlite_backend.py, guard rows O01 O02 O03 O04b M10 M11) opens
+"""The file event store (events/sqlite_backend.py, guard rows O01 O02 O03 O04b M10 M11) opens
 events/ only when the database mode allows it. Every open goes through EventStore._reader or _ensure_root, which call
 datastore_mode.guard_store first, at each call; a refusal keeps its reason and action and creates nothing."""
 from __future__ import annotations
@@ -12,7 +12,7 @@ import pytest
 from spoolwarden import datastore_mode as dm
 from spoolwarden.events import EventStore
 
-pytestmark = pytest.mark.datastore_record   # these tests write their own record (plan 4.9 opt-out)
+pytestmark = pytest.mark.datastore_record   # these tests write their own record
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME in code; it has no record")  # mark
 
 _FIELDS = {dm.HOME: {}, dm.LEGACY_SPLIT: {},                         # valid record fields per mode (tests below)
@@ -111,7 +111,7 @@ def test_only_the_migration_holding_the_lock_opens_the_store_in_migrating(rec, t
         lock.release()
 
 
-# ---- the SIEM pump (G1 addendum, D88): it reads the file event store, so it sees the same refusals
+# ---- the SIEM pump: it reads the file event store, so it sees the same refusals
 
 @posix_only
 def test_the_siem_worker_logs_a_refusal_once_per_change_of_state(monkeypatch, caplog):

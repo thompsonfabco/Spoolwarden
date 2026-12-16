@@ -249,7 +249,7 @@ def test_public_policy_refuses_even_with_break_glass_file_when_db_unavailable(tm
     with pytest.raises(StoreUnavailable):
         policy.public_policy(read=fake_read)
 
-    # D125: a legacy marker cannot supply a login-disabled public policy during an outage.
+    # a legacy marker cannot supply a login-disabled public policy during an outage.
     break_glass.set_login_off(reason="db outage recovery", actor="root")
     assert break_glass.is_active() is False
     with pytest.raises(StoreUnavailable, match="database down"):

@@ -83,7 +83,7 @@ or writing the host record.
   It can write only `HOME` or `LEGACY_SPLIT`. With Enterprise installed, the database must answer and
   confirm that there is no cutover row. An unreachable database cannot clear recovery.
 
-Never edit `/etc/filament-kit-authority/datastore-mode.xml` or remove a `.moved-to-postgresql` marker to
+Never edit `/etc/spoolwarden-authority/datastore-mode.xml` or remove a `.moved-to-postgresql` marker to
 force a different mode.
 
 **If settings are lost**, a split installation with `database.xml` still uses the database sign-in policy.

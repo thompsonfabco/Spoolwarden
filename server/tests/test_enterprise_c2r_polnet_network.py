@@ -63,7 +63,7 @@ def test_rg007_no_last_known_file_refuses_admin_paths_under_break_glass(ent_on, 
     break_glass.set_login_off(reason="database down", actor="pytest")
     assert network_lkg.read() is None
     _store_down(monkeypatch)
-    # D125: no HTTP fallback. The last-known policy remains conservative on its own.
+    # no HTTP fallback. The last-known policy remains conservative on its own.
     with pytest.raises(StoreUnavailable):
         setup_page._load_admin_allowlist()
     allowlist = network_lkg.fallback()["admin_allowlist"]

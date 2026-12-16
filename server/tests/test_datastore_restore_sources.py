@@ -12,6 +12,7 @@ from spoolwarden import update_migration as update, work_admission
 from spoolwarden.backup import archive
 from spoolwarden.plugins.print_management import usage_cutover as usage
 from test_datastore_guard_g3 import rec  # noqa: F401  own authority record, never the host's
+from test_inventory_backends import OLD
 from test_inventory_migration import managed  # noqa: F401  managed SQLite source and local API doubles
 
 # These tests create seals or take a POSIX transition lock on a Linux Hub.
@@ -102,7 +103,7 @@ def test_managed_capture_borrows_parent_transition_lock(rec, managed, monkeypatc
 
 def test_update_holds_transition_outside_leases_and_releases_freeze_on_stage_failure(rec, managed, monkeypatch):
     rec(dm.HOME)
-    cfg = {"inventory_backend": "spoolman"}
+    cfg = {"inventory_backend": OLD["inventory_backend"]}
     monkeypatch.setattr(config, "load_raw", lambda: cfg)
     monkeypatch.setattr(config, "load", lambda: cfg)
     monkeypatch.setattr(update, "pick_source", lambda raw: mig.Source("managed", "test", None))
@@ -140,7 +141,7 @@ def test_update_holds_transition_outside_leases_and_releases_freeze_on_stage_fai
 
 def test_update_recovery_reports_refused_cleanup_without_touching_inventory(rec, tmp_path, monkeypatch):
     rec(dm.HOME)
-    cfg = {"inventory_backend": "spoolman"}
+    cfg = {"inventory_backend": OLD["inventory_backend"]}
     monkeypatch.setattr(config, "load", lambda: cfg)
     monkeypatch.setattr(config, "load_raw", lambda: cfg)
     monkeypatch.setattr(update, "leases", lambda *, prepare: nullcontext())
@@ -169,16 +170,16 @@ def test_sealed_sqlite_validation_never_opens(rec, tmp_path, monkeypatch, reader
     assert err.value.reason == "sealed_source"
 
 
-@pytest.mark.parametrize("kind", ["spoolman", "meta", "webhook"])
+@pytest.mark.parametrize("kind", [OLD["inventory_backend"], "meta", "webhook"])
 def test_archive_refuses_sealed_source_before_probe(rec, tmp_path, monkeypatch, kind):
     rec(dm.HOME)
-    monkeypatch.setenv("FK_STATE", str(tmp_path))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path))
     monkeypatch.setattr(config, "load", lambda: {"inventory_backend": "spoolman", "spoolman_url": mig.SOURCE_URL})
     monkeypatch.setattr(archive, "meta_db", lambda: tmp_path / "meta.db")
     monkeypatch.setattr(archive, "spoolman_db", lambda: tmp_path / "source.db")
     monkeypatch.setattr(archive, "_spoolman_pin", _forbidden)
     monkeypatch.setattr(bio, "is_file", _forbidden)
-    path, copy = {"spoolman": (archive.spoolman_db(), archive._spoolman_copy),
+    path, copy = {OLD["inventory_backend"]: (archive.spoolman_db(), archive._spoolman_copy),
                   "meta": (archive.meta_db(), archive._meta_copy),
                   "webhook": (config.paths().state / archive.WEBHOOK_DB, archive._webhook_copy)}[kind]
     _seal(path)

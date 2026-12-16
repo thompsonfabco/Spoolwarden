@@ -8,6 +8,8 @@ import re
 
 import pytest
 
+from spoolwarden import hostlayout
+
 # One result from each independent Linux guest. The script checks each operation before reporting.
 _EXPECTED = {
     "toggle": "LEGACY_SPLIT", "bound-off": "ENTERPRISE_PG",
@@ -30,15 +32,31 @@ def evidence():
         assert row["revision"] == revision and row["case"] == name and row["mode"] == mode
         assert re.fullmatch(r"swt-[a-z0-9-]+", row["guest"])
         assert re.fullmatch(r"[a-f0-9-]{36}", row["boot"])
+        firewall = row["firewall"]
+        assert firewall["guest"] == row["guest"] and firewall["method"] in ("bootcmd", "w01")
+        assert firewall["active"] is True and firewall["lan_denied"] is True
+        assert firewall["verified_before_install"] is True
+        assert re.fullmatch("[0-9a-f]{64}", firewall["rules_sha256"])
+        assert re.fullmatch("[a-f0-9-]{36}", firewall["boot"])
+        assert firewall["boot"] == (row["before"] if name.startswith("boot-") else row["boot"])
+        probe = firewall["guest_probe"]
+        assert probe["target"] == "192.168.1.106" and probe["port"] == 443
+        assert type(probe["errno"]) is int and 1 <= probe["errno"] <= 65535
+        assert type(probe["handle"]) is int and probe["handle"] > 0
+        assert type(probe["before"]) is int and type(probe["after"]) is int
+        assert 0 <= probe["before"] < probe["after"]
+        for key in ("ruleset_before", "ruleset_after"):
+            assert isinstance(probe[key], str) and probe[key].strip()
         if name != "bound-off":
             writers = set(row["expected_writers"])
-            assert {"filament-kit.service", "filament-kit-inventory.service"} <= writers
+            assert {hostlayout.HUB_UNIT, hostlayout.INVENTORY_UNIT} <= writers
             assert writers <= row["before_start"].keys()
             for samples in row["before_start"].values():
                 assert isinstance(samples, list) and set(samples) == {mode}
         rows[name] = row
     for key in ("guest", "boot"):
         assert len({r[key] for r in rows.values()}) == len(rows), f"reused {key} across cases"
+    assert len({r["firewall"]["boot"] for r in rows.values()}) == len(rows), "reused first boot"
     return rows
 
 

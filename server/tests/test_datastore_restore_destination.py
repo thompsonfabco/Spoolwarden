@@ -1,4 +1,4 @@
-"""DB-01-T02: a modeless dump cannot replace a cut-over datastore, even through a drill."""
+"""A modeless dump cannot replace a cut-over datastore, even through a drill."""
 from __future__ import annotations
 
 import sys

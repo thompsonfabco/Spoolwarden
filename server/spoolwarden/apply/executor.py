@@ -558,7 +558,8 @@ def _regrant_web_access() -> None:
     web_access.grant(web.pw_uid, kit_uid)
 
 
-def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve) -> None:
+def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve,
+                   after_recompute: list[Callable[[], None]] | None = None) -> None:
     """Provision/migrate/import Enterprise PostgreSQL on enable, or carry events, stop cluster & clean drop-ins on disable."""
     from ..enterprise.store import cluster
 
@@ -621,20 +622,36 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             render_check = getattr(store_remote, "render_check_remote_dropin", None)    # absent in test doubles
             if render_check is not None:
                 remote_dropins = {**remote_dropins, **render_check(eff_cfg)}
-            cluster.migrate_and_import_events(db_cfg=eff_cfg, end_sessions=was_off)
-            _write_enterprise_db_dropins(ex, on=True, local=False, remote_dropins=remote_dropins)
-            _regrant_web_access()
-            return
+            cluster.migrate_and_import_events(db_cfg=eff_cfg, end_sessions=was_off,
+                                              run_self_check=after_recompute is None)
+            dropins = dict(local=False, remote_dropins=remote_dropins)
+        else:
+            info, _changed = cluster.provision_local_cluster(
+                root=ex.root,
+                run=ex._run,
+                preexisting_packages=ex.pg_prep.get("preexisting_packages", ()),
+                preexisting_main_clusters=ex.pg_prep.get("preexisting_main_clusters"),   # None: prep did not run, no drop
+            )
+            cluster.migrate_and_import_events(end_sessions=was_off, run_self_check=after_recompute is None)
+            dropins = dict(major=info.major, local=True)
 
-        info, _changed = cluster.provision_local_cluster(
-            root=ex.root,
-            run=ex._run,
-            preexisting_packages=ex.pg_prep.get("preexisting_packages", ()),
-            preexisting_main_clusters=ex.pg_prep.get("preexisting_main_clusters"),   # None: prep did not run, no drop
-        )
-        cluster.migrate_and_import_events(end_sessions=was_off)
-        _write_enterprise_db_dropins(ex, on=True, major=info.major, local=True)
-        _regrant_web_access()
+        deferred = after_recompute is not None
+
+        def finish_enable() -> None:
+            try:
+                if deferred:
+                    cluster.check_helper_health()
+                _write_enterprise_db_dropins(ex, on=True, **dropins)
+                _regrant_web_access()
+            except RuntimeError as e:
+                raise ApplyError(str(e)) from e
+
+        # The first enable still says HOME until the record follows database.xml. Keep the
+        # helper guarded and publish the drop-ins only after its connection has succeeded.
+        if after_recompute is None:
+            finish_enable()
+        else:
+            after_recompute.append(finish_enable)
     except ApplyError:
         raise
     except RuntimeError as e:
@@ -948,6 +965,7 @@ def _apply_lock(ex: _Exec, actions: list[Action]):
 def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | None) -> None:
     from .. import datastore_mode
 
+    after_recompute: list[Callable[[], None]] = []
     i = 0
     while i < len(actions):
         a = actions[i]
@@ -967,7 +985,16 @@ def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | Non
                 _fail(Action(a.kind, " ".join(pkgs)), e)
             continue
         try:
-            _step(ex, a)
+            if (a.kind == "enterprise_db" and a.arg in ("on", True)
+                    and any(next_action.kind == "datastore_recompute" for next_action in actions[i + 1:])):
+                _enterprise_db(ex, a.arg, after_recompute=after_recompute)
+            else:
+                _step(ex, a)
+            if a.kind == "datastore_recompute":
+                for finish_enable in after_recompute:
+                    a = Action("enterprise_db", "on")  # Report the database hint for a failed helper check.
+                    finish_enable()
+                after_recompute.clear()
         except datastore_mode.DatastoreRefused as e:
             fields = datastore_mode.refusal_fields(e)
             _fail(a, ApplyError(f"{fields['message']} ({e.reason}). {e.action}"))

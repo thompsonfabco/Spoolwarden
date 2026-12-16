@@ -1247,7 +1247,7 @@ def test_break_glass_clear_keeps_login_on_with_the_database_up(enterprise_env, m
     _multiuser()
     rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", sub, "--yes"])
     assert rc == (1 if sub == "disable-login" else 0), err
-    assert policy.get_toggles()["multiuser_login"] is True  # D125: no HTTP overlay.
+    assert policy.get_toggles()["multiuser_login"] is True  # no HTTP overlay.
     assert policy.get_toggles(apply_break_glass=False)["multiuser_login"] is True
     rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "break-glass", "clear", "--yes"])
     assert rc == 0, err

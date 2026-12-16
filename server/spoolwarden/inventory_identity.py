@@ -53,7 +53,7 @@ def _epoch(path):
 
 
 def _new_epoch(path):
-    datastore_mode.guard_store("I05", path)     # GL:27: before the generation file is written
+    datastore_mode.guard_store("I05", path)  # before the generation file is written
     value = secrets.token_hex(32)
     with _EPOCH_IO:
         pairing._write_atomic(path, value.encode("ascii"), 0o600, state_owned=True)
@@ -62,7 +62,7 @@ def _new_epoch(path):
 
 def dataset_id(backend: str, url: str, demo_mode: bool) -> str:
     path = _epoch_path(backend, url, demo_mode)
-    datastore_mode.guard_store("I05", path)     # GL:28: the generation is read, and made when missing
+    datastore_mode.guard_store("I05", path)  # the generation is read, and made when missing
     value = _epoch(path)
     if value is None and demo_mode:
         seed = demo.inventory_generation()
@@ -80,7 +80,7 @@ def rotate(cfg, expected=None):
     validate_selection(cfg)
     demo_mode = demo.is_on()
     path = _epoch_path(cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"], demo_mode)
-    datastore_mode.guard_store("I05", path)     # GL:29: before the folder and the new generation
+    datastore_mode.guard_store("I05", path)  # before the folder and the new generation
     pairing.make_state_dir(path.parent)
     lock = locks.ProcessLock(lambda: demo.folder() / "inventory-generation.lock") if demo_mode else _LOCK
     with (nullcontext() if demo_mode else inventory._LOCK), lock:

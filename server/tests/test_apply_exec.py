@@ -394,7 +394,7 @@ def test_cli_modules_units(capsys):
               "filament-kit-egress.timer", "filament-kit-egress.service",     # Enterprise's hourly egress refresh
               "filament-kit-db-maint.timer", "filament-kit-db-maint.service",   # Enterprise's database upkeep
               "filament-kit-ldap-sync.timer", "filament-kit-ldap-sync.service",  # Enterprise's root LDAP pass
-              "filament-kit-datastore-check.service"):   # the database mode check (DB-01-T02 4.1), no module's
+              "spoolwarden-datastore-check.service"):   # the database mode check, no module's
         assert u in units
     assert len(units) == len(set(units)) == 27
 

@@ -1,4 +1,4 @@
-"""DB-01-T02 T02-5 G14: print management artifact store (O40, O41a) and webhooks (O42, O43) are guarded by
+"""Print management artifact store (O40, O41a) and webhooks (O42, O43) are guarded by
 datastore_mode; refused modes create nothing and propagate DatastoreRefused through the API handlers."""
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from spoolwarden.plugins.print_management import (
 )
 from spoolwarden.plugins.print_management.companion import auth as companion_auth
 
-pytestmark = pytest.mark.datastore_record  # these tests write their own record (plan 4.9 opt-out)
+pytestmark = pytest.mark.datastore_record  # these tests write their own record
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME in code; it has no record")  # mark
 
 _FIELDS = {  # valid record fields per mode used across parametrized tests

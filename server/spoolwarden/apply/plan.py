@@ -148,12 +148,13 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("enterprise_db", "on"))
     elif "enterprise" in configured:
         acts.append(A("enterprise_db", "off"))
-    acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
     # After enterprise_db (which writes or keeps database.xml) and before any writer unit is enabled or restarted:
     # HOME <-> LEGACY_SPLIT follows database.xml; MIGRATING, ENTERPRISE_PG and RECOVERY_REQUIRED are never changed.
     # The boot check's unit: every writer unit wants it, so it is installed whatever the modules are.
     acts.append(A("install_unit", hostlayout.DATASTORE_CHECK_UNIT))
     acts.append(A("datastore_recompute"))
+    # LDAP egress reads the remote database address published after the guarded helper check.
+    acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
     acts.append(A("daemon_reload"))
     acts.append(A("datastore_check_enable"))     # enabled before any writer unit is (re)started
 

@@ -75,7 +75,7 @@ KEEP | server/spoolwarden/station_requests.py | filament-kit station pairing | 2
 KEEP | server/spoolwarden/backup_crypt.py | FKENC1 | 0 | K6 | encrypted backup magic
 KEEP | server/spoolwarden/backup/archive.py | filament-kit-backup|(?:etc|var/lib)/filament-kit | 6 | K6 | old backup names and roots restore forever
 KEEP | server/spoolwarden/backup/policy.py | filament-kit-backup|(?:etc|var/lib)/filament-kit | 18 | K6 | old backup names and roots restore forever
-KEEP | server/spoolwarden/backup/verifier.py | filament-kit-backup|etc/filament-kit | 5 | K6 | old backup names and roots restore forever
+KEEP | server/spoolwarden/backup/verifier.py | filament-kit-backup|etc/filament-kit | 4 | K6 | old backup names and roots restore forever
 KEEP | reader/lib/reader_core/src/ota_digest.h | fk-reader-ota | 2 | K7 | installed readers: OTA signing domain
 KEEP | reader/src/ota_updater.cpp | fk-reader-ota | 1 | K7 | installed readers: OTA signing domain
 KEEP | reader/tools/ota_publish.py | fk-reader-ota | 1 | K7 | installed readers: OTA signing domain
@@ -112,7 +112,7 @@ KEEP | release-notes/v0.[4-7].* | . | 139 | K18 | release notes of past versions
 KEEP | server/tests/test_readme.py | thompsonfabco/filament-kit | 3 | K19 | no new repository under the old name
 KEEP | install/spoolwarden-cli.sh | venv/bin/filament-kit | 1 | K20 | console script every updater runs after an install
 KEEP | tools/make_release.sh | ^OLD_DIST=filament-kit  | 1 | K20 | console script name the stub dist declares (--script "$OLD_DIST=...")
-KEEP | install/systemd/filament-kit* | filament-kit | 109 | H1 | Hub host layout names stay in Part 1
+KEEP | install/systemd/filament-kit* | filament-kit | 74 | H1 | Hub host layout names stay in Part 1
 KEEP | install/avahi/filament-kit.service | filament-kit | 0 | H1 | Hub host layout names stay in Part 1
 KEEP | install/filament-kit-wrapper.sh | filament-kit | 2 | H1 | Hub host layout names stay in Part 1
 
@@ -277,11 +277,11 @@ COUNT | N3 | docs/ | 3
 COUNT | N4 | docs/ | 15
 COUNT | N5 | docs/ | 3
 COUNT | N6 | docs/ | 1
-COUNT | N7 | docs/ | 94
+COUNT | N7 | docs/ | 91
 COUNT | N1 | get.sh | 5
 COUNT | N4 | get.sh | 46
 COUNT | N7 | get.sh | 0
-COUNT | N1 | install/ | 87
+COUNT | N1 | install/ | 84
 COUNT | N4 | install/ | 38
 COUNT | N6 | install/ | 36
 COUNT | N7 | install/ | 27
@@ -303,7 +303,7 @@ COUNT | N4 | release-notes/ | 1
 COUNT | N7 | release-notes/ | 0
 COUNT | N4 | server/ | 0
 COUNT | N7 | server/ | 0
-COUNT | N1 | server/spoolwarden/ | 337
+COUNT | N1 | server/spoolwarden/ | 331
 COUNT | N2 | server/spoolwarden/ | 5
 COUNT | N3 | server/spoolwarden/ | 0
 COUNT | N4 | server/spoolwarden/ | 96
@@ -327,13 +327,13 @@ COUNT | N7 | server/spoolwarden/setup_static/ | 20
 COUNT | N7 | server/spoolwarden/shared_static/strings.js | 50
 COUNT | N7 | server/spoolwarden/update_migration.py | 0
 COUNT | N7 | server/spoolwarden/web/ | 41
-COUNT | N1 | server/tests/ | 867
+COUNT | N1 | server/tests/ | 837
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 0
-COUNT | N4 | server/tests/ | 1047
-COUNT | N5 | server/tests/ | 44
+COUNT | N4 | server/tests/ | 1008
+COUNT | N5 | server/tests/ | 42
 COUNT | N6 | server/tests/ | 296
-COUNT | N7 | server/tests/ | 2000
+COUNT | N7 | server/tests/ | 1912
 COUNT | N7 | server/tests/test_inventory_capture.py | 5
 COUNT | N7 | server/tests/test_inventory_migration.py | 0
 COUNT | N7 | server/tests/test_moonraker_takeover.py | 0
@@ -351,7 +351,7 @@ COUNT | N1 | tests/allowlists/ | 8
 COUNT | N2 | tests/allowlists/ | 1
 COUNT | N7 | tests/allowlists/ | 9
 COUNT | N7 | tests/test_update_migration.py | 0
-COUNT | N1 | tools/ | 101
+COUNT | N1 | tools/ | 89
 COUNT | N4 | tools/ | 100
 COUNT | N6 | tools/ | 46
 COUNT | N7 | tools/ | 4

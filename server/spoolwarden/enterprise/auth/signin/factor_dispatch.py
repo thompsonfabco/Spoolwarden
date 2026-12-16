@@ -137,11 +137,14 @@ def store_check() -> bool:
     True when the store answered. An unreachable store or pending restore raises StoreUnavailable
     (HTTP 503 `ent_db_unavailable`). Legacy files cannot disable sign-in. This process spools one
     `enterprise.db_state` event at each outage and recovery and logs every refusal."""
-    from ...store import break_glass
+    from ...store import audit_spool, break_glass
 
     try:
         _store().read.public_policy()
     except _store_unavailable_exc() as exc:
+        # The audit event is emitted only once per transition. Report an unusable buffer on every outage reply.
+        if type(exc) is _store_unavailable_exc():
+            audit_spool.check_service_spool_parent()
         _note_store_state(True, str(getattr(exc, "reason", "") or ""))
         if break_glass.is_active():
             return False
