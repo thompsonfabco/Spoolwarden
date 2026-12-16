@@ -73,14 +73,19 @@ def eligible(state, event, now):
     until = previous.get("until", 0)
     snoozed = previous.get("ack") or until > now
     expired = bool(until and until <= now)
-    duplicate = bool(previous and not expired and previous.get("severity") == severity)
+    duplicate = bool(previous and not expired and previous.get("severity") == severity and not previous.get("deferred"))
     policy = state.get("schedule", {})
     in_quiet = quiet(policy, now) and not (severity == "bad" and policy.get("urgent"))
-    deliver = not duplicate and not in_quiet and (not snoozed or escalation)
-    if in_quiet and policy.get("digest") and not duplicate and (not snoozed or escalation):
-        state["pending"] = min(9999, state.get("pending", 0) + 1)
+    due = not duplicate and (not snoozed or escalation)
+    deliver = due and not in_quiet
     entries.pop(ref, None)
     entries[ref] = {"id": event["id"], "severity": severity, "sent": deliver or previous.get("sent", False)}
+    if due and in_quiet:
+        if policy.get("digest"):
+            state["pending"] = min(9999, state.get("pending", 0) + 1)
+        elif key:
+            # An earlier severity may have been sent. Allow the next repeat of this one after quiet hours.
+            entries[ref]["deferred"] = True
     if snoozed and not escalation:
         entries[ref].update(until=until, ack=bool(previous.get("ack")))
     while len(entries) > MAX_KEYS:
