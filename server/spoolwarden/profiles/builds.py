@@ -18,8 +18,8 @@ State, all under `state/profiles/`:
   builds/*.tmp               a build or upload in progress; removed by the next build
   current.json               the last good build {stamp, created, live_hash, presets, problems} (+ orca_live_hash
                              with the Orca target)
-  installed.json             the build the sync PC installed {stamp, at, device_id} (+ orca_stamp, orca_at: the
-                             last build whose orca/ tree went in, and when; ) (+ written, orca_written:
+  installed.json             device_id and the last install per slicer (stamp, at for Bambu Studio,
+                             orca_stamp, orca_at for Orca Slicer; either may be absent) (+ written, orca_written:
                              the presets the PC wrote of those builds; the rest it kept, profiles.updates)
   deleted.json               {deleted_before: [preset names deleted in the app]} (+ orca_deleted_before)
   owner-edits.json           {stamp, inapp, notes} (+ orca_inapp, orca_notes): the owner's in-app record and note
@@ -329,7 +329,10 @@ def _installed() -> dict | None:
     """installed.json, or None; also None when it was written for another device than the sync PC (meta.json
     `owner`): another PC's snapshot would turn its presets into false deletions and edits (final review I4)."""
     d = _state_obj(_dir() / "installed.json")
-    if not (isinstance(d.get("stamp"), str) and STAMP_RE.fullmatch(d["stamp"])):
+    if not any(key in d for key in ("stamp", "orca_stamp")):
+        return None
+    if any(not isinstance(d[key], str) or not STAMP_RE.fullmatch(d[key])
+           for key in ("stamp", "orca_stamp") if key in d):
         return None
     return d if d.get("device_id") == _meta().get("owner") else None
 
@@ -345,19 +348,16 @@ def _owner_record(stamp, orca_stamp=None) -> dict | None:
     """The owner's part of an installed build: its BUILD.json `inapp` record and, per preset, the note
     lines below MARK; the Orca part (`orca_inapp`, `orca_notes`) from the build whose orca/ tree was installed
     (`orca_stamp`). None when that build is gone."""
-    if not (isinstance(stamp, str) and STAMP_RE.fullmatch(stamp)):
-        return None
-    folder = _builds() / stamp
-    m = statexml.read(folder / "BUILD.json")
-    if not isinstance(m, dict):
-        return None
-    out = {"stamp": stamp}
-    trees = [("", "base", folder, m)]
-    if isinstance(orca_stamp, str) and STAMP_RE.fullmatch(orca_stamp):
-        om = statexml.read(_builds() / orca_stamp / "BUILD.json")
-        if isinstance(om, dict):
-            trees.append(("orca_", generate.ORCA, _builds() / orca_stamp, om))
-    for prefix, tree, folder, m in trees:
+    out = {}
+    for prefix, tree, installed in (("", "base", stamp), ("orca_", generate.ORCA, orca_stamp)):
+        if not (isinstance(installed, str) and STAMP_RE.fullmatch(installed)):
+            continue
+        folder = _builds() / installed
+        m = statexml.read(folder / "BUILD.json")
+        if not isinstance(m, dict):
+            continue
+        if tree == "base":
+            out["stamp"] = installed
         rec = m.get(prefix + "inapp")
         if not isinstance(rec, dict):
             rec = {}
@@ -374,7 +374,7 @@ def _owner_record(stamp, orca_stamp=None) -> dict | None:
                     if mine:
                         notes[f.stem] = mine
         out.update({prefix + "inapp": rec, prefix + "notes": notes})
-    return out
+    return out or None
 
 
 def _owner_edits() -> dict | None:
@@ -391,8 +391,11 @@ def _forget_old_pc(meta: dict) -> None:
     raw = _state_obj(_dir() / "installed.json")
     rec = _owner_record(raw.get("stamp"), raw.get("orca_stamp"))
     if rec is not None:
-        if "orca_inapp" not in rec:             # no Orca install yet: the owner's Orca record kept so far (e.g.
-            kept = _owner_edits() or {}         # seeded before the first install) still counts (B-I3)
+        # A slicer that has not been installed yet still uses any edits kept for it.
+        kept = _owner_edits() or {}
+        if "inapp" not in rec:
+            rec.update({k: kept[k] for k in ("stamp", "inapp", "notes") if k in kept})
+        if "orca_inapp" not in rec:
             rec.update({k: kept[k] for k in ("orca_inapp", "orca_notes") if k in kept})
         _write_json(_dir() / OWNER_EDITS, rec)
     for name in ("installed.json", "deleted.json"):
@@ -744,7 +747,8 @@ def _prune() -> None:
     keep = set(dirs[-KEEP:])
     inst = _installed()
     if inst:
-        keep.add(inst["stamp"])
+        if "stamp" in inst:
+            keep.add(inst["stamp"])
         if isinstance(inst.get("orca_stamp"), str):
             keep.add(inst["orca_stamp"])          # the Orca snapshot
     cur = current()
@@ -908,7 +912,8 @@ def _build_once(sm, now: float) -> dict:
         if not isinstance(filaments, list):
             raise ValueError("Spoolman returned no filament list")
         models = [p.model for p in registry.load().values() if p.model]
-        snapshot = root / installed["stamp"] if installed and (root / installed["stamp"]).is_dir() else None
+        base_stamp = (installed or {}).get("stamp")
+        snapshot = root / base_stamp if base_stamp and (root / base_stamp).is_dir() else None
         if snapshot is not None:
             snapshot = updates_mod.view(snapshot, "base", _written(installed, "written"), snap_view)
         partial = (
@@ -1150,15 +1155,14 @@ def _union(prev, new: list[str]) -> list[str]:
                               and n.casefold() not in seen})
 
 
-def record_installed(stamp: str, device_id: str, trees: list[str] | None = None, written: dict | None = None) -> dict:
-    """The sync PC installed build `stamp`: {stamp, at}. `trees` = what went in: ["base"] (also an
-    older PC sync's report without it) or ["base", "orca"]; with "orca" this build becomes the Orca snapshot
-    (`orca_stamp`, `orca_at`), else the previous Orca snapshot stays. `written` = the presets the PC wrote per tree
+def record_installed(stamp: str, device_id: str, trees: list[str] | None = None, written: dict | None = None) -> dict | None:
+    """Update the reported trees and return the Bambu Studio snapshot, if any. Older PC syncs omit
+    `trees` and report only base. `written` = the presets the PC wrote per tree
     (it keeps the rest, profiles.updates); summed over installs of the same build, and cleared from the owner's
     accepted updates. OtherPc for another device, 404 for an unknown stamp, 400 for bad trees or written."""
     trees = ["base"] if trees is None else trees
-    if not (isinstance(trees, list) and "base" in trees and all(t in TREES for t in trees)):
-        raise ProfileError(400, "bad_request", "trees must be [\"base\"] or [\"base\", \"orca\"]")
+    if not (isinstance(trees, list) and trees and all(t in TREES for t in trees)):
+        raise ProfileError(400, "bad_request", "trees must name base, orca or both")
     written = _check_written(written)
     with _locked("live.lock"):
         check_owner(device_id)
@@ -1167,23 +1171,21 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
             raise _not_found(f"no build {stamp!r}")
         # B-M4: "orca" counts only for a build with an orca/ tree (else it would become an empty Orca snapshot)
         trees = [t for t in TREES if t in trees and (t == "base" or (_builds() / stamp / t).is_dir())]
+        if not trees:
+            raise ProfileError(400, "bad_request", "this build has no Orca tree")
         at = time.time()
-        rec = {"stamp": stamp, "at": at, "device_id": device_id}
         prev = _installed() or {}
-        if "orca" in trees:
-            rec.update(orca_stamp=stamp, orca_at=at)
-        elif isinstance(prev.get("orca_stamp"), str):
-            rec.update(orca_stamp=prev["orca_stamp"], orca_at=prev.get("orca_at"))
-            if "orca_written" in prev:
-                rec["orca_written"] = prev["orca_written"]
-        # an older PC sync's report of this same build (no `written`): it wrote every preset, which stays so
-        if written is not None and not (prev.get("stamp") == stamp and "written" not in prev):
-            rec["written"] = _union(prev.get("written") if prev.get("stamp") == stamp else None,
-                                    written.get("base", []))
-        if written is not None and "orca" in trees and not (prev.get("orca_stamp") == stamp
-                                                             and "orca_written" not in prev):
-            rec["orca_written"] = _union(prev.get("orca_written") if prev.get("orca_stamp") == stamp else None,
-                                         written.get("orca", []))
+        rec = dict(prev, device_id=device_id)
+        for tree in trees:
+            prefix = "orca_" if tree == "orca" else ""
+            same = prev.get(prefix + "stamp") == stamp
+            rec[prefix + "stamp"], rec[prefix + "at"] = stamp, at
+            key = prefix + "written"
+            # An older PC reported every preset written. A later partial receipt cannot undo that.
+            if written is None or (same and key not in prev):
+                rec.pop(key, None)
+            else:
+                rec[key] = _union(prev.get(key) if same else None, written.get(tree, []))
         _write_json(_dir() / "installed.json", rec)
         if written and any(written.values()):   # written now: no longer waiting for the PC
             with _locked("state.lock"):
@@ -1194,17 +1196,19 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
                         acc[tree] = {n: h for n, h in acc.get(tree, {}).items() if updates_mod.fold(n) not in done}
                 updates_mod.save_accepted(_dir(), acc, _write_json)
         meta = _meta()
-        if "partial" in meta or "orca_partial" in meta:     # a finished install ends the partial one
-            meta.pop("partial", None)
+        if "orca_partial" in meta or ("base" in trees and "partial" in meta):
+            if "base" in trees:
+                meta.pop("partial", None)
             meta.pop("orca_partial", None)
             _write_json(_live() / "meta.json", meta)
         kept = _owner_edits() or {}
-        orca_part = {k: kept[k] for k in ("orca_inapp", "orca_notes") if k in kept}
-        if orca_part and "orca" not in trees:   # the Orca tree did not go in: the owner's Orca record still counts
-            _write_json(_dir() / OWNER_EDITS, {"stamp": kept.get("stamp"), **orca_part})
+        remaining = {k: v for k, v in kept.items() if k != "stamp"
+                     and ("orca" if k.startswith("orca_") else "base") not in trees}
+        if remaining:
+            _write_json(_dir() / OWNER_EDITS, {"stamp": kept.get("stamp"), **remaining})
         else:
             statexml.unlink(_dir() / OWNER_EDITS)   # the installed build's own record carries them from now on
-        return {"stamp": stamp, "at": at}
+        return _installed_view(rec)
 
 
 def _build_view() -> dict | None:
@@ -1225,9 +1229,8 @@ def _attempt_view() -> dict | None:
     return {"at": la.get("at"), "ok": la.get("ok"), "error": la.get("error")}
 
 
-def _installed_view() -> dict | None:
-    i = _installed()
-    return {"stamp": i["stamp"], "at": i.get("at")} if i else None
+def _installed_view(i: dict | None) -> dict | None:
+    return {"stamp": i["stamp"], "at": i.get("at")} if i and "stamp" in i else None
 
 
 def _stat_key(path: Path):
@@ -1328,13 +1331,15 @@ def state_view(device_id: str) -> dict:
     """`GET /api/sync/state`."""
     meta = _meta()
     req = _pending_request()
+    installed = _installed() or {}
     return {"owner": owner(), "you": device_id, "user_id": meta.get("user_id"),
             "accepted_updates": _accepted_view(),
             "live_hash": meta.get("live_hash"), "system_hash": _system_hash(meta),
             "orca_live_hash": meta.get("orca_live_hash"), "orca_system_hash": _system_hash(meta, "orca_system"),
             "orca_target": _orca_config() is not None,     # B-I2: pc-sync syncs Orca only when true
             "build": _build_view(),
-            "last_attempt": _attempt_view(), "installed": _installed_view(),
+            "last_attempt": _attempt_view(), "installed": _installed_view(installed),
+            **({"orca_stamp": installed["orca_stamp"]} if "orca_stamp" in installed else {}),
             "rebuild_requested": {"at": req["at"], "live_hash": req["live_hash"],
                                   "orca_live_hash": req["orca_live_hash"]} if req else None}
 
@@ -1369,7 +1374,7 @@ def _pc_waiting(device_id: str | None, meta: dict) -> dict | None:
         return None
     inst = _installed() or {}
     later = [t for t in (meta.get("live_at"), meta.get("system_at"), meta.get("orca_live_at"),
-                         meta.get("orca_system_at"), inst.get("at"))
+                         meta.get("orca_system_at"), inst.get("at"), inst.get("orca_at"))
              if isinstance(t, (int, float)) and not isinstance(t, bool)]
     if any(t > at for t in later):
         return None
@@ -1415,10 +1420,12 @@ def _pc_failure(device_id: str | None) -> dict | None:
     if text is None or hb.get("device_id") != device_id or not isinstance(at, (int, float)) or isinstance(at, bool):
         return _empty_build()
     inst = _installed() or {}
-    done, was = inst.get("at"), hb.get("stamp")
-    if isinstance(done, (int, float)) and not isinstance(done, bool) and done > at \
-            and (not isinstance(was, str) or _stamp_key(inst["stamp"]) >= _stamp_key(was)):
-        return _empty_build()
+    was = hb.get("stamp")
+    for prefix in ("", "orca_"):
+        done, stamp = inst.get(prefix + "at"), inst.get(prefix + "stamp")
+        if stamp and isinstance(done, (int, float)) and not isinstance(done, bool) and done > at \
+                and (not isinstance(was, str) or _stamp_key(stamp) >= _stamp_key(was)):
+            return _empty_build()
     return {"class": hb["outcome"], "text": text, "at": at}
 
 
@@ -1468,7 +1475,7 @@ def status() -> dict:
     return {"lines": n_lines, "presets": len(bambu_rows(m)), "orca_presets": orca_presets, "build": _build_view(),
             "updates": {**updates_mod.summary(items), "new": new,
                         "yours": len(updates_mod.yours(_builds() / _stamp)) if _stamp else 0},
-            "last_attempt": _attempt_view(), "installed": _installed_view(),
+            "last_attempt": _attempt_view(), "installed": _installed_view(_installed()),
             "pc": _pc_view(o, meta, ups),
             "stale": list(m.get("stale", [])), "orca_stale": list(m.get("orca_stale", [])),
             "problems": list(m.get("problems", []))[:20]}

@@ -353,11 +353,14 @@ def routes(authed, sm) -> list[Route]:
         stamp = body.get("stamp")
         if not isinstance(stamp, str):
             raise _bad("stamp is required")
-        trees = body.get("trees")               # ["base"] | ["base", "orca"]; absent = ["base"]
+        trees = body.get("trees")               # base, orca or both; absent = ["base"]
         written = body.get("written")           # {"base"|"orca": [names]}: what the PC wrote (absent: an older PC)
         inst = await run_in_threadpool(_audit, "sync installed", device,
                                        lambda: builds.record_installed(stamp, device, trees, written), stamp=stamp)
-        return JSONResponse({"installed": _iso_at(inst)})
+        result = {"installed": _iso_at(inst)}
+        if trees and "base" not in trees:
+            result["orca_stamp"] = stamp
+        return JSONResponse(result)
 
     @authed
     async def sync_heartbeat(request: Request):

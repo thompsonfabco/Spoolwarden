@@ -23,7 +23,7 @@ ORCA_NO_TARGET = sync_slicers.ORCA_NO_TARGET
 
 OUTCOMES = (
     "studio_running", "uploaded", "no_build", "up_to_date",
-    "rebuild_requested", "waiting", "installed", "refused", "other_pc",
+    "rebuild_requested", "waiting", "installed", "refused", "other_pc", "report_rejected",
 )
 # RTA-X0236: why a preset stops being generated, so the user knows deleting it is safe.
 STALE_WHY = (" (the Hub no longer builds them: their product line or printer was removed, or the presets now go to "
@@ -59,6 +59,35 @@ def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> 
         if st["heartbeat"].pop("empty_build_pending", None):
             st["heartbeat"].pop("recovery_retry_at", None)
             sync_io.save_state(dirs, st)
+
+
+def rejection_message(st: dict) -> str:
+    """Describe the saved receipt independently of which slicers are configured now."""
+    names = {"base": BAMBU, "orca": ORCA}
+    slicers = ", ".join(names.get(t, t) for t in st.get("report_trees") or ["base"])
+    return (f"The Hub rejected the installation report for build {st['report']} ({slicers}). "
+            f"{st['report_rejected']}. Preset uploads are paused. "
+            "After correcting the problem, run 'spoolwarden-sync retry-report', or run "
+            "'spoolwarden-sync dismiss-report' to resume without recording this installation.")
+
+
+def dismiss_report(dirs: store.AppDirs, st: dict) -> None:
+    """Forget only the receipt. Installed presets and owed uploads survive resolution."""
+    for key in ("report", "report_trees", "report_written", "report_rejected"):
+        st.pop(key, None)
+    sync_io.save_state(dirs, st)
+
+
+def retry_report(dirs: store.AppDirs, st: dict, c) -> None:
+    """Send the persisted payload once. The caller holds the PC sync lock."""
+    try:
+        c.installed(st["report"], st.get("report_trees"), written=st.get("report_written"))
+    except ApiError as exc:
+        if exc.status == 400 and exc.code == "bad_request":
+            st["report_rejected"] = f"{exc.code}: {exc.message}" if exc.message else exc.code
+            sync_io.save_state(dirs, st)
+        raise
+    dismiss_report(dirs, st)
 
 
 class Run:
@@ -392,14 +421,12 @@ class Run:
         self.st["report"], self.st["report_trees"], self.st["report_written"] = stamp, trees, written
         self.save()
         try:
-            self.c.installed(stamp, trees, written=written)
+            retry_report(self.d, self.st, self.c)
         except ApiError as e:
-            if e.status != 404:
+            if e.status != 404 or self.st.get("report_rejected"):
                 raise
             self.log(f"build {stamp} is no longer on the server; its install was not recorded there")
-        for key in ("report", "report_trees", "report_written"):
-            self.st.pop(key, None)
-        self.save()
+            dismiss_report(self.d, self.st)
 
     def _download(self, stamp: str, work: Path):
         data = self.c.build(stamp)
@@ -580,6 +607,9 @@ class Run:
 
     def run(self) -> str:
         """Execute one full sync run (primary or secondary role)."""
+        if self.role != "secondary" and self.st.get("report_rejected"):
+            self.log(rejection_message(self.st))
+            return "report_rejected"
         if self.f is not None and self.running():
             return self.finish("studio_running", "Bambu Studio is open; trying again next run")
         if self.f is not None:
@@ -615,7 +645,7 @@ class Run:
             return self.finish("uploaded" if self.uploaded else "no_build", "no build on the server yet" + ("; asked for one" if sent else ""))
 
         stamp = build.get("stamp")
-        installed = (server.get("installed") or {}).get("stamp")
+        installed = server.get("orca_stamp") if self.f is None else (server.get("installed") or {}).get("stamp")
         if installed == stamp:
             done = self._orca_catch_up(stamp, build, here, server) if self.f is not None else None
             if done is not None:

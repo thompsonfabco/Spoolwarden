@@ -303,6 +303,14 @@ def cmd_pair(dirs: store.AppDirs, appdata: Path | None = None,
         return 1
 
 
+def _paused_report(dirs: store.AppDirs, st: dict, echo) -> int:
+    message = sync.rejection_message(st)
+    store.log(dirs, message)
+    if echo:
+        echo(message)
+    return _exit_code(dirs, "report_rejected")
+
+
 def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
             layout: studio.LinuxLayout | studio.MacLayout | None = None,
             secondary: bool = False) -> int:
@@ -325,9 +333,12 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                     if echo:
                         echo(f"This PC is not paired; run '{APP} pair'.")
                     return 1
+                st = sync_io.load_state(dirs)
+                if role != "secondary" and st.get("report_rejected"):
+                    return _paused_report(dirs, st, echo)
                 folders, why = None, None
                 try:
-                    folders, why = studio.primary(appdata, cfg, sync_io.load_state(dirs).get("folder"), layout=layout)
+                    folders, why = studio.primary(appdata, cfg, st.get("folder"), layout=layout)
                     others, on = _secondaries(appdata, cfg, folders, layout)
                     orca = _locate_orca(appdata, cfg, warn=lambda m: _warn(dirs, echo, m), layout=layout)
                 except studio.NotFound as bambu_err:
@@ -353,6 +364,10 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                                      "refused", role=role)
                     return _fail(dirs, echo, f"the Hub no longer accepts this PC (unpaired?); run '{APP} pair'",
                                  "refused", role=role)
+                if e.status == 400 and e.code == "bad_request":
+                    st = sync_io.load_state(dirs)
+                    if role != "secondary" and st.get("report_rejected"):
+                        return _paused_report(dirs, st, echo)
                 if e.is_db_unavailable:
                     return _fail(dirs, echo, e.message or client.ENT_DB_UNAVAILABLE_MSG, "unavailable", role=role)
                 return _fail(dirs, echo, str(e), "server", cfg, token, role=role)
@@ -380,7 +395,7 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
 def _exit_code(dirs: store.AppDirs, outcome: str) -> int:
     """0 for an outcome that heals itself (`refused` includes a stale build); 1 when someone has to act:
     another sync PC (`other_pc`), or a build with no presets for this PC (RTA-X0158)."""
-    if outcome not in sync.OUTCOMES or outcome == "other_pc":
+    if outcome not in sync.OUTCOMES or outcome in ("other_pc", "report_rejected"):
         return 1
     last = sync_io.load_state(dirs).get("last") or {}
     return 1 if outcome == "refused" and last.get("code") == "empty_build" else 0
@@ -533,6 +548,8 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
     else:
         _out(f"Hub:             not paired; run '{APP} pair'")
     st = sync_io.load_state(dirs)
+    if st.get("report_rejected"):
+        _out(sync.rejection_message(st))
     f = None
     bambu_err = None
     try:
@@ -641,6 +658,73 @@ def cmd_apply_updates(dirs: store.AppDirs, key: str, names: list[str] | None, dr
     except store.AlreadyRunning:
         _out("A sync run is in progress; try again in a minute.")
         return 1
+
+
+def cmd_retry_report(dirs: store.AppDirs) -> int:
+    """Retry the rejected receipt without running preset sync or discovering folders."""
+    dirs.ensure()
+    try:
+        with store.single_instance(dirs):
+            store.recover_interrupted_pair(dirs)
+            st = sync_io.load_state(dirs)
+            if not st.get("report_rejected"):
+                _out("There is no rejected installation report.")
+                return 1
+            cfg = store.load_config(dirs)
+            device = store.load_token(dirs)
+            if device and cfg.get("host") and cfg.get("fp"):
+                cfg, _ = _settle_pair(dirs, cfg, device, _out)
+            token = store.active_token(dirs)
+            if not cfg.get("host") or not cfg.get("fp") or not token:
+                _out(f"Pair this PC first with '{APP} pair'.")
+                return 1
+            if store.role_of(cfg) == "secondary":
+                _out("This PC is download-only. Retry the report as a primary PC.")
+                return 1
+            try:
+                sync.retry_report(dirs, st, _sync_client(dirs, cfg, token))
+            except client.ApiError as exc:
+                if exc.status == 401 and exc.code == "session_expired":
+                    store.clear_user_session(dirs)
+                raise
+    except store.AlreadyRunning:
+        _out(BUSY_PAIR)
+        return 1
+    except (client.ApiError, client.Offline, client.CertChanged, OSError, ValueError) as exc:
+        _warn(dirs, _out, f"Installation report retry failed: {exc}")
+        return 1
+    _out("Installation report accepted. Preset uploads can resume.")
+    return 0
+
+
+def cmd_dismiss_report(dirs: store.AppDirs, yes: bool = False, *, expected: dict | None = None) -> int:
+    """Only an explicit confirmation can discard a rejected receipt."""
+    dirs.ensure()
+    try:
+        with store.single_instance(dirs):
+            st = sync_io.load_state(dirs)
+            if not st.get("report_rejected"):
+                _out("There is no rejected installation report.")
+                return 1
+            # A scheduled run or another window may have replaced the displayed receipt.
+            if expected is not None and any(st.get(k) != expected.get(k)
+                                            for k in ("report", "report_trees", "report_written")):
+                _out("The installation report changed. Check its details before dismissing it.")
+                return 1
+            if not yes:
+                answer = _ask(f"Resume uploads without recording build {st['report']} on the Hub? [y/N]")
+                if answer.lower() not in ("y", "yes"):
+                    _out("Cancelled. Preset uploads remain paused.")
+                    return 1
+            sync.dismiss_report(dirs, st)
+    except store.AlreadyRunning:
+        _out(BUSY_PAIR)
+        return 1
+    except (OSError, ValueError) as exc:
+        _out(f"Could not dismiss the installation report: {exc}")
+        return 1
+    _out("Installation report dismissed. Preset uploads can resume.")
+    return 0
 
 
 def cmd_unpair(dirs: store.AppDirs, yes: bool = False) -> int:
@@ -1097,7 +1181,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"{APP} {__version__}")
     p.add_argument("--appdata", help=argparse.SUPPRESS)
     p.add_argument("--localappdata", help=argparse.SUPPRESS)
-    cmds = ("pair,login,run,watch,status,unpair,config,apply-updates,exports,recover,"
+    cmds = ("pair,login,run,watch,status,retry-report,dismiss-report,unpair,config,apply-updates,exports,recover,"
             "submit-enroll,submit,submit-queue" + (",install-timer,uninstall-timer" if _linux() else ""))
     sub = p.add_subparsers(dest="cmd", required=True, metavar="{" + cmds + "}")
     pr = sub.add_parser("pair", help="pair this PC with the Hub (paste the link from 'sudo spoolwarden pair --slicer-sync')")
@@ -1117,6 +1201,9 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="show the Hub, the Bambu Studio folders (the one uploaded and the others it "
                                   "installs into) and Orca Slicer's, a wait for a slicer to close, the last run "
                                   "and the installed build")
+    sub.add_parser("retry-report", help="resubmit the rejected installation report once")
+    dismiss = sub.add_parser("dismiss-report", help="resume uploads without recording the rejected installation")
+    dismiss.add_argument("-y", "--yes", action="store_true", help="confirm dismissal without prompting")
     unp = sub.add_parser("unpair", help="forget Spoolwarden and delete this PC's token")
     unp.add_argument("-y", "--yes", action="store_true", help="skip the confirmation prompt")
     sub.add_parser("config", help="open Configure Slicer Sync to manage slicer folders")
@@ -1318,6 +1405,10 @@ def _dispatch(args: argparse.Namespace, dirs: store.AppDirs, appdata: Path | Non
     if args.cmd == "watch":
         return cmd_watch(dirs, appdata, layout, interval=args.interval, once=args.once,
                          secondary=args.secondary, quiet=args.quiet)
+    if args.cmd == "retry-report":
+        return cmd_retry_report(dirs)
+    if args.cmd == "dismiss-report":
+        return cmd_dismiss_report(dirs, yes=args.yes)
     if args.cmd == "status":
         return cmd_status(dirs, appdata, layout)
     if args.cmd == "recover":

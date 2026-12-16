@@ -334,7 +334,16 @@ class ConfigWindow:
         banner = self.ttk.LabelFrame(parent, text="Sync Status", padding=8)
         banner.pack(fill="x", pady=(0, 8))
 
-        banner_info = self.ttk.Frame(banner)
+        # Show the recovery row only while a rejected installation blocks uploads.
+        self.report_row = self.ttk.Frame(banner)
+        self.report_label = self.ttk.Label(self.report_row, wraplength=540, justify="left")
+        self.report_label.pack(anchor="w", pady=(6, 4))
+        self.retry_btn = self.ttk.Button(self.report_row, text="Retry Report", command=self.on_retry_report)
+        self.retry_btn.pack(side="left", padx=(0, 6))
+        self.dismiss_btn = self.ttk.Button(self.report_row, text="Dismiss Report", command=self.on_dismiss_report)
+        self.dismiss_btn.pack(side="left")
+
+        self.banner_info = banner_info = self.ttk.Frame(banner)
         banner_info.pack(side="left", fill="x", expand=True)
         for var in (self.hub_var, self.sync_var, self.task_var, self.auth_var):
             self.ttk.Label(banner_info, textvariable=var).pack(anchor="w")
@@ -397,7 +406,7 @@ class ConfigWindow:
         """Enable/disable banner action buttons while a background operation runs."""
         self.busy = val
         state = "disabled" if val else "normal"
-        for btn in (self.sync_btn, self.pair_btn, self.auth_btn):
+        for btn in (self.sync_btn, self.pair_btn, self.auth_btn, self.retry_btn, self.dismiss_btn):
             btn.configure(state=state)
         if msg:
             self.status_var.set(msg)
@@ -438,6 +447,18 @@ class ConfigWindow:
             self.auth_btn.configure(text="Sign In...")
 
         st = sync_io.load_state(self.controller.dirs)
+        self.displayed_report = st
+        if st.get("report_rejected"):
+            names = {"base": "Bambu Studio", "orca": "Orca Slicer"}
+            slicers = ", ".join(names.get(t, t) for t in st.get("report_trees") or ["base"])
+            self.report_label.configure(text=(
+                f"Preset uploads paused. The Hub rejected the installation report for {st.get('report')} "
+                f"({slicers}). {st['report_rejected']} "
+                "Retry after correcting the problem, or dismiss to resume without recording this installation."
+            ))
+            self.report_row.pack(side="bottom", fill="x", before=self.banner_info)
+        else:
+            self.report_row.pack_forget()
         w = st.get("waiting")
         failed = st.get("last_error") if isinstance(st.get("last_error"), dict) else None
         last = st.get("last") or {}
@@ -486,6 +507,39 @@ class ConfigWindow:
         """Handle completion of a background Sync Now run."""
         self.set_busy(False, "Sync complete." if rc == 0 else f"Sync finished with code {rc}.")
         self.refresh_status_banner(check_task=False)
+
+    def on_retry_report(self) -> None:
+        """Retry only the saved receipt, leaving the window responsive."""
+        if self.busy:
+            return
+        self.set_busy(True, "Retrying installation report...")
+
+        def _work() -> None:
+            message = "Could not send the installation report. Check the log and try again."
+            try:
+                if _cli().cmd_retry_report(self.controller.dirs) == 0:
+                    message = "Installation report accepted."
+            finally:
+                self.root.after(0, self._on_report_done, message)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def on_dismiss_report(self) -> None:
+        """Require explicit confirmation before discarding a rejected receipt."""
+        displayed = self.displayed_report
+        if self.busy or not self.messagebox.askyesno(
+            "Dismiss Report",
+            f"Resume preset uploads without recording build {displayed.get('report')} on the Hub? "
+            "Your installed presets and pending uploads will be kept.",
+            parent=self.root, default="no",
+        ):
+            return
+        rc = _cli().cmd_dismiss_report(self.controller.dirs, yes=True, expected=displayed)
+        self._on_report_done("Installation report dismissed." if rc == 0 else "Could not dismiss the report.")
+
+    def _on_report_done(self, message: str) -> None:
+        self.set_busy(False, message)
+        self.refresh_status_banner()
 
     def on_pair_or_unpair(self) -> None:
         """Pair with a Hub via pasted fkit: link, or unpair if already paired."""
