@@ -859,6 +859,44 @@ def _mark_service_drain_due() -> None:
     _service_drain_due = True
 
 
+@contextlib.contextmanager
+def _restore_gate(*, restoring: bool) -> Iterator[bool]:
+    """Coordinate outside the state tree: restore renames the tree and replaces its locks.
+
+    On Linux the service can open the stable parent read-only without creating a root-owned
+    file there. Drainers share that lock. Never wait for the parent restore from modules apply.
+    """
+    state = config.paths().state
+    if fcntl is not None:
+        fd = os.open(state.parent, os.O_RDONLY | os.O_DIRECTORY | _OPEN_FLAGS)
+    else:
+        # Windows cannot lock a directory descriptor. Leave the sibling lock in place across swaps.
+        path = state.with_name(state.name + ".audit-restore.lock")
+        if safe_fs.is_link(path):
+            raise OSError(errno.ELOOP, f"{path} is a symbolic link")
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | _OPEN_FLAGS, FILE_MODE)
+    try:
+        try:
+            if fcntl is not None:
+                kind = fcntl.LOCK_EX if restoring else fcntl.LOCK_SH
+                fcntl.flock(fd, kind | fcntl.LOCK_NB)
+            else:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if restoring or exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            yield False
+            return
+        yield True
+    finally:
+        os.close(fd)
+
+
+def restore_guard():
+    """Exclusive, fail-before-swap side of the cross-process drain gate."""
+    return _restore_gate(restoring=True)
+
+
 def drain_service_spool() -> tuple[int, int]:
     """Drain the service's own spool now, in this thread (the scheduler's tick). One drain at a time: while one is
     running this returns `(0, 0)`. A drain that fails leaves the spool due, so the next write or tick tries again."""
@@ -866,12 +904,16 @@ def drain_service_spool() -> tuple[int, int]:
     if not _service_drain_lock.acquire(blocking=False):
         return (0, 0)
     try:
-        _service_drain_due = False
-        try:
-            return drain(source="service")
-        except BaseException:
-            _service_drain_due = True
-            raise
+        _service_drain_due = True
+        with _restore_gate(restoring=False) as available:
+            if not available:
+                return (0, 0)
+            _service_drain_due = False
+            try:
+                return drain(source="service")
+            except BaseException:
+                _service_drain_due = True
+                raise
     finally:
         _service_drain_lock.release()
 

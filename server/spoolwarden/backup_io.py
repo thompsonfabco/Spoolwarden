@@ -1008,6 +1008,12 @@ def enterprise_restore_unfinished(module_on: bool, has_dump: bool = False) -> st
                 "restore when the database answers again")
     return ""
 
+def audit_restore_guard():
+    """Exclude service drains for the whole host-spool carry-over, including the apply subprocess."""
+    from .enterprise.store.audit_spool import restore_guard
+    return restore_guard()
+
+
 @contextlib.contextmanager
 def inventory_snapshot():
     """Hold the Hub's rotation lock from selected database capture through state capture."""

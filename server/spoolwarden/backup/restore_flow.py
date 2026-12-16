@@ -9,7 +9,7 @@ import re
 import secrets
 import stat
 import time
-from contextlib import closing
+from contextlib import closing, ExitStack
 from pathlib import Path
 from typing import Callable, NamedTuple
 
@@ -784,7 +784,7 @@ def restore(
     zip_path = Path(zip_path)
     step("Checking the backup")
     job_password = _take_job_password(zip_path)
-    with bio.scratch_dir(_scratch_parent(), ".restore-dec-") as dec_dir:
+    with bio.scratch_dir(_scratch_parent(), ".restore-dec-") as dec_dir, ExitStack() as locks:
         prep = _prepare_and_verify_restore(
             zip_path, dec_dir, password=password, password_file=password_file,
             yes=yes, ask=ask, job_password=job_password, with_host_files=with_host_files, out=out,
@@ -801,6 +801,12 @@ def restore(
         )
         if not ok:
             return output.CANCELLED
+        try:
+            # Start before create() can emit a service event and keep the guard through modules apply.
+            locks.enter_context(bio.audit_restore_guard())
+        except OSError as exc:
+            out(f"error: cannot exclude an audit drain during restore ({type(exc).__name__}). Retry when idle.")
+            return 1
         if _has_data():
             step("Keeping what is here now as a backup")
             try:
