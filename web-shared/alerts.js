@@ -286,8 +286,11 @@ function arrive(e) {
   journal((data) => {
     const entries = data.entries ||= {}, previous = entries[key] || {};
     const expired = previous.until && previous.until <= clock();
-    const repeated = previous.id >= e.id || (e.condition?.state === "raised" && !expired &&
-      (previous.severity === e.severity || alertState.raised.get(e.condition.key) === e.severity));
+    if (previous.id >= e.id) { suppress = true; return; }
+    const raised = e.condition?.state === "raised";
+    // A quiet condition is already in the banner but still owes its first notification.
+    const repeated = raised && !expired && !previous.deferred &&
+      (previous.severity === e.severity || alertState.raised.get(e.condition.key) === e.severity);
     const schedule = accountSchedule || data.schedule || deliveryDefaults();
     const quiet = quietHours(schedule) && !(schedule.urgent && e.severity === "bad");
     const muted = isMuted(previous, e);
@@ -295,6 +298,7 @@ function arrive(e) {
     suppress = repeated || quiet || muted;
     delete entries[key];
     entries[key] = { ...(muted ? previous : {}), id: e.id, severity: e.severity };
+    if (raised && !repeated && !muted && quiet && !schedule.digest) entries[key].deferred = true;
     const keys = Object.keys(entries);
     if (keys.length > 256) delete entries[keys[0]];
   });
