@@ -1,18 +1,27 @@
 """Public readiness checks against local mode records and a disposable PostgreSQL database."""
 import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 from starlette.testclient import TestClient
 
-from spoolwarden import api, datastore_mode as dm
+from spoolwarden import api, datastore_mode as dm, readiness
 from spoolwarden.enterprise import store
 
 # Every test owns its Linux authority and checks the unauthenticated public route.
 pytestmark = [pytest.mark.datastore_record, pytest.mark.skipif(os.name != "posix", reason="Linux mode record")]
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = Mock(return_value=100.0)
+    monkeypatch.setattr(readiness, "monotonic", now)
+    return now
 
 
 @pytest.fixture
@@ -21,6 +30,7 @@ def bound_database(tmp_path, monkeypatch, pg_cluster, pg_template_db):
     import psycopg
     import sw_pg
 
+    monkeypatch.setattr(readiness, "_cache", None)
     name = "ready_" + uuid4().hex
     etc = tmp_path / "etc"
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(etc))
@@ -94,7 +104,7 @@ def test_readiness_reports_mode_without_opening_stores(tmp_path, monkeypatch, mo
         dm.forget_cache()
 
 
-def test_readiness_checks_the_live_binding(bound_database, pg_cluster, monkeypatch):
+def test_readiness_checks_the_live_binding(bound_database, pg_cluster, monkeypatch, clock):
     import psycopg
 
     client = TestClient(api.create_app(sm=object()))
@@ -107,21 +117,86 @@ def test_readiness_checks_the_live_binding(bound_database, pg_cluster, monkeypat
         _ready(client, monkeypatch, record.mode)
         assert snapshot() == original
         admin.execute("UPDATE sw_meta.datastore_singleton SET cutover_id = 'different'")
-        _ready(client, monkeypatch, record.mode, "database_binding_mismatch")
+        clock.return_value += 2
+        action = _ready(client, monkeypatch, record.mode, "database_binding_mismatch")
+        assert action == dm.ACTIONS["identity_mismatch"]
         admin.execute("UPDATE sw_meta.datastore_singleton SET cutover_id = %s, generation = 3", (record.cutover_id,))
-        _ready(client, monkeypatch, record.mode, "database_binding_mismatch")
+        clock.return_value += 2
+        action = _ready(client, monkeypatch, record.mode, "database_binding_mismatch")
+        assert action == dm.ACTIONS["identity_mismatch"]
         admin.execute("UPDATE sw_meta.datastore_singleton SET generation = 2")
     with dm.record_lock():
         dm.write_record(replace(record, system_identifier=str(int(record.system_identifier) + 1)))
     dm.forget_cache()
+    clock.return_value += 2
     _ready(client, monkeypatch, record.mode, "database_binding_mismatch")
 
 
-def test_readiness_detects_stopped_cluster(bound_database, pg_cluster, monkeypatch):
+def test_concurrent_readiness_shares_one_connection(bound_database, monkeypatch, clock):
+    import psycopg
+
+    client = TestClient(api.create_app(sm=object()))
+    connect = Mock(wraps=psycopg.connect)
+    monkeypatch.setattr(psycopg, "connect", connect)
+    callers = 6
+    start = Barrier(callers, timeout=10)
+
+    def request_ready(_):
+        start.wait()
+        response = client.get("/api/ready", follow_redirects=False)
+        assert response.status_code == 200
+        assert response.json() == {"ready": True, "mode": bound_database.mode}
+
+    with ThreadPoolExecutor(max_workers=callers) as pool:
+        list(pool.map(request_ready, range(callers)))
+    connect.assert_called_once()
+    clock.return_value = 101.99
+    _ready(client, monkeypatch, bound_database.mode)
+    connect.assert_called_once()
+    clock.return_value = 102.0
+    _ready(client, monkeypatch, bound_database.mode)
+    assert connect.call_count == 2
+
+
+def test_readiness_distinguishes_stale_and_unreadable_binding(bound_database, pg_cluster, monkeypatch, clock):
+    import psycopg
+
+    client = TestClient(api.create_app(sm=object()))
+    _ready(client, monkeypatch, bound_database.mode)
+    # A replaced record invalidates a cached success even before expiry.
+    with dm.record_lock():
+        dm.write_record(replace(bound_database, epoch=2))
+    dm.forget_cache()
+    action = _ready(client, monkeypatch, bound_database.mode, "stale_dataset")
+    assert action == dm.ACTIONS["stale_dataset"]
+    with psycopg.connect(pg_cluster.conninfo(bound_database.database_name)) as admin:
+        admin.execute("REVOKE SELECT ON sw_meta.datastore_singleton FROM sw_service_r")
+    clock.return_value += 2
+    action = _ready(client, monkeypatch, bound_database.mode, "cutover_unreadable")
+    assert action == dm.ACTIONS["cutover_unreadable"]
+
+
+def test_unexpected_readiness_error_logs_only_exception_class(bound_database, monkeypatch, caplog):
+    from spoolwarden.enterprise.store import datastore_probe
+
+    client = TestClient(api.create_app(sm=object()))
+    error = RuntimeError("private connection details")
+    monkeypatch.setattr(datastore_probe, "check_service_binding", Mock(side_effect=error))
+    action = _ready(client, monkeypatch, bound_database.mode, "database_unreachable")
+    assert "RuntimeError" not in action and str(error) not in action
+    assert "RuntimeError" in caplog.text and str(error) not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records if record.name == readiness.__name__)
+
+
+def test_readiness_detects_stopped_cluster(bound_database, pg_cluster, monkeypatch, clock):
     client = TestClient(api.create_app(sm=object()))
     _ready(client, monkeypatch, bound_database.mode)
     pg_cluster.stop(mode="fast")
     try:
+        clock.return_value += 2
         _ready(client, monkeypatch, bound_database.mode, "database_unreachable")
     finally:
         pg_cluster.start()
+    _ready(client, monkeypatch, bound_database.mode, "database_unreachable")
+    clock.return_value += 2
+    _ready(client, monkeypatch, bound_database.mode)

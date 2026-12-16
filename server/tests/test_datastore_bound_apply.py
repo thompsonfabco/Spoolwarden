@@ -95,6 +95,26 @@ def _install_probe(monkeypatch, request):
     monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: opener)
 
 
+def test_finish_uses_the_mode_under_the_execution_root(installation, tmp_path, monkeypatch):
+    cfg, _ = installation
+    root = tmp_path / "preview"
+    host = dm.record_path()
+    preview = systemd_units._under(root, host)
+    preview.parent.mkdir(parents=True)
+    preview.write_bytes(host.read_bytes())
+    host.write_bytes(dm.render(dm.Record(dm.HOME)))
+    dm.forget_cache()
+    assert dm.read_mode().mode == dm.HOME
+    assert dm.read_mode(preview).mode == dm.ENTERPRISE_PG
+
+    probe = Mock(return_value=True)
+    monkeypatch.setattr(executor, "_https_local_ok", probe)
+    monkeypatch.setattr(executor.demo, "stop", lambda: None)
+    monkeypatch.setattr(apply, "_firewall_note", lambda *args: None)
+    executor.finish(cfg, run=lambda cmd: None, pairing=False, root=root)
+    probe.assert_called_once_with(f"https://127.0.0.1:{cfg.get('port', 8710)}/api/ready")
+
+
 @pytest.mark.parametrize("failure", ["plain", "wrong-mode", "wrong-reason", "wrong-status", "timeout", "sealed", "empty",
                                      dm.HOME, dm.LEGACY_SPLIT])
 def test_unrelated_failures_do_not_count_as_server_start(installation, monkeypatch, failure):

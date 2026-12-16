@@ -1058,7 +1058,7 @@ def _show_app(cfg: dict, tty: bool) -> bool:
     return answer.strip()[:1] not in ("s", "S")
 
 
-def _wait_for_server(port: int) -> None:
+def _wait_for_server(port: int, root: Path = Path("/")) -> None:
     """Wait for the kit's own API. At a terminal a person reads what `status` says next, so a silent server only ends the
     wait. With none (the updater, the setup page's jobs, a provisioning script) nobody does: ApplyError, so an update
     whose server does not start fails and the updater puts the earlier version back."""
@@ -1067,7 +1067,8 @@ def _wait_for_server(port: int) -> None:
     seconds = SERVER_WAIT_TERMINAL if tty else SERVER_WAIT_NO_TERMINAL
     from .. import datastore_mode
 
-    endpoint = "ready" if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG else "info"
+    current = datastore_mode.read_mode(_under(root, str(datastore_mode.record_path())))
+    endpoint = "ready" if current.mode == datastore_mode.ENTERPRISE_PG else "info"
     for _ in range(seconds):
         if _https_local_ok(f"https://127.0.0.1:{port}/api/{endpoint}"):
             return
@@ -1077,20 +1078,24 @@ def _wait_for_server(port: int) -> None:
                          f"see: journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')}")
 
 
-def finish(cfg: dict, *, run: Callable[[list[str]], None] = run_checked, pairing: bool = True) -> None:
+def finish(cfg: dict, *, run: Callable[[list[str]], None] = run_checked, pairing: bool = True,
+           root: Path = Path("/")) -> None:
     """install.sh step 8, for the modules that are on: status, the app's download code, the pairing code, the
     closing line. Without a terminal both links are printed as text and nothing waits but the server's start, which
     raises ApplyError if it does not come.
 
     `pairing=False` (modules set/enable/disable, config menu) prints the status only, no QR code."""
     demo.stop()                  # no wait for the server, no unit started in the demo
-    ex = _Exec(run, Path("."), Path("/"))
+    ex = _Exec(run, Path("."), Path(root))
     on = modules.enabled(cfg)
     host = socket.gethostname()
     if "server" in on:
         port = int(cfg.get("port", 8710))
         if not ex.dry:
-            _wait_for_server(port)
+            if ex.root == Path("/"):
+                _wait_for_server(port)
+            else:
+                _wait_for_server(port, root=ex.root)
         print("\n==> Status")
         if not ex.ok([WRAPPER, "status"]):
             print("Some checks failed; follow the 'fix:' lines above.")
