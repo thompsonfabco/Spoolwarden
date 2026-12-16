@@ -670,14 +670,15 @@ def _read_reader_config(path: Path) -> bytes | None:
 def _sync_reader_token() -> None:
     """Save the installed reader's bearer token into `<etc>/local_intake_token` so health/read calls authenticate.
     A token that cannot be saved ends in an InstallError that says what to do; the kit's settings stay unchanged."""
-    import xml.etree.ElementTree as ET
+    from defusedxml import DefusedXmlException, ElementTree as ET
     state_dir = Path(env_for_old("FK_LOCAL_INTAKE_STATE_DIR") or os.environ.get("FK_LOCAL_INTAKE_STATE_DIR") or f"/var/lib/{NAME}")
     raw = _read_reader_config(state_dir / "service_config.xml")
     if raw is None:
         return
     try:
-        token = (ET.fromstring(raw).attrib.get("token") or "").strip()
-    except ET.ParseError:
+        root = ET.fromstring(raw, forbid_dtd=True, forbid_entities=True, forbid_external=True)
+        token = (root.attrib.get("token") or "").strip()
+    except (ET.ParseError, DefusedXmlException):
         return
     if not token:
         return

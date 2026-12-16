@@ -415,14 +415,32 @@ def record_seen(readers, store: "TokenStore | None" = None, seen: "SeenStore | N
 
 
 def offered_build() -> int | None:
-    """The firmware build the kit serves to readers (reader-fw/manifest.json, written by `ota_publish.py`), or None
-    when none is published or the file is not readable."""
+    """Offer only a staged image with the metadata the reader needs. The reader verifies the digest and signature."""
+    folder = config.paths().state / "reader-fw"
+    image = folder / "firmware.bin"
     try:
-        with open(config.paths().state / "reader-fw" / "manifest.json", "rb") as f:
-            data = json.loads(f.read(MAX_FILE).decode("utf-8"))
+        if not image.is_file():
+            return None
+        with (folder / "manifest.json").open("rb") as f:
+            raw = f.read(MAX_FILE + 1)
+        if len(raw) > MAX_FILE:
+            return None
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            return None
+        size = data.get("size")
+        if type(size) is not int or size <= 0:
+            return None
+        if not isinstance(data.get("sig2"), str) or not data["sig2"].strip():
+            return None
+        if not isinstance(data.get("sha256"), str) or not re.fullmatch(r"[0-9a-fA-F]{64}", data["sha256"]):
+            return None
+        with image.open("rb") as f:
+            if os.fstat(f.fileno()).st_size != size:
+                return None
     except (OSError, ValueError, RecursionError):
         return None
-    b = data.get("build") if isinstance(data, dict) else None
+    b = data.get("build")
     return b if isinstance(b, int) and not isinstance(b, bool) and b > 0 else None
 
 

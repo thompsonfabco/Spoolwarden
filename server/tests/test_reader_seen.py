@@ -1,5 +1,6 @@
 """What a Tag Reader tells us: the web unit keeps the newest build and call time per reader in
 memory and hands them to the Hub on POST /api/readers/web/seen; the Hub keeps the newest in its own file."""
+import hashlib
 import json
 import threading
 
@@ -235,12 +236,23 @@ def test_a_refused_call_notes_nothing(app, env):
 
 # ---------- what the Hub shows ----------
 
+def _stage_image(fw, build):
+    image = b"reader image"
+    (fw / "firmware.bin").write_bytes(image)
+    manifest = {"build": build, "size": len(image), "sha256": hashlib.sha256(image).hexdigest(), "sig2": "c2ln"}
+    (fw / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return manifest
+
+
 def test_offered_build(env):
     assert reader_tokens.offered_build() is None
     fw = config.paths().state / "reader-fw"
     fw.mkdir()
-    (fw / "manifest.json").write_text('{"build": 1794551072}', encoding="utf-8")
+    manifest = _stage_image(fw, 1794551072)
     assert reader_tokens.offered_build() == 1794551072
+    for change in ({"build": "7"}, {"build": True}, {"build": 0}, {"size": 1}, {"sig2": ""}, {"sha256": "ab"}):
+        (fw / "manifest.json").write_text(json.dumps({**manifest, **change}), encoding="utf-8")
+        assert reader_tokens.offered_build() is None
     for bad in ('{"build": "7"}', '{"build": true}', '{"build": 0}', "[1]", "nope", '{"x": 1}'):
         (fw / "manifest.json").write_text(bad, encoding="utf-8")
         assert reader_tokens.offered_build() is None
@@ -257,7 +269,7 @@ def test_readers_lists_build_last_seen_and_out_of_date(env):
     assert rows[b]["build"] == 100 and rows[b]["out_of_date"] is False                 # nothing offered: not called out
     fw = config.paths().state / "reader-fw"
     fw.mkdir()
-    (fw / "manifest.json").write_text('{"build": 200}', encoding="utf-8")
+    _stage_image(fw, 200)
     rows = {r["id"]: r for r in reader_tokens.readers()}
     assert (rows[a]["out_of_date"], rows[b]["out_of_date"], rows[c]["out_of_date"]) == (False, True, False)
     assert rows[b]["last_seen"] == at(0)

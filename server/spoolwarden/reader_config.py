@@ -35,7 +35,8 @@ class ReaderConfigError(ValueError):
 _SPECS: tuple[dict, ...] = (  # every reader setting: id, label, kind, default value and its limits
     {"id": "default_printer", "label": "Default printer", "kind": "text", "value": "", "max_len": 64},
     {"id": "buzzer_enabled", "label": "Buzzer enabled", "kind": "switch", "value": True},
-    {"id": "buzzer_low", "label": "Low-volume buzzer", "kind": "switch", "value": False},
+    # Only a boolean overrides the polarity selected during USB setup.
+    {"id": "buzzer_low", "label": "Active-low buzzer", "kind": "switch", "value": None},
     {"id": "auto_ota", "label": "Automatic firmware updates", "kind": "switch", "value": True},
     {"id": "dim_after_s", "label": "Screen dim timeout (seconds)", "kind": "number", "value": 120, "min": 10, "max": 3600},
     {"id": "off_after_s", "label": "Screen off timeout (seconds)", "kind": "number", "value": 600, "min": 30, "max": 7200},

@@ -115,7 +115,7 @@ function devOwnPage(d, address, pageFrom) {
     pageFrom === "allowed" ? h("p", { class: "muted", textContent: devT("devices_station_allow_list_only") }) : null, res);
 }
 
-function devOtaActions(row) {
+function devOtaActions(row, canUpdate) {
   const res = h("p", { class: "result", role: "status" });
   const id = encodeURIComponent(row.id), name = row.name || row.id;
   let busy = false;
@@ -133,7 +133,7 @@ function devOtaActions(row) {
     run: () => runAction(otaBtn, "ota", "devices_ota_confirm_title", "devices_ota_confirm_body", "devices_ota_now", "devices_ota_queued") });
   const restartBtn = SW.btn(devT("devices_restart"), { cls: "btn--ghost", action: "device-restart",
     run: () => runAction(restartBtn, "restart", "devices_restart_confirm_title", "devices_restart_confirm_body", "devices_restart", "devices_restart_queued") });
-  return h("div", { class: "devdetail__ota" }, h("div", { class: "actions" }, otaBtn, restartBtn), res);
+  return h("div", { class: "devdetail__ota" }, h("div", { class: "actions" }, canUpdate ? otaBtn : null, restartBtn), res);
 }
 
 const devAddress = (d) => "#" + DEVICES + "/" + encodeURIComponent(d.id);
@@ -148,7 +148,8 @@ function buildDetailKids(d, r, id) {
   const row = { ...d, ...r.device };
   const kids = [...devFacts(row)];
   if (row.kind === "reader") kids.push(devReaderLine());
-  if (r.ota_capable || row.ota_capable) kids.push(devOtaActions(row));
+  const canUpdate = r.ota_capable ?? row.ota_capable;
+  if (canUpdate || row.kind === "reader") kids.push(devOtaActions(row, canUpdate));
   if (row.page && !r.status && !r.settings) kids.push(SW.banner({ kind: "warn", inline: true, text: devT("devices_down") }));
   if (r.own_page) kids.push(devOwnPage(row, r.own_page, r.page_from));
   if (r.photo) {
