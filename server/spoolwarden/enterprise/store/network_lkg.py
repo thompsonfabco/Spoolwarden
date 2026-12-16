@@ -2,14 +2,11 @@
 
 Every policy save writes the network controls it holds here: `mtls_enabled`, the admin allow-list and the trusted
 proxies. When PostgreSQL is unreachable, the toggles and the network readers take them from this file instead of the
-built-in defaults, so break-glass keeps the last known network policy: client certificates stay required and the
-setup code works only from the allowed addresses.
+built-in defaults. A legacy break-glass file cannot open network access.
 
 - No file and `mtls_ca.pem` present: client certificates are required. No file: the allow-list and the trusted proxies
   are unknown, so admin paths are refused and a forwarded request has no address until the store is back. Root writes
   the file at every policy save and every `modules apply` (an upgraded Hub's first one included).
-- The off switch is root's alone: `sudo spoolwarden enterprise break-glass --network-open` (break_glass.py) makes the
-  outage readers use the open defaults, and is audited like every break-glass change.
 
 The file is XML, written atomically by root with symlink refusal (`0640` root:filament-kit, perms.TABLE), and never
 goes into a backup.
@@ -105,8 +102,7 @@ def read() -> dict | None:
 
 
 def fallback() -> dict:
-    """The network controls to use while the store is unavailable: the open defaults when root ran
-    `break-glass --network-open`; else the last known ones; else (no file, or one that cannot be read) client
+    """Use the last known network controls while the store is unavailable. Without a readable file, require client
     certificates whenever `mtls_ca.pem` exists, and the allow-list and the trusted proxies unknown (None): an unknown
     allow-list refuses every admin path and unknown proxies give a forwarded request no address, never "every address"
     or "no proxies"."""

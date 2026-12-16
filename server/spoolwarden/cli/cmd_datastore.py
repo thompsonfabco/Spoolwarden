@@ -45,13 +45,19 @@ def _handle_check_start(args, **_kw) -> int:
     return 0
 
 
+def _refusal_error(exc: datastore_mode.DatastoreRefused, prefix: str = "") -> None:
+    """Keep local paths in the diagnostic detail out of the terminal and JSON error."""
+    fields = datastore_mode.refusal_fields(exc)
+    output.error(f"{prefix}{fields['message']} ({fields['reason']})", fields["action"])
+
+
 def establish_first(what: str) -> int:
     """The shared root record function, run first by a root entry (A12-8: install.sh, `update-migrate run`, the
     restore entry): 0 when the record is in place; 1 after printing the refusal with its reason and action."""
     try:
         out = datastore_mode.establish()
     except datastore_mode.DatastoreRefused as e:
-        _err_line(f"{what} was refused: {e}" + (f"; {e.action}" if e.action and e.action not in str(e) else ""))
+        _refusal_error(e, f"{what} was refused: ")
         return 1
     except datastore_mode.RecordWriteError as e:
         _err_line(f"{what} was refused: the database mode record was not written: {e}")
@@ -77,7 +83,7 @@ def _handle_revalidate(args, **_kw) -> int:
     try:
         out = datastore_mode.revalidate()
     except datastore_mode.DatastoreRefused as e:
-        _err_line(f"{e}" + (f"; {e.action}" if e.action and e.action not in str(e) else ""))
+        _refusal_error(e)
         return 1
     except datastore_mode.RecordWriteError as e:
         _err_line(f"the record was not written: {e}")
@@ -102,7 +108,7 @@ def _handle_clear(args, **_kw) -> int:
     try:
         datastore_mode.clear_leftover()
     except datastore_mode.DatastoreRefused as e:
-        _err_line(str(e))
+        _refusal_error(e)
         return 1
     except OSError as e:
         _err_line(f"the record was not removed: {e}")

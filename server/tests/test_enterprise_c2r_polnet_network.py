@@ -63,7 +63,10 @@ def test_rg007_no_last_known_file_refuses_admin_paths_under_break_glass(ent_on, 
     break_glass.set_login_off(reason="database down", actor="pytest")
     assert network_lkg.read() is None
     _store_down(monkeypatch)
-    allowlist = setup_page._load_admin_allowlist()
+    # D125: no HTTP fallback. The last-known policy remains conservative on its own.
+    with pytest.raises(StoreUnavailable):
+        setup_page._load_admin_allowlist()
+    allowlist = network_lkg.fallback()["admin_allowlist"]
     assert allowlist is None and allowlist != []
     assert SetupPage._admin_ip_allowed(_req("192.168.1.20"), allowlist) is False
     assert network_lkg.fallback()["trusted_proxies"] is None
@@ -81,7 +84,9 @@ def test_rg007_the_last_known_file_still_holds_through_the_outage(ent_on, monkey
     network_lkg.write({"toggles": {}, "network": {"admin_allowlist": ["10.9.0.0/16"], "trusted_proxies": ["10.0.0.0/8"]}})
     break_glass.set_login_off(reason="database down", actor="pytest")
     _store_down(monkeypatch)
-    assert setup_page._load_admin_allowlist() == ["10.9.0.0/16"]
+    with pytest.raises(StoreUnavailable):
+        setup_page._load_admin_allowlist()
+    assert network_lkg.fallback()["admin_allowlist"] == ["10.9.0.0/16"]
     setup_page._proxy_cache.update({"until": 0.0, "nets": None, "last": None})
     assert SetupPage._effective_client_ip(_req("10.0.0.5", "203.0.113.50")) == "203.0.113.50"
 
@@ -93,7 +98,7 @@ def test_rg007_the_hub_page_refuses_an_admin_path_with_the_allow_list_unknown(en
     page = SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})
     c = TestClient(Starlette(routes=page.routes()), client=("192.168.1.20", 1234), base_url=BASE)
     r = c.post("/setup/api/printers", json={}, headers={"Origin": BASE})
-    assert r.status_code == 403 and r.json().get("error") == "admin_ip_denied", (r.status_code, r.text[:200])
+    assert r.status_code == 503 and r.json().get("error") == "ent_db_unavailable", (r.status_code, r.text[:200])
 
 
 def test_rg007_modules_apply_writes_the_last_known_network_policy(ent_on, monkeypatch, capsys):
@@ -217,7 +222,8 @@ def test_rg034_the_gate_raises_store_down_without_break_glass(ent_on, monkeypatc
         page._lan(_req("192.168.1.20"))
     break_glass.set_login_off(reason="database down", actor="pytest")
     setup_page._proxy_cache["until"] = 0.0
-    assert page._lan(_req("192.168.1.20")) is True
+    with pytest.raises(StoreUnavailable):
+        page._lan(_req("192.168.1.20"))
 
 
 @pytest.mark.parametrize("path", ["/setup/setup.css", "/setup", "/setup/api/printers"])

@@ -292,7 +292,12 @@ def _write(kind, subject, actor, data, kw, to=None):
     if not _should_audit(kind):
         return None
     try:
-        ev = (to or _sink).write(kind, subject, actor, data, **kw)
+        target = to or _sink
+        deliver = True
+        if isinstance(target, StoreSink):
+            from . import webhooks
+            deliver = webhooks.check_delivery(kind, subject)
+        ev = target.write(kind, subject, actor, data, **kw)
     except Exception as e:  # noqa: BLE001
         from . import datastore_mode, safe_fs
         if isinstance(e, datastore_mode.DatastoreRefused):
@@ -307,12 +312,17 @@ def _write(kind, subject, actor, data, kw, to=None):
     if ev is not None:
         try:
             from . import webhooks
-            webhooks.enqueue(ev)
+            if deliver:
+                webhooks.enqueue(ev)
         except Exception as e:  # noqa: BLE001
             from . import datastore_mode
             if isinstance(e, datastore_mode.DatastoreRefused):
-                raise       # the webhook queue is a guarded store too (W05): its refusal is not a warning
-            log.warning("Webhook queue unavailable for event %s: %s", kind, e)
+                if not isinstance(target, StoreSink):
+                    raise
+                # The queue changed after preflight. Retrying would duplicate the committed event.
+                log.warning("Webhook queue refused after recording %s: %s", kind, e.reason)
+            else:
+                log.warning("Webhook queue unavailable for event %s: %s", kind, e)
         buf = _captured.get()
         if buf is not None:
             buf.append(ev)
@@ -352,7 +362,10 @@ def current_actor() -> dict:
     if a and callable(a.get("name")):
         try:
             a["name"] = a["name"]()
-        except Exception:  # noqa: BLE001 - a name is a courtesy
+        except Exception as exc:  # noqa: BLE001 - a name is a courtesy
+            from . import datastore_mode
+            if datastore_mode.refusal_from(exc) is not None:
+                raise
             a["name"] = ""
     return a or HUB
 

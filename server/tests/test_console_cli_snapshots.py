@@ -4,6 +4,7 @@ rows come under their group's heading with a glyph and a state word; `old_rows` 
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -17,6 +18,7 @@ from spoolwarden.inventory_client import InventoryClient, InventoryError
 
 @pytest.fixture
 def cfg(monkeypatch):
+    """Windows has fixed HOME without a record. Other platforms use the generation 1 HOME fixture."""
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     c = config.load()
     c["server_name"] = "Workshop"
@@ -39,6 +41,7 @@ def test_status_lines_on_a_server(cfg, capsys, monkeypatch):
     assert cli.main(["status"]) == 0
     assert lines(capsys) == [
         "--   service checks skipped (FK_NO_SYSTEMD=1)",
+        "OK   database mode: HOME" if os.name == "nt" else "OK   database mode: HOME (generation 1)",
         "OK   inventory service answering (v1.2.3)",
         f"OK   certificate present, fingerprint {' '.join(('AB' * 32)[i:i + 4] for i in range(0, 64, 4))}",
         "OK   Storage: 900 GB free of 1.0 TB (10 % used)",
@@ -67,6 +70,7 @@ def test_status_lines_when_things_fail(cfg, capsys, monkeypatch):
     assert cli.main(["status"], client_factory=lambda k: None) == 1
     assert lines(capsys) == [
         "--   service checks skipped (FK_NO_SYSTEMD=1)",
+        "OK   database mode: HOME" if os.name == "nt" else "OK   database mode: HOME (generation 1)",
         "FAIL inventory service not answering: no answer",
         "     fix: sudo systemctl start filament-kit-inventory.service",
         f"FAIL certificate missing ({config.paths().etc / 'cert.pem'})",

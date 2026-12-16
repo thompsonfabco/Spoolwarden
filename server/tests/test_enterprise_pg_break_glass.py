@@ -1,4 +1,4 @@
-"""Proving tests for break-glass override and local hash-chained XML audit spools (S11)."""
+"""Tests for legacy break-glass files and local hash-chained XML audit spools (S11)."""
 from __future__ import annotations
 
 import logging
@@ -39,7 +39,7 @@ def test_break_glass_inactive_by_default(env_paths: dict[str, Path]) -> None:
     assert overlaid is not original
 
 
-def test_break_glass_set_login_off_writes_xml_and_overlays_toggles(
+def test_break_glass_set_login_off_writes_xml_without_overriding_toggles(
     env_paths: dict[str, Path],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -58,21 +58,21 @@ def test_break_glass_set_login_off_writes_xml_and_overlays_toggles(
     assert root.get("reason") == "database unreachable"
     assert root.get("set_at", "").endswith("Z")
 
-    assert break_glass.is_active() is True
+    assert break_glass.is_active() is False  # D125: the file grants no HTTP access.
     state = break_glass.read_state()
     assert state is not None and state["login"] == "off" and state["set_by"] == "cli-root"
 
-    # Overlays multiuser_login and rbac to False without mutating caller dict or other toggles.
+    # A lingering marker cannot change sign-in or RBAC.
     original = {"multiuser_login": True, "rbac": True, "local_accounts": True, "activity_audit": True}
     overlaid = break_glass.overlay_toggles(original)
-    assert overlaid["multiuser_login"] is False
-    assert overlaid["rbac"] is False
+    assert overlaid["multiuser_login"] is True
+    assert overlaid["rbac"] is True
     assert overlaid["local_accounts"] is True
     assert overlaid["activity_audit"] is True
     assert original["multiuser_login"] is True
 
     # Works even over empty toggles (when DB is down).
-    assert break_glass.overlay_toggles({}) == {"multiuser_login": False, "rbac": False}
+    assert break_glass.overlay_toggles({}) == {}
 
     # Journal line recorded.
     assert any("enterprise.break_glass" in r.message and "state=on" in r.message for r in caplog.records)
@@ -88,7 +88,7 @@ def test_break_glass_clear_removes_file_and_returns_status(
     assert break_glass.clear(actor="cli-root") is False
 
     break_glass.set_login_off(reason="maintenance", actor="cli-root")
-    assert break_glass.is_active() is True
+    assert break_glass.is_active() is False  # D125: the file grants no HTTP access.
 
     caplog.clear()
     caplog.set_level(logging.INFO, logger="spoolwarden.enterprise.break_glass.security")
@@ -304,7 +304,7 @@ def test_pg_break_glass_and_spool_drain_idempotency(
 
     # 2. Break-glass while DB is up writes enterprise.break_glass directly to PostgreSQL.
     break_glass.set_login_off(reason="live test", actor="admin-cli")
-    assert break_glass.is_active() is True
+    assert break_glass.is_active() is False  # D125: the file grants no HTTP access.
     assert break_glass.clear(actor="admin-cli") is True
     assert break_glass.is_active() is False
 

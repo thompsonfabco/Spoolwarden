@@ -40,7 +40,7 @@ from spoolwarden.enterprise.store.errors import (
     SchemaIncompatibleError,
     StoreUnavailable,
 )
-from spoolwarden.enterprise.store.types import PublicPolicyRow, UserRecord
+from spoolwarden.enterprise.store.types import UserRecord
 
 STORE_DIR = Path(render.__file__).resolve().parent.parent
 MANIFEST_PATH = STORE_DIR / "manifest.xml"
@@ -233,7 +233,7 @@ def test_load_policy_and_helper_pg_load_policy_fail_closed_when_document_empty(m
 # ---------------------------------------------------------------------------
 
 
-def test_public_policy_applies_break_glass_overlay_when_db_unavailable(tmp_path, monkeypatch):
+def test_public_policy_refuses_even_with_break_glass_file_when_db_unavailable(tmp_path, monkeypatch):
     from spoolwarden.enterprise.store.repos import policy as policy_repo
 
     monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
@@ -249,15 +249,11 @@ def test_public_policy_applies_break_glass_overlay_when_db_unavailable(tmp_path,
     with pytest.raises(StoreUnavailable):
         policy.public_policy(read=fake_read)
 
-    # Active break-glass returns safe fallback PublicPolicyRow with multiuser_login and rbac disabled
+    # D125: a legacy marker cannot supply a login-disabled public policy during an outage.
     break_glass.set_login_off(reason="db outage recovery", actor="root")
-    assert break_glass.is_active() is True
-    pub = policy.public_policy(read=fake_read)
-    assert isinstance(pub, PublicPolicyRow)
-    assert pub.version == 0
-    assert "multiuser_login" not in pub.toggles_on
-    assert "rbac" not in pub.toggles_on
-    assert pub.active_admin_exists is True
+    assert break_glass.is_active() is False
+    with pytest.raises(StoreUnavailable, match="database down"):
+        policy.public_policy(read=fake_read)
 
 
 # ---------------------------------------------------------------------------

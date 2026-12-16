@@ -7759,8 +7759,8 @@
     <!-- 1=check -->
     <string name="ent_db_check_role_failed">Enterprise database role check failed (%1$s)</string>
     <string name="ent_db_check_role_failed_fix">Re-apply database roles and permissions: sudo spoolwarden modules apply</string>
-    <string name="ent_db_check_break_glass">Enterprise break-glass override is active (login enforcement paused)</string>
-    <string name="ent_db_check_break_glass_fix">Clear break-glass once access is restored: sudo spoolwarden enterprise break-glass clear</string>
+    <string name="ent_db_check_break_glass">The legacy break-glass file is ignored. Sign-in is unchanged.</string>
+    <string name="ent_db_check_break_glass_fix">Remove the ignored file: sudo spoolwarden enterprise break-glass clear</string>
     <!-- 1=step -->
     <string name="ent_db_check_restore_incomplete">An Enterprise database restore did not finish (step: %1$s)</string>
     <string name="ent_db_check_restore_incomplete_fix">Finish or abandon the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)</string>

@@ -158,8 +158,10 @@ def guard_spool_buffer(code: str, path: Path | str) -> dm.ModeState:
     state = dm.read_mode()
     if not state.ok or state.mode not in (dm.HOME, dm.LEGACY_SPLIT, dm.ENTERPRISE_PG):
         raise state.refusal()
-    if dm.is_sealed(Path(os.path.abspath(path))):
-        raise dm.DatastoreRefused("sealed_source", code, mode=state.mode)
+    # A seal beside either the configured spool or its resolved target closes the buffer.
+    for source in dict.fromkeys((Path(os.path.abspath(path)), Path(os.path.realpath(path)))):
+        if dm.is_sealed(source):
+            raise dm.DatastoreRefused("sealed_source", code, mode=state.mode)
     return state
 
 

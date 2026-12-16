@@ -19,7 +19,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from .. import audit_read, config, demo, event_kinds, event_sink, http_body, modules, pairing
+from .. import audit_read, config, datastore_mode, demo, event_kinds, event_sink, http_body, modules, pairing
 from ..bridge import auto_slot, camera, family, loading, mapping, usage
 from ..bridge.connection import PrinterOffline, UnknownPrinter
 from ..bridge.slottest import NoStatus, PrinterBusy
@@ -214,7 +214,6 @@ def _bridge_error(e: Exception) -> JSONResponse | None:
 def _datastore_refusal_response(e: Exception) -> JSONResponse | None:
     """A database mode refusal (raised here, or the native inventory service's 503 that carries one): 503 with its
     reason and action, never 500 or 502 (plan 4.5 and A12-3). The detail goes to the log only."""
-    from .. import datastore_mode
     refused = datastore_mode.refusal_from(e)
     if refused is None:
         return None
@@ -493,7 +492,9 @@ def _device_name(device: str | None) -> str:
         return ""
     try:
         return next((d.get("name") or device for d in pairing.devices() if d.get("id") == device), device)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if datastore_mode.refusal_from(exc) is not None:
+            raise
         return device
 
 
@@ -503,7 +504,9 @@ _ORIG_DEVICE_NAME = _device_name
 def _is_intake_device(device: str) -> bool:
     try:
         return any(d["id"] == device and d["name"] == INTAKE_DEVICE for d in pairing.devices())
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if datastore_mode.refusal_from(exc) is not None:
+            raise
         return False
 
 
@@ -1182,7 +1185,6 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
         # A paired device can hit the policy store before health_get. Keep the recovery action
         # if the missing mode record forced that lookup on a Hub with no Enterprise database.
         if path == "/api/health" and request.method in ("GET", "HEAD"):
-            from .. import datastore_mode
             from ..enterprise.store.errors import StoreUnavailable
             if isinstance(exc, (StoreUnavailable, datastore_mode.DatastoreRefused)):
                 mode = await run_in_threadpool(datastore_mode.health_fields)

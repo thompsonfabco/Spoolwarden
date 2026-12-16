@@ -175,7 +175,8 @@ class LeftoverRecord(DatastoreRefused):
     def __init__(self, mode: str):
         super().__init__("recovery_required",
                          f"a database mode record from an earlier installation exists (mode {mode}); after checking, "
-                         "clear it with: sudo spoolwarden datastore clear", mode=mode)
+                         "clear it with: sudo spoolwarden datastore clear", mode=mode,
+                         action="after checking the earlier installation, run: sudo spoolwarden datastore clear")
 
 
 # ---- the record ----
@@ -426,10 +427,8 @@ def enterprise_auth_forced() -> bool:
 
 
 def network_break_glass_allowed() -> bool:
-    """Plan 4.6 and T02-D2 (default): break-glass (the login overlay and the network fallback) works over the network
-    only in HOME and LEGACY_SPLIT, as today. In ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED no request gets an
-    unauthenticated answer through it; root's own commands on the Hub need no sign-in."""
-    return windows() or read_mode().mode not in AUTH_MODES
+    """Emergency access requires a root terminal in every mode, including HOME and LEGACY_SPLIT."""
+    return False
 
 
 def health_fields() -> dict[str, str]:
@@ -461,12 +460,11 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
         raise ValueError(f"guard_store: unknown backend {backend!r} (one of {', '.join(GUARD_BACKENDS)})")
     if backend != "postgresql" and path is None and code != GUARD_GENERIC:   # a sealable store is never unchecked
         raise ValueError(f"guard_store: {code}: a {backend} store needs its path (its seal is checked)")
-    if path is not None:
-        path = Path(os.path.abspath(path))    # the seal is looked up beside the store's real path
+    absolute = Path(os.path.abspath(path)) if path is not None else None
     if windows():
         return _WINDOWS_STATE
     state = read_mode()
-    where = f"{code}{': ' + str(path) if path is not None else ''}"
+    where = f"{code}{': ' + str(absolute) if absolute is not None else ''}"
     if state.mode == MIGRATING:
         if holder is not None and holder.fd >= 0:
             return state
@@ -480,9 +478,12 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
             raise DatastoreRefused("sealed_source", f"{where} (the record says {state.mode})", mode=state.mode)
         raise DatastoreRefused("recovery_required", f"{where} (a PostgreSQL store, but the record says {state.mode})",
                                mode=state.mode, action=HOME_PG_ACTION)
-    if files and path is not None and is_sealed(path):
-        raise DatastoreRefused("sealed_source", f"{where} (sealed: {read_seal(path) or 'no cutover id'})",
-                               mode=state.mode)
+    if files and absolute is not None:
+        # A seal beside either the configured name or its symlink target closes the store.
+        for source in dict.fromkeys((absolute, Path(os.path.realpath(path)))):
+            if is_sealed(source):
+                raise DatastoreRefused("sealed_source", f"{where} (sealed: {read_seal(source) or 'no cutover id'})",
+                                       mode=state.mode)
     return state
 
 

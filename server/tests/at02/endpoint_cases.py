@@ -282,11 +282,17 @@ def _lose_settings(fault):
     elif fault == "damaged":
         settings.write_bytes(b"<config")
     else:
-        settings.write_bytes(statexml.dumps("config", {"server_name": "AT02"}))
+        # Lose the module flags without introducing an unrelated inventory configuration failure.
+        assert fault == "no_modules"
+        cfg = {"server_name": "AT02"}
+        modules.native_settings(cfg)
+        assert "modules" not in cfg
+        settings.write_bytes(statexml.dumps("config", cfg))
 
 
 def _check_overrides(legacy, at02_trace):
-    """The login overlay alone must leave the last known network restrictions in place."""
+    """Legacy override files leave sign-in and network policy intact in both modes."""
+    from spoolwarden import status
     policy = {"toggles": {"mtls_enabled": True}, "network": {"admin_allowlist": ["192.0.2.1/32"]}}
     network_lkg.write(policy)
     saved = network_lkg.from_policy(policy)
@@ -298,11 +304,11 @@ def _check_overrides(legacy, at02_trace):
             with at02_trace(profile="legacy" if legacy else "blocked", allow_spool=not legacy):
                 assert break_glass.read_state()["network"] == network
                 toggles = break_glass.overlay_toggles({"multiuser_login": True, "rbac": True})
-                assert toggles == {"multiuser_login": not legacy, "rbac": not legacy}
-                if legacy and network == "open":
-                    assert network_lkg.fallback() == {"mtls_enabled": False, "admin_allowlist": [], "trusted_proxies": []}
-                else:
-                    assert network_lkg.fallback() == saved
+                assert toggles == {"multiuser_login": True, "rbac": True}
+                assert network_lkg.fallback() == saved
+                row, = status._ignored_emergency_files()
+                assert row.key == "hub.ignored-emergency-files" and row.state == status.FAIL
+                assert path.name in row.text and "ignored" in row.text
     finally:
         path.unlink(missing_ok=True)
 

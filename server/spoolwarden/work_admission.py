@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import time
 import threading
@@ -100,8 +101,12 @@ def command(pid):
         try:
             yield
         finally:
-            _guard_barrier(path)
-            operational_state.write(path, time.time())
+            # The command may already have reached the printer. Keep its result even if the barrier is now sealed.
+            try:
+                _guard_barrier(path)
+                operational_state.write(path, time.time())
+            except datastore_mode.DatastoreRefused as exc:
+                logging.getLogger(__name__).warning("Printer command barrier refresh refused: %s", exc.reason)
 
 
 def observe(pid, family, raw):

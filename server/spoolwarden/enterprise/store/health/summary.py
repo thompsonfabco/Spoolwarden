@@ -69,11 +69,11 @@ def _build_break_glass(_snap: dict[str, Any]) -> dict[str, Any]:
         "warn",
         catalogue_text(
             "ent_db_check_break_glass",
-            "Enterprise break-glass override is active (login enforcement paused)",
+            "The legacy break-glass file is ignored. Sign-in is unchanged.",
         ),
         catalogue_text(
             "ent_db_check_break_glass_fix",
-            "Clear break-glass once access is restored: sudo {command} enterprise break-glass clear",
+            "Remove the ignored file: sudo {command} enterprise break-glass clear",
         ),
     )
 

@@ -134,10 +134,9 @@ def _note_store_state(down: bool, reason: str = "") -> None:
 def store_check() -> bool:
     """The store check every Enterprise sign-in surface makes before it answers: one `ctx.public_policy()` read.
 
-    True when the store answered. With the store unreachable or a restore pending, StoreUnavailable (the surface
-    answers 503 `ent_db_unavailable`) unless break-glass `login="off"` is on, which overlays multi-user login off:
-    then False, and the surface answers as it does with multi-user login off. The first finding of the store down in
-    this process, and its return, each spool one `enterprise.db_state` event; every refusal writes a journal line."""
+    True when the store answered. An unreachable store or pending restore raises StoreUnavailable
+    (HTTP 503 `ent_db_unavailable`). Legacy files cannot disable sign-in. This process spools one
+    `enterprise.db_state` event at each outage and recovery and logs every refusal."""
     from ...store import break_glass
 
     try:

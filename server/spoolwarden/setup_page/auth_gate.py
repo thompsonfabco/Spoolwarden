@@ -35,11 +35,17 @@ def current_setup_code_grant() -> str:
 
 def _root_recovery_hint() -> str:
     """Keep the network refusal separate from the command the owner can run on the Hub."""
-    from .. import datastore_mode
-    if datastore_mode.network_break_glass_allowed():
+    from .. import enterprise
+    try:
+        if not enterprise.auth_enabled():
+            return ""
+    except (OSError, ValueError, AttributeError):
+        # A settings error must not mask the original storage refusal.
         return ""
     return (" Emergency access requires a root terminal on the Hub. "
-            "At its keyboard or over SSH, run sudo spoolwarden datastore verify.")
+            "At its keyboard or over SSH, run sudo spoolwarden datastore verify. "
+            "Once the database is available, recover access with sudo spoolwarden enterprise reset-password <username> "
+            "or, if no administrator exists, sudo spoolwarden enterprise create-admin <username>.")
 
 
 def _db_unavailable_banner() -> str:
@@ -177,8 +183,7 @@ def _fallback_effective_from_public(pub, toggles: dict[str, bool]) -> bool:
         return False
     if not bool(pub.active_admin_exists):
         return True
-    glass = policy.setup_code_fallback_break_glass()
-    return policy.SETUP_CODE_FALLBACK_AFTER_ADMIN if glass is None else bool(glass)
+    return policy.SETUP_CODE_FALLBACK_AFTER_ADMIN
 
 
 def _principal_from_session_dict(sess: dict, perms: dict[str, int]):

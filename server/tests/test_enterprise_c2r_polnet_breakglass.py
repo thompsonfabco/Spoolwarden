@@ -1,9 +1,7 @@
 """Root's policy commands during break-glass, and when the last known network policy is written (RG-001, RG-033).
 
-- RG-001: `enable-local-accounts`, `devices`, `clear-allowlist` and `policy set admins_local_only` run while
-  break-glass is on with the database up: the stored policy keeps multi-user login and RBAC on, so `break-glass clear`
-  brings them back. `save_policy` refuses a policy that holds the overlay (login or RBAC off where the stored one has
-  it on) while break-glass is on.
+- RG-001: a legacy break-glass marker leaves multi-user login and RBAC in force. Root commands
+  that edit unrelated policy fields preserve both settings before and after the marker is cleared.
 - RG-033: `save_policy(tx=...)` leaves network-lkg.xml alone (the caller writes it after its commit), so a rolled-back
   save leaves the previous file; a restore rewrites it from the policy then in force.
 """
@@ -71,11 +69,12 @@ def test_rg001_the_proof_sequence_cannot_store_the_overlay():
     _login_and_rbac_on()
     assert _stored_toggles() == {"multiuser_login": True, "rbac": True, "typed_on": ["multiuser_login", "rbac"]}
     break_glass.set_login_off(reason="administrators locked out", actor="pytest")
-    with pytest.raises(policy.PolicyError, match="overlay"):
-        with get_store("helper").write.helper() as tx:
-            pol = policy.load_policy(tx=tx)
-            pol["toggles"]["local_accounts"] = True
-            policy.save_policy(pol, tx=tx)
+    # D125: no overlay exists to save, so the legitimate edit can proceed.
+    with get_store("helper").write.helper() as tx:
+        pol = policy.load_policy(tx=tx)
+        assert pol["toggles"]["multiuser_login"] and pol["toggles"]["rbac"]
+        pol["toggles"]["local_accounts"] = True
+        policy.save_policy(pol, tx=tx)
     assert break_glass.clear(actor="pytest") is True
     assert break_glass.is_active() is False
     assert _stored_toggles() == {"multiuser_login": True, "rbac": True, "typed_on": ["multiuser_login", "rbac"]}
@@ -92,7 +91,10 @@ def test_rg001_root_policy_commands_during_break_glass_keep_login_and_rbac(argv,
     no multi-user sign-in and no role checks."""
     _login_and_rbac_on(admin_allowlist=["10.9.0.0/16"])
     break_glass.set_login_off(reason="administrators locked out", actor="pytest")
-    assert policy.get_toggles()["multiuser_login"] is False                        # the overlay is on
+    # D125: the legacy marker cannot turn off sign-in or role checks.
+    assert break_glass.read_state()["login"] == "off"
+    toggles = policy.get_toggles()
+    assert toggles["multiuser_login"] is True and toggles["rbac"] is True
     rc = cli.main(list(argv))
     err = capsys.readouterr().err
     assert rc == 0, err
@@ -112,14 +114,13 @@ def test_rg001_egress_change_during_break_glass_keeps_login_and_rbac(monkeypatch
     assert policy.load_policy()["network"]["egress_proxy"] == "192.0.2.1:3128"
 
 
-def test_rg001_save_policy_refuses_the_overlay_only_while_break_glass_is_on():
+def test_rg001_explicit_policy_edits_ignore_the_legacy_marker():
     _login_and_rbac_on()
     pol = policy.load_policy(apply_break_glass=False)
     pol["toggles"]["rbac"] = False
     break_glass.set_login_off(reason="test", actor="pytest")
-    with pytest.raises(policy.PolicyError, match="rbac"):
-        policy.save_policy(pol)
-    assert _stored_toggles()["rbac"] is True
+    policy.save_policy(pol)  # D125: explicit edits no longer resemble an overlay.
+    assert _stored_toggles()["rbac"] is False
     keep = policy.load_policy(apply_break_glass=False)
     keep["password"]["min_length"] = 14
     policy.save_policy(keep)                                    # a save that keeps the stored toggles goes through

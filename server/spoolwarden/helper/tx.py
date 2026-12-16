@@ -222,8 +222,7 @@ def _pg_setup_code_fallback_effective(toggles: dict | None = None) -> bool:
         admin_count = 1
     if admin_count == 0:
         return True
-    glass = policy.setup_code_fallback_break_glass()
-    return policy.SETUP_CODE_FALLBACK_AFTER_ADMIN if glass is None else glass
+    return policy.SETUP_CODE_FALLBACK_AFTER_ADMIN
 
 
 def _pg_get_user(user_id: str, tx=None):
