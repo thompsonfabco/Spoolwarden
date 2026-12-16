@@ -118,6 +118,10 @@ def test_at02_7_restore_admin_floor(kit, pg_role_conn, monkeypatch, mode):
     if mode == dm.ENTERPRISE_PG:
         bind(_cut_over(pg_role_conn), 1)
     assert access._enterprise_requires_admin("job", request)
+    # Simulate settings loss without removing the installed Enterprise database configuration.
     (kit / "etc" / "config.xml").unlink()
+    (kit / "etc" / "config.json").unlink(missing_ok=True)
+    assert "modules" not in config.load_raw()
+    assert (kit / "etc" / "enterprise" / "database.xml").is_file()
     assert dm.read_mode().mode == mode and dm.enterprise_auth_forced()
     assert access._enterprise_requires_admin("job", request)

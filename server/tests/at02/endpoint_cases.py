@@ -227,7 +227,8 @@ def _root_cli(*args):
 def _helper_check():
     """Model the accepted setup socket passed as stdin/stdout by systemd, including its peer check."""
     command = ["unshare", "--user", "--map-root-user", sys.executable, "-m", "spoolwarden.helper"]
-    with socket.socketpair() as (client, worker), subprocess.Popen(
+    client, worker = socket.socketpair()
+    with client, worker, subprocess.Popen(
             command, stdin=worker, stdout=worker, env=_root_env()) as process:
         worker.close()
         client.settimeout(30)
