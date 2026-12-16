@@ -504,15 +504,20 @@ def _write_pending_port(port: int) -> Path:
         raise Refused(400, "pending port file is a symbolic link")
     tmp = path.parent / f".pending_port.{os.getpid()}.{time.monotonic_ns()}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(tmp, flags, 0o600)
+    fd = os.open(tmp, flags | getattr(os, "O_BINARY", 0), 0o600)
     try:
-        if hasattr(os, "fchmod"):
-            os.fchmod(fd, 0o600)
-        os.write(fd, f"{port}\n".encode("ascii"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    try:
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            remaining = f"{port}\n".encode("ascii")
+            while remaining:
+                count = os.write(fd, remaining)
+                if count <= 0:
+                    raise OSError("no progress writing pending port")
+                remaining = remaining[count:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         os.replace(tmp, path)
     except OSError:
         tmp.unlink(missing_ok=True)
