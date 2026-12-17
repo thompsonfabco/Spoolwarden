@@ -303,11 +303,15 @@ def cmd_pair(dirs: store.AppDirs, appdata: Path | None = None,
         return 1
 
 
-def _paused_report(dirs: store.AppDirs, st: dict, echo) -> int:
+def _paused_report(dirs: store.AppDirs, st: dict, echo, cfg: dict, token: str, role: str) -> int:
     message = sync.rejection_message(st)
     store.log(dirs, message)
     if echo:
         echo(message)
+    try:
+        sync.report_failure(dirs, _sync_client(dirs, cfg, token, timeout=10), sync.REPORTED_FAILURES["server"], role=role)
+    except Exception as exc:  # noqa: BLE001 - reporting must never release the hold or replace the refusal
+        store.log(dirs, f"heartbeat unavailable: {type(exc).__name__}")
     return _exit_code(dirs, "report_rejected")
 
 
@@ -335,7 +339,7 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                     return 1
                 st = sync_io.load_state(dirs)
                 if role != "secondary" and st.get("report_rejected"):
-                    return _paused_report(dirs, st, echo)
+                    return _paused_report(dirs, st, echo, cfg, token, role)
                 folders, why = None, None
                 try:
                     folders, why = studio.primary(appdata, cfg, st.get("folder"), layout=layout)
@@ -367,7 +371,7 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                 if e.status == 400 and e.code == "bad_request":
                     st = sync_io.load_state(dirs)
                     if role != "secondary" and st.get("report_rejected"):
-                        return _paused_report(dirs, st, echo)
+                        return _paused_report(dirs, st, echo, cfg, token, role)
                 if e.is_db_unavailable:
                     return _fail(dirs, echo, e.message or client.ENT_DB_UNAVAILABLE_MSG, "unavailable", role=role)
                 return _fail(dirs, echo, str(e), "server", cfg, token, role=role)
@@ -692,6 +696,9 @@ def cmd_retry_report(dirs: store.AppDirs) -> int:
         return 1
     except (client.ApiError, client.Offline, client.CertChanged, OSError, ValueError) as exc:
         _warn(dirs, _out, f"Installation report retry failed: {exc}")
+        if isinstance(exc, client.ApiError) and exc.status == 404:
+            _out(f"The build was not found. Uploads stay paused. Run '{APP} dismiss-report' "
+                 "to resume without recording this installation.")
         return 1
     _out("Installation report accepted. Preset uploads can resume.")
     return 0

@@ -21,6 +21,7 @@ LABELS = sync_slicers.LABELS
 ORCA_UNSUPPORTED = sync_slicers.ORCA_UNSUPPORTED
 ORCA_NO_TARGET = sync_slicers.ORCA_NO_TARGET
 
+# Run results recognized by the CLI when deciding whether operator action is needed.
 OUTCOMES = (
     "studio_running", "uploaded", "no_build", "up_to_date",
     "rebuild_requested", "waiting", "installed", "refused", "other_pc", "report_rejected",

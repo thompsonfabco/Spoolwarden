@@ -75,6 +75,11 @@ def rejected(env, monkeypatch):
     assert exc.value.status == 400 and c.trees == [["base", "orca"]]
     c.fail.clear()
     c.calls.clear()
+    _configure_primary(dirs, orca, c, monkeypatch)
+    return folders, orca, dirs, c
+
+
+def _configure_primary(dirs, orca, c, monkeypatch):
     store.save_config(dirs, {"host": "hub.invalid", "port": 443, "fp": "0" * 64, "role": "primary"})
     store.save_token(dirs, "fixture-only-device-token")
     monkeypatch.setattr(cli, "_sync_client", lambda *a, **kw: c)
@@ -82,11 +87,35 @@ def rejected(env, monkeypatch):
     monkeypatch.setattr(cli, "_task_registered", lambda: None)
     monkeypatch.setattr(studio, "running", lambda: False)
     monkeypatch.setattr(studio, "orca_running", lambda: False)
-    return folders, orca, dirs, c
 
 
 def _command(tmp_path, action):
     return cli.main(["--appdata", str(tmp_path / "appdata"), "--localappdata", str(tmp_path / "local"), action])
+
+
+def test_rejection_heartbeat_on_first_failure_and_hourly_while_paused(env, monkeypatch, tmp_path):
+    folders, orca, dirs = env
+    c = _primary(folders, orca)
+    _configure_primary(dirs, orca, c, monkeypatch)
+    c.fail["installed"] = client.ApiError(400, "bad_request", "invalid trees")
+    assert _command(tmp_path, "run") == 1
+    assert [x for x in c.calls if x[0] == "installed"] == [("installed", STAMP)]
+    assert not _uploads(c)
+    assert c.calls.count(("heartbeat", "error_server")) == 1
+
+    c.fail.clear()
+    c.calls.clear()
+    assert _command(tmp_path, "run") == 1
+    assert not c.calls
+    state = sync_io.load_state(dirs)
+    assert state["report_rejected"] and state["report"] == STAMP
+    state["heartbeat"]["at"] -= 3601
+    sync_io.save_state(dirs, state)
+    assert _command(tmp_path, "run") == 1
+    assert c.calls == [("heartbeat", "error_server")]
+    after = sync_io.load_state(dirs)
+    for key in ("report_rejected", "report", "report_written", "report_trees", "live_owed", "orca_live_owed"):
+        assert after[key] == state[key]
 
 
 def test_status_explains_rejection_and_run_exits_one(rejected, tmp_path, capsys):
