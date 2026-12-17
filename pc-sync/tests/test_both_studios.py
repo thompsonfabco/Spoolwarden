@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+import orca_fixture
 import studio_fixture
 from sw_sync import statexml
 from sw_sync import client, installer, store, studio, sync, sync_io, treehash
@@ -473,7 +474,8 @@ def test_waiting_is_recorded_and_one_heartbeat_an_hour(two):
     assert len([ln for ln in _log(dirs).splitlines() if "studio_running" in ln]) == 4    # one line per run
 
 
-def test_after_a_day_the_line_is_louder(two):
+def test_after_a_day_the_line_is_louder(two, capsys):
+    from sw_sync import __main__ as cli
     stable, beta, dirs = two
     c = Client2(_state(stable))
     _run(c, stable, dirs, now=T0, running=lambda: True)
@@ -481,6 +483,11 @@ def test_after_a_day_the_line_is_louder(two):
     last = _log(dirs).splitlines()[-1]
     assert "waiting 4 days for Bambu Studio to close; presets not installed since never" in last
     assert "WARNING" in last
+    cli.cmd_status(dirs, stable.root.parent)
+    out = capsys.readouterr().out
+    assert "Last run:        Installation deferred" in out
+    assert "waiting 4 days for Bambu Studio to close" in out
+    assert "Last succeeded" not in out
 
 
 def test_the_wait_ends_with_one_clearing_heartbeat(two):
@@ -505,7 +512,8 @@ def test_a_failed_heartbeat_never_changes_the_outcome(two):
     assert _run(c, stable, dirs, now=T0 + 7200, running=lambda: True) == "studio_running"
 
 
-def test_orca_open_is_named_in_the_wait(two):
+def test_orca_open_is_named_in_the_wait(two, capsys):
+    from sw_sync import __main__ as cli
     stable, beta, dirs = two
     c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
 
@@ -514,9 +522,47 @@ def test_orca_open_is_named_in_the_wait(two):
     assert _run(c, stable, dirs, install=refuse) == "studio_running"
     assert sync_io.load_state(dirs)["waiting"]["app"] == "Orca Slicer"
     assert c.beats[-1]["app"] == "Orca Slicer"
+    cli.cmd_status(dirs, stable.root.parent)
+    out = capsys.readouterr().out
+    assert "Last run:        Installation deferred" in out
+    assert f"Orca Slicer started; build {STAMP} not installed yet" in out
+    assert "Close Orca Slicer to resume sync" in out
+    assert "Last succeeded" not in out
 
 
 # --- status ----------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("app", ["Bambu Studio", "Orca Slicer"])
+@pytest.mark.parametrize("prior_install", [False, True], ids=["first-wait", "after-install"])
+def test_status_skipped_run_is_not_a_success(two, capsys, app, prior_install):
+    from sw_sync import __main__ as cli
+    stable, _, dirs = two
+    c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
+    if prior_install:
+        assert _run(c, stable, dirs) == "installed"
+        cli.cmd_status(dirs, stable.root.parent)
+        assert "Last succeeded:  installed" in capsys.readouterr().out
+    installed = sync_io.load_state(dirs).get("installed")
+    orca = None
+    if app == "Orca Slicer":
+        orca = orca_fixture.make(stable.root.parent)
+        c.st.update(orca_target=True, orca_live_hash=None)
+    assert _run(c, stable, dirs, now=T0 + 600, running=lambda: app == "Bambu Studio",
+                orca=orca, orca_running=lambda: app == "Orca Slicer") == "studio_running"
+    st = sync_io.load_state(dirs)
+    assert st.get("installed") == installed
+    assert st["last"]["at"] == T0 + 600
+    assert cli._exit_code(dirs, "studio_running") == 0
+    cli.cmd_status(dirs, stable.root.parent)
+    out = capsys.readouterr().out
+    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(T0 + 600))
+    assert f"Last run:        Installation deferred at {when}" in out
+    assert f"Close {app} to resume sync on the next run" in out
+    assert f"for {app} to close" in out
+    assert f"{app} is open" in out
+    assert f"Installed build: {STAMP if prior_install else 'none yet'}" in out
+    assert "Last succeeded" not in out
+
 
 def test_status_shows_the_wait_and_every_folder(two, capsys):
     from sw_sync import __main__ as cli

@@ -602,9 +602,14 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
     last = st.get("last") or {}
     if last:
         when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(last.get("at") or 0)))
-        # RTA-X0158 / X0215: a refusal or another sync PC is not a success.
-        label = "Last run:       " if last.get("outcome") in ("refused", "other_pc") else "Last succeeded: "
-        _out(f"{label} {last.get('outcome')} at {when}: {last.get('detail', '')}")
+        outcome = last.get("outcome")
+        if outcome == "studio_running":
+            app = (w.get("app") if isinstance(w, dict) else None) or "the slicer"
+            _out(f"Last run:        Installation deferred at {when}. {last.get('detail', '')}")
+            _out(f"                 Close {app} to resume sync on the next run.")
+        else:
+            label = "Last run:       " if outcome in ("refused", "other_pc") else "Last succeeded: "
+            _out(f"{label} {outcome} at {when}: {last.get('detail', '')}")
     elif not failed:
         _out("Last run:        none yet")
     if _task_registered() is False:
