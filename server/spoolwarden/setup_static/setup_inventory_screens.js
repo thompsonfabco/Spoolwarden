@@ -201,7 +201,7 @@ const FIELD_TYPES = ["text", "integer", "float", "boolean", "datetime", "choice"
 function fieldLabel(field) {
   if (field.name && field.name !== field.key) return field.name;
   if (field.key === "box_humidity") return SW.t("spool_sheet_humidity");
-  const words = field.key.replace(/_+/g, " ").trim();
+  const words = field.key.replace(/_+/g, " ").trim() || field.key;
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 

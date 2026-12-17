@@ -24,14 +24,14 @@ await pageUp();
 await unlockWithCode();
 location.hash = "#settings/inventory";
 const items = () => $$('#inv-fields [data-entity="spool"] li');
-await until(() => items().length === 3, "three spool field definitions");
+await until(() => items().length === 4, "four spool field definitions");
 const rows = items().map(item => item.innerText.trim());
 const input = part => $('[name="spool_' + part + '"]');
 function edit(index) {
   btnIn(items()[index], T("common_edit")).click();
   return ["key", "name", "type", "order"].map(part => input(part).value);
 }
-const named = edit(2), custom = edit(1), original = edit(0);
+const imported = edit(3), named = edit(2), custom = edit(1), original = edit(0);
 if (original[0] !== "box_humidity") throw new Error("Edit lost the original spool field key");
 typeInto(input("name"), "Dry cabinet RH");
 $('[data-action="save-field-spool"]').click();
@@ -40,12 +40,13 @@ const posts = calls("POST /setup/api/inventory/fields/spool/").map(call => {
   const {name, field_type, order} = JSON.parse(call.body);
   return {url: call.url, name, field_type, order};
 });
-return { rows, named, custom, original, posts, saved: items()[0].innerText.trim(), reopened: edit(0) };
+return { rows, imported, named, custom, original, posts, saved: items()[0].innerText.trim(), reopened: edit(0) };
 """, arm="""
 const fields = [
   { key: "box_humidity", name: "box_humidity", field_type: "float", order: 0 },
   { key: "dry_box_number", name: "dry_box_number", field_type: "integer", order: 1 },
   { key: "rack_code", name: "Bay ID", field_type: "text", order: 2 },
+  { key: "__", name: "__", field_type: "text", order: 3 },
 ];
 window.__fake["GET /setup/api/inventory/fields/spool"] = () => ({ json: { fields } });
 window.__fake["POST /setup/api/inventory/fields/spool/box_humidity"] = call => {
@@ -54,7 +55,9 @@ window.__fake["POST /setup/api/inventory/fields/spool/box_humidity"] = call => {
   return { json: { fields } };
 };
 """)
-    humidity, custom, named = page["rows"]
+    humidity, custom, named, imported = page["rows"]
+    assert imported.startswith("__"), page
+    assert page["imported"] == ["__", "__", "text", "3"], page
     assert humidity.startswith("Box humidity") and "Decimal number" in humidity, page
     assert custom.lower().startswith("dry box number"), page
     assert named.startswith("Bay ID"), page
