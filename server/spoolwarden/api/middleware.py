@@ -1142,7 +1142,9 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
             if denied_ip is not None:
                 return denied_ip
         denied = await run_in_threadpool(_rbac_denied, caller, request.method, path)
-        if denied is not None:
+        # Forgetting this authenticated pairing does not administer other devices.
+        self_unpair = request.method == "DELETE" and path == "/api/pair" and denied == "devices.paired"
+        if denied is not None and not self_unpair:
             await run_in_threadpool(_emit_auth_denied, path, request.method, denied, {"type": "device", "id": device})
             return _err(403, "forbidden", f"permission denied: {denied} required")
         request.state.rbac_caller = caller
