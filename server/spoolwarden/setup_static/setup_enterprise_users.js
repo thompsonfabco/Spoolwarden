@@ -213,10 +213,11 @@ export function entUsersPanel(data, out) {
   const seenRoleIds = new Set(customRoles.map((r) => r.id || r.name));
   const roles = [...builtinRoles.filter((r) => !seenRoleIds.has(r.id)), ...customRoles];
   const rawSec = data.sections;
-  const sections = Array.isArray(rawSec) && rawSec.length ? rawSec
+  const supplied = Array.isArray(rawSec) && rawSec.length ? rawSec
     : (rawSec && typeof rawSec === "object" && Object.keys(rawSec).length
-      ? Object.entries(rawSec).map(([id, v]) => ({ id, label: (!Array.isArray(v) && v && v.label) || id, functions: Array.isArray(v) ? v : ((v && v.functions) || ["view"]) }))
+      ? Object.entries(rawSec).map(([id, v]) => ({ id, label: (!Array.isArray(v) && v && v.label) || id, functions: Array.isArray(v) ? v : v?.functions }))
       : ENT_DEFAULT_SECTIONS);
+  const sections = supplied.filter(sec => sec.id !== "production" || (Array.isArray(sec.functions) && sec.functions.length));
   const addUserBtn = SW.btn(SW.t("ent_users_add"), { cls: "btn--primary", icon: "plus", run: () => entUserDialog(roles, null, userBox) });
   const addRoleBtn = SW.btn(SW.t("ent_roles_add"), { cls: "btn--primary", icon: "plus", run: () => {
     const nameField = entryField({ label: SW.t("ent_role_name"), name: "name", mono: true }, "ent_role_error_name");

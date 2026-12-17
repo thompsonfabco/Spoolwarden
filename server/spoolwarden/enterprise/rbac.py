@@ -183,6 +183,44 @@ def _install_production_defaults():
 _install_production_defaults()
 
 
+# Presentation only. Shared rights appear as soon as one supported use is configured.
+_PROFILE_ACTIONS = {
+    "core": ("fleet.view", "jobs.view", "jobs.manage_all", "artifacts.download", "events.view",
+             "gateway.status", "gateway.manage"),
+    "manual_execution": ("fleet.ready", "circuits.manage", "jobs.submit", "jobs.approve", "jobs.manage",
+                         "submissions.reconcile", "assignment.manage", "execution.stage", "execution.start",
+                         "execution.pause_cancel", "execution.reconcile", "reservations.view", "reservations.resolve",
+                         "maintenance.manage", "quality.record"),
+    "assignment": ("rules.view", "rules.publish", "rules.simulate"),
+    "analytics": ("analytics.view", "analytics.export"),
+    "companion_submission": ("gateway.submit",),
+    "native_slicer": ("gateway.submit", "gateway.control", "gateway.camera"),
+    "auto_start": ("automation.arm", "automation.disarm", "fleet.configure"),
+    "metering": ("meters.view", "meters.manage"),
+}
+
+
+def visible_production_actions() -> set[str]:
+    """Use local profile approval, independent of live store health or temporary drain."""
+    from .. import config
+    from ..plugins.print_management import service
+
+    try:
+        cfg = config.load()
+        if not service.capability_configured("core", cfg):
+            return set()
+        capabilities = service._effective_capabilities(cfg)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return set()
+    return {"production." + action for cap in capabilities for action in _PROFILE_ACTIONS.get(cap, ())}
+
+
+def advertised_permissions(keys) -> list[str]:
+    """Filter display names only. Authorization always uses the original grants."""
+    visible = visible_production_actions()
+    return [key for key in keys if not key.startswith("production.") or key in visible]
+
+
 def _is_root() -> bool:
     return hasattr(os, "geteuid") and os.geteuid() == 0
 

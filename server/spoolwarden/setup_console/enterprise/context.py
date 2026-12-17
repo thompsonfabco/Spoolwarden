@@ -201,11 +201,21 @@ def verify_session(token: str) -> dict | None:
 
 
 def _rbac_schema() -> dict:
-    """Return RBAC sections and built-in roles."""
-    return {
-        "sections": rbac.SECTIONS,
-        "builtin_roles": rbac.BUILTIN_ROLES,
-    }
+    """Narrow editor choices and templates, never the stored roles used for edits."""
+    visible = rbac.visible_production_actions()
+    sections = rbac.SECTIONS.copy()
+    if visible:
+        sections["production"] = tuple(key for key in sections["production"] if key in visible)
+    else:
+        del sections["production"]
+    templates = {}
+    for name, role in rbac.BUILTIN_ROLES.items():
+        templates[name] = {
+            **role,
+            "sections": {k: v for k, v in role["sections"].items() if k in sections},
+            "functions": {k: v for k, v in role["functions"].items() if not k.startswith("production.") or k in visible},
+        }
+    return {"sections": sections, "builtin_roles": templates}
 
 
 def _emit(kind: str, subject: dict, data: dict | None = None, *, actor: dict | None = None) -> None:
