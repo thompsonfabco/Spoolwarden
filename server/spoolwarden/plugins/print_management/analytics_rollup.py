@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
+from uuid import uuid4
 
 from .energy_attribution import QUANT_COST, QUANT_WH
 
@@ -339,3 +340,114 @@ def public_monthly_metric(rollups: list[dict], months: tuple[str, ...]) -> dict[
             totals[month_key] = totals.get(month_key, 0) + accepted
 
     return {m: (float(totals[m]) if m in totals else None) for m in months}
+
+
+def _instant(value):
+    return value if isinstance(value, datetime) else datetime.fromisoformat(value)
+
+
+def _active(rows, instant):
+    active = [row for row in rows if _instant(row["effective_from"]) <= instant
+              and (not row.get("effective_to") or instant < _instant(row["effective_to"]))]
+    return active[0] if len(active) == 1 else {}
+
+
+def _energy_rows(inputs, meter):
+    """Split measured energy at binding and tariff changes, conserving rounded Wh."""
+    from . import energy_attribution as energy
+
+    bindings, tariffs = meter.get("bindings", []), meter.get("tariffs", [])
+    boundaries = {_instant(row[key]) for row in (*bindings, *tariffs)
+                  for key in ("effective_from", "effective_to") if row.get(key)}
+    for segment in energy.compute_interval_energy(
+        meter["samples"], nominal_interval_s=300, width_bits=meter.get("counter_width_bits"),
+    ):
+        start, end = segment.start_utc, segment.end_utc
+        points = sorted({start, end, inputs["period_start"], inputs["period_end"], *boundaries})
+        points = [t for t in points if start <= t <= end]
+        elapsed = _d((end - start).total_seconds())
+        for left, right in zip(points, points[1:]):
+            if left < inputs["period_start"] or right > inputs["period_end"]:
+                continue
+            binding, tariff = _active(bindings, left), _active(tariffs, left)
+            zone = tariff.get("iana_timezone", "UTC")
+            for part in energy.split_interval_at_boundaries(left, right, zone):
+                a, b = part["start_utc"], part["end_utc"]
+                wh = segment.source_total_wh
+                if wh is not None:
+                    # Difference of rounded cumulative values preserves the original total.
+                    before = (wh * _d((a - start).total_seconds()) / elapsed).quantize(QUANT_WH)
+                    wh = (wh * _d((b - start).total_seconds()) / elapsed).quantize(QUANT_WH) - before
+                duration = str(part["duration_s"])
+                common = dict(interval_id=str(uuid4()), owner_id=inputs["owner_id"], project_key=inputs["project_key"],
+                              calc_version=energy.CALC_VERSION)
+                interval = dict(
+                    **common, meter_id=meter["meter_id"], parent_meter_id=meter.get("parent_meter_id"),
+                    start_utc=a.isoformat(), end_utc=b.isoformat(), local_zone=zone, dst_fold=part["dst_fold"],
+                    method=segment.method, quality=segment.quality, calibration_revision=meter["calibration_revision"],
+                    binding_id=binding.get("binding_id"), binding_revision=binding.get("revision"),
+                    tariff_id=tariff.get("tariff_id"), tariff_revision=tariff.get("revision"),
+                    source_total_wh=str(wh) if wh is not None else None,
+                    known_seconds=duration if segment.known_seconds else "0",
+                    gap_seconds=duration if segment.gap_seconds else "0",
+                )
+                # No authenticated job-allocation evidence accompanies a meter observation.
+                allocations = energy.allocate_interval_energy(
+                    wh, [], rate_per_kwh=tariff.get("rate_per_kwh"), currency=tariff.get("currency"),
+                )
+                yield interval, [{**common, **{k: str(v) if isinstance(v, Decimal) else v for k, v in row.items()}}
+                                 for row in allocations]
+
+
+def _publish_period(tx, row):
+    from ...enterprise.store.repos import production_analytics as repo
+
+    inputs = dict(row)
+    meters = inputs.pop("meters", [])
+    prior = inputs.get("prior_rollup")
+    if prior and prior["status"] != "provisional":
+        return
+    intervals = list(inputs.get("energy_intervals", []))
+    allocations = list(inputs.get("energy_allocations", []))
+    new_intervals, new_allocations = [], []
+    for meter in meters:
+        if meter["owner_id"] != inputs["owner_id"]:
+            raise ValueError("meter outside report owner")
+        for interval, shares in _energy_rows(inputs, meter):
+            if any(i["meter_id"] == interval["meter_id"]
+                   and _instant(i["start_utc"]) < _instant(interval["end_utc"])
+                   and _instant(i["end_utc"]) > _instant(interval["start_utc"]) for i in intervals):
+                continue
+            new_intervals.append(interval)
+            new_allocations.extend(shares)
+    if new_intervals:
+        result = repo.commit_energy_intervals(tx, new_intervals, new_allocations)
+        if result.get("outcome") != "ok":
+            raise RuntimeError("energy interval commit refused")
+    intervals.extend(new_intervals)
+    allocations.extend(new_allocations)
+    # Retain child measurements for drill-down, but count the parent only once.
+    measured = {i["meter_id"] for i in intervals if i.get("source_total_wh") is not None}
+    counted = [i for i in intervals if i.get("parent_meter_id") not in measured]
+    counted_ids = {str(i["interval_id"]) for i in counted}
+    inputs["energy_intervals"] = counted
+    inputs["energy_allocations"] = [a for a in allocations if str(a["interval_id"]) in counted_ids]
+    report = compute_report_rollup(**inputs)
+    report.pop("prior_version_preserved", None)
+    if prior and all(prior.get(k) == report[k] for k in ("status", "metrics", "coverage", "unavailable_reasons")):
+        return
+    if repo.publish_report(tx, **report).get("outcome") != "ok":
+        raise RuntimeError("production report publication refused")
+
+
+def report_tick():
+    """Publish a bounded page of completed clock hours under the reporting task."""
+    from ...enterprise import store
+    from ...enterprise.store.repos import production_analytics
+    from . import service
+
+    if not service.capability_enabled("analytics"):
+        return
+    with store.get("service").write.task("production_analytics_rollup") as tx:
+        for row in production_analytics.rollup_inputs(tx, limit=10):
+            _publish_period(tx, row)

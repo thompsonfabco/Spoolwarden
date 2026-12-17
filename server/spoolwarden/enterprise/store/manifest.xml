@@ -425,6 +425,9 @@
     <definer role="sw_ctx" ops="select"/>
   </table>
   <table schema="production" name="report_rollup" template="ops" backup="data">
+    <!-- Project-only readers cannot receive historical pool summaries when explicit scope is enabled. -->
+    <policy name="scope_worker_report" mode="restrictive" command="select" roles="sw_ctx"
+            using="report_kind != 'production_summary' OR ctx.production_scope_mode() = 0 OR scope_digest = encode(sha256(convert_to('{}','UTF8')),'hex')"/>
     <definer role="sw_ctx" ops="select"/>
   </table>
   <table schema="production" name="export_job" template="ops" backup="data">
@@ -1246,6 +1249,11 @@
     <function schema="ctx" name="production_maintenance_list" args="text" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
     <function schema="ctx" name="production_report_query" args="text,timestamptz,timestamptz,integer,integer" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
     <function schema="ctx" name="production_export_get" args="uuid" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="api" name="production_webhook_events" args="integer" owner="sw_owner" execute="sw_service_w" context="task:production_webhook_delivery"/>
+    <function schema="api" name="production_advance_webhook_cursor" args="uuid,bigint" owner="sw_owner" execute="sw_service_w" context="task:production_webhook_delivery"/>
+    <function schema="api" name="production_webhook_authorized" args="text,text,text" owner="sw_owner" execute="sw_service_w" context="task:production_webhook_delivery"/>
+    <function schema="api" name="production_acquisition_meters" args="integer" owner="sw_owner" execute="sw_service_w" context="task:production_telemetry_ingest"/>
+    <function schema="api" name="production_rollup_inputs" args="integer" owner="sw_owner" execute="sw_service_w" context="task:production_analytics_rollup"/>
     <function schema="api" name="production_ingest_samples" args="jsonb" owner="sw_owner" execute="sw_service_w"/>
     <function schema="api" name="production_prune_telemetry_samples" args="timestamptz,integer" owner="sw_owner" execute="sw_service_w"/>
     <function schema="api" name="production_register_meter" args="text,text,text,uuid,text,text,text,text,smallint,text,numeric,boolean,boolean" owner="sw_owner" execute="sw_service_w"/>

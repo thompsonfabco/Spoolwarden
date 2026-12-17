@@ -103,6 +103,8 @@ def test_discovery_and_rollback():
         "print_management.reservation_reconciliation",
         "print_management.service_schedules",
         "print_management.telemetry_pruning",
+        "print_management.webhook_delivery",
+        "print_management.analytics_rollup",
     ]
     assert {check.key for check in plugin.health_checks} == {
         "print_management.availability",
@@ -457,6 +459,8 @@ def test_unavailable_operations_through_public_dispatchers(monkeypatch, tmp_path
                     "print_management.reservation_reconciliation",
                     "print_management.service_schedules",
                     "print_management.telemetry_pruning",
+                    "print_management.webhook_delivery",
+                    "print_management.analytics_rollup",
                 }
             else:
                 expected_present = {
@@ -485,7 +489,7 @@ def test_unavailable_operations_through_public_dispatchers(monkeypatch, tmp_path
         if mode == "manual_core":
             from spoolwarden.enterprise.store.repos import production_jobs
             monkeypatch.setattr(production_jobs, "retention_tick", lambda: scheduled.append("retention"))
-        assert maintenance.MaintenanceLoop(config_loader=lambda: cfg).tick() == (7 if mode in {"observe_only", "manual_core"} else 0)
+        assert maintenance.MaintenanceLoop(config_loader=lambda: cfg).tick() == (9 if mode in {"observe_only", "manual_core"} else 0)
         assert scheduled == (
             ["usage", "retention", "reconcile"] if mode == "manual_core"
             else ["usage", "reconcile"] if mode == "observe_only" else []

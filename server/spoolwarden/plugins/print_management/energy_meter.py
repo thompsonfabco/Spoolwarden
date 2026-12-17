@@ -221,6 +221,7 @@ def poll_meters(
     *,
     allowlist: set[str] | frozenset[str] | None = None,
     now_utc: datetime | None = None,
+    registrations: dict[str, dict] | None = None,
 ) -> list[ProductionSampleEnvelope]:
     """Poll up to MAX_READINGS allowlisted read-only meter endpoints once per cycle."""
     if demo.is_on():
@@ -233,7 +234,65 @@ def poll_meters(
     for protocol, endpoint_ref in endpoints:
         validate_endpoint_ref(protocol, endpoint_ref, allowlist=allowlist)
         reading = port.read_meter(endpoint_ref)
+        if registrations is not None:
+            registered = registrations[endpoint_ref]
+            for field in ("owner_id", "meter_id", "project_key", "pool_id", "calibration_revision", "binding_revision"):
+                if getattr(reading, field) != registered[field]:
+                    raise MeterSecurityError("meter identity or binding changed")
         out.extend(reading_to_envelopes(reading, now_utc=now_utc))
     if len(out) > MAX_READINGS:
         raise ValueError(f"meter reading envelopes exceed MAX_READINGS ({MAX_READINGS}): {len(out)} > {MAX_READINGS}")
     return out
+
+
+# A qualified provider installs its port and root-owned allowlist together.
+# No network provider is selected from a database-supplied reference.
+_meter_provider: tuple[ReadOnlyMeterPort, frozenset[str]] | None = None
+
+
+def configure_meter_port(port: ReadOnlyMeterPort, allowlist: frozenset[str]) -> None:
+    global _meter_provider
+    assert_read_only_port(port)
+    if not isinstance(allowlist, frozenset) or not allowlist:
+        raise MeterSecurityError("explicit meter allowlist required")
+    _meter_provider = port, allowlist
+
+
+def configured_meter_port():
+    return _meter_provider
+
+
+def acquire_meters():
+    """Publish only availability to shared telemetry. Scoped samples stay in the ledger."""
+    from ...enterprise import store
+    from ...enterprise.store.repos import production_analytics
+    from . import sample_ingest, service
+
+    if not service.capability_enabled("metering"):
+        return []
+    unavailable = [("metering", 0.0)]
+    configured = configured_meter_port()
+    if not configured:
+        return unavailable
+    port, allowlist = configured
+    if not allowlist:
+        return unavailable
+    # A single acquisition can emit both power and counter samples.
+    with store.get("service").write.task("production_telemetry_ingest") as tx:
+        meters = production_analytics.acquisition_meters(tx, limit=MAX_READINGS // 2)
+    if not meters or len(meters) > MAX_READINGS // 2:
+        return unavailable
+
+    by_ref = {}
+    for meter in meters:
+        ref = meter["endpoint_ref"]
+        if ref in by_ref or ref not in allowlist:
+            return unavailable
+        by_ref[ref] = meter
+
+    endpoints = [(m["protocol"], m["endpoint_ref"]) for m in meters]
+    envelopes = poll_meters(port, endpoints, allowlist=allowlist, registrations=by_ref)
+    if not envelopes or not service.capability_enabled("metering"):
+        return unavailable
+    result = sample_ingest.ingest_batch(envelopes)
+    return [("metering", float(result["outcome"] == "ok"))]

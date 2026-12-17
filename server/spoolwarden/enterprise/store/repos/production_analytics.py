@@ -1,5 +1,50 @@
 """Scoped Stage 6 telemetry, metering, energy attribution, maintenance, and analytics repo."""
+from datetime import datetime
+
 from .. import jsonb
+
+
+def webhook_events(tx, limit=25):
+    """Lock the next private outbox page until the caller commits local enqueue work."""
+    tx.cur.execute("SELECT api.production_webhook_events(%s::integer)", (limit,))
+    return tx.cur.fetchone()[0]
+
+
+def advance_webhook_cursor(tx, event_epoch, stream_sequence):
+    """Acknowledge only events returned to this transaction."""
+    tx.cur.execute("SELECT api.production_advance_webhook_cursor(%s::uuid,%s::bigint)",
+                   (event_epoch, stream_sequence))
+    return tx.cur.fetchone()[0]
+
+
+def webhook_authorized(tx, owner_id, project_key, pool_id):
+    """Recheck the subscription owner's live permissions immediately before delivery."""
+    tx.cur.execute("SELECT api.production_webhook_authorized(%s::text,%s::text,%s::text)",
+                   (owner_id, project_key, pool_id))
+    return tx.cur.fetchone()[0]
+
+
+def acquisition_meters(tx, limit=50):
+    """One row per eligible physical source, with no arbitrary shared binding."""
+    tx.cur.execute("SELECT api.production_acquisition_meters(%s::integer)", (limit,))
+    return tx.cur.fetchone()[0]
+
+
+def rollup_inputs(tx, limit=10):
+    """Return typed inputs for the oldest completed UTC hours awaiting publication."""
+    tx.cur.execute("SELECT api.production_rollup_inputs(%s::integer)", (limit,))
+    rows = tx.cur.fetchone()[0]
+    for row in rows:
+        for key in ("period_start", "period_end"):
+            row[key] = datetime.fromisoformat(row[key])
+        for meter in row["meters"]:
+            for sample in meter["samples"]:
+                sample["observed_at_utc"] = datetime.fromisoformat(sample["observed_at_utc"])
+            for item in meter["bindings"] + meter["tariffs"]:
+                for key in ("effective_from", "effective_to"):
+                    if item[key] is not None:
+                        item[key] = datetime.fromisoformat(item[key])
+    return rows
 
 
 def ingest_samples(tx, batch):

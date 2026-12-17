@@ -423,6 +423,7 @@ def _public_delivery(rec: dict[str, Any]) -> dict[str, Any]:
         "created_at": rec["created_at"],
         "next_attempt_at": rec.get("next_attempt_at"),
         "failed_at": rec.get("failed_at"),
+        **({"payload_bytes": rec["payload_bytes"]} if "payload_bytes" in rec else {}),
     }
 
 
@@ -603,7 +604,8 @@ def enqueue_scoped_event(event: dict[str, Any]) -> list[dict[str, Any]]:
         "payload": redacted,
     }
     body_text = json.dumps(envelope, sort_keys=True, separators=(",", ":"))
-    if len(body_text.encode("utf-8")) > MAX_PAYLOAD_BYTES:
+    payload_bytes = len(body_text.encode("utf-8"))
+    if payload_bytes > MAX_PAYLOAD_BYTES and not event.get("event_epoch"):
         raise WebhookValidationError("webhook payload exceeds MAX_PAYLOAD_BYTES")
 
     now = time.time()
@@ -635,7 +637,12 @@ def enqueue_scoped_event(event: dict[str, Any]) -> list[dict[str, Any]]:
                 "next_attempt_at": now,
                 "failed_at": None,
             }
-            _append_owner_queue(state, rec)
+            if payload_bytes > MAX_PAYLOAD_BYTES:
+                rec.pop("body")
+                rec.update(payload_bytes=payload_bytes, last_error="payload_too_large", next_attempt_at=None)
+                _push_dead_letter(state, rec, now)
+            else:
+                _append_owner_queue(state, rec)
             _record_idempotency(state, owner_id, sub_id, idempotency_key)
             created.append(_public_delivery(rec))
         if created:
@@ -744,6 +751,7 @@ def deliver_pending(
     sender: Callable[[str, dict[str, str], bytes], int | tuple[int, str]] | None = None,
     now: float | None = None,
     max_items: int | None = None,
+    authorize: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, int]:
     """Attempt delivery of due queued webhooks with bounded exponential backoff and DLQ capping."""
     tx_sender = sender or _default_sender
@@ -775,6 +783,16 @@ def deliver_pending(
     results: dict[str, tuple[bool, int, str]] = {}
     for sub_snap, rec_snap in due:
         try:
+            if authorize is not None:
+                if not authorize(sub_snap):
+                    _release_claim(sub_snap["id"], rec_snap["delivery_id"])
+                    continue
+                with _LOCK:
+                    current = _load_state()
+                    active = current["subscriptions"].get(sub_snap["id"])
+                    if not active or active.get("revoked_at") is not None:
+                        continue
+                    allowlist = list(current.get("egress_allowlist") or [])
             results[rec_snap["delivery_id"]] = _send_one(sub_snap, rec_snap, allowlist, tx_sender, current_time)
         except WebhookValidationError as exc:
             results[rec_snap["delivery_id"]] = (False, 0, _redact_string(str(exc))[:160])
@@ -842,6 +860,8 @@ def replay_delivery(
         for bucket in (state["dead_letter_queue"], state["queue"]):
             for item in bucket:
                 if item["subscription_id"] == subscription_id and item["delivery_id"] == delivery_id:
+                    if item.get("last_error") == "payload_too_large" and "body" not in item:
+                        raise WebhookValidationError("payload_too_large")
                     if _is_claimed(item, current_time):
                         return {
                             "status": "in_flight",
@@ -922,3 +942,40 @@ def get_dead_letter_queue(owner_id: str, subscription_id: str | None = None) -> 
         ]
         dropped_count = int((state.get("dropped_by_owner") or {}).get(owner_id) or 0)
     return {"items": items, "dropped_count": dropped_count}
+
+
+def _delivery_allowed(subscription):
+    from ...enterprise import store
+    from ...enterprise.store.repos import production_analytics
+    from . import service
+
+    if not service.capability_enabled("webhooks"):
+        return False
+    with store.get("service").write.task("production_webhook_delivery") as tx:
+        return production_analytics.webhook_authorized(
+            tx, subscription["owner_id"], subscription["project_key"], subscription["pool_id"],
+        )
+
+
+def delivery_tick():
+    """Consume committed events, then drain durable work even if there are no new events."""
+    from ...enterprise import store
+    from ...enterprise.store.repos import production_analytics
+    from . import service
+
+    if not service.capability_enabled("webhooks"):
+        return
+    try:
+        with store.get("service").write.task("production_webhook_delivery") as tx:
+            for event in production_analytics.webhook_events(tx, limit=25):
+                epoch, sequence = event["event_epoch"], event["stream_sequence"]
+                if event["event_kind"] in ALLOWED_EVENT_KINDS:
+                    enqueue_scoped_event({
+                        **event, "idempotency_key": f"{epoch}:{event['event_id']}",
+                    })
+                if not production_analytics.advance_webhook_cursor(tx, epoch, sequence):
+                    raise WebhookStateError("webhook cursor changed")
+    finally:
+        # The transport must never run while holding the event-page transaction.
+        if service.capability_enabled("webhooks"):
+            deliver_pending(max_items=10, authorize=_delivery_allowed)

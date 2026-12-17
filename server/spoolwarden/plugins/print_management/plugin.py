@@ -5,6 +5,8 @@ from ...alerts import AlertType
 from ...core.maintenance import HealthCheck, MaintenanceTask
 from ...core.plugins import CommandSpec, HubPlugin, HubTabSpec, ModuleMeta, RouteSpec
 from ...event_kinds import Kind
+from ...hardware_readers import HardwareReader
+from ...telemetry import MetricSpec
 from ...rule_execution import ActionExecutor
 from ...rules import ActionSpec
 
@@ -305,6 +307,21 @@ def _service_schedules_tick():
     service_schedules_tick()
 
 
+def _webhook_delivery():
+    from .webhooks import delivery_tick
+    delivery_tick()
+
+
+def _meter_acquisition():
+    from .energy_meter import acquire_meters
+    return acquire_meters()
+
+
+def _analytics_rollup():
+    from .analytics_rollup import report_tick
+    report_tick()
+
+
 def _telemetry_pruning_tick():
     from .sample_ingest import prune_expired_samples
     prune_expired_samples()
@@ -479,7 +496,12 @@ PLUGIN = HubPlugin(
                        MaintenanceTask("print_management.dispatch_reconcile", 300, _reconcile_tick),
                        MaintenanceTask("print_management.reservation_reconciliation", 300, _assignment_reconcile_tick),
                        MaintenanceTask("print_management.service_schedules", 300, _service_schedules_tick),
-                       MaintenanceTask("print_management.telemetry_pruning", 3600, _telemetry_pruning_tick)),
+                       MaintenanceTask("print_management.telemetry_pruning", 3600, _telemetry_pruning_tick),
+                       MaintenanceTask("print_management.webhook_delivery", 300, _webhook_delivery),
+                       MaintenanceTask("print_management.analytics_rollup", 3600, _analytics_rollup)),
+    telemetry_metrics=(MetricSpec("print_management.meter_available", "bool", 0, 1),),
+    hardware_readers=(HardwareReader("print_management.meter_acquisition", "print_management.meter_available",
+                                     _meter_acquisition),),
     health_checks=(HealthCheck("print_management.availability", "Print management availability", "Hub", _healthy),
                    HealthCheck("print_management.maintenance_due", "Print management maintenance scheduler", "Hub",
                                _maintenance_due_health)),

@@ -720,6 +720,7 @@ def test_pg_seeds_audit_kind_task_grant_roles_and_new_id(pg_db, pg_role_conn):
                 ("service_w", "production_receipt_retention"), ("service_w", "production_dispatch"),
                 ("service_w", "production_automation"), ("service_w", "production_telemetry_ingest"),
                 ("service_w", "production_maintenance_tick"), ("service_w", "production_analytics_rollup"),
+                ("service_w", "production_webhook_delivery"),
             }
 
             cur.execute("SELECT coalesce(canonical_key,name), section FROM policy.function")
