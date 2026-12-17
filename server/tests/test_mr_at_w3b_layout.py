@@ -1,7 +1,7 @@
 """MR-AT w3 group B, layout at small and zoomed sizes: the Console and Workbench top bar keeps one row on a tablet (RTA-X0067), the
 Console Spools table fits at 601 to 760 px (RTA-X0068), a 320 x 200 viewport (400 % zoom) has no fixed or sticky bar of its own
-over the Spools list (RTA-X0070; rework 1: nor a tab bar, in every look, nor the phone web app's Add bar). The Palette pills case
-(RTA-X0071) was taken out in rework 1: the pinned Palette design (test_hub_palette.py) keeps them sticky; DEFER. Real pages, no test control."""
+over the Spools list (RTA-X0070; rework 1: nor a tab bar, in every look, nor the phone web app's Add bar). Palette pills scroll away in short windows
+(RTA-X0071) and stay pinned on taller tablets. Real pages, no test control."""
 from __future__ import annotations
 
 import pytest
@@ -58,6 +58,59 @@ def test_a_400_percent_zoom_has_no_fixed_bar_over_the_spools(hub, tmp_path):
     out = drive(hub, tmp_path, "w3b_zoom", ZOOM_DRIVE, width=320, height=200)
     assert out["selbar"] != "fixed", "the selection bar is fixed over a 200 px high list"
     assert out["topbar"] != "sticky", "the top bar is stuck over a 200 px high page"
+
+
+# RTA-X0071: 640 x 400 CSS pixels is a 1280 x 800 window at 200% zoom.
+PILLS_DRIVE = """
+const nav = await until(() => $(".shell > .nav .nav__item") && $(".shell > .nav"), "the navigation");
+const position = look => {
+  document.documentElement.dataset.look = look;
+  return getComputedStyle(nav).position;
+};
+const consolePos = position("console"), workbenchPos = position("workbench"), panesPos = position("panes"), palettePos = position("palette");
+await sleep(400);
+const pills = [...nav.querySelectorAll(".nav__item[href]")];
+const unreachable = [];
+for (const pill of pills) {
+  pill.scrollIntoView({block: "center", behavior: "instant"});
+  const rect = pill.getBoundingClientRect();
+  const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  if (!pill.contains(hit)) unreachable.push(pill.hash);
+}
+window.scrollTo({top: document.scrollingElement.scrollHeight, behavior: "instant"});
+return { consolePos, workbenchPos, panesPos, palettePos, destinations: pills.map(p => p.hash),
+         unreachable, bottom: nav.getBoundingClientRect().bottom };
+"""
+
+
+@pytest.mark.parametrize("width,height", [(640, 400), (601, 480), (768, 481), (640, 800)])
+def test_palette_pills_scroll_away_only_in_short_windows(hub, tmp_path, width, height):
+    spools = """
+await pageUp();
+location.hash = "#spools";
+await until(() => $(".coll--spools .coll__item"), "the spools");
+"""
+    out = drive(hub, tmp_path, f"w3b_pills_{width}_{height}", spools + PILLS_DRIVE, width=width, height=height)
+    assert out["consolePos"] == out["workbenchPos"] == out["panesPos"] == "sticky", out
+    assert "#spools" in out["destinations"] and "#printers" in out["destinations"], out
+    if height <= 480:
+        assert out["palettePos"] == "static", out
+        assert not out["unreachable"], out
+        assert out["bottom"] <= 0, out
+    else:
+        assert out["palettePos"] == "sticky", out
+        assert out["bottom"] > 0, out
+
+
+@pytest.mark.parametrize("served", ["waiting"], indirect=True)
+@pytest.mark.parametrize("width,height", [(640, 400), (600, 480), (600, 481)])
+def test_web_palette_pills_and_phone_tabs(served, tmp_path, width, height):  # noqa: F811
+    out = drive(served, tmp_path, f"w3b_app_pills_{width}_{height}", PILLS_DRIVE, width=width, height=height)
+    if width == 600:
+        assert out["palettePos"] == out["consolePos"] == ("static" if height <= 480 else "fixed"), out
+    else:
+        assert out["palettePos"] == "static", out
+        assert "#add" in out["destinations"] and not out["unreachable"], out
 
 
 # rework 1 (RTA-X0070): the page script of the tab bar case: the bar's position and where it sits against the main column
