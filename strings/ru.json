@@ -3341,6 +3341,7 @@
   "spool_sealed_total": "Запечатана · {total} г",
   "spool_state_opened": "Открыта",
   "spool_update_weight": "Обновить вес",
+  "spool_weight_below_tare": "Введённый вес ({gross} г) меньше веса пустой катушки ({tare} г). Взвесьте катушку с филаментом и введите общий вес.",
   "spool_weight_hint": "Положите катушку на весы и введите показание.",
   "spool_weight_need_preview": "Сначала введите вес, чтобы увидеть результат.",
   "spool_weight_preview": "Остаток составит {left} г (сейчас {now} г).",

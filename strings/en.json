@@ -3185,6 +3185,7 @@
   "spool_sealed_total": "Sealed · {total} g",
   "spool_state_opened": "Opened",
   "spool_update_weight": "Update weight",
+  "spool_weight_below_tare": "The weight you entered ({gross} g) is less than the empty spool ({tare} g). Weigh the spool with the filament and enter the total.",
   "spool_weight_hint": "Put the spool on the scale and type what it shows.",
   "spool_weight_need_preview": "Enter the weight to see the result first.",
   "spool_weight_preview": "Remaining becomes {left} g (now {now} g).",

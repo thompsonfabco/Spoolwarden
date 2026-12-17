@@ -3910,6 +3910,8 @@
     <string name="spool_sealed_total">Sealed · %1$s g</string>
     <string name="spool_state_opened">Opened</string>
     <string name="spool_update_weight">Update weight</string>
+    <!-- 1=gross 2=tare -->
+    <string name="spool_weight_below_tare">The weight you entered (%1$s g) is less than the empty spool (%2$s g). Weigh the spool with the filament and enter the total.</string>
     <string name="spool_weight_hint">Put the spool on the scale and type what it shows.</string>
     <string name="spool_weight_need_preview">Enter the weight to see the result first.</string>
     <!-- 1=left 2=now -->

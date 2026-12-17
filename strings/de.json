@@ -3185,6 +3185,7 @@
   "spool_sealed_total": "Versiegelt · {total} g",
   "spool_state_opened": "Geöffnet",
   "spool_update_weight": "Gewicht aktualisieren",
+  "spool_weight_below_tare": "Das eingegebene Gewicht ({gross} g) ist geringer als das Gewicht der leeren Spule ({tare} g). Wiege die Spule mit dem Filament und gib das Gesamtgewicht ein.",
   "spool_weight_hint": "Lege die Spule auf die Waage und gib den angezeigten Wert ein.",
   "spool_weight_need_preview": "Gib zuerst das Gewicht ein, um das Ergebnis zu sehen.",
   "spool_weight_preview": "Restmenge wird {left} g (aktuell {now} g).",
