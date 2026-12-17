@@ -158,6 +158,13 @@ def _from(value) -> int:
 
 
 async def read(page, request, body):
+    job_id = request.query_params.get("job_id")
+    if job_id is not None:
+        status = await anyio.to_thread.run_sync(lambda: view(0, with_text=False))
+        if status.get("name") != "port_change" or status.get("job_id") != job_id:
+            return {"seen": False}
+        fields = ("name", "job_id", "running", "exit", "lost", "ready_port")
+        return {key: status[key] for key in fields if key in status}
     return await anyio.to_thread.run_sync(view, _from(request.query_params.get("from", "0")))
 
 

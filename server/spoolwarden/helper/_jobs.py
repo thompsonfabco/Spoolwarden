@@ -14,6 +14,7 @@ import signal
 import ssl
 import subprocess
 import sys
+import time
 
 try:
     import fcntl
@@ -348,10 +349,10 @@ async def _wait_for_port(port: int, context: ssl.SSLContext, pin: bytes) -> bool
 
 def _port_ready(port: int) -> bool:
     """The job unit survives a Hub restart. Trust only the configured Hub leaf."""
-    from cryptography import x509
-    from cryptography.hazmat.primitives.serialization import Encoding
-
     try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives.serialization import Encoding
+
         pem = (config.paths().etc / "cert.pem").read_bytes()
         leaf = x509.load_pem_x509_certificate(pem).public_bytes(Encoding.DER)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -359,12 +360,15 @@ def _port_ready(port: int) -> bool:
         context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
         context.load_verify_locations(cadata=leaf)
         return asyncio.run(_wait_for_port(port, context, hashlib.sha256(leaf).digest()))
-    except (OSError, ValueError):
+    except Exception as exc:
+        # Readiness is optional evidence. A failed probe must not hide the job's exit.
+        log.warning("setup helper: port readiness unavailable (%s)", type(exc).__name__)
         return False
 
 
 def run_job(name: str, cmd: list[str] | None = None) -> int:
     from .ops_system import _consume_pending_port, _port_job_id
+    deadline = time.monotonic() + 90
     demo.stop()
     d = run_dir()
     d.mkdir(mode=0o750, parents=True, exist_ok=True)
@@ -390,6 +394,15 @@ def run_job(name: str, cmd: list[str] | None = None) -> int:
                 fh.write(f"error: {e}\n\n{FINISHED} 1)\n")
                 log.info("setup: job %s failed before start (%s)", name, e)
                 return 1
+            from spoolwarden import hubport, port_handoff
+
+            # Leave the old socket free until the wrapper has completed any rollback.
+            try:
+                old_port = hubport.parse_port(config.load().get("port"))
+            except (OSError, ValueError, TypeError):
+                old_port = None
+            if old_port == port or (old_port is not None and old_port < 1024 and old_port != 443):
+                old_port = None
             cmd = [WRAPPER, "port", str(port), "--yes"]
         else:
             cmd = cmd or [WRAPPER, *JOBS[name]]
@@ -397,11 +410,17 @@ def run_job(name: str, cmd: list[str] | None = None) -> int:
             fh.flush()
         code = _exec_job_cmd(name, cmd, fh)
         if port_job is not None and code == 0:
-            if _port_ready(port):
-                fh.write(f"\n==> port ready {port_job} {port}")
-            else:
-                fh.write("\nThe new Hub setup page could not be verified.")
-        fh.write(f"\n{FINISHED} {code})\n")
+            with port_handoff.supervise(old_port, port, port_job, deadline) as publish:
+                ready = _port_ready(port)
+                if ready:
+                    fh.write(f"\n==> port ready {port_job} {port}")
+                else:
+                    fh.write("\nThe new Hub setup page could not be verified.")
+                fh.write(f"\n{FINISHED} {code})\n")
+                fh.flush()
+                publish(ready)
+        else:
+            fh.write(f"\n{FINISHED} {code})\n")
     log.info("setup: job %s finished (exit %s)", name, code)
     return code
 

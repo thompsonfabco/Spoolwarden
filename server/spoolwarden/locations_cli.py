@@ -904,6 +904,7 @@ class StorageEditor:
             if state["state"] != "done":
                 raise ValueError(state.get("error") or "the rename did not finish.")
             out = {"saved": True, "text": state.get("text", "")}
+        self.load()
         return out
 
 

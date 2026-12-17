@@ -670,3 +670,20 @@ def test_location_edit_rejects_stale_baseline(interactive, monkeypatch, sm, caps
     after = storage_api._base().describe(None)
     assert after[1]["limit"] == 20
     assert after[2]["count"] == 15
+
+
+def test_config_editor_second_save_in_one_session(sm):
+    from types import SimpleNamespace
+
+    owner = SimpleNamespace(embedded=False, staged={})
+    editor = locations_cli.StorageEditor(owner, lambda: sm)
+    for index, field, value in ((1, "limit", 25), (2, "count", 15)):
+        rows = [dict(row) for row in editor.rows]
+        rows[index][field] = value
+        owner.staged["storage"] = rows
+        assert editor.save_rows(rows)["saved"]
+        del owner.staged["storage"]  # The config menu clears the draft and retains the editor.
+
+    saved = storage_api._base().describe(None)
+    assert saved[1]["limit"] == 25
+    assert saved[2]["count"] == 15
