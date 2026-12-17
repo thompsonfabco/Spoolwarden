@@ -347,18 +347,54 @@ async def _wait_for_port(port: int, context: ssl.SSLContext, pin: bytes) -> bool
     return False
 
 
+def _probe_mtls(cfg: dict) -> bool:
+    """Match the Hub's effective network policy, including its outage fallback."""
+    from spoolwarden import modules
+
+    if "enterprise" not in modules.enabled(cfg):
+        return False
+
+    from spoolwarden import enterprise
+    from spoolwarden.enterprise.store.errors import StoreUnavailable
+
+    try:
+        required = enterprise.policy.get_toggles().get("mtls_enabled")
+    except StoreUnavailable:
+        from spoolwarden.enterprise.store import network_lkg
+
+        required = network_lkg.fallback().get("mtls_enabled")
+    if not isinstance(required, bool):
+        raise ValueError("Unresolved client certificate policy")
+    return required
+
+
 def _port_ready(port: int) -> bool:
     """The job unit survives a Hub restart. Trust only the configured Hub leaf."""
     try:
         from cryptography import x509
         from cryptography.hazmat.primitives.serialization import Encoding
 
-        pem = (config.paths().etc / "cert.pem").read_bytes()
+        etc = config.paths().etc
+        pem = (etc / "cert.pem").read_bytes()
         leaf = x509.load_pem_x509_certificate(pem).public_bytes(Encoding.DER)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False  # the certificate names the Hub, not its loopback address
         context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
         context.load_verify_locations(cadata=leaf)
+        if _probe_mtls(config.load()):
+            directory = etc / "enterprise"
+            if not (directory / "mtls_ca.pem").is_file():
+                return False
+            key = directory / "mtls_client.key"
+            try:
+                key.lstat()
+            except FileNotFoundError:
+                keyfile = None  # A combined PEM is supported only without a separate key.
+            else:
+                keyfile = str(key)
+            context.load_cert_chain(
+                str(directory / "mtls_client.pem"), keyfile=keyfile, password=lambda: b""
+            )
         return asyncio.run(_wait_for_port(port, context, hashlib.sha256(leaf).digest()))
     except Exception as exc:
         # Readiness is optional evidence. A failed probe must not hide the job's exit.
