@@ -1,22 +1,66 @@
-import { api, hubText, needCode, theCode } from "./setup_core.js";
+import { api, getState, hubText, needCode, theCode } from "./setup_core.js";
 
-export function environmentSensors(request = api) {
+export function environmentSensors(request = api, workshop = false) {
   const { h, t, field } = globalThis.SW;
   const panel = h("details", { class: "environment__history" }, h("summary", {}, t("env_sensor_title")));
   const body = h("div"), message = h("p", { role: "status" });
   panel.append(body, message);
   let generation = 0;
 
-  async function load(device = "") {
+  async function load(device = "", notice = "") {
     const mine = ++generation;
     try {
       const result = await request("environment/sensors" + (device ? "?device=" + encodeURIComponent(device) : ""));
       if (mine !== generation) return;
       render(result, device);
-      message.textContent = "";
+      message.textContent = notice;
     } catch (e) {
       if (mine !== generation) return;
       body.replaceChildren(); message.textContent = hubText(e.message);
+    }
+  }
+
+  async function transferControls(binding, mine) {
+    const current = () => generation === mine && panel.isConnected && getState()?.enterprise_user?.role === "administrator";
+    if (!current()) return;
+    try {
+      const { users } = await api("enterprise/users");
+      if (!current()) return;
+      const recipients = users.filter(u => u.active === true && u.id && u.username);
+      const pick = field({ name: "target_user_id", type: "select", label: t("env_transfer_recipient"),
+        options: [{ value: "", label: t("env_transfer_choose") },
+          ...recipients.map(u => ({ value: u.id, label: u.username }))] });
+      const title = t("env_transfer_button");
+      const button = h("button", { name: "transfer", type: "button", class: "btn", disabled: true }, title);
+      pick._control.addEventListener("change", () => { button.disabled = !pick._control.value; });
+      button.addEventListener("click", async () => {
+        const user = recipients.find(u => u.id === pick._control.value);
+        if (!user || !current()) return;
+        const { device, revision, epoch } = binding;
+        const approved = await globalThis.SW.ask({ kind: "destructive", title, confirm: title,
+          text: t("env_transfer_confirm", { device, username: user.username }) });
+        if (!approved || !current()) return;
+        needCode(async () => {
+          if (!current()) return;
+          button.disabled = pick._control.disabled = true;
+          try {
+            await request("environment/sensors/transfer", {
+              device, revision, epoch, target_user_id: user.id, confirm: true, code: theCode(),
+            });
+            if (current()) {
+              body.replaceChildren();
+              await load(device, t("env_transfer_done"));
+            }
+          } catch (e) {
+            button.disabled = pick._control.disabled = false;
+            if (e.locked) throw e;
+            if (current()) message.textContent = hubText(e.message);
+          }
+        });
+      });
+      body.append(pick, button);
+    } catch (e) {
+      if (current()) message.textContent = hubText(e.message);
     }
   }
 
@@ -29,7 +73,8 @@ export function environmentSensors(request = api) {
       options: [{ value: "", label: t("env_select_station") }, ...[...choices].map(([value, label]) => ({ value, label }))] });
     pick._control.addEventListener("change", () => {
       const value = pick._control.value;
-      if (value && latest.has(value)) load(value); else render(data, value);
+      if (value && latest.has(value)) load(value);
+      else { ++generation; render(data, value); }
     });
     body.replaceChildren(pick);
     if (!selected) return;
@@ -100,6 +145,7 @@ export function environmentSensors(request = api) {
       });
     });
     body.append(form);
+    if (workshop && binding?.epoch && version) transferControls(binding, generation);
   }
   panel.addEventListener("toggle", () => { if (panel.open) load(); });
   return panel;

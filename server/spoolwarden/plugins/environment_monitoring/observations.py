@@ -120,6 +120,29 @@ def enroll(device, scope, body, paired_ids, *, now=None):
         return row
 
 
+def transfer(device, epoch, revision, target, actor):
+    """Rotate the live workshop enrollment without reassigning historical evidence."""
+    from ... import event_sink
+
+    with event_sink.held(), _LOCK:
+        data = _bindings()
+        versions = data.get(device)
+        if not versions or versions[-1]["scope"] != "workshop":
+            raise SessionConflict("No current workshop enrollment")
+        prior = versions[-1]
+        if type(revision) is not int or revision != prior["revision"] or epoch != prior["epoch"]:
+            raise SessionConflict("Sensor enrollment changed")
+        row = {**prior, "scope": "user:" + target, "epoch": str(uuid.uuid4()),
+               "revision": revision + 1, "effective_at": utc_now().isoformat()}
+        versions.append(row)
+        operational_state.write(_state(), data)
+        event_sink.emit("settings.changed", {"type": "device", "id": device}, {
+            "group": "environment_monitoring",
+            "changes": f"Sensor transfer workshop -> {row['scope']}, revision {revision} -> {row['revision']}",
+        }, actor={"type": "user", "id": actor})
+        return row
+
+
 def derive(temp_c, rh, quality):
     result = {"dewpoint_c": None, "absolute_humidity_g_m3": None}
     if quality != "valid" or not 0 <= temp_c <= 60 or not 0 < rh <= 100:

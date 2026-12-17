@@ -150,6 +150,33 @@ def routes(page):
         page.audit(request, "environment sensor enrollment updated")
         return data
 
+    def transfer_sensor(request, body):
+        from ...enterprise import sessions, users
+
+        if not getattr(request.state, "multiuser_login", False) or _scope(request) != "workshop":
+            raise Refused(403, "Sign in as a workshop administrator")
+        token = sessions.session_token(request.cookies)
+        if not token:
+            raise Refused(403, "Sign in as a workshop administrator")
+        if body.get("confirm") is not True:
+            raise Refused(400, "Confirm sensor transfer")
+        device, target = body.get("device"), body.get("target_user_id")
+        if not isinstance(device, str) or device not in {d["id"] for d in pairing.devices() if d["type"] == "station"}:
+            raise Refused(404, "Unknown station")
+        if not isinstance(target, str) or not target or len(target) > 64 or "\x00" in target:
+            raise Refused(400, "Invalid recipient")
+        recipient = users.get_user(target, session_token=token)
+        if not recipient or recipient["id"] != target or recipient["active"] is not True:
+            raise Refused(404, "Unknown active recipient")
+        try:
+            observations.transfer(device, body.get("epoch"), body.get("revision"), target, request.state.principal.id)
+        except manual.SessionConflict as exc:
+            raise Refused(409, str(exc)) from None
+        return {"ok": True}
+
+    async def move_sensor(request, body):
+        return await anyio.to_thread.run_sync(transfer_sensor, request, body)
+
     async def review_location(request, body):
         from ... import audit_read, enterprise
         from .review import report
@@ -175,6 +202,7 @@ def routes(page):
     return [("/environment/review", page.guard(review_location), "GET"),
             ("/environment/sensors", page.guard(get_sensors), "GET"),
             ("/environment/sensors", page.guard(set_sensor, write=True), "POST"),
+            ("/environment/sensors/transfer", page.guard(move_sensor, write=True), "POST"),
             ("/environment/policies", page.guard(get_policies), "GET"),
             ("/environment/policies", page.guard(set_policy, write=True), "POST"),
             ("/environment/drying", page.guard(listing), "GET"),

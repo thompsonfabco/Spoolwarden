@@ -446,6 +446,12 @@
     <!-- 1=location 2=replaced 3=due -->
     <string name="env_inspect_planned">%1$s · Replaced %2$s, next inspection %3$s.</string>
     <string name="env_replaced_today">Record replacement today</string>
+    <string name="env_transfer_recipient">New sensor owner</string>
+    <string name="env_transfer_choose">Choose an active account</string>
+    <string name="env_transfer_button">Transfer sensor</string>
+    <!-- 1=device 2=username -->
+    <string name="env_transfer_confirm">Transfer %1$s to %2$s? Only new readings will go to this account. Earlier readings stay in the workshop.</string>
+    <string name="env_transfer_done">Sensor transferred.</string>
     <string name="env_sensor_title">Sensor observations and calibration</string>
     <string name="env_no_station">No paired station is available.</string>
     <string name="env_station">Paired station</string>
