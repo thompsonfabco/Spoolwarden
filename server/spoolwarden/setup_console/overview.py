@@ -19,12 +19,12 @@ def _rows(page, station_pairing: str | None) -> list[dict]:
     return page.overview_cache.get(station_pairing, run)
 
 
-def _device_access(page, state) -> tuple[bool, bool]:
+def _device_access(page, state, verified_admin) -> tuple[bool, bool]:
     if not state.enterprise_on:
         return True, True
     user = state.enterprise_user
     if user is None:
-        return state.setup_code_admin_level, state.setup_code_admin_level
+        return verified_admin, verified_admin
     principal = state.principal
     if principal is None or principal.restrictions:
         return False, False
@@ -35,10 +35,10 @@ def _device_access(page, state) -> tuple[bool, bool]:
     return allowed("/setup/api/devices"), allowed("/setup/api/readers")
 
 
-def answer(page, whole: bool, station_pairing: str | None = None, state=None) -> dict:
+def answer(page, whole: bool, station_pairing: str | None = None, state=None, verified_admin=False) -> dict:
     rows = _rows(page, station_pairing)
     if whole and state is not None and any(r["key"] == "devices.out-of-date" for r in rows):
-        paired, readers = _device_access(page, state)
+        paired, readers = _device_access(page, state, verified_admin)
         if paired or readers:
             # Never put names into the shared cache, even on an unlocked request.
             warning = status.device_warning(paired=paired, readers=readers)
@@ -58,6 +58,16 @@ def routes(page) -> list[tuple]:
 
     async def read_whole(request, body):
         r = await page._helper({"op": "station_pairing", "code": body.get("code", "")})
-        return await anyio.to_thread.run_sync(answer, page, True, r.get("state"), request.state)
+        state = request.state
+        verified_admin = False
+        if state.enterprise_on and state.enterprise_user is None:
+            # The pairing operation checks the code but does not issue a client-bound grant.
+            checked = await page._code_ok(request, body)
+            ref = checked.get("grant_ref")
+            if checked.get("db_unavailable"):
+                await page.code_grant(request)  # Preserve the guard's database-unavailable refusal.
+            elif checked.get("admin_level") is True and isinstance(ref, str) and ref:
+                verified_admin = await page.code_grant(request) == ref
+        return await anyio.to_thread.run_sync(answer, page, True, r.get("state"), state, verified_admin)
 
     return [("/overview", page.guard(read), "GET"), ("/overview", page.guard(read_whole, write="helper"), "POST")]
