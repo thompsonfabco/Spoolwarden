@@ -172,6 +172,55 @@ class ApiInventoryTest {
         assertEquals(InventoryResult.AdminOnly, api.startDemo())
     }
 
+    @Test fun signedInForbiddenMeansPermissionDeniedOnAdminWrites() = runBlocking {
+        val signedIn = hub.api(token = "fks_inventory")
+        hub.handler = { _ -> 403 to """{"error":"forbidden","message":"Admin only."}""" }
+        val field = signedIn.saveInventoryField("spool", "k", FieldChange("n", fieldType = "text"))
+        assertEquals(InventoryResult.PermissionDenied, field.first)
+        assertEquals(InventoryResult.PermissionDenied, signedIn.setInventoryCurrency("EUR"))
+        assertEquals(InventoryResult.PermissionDenied, signedIn.deleteFilament(1))
+        assertEquals(InventoryResult.PermissionDenied, signedIn.deleteVendor(1))
+        assertEquals(InventoryResult.PermissionDenied, signedIn.startDemo())
+        assertTrue(hub.requests.all { it.header("Authorization") == "Bearer fks_inventory" })
+    }
+
+    @Test fun forbiddenUsesTheTokenSentEvenIfTheSessionEndsDuringTheRequest() = runBlocking {
+        var token = "fks_inventory"
+        val changing = Api(api.client, { "https://hub.test:8443" }, { token }, localNetworkMissing = { false })
+        hub.handler = { _ ->
+            token = "tok-123"
+            403 to """{"error":"forbidden"}"""
+        }
+        assertEquals(InventoryResult.PermissionDenied, changing.deleteVendor(1))
+        assertEquals("Bearer fks_inventory", hub.requests.single().header("Authorization"))
+        assertEquals(InventoryResult.AdminOnly, changing.deleteVendor(1))
+    }
+
+    @Test fun stepUpCodesWithoutMessagesTakePrecedenceForBothKindsOfCaller() = runBlocking {
+        for (caller in listOf(hub.api(token = "fks_inventory"), api)) {
+            hub.handler = { _ -> 403 to """{"error":"step_up_required"}""" }
+            assertEquals(InventoryResult.StepUp, caller.setInventoryCurrency("EUR"))
+            hub.handler = { _ -> 403 to """{"error":"forbidden","code":"step_up_unavailable"}""" }
+            assertEquals(InventoryResult.StepUpUnavailable, caller.deleteFilament(1))
+        }
+    }
+
+    @Test fun signedInWritesPreserveExpiryInUseAndMissingRoutes() {
+        val signedIn = hub.api(token = "fks_inventory")
+        hub.handler = { _ -> 401 to """{"error":"session_expired"}""" }
+        val expired = assertThrows(ApiError::class.java) { runBlocking { signedIn.deleteVendor(1) } }
+        assertEquals(401, expired.status)
+        assertEquals("session_expired", expired.code)
+        assertEquals("fks_inventory", expired.sentToken)
+        runBlocking {
+            hub.handler = { _ -> 409 to """{"error":"in_use","used_by":3}""" }
+            assertEquals(InventoryResult.InUse(3), signedIn.deleteVendor(1))
+            hub.handler = oldHub
+            assertEquals(InventoryResult.Missing, signedIn.deleteVendor(1))
+        }
+    }
+
+
     @Test fun aVendorEditOr401IsNotAHandOff() {
         hub.handler = { _ -> 403 to """{"error": "forbidden", "message": "No."}""" }
         assertEquals(403, assertThrows(ApiError::class.java) { runBlocking { api.editVendor(1, JsonObject(emptyMap())) } }.status)

@@ -161,6 +161,9 @@ sealed interface InventoryNote {
 /** Turns a write's result into the note to show; [done] is the text for success. */
 internal fun noteOf(result: InventoryResult, @StringRes done: Int, console: String? = null): InventoryNote = when (result) {
     InventoryResult.AdminOnly -> InventoryNote.Console(console)
+    InventoryResult.PermissionDenied -> InventoryNote.Words(R.string.inventory_role_denied)
+    InventoryResult.StepUp -> InventoryNote.Words(R.string.ent_auth_step_up_text)
+    InventoryResult.StepUpUnavailable -> InventoryNote.Words(R.string.ent_auth_step_up_unavailable)
     InventoryResult.Done -> InventoryNote.Said(done)
     InventoryResult.Missing -> InventoryNote.NotOnHub
     is InventoryResult.InUse -> InventoryNote.InUse(result.usedBy)

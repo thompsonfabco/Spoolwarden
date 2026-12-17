@@ -6219,6 +6219,7 @@ window.SW_TEXT = Object.freeze({
   "inventory_type_choice": "Choice",
   "inventory_field_choices": "Choices, separated by commas",
   "inventory_sample_not_started": "The Hub did not start the sample data.",
+  "inventory_role_denied": "Your role does not allow this change. Ask a Hub administrator to review your permissions.",
   "inventory_admin_only": "This is done in the Hub console: it needs the Hub's setup code.",
   "inventory_console_open": "Open in the Hub console",
   "inventory_field_key": "Key",

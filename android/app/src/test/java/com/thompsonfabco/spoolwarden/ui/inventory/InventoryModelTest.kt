@@ -401,6 +401,23 @@ class InventoryModelTest {
         assertFalse(vendors.state.value.missing)
     }
 
+    @Test fun permissionsAndVerificationNeverOfferConsoleAccess() {
+        for ((result, text) in listOf(
+            InventoryResult.PermissionDenied to R.string.inventory_role_denied,
+            InventoryResult.StepUp to R.string.ent_auth_step_up_text,
+            InventoryResult.StepUpUnavailable to R.string.ent_auth_step_up_unavailable,
+        )) {
+            val backend = FakeBackend().apply { stateAnswer = stateOf(); writeResult = result }
+            val inventory = InventoryViewModel(backend)
+            inventory.refresh()
+            inventory.saveCurrency("USD")
+            assertEquals(InventoryNote.Words(text), inventory.state.value.note)
+            assertEquals("EUR", inventory.state.value.currency)
+            assertFalse(inventory.state.value.busy)
+            assertEquals(InventoryNote.Words(text), noteOf(result, R.string.inventory_field_saved, "fields"))
+        }
+    }
+
     @Test fun theHandOffCellsOfA403() {
         val hub = hubOf()
         assertEquals(HandOff.Open("https://hub.local/setup/#inventory/currency"), consoleHandOff("currency", hub.copy(console = ConsoleScreens(mapOf("currency" to "#inventory/currency"))), null))

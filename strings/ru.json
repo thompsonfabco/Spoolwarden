@@ -6938,6 +6938,7 @@
   "inventory_type_choice": "Выбор",
   "inventory_field_choices": "Варианты, через запятую",
   "inventory_sample_not_started": "Хаб не запустил пример данных.",
+  "inventory_role_denied": "Ваша роль не позволяет внести это изменение. Попросите администратора Hub проверить ваши права.",
   "inventory_admin_only": "Это выполняется в консоли хаба: для этого нужен код настройки хаба.",
   "inventory_console_open": "Открыть в консоли хаба",
   "inventory_field_key": "Ключ",

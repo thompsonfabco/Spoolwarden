@@ -6650,6 +6650,7 @@
   "inventory_type_choice": "Auswahl",
   "inventory_field_choices": "Auswahlmöglichkeiten, durch Kommas getrennt",
   "inventory_sample_not_started": "Der Hub hat die Beispieldaten nicht gestartet.",
+  "inventory_role_denied": "Deine Rolle erlaubt diese Änderung nicht. Bitte die Hub-Administration, deine Berechtigungen zu prüfen.",
   "inventory_admin_only": "Das wird in der Hub-Konsole erledigt: Dafür ist der Einrichtungscode des Hubs nötig.",
   "inventory_console_open": "In der Hub-Konsole öffnen",
   "inventory_field_key": "Schlüssel",
