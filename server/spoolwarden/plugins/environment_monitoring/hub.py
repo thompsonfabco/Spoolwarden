@@ -118,11 +118,13 @@ def routes(page):
         devices = {d["id"]: d for d in pairing.devices() if d["type"] == "station"}
         if body is not None:
             try:
-                observations.enroll(body.get("device"), scope, body, devices)
+                saved = observations.enroll(body.get("device"), scope, body, devices)
             except manual.SessionConflict as exc:
                 raise Refused(409, str(exc)) from None
             except (ValueError, TypeError) as exc:
                 raise Refused(400, str(exc)) from None
+            if saved["revision"] != body["revision"]:
+                page.audit(request, "environment sensor enrollment updated")
         all_versions, foreign_active, mixed = observations.binding_view(scope)
         latest = {b["device"]: b for b in all_versions}
         device_id = request.query_params.get("device")
@@ -136,7 +138,9 @@ def routes(page):
             limit = 10000 if device_id in mixed else 1000
             recent = history.observations(observations.METRIC, "station:" + device_id, limit=limit)
             samples = observations.scoped_evidence(recent, all_versions)[-1000:]
-        return {"stations": [{"id": d["id"], "name": d["name"], "version": d.get("version")}
+        # A generic client version header must not supersede the firmware in an enrolled binding.
+        return {"stations": [{"id": d["id"], "name": d["name"],
+                              "version": latest[d["id"]]["firmware"] if d["id"] in latest else d.get("version")}
                              for d in devices.values() if d["id"] not in foreign_active],
                 "bindings": [{k: v for k, v in row.items() if k != "scope"} for row in all_versions],
                 "battery": battery.present(latest[device_id]) if device_id and device_id not in foreign_active else None,
@@ -146,9 +150,7 @@ def routes(page):
         return await anyio.to_thread.run_sync(sensors, request)
 
     async def set_sensor(request, body):
-        data = await anyio.to_thread.run_sync(sensors, request, body)
-        page.audit(request, "environment sensor enrollment updated")
-        return data
+        return await anyio.to_thread.run_sync(sensors, request, body)
 
     async def review_location(request, body):
         from ... import audit_read, enterprise

@@ -336,8 +336,13 @@ async def station_hello(request: Request):
     from .. import modules
     if ("environment_monitoring" in modules.enabled(cfg)
             and getattr(request.state, "paired_device_scope", None) == "station"):
-        from ..plugins.environment_monitoring.observations import station_enrollment
-        epoch = await run_in_threadpool(station_enrollment, getattr(request.state, "paired_device_id", None))
+        from ..plugins.environment_monitoring.observations import station_hello_enrollment
+        device = getattr(request.state, "paired_device_id", None)
+        if device and device == getattr(request.state, "device", None):
+            # Only the station's own accepted hello proves a version, never a generic client header.
+            epoch = await run_in_threadpool(station_hello_enrollment, device, told["version"])
+        else:
+            epoch = None
         if epoch:
             reply["environment"] = {"epoch": epoch}
     return JSONResponse(reply)

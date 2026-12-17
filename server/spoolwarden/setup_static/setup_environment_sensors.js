@@ -69,11 +69,13 @@ export function environmentSensors(request = api) {
       const f = field({ name, type, label: t(label), value: value == null ? "" : String(value), options, decimal: type === "number" });
       f._control.required = required;
       form.append(f);
+      return f._control;
     }
     control("model", "select", "env_sensor_model", binding?.model || "", [
       { value: "", label: t("env_select_model") }, ...["AHT20", "BME280"].map(value => ({ value, label: value }))]);
     control("location", "text", "env_location", binding?.location);
-    control("firmware", "text", "env_station_version", binding?.firmware || station.version);
+    const firmware = control("firmware", "text", "env_station_version", station.version || binding?.firmware);
+    firmware.readOnly = !!binding;
     control("contact", "text", "env_contact_reference", binding?.contact, undefined, false);
     control("battery_policy", "text", "env_battery_policy", binding?.battery?.policy, undefined, false);
     control("battery_fresh_s", "number", "env_battery_fresh", binding?.battery?.fresh_s ?? 3600);

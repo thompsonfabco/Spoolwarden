@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 import threading
 import uuid
 
@@ -40,6 +41,32 @@ def station_enrollment(device):
     with _LOCK:
         rows = _bindings().get(device, [])
         return rows[-1]["epoch"] if rows else None
+
+
+def station_hello_enrollment(device, version):
+    """Apply an authenticated station hello without rotating the sensor or its history."""
+    from ... import event_sink, modules
+
+    if not isinstance(version, str) or len(version) > 40 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", version):
+        return station_enrollment(device)
+    if not device or demo.is_on() or "environment_monitoring" not in modules.enabled(config.load()):
+        return None
+    with event_sink.held(), _LOCK:
+        data = _bindings()
+        versions = data.get(device)
+        if not versions:
+            return None
+        prior = versions[-1]
+        if prior["firmware"] != version:
+            revision = len(versions) + 1
+            versions.append({**prior, "firmware": version, "revision": revision, "effective_at": utc_now().isoformat()})
+            operational_state.write(_state(), data)
+            actor = {"type": "device", "id": device}
+            event_sink.emit("settings.changed", actor, {
+                "group": "environment_monitoring",
+                "changes": f"Station firmware {prior['firmware']} -> {version}, revision {revision}",
+            }, actor=actor)
+        return prior["epoch"]
 
 
 def bindings(scope):
@@ -109,12 +136,21 @@ def enroll(device, scope, body, paired_ids, *, now=None):
             raise SessionConflict("Station already enrolled by another resource scope")
         if type(body.get("revision")) is not int or body["revision"] != len(versions):
             raise SessionConflict("Sensor enrollment changed")
+        if prior and firmware != prior["firmware"]:
+            raise SessionConflict("Station firmware changed. Reload the sensor settings.")
         new_epoch = not prior or body.get("reenroll") is True
         if prior and model != prior["model"] and not new_epoch:
             raise ValueError("A replacement sensor requires re-enrollment")
         row = {"device": device, "scope": scope, "model": model, "location": location, "firmware": firmware,
                "reference": ref, "battery": detector, "contact": switch, "calibration": calibration, "effective_at": now.isoformat(),
                "revision": len(versions) + 1, "epoch": str(uuid.uuid4()) if new_epoch else prior["epoch"]}
+        if not new_epoch:
+            # A date input round-trips only the day, not the original calibration time.
+            stamp = prior["calibration"]["calibrated_at"]
+            if body["calibrated_at"] == stamp[:10]:
+                calibration["calibrated_at"] = stamp
+            if all(prior.get(k) == v for k, v in row.items() if k not in ("revision", "effective_at")):
+                return prior
         versions.append(row)
         operational_state.write(_state(), data)
         return row
