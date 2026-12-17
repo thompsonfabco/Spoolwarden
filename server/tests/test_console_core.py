@@ -229,7 +229,7 @@ def test_a_change_holds_the_lock_from_its_check_to_its_start(env, monkeypatch): 
             order.append("unlock")
     monkeypatch.setattr(helper_jobs, "_job_lock", Held)
     real = config.save
-    monkeypatch.setattr(config, "save", lambda c: order.append("save") or real(c))
+    monkeypatch.setattr(config, "save", lambda c, **kw: order.append("save") or real(c, **kw))
     monkeypatch.setattr(helper_jobs, "_start_apply", lambda checked=False: order.append("start"))
     r = setup_helper.handle({"op": "mode", "code": CODE, "mode": "all-in-one"})
     assert r["ok"] is True and order == ["lock", "save", "start", "unlock"]

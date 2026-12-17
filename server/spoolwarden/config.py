@@ -469,7 +469,7 @@ def _with_inventory_urls(cfg: dict, before: dict) -> dict:
     return {**cfg, "inventory_url": value, "spoolman_url": value}
 
 
-def save(cfg: dict, *, reconcile_print_policy: bool = False) -> None:
+def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool = False) -> None:
     """Both forms (the JSON form stays for one release, for `update --rollback`)."""
     from .profiles import statexml
     xf = _xml_file()
@@ -491,7 +491,8 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False) -> None:
         next_record = None
         if activation is not None or old_managed or new_managed:
             from .plugins.print_management.service import next_approval
-            next_record = next_approval(before, cfg, activation, reconcile=reconcile_print_policy)
+            next_record = next_approval(before, cfg, activation, reconcile=reconcile_print_policy,
+                                        from_helper=from_helper)
         cfg = _with_inventory_urls(cfg, before if isinstance(before, dict) else {})
         _audit_module_off(cfg)
         if any(x.startswith(f"{xf} (") for x in statexml.problems()) and xf.exists() and _parses_broken(xf):

@@ -100,7 +100,7 @@ def saved_policy(record):
     return policy
 
 
-def next_approval(before, after, record, *, reconcile):
+def next_approval(before, after, record, *, reconcile, from_helper: bool = False):
     """Resolve a config save against local policy before writing either configuration representation."""
     from ...modules import ModuleError
 
@@ -118,7 +118,7 @@ def next_approval(before, after, record, *, reconcile):
     approved = saved_policy(record)
     previous = policy_record(before) if old_on else None
     if previous == record:
-        validate_transition(before, after)
+        validate_transition(before, after, from_helper=from_helper)
         return desired
     if desired == previous and not reconcile:
         return record  # Keep the restored settings quarantined during an unrelated edit.
@@ -208,7 +208,7 @@ def status():
             "capabilities": sorted(_effective_capabilities(cfg)), "family_modules": sorted(n for n in ("printers", "klipper") if cfg["modules"].get(n) is True)}
 
 
-def validate_transition(before, after):
+def validate_transition(before, after, *, from_helper: bool = False):
     """Keep observation resources until durable work is fenced and resolved."""
     from ... import modules
     from ...enterprise import store
@@ -231,7 +231,7 @@ def validate_transition(before, after):
     if not draining:
         raise modules.ModuleError("print management needs draining first: sudo spoolwarden print-management drain")
     try:
-        cleared = store.get().read.production_drain_clear()
+        cleared = (store.get("helper") if from_helper else store.get()).read.production_drain_clear()
     except store.StoreError as exc:
         raise modules.ModuleError("cannot verify the print management drain") from exc
     if not cleared:

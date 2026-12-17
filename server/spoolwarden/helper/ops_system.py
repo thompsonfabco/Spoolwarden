@@ -150,7 +150,7 @@ def _module(req: dict) -> dict:
         raise Refused(400, err)
     mark = config.MODULE_NOTICE_BY_PAGE.set(name == "enterprise" and not want)   # the page gives the SIEM notice
     try:
-        config.save(cfg)
+        config.save(cfg, from_helper=True)
     except modules.ModuleError as exc:
         raise Refused(409, str(exc)) from None
     finally:
@@ -190,7 +190,7 @@ def _mode(req: dict) -> dict:
     if err:
         raise Refused(400, err)
     try:
-        config.save(out)
+        config.save(out, from_helper=True)
     except modules.ModuleError as exc:
         raise Refused(409, str(exc)) from None
     _emit_settings_changed(group="modules", names="mode")
