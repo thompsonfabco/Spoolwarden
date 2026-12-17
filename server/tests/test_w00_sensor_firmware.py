@@ -3,7 +3,7 @@ import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from threading import Barrier
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
@@ -103,6 +103,46 @@ def test_next_observation_without_setup_preserves_history(sensor, report, query)
     assert [(p["binding_revision"], p["sensor_firmware"], p["quality"]) for p in pairs] == [
         (1, "1.2", "valid"), (2, "1.3", "unverified")]
     _assert_transition(sensor)
+
+
+def test_overlapping_hellos_follow_acceptance_order_and_allow_rollback(sensor, report, monkeypatch):
+    entered, release = Event(), Event()
+    voice = routes.voice_tab.hello_voice
+
+    def pause_first_voice(cfg):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(timeout=10)
+        return voice(cfg)
+
+    monkeypatch.setattr(routes.voice_tab, "hello_voice", pause_first_voice)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(_hello, sensor)
+        try:
+            assert entered.wait(timeout=10)
+            assert pairing.devices()[0]["version"] == "1.3"
+            assert _hello(sensor, {**HELLO, "version": "1.4"}).status_code == 200
+        finally:
+            release.set()
+        assert first.result(timeout=10).status_code == 200
+
+    def check_versions(versions):
+        rows = obs.bindings("workshop")
+        assert [(row["revision"], row["firmware"]) for row in rows] == list(enumerate(versions, 1))
+        assert pairing.devices()[0]["version"] == versions[-1]
+        assert len(sensor.audits) == len(versions) - 1
+        for revision, (_, data, persisted) in enumerate(sensor.audits, 2):
+            assert persisted == rows[:revision]
+            assert f"{versions[revision - 2]} -> {versions[revision - 1]}, revision {revision}" in data["changes"]
+
+    send, _ = report
+    check_versions(["1.2", "1.3", "1.4"])
+    assert json.loads(send(firmware="1.4").body) == {"accepted": 1}
+
+    # A fresh 1.3 hello after 1.4 is a legitimate rollback.
+    assert _hello(sensor).status_code == 200
+    check_versions(["1.2", "1.3", "1.4", "1.3"])
+    assert json.loads(send(sequence=2, firmware="1.3").body) == {"accepted": 1}
 
 
 def test_concurrent_hellos_retry_and_unchanged_save_are_idempotent(sensor):

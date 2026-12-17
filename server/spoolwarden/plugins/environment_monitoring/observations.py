@@ -43,7 +43,22 @@ def station_enrollment(device):
         return rows[-1]["epoch"] if rows else None
 
 
-def station_hello_enrollment(device, version):
+_HELLO_LOCK = threading.Lock()  # Keep accepted pairing updates and sensor revisions in the same order.
+
+
+def record_hello(device, told):
+    """Finish an authenticated check-in before the next one can replace its proof."""
+    from ... import pairing
+
+    if not any(told.values()):
+        return True, station_enrollment(device)
+    with _HELLO_LOCK:
+        if not pairing.record_station_hello(device, told["fp"], told["port"], told["version"], told["plain"]):
+            return False, None
+        return True, _station_hello_enrollment(device, told["version"])
+
+
+def _station_hello_enrollment(device, version):
     """Apply an authenticated station hello without rotating the sensor or its history."""
     from ... import event_sink, modules
 
