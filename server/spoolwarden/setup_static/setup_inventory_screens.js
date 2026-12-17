@@ -198,17 +198,37 @@ function klipperScreen(data) {
 
 const FIELD_TYPES = ["text", "integer", "float", "boolean", "datetime", "choice"];   // the types a new field may have
 
+function fieldLabel(field) {
+  if (field.name && field.name !== field.key) return field.name;
+  if (field.key === "box_humidity") return SW.t("spool_sheet_humidity");
+  const words = field.key.replace(/_+/g, " ").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function fieldTypeLabel(type) {
+  return FIELD_TYPES.includes(type) ? SW.t("inventory_type_" + type) : type.replace(/_/g, " ");
+}
+
 function fieldsScreen() {
   const kids = [];
   for (const entity of ["spool", "filament", "vendor"]) {
     const box = sbox(), table = h("div"), key = SW.field({ label: T("inv_fields_key"), name: entity + "_key" }), name = SW.field({ label: T("inv_fields_name"), name: entity + "_name" }),
       order = SW.field({ label: T("inv_fields_order"), name: entity + "_order", type: "number" }),
-      type = SW.field({ label: T("inv_fields_type"), type: "select", name: entity + "_type", value: "", options: [{ value: "", label: T("inv_fields_type_keep") }, ...FIELD_TYPES.map((t) => ({ value: t, label: t }))] });
-    const paint = (r) => table.replaceChildren(h("ul", {}, ...(r.fields || []).map((f) => h("li", { textContent: f.key + ": " + f.name + " (" + [f.field_type, f.order ?? 0].join(", ") + ")" }))));
+      type = SW.field({ label: T("inv_fields_type"), type: "select", name: entity + "_type", value: "", options: [{ value: "", label: T("inv_fields_type_keep") }, ...FIELD_TYPES.map((t) => ({ value: t, label: fieldTypeLabel(t) }))] });
+    const paint = (r) => table.replaceChildren(h("ul", {}, ...(r.fields || []).map((f) => {
+      const edit = SW.btn(SW.t("common_edit"), { cls: "btn--ghost", run: () => {
+        key._control.value = f.key;
+        name._control.value = f.name || f.key;
+        order._control.value = f.order ?? 0;
+        type._control.value = FIELD_TYPES.includes(f.field_type) ? f.field_type : "";
+        name._control.focus();
+      } });
+      return h("li", {}, fieldLabel(f), " · ", fieldTypeLabel(f.field_type), " · ", T("inv_fields_order"), " ", String(f.order ?? 0), " ", edit);
+    })));
     api("inventory/fields/" + entity).then(paint).catch((e) => say(box, hubText(e.message), false));
     const save = SW.btn(T("inv_fields_add"), { cls: "btn--ghost", action: "save-field-" + entity, run: () => settingAct(box, `inventory/fields/${entity}/${encodeURIComponent(key._control.value.trim())}`,
       { name: name._control.value.trim(), ...(order._control.value !== "" ? { order: Number(order._control.value) } : {}), ...(type._control.value ? { field_type: type._control.value } : {}) }, (r) => { paint(r); say(box, SW.t("common_saved"), true); }) });
-    kids.push(h("div", { "data-entity": entity }, h("h4", { textContent: entity }), table, key, name, order, type, h("div", { class: "actions" }, save), box));
+    kids.push(h("div", { "data-entity": entity }, h("h4", { textContent: SW.t("inventory_field_" + entity) }), table, key, name, order, type, h("div", { class: "actions" }, save), box));
   }
   return block("fields", T("inv_fields_title"), ...kids);
 }

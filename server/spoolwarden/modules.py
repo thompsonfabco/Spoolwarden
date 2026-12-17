@@ -75,7 +75,7 @@ _BUILTIN_FALLBACK_MODULES: tuple[Module, ...] = (
     # running on another machine); the kit only talks to it over HTTP (local_reader.py). Appended last: numbers
     # 1-13 keep their meaning in the checklist.
     _m("local_intake", "Label Reader: On this Hub", "A label reader on your own network reads spool photos, no cloud",
-       depends=("server",), needs_text="the local reader service (local_intake.url)", optional_ai=True),
+       depends=("server",), needs_text="the local reader service", optional_ai=True),
     _m("enterprise", "Enterprise", "Multi-user logins, custom roles, LDAP/LDAPS and SAML SSO, user activity tracking, and certificate management.",
        units=("filament-kit-egress.timer", "filament-kit-db-maint.timer", "filament-kit-ldap-sync.timer"), depends=("server",),
        apt=("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5")),
