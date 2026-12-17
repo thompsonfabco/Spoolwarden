@@ -150,6 +150,10 @@ MESSAGES: dict[str, str | dict] = {  # the address and check texts by key; equal
                                    "certificate ({reason}).",
     "check_station_not_https_why_fix": "Put right what the reason names on that machine, then restart the Weigh Station.",
     "check_devices_out_of_date": {"one": "{count} device is out of date.", "other": "{count} devices are out of date."},
+    "check_devices_out_of_date_named": {
+        "one": "{count} device is out of date: {names}.",
+        "other": "{count} devices are out of date: {names}.",
+    },
     "check_devices_out_of_date_fix": "see Devices on the Hub page",
     "check_station_cert_changed": "The Weigh Station's certificate is not the one the Hub trusts.",
     "check_station_cert_fix": "Restart the Weigh Station so it tells the Hub its new certificate "

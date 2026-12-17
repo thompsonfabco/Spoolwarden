@@ -5364,6 +5364,11 @@
         <item quantity="one">%1$d device is out of date.</item>
         <item quantity="other">%1$d devices are out of date.</item>
     </plurals>
+    <!-- 1=count 2=names -->
+    <plurals name="check_devices_out_of_date_named">
+        <item quantity="one">%1$d device is out of date: %2$s.</item>
+        <item quantity="other">%1$d devices are out of date: %2$s.</item>
+    </plurals>
     <string name="check_devices_out_of_date_fix">see Devices on the Hub page</string>
     <string name="check_station_cert_changed">The Weigh Station\'s certificate is not the one the Hub trusts.</string>
     <!-- 1=unit -->

@@ -18,7 +18,8 @@ from .registry import ArgSpec, CommandSpec
 def cmd_status(client_factory, station_pairing: str | None = None) -> int:
     """Check services, inventory, key, certificate, and hardware."""
     with output.wait("Checking…", programs=True):
-        rows = list(status_rows.rows(client_factory=client_factory, station_pairing=station_pairing))
+        rows = list(status_rows.rows(client_factory=client_factory, station_pairing=station_pairing,
+                                     device_names=not output.json_mode() and context._is_root()))
     hub = "server" in modules.enabled(config.load())
     backup_done: bool | None = None
     if hub and not context._is_root() and not context._no_systemd():

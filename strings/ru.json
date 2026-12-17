@@ -4516,6 +4516,12 @@
     "many": "{count} устройств устарели.",
     "other": "Устарело устройств: {count}."
   },
+  "check_devices_out_of_date_named": {
+    "one": "{count} устройство устарело: {names}.",
+    "few": "{count} устройства устарели: {names}.",
+    "many": "{count} устройств устарели: {names}.",
+    "other": "Устаревшие устройства ({count}): {names}."
+  },
   "check_devices_out_of_date_fix": "см. «Устройства» на странице хаба",
   "check_station_cert_changed": "Сертификат весовой станции не совпадает с тем, которому доверяет хаб.",
   "check_station_cert_fix": "Перезапустите весовую станцию, чтобы она передала хабу новый сертификат (sudo systemctl restart {unit}), или выполните повторное сопряжение.",

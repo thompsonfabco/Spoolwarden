@@ -4274,6 +4274,10 @@
     "one": "{count} Gerät ist veraltet.",
     "other": "{count} Geräte sind veraltet."
   },
+  "check_devices_out_of_date_named": {
+    "one": "{count} Gerät ist veraltet: {names}.",
+    "other": "{count} Geräte sind veraltet: {names}."
+  },
   "check_devices_out_of_date_fix": "siehe „Geräte“ auf der Hub-Seite",
   "check_station_cert_changed": "Das Zertifikat der Wiegestation stimmt nicht mit dem vom Hub vertrauten überein.",
   "check_station_cert_fix": "Starte die Wiegestation neu, damit sie dem Hub ihr neues Zertifikat mitteilt (sudo systemctl restart {unit}), oder kopple sie erneut.",

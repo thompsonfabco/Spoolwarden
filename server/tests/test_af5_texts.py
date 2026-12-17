@@ -40,6 +40,18 @@ def test_a_plural_text_has_both_forms_and_the_count():
     assert say("start_line_printer_done", count=3) == "3 printers."
 
 
+def test_outdated_device_warning_has_separate_named_and_count_only_forms():
+    key = "check_devices_out_of_date_named"
+    assert say(key, count=1, names="Workshop") == "1 device is out of date: Workshop."
+    assert say(key, count=2, names="Workshop, Bench") == "2 devices are out of date: Workshop, Bench."
+    assert say("check_devices_out_of_date", count=2) == "2 devices are out of date."
+    for locale in ("en", "de", "ru"):
+        catalogue = json.loads((ROOT / "strings" / f"{locale}.json").read_text(encoding="utf-8"))
+        assert catalogue[key].keys() == catalogue["check_devices_out_of_date"].keys()
+        for text in catalogue[key].values():
+            assert sorted(re.findall(r"\{(\w+)\}", text)) == ["count", "names"], (locale, text)
+
+
 @pytest.mark.parametrize("key", sorted(MIRRORED))
 def test_the_constant_of_af1_and_af2_is_its_catalogue_text(key):
     module, name = MIRRORED[key]
@@ -65,7 +77,7 @@ def test_every_say_in_the_code_names_a_text():
 
 
 def test_the_fields_of_a_text_are_known():
-    known = {"port", "text", "address", "name", "family", "number", "count", "done", "total", "version", "reason",
+    known = {"port", "text", "address", "name", "names", "family", "number", "count", "done", "total", "version", "reason",
              "step", "command", "product", "unit", "path"}
     for key, text in MESSAGES.items():
         for part in (text.values() if isinstance(text, dict) else [text]):
