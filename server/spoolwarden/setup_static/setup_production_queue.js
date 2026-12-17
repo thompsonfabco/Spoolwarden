@@ -469,7 +469,7 @@ export function renderQueueView(root, query) {
   later(load());
 }
 
-function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClearPoll, isStopped) {
+function renderAttempt(job, plate, attempt, query, reload, pollers, isStopped) {
   const attemptId = attempt.attempt_id || attempt.id;
   const item = h("li", { "data-attempt-id": attemptId });
   const receiptSlot = h("div", {});
@@ -495,7 +495,7 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
       }
       const res = await api(`production/attempts/${encodeURIComponent(attemptId)}/${action}`, payload);
       const cmdId = res?.command_id || res?.id;
-      if (cmdId) location.hash = link({ view: "job", id: jobId, command: cmdId });
+      if (cmdId) location.hash = link({ view: "job", id: jobId, command: cmdId, attempt: attemptId });
       else await reload();
     } catch (e) {
       SW.toast(action === "stage" ? hubText(e.message) : controlRefusal(e, job, attemptId), "bad");
@@ -535,14 +535,14 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
         cls: "btn--primary",
         action: "start",
         run: e => openStartModal(job, plate, attempt, e.currentTarget, cmdId => {
-          location.hash = link({ view: "job", id: jobId, command: cmdId });
+          location.hash = link({ view: "job", id: jobId, command: cmdId, attempt: attemptId });
         }),
       }));
       if (attempt.state === "paused") {
         const resume = SW.btn(SW.t("prod_action_resume"), {
           action: "resume",
           run: e => openResumeModal(job, attempt, e.currentTarget, cmdId => {
-            location.hash = link({ view: "job", id: jobId, command: cmdId });
+            location.hash = link({ view: "job", id: jobId, command: cmdId, attempt: attemptId });
           }),
         });
         resume.setAttribute("aria-label", controlLabel("prod_action_resume", job, attemptId));
@@ -574,11 +574,13 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
     item.append(permNote("production.quality.record"));
   }
 
-  const activeCmdId = query.get("command") || latestCmdId;
+  const focused = query.get("command");
+  const command = focused && (job.commands || []).find(c => (c.command_id || c.id) === focused);
+  const target = command?.attempt_id || query.get("attempt");
+  const activeCmdId = focused && target === attemptId ? focused : latestCmdId;
   if (activeCmdId) {
     item.append(receiptSlot);
-    getClearPoll()();
-    setClearPoll(mountCommandPoller(
+    pollers.push(mountCommandPoller(
       receiptSlot,
       activeCmdId,
       () => openReconcileModal(attempt, activeCmdId, receiptSlot, reload),
@@ -677,8 +679,9 @@ export function renderJobView(root, query) {
   root.append(h("a", { href: link({ view: "queue" }) }, SW.t("common_back")), body);
 
   let stopWatch = false;
-  let clearCmdPoll = () => {};
-  watchLifecycle(root, () => { stopWatch = true; clearCmdPoll(); });
+  const pollers = [];
+  const clearPollers = () => { for (const clear of pollers.splice(0)) clear(); };
+  watchLifecycle(root, () => { stopWatch = true; clearPollers(); });
 
   async function load() {
     try {
@@ -695,6 +698,7 @@ export function renderJobView(root, query) {
       const rawPlates = job.plates && job.plates.length
         ? job.plates
         : [{ plate_id: resolvedJobId, id: resolvedJobId, attempts: job.attempts || [] }];
+      clearPollers();
       const plates = rawPlates.map(plate => {
         const plateId = plate.plate_id || plate.id || plate.attempts?.[0]?.plate_id || resolvedJobId;
         const attempts = Array.isArray(plate.attempts)
@@ -703,13 +707,14 @@ export function renderJobView(root, query) {
         return h("section", { class: "card" },
           h("h3", {}, SW.t("prod_plate_heading", { id: plateId })),
           attempts.length
-            ? h("ul", {}, attempts.map(a => renderAttempt(job, plate, a, query, load, () => clearCmdPoll, fn => { clearCmdPoll = fn; }, () => stopWatch)))
+            ? h("ul", {}, attempts.map(a => renderAttempt(job, plate, a, query, load, pollers, () => stopWatch)))
             : h("p", {}, SW.t("prod_no_attempts")));
       });
 
       body.replaceChildren(h("h2", {}, job.name || resolvedJobId), facts, renderJobActions(job, load), ...plates);
     } catch (e) {
       if (stopWatch || !root.isConnected) return;
+      clearPollers();
       body.replaceChildren(h("p", { role: "status" }, hubText(e.message)));
     } finally {
       body.setAttribute("aria-busy", "false");

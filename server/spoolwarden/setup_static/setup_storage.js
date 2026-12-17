@@ -10,8 +10,8 @@ export const loadStorage = () => api("settings/storage");
 const previewStorage = (list) => api("settings/storage/preview", { locations: list });
 const ST_JOB_POLLS = 400;      // how often the rename job is asked about (600 ms apart, so about four minutes) before the page gives up waiting
 
-async function saveStorage(list) {
-  const r = await api("settings/storage", { locations: list, code: theCode() });
+async function saveStorage(list, baseline) {
+  const r = await api("settings/storage", { locations: list, base_locations: JSON.parse(baseline), code: theCode() });
   if (r.saved !== false) return r;
   for (let polls = 0; polls < ST_JOB_POLLS; polls++) {
     await new Promise((done) => setTimeout(done, 600));
@@ -120,6 +120,9 @@ function makeEditorChecks(form, cur, others) {
 
 export function storageGroup({ st }) {
   let rows = st.locations.slice().sort((a, b) => a.position - b.position).map((l) => ({ ...l, materials: (l.materials || []).slice(), _key: l.id }));
+  let baseline = JSON.stringify(stPayload(rows));
+  const reload = SW.btn(SW.t("restart_reload"), { run: () => location.reload() });
+  reload.hidden = true;
   let newKeys = 0, lastReply = null, panelData = st, previewing = 0, timer = 0;
   const items = new Map();
   const input = h("input", { type: "hidden", name: "locations", value: JSON.stringify(stPayload(rows)) });
@@ -139,13 +142,14 @@ export function storageGroup({ st }) {
       onDone: async () => {
         const fresh = await loadStorage();
         rows = fresh.locations.slice().sort((a, b) => a.position - b.position).map((l) => ({ ...l, materials: (l.materials || []).slice(), _key: l.id }));
-        panelData = fresh; paint(); input.value = JSON.stringify(stPayload(rows));
+        st = panelData = fresh; paint(); input.value = baseline = JSON.stringify(stPayload(rows));
+        reload.hidden = true;
       },
     })) },
   ], { label: SW.t("common_actions_for", { name: SW.t("settings_storage_locations") }) });
   const el = setGroup("storage", { desc: SW.t("settings_storage_desc"), save: SW.t("settings_storage_save"), body: [
     h("div", { class: "storage__bar" }, h("h3", { class: "settings__heading", textContent: SW.t("settings_storage_locations") }), h("div", { class: "actions" }, add, barMore)),
-    table, notices,
+    table, notices, reload,
     h("section", { class: "storage__panel", "aria-labelledby": "storage-panel-title" },
       h("h3", { class: "settings__heading", id: "storage-panel-title", textContent: SW.t("storage_panel_title") }), panel),
     input,
@@ -287,9 +291,10 @@ export function storageGroup({ st }) {
   const o = { send: null, done: () => [SW.t("settings_storage_saved"), lastReply && lastReply.text].filter(Boolean).join(" ") };
   o.send = async (_key, value) => {
     let reply;
-    try { reply = await saveStorage(JSON.parse(value)); } catch (e) {
+    try { reply = await saveStorage(JSON.parse(value), baseline); } catch (e) {
       if (e.locked) throw e;
       const errs = e.data && e.data.errors;
+      if (e.status === 409 && errs?.some(x => x.field === "base_locations")) reload.hidden = false;
       if (errs && errs.length) {
         for (const v of items.values()) v.errors.replaceChildren();
         for (const x of errs) { const r = x.row == null ? null : rows[x.row], v = r && items.get(r._key); if (v) v.errors.append(SW.status("failed", { small: true, text: x.error })); }
@@ -302,6 +307,9 @@ export function storageGroup({ st }) {
       e.text = () => hubText(e.message);
       throw e;
     }
+    baseline = JSON.stringify(stPayload(reply.locations));
+    st = reply;
+    reload.hidden = true;
     lastReply = reply;
     return reply;
   };

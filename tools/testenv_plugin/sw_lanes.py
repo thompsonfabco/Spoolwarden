@@ -13,6 +13,7 @@ from fnmatch import fnmatch
 
 BROWSER_LANE = (
     "test_hub_*.py",
+    "test_w00_setup_state.py",
     "test_alerts_ui.py",
     "test_menu_ui.py",
     "test_web_app_audit.py",
