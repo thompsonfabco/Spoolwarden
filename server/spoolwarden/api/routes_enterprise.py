@@ -166,6 +166,7 @@ def _format_session_outcome(outcome, *, client_type: str, exchange_shape: bool) 
         if prin is not None and prin.permissions
         else (enterprise.rbac.effective_permissions(role_id) if role_id else {})
     )
+    advertised = enterprise.rbac.advertised_permissions(k for k, lvl in perms.items() if lvl > 0)
     restrictions = tuple(outcome.restrictions or (prin.restrictions if prin is not None else ()) or sess.get("restrictions") or ())
     must_change = ("change_password" in restrictions) or bool(sess.get("must_change_password"))
     mfa_enroll = ("enrol_factor" in restrictions) or bool(sess.get("mfa_enroll_required"))
@@ -174,7 +175,7 @@ def _format_session_outcome(outcome, *, client_type: str, exchange_shape: bool) 
             "token": outcome.session_token,
             "user": {"id": user_id, "username": username},
             "role": role_id,
-            "permissions": [k for k, lvl in perms.items() if lvl > 0],
+            "permissions": advertised,
             "must_change_password": must_change,
         }
         if mfa_enroll:
@@ -188,7 +189,7 @@ def _format_session_outcome(outcome, *, client_type: str, exchange_shape: bool) 
         "token": outcome.session_token,
         "user": {"id": user_id, "username": username},
         "role": role_id,
-        "permissions": [k for k, lvl in perms.items() if lvl > 0],
+        "permissions": advertised,
         "client": client_type or str(sess.get("client_type") or "api"),
     }
     if mfa_enroll:
@@ -909,6 +910,8 @@ async def auth_approver(request: Request):
 
 
 async def auth_me(request: Request):
+    from ..enterprise import rbac
+
     user = getattr(request.state, "user", None)
     if user is not None:
         return JSONResponse({
@@ -917,7 +920,7 @@ async def auth_me(request: Request):
                 "username": user.get("username") or user.get("name") or user.get("id") or "",
             },
             "role": user.get("role"),
-            "permissions": list(user.get("permissions") or ()),
+            "permissions": await run_in_threadpool(rbac.advertised_permissions, user.get("permissions") or ()),
         })
     dev_id = getattr(request.state, "device", None)
     role = await run_in_threadpool(pairing.role_of, dev_id) if dev_id else None
