@@ -133,6 +133,10 @@ def routes(page):
             history = TelemetryHistory(configured_registry())
             if device_id not in mixed:
                 daily = history.daily_observations(observations.METRIC, "station:" + device_id)
+                # Totals span epochs. A transfer during the read can include the new owner's samples.
+                _, foreign_active, mixed = observations.binding_view(scope)
+                if device_id in mixed:
+                    daily = []
             limit = 10000 if device_id in mixed else 1000
             recent = history.observations(observations.METRIC, "station:" + device_id, limit=limit)
             samples = observations.scoped_evidence(recent, all_versions)[-1000:]
