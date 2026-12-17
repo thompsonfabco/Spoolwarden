@@ -343,6 +343,16 @@ document.addEventListener("DOMContentLoaded", () => {
       } else if (S) render();
       else pageTitle.textContent = SW.t(TABS[now][0]);
     } });
+  // Refresh only the mounted module list. A focus event must not replace a draft or an open drawer.
+  let featureRefresh = null;
+  function resumeFeatures() {
+    if (featureRefresh || document.hidden || shown !== "features" || tabNow() !== "features" ||
+        document.querySelector("dialog[open]")) return;
+    const list = [...sections.children].find((region) => region._make === modulesCard);
+    if (list) featureRefresh = refresh(list).finally(() => { featureRefresh = null; });
+  }
+  globalThis.addEventListener("focus", resumeFeatures);
+  document.addEventListener("visibilitychange", resumeFeatures);
   mountAlerts(main);
   Promise.all([loadPluginTabs(), loadTrust()]).then(() => refresh());
 });

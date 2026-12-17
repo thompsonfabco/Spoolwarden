@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
+import hashlib
 import logging
 import os
 from pathlib import Path
 import secrets
 import shutil
 import signal
+import ssl
 import subprocess
 import sys
 
@@ -301,8 +304,67 @@ def _exec_job_cmd(name: str, cmd: list[str], fh) -> int:
                 pass
 
 
+async def _setup_available(port: int, context: ssl.SSLContext, pin: bytes) -> bool:
+    """Probe only the loopback setup shell, without inheriting environment proxies or credentials."""
+    import httpx
+
+    async with httpx.AsyncClient(verify=context, trust_env=False, follow_redirects=False, timeout=2.0) as client:
+        async with client.stream("GET", f"https://127.0.0.1:{port}/setup",
+                                 headers={"Accept-Encoding": "identity"}) as response:
+            stream = response.extensions.get("network_stream")
+            tls = stream.get_extra_info("ssl_object") if stream is not None else None
+            leaf = tls.getpeercert(binary_form=True) if tls is not None else None
+            if not leaf or not secrets.compare_digest(hashlib.sha256(leaf).digest(), pin):
+                return False
+            if response.status_code != 200 or response.headers.get("content-type", "").split(";")[0].lower() != "text/html":
+                return False
+            # The setup stylesheet is in the head, before the large inline sprite.
+            head = bytearray()
+            async for part in response.aiter_raw(chunk_size=4096):
+                head.extend(part)
+                if b"/setup/setup.css" in head:
+                    return True
+                if len(head) >= 16384:
+                    break
+    return False
+
+
+async def _wait_for_port(port: int, context: ssl.SSLContext, pin: bytes) -> bool:
+    import httpx
+
+    # Bound the entire wait, including a listener that keeps sending individual bytes.
+    async with asyncio.timeout(15):
+        for attempt in range(12):
+            if attempt:
+                await asyncio.sleep(0.5)
+            try:
+                async with asyncio.timeout(2):
+                    if await _setup_available(port, context, pin):
+                        return True
+            except (httpx.HTTPError, OSError):
+                continue
+    return False
+
+
+def _port_ready(port: int) -> bool:
+    """The job unit survives a Hub restart. Trust only the configured Hub leaf."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import Encoding
+
+    try:
+        pem = (config.paths().etc / "cert.pem").read_bytes()
+        leaf = x509.load_pem_x509_certificate(pem).public_bytes(Encoding.DER)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False  # the certificate names the Hub, not its loopback address
+        context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        context.load_verify_locations(cadata=leaf)
+        return asyncio.run(_wait_for_port(port, context, hashlib.sha256(leaf).digest()))
+    except (OSError, ValueError):
+        return False
+
+
 def run_job(name: str, cmd: list[str] | None = None) -> int:
-    from .ops_system import _consume_pending_port
+    from .ops_system import _consume_pending_port, _port_job_id
     demo.stop()
     d = run_dir()
     d.mkdir(mode=0o750, parents=True, exist_ok=True)
@@ -315,11 +377,15 @@ def run_job(name: str, cmd: list[str] | None = None) -> int:
         if root:
             os.fchmod(fh.fileno(), 0o640)
             os.fchown(fh.fileno(), 0, setup_code._gid(setup_code.GROUP))
+        port_job = None
         if cmd is None and name == "port_change":
             fh.write(header(name) + "\n")
             fh.flush()
             try:
+                port_job = _port_job_id()
                 port = _consume_pending_port()
+                fh.write(f"==> port job {port_job} {port}\n")
+                fh.flush()
             except (OSError, UnicodeDecodeError, ValueError) as e:
                 fh.write(f"error: {e}\n\n{FINISHED} 1)\n")
                 log.info("setup: job %s failed before start (%s)", name, e)
@@ -330,6 +396,11 @@ def run_job(name: str, cmd: list[str] | None = None) -> int:
             fh.write(header(name) + "\n")
             fh.flush()
         code = _exec_job_cmd(name, cmd, fh)
+        if port_job is not None and code == 0:
+            if _port_ready(port):
+                fh.write(f"\n==> port ready {port_job} {port}")
+            else:
+                fh.write("\nThe new Hub setup page could not be verified.")
         fh.write(f"\n{FINISHED} {code})\n")
     log.info("setup: job %s finished (exit %s)", name, code)
     return code

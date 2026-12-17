@@ -165,7 +165,9 @@ def test_port_change_route_validates_and_starts_helper_job(env, helper, monkeypa
     app_no_remote = make(env, helper, drop={"remote"})
     ok = post(client(app_no_remote), "settings/port", {"port": 443})
     assert ok.status_code == 200
-    assert ok.json() == {"ok": True, "port": 443, "job": "port_change"}
+    result = ok.json()
+    assert re.fullmatch("[a-f0-9]{32}", result.pop("job_id"))
+    assert result == {"ok": True, "port": 443, "job": "port_change"}
     assert "port_change" in helper.calls
     pending = config.paths().etc / "pending_port"
     assert pending.read_text(encoding="ascii").strip() == "443"
@@ -178,7 +180,9 @@ def test_helper_port_change_writes_pending_port_and_run_job_consumes_it(env, mon
     reply = setup_helper.handle({"op": "port_change", "code": CODE, "port": 8443})
     # the helper's own reply carries its events for the kit server to store (F-072); HelperClient takes them out
     assert [e["kind"] for e in reply.pop("events")] == ["settings.changed"]
+    assert re.fullmatch("[a-f0-9]{32}", reply.pop("job_id"))
     assert reply == {"ok": True, "status": 200, "name": "port_change"}
+    monkeypatch.setattr(helper_jobs, "_port_ready", lambda port: False)
     assert pending.read_text(encoding="ascii").strip() == "8443"
 
     ran: list[list[str]] = []

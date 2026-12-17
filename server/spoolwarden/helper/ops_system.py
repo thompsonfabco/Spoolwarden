@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import logging
 import os
@@ -537,6 +538,13 @@ def _consume_pending_port() -> int:
     return port
 
 
+def _port_job_id() -> str:
+    """Identify the exact atomically published pending file across the two helper processes."""
+    st = _pending_port_path().stat(follow_symlinks=False)
+    identity = f"{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}:{st.st_mtime_ns}"
+    return hashlib.sha256(identity.encode("ascii")).hexdigest()[:32]
+
+
 def _port_change(req: dict) -> dict:
     from spoolwarden import hubport
     raw = req.get("port")
@@ -552,12 +560,13 @@ def _port_change(req: dict) -> dict:
     _jobs._not_applying()
     path = _write_pending_port(num)
     try:
+        job_id = _port_job_id()
         _jobs._start_job("port_change", checked=True)
     except Exception:
         path.unlink(missing_ok=True)
         raise
     _emit_settings_changed(group="general", names="port")
-    return {"name": "port_change"}
+    return {"name": "port_change", "job_id": job_id}
 
 
 def _trust_status(req: dict) -> dict:

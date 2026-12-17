@@ -71,15 +71,19 @@ return {calls, ids:$$("[data-command-receipt]", root).map(el => el.dataset.comma
     assert result["calls"] == {"first": 2, "second": 2}
 
 
-def test_returning_to_features_offers_current_action(hub, tmp_path):
+@pytest.mark.parametrize("resume", ["navigate", "visibility", "focus"])
+def test_returning_to_features_offers_current_action(hub, tmp_path, resume):
     result = _drive(hub, tmp_path, PRE + """
 await until(() => window.S?.modules, "loaded state");
 const row = () => $('[data-key="local_intake"]');
 location.hash = "#features";
 await until(() => row()?.querySelector("button"), "reader action");
 const before = row().dataset.state, label = text(row().querySelector("button"));
-location.hash = "#overview";
-await until(() => !row(), "left features");
+const resume = "__RESUME__";
+if (resume === "navigate") {
+  location.hash = "#overview";
+  await until(() => !row(), "left features");
+}
 const real = window.fetch.bind(window);
 window.fetch = async (u, opts) => {
   const response = await real(u, opts);
@@ -90,10 +94,52 @@ window.fetch = async (u, opts) => {
   }
   return response;
 };
-location.hash = "#features";
+if (resume === "navigate") location.hash = "#features";
+else if (resume === "focus") window.dispatchEvent(new Event("focus"));
+else document.dispatchEvent(new Event("visibilitychange"));
 await until(() => row()?.querySelector("button"), "reader action again");
 for (let i = 0; i < 30 && row()?.dataset.state === before; i++) await sleep(100);
 return {before, label, now:row().dataset.state, action:text(row().querySelector("button"))};
-""")
+""".replace("__RESUME__", resume))
     assert result["now"] != result["before"]
     assert result["action"] != result["label"]
+
+
+def test_unmount_cancels_every_attempt_timer(hub, tmp_path):
+    result = _drive(hub, tmp_path, PRE + """
+await until(() => window.S?.modules, "loaded state");
+const { renderJobView } = await import("/setup/setup_production_queue.js");
+S.modules.push({name:"print_management", on:true});
+S.enterprise = {user:{id:"user"}, permissions:{"production.jobs.view":1}};
+const calls = [], real = window.fetch.bind(window);
+const job = {id:"j", attempts:[{id:"a"}, {id:"b"}],
+  commands:[{attempt_id:"a", id:"first"}, {attempt_id:"b", id:"second"}]};
+window.fetch = async (u, opts) => {
+  if (String(u).endsWith("/production/jobs/j")) return Response.json(job);
+  if (String(u).includes("/production/commands/")) {
+    const id = String(u).split("/").pop();
+    calls.push(id);
+    return Response.json({id, state:"sent"});
+  }
+  return real(u, opts);
+};
+const timers = new Map(), schedule = window.setTimeout, cancel = window.clearTimeout;
+window.setTimeout = (fn, delay, ...args) => {
+  if (delay !== 1500) return schedule(fn, delay, ...args);
+  const id = schedule(fn, 60000, ...args);
+  timers.set(id, fn);
+  return id;
+};
+window.clearTimeout = id => { timers.delete(id); cancel(id); };
+const root = document.body.appendChild(document.createElement("section"));
+renderJobView(root, new URLSearchParams("id=j"));
+await until(() => timers.size === 2, "both attempt timers");
+const firstRound = [...timers];
+for (const [id, poll] of firstRound) { window.clearTimeout(id); await poll(); }
+await until(() => timers.size === 2, "both rearmed timers");
+root.remove();
+await sleep(50);
+return {calls:calls.sort(), pending:timers.size};
+""")
+    assert result["calls"] == ["first", "first", "second", "second"]
+    assert result["pending"] == 0
