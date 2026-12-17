@@ -129,10 +129,12 @@ async function provisionOverSerial(info, settings, step, stopCheck) {
   let failure = null;
   const done = (h) => {
     if (!h.configured) return false;
-    if (h.wifi === "fail" || (h.wifi === "ok" && h.server === "fail")) failure = h;
+    if (h.wifi === "fail") return true;
+    if (h.wifi === "ok" && h.server === "fail") failure = h;
     return h.wifi === "ok" && (h.server === "ok" || h.server === "unauth");
   };
-  const end = Date.now() + 60000;
+  // Match reader_flash.setup: join, Hub retries, final request and restart allowance.
+  const end = Date.now() + 75000;
   let hello = null;
   while (!hello && Date.now() < end) {
     stopCheck();

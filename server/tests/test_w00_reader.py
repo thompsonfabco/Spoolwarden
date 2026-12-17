@@ -35,8 +35,8 @@ def test_unrelated_hub_refresh_preserves_reader_buzzer_polarity(fk_env, monkeypa
             assert "volume" not in next(s["label"] for s in listed if s["id"] == "buzzer_low").lower()
 
 
-@pytest.mark.parametrize("wifi,server", [("fail", "-"), ("ok", "fail")])
-def test_first_failed_report_does_not_revoke_retrying_reader(fk_env, monkeypatch, wifi, server):
+@pytest.mark.parametrize("wifi,server", [("fail", "-"), ("ok", "fail"), ("ok", "-")])
+def test_reader_setup_respects_terminal_wifi_failure_and_hub_retry_budget(fk_env, monkeypatch, wifi, server):
     monkeypatch.setattr(reader_flash, "bundled_image", lambda: (fk_env / "reader.bin", BUILD))
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(reader_setup, "find_readers", lambda: [reader_setup.Reader("/dev/ttyACM0", None, "USB JTAG")])
@@ -52,9 +52,14 @@ def test_first_failed_report_does_not_revoke_retrying_reader(fk_env, monkeypatch
             if not settings:
                 return reader_flash.Hello(BUILD, False, "-", "-")
             for state in ((wifi, server), ("ok", "ok")):
+                if reports and wait < 70:
+                    return None  # The last firmware reach attempt has not finished yet.
                 reports.append(state)
                 answer = reader_flash.Hello(BUILD, True, *state)
-                if done(answer):
+                terminal = done(answer)
+                if state[0] == "fail":
+                    assert terminal, "a definite Wi-Fi failure must stop polling immediately"
+                if terminal:
                     return answer
             return None
 
@@ -62,6 +67,11 @@ def test_first_failed_report_does_not_revoke_retrying_reader(fk_env, monkeypatch
     run, _ = _run()
     result = reader_usb._reader_setup_usb(_args(ssid="Home", buzzer="low"), _answers(),
                                           _answers("wifi-pass", "wifi-pass"), run=run)
+    if wifi == "fail":
+        assert result == 1
+        assert reports == [("fail", "-")]
+        assert reader_tokens.TokenStore().identify(settings["token"]) is None
+        return
     assert reader_tokens.TokenStore().identify(settings["token"]) is not None
     assert reports == [(wifi, server), ("ok", "ok")]
     assert result == 0
@@ -88,7 +98,12 @@ def test_no_reader_update_without_deliverable_firmware(fk_env, monkeypatch, mani
         assert reader_config.pending(tid)["ota_now"] is False
 
 
-def test_reader_config_rejects_entity_declaration_without_replacing_token(tmp_path, monkeypatch):
+@pytest.mark.parametrize("document", [
+    '<!DOCTYPE c [<!ENTITY note "inert">]><c token="replacement"/>',
+    '<!DOCTYPE c [<!ENTITY % stub SYSTEM "urn:example:inert">%stub;]><c token="replacement"/>',
+    '<!DOCTYPE c [<!ENTITY note "x">]><c token="&note;&note;"/>',
+])
+def test_reader_config_rejects_entity_declaration_without_replacing_token(tmp_path, monkeypatch, document):
     monkeypatch.setenv("FK_LOCAL_INTAKE_STATE_DIR", str(tmp_path))
     saved = []
     monkeypatch.setattr(local_intake_install.local_reader, "write_token", saved.append)
@@ -96,7 +111,7 @@ def test_reader_config_rejects_entity_declaration_without_replacing_token(tmp_pa
     path.write_text('<c token="original"/>', encoding="utf-8")
     local_intake_install._sync_reader_token()
     assert saved == ["original"]
-    # One inert, unreferenced declaration. There is no external resource or expansion.
-    path.write_text('<!DOCTYPE c [<!ENTITY note "inert">]><c token="replacement"/>', encoding="utf-8")
+    # No file or network target. The internal replacement would be only two characters.
+    path.write_text(document, encoding="utf-8")
     local_intake_install._sync_reader_token()
     assert saved == ["original"]
