@@ -2764,7 +2764,7 @@
   "add_read_colour_none": "Farbe: kein Name gefunden",
   "add_row_no_brand": "Keine Marke",
   "add_card_colour_pick": "Farbe wählen",
-  "add_card_price_error": "Gib einen Preis über 0 ein.",
+  "add_card_price_error": "Gib einen Preis von 0 oder mehr ein oder lass das Feld leer.",
   "add_card_grams_plain": "Gib Gramm als reine Zahl ein, z. B. 1000.",
   "add_bar_field_error": "Spule {number}, {field}: {message}",
   "add_preview_opened": "Geöffnet",
