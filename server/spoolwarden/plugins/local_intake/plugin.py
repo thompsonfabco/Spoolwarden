@@ -15,7 +15,7 @@ META = ModuleMeta(
     title="Label Reader: On this Hub",
     description="A label reader on your own network reads spool photos, no cloud",
     depends=("server",),
-    needs_text="the local reader service (local_intake.url)",
+    needs_text="the local reader service",
     optional_ai=True,
     opt_in=True,
 )
