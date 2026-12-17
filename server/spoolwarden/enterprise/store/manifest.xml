@@ -1149,7 +1149,7 @@
     <function schema="ctx" name="production_visible" args="text" owner="sw_ctx" execute="sw_views sw_owner sw_service_r sw_web_r"/>
     <function schema="ctx" name="production_manage_all" args="" owner="sw_ctx" execute=""/>
     <function schema="ctx" name="production_event_epoch" args="" owner="sw_ctx" execute="sw_views sw_web_r sw_service_r"/>
-    <function schema="ctx" name="production_drain_clear" args="" owner="sw_ctx" execute="sw_service_r"/>
+    <function schema="ctx" name="production_drain_clear" args="" owner="sw_ctx" execute="sw_service_r sw_helper_r"/>
     <!-- 0027 Stage 3: Gateway & companion -->
     <function schema="production" name="invalidate_protocol_profile_drift" args="" owner="sw_owner" execute=""/>
     <function schema="production" name="disable_native_on_profile_invalidation" args="" owner="sw_owner" execute=""/>
