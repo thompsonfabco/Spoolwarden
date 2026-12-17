@@ -230,7 +230,10 @@ function vendorsScreen() {
       return h("div", { "data-vendor": v.id }, name, SW.btn(T("inv_vendors_save"), { cls: "btn--ghost", action: "save-vendor-" + v.id,
         run: () => settingAct(box, "inventory/vendors/" + v.id, { name: name._control.value.trim() }, () => say(box, SW.t("common_saved"), true)) }), del);
     }), ...(r.filaments || []).map((f) => h("div", { "data-filament": f.id }, h("span", { class: "inventory__name", textContent: [f.vendor, f.name].join(" ") }),
-      SW.btn(T("inv_vendors_delete"), { cls: "btn--danger", action: "delete-filament-" + f.id, run: () => settingAct(box, `inventory/filaments/${f.id}/delete`, {}, () => { say(box, T("inv_vendors_deleted"), true); load(); }) }))));
+      SW.btn(T("inv_vendors_delete"), { cls: "btn--danger", action: "delete-filament-" + f.id, run: (e) => confirmed({
+        kind: "destructive", opener: e.currentTarget, title: SW.t("inventory_delete_filament_title"),
+        text: [f.vendor, f.name].join(" ") + " — " + SW.t("inventory_delete_body"), confirm: SW.t("inventory_delete"),
+      }, `inventory/filaments/${f.id}/delete`, {}, () => { say(box, T("inv_vendors_deleted"), true); load(); }) }))));
   };
   const load = () => api("inventory/vendors").then(paint).catch((e) => say(box, hubText(e.message), false));
   load();
