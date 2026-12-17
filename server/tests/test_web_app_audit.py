@@ -994,6 +994,28 @@ READY = {
   $('.add__bar-btn').click(); await until('the add', () => text('.add__added').includes('Added 1 spool:'));
   need('the add sends the same items with dry_run false', sent.length === 2 && sent[1].dry_run === false && JSON.stringify(sent[1].items) === JSON.stringify(sent[0].items));
 """,
+    "save_retry_identity": r"""
+  await waitPage();
+  spyAdd((n) => n % 2 ? reply({exit_code: 0, output: '', items: ITEMS, dry: true, save_replay_v1: n !== 3})
+    : n === 2 ? reply({error: 'Lost reply'}, 500) : ADDED());
+  const send = async (n) => {
+    const btn = $('.add__bar-btn');
+    await until('ready for request ' + n, () => !busy() && btn.getAttribute('aria-disabled') !== 'true');
+    btn.click();
+    await until('request ' + n, () => sent.length === n && !busy());
+  };
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160');
+  await send(1); await send(2);
+  need('a preview does not reserve a save', sent[0].dry_run && !sent[0].save_id);
+  need('a commit carries a save identity', !sent[1].items && /^[0-9a-f-]{36}$/i.test(sent[1].save_replay_v1?.save_id));
+  await send(3); await send(4);
+  need('previewing again after a lost reply preserves the save', sent[2].dry_run && !sent[2].save_id &&
+    !sent[3].items && JSON.stringify(sent[3]) === JSON.stringify(sent[1]));
+  await until('finished', () => !$('.add__card'));
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160');
+  await send(5); await send(6);
+  need('a new add of the same product gets a new identity', sent[5].save_replay_v1?.save_id && sent[5].save_replay_v1.save_id !== sent[1].save_replay_v1.save_id);
+""",
     "edit_during_add": r"""
   await waitPage(); const g = gate(); let n = 0;
   stub('add', async () => { n++; if (n === 2) await g.wait; return n === 1 ? PREVIEWED() : ADDED(); });

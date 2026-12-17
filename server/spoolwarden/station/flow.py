@@ -20,6 +20,7 @@ import socket
 import threading
 import time
 import unicodedata
+import uuid
 
 from . import beep, camera, scale, server_api, speech
 from . import state as st
@@ -114,7 +115,7 @@ def on_tag(nfc_id):
         flow["seq"] += 1
         seq = flow["seq"]
         st.state.update(tag=nfc_id, tag_at=time.time(), held=None, held_at=None, photo=None, photo_at=None, photos=[])
-        flow.update(spool=None, filament=None, display=[], returning=False)
+        flow.update(spool=None, filament=None, display=[], returning=False, pending_save=None, replay=False)
     log.info("tag %s", nfc_id)
     beep.beep("scan")
     go("lookup")
@@ -123,7 +124,26 @@ def on_tag(nfc_id):
 
 def lookup(seq, nfc_id):
     """Is the tag on a spool already? Known: straight to weighing. New: show the spool to the camera."""
-    status, r = api().tag_lookup(nfc_id)
+    client = api()
+    try:
+        pending = client.pending_save(nfc_id) if hasattr(client, "pending_save") else None
+    except (OSError, ValueError):
+        go("phone", seq, display=["Check previous save", "Use the phone"])
+        return
+    if pending:
+        with st.lock:
+            if seq != flow["seq"]:
+                return
+            st.state["held"] = pending["gross_g"]
+            flow.update(pending_save=pending, filament=pending.get("filament"))
+        if go("ready", seq, message="Retry previous save"):
+            speech.say("Previous save not confirmed. Hold yellow to retry.")
+        return
+    status, r = client.tag_lookup(nfc_id)
+    with st.lock:
+        if seq != flow["seq"]:
+            return
+        flow["replay"] = r.get("save_replay_v1") is True
     d = r.get("display") or []
     if status == 200 and r.get("known"):
         sp = r.get("spool") or {}
@@ -245,6 +265,10 @@ def save(seq):
         back = bool(flow.get("returning"))
         if back:  # weigh it, then send it back
             body["return"] = True
+        if not sp.get("id") and (flow.get("pending_save") or flow.get("replay")):
+            if not flow.get("pending_save"):
+                flow["pending_save"] = dict(body, save_id=str(uuid.uuid4()))
+            body = flow["pending_save"]
     status, r = api().save(body)
     d = r.get("display") or []
     if status == 200 and back:
@@ -359,7 +383,7 @@ def reset():
     """Forget the scan, weight, picture and flow (callers hold the lock)."""
     flow["seq"] += 1
     st.state.update(tag=None, tag_at=None, held=None, held_at=None, photo=None, photo_at=None, photos=[])
-    flow.update(spool=None, filament=None, display=[], returning=False)
+    flow.update(spool=None, filament=None, display=[], returning=False, pending_save=None, replay=False)
 
 
 def delete_last_photo() -> bool:
@@ -394,7 +418,7 @@ def on_red(long_press: bool = False):
         if long_press and flow["step"] in ("weigh", "ready") and flow.get("filament") and not flow.get("spool"):
             flow["seq"] += 1
             st.state.update(held=None, held_at=None, photo=None, photo_at=None, photos=[])
-            flow.update(filament=None, display=[])
+            flow.update(filament=None, display=[], pending_save=None)
             st.state["blink_until"] = time.time() + 0.7
             reject = True
         else:

@@ -12,6 +12,7 @@
  */
 package com.thompsonfabco.spoolwarden.net
 
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
@@ -78,6 +79,20 @@ data class ReadResult(
     val note: String? = null,
 )
 
+/** A real add awaiting a definitive Hub response. Replays send these exact fields from the draft. */
+@Serializable
+data class IntakeSave(
+    @SerialName("save_id") val saveId: String, // Stable identity for the whole submission, including every copy.
+    val items: JsonArray, // Ordered wire items with local editor fields removed.
+    val tag: String?, // Original tag spelling to send again on retry.
+    @SerialName("read_id") val readId: String?, // Source label read, absent for manual entry.
+    // Always record the negotiated mode. Older pending requests already carry a replay key.
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault @SerialName("save_replay_v1") val replay: Boolean = true,
+) {
+    val wireSaveId: String? get() = saveId.takeIf { replay } // Legacy saves retain only a local draft identity.
+}
+
 /**
  * `POST /api/intake/add`. [dry] is true for a preview (nothing written). [historyId]: the intake record the save made
  * (null for a preview, with retention 0, or from an older server).
@@ -90,6 +105,7 @@ data class AddResult(
     @SerialName("history_id") val historyId: String? = null,
     /** What the add does per item (index, new or existing filament, where the spools go, problems); older Hubs send none. */
     val items: JsonArray = JsonArray(emptyList()),
+    @SerialName("save_replay_v1") val saveReplayV1: Boolean = false, // Only an affirmative preview enables keyed submission.
 )
 
 /** One page of `GET /api/filaments`: the rows and how many filaments match in all. */

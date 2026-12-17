@@ -213,17 +213,54 @@ def stash_read(read_id: str, images: list[bytes], result: dict, hint: str = "", 
 
 # ---------------------------------------------------------------- a save becomes a record
 
+class SaveHistoryUnavailable(Exception):
+    """Inventory committed, but history still needs the original save request."""
+
+    def __init__(self, saved):
+        super().__init__("Inventory saved, but intake history is unavailable.")
+        self.spool_ids = [sid for row in saved for sid in row["spool_ids"]]
+
+    def fields(self):
+        return {"error": "history_unavailable", "message": str(self), "reason": "history_unavailable",
+                "action": "Retry the original request with the same save ID.", "partial_spool_ids": self.spool_ids}
+
+
 def record_save(saved: list[dict], *, source: str, device: str | None = None, read_id: str | None = None,
-                tag: str | None = None, weight: float | None = None) -> str | None:
+                tag: str | None = None, weight: float | None = None, save_id=None, result=None) -> str | None:
+    """A keyed retry recovers the same record even if the Hub stopped before acknowledging it."""
+    if not save_id:
+        return _record_save(saved, source=source, device=device, read_id=read_id, tag=tag, weight=weight)
+    from .inventory import save_replay
+
+    try:
+        if result.history_id:
+            return result.history_id if statexml.exists(_dir(result.history_id) / "record.json") else None
+        if not result.receipt_key:
+            raise ValueError("Missing inventory receipt")
+        rid = _record_save(saved, source=source, device=device, read_id=read_id, tag=tag, weight=weight,
+                           receipt_key=result.receipt_key)
+        if rid:
+            save_replay.note_history(result, rid)
+        return rid
+    except Exception as exc:  # noqa: BLE001 - never encourage an unkeyed retry of an already committed add
+        raise SaveHistoryUnavailable(saved) from exc
+
+
+def _record_save(saved: list[dict], *, source: str, device: str | None, read_id: str | None,
+                 tag: str | None, weight: float | None, receipt_key=None) -> str | None:
     """A record for a save that wrote spools. `saved`: [{values: <the item as added>, spool_ids, filament_id}] in the
-    add's order (inventory.AddResult.saved). None when retention is 0 or nothing was written. Never raises."""
+    add's order (inventory.AddResult.saved). None when retention is 0 or nothing was written."""
     try:
         saved = [s for s in saved if isinstance(s, dict) and s.get("spool_ids")]
         if not saved or keep() == 0:
             return None
-        rid = secrets.token_hex(6)
+        rid = hashlib.sha256(("history:" + receipt_key).encode()).hexdigest()[:12] if receipt_key else secrets.token_hex(6)
         with _LOCK:
             d = _dir(rid)
+            if receipt_key and statexml.exists(d / "record.json"):
+                if _load(rid).get("receipt_key") != receipt_key:
+                    raise HistoryError(409, "history_conflict", "History ID already in use")
+                return rid
             make_state_dir(d)
             read = None
             if isinstance(read_id, str) and READ_ID.fullmatch(read_id) and _pending(read_id).is_dir():
@@ -243,6 +280,8 @@ def record_save(saved: list[dict], *, source: str, device: str | None = None, re
                               "spool_ids": [int(x) for x in s["spool_ids"]], "filament_id": s.get("filament_id")}
                              for i, s in enumerate(saved)],
                    "revisions": [], "proposals": {}}
+            if receipt_key:
+                rec["receipt_key"] = receipt_key
             from . import pairing
             _save(rec)
             pairing._write_atomic(d / "made", str(time.time()).encode("utf-8"), 0o644, state_owned=True)
@@ -252,6 +291,8 @@ def record_save(saved: list[dict], *, source: str, device: str | None = None, re
         _share(rid)                     # a field changed before Add: Share corrections (after the save)
         return rid
     except Exception:  # noqa: BLE001 - the spools were written; a missing record must not fail the save
+        if receipt_key:
+            raise
         log.exception("intake history: cannot record a save")
         return None
 

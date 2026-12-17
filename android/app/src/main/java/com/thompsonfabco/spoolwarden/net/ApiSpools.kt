@@ -48,13 +48,18 @@ internal suspend fun retry(api: Api, readId: String): ReadResult = with(api) {
  * [items] are sent exactly as given (unknown fields included). [readId]: the label read the items came from, so the
  * server's intake record keeps its photos (null: added by hand).
  */
-internal suspend fun add(api: Api, items: JsonArray, dryRun: Boolean, tag: String?, readId: String?): AddResult = with(api) {
-    val body = buildJsonObject {
+internal suspend fun add(
+    api: Api, items: JsonArray, dryRun: Boolean, tag: String?, readId: String?, saveId: String?,
+): AddResult = with(api) {
+    val fields = buildJsonObject {
         put("items", items)
         put("dry_run", dryRun)
+        if (!dryRun && saveId != null) put("save_id", saveId)
         tag?.let { put("tag", it) }
         readId?.let { put("read_id", it) }
     }
+    // A rolled-back Hub must see no top-level items. Serialize once for OkHttp's transport retries.
+    val body = if (!dryRun && saveId != null) buildJsonObject { put("save_replay_v1", fields) } else fields
     decode(call(request(ApiEndpoints.INTAKE_ADD).post(body.toBody())))
 }
 

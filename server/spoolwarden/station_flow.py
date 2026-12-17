@@ -23,6 +23,7 @@ import textwrap
 import unicodedata
 
 from . import intake, inventory, spoken, tags
+from .inventory import save_replay
 from .inventory_client import InventoryError
 from .inventory_port import inventory_provider
 from .station.page import catalogue_text as _t
@@ -94,9 +95,10 @@ def _spool_view(s: dict) -> dict:
             "sealed": inventory.SEALED_COMMENT in (s.get("comment") or "")}
 
 
-def tag_info(sm, uid: str) -> dict:
+def tag_info(sm, uid: str, *, save_scope=None) -> dict:
     """What the station shows after a tap: the linked spool, or a new tag."""
     uid = tags.normalize_uid(uid)
+    save_replay.lookup(sm, save_scope, None, uid)
     s = inventory.by_tag(sm, uid)
     if s is None:
         return {"known": False, "uid": uid, "display": lines("New Tag Scanned"),
@@ -226,7 +228,7 @@ def return_spool(sm, rules: dict, body: dict, returner=None) -> dict:
     return {"spool_id": sid, **returned_answer(_spool_view(linked)["name"], out)}
 
 
-def save(sm, rules: dict, body: dict, returner=None) -> dict:
+def save(sm, rules: dict, body: dict, returner=None, *, save_scope=None) -> dict:
     """The long press: update the tag's spool's weight, or add a new spool and link the tag. `return: true` (a checked-out
     spool) weighs it and then sends it back (409 not_checked_out, before anything is written, if it is not)."""
     if not isinstance(body, dict):
@@ -242,8 +244,16 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
         raise FlowError(400, "bad_request", "return must be true or false", lines("Bad request", "return"))
     if gross <= 0:
         raise FlowError(422, "no_weight", "no weight on the scale", lines("No weight", "put the spool on the scale"))
-    linked = inventory.by_tag(sm, uid)
-    if body.get("spool_id") is not None or linked is not None:
+    key = None if dry else body.get("save_id")
+    sid = body.get("spool_id")
+    pending = save_replay.lookup(sm, save_scope, key, uid, spool_id=sid)
+    if pending and (back or (key is None and sid is None)):
+        raise save_replay.SaveConflict("tag_save_pending")
+    if key and (back or sid is not None):
+        raise save_replay.SaveConflict("A save ID cannot be used for a weighing or return.")
+    # A keyed creation never becomes a weigh, even if another transaction linked the tag.
+    linked = None if key else inventory.by_tag(sm, uid)
+    if sid is not None or linked is not None:
         sid = body.get("spool_id") if body.get("spool_id") is not None else linked["id"]
         if linked is not None and linked["id"] != sid:
             raise FlowError(409, "tag_mismatch", f"tag {uid} is not linked to spool {sid}",
@@ -266,6 +276,8 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
             except RuntimeError as e:
                 raise FlowError(502, "tag_not_linked", str(e), lines(f"Saved #{sid}", "tag not linked:",
                                                                      "link it on the phone"), spool_id=sid) from e
+        if pending and not dry:
+            save_replay.finish_link(sm, save_scope, uid, sid)
         try:
             # a sealed spool keeps its net weight (its bag weighs too), as when it was first saved. With `return` the weight is
             # only checked here (dry); the return writes it under its own lock, after its checked-out check and before its
@@ -302,7 +314,10 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
         it["gross"] = gross
     try:
         # one inventory lock around the tag check, the add and the link (a sealed spool's link keeps it sealed)
-        r = inventory.add_and_link(sm, [it], rules, dry, uid, keep_sealed=sealed)
+        kwargs = {"save_id": key, "save_scope": save_scope, "save_weight": gross} if key else {}
+        r = inventory.add_and_link(sm, [it], rules, dry, uid, keep_sealed=sealed, **kwargs)
+    except save_replay.SaveConflict:
+        raise
     except inventory.TagConflict as e:
         raise FlowError(409, "tag_in_use", str(e), lines("Tag in use", "linked to another spool")) from e
     except inventory.AddFailed as e:  # Spoolman failed part-way: say which spool exists, so nobody saves it twice
@@ -319,7 +334,7 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
                 "display": lines("Would save", f"{it['vendor']} {it['name']}", "sealed" if sealed else "opened")}
     from . import intake_history
     intake_history.record_save(r.saved, source="station", device="intake station", read_id=item.get("read_id"),
-                               tag=uid, weight=gross)
+                               tag=uid, weight=gross, **({"save_id": key, "result": r} if key else {}))
     v = _spool_view(_read_spool(sm, r.spool_ids[0]))
     return {"spool_id": v["id"], "created": True, "dry": False, "sealed": sealed, "remaining_g": v["remaining_g"],
             "location": v["location"], "speak": spoken.speak("Saved", v["name"], mat=v["material"]),

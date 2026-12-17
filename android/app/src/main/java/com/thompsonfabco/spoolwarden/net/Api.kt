@@ -98,8 +98,8 @@ class Api(
 
     suspend fun read(photos: List<ByteArray>, hint: String, tag: String?): ReadResult = read(this, photos, hint, tag)
     suspend fun retry(readId: String): ReadResult = retry(this, readId)
-    suspend fun add(items: JsonArray, dryRun: Boolean, tag: String?, readId: String? = null): AddResult =
-        add(this, items, dryRun, tag, readId)
+    suspend fun add(items: JsonArray, dryRun: Boolean, tag: String?, readId: String? = null, saveId: String? = null): AddResult =
+        add(this, items, dryRun, tag, readId, saveId)
     suspend fun tag(uid: String): JsonObject? = tag(this, uid)
     suspend fun link(spoolId: Int, tag: String, force: Boolean, dryRun: Boolean, gross: Double?, location: String?): JsonObject =
         link(this, spoolId, tag, force, dryRun, gross, location)

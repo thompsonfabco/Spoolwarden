@@ -33,6 +33,9 @@ _SPOOL_LOCKS: dict[str, threading.Lock] = {}
 
 @dataclass
 class AddResult:
+    replayed: bool = field(default=False, kw_only=True)
+    receipt_key: str | None = field(default=None, kw_only=True)
+    history_id: str | None = field(default=None, kw_only=True)
     spool_ids: list[int] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
     dry: bool = False

@@ -18,6 +18,7 @@ from ..profiles import builds, lines as lines_mod
 from ..profiles.errors import ProfileError
 from ..spoolman import Spoolman, SpoolmanError
 from .provider import InventoryProvider, inventory_provider
+from . import save_replay
 from .queries import checked_out, describe, prev_entry, prev_extra, spool_view, state_of, view_context
 from .spoolman_client import (
     _LOCK,
@@ -146,14 +147,18 @@ def _check_parents(items: list[dict]) -> None:
             raise
 
 
-def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict, dry: bool, *, parents_checked: bool = False) -> AddResult:
+def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict, dry: bool, *, parents_checked: bool = False,
+               receipt: save_replay.Receipt | None = None) -> AddResult:
     _validate(items)
     if not parents_checked:
         _check_parents(items)                   # before _LOCK: it may wait on the build's live.lock
     result = AddResult(dry=dry)
     with event_sink.held(), _LOCK:
         try:
-            placed = placement.place([{**it, "_i": i} for i, it in enumerate(items)], _used_locations(sm), rules)
+            if receipt and "placed" in receipt.data:
+                placed = receipt.data["placed"]
+            else:
+                placed = placement.place([{**it, "_i": i} for i, it in enumerate(items)], _used_locations(sm), rules)
         except placement.NoFreeContainer as e:        # a set named as the location, every container taken
             raise ItemsInvalid(str(e), [{"item": e.index, "field": "location", "message": str(e)}]) from None
         vendors = {str(v["name"]).lower(): v for v in inventory_provider(sm).list_vendors()}
@@ -176,7 +181,9 @@ def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict,
                 raise ItemsInvalid(msg, [{"item": it.get("_i"), "field": "gross", "message": msg}])
         try:
             with event_sink.batch_scope():          # the spool.added events of this request share one batch
-                _write_items(sm, placed, vendors, fils, result, dry, exact)
+                if receipt:
+                    receipt.prepare(placed)
+                _write_items(sm, placed, vendors, fils, result, dry, exact, receipt)
         except (SpoolmanError, RuntimeError) as e:  # RuntimeError: a written spool did not read back
             raise AddFailed(f"spoolman failed part-way: {e}", result) from e
     return result
@@ -234,10 +241,11 @@ def _duplicate_products(sm, placed, products) -> dict:
     return matched
 
 
-def _write_items(sm, placed, vendors, fils, result, dry, exact) -> None:
+def _write_items(sm, placed, vendors, fils, result, dry, exact, receipt=None) -> None:
     made: set[tuple[str, str]] = set()      # filaments this add creates: "new" for every item that uses them
     new_vendors: set[str] = set()
-    for it in placed:
+    for placed_item in placed:
+        it = dict(placed_item)
         index = it.pop("_i", None)
         it.pop("duplicate_product", None)  # A draft reference does not enter intake history.
         vn = it["vendor"]
@@ -272,12 +280,15 @@ def _write_items(sm, placed, vendors, fils, result, dry, exact) -> None:
             if dry:
                 ids.append(None)
                 continue
-            sid = inventory_provider(sm).create_spool(body)["id"]
+            provider = inventory_provider(sm)
+            row = receipt.create(provider, body, len(result.spool_ids)) if receipt else provider.create_spool(body)
+            sid = row["id"]
             result.spool_ids.append(sid)
             if not ids:
                 result.added.append(it)
             added = _read_back(sm, sid)
-            event_sink.emit_spool("spool.added", added, sid, after_location=it["location"], after_grams=remaining)
+            if not receipt or not row.get("replayed"):
+                event_sink.emit_spool("spool.added", added, sid, after_location=it["location"], after_grams=remaining)
             ids.append(sid)
         if not dry and any(ids):
             result.saved.append({"values": dict(it), "spool_ids": [i for i in ids if i is not None],
@@ -372,7 +383,7 @@ def link_tag(sm: Spoolman | InventoryProvider, spool_id: int, uid: str, force: b
 
 
 def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict, dry: bool, uid: str | None,
-                 keep_sealed: bool = False) -> AddResult:
+                 keep_sealed: bool = False, *, save_id=None, save_scope=None, save_weight=None) -> AddResult:
     """Add the spools (and link the tag of a single opened one; with `keep_sealed`, of a single sealed one too,
     which the link leaves sealed: the intake station's spool with its tag on the bag). The Bambu parents are checked before _LOCK is
     taken and the lines recorded after it is released: both may wait for a build (live.lock, the lines lock), and
@@ -386,12 +397,22 @@ def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dic
     record: list[dict] = []
     try:
         with event_sink.held(), _LOCK:
-            if uid is not None and single_opened:
+            receipt = None
+            result = None
+            if not dry and save_id is not None:
+                receipt = save_replay.Receipt(sm, save_scope, save_id, items, uid, keep_sealed, save_weight)
+                result = receipt.result()
+                if result and result.replayed:
+                    return result
+            if uid is not None and single_opened and not result:
                 other = by_tag(sm, uid)
                 if other is not None:  # refuse before writing, so a retry cannot duplicate the spool
                     raise TagConflict(other, f"tag {uid} is already linked to {describe(other)}")
             try:
-                result = add_spools(sm, items, rules, dry, parents_checked=True)
+                if result is None:
+                    result = add_spools(sm, items, rules, dry, parents_checked=True, receipt=receipt)
+                    if receipt:
+                        receipt.remember(result, complete=uid is None or not single_opened)
             except AddFailed as e:  # Spoolman failed part-way: the items that got a spool still join their lines
                 if not dry:
                     record = e.partial.added
@@ -412,6 +433,8 @@ def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dic
                     raise AddFailed(f"spool {result.spool_ids[0]} was added but linking tag {uid} failed: {e}",
                                     result) from e
                 result.lines.append(f"linked tag {uid} to spool {result.spool_ids[0]}")
+                if receipt:
+                    receipt.remember(result, complete=True)
             if not dry:
                 record = result.added
         return result

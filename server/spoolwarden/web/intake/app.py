@@ -1,7 +1,9 @@
 """Core `IntakeApp` class assembling state, upload, and route mixins."""
 from __future__ import annotations
 
+import hashlib
 import html
+import secrets
 import json
 import logging
 from urllib.parse import urlparse
@@ -264,12 +266,27 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
                 if denied is not None:
                     return denied
             try:
+                receipt_cookie = None
+                if fn == self.add:
+                    if user is not None:
+                        request.state.save_scope = f"user:{user['id']}"
+                    else:
+                        # A browser handle binds retries only. LAN and origin checks still apply.
+                        handle = request.cookies.get("sw_intake_receipt")
+                        if handle:
+                            request.state.save_scope = "home-web:" + hashlib.sha256(handle.encode()).hexdigest()
+                        else:
+                            receipt_cookie = secrets.token_urlsafe(32)
                 if user is not None:
                     with event_sink.acting({"type": "user", "id": user["id"], "name": user["username"]}):
                         res = await fn(request)
                 else:
                     res = await fn(request)
-                return res if isinstance(res, Response) else JSONResponse(res, headers={"Cache-Control": "no-store"})
+                response = res if isinstance(res, Response) else JSONResponse(res, headers={"Cache-Control": "no-store"})
+                if receipt_cookie and isinstance(res, dict) and res.get("dry"):
+                    response.set_cookie("sw_intake_receipt", receipt_cookie, path="/intake",
+                                        secure=True, httponly=True, samesite="strict", max_age=31536000)
+                return response
             except Exception as exc:  # noqa: BLE001
                 return self._handle_api_exception(request, exc)
 

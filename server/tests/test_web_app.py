@@ -670,7 +670,7 @@ def _add_src() -> str:
 
 def test_add_spools_keeps_every_action_of_today_and_the_requests():
     src = _add_src()
-    for call in ('call("read", { form: fd })', 'call("add", { body: { items: items.map(wire), dry_run: dry, link_tag: tag ? tag.nfc_id : null, read_id: readId } })',
+    for call in ('call("read", { form: fd })', 'call("add", { body: body.save_id ? { save_replay_v1: body } : body })', 'const body = { items: items.map(wire), dry_run: dry, link_tag: tag ? tag.nfc_id : null, read_id: readId }', 'body.save_id = submitted?.save_id || newSaveId()',
                  'api("vendors")', "filaments?q=${encodeURIComponent(q)}", 'fd.append("hint"', 'fd.append("photos", p.blob, `photo${i}.jpg`)'):
         assert call in src, call
     assert "const ADD_MAX_PHOTOS = 8" in src and "MAX_EDGE / Math.max(" in src and 'c.toBlob(ok, "image/jpeg", QUALITY)' in src   # 8 photos, 1568 px, JPEG 0.85

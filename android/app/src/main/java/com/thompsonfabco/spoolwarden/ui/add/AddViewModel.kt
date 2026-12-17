@@ -471,7 +471,7 @@ class AddViewModel(
         prepareAddState(dryRun)
         addJob = scope.launch {
             try {
-                val res = executeAddCall(s, dryRun)
+                val res = executeAddCall(s, dryRun) ?: return@launch
                 hubOk()
                 handleAddSuccess(res, dryRun)
             } catch (e: CancellationException) {
@@ -491,9 +491,33 @@ class AddViewModel(
         }
     }
 
-    private suspend fun executeAddCall(s: AddUiState, dryRun: Boolean): AddResult {
-        val readId = if (s.manual) null else (readResult?.get(AddKeys.READ_ID) as? JsonPrimitive)?.contentOrNull
-        return api.add(JsonArray(s.items.map(::forAdd)), dryRun, s.tag, readId)
+    private suspend fun executeAddCall(s: AddUiState, dryRun: Boolean): AddResult? {
+        val read = readResult
+        val readId = if (s.manual) null else (read?.get(AddKeys.READ_ID) as? JsonPrimitive)?.contentOrNull
+        val items = JsonArray(s.items.map(::forAdd))
+        if (dryRun) return api.add(items, true, s.tag, readId)
+
+        val existing = draft
+        val saved = try {
+            withContext(io) {
+                val base = existing ?: store.create(manual = s.manual)
+                store.prepareSave(snapshot(base, s, read), items, readId, replay = s.saveReplayV1)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Nothing went to the Hub. Keep the preview and let the person retry local persistence.
+            onDraftSaveError(e)
+            retryAction = ::confirm
+            _state.update {
+                it.copy(stage = Stage.Preview, error = AddError(AddText.of(R.string.add_preview_nothing_saved), canRetry = true))
+            }
+            _finished.tryEmit(false)
+            return null
+        }
+        draft = saved
+        _state.update { it.copy(draftId = saved.id) }
+        return api.save(checkNotNull(saved.pendingSave))
     }
 
     private suspend fun handleAddSuccess(res: AddResult, dryRun: Boolean) {
@@ -501,7 +525,7 @@ class AddViewModel(
             val hubItems = res.items.mapNotNull { it as? JsonObject }
             _state.update {
                 it.copy(
-                    stage = Stage.Preview, previewLines = res.lines, previewItems = hubItems,
+                    stage = Stage.Preview, previewLines = res.lines, previewItems = hubItems, saveReplayV1 = res.saveReplayV1,
                     autoPlaces = autoPlacesOf(it.items, hubItems),
                 )
             }
@@ -523,12 +547,15 @@ class AddViewModel(
         val failure = e as? ApiError
         val code = failure?.code
         var err = describe(e)
-        val mayHaveWritten = !dryRun && (code == AddErrorCodes.SPOOLMAN_ERROR || code == AddErrorCodes.OFFLINE)
+        val created = failure?.let(::partialIds).orEmpty()
+        val legacyUncertain = !dryRun && draft?.pendingSave?.replay == false &&
+            (failure == null || code == ApiError.BAD_RESPONSE || created.isNotEmpty() ||
+                (failure.status >= 500 && code != AddErrorCodes.SPOOLMAN_UNREACHABLE))
+        val mayHaveWritten = !dryRun && (legacyUncertain || code == AddErrorCodes.SPOOLMAN_ERROR || code == AddErrorCodes.OFFLINE)
         if (!dryRun && code == AddErrorCodes.OFFLINE) err = err.copy(message = AddText.of(R.string.add_preview_reply_lost))
         val badParent = code == AddErrorCodes.UNKNOWN_PARENT
         val stage = if (mayHaveWritten || badParent) Stage.Review else Stage.Preview
-        val created = failure?.let(::partialIds).orEmpty()
-        val warn = !dryRun && (code == AddErrorCodes.OFFLINE || (code == AddErrorCodes.SPOOLMAN_ERROR && created.isNotEmpty()))
+        val warn = !dryRun && (legacyUncertain || code == AddErrorCodes.OFFLINE || created.isNotEmpty())
         val field = if (code == AddErrorCodes.BAD_REQUEST) fieldError(e.message.orEmpty(), s.items) else null
         val problem = if (dryRun && code == AddErrorCodes.BAD_REQUEST) {
             listOf(PreviewProblem(e.message.orEmpty(), field?.index, field?.key))
@@ -544,7 +571,7 @@ class AddViewModel(
                 addedBefore = if (warn) {
                     AddedBefore(
                         (it.addedBefore?.spoolIds.orEmpty() + created).distinct(),
-                        hubMessage = if (created.isNotEmpty()) failure.message else null,
+                        hubMessage = if (created.isNotEmpty()) failure?.message else null,
                     )
                 } else it.addedBefore,
             )
@@ -608,14 +635,14 @@ class AddViewModel(
         save()
     }
 
+    private fun snapshot(d: Draft, s: AddUiState, read: JsonObject?) = d.copy(
+        hint = s.hint, tag = s.tag, weightGrams = s.weight, sealed = s.sealed, readResult = read,
+        editedItems = if (s.items.isEmpty() && read == null) null else JsonArray(s.items),
+        addedBefore = s.addedBefore?.spoolIds,
+    )
+
     private fun save() {
-        val d = draft ?: return
-        val s = _state.value
-        val next = d.copy(
-            hint = s.hint, tag = s.tag, weightGrams = s.weight, sealed = s.sealed, readResult = readResult,
-            editedItems = if (s.items.isEmpty() && readResult == null) null else JsonArray(s.items),
-            addedBefore = s.addedBefore?.spoolIds,
-        )
+        val next = snapshot(draft ?: return, _state.value, readResult)
         draft = next
         saves.value = next
     }
@@ -637,7 +664,9 @@ class AddViewModel(
                 stage = if (manual || items != null) Stage.Review else Stage.Capture,
                 draftId = d.id, photos = d.photos, hint = d.hint, tag = d.tag ?: it.tag, weight = d.weightGrams,
                 sealed = d.sealed, questions = res?.questions.orEmpty(), items = items.orEmpty(),
-                addedBefore = d.addedBefore?.let { ids -> AddedBefore(ids) },
+                // A process may have stopped between a legacy POST and its response.
+                addedBefore = d.addedBefore?.let { ids -> AddedBefore(ids) }
+                    ?: if (d.pendingSave?.replay == false) AddedBefore(emptyList()) else null,
                 generation = it.generation + 1,
             )
         }

@@ -156,7 +156,7 @@ state = {"tag": None, "tag_at": None, "scale": None, "scale_at": None, "last": N
 notice_link = {"ser": None}  # the Wi-Fi panel link that was current when that notice was set (it does not prove the set-up is back)
 # the intake flow (flow.py): its step, attempt number, the linked spool or recognised filament, the server's display
 # lines for the step and the station's own message
-flow = {"step": "idle", "seq": 0, "spool": None, "filament": None, "display": [], "message": "", "at": 0.0}
+flow = {"step": "idle", "seq": 0, "spool": None, "filament": None, "display": [], "message": "", "at": 0.0, "pending_save": None, "replay": False}
 # serial ports: the panel's (found by its HELLO) and the one nfcpy uses; neither probes the other's
 ports = {"panel": None, "panel_version": None, "panel_chip": None, "panel_nfc": None, "nfc": None}
 flashed: set[str] = set()  # bundled firmware versions already written this run

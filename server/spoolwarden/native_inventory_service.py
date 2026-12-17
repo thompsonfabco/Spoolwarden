@@ -446,6 +446,12 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 if request.query_params.get("fmt", "csv") != "csv":
                     raise SpoolmanError("unsupported inventory export format", 422)
                 return _export_csv(inventory, operation[1])
+            if not moonraker_only and not legacy and operation == ["spool", "save"] and method == "POST":
+                spool = body.get("spool")
+                if not isinstance(spool, dict):
+                    raise SpoolmanError("expected a spool", 422)
+                clean_client_body("spool", spool, creating=True)
+                return inventory.save_spool_once(spool, body.get("operation"), body.get("digest"), body.get("uid"))
             if operation == ["health"] and method == "GET":
                 return {"status": "healthy"}
             if operation[0] in ("field", "setting") and len(operation) > 1:
@@ -453,6 +459,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if operation == ["info"] and method == "GET":
                 db.execute("SELECT s.payload, f.payload, v.payload FROM spool s "
                            "JOIN filament f ON f.id=s.filament_id LEFT JOIN vendor v ON v.id=f.vendor_id LIMIT 0")
+                if request.query_params.get("save_replay_v1") == "true" and not legacy and not moonraker_only:
+                    return {"save_replay_v1": True}
                 if request.query_params.get("writer_authority") == "true" and not legacy:
                     return _writer_proof(database)
                 return dict(COMPAT_INFO)

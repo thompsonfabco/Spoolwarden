@@ -137,7 +137,7 @@ class Tools:
 
     def add_spools(self, items: list[dict], dry_run: bool = True, link_tag: str | None = None, *,
                    new_filaments_only_lines: bool = False, with_saved: bool = False, ai_note: bool = False,
-                   via_hub: bool = False) -> dict:
+                   via_hub: bool = False, save_id: str | None = None, save_scope: str | None = None) -> dict:
         """Add spools (vendor + name reuse an existing filament). `link_tag` (the web app): the tag a label read
         saw; it is linked to the one opened spool only while it is still the readers' last tap.
         `new_filaments_only_lines` (the MCP path, ): `line` / `bambu_parent` are dropped from items that
@@ -165,13 +165,16 @@ class Tools:
                 notes.append(f"Tag {uid} not linked: the reader's last tag is now {now or 'none'}. "
                              "Tap it again and link it on Open spool.")
                 uid = None
-        r = inventory.add_and_link(self.sm, items, self._rules(), bool(dry_run), uid)
+        receipt = {"save_id": save_id, "save_scope": save_scope} if save_id and not dry_run else {}
+        r = inventory.add_and_link(self.sm, items, self._rules(), bool(dry_run), uid, **receipt)
         if r.dry and ai_note:
             notes.append("dry run: nothing written. Show the user, then call again with dry_run=false.")
         out = {"output": "\n".join(r.lines + notes), "exit_code": 0, "spool_ids": r.spool_ids, "dry": r.dry,
                "items": r.items}
         if with_saved:                  # the kit's own page records the save in the intake history
             out.update(saved=r.saved, tag=uid)
+            if receipt:
+                out["_save_result"] = r
         return out
 
     def _through_hub(self) -> bool:

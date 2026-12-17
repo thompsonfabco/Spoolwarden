@@ -5,6 +5,7 @@ import com.thompsonfabco.spoolwarden.net.Api
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.FilamentChoice
 import com.thompsonfabco.spoolwarden.net.FilamentPage
+import com.thompsonfabco.spoolwarden.net.IntakeSave
 import com.thompsonfabco.spoolwarden.net.ParentList
 import com.thompsonfabco.spoolwarden.net.Proposal
 import com.thompsonfabco.spoolwarden.net.ReadResult
@@ -80,6 +81,8 @@ interface IntakeApi {
     suspend fun retry(readId: String): ReadResult
     /** [readId]: the label read the items came from (the server's intake record keeps its photos); null by hand. */
     suspend fun add(items: JsonArray, dryRun: Boolean, tag: String?, readId: String?): AddResult
+    /** A persisted real write. Local intake implementations can handle it through their ordinary add. */
+    suspend fun save(request: IntakeSave): AddResult = add(request.items, false, request.tag, request.readId)
     suspend fun locations(): List<String>
 
     /** The locations with how full each is (`GET api/storage`); the default is the names alone, so older fakes compile. */
@@ -110,6 +113,8 @@ interface IntakeApi {
             override suspend fun retry(readId: String) = api().retry(readId)
             override suspend fun add(items: JsonArray, dryRun: Boolean, tag: String?, readId: String?) =
                 api().add(items, dryRun, tag, readId)
+            override suspend fun save(request: IntakeSave) =
+                api().add(request.items, false, request.tag, request.readId, request.wireSaveId)
             override suspend fun locations() = api().locations()
             override suspend fun storage() = api().locationList()
             override suspend fun propose(vendor: String, line: String, material: String) = api().propose(vendor, line, material)
@@ -125,6 +130,8 @@ interface IntakeApi {
             override suspend fun retry(readId: String) = api.retry(readId)
             override suspend fun add(items: JsonArray, dryRun: Boolean, tag: String?, readId: String?) =
                 api.add(items, dryRun, tag, readId)
+            override suspend fun save(request: IntakeSave) =
+                api.add(request.items, false, request.tag, request.readId, request.wireSaveId)
             override suspend fun locations() = api.locations()
             override suspend fun storage() = api.locationList()
             override suspend fun propose(vendor: String, line: String, material: String) = api.propose(vendor, line, material)

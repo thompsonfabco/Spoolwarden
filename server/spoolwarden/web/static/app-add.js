@@ -16,7 +16,19 @@ const addLine = (kind, text) => h("p", { class: "add__line", "data-state": kind 
 const addGroup = (title, ...kids) => { const id = SW.uid("g"); return h("section", { class: "group add__group", "aria-labelledby": id }, h("header", { class: "group__head" },
   h("h2", { class: "group__title", id }, title)), h("div", { class: "group__body" }, ...kids)); };
 
+// LAN HTTP pages may lack randomUUID but still provide getRandomValues.
+function newSaveId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, (v) => v.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
 export function addTab() {
+  let replaySupported = false; // Only the most recent preview can opt a new save into replay.
+  let submitted = null; // The exact request retained until its result arrives or this draft is discarded.
   const tabId = (() => { try { let v = sessionStorage.getItem("spoolwarden.tab"); if (!v) sessionStorage.setItem("spoolwarden.tab", v = Math.random().toString(36).slice(2)); return v; } catch { return Math.random().toString(36).slice(2); } })();
   let items = [], photos = [], readId = null, tag = null, found = null, previewed = false, edited = null, problemsShown = false, working = null, hubDown = false, hubTimer = 0;
   let rev = 0, started = 0, changedAt = 0, pending = null, keeping = true, wrote = false, saveTimer = 0, nextId = 1, memo = null;
@@ -65,9 +77,9 @@ export function addTab() {
     const slot = pending ? ADD_NEW : ADD_DRAFT;
     if (!items.length && !noteField._control.value.trim()) { if (wrote) draftStore.drop(slot); paintBadge(); return; }
     started = started || Date.now(); changedAt = Date.now();
-    const ok = draftStore.put(JSON.stringify({ v: 1, tab: tabId, started, changed: changedAt, items, note: noteField._control.value, readId, tag, found }), slot);
+    const ok = draftStore.put(JSON.stringify({ v: 1, tab: tabId, started, changed: changedAt, items, note: noteField._control.value, readId, tag, found, submitted }), slot);
     if (ok && !pending) draftStore.drop(ADD_NEW);
-    wrote = wrote || ok; noStorage(!ok); paintBadge();
+    wrote = wrote || ok; noStorage(!ok); paintBadge(); return ok;
   }
   const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(save, 400); };
   const clearDraft = () => { started = 0; if (keeping) draftStore.drop(pending ? ADD_NEW : ADD_DRAFT); paintBadge(); };
@@ -86,6 +98,7 @@ export function addTab() {
     if (d.note && !noteField._control.value.includes(d.note)) noteField._control.value = [d.note, noteField._control.value].filter(Boolean).join("\n");
     if (!found && !readId && !tag) { found = d.found || null; readId = d.readId || null; tag = d.tag || null; }
     started = d.started || Date.now();
+    if (!mine.length && isObj(d.submitted) && typeof d.submitted.save_id === "string") submitted = d.submitted;
     if (d.readId || d.found) draftBox.append(addLine("info", SW.t("add_draft_photos_not_kept")));
     drawFound(); drawList(); changed(); save();
     SW.announce(SW.t("add_draft_banner", { age: ageText(d.changed || started), count: heldOf(d.items || []) }));
@@ -101,6 +114,7 @@ export function addTab() {
   }
 
   function changed(it) {
+    if (!items.length) submitted = null;
     rev++;
     if (previewed) { if (working !== "add") { previewBox.replaceChildren(); memo = null; } edited = it ? it._id : null; }
     else if (working && it) edited = it._id;
@@ -306,6 +320,7 @@ export function addTab() {
   }
   const shown = (r) => { memo = r; return r; };
   function everything(sent) {
+    submitted = null;
     for (const it of sent) dropCard(it);
     items = items.filter((it) => !sent.includes(it)); previewed = false; problemsShown = false; edited = null;
     if (items.length) { drawList(); paintBar(); save(); return; }
@@ -324,7 +339,13 @@ export function addTab() {
     try {
       await act(ans, dry ? SW.t("add_preview_checking") : SW.t("add_preview_adding"), async () => {
         let res;
-        try { res = await call("add", { body: { items: items.map(wire), dry_run: dry, link_tag: tag ? tag.nfc_id : null, read_id: readId } }); }
+        const body = { items: items.map(wire), dry_run: dry, link_tag: tag ? tag.nfc_id : null, read_id: readId };
+        if (!dry && (submitted || replaySupported)) {
+          body.save_id = submitted?.save_id || newSaveId();
+          if (!submitted) submitted = JSON.parse(JSON.stringify(body));
+          if (!save()) return shown({ kind: "bad", text: SW.t("add_draft_no_storage") });
+        }
+        try { res = await call("add", { body: body.save_id ? { save_replay_v1: body } : body }); }
         catch (e) {
           if (e instanceof SW.HubError && e.data && Array.isArray(e.data.problems)) { if (rev !== sent) { previewBox.replaceChildren(); memo = null; return null; } showProblems(e.data.problems); return shown({ kind: "bad", text: SW.t(dry ? "add_summary_error_preview" : "add_summary_error_change") }); }
           if (e instanceof SW.HubError && e.status === 409) e.message = `${e.text("")} ${SW.t("add_tag_conflict")}`; throw e;
@@ -332,6 +353,7 @@ export function addTab() {
         if (res.exit_code) { previewed = false; problemsShown = true; return shown({ kind: "bad", text: SW.t(dry ? "add_summary_error_preview" : "add_summary_error_change"), code: res.output }); }
         if (dry) {
           if (rev !== sent) { previewBox.replaceChildren(); memo = null; return null; }
+          replaySupported = res.save_replay_v1 === true;
           previewed = true; problemsShown = false;
           for (const it of items) { const c = cards.get(it._id); c.problems([]); c.place(""); }
           drawResults(res.items || []);

@@ -67,6 +67,11 @@ class SpoolmanInventory:
     def list_vendors(self) -> list[dict]:
         return self.client.get("vendor")
 
+    def save_spool_once(self, body: dict, operation: str, digest: str, uid: str | None) -> dict:
+        return self._observe(self.client.post, "spool/save", {
+            "spool": body, "operation": operation, "digest": digest, "uid": uid,
+        }, writing=True)
+
     def create_spool(self, body: dict) -> dict:
         return self._observe(self.client.post, "spool", body, writing=True)
 

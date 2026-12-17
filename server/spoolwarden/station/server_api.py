@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import ssl
+import threading
 import time
 import uuid
 import urllib.parse
@@ -28,6 +29,7 @@ from pathlib import Path
 from .. import config
 
 log = logging.getLogger("intake-station")
+_save_lock = threading.Lock()  # protect the pending request across overlapping panel and reader threads
 
 TIMEOUT = 90  # s: a Claude read takes 3-15 s; the station drops a late answer when red was pressed
 CONNECT_TIMEOUT = 5  # s per address: the link lists every server address, some (container bridges) unreachable
@@ -406,7 +408,7 @@ class ServerApi:
         return self._call("GET", "/api/station/hello" + ("?" + urllib.parse.urlencode(values) if values else ""))
 
     def tag_lookup(self, uid: str) -> tuple[int, dict]:
-        return self._call("GET", "/api/station/tag/" + urllib.parse.quote(uid, safe=""))
+        return self._call("GET", "/api/station/tag/" + urllib.parse.quote(uid, safe="") + "?save_replay_v1=1")
 
     def recognize(self, image: bytes | list[bytes] | tuple[bytes, ...], uid: str | None = None) -> tuple[int, dict]:
         images = [bytes(image)] if isinstance(image, (bytes, bytearray)) else [bytes(x) for x in image]
@@ -423,8 +425,52 @@ class ServerApi:
         body = b"".join(parts) + f"--{b}--\r\n".encode()
         return self._call("POST", "/api/station/recognize", body, f"multipart/form-data; boundary={b}")
 
+    def _save_path(self, uid: str) -> Path:
+        from .. import tags
+        key = hashlib.sha256(json.dumps([self.fp, self.token, tags.normalize_uid(uid)]).encode()).hexdigest()
+        return config.paths().state / "station-saves" / (key + ".xml")
+
+    def pending_save(self, uid: str) -> dict | None:
+        if not self.paired:  # No pairing identity exists to own a pending request.
+            return None
+        from ..profiles import statexml
+        try:
+            raw = self._save_path(uid).read_bytes()
+        except FileNotFoundError:
+            return None
+        pending = statexml.loads(raw, "station-save")
+        if not pending.get("save_id") or "gross_g" not in pending or not pending.get("filament"):
+            raise ValueError("invalid pending save")
+        return pending
+
     def save(self, body: dict) -> tuple[int, dict]:
-        return self._call("POST", "/api/station/save", json.dumps(body).encode(), "application/json")
+        if not body.get("save_id") or not self.paired:
+            return self._call("POST", "/api/station/save", json.dumps(body).encode(), "application/json")
+        from .. import pairing
+        from ..profiles import statexml
+
+        try:
+            with _save_lock:
+                path = self._save_path(body["uid"])
+                previous = self.pending_save(body["uid"])
+                if previous is None:
+                    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    pairing._write_atomic(path, statexml.dumps("station-save", body), 0o600)
+                elif previous != body:
+                    return 409, {"error": "tag_save_pending", "display": ["Retry previous save"]}
+        except (OSError, ValueError):
+            return 0, {"error": "save_unavailable", "display": ["Cannot store save"]}
+        envelope = {"save_replay_v1": body}
+        status, result = self._call("POST", "/api/station/save", json.dumps(envelope).encode(), "application/json")
+        if ((status == 200 and result.get("spool_id"))
+                or (result.get("error") == "tag_not_linked" and result.get("spool_id"))):
+            try:
+                with _save_lock:
+                    if self.pending_save(body["uid"]) == body:
+                        path.unlink()
+            except (OSError, ValueError):
+                log.warning("Could not clear the confirmed station save")
+        return status, result
 
     def return_spool(self, uid: str, spool_id) -> tuple[int, dict]:
         """A checked-out spool goes back to its home without a weighing (409 `not_checked_out` if it is not)."""

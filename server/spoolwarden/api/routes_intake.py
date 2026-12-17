@@ -21,6 +21,7 @@ from .. import (
     inventory,
     pairing,
     reader_corrections,
+    save_identity,
     setup_page,
     station_flow,
     station_requests,
@@ -31,6 +32,7 @@ from ..intake import CapReached, PhotoError, ReadError
 from ..setup_console import voice_tab
 from ..spoolman import Spoolman, SpoolmanError
 from ..station_client import StationUnreachable
+from ..inventory.save_replay import SaveConflict, supported
 from ..web.slots import INTAKE_DEVICE
 from .context import AppContext, get_ctx
 from .. import demo
@@ -161,23 +163,38 @@ async def intake_share_corrections(request: Request):
 
 async def intake_add(request: Request):
     ctx = get_ctx(request)
-    body = await _json(request)
+    body = save_identity.unpack(await _json(request))
     dry = _opt(body, "dry_run", bool, True)
     uid = _opt(body, "tag", str) or None
     read_id = _opt(body, "read_id", str) or None
     device = getattr(request.state, "device", None)
 
+    key = save_identity.save_id(body["save_id"]) if not dry and "save_id" in body else None
+    scope = save_identity.save_scope(request) if key else None
+
     def run():
-        r = inventory.add_and_link(ctx.sm, body.get("items"), ctx.rules(), dry, uid)
+        kwargs = {"save_id": key, "save_scope": scope} if key else {}
+        r = inventory.add_and_link(ctx.sm, body.get("items"), ctx.rules(), dry, uid, **kwargs)
         hid = (
             None
             if r.dry
-            else intake_history.record_save(r.saved, source="phone", device=_device_name(device), read_id=read_id, tag=uid)
+            else intake_history.record_save(r.saved, source="phone", device=_device_name(device), read_id=read_id,
+                                            tag=uid, **({"save_id": key, "result": r} if key else {}))
         )
         return r, hid
 
-    r, hid = await run_in_threadpool(run)
-    return JSONResponse({"spool_ids": r.spool_ids, "lines": r.lines, "dry": r.dry, "items": r.items, **({"history_id": hid} if hid else {})})
+    try:
+        r, hid = await run_in_threadpool(run)
+    except SaveConflict as exc:
+        return _err(409, exc.code, str(exc))
+    except intake_history.SaveHistoryUnavailable as exc:
+        return JSONResponse(exc.fields(), status_code=503, headers={"Cache-Control": "no-store"})
+    reply = {"spool_ids": r.spool_ids, "lines": r.lines, "dry": r.dry, "items": r.items}
+    if dry:
+        reply["save_replay_v1"] = await run_in_threadpool(supported, ctx.sm)
+    if hid:
+        reply["history_id"] = hid
+    return JSONResponse(reply)
 
 
 def _hist(fn):
@@ -280,6 +297,11 @@ def _flow(fn):
     async def endpoint(request: Request):
         try:
             return JSONResponse(await fn(request))
+        except intake_history.SaveHistoryUnavailable as exc:
+            return JSONResponse({**exc.fields(), "display": station_flow.lines("Saved", "retry same save")},
+                                status_code=503, headers={"Cache-Control": "no-store"})
+        except SaveConflict as exc:
+            return _err(409, exc.code, str(exc), display=station_flow.lines("Save conflict", "check the tag"))
         except station_flow.FlowError as e:
             return _err(e.status, e.code, str(e), display=e.display, **e.extra)
         except CapReached as e:
@@ -296,7 +318,11 @@ def _flow(fn):
 
 async def station_tag(request: Request):
     ctx = get_ctx(request)
-    return await run_in_threadpool(station_flow.tag_info, ctx.sm, request.path_params["uid"])
+    scope = save_identity.station_scope(request)
+    reply = await run_in_threadpool(station_flow.tag_info, ctx.sm, request.path_params["uid"], save_scope=scope)
+    if request.query_params.get("save_replay_v1") == "1":
+        reply["save_replay_v1"] = bool(scope) and await run_in_threadpool(supported, ctx.sm)
+    return reply
 
 
 async def station_recognize(request: Request):
@@ -375,9 +401,16 @@ async def station_pair_poll(request: Request):
 
 async def station_save(request: Request):
     ctx = get_ctx(request)
-    body = await _json(request)
+    body = save_identity.unpack(await _json(request))
+    scope = save_identity.station_scope(request)
+    kwargs = {"save_scope": scope} if scope else {}
+    if "save_id" in body and body.get("dry_run") is not True:
+        if not scope:
+            raise station_flow.FlowError(403, "forbidden", "A station pairing is required",
+                                         station_flow.lines("Pair station"))
+        body["save_id"] = save_identity.save_id(body["save_id"])
     return await run_in_threadpool(
-        lambda: station_flow.save(ctx.sm, ctx.rules(), body, returner=functools.partial(returner, ctx))
+        lambda: station_flow.save(ctx.sm, ctx.rules(), body, returner=functools.partial(returner, ctx), **kwargs)
     )
 
 

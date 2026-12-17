@@ -1,5 +1,6 @@
 package com.thompsonfabco.spoolwarden.drafts
 
+import com.thompsonfabco.spoolwarden.net.IntakeSave
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -25,6 +26,7 @@ data class Draft(
     val addedBefore: List<Long>? = null,
     /** An add by hand: no photos, the typed spools are the content. */
     val manual: Boolean = false,
+    val pendingSave: IntakeSave? = null, // Last submitted intent, retained until success or a different submission.
 ) {
     /** Something worth keeping: photos, a tag that was tapped, or a hand add with spools typed in (Home lists these; start-up keeps them). */
     val hasContent: Boolean get() = photos.isNotEmpty() || tag != null || (manual && editedItems?.isNotEmpty() == true)
@@ -41,6 +43,7 @@ private data class DraftJson(
     val created: Long = 0,
     val addedBefore: List<Long>? = null,
     val manual: Boolean = false,
+    val pendingSave: IntakeSave? = null, // Older drafts have no replay identity.
 )
 
 /**
@@ -71,8 +74,25 @@ class DraftStore(private val dir: File) {
     }
 
     fun update(draft: Draft) = synchronized(lock) {
-        require(folder(draft.id).isDirectory) { "no such draft: ${draft.id}" }
-        write(draft)
+        val current = requireNotNull(get(draft.id)) { "no such draft: ${draft.id}" }
+        // An editor autosave queued before prepareSave must never erase a later submission.
+        if (current.pendingSave?.saveId == draft.pendingSave?.saveId) write(draft)
+    }
+
+    /** Store the frozen wire request before allowing the first POST. The draft lock also covers delayed edits. */
+    fun prepareSave(draft: Draft, items: JsonArray, readId: String?, replay: Boolean): Draft = synchronized(lock) {
+        val current = requireNotNull(get(draft.id)) { "no such draft: ${draft.id}" }
+        val reuse = current.pendingSave?.takeIf {
+            it.items == items && it.readId == readId && tagKey(it.tag) == tagKey(draft.tag)
+        }
+        // Re-previewing an unresolved submission cannot change its protocol, even after a rollback.
+        val request = reuse ?: IntakeSave(UUID.randomUUID().toString(), items, draft.tag, readId, replay)
+        draft.copy(pendingSave = request).also { write(it, durable = true) }
+    }
+
+    /** Compare colon-separated UID bytes without changing the spelling sent on the first attempt. */
+    private fun tagKey(tag: String?): String? = tag?.trim()?.lowercase()?.split(':')?.joinToString(":") {
+        if (it.length == 2 && it[0] == '0' && it[1].digitToIntOrNull(16) != null) it.drop(1) else it
     }
 
     fun list(): List<Draft> = synchronized(lock) {
@@ -88,7 +108,7 @@ class DraftStore(private val dir: File) {
         if (!file.isFile) return null
         try {
             val d = json.decodeFromString<DraftJson>(file.readText())
-            Draft(id, photoFiles(folder), d.hint, d.tag, d.weightGrams, d.sealed, d.readResult, d.editedItems, d.created, d.addedBefore, d.manual)
+            Draft(id, photoFiles(folder), d.hint, d.tag, d.weightGrams, d.sealed, d.readResult, d.editedItems, d.created, d.addedBefore, d.manual, d.pendingSave)
         } catch (e: Exception) {
             null
         }
@@ -108,7 +128,7 @@ class DraftStore(private val dir: File) {
             val drop = when {
                 folder.name in open -> false // an add that is open right now is never taken from under its screen
                 d == null -> kotlin.math.abs(now - folder.lastModified()) >= UNREADABLE_GRACE_MS
-                d.addedBefore != null -> false
+                d.addedBefore != null || d.pendingSave != null -> false
                 // a draft with nothing in it goes after a day; one just created or restored is never touched
                 else -> now - d.created > maxAgeMs || (!d.hasContent && now - d.created > EMPTY_GRACE_MS)
             }
@@ -126,17 +146,20 @@ class DraftStore(private val dir: File) {
         return File(dir, id)
     }
 
-    private fun write(draft: Draft) {
+    private fun write(draft: Draft, durable: Boolean = false) {
         val folder = folder(draft.id)
         val body = json.encodeToString(
             // JSON has no NaN/Infinity: such a weight would make every later write of this draft fail.
             DraftJson(
                 draft.hint, draft.tag, draft.weightGrams?.takeIf { it.isFinite() }, draft.sealed, draft.readResult,
-                draft.editedItems, draft.created, draft.addedBefore, draft.manual,
+                draft.editedItems, draft.created, draft.addedBefore, draft.manual, draft.pendingSave,
             ),
         )
         val tmp = File(folder, "$DRAFT_FILE.tmp")
-        tmp.writeText(body)
+        tmp.outputStream().use { output ->
+            output.write(body.toByteArray())
+            if (durable) output.fd.sync()
+        }
         move(tmp, File(folder, DRAFT_FILE))
     }
 

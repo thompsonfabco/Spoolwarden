@@ -123,6 +123,7 @@ def _record(row, relation=None, *, required=False):
     if not isinstance(row, dict):
         raise ValueError("invalid inventory record")
     data = dict(row)
+    data.pop("_sw_save", None)
     key = _id(data.pop("id", None))
     related = None
     if relation:
@@ -221,6 +222,7 @@ def _grams_per_mm(filament):
 def _document(kind, raw):
     doc = json.loads(raw)
     if kind == "spool":
+        doc.pop("_sw_save", None)
         factor = _grams_per_mm(doc["filament"])
         for weight_key, length_key in (("used_weight", "used_length"), ("remaining_weight", "remaining_length")):
             doc.pop(length_key, None)
@@ -488,7 +490,7 @@ class NativeInventory:
             self.db.rollback()
             raise
 
-    def _save(self, kind, body, key=None):
+    def _save(self, kind, body, key=None, *, receipt=None):
         parent = _PARENT.get(kind)
         if not isinstance(body, dict) or "id" in body or (parent and parent in body):
             raise SpoolmanError("invalid inventory update", status=422)
@@ -531,6 +533,13 @@ class NativeInventory:
                 raise SpoolmanError("invalid spool weights", status=422)
             remaining = round(min(initial, max(0, remaining)), 3)
             data.update(initial_weight=initial, remaining_weight=remaining, used_weight=round(initial - remaining, 3))
+        if kind == "spool":
+            data.pop("_sw_save", None)
+            if key is not None:
+                raw, = self.db.execute("SELECT payload FROM spool WHERE id=?", (key,)).fetchone()
+                receipt = json.loads(raw).get("_sw_save")
+            if receipt:
+                data["_sw_save"] = receipt
         columns.append("payload")
         values.append(json.dumps(data, allow_nan=False))
         if key is None:
@@ -548,6 +557,24 @@ class NativeInventory:
     def create_filament(self, body):
         with self._write():
             return self._save("filament", body)
+
+    def save_spool_once(self, body, operation, digest, uid):
+        """Commit a private receipt in the same v1 row as the created spool."""
+        if not all(isinstance(x, str) and re.fullmatch("[a-f0-9]{64}", x) for x in (operation, digest)):
+            raise SpoolmanError("invalid save identity", status=422)
+        if uid is not None and (not isinstance(uid, str) or len(uid) > 64):
+            raise SpoolmanError("invalid tag", status=422)
+        marker = {"operation": operation, "digest": digest, "uid": uid}
+        with self._write():
+            row = self.db.execute(
+                "SELECT id, payload FROM spool WHERE json_extract(payload, '$._sw_save.operation') = ?",
+                (operation,),
+            ).fetchone()
+            if row:
+                if json.loads(row[1])["_sw_save"] != marker:
+                    raise SpoolmanError("save identity conflict", status=409)
+                return {**self._get("spool", row[0]), "replayed": True}
+            return self._save("spool", body, receipt=marker)
 
     def create_spool(self, body):
         with self._write():

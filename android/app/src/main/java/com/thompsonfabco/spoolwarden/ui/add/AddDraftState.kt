@@ -77,6 +77,7 @@ data class AddUiState(
     val openPanels: Set<Int>? = null,
     /** The Hub's check came back with problems or failed: the preview is not usable and Add stays off. */
     val previewFailed: Boolean = false,
+    val saveReplayV1: Boolean = false, // Capability advertised for this preview only.
     /** What the Hub refused, one entry each (the Hub's words); each has a "Fix" back to the field. */
     val problems: List<PreviewProblem> = emptyList(),
     /** The Hub's record of the add (`history_id`), for "Open in Recently added". */

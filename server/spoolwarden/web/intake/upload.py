@@ -134,13 +134,30 @@ class IntakeUploadMixin:
         return await anyio.to_thread.run_sync(run)
 
     async def add(self, request: Request):
-        body = await self._body(request)
+        from ... import save_identity
+        from ...inventory import save_replay
+
+        raw = await self._body(request)
+        try:
+            body = save_identity.unpack(raw)
+        except ValueError as exc:
+            raise Problem(str(exc), "save_id") from None
         items, problems = _parse_add_items(body.get("items") or [])
         if problems:
             raise inventory.ItemsInvalid(problems[0]["message"], problems)
         if not items:
             raise Problem("no items", "items")
         dry = bool(body.get("dry_run", True))
+        keyed = {}
+        if not dry and "save_id" in body:
+            try:
+                save_id = save_identity.save_id(body["save_id"])
+            except ValueError as exc:
+                raise Problem(str(exc), "save_id") from None
+            scope = getattr(request.state, "save_scope", None)
+            if not scope:
+                return JSONResponse({"error": "save_conflict", "code": "save_conflict"}, status_code=409)
+            keyed = {"save_id": save_id, "save_scope": scope}
         single_opened = sum(it["count"] for it in items) == 1 and items[0].get("sealed") is False
         link = body.get("link_tag") if single_opened and isinstance(body.get("link_tag"), str) else None
         if any("duplicate_product" in it for it in items):
@@ -151,13 +168,26 @@ class IntakeUploadMixin:
             read_id = None
 
         def run() -> dict:
-            out = self.tools.add_spools(items, dry, link, with_saved=True)
+            try:
+                if keyed and not save_replay.supported(self.tools.sm):
+                    raise save_replay.SaveConflict()
+                out = self.tools.add_spools(items, dry, link, with_saved=True, **keyed)
+                if dry:
+                    out["save_replay_v1"] = save_replay.supported(self.tools.sm)
+            except save_replay.SaveConflict as exc:
+                return JSONResponse({"error": exc.code, "code": exc.code}, status_code=409)
+            result = out.pop("_save_result", None)
             saved = out.pop("saved", [])
             tag = out.pop("tag", None)
             if not out.get("dry") and self.history:
                 from ... import intake_history
 
-                hid = intake_history.record_save(saved, source="web", device="phone web app", read_id=read_id, tag=tag)
+                receipt = {"save_id": keyed["save_id"], "result": result} if keyed else {}
+                try:
+                    hid = intake_history.record_save(saved, source="web", device="phone web app", read_id=read_id,
+                                                     tag=tag, **receipt)
+                except intake_history.SaveHistoryUnavailable as exc:
+                    return JSONResponse(exc.fields(), status_code=503)
                 if hid:
                     out["history_id"] = hid
             return out
