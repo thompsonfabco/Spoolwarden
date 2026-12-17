@@ -107,7 +107,7 @@ export function wrong(it, k) {
   if (k === "count") return Number.isInteger(n) && n >= 1 ? null : SW.t("add_card_spools_error");
   if (k === "density") return n > 0 ? null : SW.t("add_review_error_density");
   if (k === "nozzle" || k === "bed") return Number.isInteger(n) && n > 0 ? null : SW.t("add_review_error_degrees");
-  if (k === "price_per_kg") return n > 0 ? null : SW.t("add_card_price_error");
+  if (k === "price_per_kg") return n >= 0 ? null : SW.t("add_card_price_error");
   if (ADD_GRAMS.has(k) && /^\d+\.\d{3}$|^\d+[.,]0{4,}$/.test(t)) return SW.t("add_card_grams_plain");
   return n > 0 ? null : SW.t(k === "gross" ? "field_error_grams" : "common_error_grams");
 }
@@ -118,6 +118,7 @@ export const invalid = (it) => [...ADD_REQUIRED, "density", "tare", "gross", "no
 export const wire = (it) => {
   const w = Object.fromEntries(Object.entries(it).filter(([k]) => k[0] !== "_"));
   if (Number(w.count) > 1 || w.sealed !== false) delete w.gross;
+  if (w.price_per_kg === 0) delete w.price_per_kg; // Zero means no price, as in CSV imports.
   return w;
 };
 
