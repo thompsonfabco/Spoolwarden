@@ -64,6 +64,7 @@ export function addParse(text, key) {
   let t = String(text).trim();
   if (ADD_WHOLE.has(key) && t.includes(",")) return NaN;
   t = ADD_GRAMS.has(key) && /^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, "") : t.replace(",", ".");
+  if (key === "price_per_kg" && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(t)) return NaN;
   const n = Number(t);
   return t !== "" && Number.isFinite(n) ? n : NaN;
 }

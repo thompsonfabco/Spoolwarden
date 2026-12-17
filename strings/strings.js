@@ -2552,7 +2552,7 @@ window.SW_TEXT = Object.freeze({
   "add_read_colour_none": "Colour: no name found",
   "add_row_no_brand": "No brand",
   "add_card_colour_pick": "Pick a colour",
-  "add_card_price_error": "Enter a price above 0.",
+  "add_card_price_error": "Enter a price of 0 or more, or leave this empty.",
   "add_card_grams_plain": "Enter grams as a plain number, e.g. 1000.",
   "add_bar_field_error": "Spool {number}, {field}: {message}",
   "add_preview_opened": "Opened",

@@ -2906,7 +2906,7 @@
   "add_read_colour_none": "Цвет: название не найдено",
   "add_row_no_brand": "Без бренда",
   "add_card_colour_pick": "Выбрать цвет",
-  "add_card_price_error": "Введите цену больше 0.",
+  "add_card_price_error": "Введите цену не ниже 0 или оставьте поле пустым.",
   "add_card_grams_plain": "Введите вес в граммах простым числом, напр. 1000.",
   "add_bar_field_error": "Катушка {number}, {field}: {message}",
   "add_preview_opened": "Открыта",
