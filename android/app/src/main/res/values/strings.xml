@@ -7359,7 +7359,7 @@
     <string name="alerts_saved">Saved.</string>
     <string name="alerts_save_failed">Could not save alert rules.</string>
     <string name="nav_enterprise">Enterprise</string>
-    <string name="features_name_enterprise">Enterprise access</string>
+    <string name="features_name_enterprise">Enterprise</string>
     <string name="features_line_enterprise">Multi-user sign-in, role permissions, SSO, certificates and activity audit.</string>
     <!-- 1=user 2=method -->
     <string name="event_auth_login">%1$s signed in (%2$s).</string>

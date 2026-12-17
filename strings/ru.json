@@ -6148,7 +6148,7 @@
   "alerts_saved": "Сохранено.",
   "alerts_save_failed": "Не удалось сохранить правила оповещений.",
   "nav_enterprise": "Предприятие",
-  "features_name_enterprise": "Корпоративный доступ",
+  "features_name_enterprise": "Предприятие",
   "features_line_enterprise": "Многопользовательский вход, права ролей, SSO, сертификаты и аудит действий.",
   "event_auth_login": "{user} вошёл в систему ({method}).",
   "event_auth_login_failed": "Неудачная попытка входа для {user} ({method}).",

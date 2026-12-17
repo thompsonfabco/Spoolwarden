@@ -5429,7 +5429,7 @@ window.SW_TEXT = Object.freeze({
   "alerts_saved": "Saved.",
   "alerts_save_failed": "Could not save alert rules.",
   "nav_enterprise": "Enterprise",
-  "features_name_enterprise": "Enterprise access",
+  "features_name_enterprise": "Enterprise",
   "features_line_enterprise": "Multi-user sign-in, role permissions, SSO, certificates and activity audit.",
   "event_auth_login": "{user} signed in ({method}).",
   "event_auth_login_failed": "Failed sign-in for {user} ({method}).",

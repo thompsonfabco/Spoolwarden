@@ -5860,7 +5860,7 @@
   "alerts_saved": "Gespeichert.",
   "alerts_save_failed": "Warnregeln konnten nicht gespeichert werden.",
   "nav_enterprise": "Enterprise",
-  "features_name_enterprise": "Enterprise-Zugriff",
+  "features_name_enterprise": "Enterprise",
   "features_line_enterprise": "Mehrbenutzer-Anmeldung, Rollenberechtigungen, SSO, Zertifikate und Aktivitätsprüfung.",
   "event_auth_login": "{user} hat sich angemeldet ({method}).",
   "event_auth_login_failed": "Fehlgeschlagene Anmeldung für {user} ({method}).",
