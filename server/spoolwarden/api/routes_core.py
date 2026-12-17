@@ -121,7 +121,7 @@ async def apk(request: Request):
     f = config.paths().opt / "app" / "filament-kit.apk"
     if not await run_in_threadpool(f.is_file):
         return _err(404, "not_found", "no app package is installed on this server")
-    return FileResponse(f, media_type=APK_TYPE, filename="filament-kit.apk")
+    return FileResponse(f, media_type=APK_TYPE, filename="spoolwarden.apk")
 
 
 async def http_error(request: Request, exc: HTTPException):
