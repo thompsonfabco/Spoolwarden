@@ -171,6 +171,19 @@ def test_internal_routes_page_sort_and_count_lists(tmp_path):
         assert client.get("/api/v1/health").json() == {"status": "healthy"}
 
 
+@pytest.mark.parametrize("name", ["", "   ", " \t\u2003", None, 5])
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_internal_blank_vendor_name_never_writes(tmp_path, method, name):
+    with TestClient(create_app(_stocked_store(tmp_path)), base_url="http://localhost") as client:
+        url = "/api/v1/vendor"
+        before = client.get(url).json()
+        target = url if method == "POST" else url + "/1"
+        response = client.request(method, target, json={"name": name, "comment": "must not persist"})
+        assert response.status_code == 422
+        assert client.get(url).json() == before
+        assert client.patch(url + "/1", json={"comment": "valid"}).json()["name"] == "Beta"
+
+
 def test_internal_routes_update_vendor_delete_unused_and_archive_spools(tmp_path):
     with TestClient(create_app(_stocked_store(tmp_path)), base_url="http://localhost") as client:
         assert client.patch("/api/v1/vendor/1", json={"name": "Renamed"}).json()["name"] == "Renamed"

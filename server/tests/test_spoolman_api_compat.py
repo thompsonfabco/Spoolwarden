@@ -190,6 +190,33 @@ def test_normalization_is_visible_in_the_response(tmp_path):
         assert (measured["used_weight"], measured["remaining_weight"]) == (500, 0)
 
 
+@pytest.mark.parametrize("name", ["", "   ", " \t\u2003", None, 5])
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_blank_vendor_name_never_writes(tmp_path, method, name, monkeypatch):
+    from spoolwarden import native_inventory_service
+
+    events = []
+
+    async def capture(listeners, changes, seconds):
+        events.extend(changes)
+
+    monkeypatch.setattr(native_inventory_service, "_publish_to", capture)
+    path, app = _hub(tmp_path)
+    meta = tmp_path / "inventory-meta.db"
+    with TestClient(app, base_url=HOST, client=(WRITER, 4000)) as client:
+        vendor = client.post(API + "/vendor", json={"name": "Original"}).json()
+        url = API + "/vendor"
+        if method == "PATCH":
+            url += f"/{vendor['id']}"
+        assert len(events) == 1
+        events.clear()
+        before = _snapshot(path, meta)
+        response = client.request(method, url, json={"name": name, "comment": "must not persist"})
+        assert events == []
+        assert response.status_code == 422
+        assert _snapshot(path, meta) == before
+
+
 def test_a_new_record_has_what_clients_expect_of_it(tmp_path):
     path, app = _hub(tmp_path)
     with TestClient(app, base_url=HOST, client=(WRITER, 4000)) as client:

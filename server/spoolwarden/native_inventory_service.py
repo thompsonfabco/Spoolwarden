@@ -200,6 +200,12 @@ def _kind_ok(value, kind):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def _check_vendor_name(body):
+    name = body.get("name")
+    if "name" in body and (not isinstance(name, str) or not name.strip()):
+        raise InventoryError("name must be nonblank text", 422)
+
+
 def clean_client_body(kind, body, *, creating):
     """What a client may write of `body`: the known keys of the kind, each of the right kind (null clears one).
     InventoryError (422) for a wrong value, or a missing one on a new record."""
@@ -208,6 +214,8 @@ def clean_client_body(kind, body, *, creating):
     for key, value in clean.items():
         if value is not None and not _kind_ok(value, allowed[key]):
             raise InventoryError(f"{key} must be a {allowed[key]}", 422)
+    if kind == "vendor":
+        _check_vendor_name(clean)
     for key in CLIENT_NOT_NEGATIVE.get(kind, ()):
         if clean.get(key) is not None and clean[key] < 0:
             raise InventoryError(f"{key} must not be below 0", 422)
@@ -475,6 +483,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     if method == "GET":
                         return getattr(inventory, "get_" + kind)(key)
                 if len(operation) == 2 and method == "PATCH":
+                    if kind == "vendor":
+                        _check_vendor_name(body)
                     return getattr(inventory, "update_" + kind)(key, body)
                 if len(operation) == 2 and method == "DELETE":
                     if kind == "spool":
