@@ -450,8 +450,9 @@ function makePort() {
     async close() {},
   };
 }
-// a minute of waiting for the report passes in about a second when the scenario sends a line
-const t0 = Date.now(), FastDate = { now: () => t0 + (Date.now() - t0) * 60 };
+// For a late success, advance to the firmware's last retry after the first report.
+const t0 = Date.now(), FastDate = { now: () => scenario.lastRetry
+  ? Date.now() + (board.reports ? 70000 : 0) : t0 + (Date.now() - t0) * 60 };
 const ctx = { navigator: { serial: { getPorts: async () => [makePort()] } }, window: { isSecureContext: true },
   TextEncoder, TextDecoder, setTimeout, clearTimeout, console, Date: FastDate, JSON, Promise, Math };
 vm.createContext(ctx);
@@ -459,7 +460,7 @@ vm.runInContext(src, ctx);
 const settings = { ssid: "Home", pass: "pw", base: "https://kit.example.net/filament/reader", token: "t".repeat(43), buzzer_low: false };
 const steps = [];
 ctx.provisionOverSerial({ usbVendorId: 0x303a, usbProductId: 0x1001 }, settings, (s) => steps.push(s), () => {}).then((r) => {
-  console.log(JSON.stringify({ ...r, steps, settings: board.settings, sent: board.lines.filter((l) => l !== "FK?") }));
+  console.log(JSON.stringify({ ...r, steps, reports: board.reports, settings: board.settings, sent: board.lines.filter((l) => l !== "FK?") }));
 });
 """
 
@@ -467,8 +468,9 @@ ctx.provisionOverSerial({ usbVendorId: 0x303a, usbProductId: 0x1001 }, settings,
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 @pytest.mark.parametrize("scenario, ok, code", [
     ({"wifi": "ok", "server": "ok"}, True, None),
-    ({"first": {"wifi": "fail", "server": "-"}, "wifi": "ok", "server": "ok"}, True, None),
+    ({"first": {"wifi": "fail", "server": "-"}, "wifi": "ok", "server": "ok"}, False, "wifi"),
     ({"first": {"wifi": "ok", "server": "fail"}, "wifi": "ok", "server": "ok"}, True, None),
+    ({"first": {"wifi": "ok", "server": "fail"}, "lastRetry": True, "wifi": "ok", "server": "ok"}, True, None),
     ({"wifi": "fail", "server": "-"}, False, "wifi"),
     ({"wifi": "ok", "server": "unauth"}, False, "hub_refused"),
     ({"wifi": "ok", "server": "fail"}, False, "hub_unreachable"),
@@ -481,6 +483,8 @@ def test_the_browser_provisioning_against_a_fake_board(tmp_path, scenario, ok, c
                          capture_output=True, text=True, timeout=120, check=True).stdout
     r = json.loads(out)
     assert r["ok"] is ok and r.get("code") == code and r.get("steps") == (["restarting", "sending", "report"] if ok or code != "refused" else ["restarting", "sending"]), r
+    if code == "wifi":
+        assert r["reports"] == 1
     if code == "refused":
         assert r["reason"] == "not a JSON object"
     if not scenario.get("refuse"):
