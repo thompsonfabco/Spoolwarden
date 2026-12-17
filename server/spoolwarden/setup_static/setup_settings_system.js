@@ -12,42 +12,53 @@ import { setT } from "./setup_settings_general.js";
 
 const SW = globalThis.SW;
 
-function waitNewPort(newPort, box, previous) {
+function waitNewPort(newPort, box, jobId) {
   if (waitNewPort._stop) waitNewPort._stop();
-  const next = new URL(location.href);
-  next.port = newPort; next.hash = "#settings/network";
-  const link = h("a", { class: "btn", href: next.href, textContent: SW.t("common_open_hub_page") });
-  say(box, [SW.t("port_moving", { port: newPort }), " ", link], "run");
-  followApply(true);
+  const next = new URL("/setup#settings/network", location.origin);
+  next.port = newPort;
+  const warn = (key) => say(box, [SW.t(key), " ", next.href], "warn");
+  if (typeof jobId !== "string" || !/^[a-f0-9]{32}$/.test(jobId)) {
+    warn("common_wait_hub_back");
+    return;
+  }
+  say(box, [SW.t("port_moving", { port: newPort }), " ", next.href], "run");
+  followApply(true, "port_change");
   const expires = Date.now() + 90000;
-  let seen = false, running = false, disconnected = false, timer = 0, stopped = false;
-  const stop = () => { stopped = true; clearTimeout(timer); timer = 0; if (waitNewPort._stop === stop) waitNewPort._stop = null; };
+  let timer = 0, stopped = false;
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
+    if (waitNewPort._stop === stop) waitNewPort._stop = null;
+  };
   waitNewPort._stop = stop;
-  const probe = async () => {
-    if (stopped || (box && box.isConnected === false)) { stop(); return; }
-    if (Date.now() >= expires) { stop(); say(box, [SW.t("common_wait_hub_back"), " ", link], "warn"); return; }
+  const expired = () => {
+    if (stopped || box?.isConnected === false) { stop(); return true; }
+    if (Date.now() < expires) return false;
+    stop();
+    warn("common_wait_hub_back");
+    return true;
+  };
+  const poll = async () => {
+    if (expired()) return;
     try {
       const job = await api("job");
-      if (stopped || (box && box.isConnected === false)) { stop(); return; }
-      running = job.name === "port_change" && job.running;
-      if (job.name === "port_change") {
-        seen ||= previous.name !== job.name || previous.next !== job.next || previous.text !== job.text || previous.exit !== job.exit || job.running;
-        if (seen && !job.running) {
-          stop();
-          if (!job.lost && job.exit === 0) { if (next.origin !== location.origin) location.replace(next.href); else say(box, SW.t("port_done", { port: newPort, address: next.href }), true); }
-          else say(box, SW.t(job.lost ? "job_failed_stopped" : "job_failed", { title: SW.t("job_title_port_change") }), false);
-          return;
-        }
+      if (expired()) return;
+      if (job.name === "port_change" && job.job_id === jobId && job.running === false) {
+        stop();
+        if (job.lost || job.exit == null) warn("common_wait_hub_back");
+        else if (job.exit !== 0) say(box, SW.t("job_failed", { title: SW.t("job_title_port_change") }), false);
+        else if (job.lost !== false || job.ready_port !== newPort) warn("common_wait_hub_back");
+        else if (next.origin !== location.origin) location.replace(next.href);
+        else say(box, SW.t("port_done", { port: newPort, address: next.href }), true);
+        return;
       }
-    } catch (e) {
-      if (stopped || (box && box.isConnected === false)) { stop(); return; }
-      if (e.unreachable && running && next.origin !== location.origin) { stop(); location.replace(next.href); return; }
-      if (!disconnected) say(box, [SW.t("job_lost_touch"), " ", link], "warn");
-      disconnected = true;
+    } catch {
+      if (expired()) return;
+      warn("job_lost_touch");
     }
-    if (!stopped && (!box || box.isConnected !== false)) timer = setTimeout(probe, 1000);
+    timer = setTimeout(poll, 1000);
   };
-  probe();
+  poll();
 }
 
 function openPortDialog(curPort, remoteOn, opener, portBox) {
@@ -69,11 +80,21 @@ function openPortDialog(curPort, remoteOn, opener, portBox) {
     run: async ([port], { result }) => {
       let r = null;
       await needCode(async () => {
-        try { const previous = await api("job"); r = { ...await api("settings/port", { port: Number(port.trim()), code: theCode() }), previous }; }
-        catch (e) { if (e.locked) throw e; if (e.data && e.data.field === "port") { SW.fieldError(portField, hubText(e.message)); portField._control.focus(); } else SW.result(result, "bad", hubText(e.message)); }
+        const requested = Number(port.trim());
+        try {
+          r = await api("settings/port", { port: requested, code: theCode() });
+          if (r.port !== requested) r = { job: "port_change", port: requested };
+        } catch (e) {
+          if (e.locked) throw e;
+          if (e.unreachable || e.timeout) r = { job: "port_change", port: requested };
+          else if (e.data?.field === "port") {
+            SW.fieldError(portField, hubText(e.message));
+            portField._control.focus();
+          } else SW.result(result, "bad", hubText(e.message));
+        }
       });
       return r || false;
-    } }).then((r) => { if (r?.job === "port_change") waitNewPort(r.port, portBox, r.previous); return r; });
+    } }).then((r) => { if (r?.job === "port_change") waitNewPort(r.port, portBox, r.job_id); return r; });
 }
 
 function remoteBlock(g) {

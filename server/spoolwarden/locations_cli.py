@@ -107,6 +107,8 @@ def error_text(message: str) -> tuple[str, str | None]:
 def reason(e: Exception) -> str:
     """The sentence of a failure of the save (a refusal, the storage's own Error text, Spoolman)."""
     if isinstance(e, storage_api.StorageRefused) and e.errors:
+        if e.errors[0].get("field") == "base_locations":
+            return "Storage locations changed. Reload the list before editing again."
         return e.errors[0]["error"]
     if isinstance(e, InventoryError):
         return f"The inventory did not answer: {e}"
@@ -117,7 +119,11 @@ def refused(e: "storage_api.StorageRefused") -> int:
     """The first error of a refusal as Error and Fix; exit code 1."""
     if e.errors:
         first = e.errors[0]
-        output.error(first["error"], first["fix"] or None)
+        if first.get("field") == "base_locations":
+            output.error("Storage locations changed. Nothing was saved.",
+                         "run spoolwarden locations to review the current list, then retry the change.")
+        else:
+            output.error(first["error"], first.get("fix") or None)
     else:
         output.error(*error_text(str(e)))
     return output.FAILED
@@ -231,12 +237,13 @@ def _wait_for_job(sm, steps: int) -> dict:
             time.sleep(0.05)
 
 
-def _save(sm, rows: list[dict], result: str, *, json_extra: dict | None = None, renames: bool = False) -> int:
+def _save(plan: _Plan, rows: list[dict], result: str, *, json_extra: dict | None = None, renames: bool = False) -> int:
     """Send the whole list; print the rename sentence (every rename the save did, one that was left half-done first)
     and the result line (not after the rename the command itself asked for: that sentence is its result), the notes;
     the exit code."""
+    sm = plan.sm
     try:
-        out = storage_api.save(sm, {"locations": rows})
+        out = storage_api.save(sm, {"locations": rows, "base_locations": plan.before.describe(None)})
         if not out.get("saved"):
             state = _wait_for_job(sm, out["job"]["steps"])
             if state["state"] != "done":
@@ -330,7 +337,7 @@ def cmd_add(a, sm_factory) -> int:
     if stop is not None:
         return stop
     plan.rows.append(row)
-    return _save(plan.sm, plan.rows, f"Added {row['name']}.")
+    return _save(plan, plan.rows, f"Added {row['name']}.")
 
 
 def cmd_edit(a, sm_factory) -> int:
@@ -352,7 +359,7 @@ def cmd_edit(a, sm_factory) -> int:
         output.emit({"ok": True, "changed": False})
         output.result("Unchanged.")
         return 0
-    return _save(plan.sm, plan.rows, f"Changed {row['name']}.", json_extra={"changed": True},
+    return _save(plan, plan.rows, f"Changed {row['name']}.", json_extra={"changed": True},
                  renames=a.new_name is not None)
 
 
@@ -382,7 +389,7 @@ def cmd_move(a, sm_factory) -> int:
         output.emit({"ok": True, "changed": False})
         output.result("Unchanged.")
         return 0
-    return _save(plan.sm, rows, f"Moved {row['name']} {where}.", json_extra={"changed": True})
+    return _save(plan, rows, f"Moved {row['name']} {where}.", json_extra={"changed": True})
 
 
 def cmd_remove(a, sm_factory) -> int:
@@ -406,7 +413,7 @@ def cmd_remove(a, sm_factory) -> int:
     if stop is not None:
         return stop
     rows = [r for r in plan.rows if r is not row]
-    return _save(plan.sm, rows, f"Removed {row['name']}.")
+    return _save(plan, rows, f"Removed {row['name']}.")
 
 
 def remove_question(name: str, spools: int) -> str:
@@ -439,7 +446,7 @@ def cmd_default_overflow(a, sm_factory) -> int:
     for r in plan.rows:
         r["default_overflow"] = r is row
     row["overflow"] = True
-    return _save(plan.sm, plan.rows, f"Made {row['name']} the default overflow.", json_extra={"changed": True})
+    return _save(plan, plan.rows, f"Made {row['name']} the default overflow.", json_extra={"changed": True})
 
 
 def cmd_sealed(a, sm_factory) -> int:
@@ -461,7 +468,7 @@ def cmd_sealed(a, sm_factory) -> int:
         return 0
     for r in plan.rows:
         r["sealed"] = r is row
-    return _save(plan.sm, plan.rows, f"Sealed spools now go to {row['name']}.", json_extra={"changed": True})
+    return _save(plan, plan.rows, f"Sealed spools now go to {row['name']}.", json_extra={"changed": True})
 
 
 def _quote(name: str) -> str:
@@ -890,7 +897,7 @@ class StorageEditor:
         sm = self.spools()
         if sm is None:
             raise InventoryError(self.offline or "no answer", 0)
-        out = storage_api.save(sm, {"locations": rows})
+        out = storage_api.save(sm, {"locations": rows, "base_locations": self.base})
         if not out.get("saved"):
             with self.owner.ui.suspended():          # only the rename job shows progress on the terminal; a plain save stays in the menu
                 state = _wait_for_job(sm, out["job"]["steps"])

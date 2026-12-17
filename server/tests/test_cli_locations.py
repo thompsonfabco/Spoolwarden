@@ -642,3 +642,31 @@ def test_notes_prints_inventory_unreachable_when_counts_unavailable(capsys):
     got = capsys.readouterr()
     assert got.out == ""
     assert got.err.strip() == f"Note: {cli.locations_cli.text('common_spoolman_unreachable')}"
+
+
+@pytest.mark.parametrize("interactive", [False, True], ids=["one-shot", "staged"])
+def test_location_edit_rejects_stale_baseline(interactive, monkeypatch, sm, capsys):
+    from types import SimpleNamespace
+
+    save = storage_api.save
+
+    def competing_write(client, body):
+        latest = storage_api._base().describe(None)
+        latest[2]["count"] = 15
+        assert save(client, {"locations": latest})["saved"]
+        return save(client, body)
+
+    monkeypatch.setattr(storage_api, "save", competing_write)
+    if interactive:
+        editor = locations_cli.StorageEditor(SimpleNamespace(embedded=False, staged={}), lambda: sm)
+        rows = [dict(row) for row in editor.rows]
+        rows[1]["limit"] = 25
+        with pytest.raises(storage_api.StorageRefused) as refused:
+            editor.save_rows(rows)
+        assert refused.value.status == 409
+    else:
+        rc, _, err = run(capsys, sm, "locations", "edit", "Rack 1", "--limit", "25")
+        assert rc == 1 and "Storage locations changed" in err and "spoolwarden locations" in err
+    after = storage_api._base().describe(None)
+    assert after[1]["limit"] == 20
+    assert after[2]["count"] == 15

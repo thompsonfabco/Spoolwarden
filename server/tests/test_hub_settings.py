@@ -379,7 +379,7 @@ def test_network_shows_hub_port_and_change_port_dialog_submits_to_helper(hub, mo
     monkeypatch.setattr(hubport, "listening", lambda port: port == 8442)
     monkeypatch.setattr(hubport, "_probe", lambda family, port: "ok")
     calls: list[dict] = []
-    monkeypatch.setitem(setup_helper.OPS, "port_change", lambda req: calls.append(dict(req)) or {"name": "port_change"})
+    monkeypatch.setitem(setup_helper.OPS, "port_change", lambda req: calls.append(dict(req)) or {"name": "port_change", "job_id": "a" * 32})
     page = _drive(hub, tmp_path, PRELUDE + """
 await loaded();
 await unlock();
@@ -416,9 +416,10 @@ out.updatedTitle = text($(".dialog__title", dlg));
 $('[data-action="confirm"]', dlg).click();
 await until(() => !$("dialog[open]"), "dialog to close");
 out.status = await until(() => text($('.settings__port-row ~ .result .result__text', net)), "port moving result");
-out.next = new URL($('.settings__port-row ~ .result .result__text a', net).href).port;
+out.active = !!$('.settings__port-row ~ .result .result__text a', net);
 disconnected = true;
 out.lost = await until(() => text($('.settings__port-row ~ .result[data-state="warn"] .result__text', net)), "lost contact");
+out.activeAfterLoss = !!$('.settings__port-row ~ .result .result__text a', net);
 out.sameOrigin = fetches.every((origin) => origin === location.origin);
 return out;
 """)
@@ -426,12 +427,13 @@ return out;
     assert "8710" in page["initialTitle"] and "8443" in page["updatedTitle"]
     assert page["stillOpen"] and "8442" in page["portError"] and "already in use" in page["portError"]
     assert "8443" in page["status"]
-    assert page["next"] == "8443" and page["sameOrigin"]
-    assert T("job_lost_touch") in page["lost"] and T("common_open_hub_page") in page["lost"]
+    assert not page["active"] and not page["activeAfterLoss"]
+    assert page["sameOrigin"]
+    assert T("job_lost_touch") in page["lost"] and ":8443/setup" in page["lost"]
     assert [call["port"] for call in calls] == [8443]
 
 
-def test_port_move_navigates_on_disconnect_only_after_the_job_has_started():
+def test_port_move_keeps_destination_inert_on_disconnect_even_after_job_start():
     from test_hub_page_audit import _missing, _node
 
     node = _node()
@@ -441,9 +443,9 @@ def test_port_move_navigates_on_disconnect_only_after_the_job_has_started():
     wait = source[source.index("function waitNewPort("):source.index("function openPortDialog(")]
     script = wait + """
 const prior = { name: "port_change", running: false, exit: 0, next: 20, text: "earlier move" };
-const started = { ...prior, running: true, exit: null, next: 10, text: "starting" };
+const started = { ...prior, job_id: "a".repeat(32), running: true, exit: null, next: 10, text: "starting" };
 const loss = Object.assign(new Error("old listener disconnected"), { unreachable: true });
-const failed = { ...prior, exit: 1, next: 40, text: "restart failed" };
+const failed = { ...prior, job_id: started.job_id, exit: 1, next: 40, text: "restart failed" };
 async function scenario(replies) {
   const timers = [], navigate = [], results = [], requests = [];
   Object.assign(globalThis, {
@@ -455,7 +457,7 @@ async function scenario(replies) {
     setTimeout: (fn) => timers.push(fn),
     api: async (path) => { requests.push(path); const r = replies.shift(); if (r instanceof Error) throw r; return r; },
   });
-  waitNewPort(8443, {}, prior);
+  waitNewPort(8443, {}, started.job_id);
   await new Promise(setImmediate);
   while (timers.length && replies.length) await timers.shift()();
   return { navigate, results, requests };
@@ -470,10 +472,11 @@ async function scenario(replies) {
     assert run.returncode == 0, run.stderr
     out = json.loads(run.stdout)
     target = "https://kit.local:8443/setup#settings/network"
-    assert out["lostAfterStart"]["navigate"] == [target]
-    assert [r["state"] for r in out["lostAfterStart"]["results"]] == ["run"]
-    assert out["ambiguous"]["navigate"] == [] and out["ambiguous"]["results"][-1]["state"] == "warn"
-    assert out["ambiguous"]["results"][-1]["value"][-1]["href"] == target
+    for key in ("lostAfterStart", "ambiguous"):
+        assert out[key]["navigate"] == []
+        assert out[key]["results"][-1]["state"] == "warn"
+        assert target in out[key]["results"][-1]["value"]
+        assert "href" not in json.dumps(out[key]["results"])
     assert out["failed"]["navigate"] == [] and out["failed"]["results"][-1] == {"value": "job_failed", "state": False}
     assert all(row["requests"] == ["job", "job"] for row in out.values())
 

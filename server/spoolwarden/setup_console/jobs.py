@@ -124,6 +124,16 @@ def view(start: int, *, with_text: bool = True, whole: bool = False) -> dict:
            "running": not done and not lost, "exit": exit_code, "lost": lost,
            "version": __version__, "redacted": not whole, "text": "", "next": 0,
            "progress": None, "step": None}
+    if out["name"] == "port_change":
+        # Only the runner's second line and matching terminal record count. Ignore command output.
+        lines = data.replace(b"\r\n", b"\n")
+        record = re.match(rb"^[^\n]*\n==> port job ([0-9a-f]{32}) ([0-9]{1,5})\n", lines)
+        if record:
+            job_id, port = record.groups()
+            out["job_id"] = job_id.decode("ascii")
+            verified = b"\n==> port ready " + job_id + b" " + port + b"\n==> finished (exit 0)\n"
+            if exit_code == 0 and lines.endswith(verified):
+                out["ready_port"] = int(port)
     out["progress"], out["step"] = _progress(data, done, exit_code)
     if not with_text:
         return out

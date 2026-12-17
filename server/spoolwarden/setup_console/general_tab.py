@@ -150,9 +150,9 @@ def routes(page) -> list[tuple]:
             return num
 
         port_num = await anyio.to_thread.run_sync(validate)
-        await page._helper({"op": "port_change", "code": body.get("code", ""), "port": port_num})
+        started = await page._helper({"op": "port_change", "code": body.get("code", ""), "port": port_num})
         page.audit(request, f"Hub port change to {port_num} started")
-        return {"ok": True, "port": port_num, "job": "port_change"}
+        return {"ok": True, "port": port_num, "job": "port_change", "job_id": started.get("job_id")}
 
     def not_in_demo() -> None:
         """The demo asks no reader: nothing is probed, no certificate pin is kept."""
