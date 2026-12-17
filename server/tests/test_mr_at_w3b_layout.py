@@ -8,6 +8,7 @@ import pytest
 
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_presets_ui import hub  # noqa: F401
+from test_hub_recent import _drive as drive_steps
 from test_web_app_audit import served  # noqa: F401
 from w2c01_lib import drive
 
@@ -111,6 +112,21 @@ def test_web_palette_pills_and_phone_tabs(served, tmp_path, width, height):  # n
     else:
         assert out["palettePos"] == "static", out
         assert "#add" in out["destinations"] and not out["unreachable"], out
+
+
+@pytest.mark.parametrize("width", [640, 1280])
+def test_hub_palette_keyboard_and_pointer(hub, width):
+    run = drive_steps(hub, "palette_navigation.mjs", {}, "--width", str(width), "--height", "400", "--hash", "#spools")
+    assert run.returncode == 0, run.stdout + run.stderr
+    print(run.stdout)
+
+
+@pytest.mark.parametrize("served", ["waiting"], indirect=True)
+@pytest.mark.parametrize("width", [640, 1280])
+def test_web_palette_keyboard_and_pointer(served, width):  # noqa: F811
+    run = drive_steps(served, "palette_navigation.mjs", {}, "--width", str(width), "--height", "400", "--hash", "#add")
+    assert run.returncode == 0, run.stdout + run.stderr
+    print(run.stdout)
 
 
 # rework 1 (RTA-X0070): the page script of the tab bar case: the bar's position and where it sits against the main column
