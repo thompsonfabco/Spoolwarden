@@ -388,7 +388,7 @@ let disconnected = false;
 const oldJob = { name: "port_change", running: false, exit: 0, next: 10, text: "An earlier port change", lost: false };
 window.fetch = (u, init) => {
   fetches.push(new URL(u, location.href).origin);
-  if (String(u).endsWith("/setup/api/job")) {
+  if (new URL(u, location.href).pathname === "/setup/api/job" && new URL(u, location.href).searchParams.has("job_id")) {
     if (disconnected) return Promise.reject(new TypeError("old port disconnected"));
     return Promise.resolve(Response.json(oldJob));
   }
@@ -419,7 +419,8 @@ out.status = await until(() => text($('.settings__port-row ~ .result .result__te
 out.active = !!$('.settings__port-row ~ .result .result__text a', net);
 disconnected = true;
 out.lost = await until(() => text($('.settings__port-row ~ .result[data-state="warn"] .result__text', net)), "lost contact");
-out.activeAfterLoss = !!$('.settings__port-row ~ .result .result__text a', net);
+const fallback = await until(() => $('.settings__port-row ~ .result .result__text a', net), "unverified destination");
+out.recovery = { href: fallback.href, label: text(fallback) };
 out.sameOrigin = fetches.every((origin) => origin === location.origin);
 return out;
 """)
@@ -427,13 +428,14 @@ return out;
     assert "8710" in page["initialTitle"] and "8443" in page["updatedTitle"]
     assert page["stillOpen"] and "8442" in page["portError"] and "already in use" in page["portError"]
     assert "8443" in page["status"]
-    assert not page["active"] and not page["activeAfterLoss"]
-    assert page["sameOrigin"]
-    assert T("job_lost_touch") in page["lost"] and ":8443/setup" in page["lost"]
+    assert not page["active"] and page["sameOrigin"]
+    assert page["recovery"]["href"].endswith(":8443/setup#settings/network")
+    assert "unverified" in page["recovery"]["label"].lower()
+    assert T("job_lost_touch") in page["lost"]
     assert [call["port"] for call in calls] == [8443]
 
 
-def test_port_move_keeps_destination_inert_on_disconnect_even_after_job_start():
+def test_port_move_offers_unverified_link_on_loss_and_navigates_only_after_verified_recovery():
     from test_hub_page_audit import _missing, _node
 
     node = _node()
@@ -444,6 +446,7 @@ def test_port_move_keeps_destination_inert_on_disconnect_even_after_job_start():
     script = wait + """
 const prior = { name: "port_change", running: false, exit: 0, next: 20, text: "earlier move" };
 const started = { ...prior, job_id: "a".repeat(32), running: true, exit: null, next: 10, text: "starting" };
+const ready = { ...started, running: false, lost: false, exit: 0, ready_port: 8443 };
 const loss = Object.assign(new Error("old listener disconnected"), { unreachable: true });
 const failed = { ...prior, job_id: started.job_id, exit: 1, next: 40, text: "restart failed" };
 async function scenario(replies) {
@@ -463,6 +466,7 @@ async function scenario(replies) {
   return { navigate, results, requests };
 }
 (async () => console.log(JSON.stringify({
+  recovered: await scenario([started, loss, ready]),
   lostAfterStart: await scenario([started, loss]),
   ambiguous: await scenario([prior, loss]),
   failed: await scenario([started, failed]),
@@ -475,10 +479,15 @@ async function scenario(replies) {
     for key in ("lostAfterStart", "ambiguous"):
         assert out[key]["navigate"] == []
         assert out[key]["results"][-1]["state"] == "warn"
-        assert target in out[key]["results"][-1]["value"]
-        assert "href" not in json.dumps(out[key]["results"])
+        assert "href" not in json.dumps(out[key]["results"][0])
+        link, = [item for item in out[key]["results"][-1]["value"] if isinstance(item, dict) and item.get("href")]
+        assert link["tag"] == "a" and link["href"] == target
+        assert "unverified" in link["textContent"].lower()
+    assert out["recovered"]["navigate"] == [target]
     assert out["failed"]["navigate"] == [] and out["failed"]["results"][-1] == {"value": "job_failed", "state": False}
-    assert all(row["requests"] == ["job", "job"] for row in out.values())
+    specific = "job?job_id=" + "a" * 32
+    for name, row in out.items():
+        assert row["requests"] == [specific] * (3 if name == "recovered" else 2)
 
 
 def test_security_comes_after_network_and_the_moved_fields_save_through_their_old_keys(hub, monkeypatch, tmp_path):

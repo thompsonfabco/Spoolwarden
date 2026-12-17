@@ -16,7 +16,17 @@ function waitNewPort(newPort, box, jobId) {
   if (waitNewPort._stop) waitNewPort._stop();
   const next = new URL("/setup#settings/network", location.origin);
   next.port = newPort;
-  const warn = (key) => say(box, [SW.t(key), " ", next.href], "warn");
+  let warning;
+  const warn = (key) => {
+    // Keep the link focused while the old listener is unreachable.
+    if (warning === key) return;
+    warning = key;
+    const language = globalThis.document?.documentElement?.lang || "en";
+    const label = /^en(?:-|$)/i.test(language) ? "Unverified" : SW.t("prod_unconfirmed");
+    const link = h("a", { href: next.href, rel: "noreferrer noopener",
+      textContent: `${SW.t("common_open_hub_page")} (${label}) ${next.href}` });
+    say(box, [SW.t(key), " ", link], "warn");
+  };
   if (typeof jobId !== "string" || !/^[a-f0-9]{32}$/.test(jobId)) {
     warn("common_wait_hub_back");
     return;
@@ -41,7 +51,7 @@ function waitNewPort(newPort, box, jobId) {
   const poll = async () => {
     if (expired()) return;
     try {
-      const job = await api("job");
+      const job = await api(`job?job_id=${jobId}`);
       if (expired()) return;
       if (job.name === "port_change" && job.job_id === jobId && job.running === false) {
         stop();
