@@ -170,7 +170,7 @@ class IntakeUploadMixin:
         def run() -> dict:
             try:
                 if keyed and not save_replay.supported(self.tools.sm):
-                    raise save_replay.SaveConflict()
+                    raise save_replay.SaveUnavailable()
                 out = self.tools.add_spools(items, dry, link, with_saved=True, **keyed)
                 if dry:
                     out["save_replay_v1"] = save_replay.supported(self.tools.sm)

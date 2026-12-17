@@ -124,9 +124,31 @@ def test_versioned_save_requires_capability_and_cannot_downgrade(store, station,
             patch.setattr(sm, "inventory_backend_key", "spoolman")
             assert preview().json()["save_replay_v1"] is False
             denied = hub.post(path, headers=headers, json=envelope)
-            assert denied.status_code == 409
+            assert denied.status_code == 503 and denied.json()["error"] == "save_unavailable"
         assert sm.get("spool?allow_archived=true") == []
         for _ in range(2):
             saved = hub.post(path, headers=headers, json=envelope)
             assert saved.status_code == 200, saved.text
         assert len(sm.get("spool?allow_archived=true")) == 1
+
+
+@pytest.mark.parametrize("action", ["unkeyed", "link", "force"])
+def test_pending_station_tag_blocks_phone_writes(store, action):
+    path, headers, body = _request(True)
+    phone_path, phone_headers, phone = _request(False)
+    with native_client(store, fail_link=True) as sm:
+        assert client(sm).post(path, headers=headers, json=body).status_code == 502
+    with native_client(store) as sm:
+        hub = client(sm)
+        before = sm.get("spool?allow_archived=true")
+        if action == "unkeyed":
+            phone.pop("save_id")
+            response = hub.post(phone_path, headers=phone_headers, json=phone)
+        else:
+            response = hub.post(f"/api/spools/{before[0]['id']}/link", headers=phone_headers,
+                                json={"tag": UID, "force": action == "force", "dry_run": False})
+        assert response.status_code == 409, response.text
+        assert response.json()["error"] == "tag_save_pending"
+        assert not {"spool_id", "spool_ids", "partial_spool_ids", "save_id"}.intersection(response.json())
+        assert sm.get("spool?allow_archived=true") == before
+        assert hub.post(path, headers=headers, json=body).status_code == 200

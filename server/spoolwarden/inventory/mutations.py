@@ -333,13 +333,15 @@ def _item_result(result: AddResult, index: int | None, it: dict, f: dict, new_fi
 
 
 def link_tag(sm: Spoolman | InventoryProvider, spool_id: int, uid: str, force: bool, dry: bool, keep_sealed: bool = False,
-             _events: bool = True) -> LinkResult:
+             _events: bool = True, *, save_scope=None) -> LinkResult:
     """Link the tag to the spool. Linking opens a spool (first_used set, the sealed note dropped) unless
     `keep_sealed` (the intake station's sealed spool with its tag already on the bag). A spool that was sealed and is
     opened by it is reported as spool.opened (`_events` False: the caller, open_spool, reports its own)."""
     uid = tags.normalize_uid(uid)
     with event_sink.capture() as cap:
         with event_sink.held(), _LOCK:
+            if not dry:
+                save_replay.lookup(sm, save_scope, None, uid, spool_id=spool_id)
             target = inventory_provider(sm).get_spool(spool_id)
             if tags.stored(target) == uid:
                 return LinkResult(spool_id, uid, noop=True, dry=dry)
@@ -404,9 +406,14 @@ def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dic
                 result = receipt.result()
                 if result and result.replayed:
                     return result
+            elif not dry and uid is not None:
+                # An unkeyed add is always a new creation, even from the reserving station.
+                save_replay.lookup(sm, None, None, uid)
             if uid is not None and single_opened and not result:
                 other = by_tag(sm, uid)
                 if other is not None:  # refuse before writing, so a retry cannot duplicate the spool
+                    if receipt:
+                        receipt.refuse_link()
                     raise TagConflict(other, f"tag {uid} is already linked to {describe(other)}")
             try:
                 if result is None:
@@ -427,7 +434,12 @@ def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dic
                 result.lines.append(f"would link tag {uid}")
             else:
                 try:
-                    _pkg_fn("link_tag", link_tag)(sm, result.spool_ids[0], uid, force=False, dry=False, keep_sealed=keep_sealed)
+                    _pkg_fn("link_tag", link_tag)(sm, result.spool_ids[0], uid, force=False, dry=False,
+                                                   keep_sealed=keep_sealed, save_scope=save_scope)
+                except TagConflict:
+                    if receipt:
+                        receipt.refuse_link()
+                    raise
                 except (SpoolmanError, RuntimeError) as e:  # the spool exists; report it so a retry doesn't
                     record = result.added                  # duplicate it, and it joins its line all the same
                     raise AddFailed(f"spool {result.spool_ids[0]} was added but linking tag {uid} failed: {e}",

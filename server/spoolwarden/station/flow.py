@@ -270,6 +270,10 @@ def save(seq):
                 flow["pending_save"] = dict(body, save_id=str(uuid.uuid4()))
             body = flow["pending_save"]
     status, r = api().save(body)
+    if body.get("save_id") and server_api.refused_save(status, r):
+        with st.lock:
+            if seq == flow["seq"] and flow.get("pending_save") == body:
+                flow["pending_save"] = None
     d = r.get("display") or []
     if status == 200 and back:
         if go("done", seq, display=d or returned_display(sp, r)):

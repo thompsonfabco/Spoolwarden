@@ -2,6 +2,8 @@
 import json
 from uuid import UUID, uuid4
 
+import pytest
+
 from test_station_flow_panel import fk_paths, panel, recognised_and_weighed, rig  # noqa: F401
 from test_web_app import ORIGIN, READ, _client, app, env, fake, lockout, readers, sm, store  # noqa: F401
 
@@ -63,7 +65,7 @@ def test_web_passes_the_save_identity_only_on_commit(app, monkeypatch):
                 assert all(k in cookie for k in ("secure", "httponly", "samesite=strict", "path=/intake"))
         monkeypatch.setattr(save_replay, "supported", lambda sm: False)
         refused = client.post("/intake/api/add", headers={"Origin": ORIGIN}, json=body)
-        assert refused.status_code == 409
+        assert refused.status_code == 503 and refused.json()["code"] == "save_unavailable"
     assert calls == [(True, None), (False, save_id), (False, save_id)]
 
 
@@ -97,3 +99,57 @@ def test_station_reopens_only_its_own_unconfirmed_request(tmp_path, monkeypatch)
     assert again.save({**body, "gross_g": 1000})[0] == 409
     assert again.save(body)[0] == 200
     assert again.pending_save(uid) is None
+
+
+@pytest.mark.parametrize(("status", "error", "terminal"), [
+    (409, "tag_in_use", True),
+    (409, "tag_mismatch", True),
+    (409, "save_conflict", True),
+    (422, "invalid", True),
+    (0, "timeout", False),
+    (503, "save_unavailable", False),
+    (422, "unknown", False),
+    (503, "history_unavailable", False),
+    (409, "tag_save_pending", False),
+])
+def test_station_discards_only_terminal_refusals(tmp_path, monkeypatch, status, error, terminal):
+    fk_paths(monkeypatch, tmp_path)
+    link = server_api.Link("hub", 443, "original", "1" * 64, ["127.0.0.1"])
+    station = server_api.ServerApi.from_link(link)
+    body = {"save_id": str(uuid4()), "uid": "04:bb:bb:aa", "gross_g": 1042.5, "filament": READ["items"][0]}
+    monkeypatch.setattr(station, "_call", lambda *a: (status, {"error": error}))
+    assert station.save(body) == (status, {"error": error})
+    restarted = server_api.ServerApi.from_link(link)
+    assert restarted.pending_save(body["uid"]) == (None if terminal else body)
+
+
+def test_late_refusal_cannot_clear_another_flow(tmp_path, monkeypatch, rig):
+    from spoolwarden.station import state
+
+    fk_paths(monkeypatch, tmp_path)
+    link = server_api.Link("hub", 443, "original", "1" * 64, ["127.0.0.1"])
+    station = server_api.ServerApi.from_link(link)
+    body = {"save_id": str(uuid4()), "uid": "04:bb:bb:aa", "gross_g": 1042.5, "filament": READ["items"][0]}
+
+    def late_refusal(*args):
+        with state.lock:
+            state.flow["seq"] += 1
+        return 409, {"error": "tag_in_use"}
+
+    monkeypatch.setattr(station, "_call", late_refusal)
+    assert station.save(body)[0] == 409
+    assert station.pending_save(body["uid"]) == body
+
+
+def test_panel_releases_refused_request_but_keeps_uncertain_request(rig, monkeypatch):
+    from spoolwarden.station import state
+
+    lookup = rig.api.tag_lookup
+    monkeypatch.setattr(rig.api, "tag_lookup", lambda uid: (200, {**lookup(uid)[1], "save_replay_v1": True}))
+    monkeypatch.setattr(rig.api, "save", lambda body: (503, {"error": "save_unavailable"}))
+    recognised_and_weighed(rig)
+    panel.on_line(b"L H")
+    assert state.flow["pending_save"]["save_id"]
+    monkeypatch.setattr(rig.api, "save", lambda body: (409, {"error": "save_conflict"}))
+    panel.on_line(b"L H")
+    assert state.flow["pending_save"] is None

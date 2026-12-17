@@ -220,6 +220,10 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         return await http_body.read_json_object(request, cap)
 
     def _handle_api_exception(self, request: Request, exc: Exception) -> JSONResponse:
+        from ...inventory.save_replay import SaveConflict, SaveUnavailable
+
+        if isinstance(exc, (SaveConflict, SaveUnavailable)):
+            return JSONResponse({"error": exc.code, "code": exc.code}, 503 if isinstance(exc, SaveUnavailable) else 409)
         if isinstance(exc, CapReached):
             return JSONResponse({"error": str(exc)}, 429)
         if isinstance(exc, ReadError):

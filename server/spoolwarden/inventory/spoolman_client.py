@@ -33,9 +33,9 @@ _SPOOL_LOCKS: dict[str, threading.Lock] = {}
 
 @dataclass
 class AddResult:
-    replayed: bool = field(default=False, kw_only=True)
-    receipt_key: str | None = field(default=None, kw_only=True)
-    history_id: str | None = field(default=None, kw_only=True)
+    replayed: bool = field(default=False, kw_only=True)  # The original save already completed.
+    receipt_key: str | None = field(default=None, kw_only=True)  # Internal key for the durable request.
+    history_id: str | None = field(default=None, kw_only=True)  # Reuse the original intake history entry.
     spool_ids: list[int] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
     dry: bool = False

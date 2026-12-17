@@ -256,6 +256,8 @@ def save(sm, rules: dict, body: dict, returner=None, *, save_scope=None) -> dict
     if sid is not None or linked is not None:
         sid = body.get("spool_id") if body.get("spool_id") is not None else linked["id"]
         if linked is not None and linked["id"] != sid:
+            if pending and not dry:
+                save_replay.finish_link(sm, save_scope, uid, sid, conflicted=True)
             raise FlowError(409, "tag_mismatch", f"tag {uid} is not linked to spool {sid}",
                             lines("Tag mismatch", "scan again"))
         if back and (linked is None or not inventory.checked_out(linked)):
@@ -270,8 +272,10 @@ def save(sm, rules: dict, body: dict, returner=None, *, save_scope=None) -> dict
             try:
                 target = _read_spool(sm, sid)
                 sealed_now = inventory.SEALED_COMMENT in (target.get("comment") or "")
-                inventory.link_tag(sm, sid, uid, force=False, dry=dry, keep_sealed=sealed_now)  # opened: first_used
+                inventory.link_tag(sm, sid, uid, force=False, dry=dry, keep_sealed=sealed_now, save_scope=save_scope)
             except inventory.TagConflict as e:
+                if pending and not dry:
+                    save_replay.finish_link(sm, save_scope, uid, sid, conflicted=True)
                 raise FlowError(409, "tag_mismatch", str(e), lines("Tag mismatch", "scan again")) from e
             except RuntimeError as e:
                 raise FlowError(502, "tag_not_linked", str(e), lines(f"Saved #{sid}", "tag not linked:",

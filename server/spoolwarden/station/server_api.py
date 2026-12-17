@@ -39,6 +39,14 @@ UNREACHABLE = ["Server offline", "check the network"]
 NO_ANSWER = ["No answer", "server timed out"]  # the request was sent: it may have worked
 
 
+def refused_save(status: int, result: dict) -> bool:
+    """Only an explicit terminal outcome lets the station forget an unconfirmed submission."""
+    error = result.get("error")
+    return ((status == 409 and error in ("tag_in_use", "tag_mismatch", "save_conflict", "no_filament"))
+            or (status == 422 and error in ("invalid", "no_weight", "weight_out_of_range"))
+            or (status == 400 and error == "bad_request"))
+
+
 @dataclass
 class Link:
     host: str
@@ -460,16 +468,19 @@ class ServerApi:
                     return 409, {"error": "tag_save_pending", "display": ["Retry previous save"]}
         except (OSError, ValueError):
             return 0, {"error": "save_unavailable", "display": ["Cannot store save"]}
+        from . import state
+        with state.lock:
+            seq = state.flow["seq"]
         envelope = {"save_replay_v1": body}
         status, result = self._call("POST", "/api/station/save", json.dumps(envelope).encode(), "application/json")
-        if ((status == 200 and result.get("spool_id"))
+        if (refused_save(status, result) or (status == 200 and result.get("spool_id"))
                 or (result.get("error") == "tag_not_linked" and result.get("spool_id"))):
             try:
-                with _save_lock:
-                    if self.pending_save(body["uid"]) == body:
+                with _save_lock, state.lock:
+                    if state.flow["seq"] == seq and self.pending_save(body["uid"]) == body:
                         path.unlink()
             except (OSError, ValueError):
-                log.warning("Could not clear the confirmed station save")
+                log.warning("Could not clear the resolved station save")
         return status, result
 
     def return_spool(self, uid: str, spool_id) -> tuple[int, dict]:

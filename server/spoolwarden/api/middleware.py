@@ -235,6 +235,12 @@ def _to_response(e: Exception) -> JSONResponse:
         return _err(409, "refund_refused", str(e))
     if isinstance(e, ReadError):
         return _err(404 if e.code == "not_found" else 502, e.code, e.message, read_id=e.read_id)
+    from ..inventory.save_replay import SaveConflict, SaveUnavailable
+
+    if isinstance(e, SaveUnavailable):
+        return _err(503, e.code, "The previous save cannot be verified. Retry the same request later.")
+    if isinstance(e, SaveConflict):
+        return _err(409, e.code, "This request conflicts with a pending or previous save.")
     if isinstance(e, TagConflict):
         return _err(409, "tag_conflict", str(e), reason=e.reason, other_spool=e.other)
     if isinstance(e, NotCheckedOut):

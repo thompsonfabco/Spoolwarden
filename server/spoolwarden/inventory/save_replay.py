@@ -10,7 +10,13 @@ from .. import config, demo, inventory_identity, tags
 from ..inventory_backends import NATIVE_URL
 from ..profiles import statexml
 from ..spoolman import SpoolmanError
-from .spoolman_client import AddResult, _LOCK
+from .spoolman_client import AddResult, TagConflict, _LOCK
+
+
+class SaveUnavailable(Exception):
+    """Replay safety cannot be checked. Keep the original save for a retry."""
+
+    code = "save_unavailable"  # A temporary failure must not discard the client's save ID.
 
 
 class SaveConflict(ValueError):
@@ -28,22 +34,28 @@ def _hash(value):
 def _path(key):
     # Reservation pointers come from persistent state. Never interpret them as paths.
     if not isinstance(key, str) or len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
-        raise SaveConflict("Invalid saved request reference.")
+        raise SaveUnavailable()
     return config.paths().state / "intake-saves" / (key + ".json")
 
 
 def _read(key):
     path = _path(key)
-    if not statexml.exists(path):
-        return None
-    data = statexml.read(path, tag="intake-save", mode=0o600, keep_old_form=False)
+    try:
+        if not statexml.exists(path):
+            return None
+        data = statexml.read(path, tag="intake-save", mode=0o600, keep_old_form=False)
+    except OSError as exc:
+        raise SaveUnavailable() from exc
     if not data:
-        raise SaveConflict("The saved request is unavailable.")
+        raise SaveUnavailable()
     return data
 
 
 def _write(key, data):
-    statexml.write(_path(key), data, tag="intake-save", mode=0o600, keep_old_form=False)
+    try:
+        statexml.write(_path(key), data, tag="intake-save", mode=0o600, keep_old_form=False)
+    except OSError as exc:
+        raise SaveUnavailable() from exc
 
 
 def supported(sm) -> bool:
@@ -63,10 +75,10 @@ def _identity(sm, scope, save_id):
         raise ValueError("A save requires an authenticated producer and UUID.")
     canonical = str(uuid.UUID(save_id))
     if not supported(sm):
-        raise SaveConflict("Repeat-safe saves require the native inventory service.")
+        raise SaveUnavailable()
     authority = inventory_identity.client_authority(sm)
     if not authority:
-        raise SaveConflict("Repeat-safe saves require the native inventory service.")
+        raise SaveUnavailable()
     namespace = "home-web" if scope.startswith("home-web:") else scope
     return _hash(["save", namespace, canonical]), authority
 
@@ -75,11 +87,11 @@ def _pending(authority, uid):
     if uid:
         reservation = _read(_hash(["tag", authority, uid]))
         if reservation:
-            key = reservation["key"]
+            key = reservation.get("key")
             data = _read(key)
-            if data is None:
-                raise SaveConflict("Pending save unavailable.")
-            if not data.get("complete"):
+            if not data or data.get("authority") != authority or data.get("uid") != uid or not data.get("producer"):
+                raise SaveUnavailable()
+            if not data.get("complete") and not data.get("conflicted"):
                 return key
     return None
 
@@ -91,6 +103,8 @@ def lookup(sm, save_scope, save_id, uid, *, spool_id=None):
             if not uid or getattr(sm, "inventory_backend_key", None) != "native" or demo.is_on():
                 return False
             key, authority = None, inventory_identity.client_authority(sm)
+            if not authority:
+                raise SaveUnavailable()
         else:
             key, authority = _identity(sm, save_scope, save_id)
         pending = _pending(authority, tags.normalize_uid(uid) if uid else None)
@@ -101,19 +115,22 @@ def lookup(sm, save_scope, save_id, uid, *, spool_id=None):
                 raise SaveConflict("tag_save_pending")
             return True
         data = _read(key) if key else None
-        if data and (data["producer"] != _hash(save_scope) or data["authority"] != authority):
+        if data and data.get("authority") != authority:
+            raise SaveUnavailable()
+        if data and data["producer"] != _hash(save_scope):
             raise SaveConflict()
         return bool(data)
 
 
-def finish_link(sm, save_scope, uid, spool_id):
+def finish_link(sm, save_scope, uid, spool_id, *, conflicted=False):
     """Resolve a delivered 502 through the existing explicit-spool continuation."""
     with _LOCK:
         if not lookup(sm, save_scope, None, uid, spool_id=spool_id):
             return
         key = _pending(inventory_identity.client_authority(sm), tags.normalize_uid(uid))
         data = _read(key)
-        data["complete"] = True
+        # Keep the failed receipt so its original save ID cannot recreate or reclaim the spool.
+        data["conflicted" if conflicted else "complete"] = True
         _write(key, data)
 
 
@@ -137,9 +154,12 @@ class Receipt:
         if pending and pending != self.key:
             raise SaveConflict("tag_save_pending")
         data = _read(self.key)
-        if data and (data["authority"] != self.authority or data["producer"] != _hash(scope)
-                     or data["digest"] != self.digest):
+        if data and data.get("authority") != self.authority:
+            raise SaveUnavailable()
+        if data and (data["producer"] != _hash(scope) or data["digest"] != self.digest):
             raise SaveConflict()
+        if data and data.get("conflicted"):
+            raise TagConflict(None, "This save ended in a tag conflict.")
         self.data = data or {"authority": self.authority, "digest": self.digest, "producer": _hash(scope),
                              "uid": uid, "items": items}
 
@@ -149,6 +169,12 @@ class Receipt:
             _write(self.key, self.data)
         if self.uid:
             _write(_hash(["tag", self.authority, self.uid]), {"key": self.key})
+
+    def refuse_link(self):
+        """Retire only this receipt's pending link after a definitive tag conflict."""
+        if _pending(self.authority, self.uid) == self.key:
+            self.data["conflicted"] = True
+            _write(self.key, self.data)
 
     def create(self, provider, body, ordinal):
         operation = _hash([self.authority, self.key, ordinal])
