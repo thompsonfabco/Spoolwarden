@@ -230,7 +230,15 @@ def _stamp_when(stamp: str) -> str:
         return stamp
 
 
+def _orca_note() -> None:
+    output.out('Adding a Klipper printer does not request Orca presets. In slicer_printers, set the exact Orca '
+               'printer name, "slicer": "orca" and nozzle sizes. Then rebuild the presets and sync the PC. '
+               'presets_orca alone covers only Bambu printers.')
+
+
 def cmd_profiles_build(sm_factory) -> int:
+    from ..profiles import orca_guidance
+
     with output.wait("Building the Slicer presets…"):
         r = builds.run_build(sm_factory())
     if r.get("waiting"):
@@ -260,6 +268,8 @@ def cmd_profiles_build(sm_factory) -> int:
     output.out_lines(output.status_row("done", f"Presets built: {built}. Problems: " + (f"{len(problems)}:" if problems else "none.")))
     for p in problems:
         output.out_lines(output.status_row("needs a look", p))
+    if orca_guidance.needed(config.load()):
+        _orca_note()
     return 0
 
 
@@ -272,7 +282,7 @@ def cmd_profiles_status() -> int:
     if v["on"] and v["lines_error"]:
         output.error(v["lines_error"])
         return 1
-    output.emit(v)
+    output.emit({k: value for k, value in v.items() if k != "orca_guidance"})
     if not v["on"]:
         return 0
     output.out(f"Lines: {len(v['lines'])}.")
@@ -283,6 +293,8 @@ def cmd_profiles_status() -> int:
         output.out(f"Last build {_when(b.get('created'))}. Presets: {v['presets']}{orca}. Problems: {found or 'none'}.")
     else:
         output.out("No build yet.")
+    if v.get("orca_guidance"):
+        _orca_note()
     la = v["last_attempt"]
     if la and not la.get("ok") and la.get("error") and la["error"] not in (builds.NO_SYSTEM, builds.WAIT_LIVE):
         output.out(f"The last build attempt failed ({_when(la.get('at'))}): {str(la['error']).rstrip('.')}.")

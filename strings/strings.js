@@ -1343,6 +1343,7 @@ window.SW_TEXT = Object.freeze({
   "overview_todo_title": "Still to do",
   "presets_build_asked": "A build was asked for. It runs in a moment.",
   "presets_build_failed": "The last preset build failed: {error}",
+  "presets_orca_guidance": "Adding a Klipper printer does not request Orca presets. In slicer_printers, set the exact Orca printer name, \"slicer\": \"orca\" and nozzle sizes. Then rebuild the presets and sync the PC. presets_orca alone covers only Bambu printers.",
   "presets_build_none": "No build yet.",
   "presets_build_now": "Build now",
   "presets_build_summary_plain": { "one": "Last build {stamp}: {presets} presets, {count} problem.", "other": "Last build {stamp}: {presets} presets, {count} problems." },

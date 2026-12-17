@@ -1669,6 +1669,7 @@
     <string name="presets_build_asked">A build was asked for. It runs in a moment.</string>
     <!-- 1=error -->
     <string name="presets_build_failed">The last preset build failed: %1$s</string>
+    <string name="presets_orca_guidance">Adding a Klipper printer does not request Orca presets. In slicer_printers, set the exact Orca printer name, \"slicer\": \"orca\" and nozzle sizes. Then rebuild the presets and sync the PC. presets_orca alone covers only Bambu printers.</string>
     <string name="presets_build_none">No build yet.</string>
     <string name="presets_build_now">Build now</string>
     <!-- 1=stamp 2=presets 3=count -->

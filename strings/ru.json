@@ -1442,6 +1442,7 @@
   "overview_todo_title": "Осталось сделать",
   "presets_build_asked": "Запрошена сборка. Она запустится через мгновение.",
   "presets_build_failed": "Последняя сборка профилей не удалась: {error}",
+  "presets_orca_guidance": "Добавление принтера Klipper не включает создание профилей Orca. В slicer_printers укажите точное имя принтера в Orca, \"slicer\": \"orca\" и размеры сопел. Затем пересоберите профили и синхронизируйте ПК. Параметр presets_orca сам по себе действует только для принтеров Bambu.",
   "presets_build_none": "Сборок еще не было.",
   "presets_build_now": "Собрать сейчас",
   "presets_build_summary_plain": {

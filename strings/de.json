@@ -1402,6 +1402,7 @@
   "overview_todo_title": "Noch zu erledigen",
   "presets_build_asked": "Eine Erstellung wurde angefordert. Sie startet gleich.",
   "presets_build_failed": "Die letzte Profilerstellung ist fehlgeschlagen: {error}",
+  "presets_orca_guidance": "Das Hinzufügen eines Klipper-Druckers fordert keine Orca-Profile an. Trage in slicer_printers den exakten Orca-Druckernamen, \"slicer\": \"orca\" und die Düsengrößen ein. Erstelle die Profile neu und synchronisiere den PC. presets_orca allein gilt nur für Bambu-Drucker.",
   "presets_build_none": "Noch keine Erstellung.",
   "presets_build_now": "Jetzt erstellen",
   "presets_build_summary_plain": {
