@@ -337,7 +337,11 @@ document.addEventListener("DOMContentLoaded", () => {
       settleAddress();
       const now = tabNow();
       if (now !== shown) globalThis.scrollTo(0, 0);
-      if (S) render(); else pageTitle.textContent = SW.t(TABS[now][0]);
+      if (S && now === "features" && shown !== now) {
+        // Another tab may have changed modules while this page was elsewhere.
+        refresh();
+      } else if (S) render();
+      else pageTitle.textContent = SW.t(TABS[now][0]);
     } });
   mountAlerts(main);
   Promise.all([loadPluginTabs(), loadTrust()]).then(() => refresh());

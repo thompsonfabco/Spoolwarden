@@ -408,6 +408,20 @@ def _save_all(sm, body, step=None, resumed: bool = False) -> dict:
     return {"updated": updated + done["updated"], "text": " ".join(texts)}
 
 
+def _check_baseline(before: Storage, rows) -> None:
+    """Compare only ordered editable fields, excluding transient usage and computed display values."""
+    keys = ("id", "name", "type", "limit", "count", "fill", "materials", "overflow", "default_overflow", "sealed")
+    if not isinstance(rows, list) or any(not isinstance(row, dict) or not all(k in row for k in keys) for row in rows):
+        raise StorageRefused(say("storage_error_list_shape"), [])
+    current = before.describe(None)
+    if len(rows) != len(current) or any(
+        type(row[k]) is not type(saved[k]) or row[k] != saved[k]
+        for row, saved in zip(rows, current) for k in keys
+    ):
+        message = say("storage_nothing_saved")
+        raise StorageRefused(message, [{"field": "base_locations", "row": None, "error": message}], 409)
+
+
 def save(sm, body) -> dict:
     """Save the whole submitted list. A rename a failed save left half-done is finished first, from its recorded plan,
     and the submitted list is applied on the list that rename was making. Answers {ok, saved: true, text, updated,
@@ -422,6 +436,8 @@ def save(sm, body) -> dict:
     try:
         plan = inventory.pending_rename()
         before = _base()
+        if isinstance(body, dict) and "base_locations" in body:
+            _check_baseline(before, body["base_locations"])
         after, shape = parse(body, before)
         if plan is None:
             problems = problems_of(before, after, shape, inventory._used_locations(sm))
