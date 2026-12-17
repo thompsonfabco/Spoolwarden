@@ -74,24 +74,32 @@ function getBlockedKeySet() {
 }
 
 function checkAndUpdateDailyQuota(incomingBytes) {
-  const props = PropertiesService.getScriptProperties();
-  const today = new Date().toISOString().slice(0, 10);
-  const storedDate = props.getProperty("QUOTA_DATE") || "";
-  let count = storedDate === today ? parseInt(props.getProperty("QUOTA_COUNT") || "0", 10) : 0;
-  let totalBytes = storedDate === today ? parseInt(props.getProperty("QUOTA_BYTES") || "0", 10) : 0;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) {
+    return { ok: false, error: "Daily quota check busy, please retry" };
+  }
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const today = new Date().toISOString().slice(0, 10);
+    const storedDate = props.getProperty("QUOTA_DATE") || "";
+    let count = storedDate === today ? parseInt(props.getProperty("QUOTA_COUNT") || "0", 10) : 0;
+    let totalBytes = storedDate === today ? parseInt(props.getProperty("QUOTA_BYTES") || "0", 10) : 0;
 
-  if (count + 1 > MAX_DAILY_COUNT) {
-    return { ok: false, error: "Daily submission count cap reached" };
+    if (count + 1 > MAX_DAILY_COUNT) {
+      return { ok: false, error: "Daily submission count cap reached" };
+    }
+    if (totalBytes + incomingBytes > MAX_DAILY_BYTES) {
+      return { ok: false, error: "Daily submission byte cap reached" };
+    }
+    props.setProperties({
+      QUOTA_DATE: today,
+      QUOTA_COUNT: String(count + 1),
+      QUOTA_BYTES: String(totalBytes + incomingBytes),
+    });
+    return { ok: true };
+  } finally {
+    lock.releaseLock();
   }
-  if (totalBytes + incomingBytes > MAX_DAILY_BYTES) {
-    return { ok: false, error: "Daily submission byte cap reached" };
-  }
-  props.setProperties({
-    QUOTA_DATE: today,
-    QUOTA_COUNT: String(count + 1),
-    QUOTA_BYTES: String(totalBytes + incomingBytes),
-  });
-  return { ok: true };
 }
 
 function validateZipShape(blob) {
