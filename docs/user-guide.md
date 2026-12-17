@@ -1293,12 +1293,17 @@ copy you downloaded earlier keeps being used when Spoolwarden is upgraded.
   `/etc/filament-kit/config.json` to `"library": {"schedule": "off"}` (or `"weekly"`; the default is `"daily"`).
 - `sudo spoolwarden catalog add <file>`: adds or replaces your own entry from a JSON file.
 
-The download is the `library.tar.gz` asset of the latest release (`library.url` in the config can point to
-another `.tar.gz` or to a folder that serves `index.json` and the entries). The release's `library.tar.gz` is
-checked against the release's signed `SHA256SUMS`, like the program itself, and refused without it. Another
-`.tar.gz` is checked the same way when a signed `SHA256SUMS` sits next to it; otherwise (and for a folder URL)
-`catalog update` prints a note that it is not signature-checked. Every entry is checked before it is used, and a
-bad download changes nothing. A signed one with some entries or fields this version can't read yet is used without them, unless more than a quarter of its entries would go. The token below is only ever sent to api.github.com and objects.githubusercontent.com,
+By default the Hub downloads `library.tar.gz` from the latest release. If you change `library.url`, the
+checks depend on the source.
+
+- GitHub release downloads, including releases from a fork, require a signed `SHA256SUMS` file.
+  The Hub refuses the archive if the signature is missing or invalid, or if the archive fails the checksum.
+- For another `.tar.gz` mirror, the Hub verifies `SHA256SUMS` and its signature when the checksum file
+  is present. If the file is absent, `catalog update` warns that the archive was not signature-checked.
+- For a folder serving `index.json` and its entries, or a GitHub asset API URL, the Hub checks the hashes
+  in `index.json` and reports that it did not check a signature.
+
+Every entry is checked before use. A bad download changes nothing. A signed one with some entries or fields this version can't read yet is used without them, unless more than a quarter of its entries would go. The token below is only ever sent to api.github.com and objects.githubusercontent.com,
 as for program updates. Testing against a private repository: put a GitHub token that can read it in
 `/etc/filament-kit/github_token`; the `releases/latest/download` link does not accept a token for a private
 repository, so find the asset's id (`gh api repos/<owner>/<repo>/releases/latest --jq '.assets[] | [.name, .id]'`)
