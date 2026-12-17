@@ -287,8 +287,53 @@ def test_two_active_bindings_preserve_one_unattributed_source_without_counting_c
     assert Decimal(publish.call_args.kwargs["metrics"]["source_total_wh"]) == 100
 
 
-def test_unconfigured_meter_source_reports_unavailable(monkeypatch):
+def test_unconfigured_meter_source_reports_unavailable(monkeypatch, caplog):
     monkeypatch.setattr(service, "capability_enabled", lambda name, **kw: name == "metering")
     monkeypatch.setattr(energy_meter, "configured_meter_port", lambda: None, raising=False)
-    monkeypatch.setattr(energy_meter, "poll_meters", lambda *a, **kw: pytest.fail("no port available"))
+    poll = Mock(wraps=energy_meter.poll_meters)
+    monkeypatch.setattr(energy_meter, "poll_meters", poll)
+    monkeypatch.setattr(sample_ingest, "ingest_batch", lambda *_: pytest.fail("no adapter supplied any samples"))
     assert _registered("meter_acquisition")() == [("metering", 0.0)]
+    poll.assert_called_once()
+    assert "no meter adapter" in caplog.text
+
+
+def _queue_for_owners(tmp_path, monkeypatch, first_count):
+    monkeypatch.setattr(config, "paths", lambda: SimpleNamespace(state=tmp_path))
+    webhooks.set_egress_allowlist(["hooks.example.com"])
+    for owner, count in (("first", first_count), ("second", 1)):
+        webhooks.create_subscription(owner_id=owner, url=f"https://hooks.example.com/{owner}",
+                                     event_kinds=["job.held"])
+        for i in range(count):
+            webhooks.enqueue_scoped_event({"owner_id": owner, "event_kind": "job.held",
+                                           "idempotency_key": f"{owner}-{i}"})
+    return datetime.now(timezone.utc).timestamp() + 1
+
+
+def test_denied_owner_cannot_starve_the_next_owner(tmp_path, monkeypatch):
+    now = _queue_for_owners(tmp_path, monkeypatch, 10)
+    sent = []
+    for tick in range(2):
+        webhooks.deliver_pending(max_items=10, now=now + 300 * tick,
+                                 sender=lambda url, *_: sent.append(url) or 204,
+                                 authorize=lambda sub: sub["owner_id"] == "second")
+    assert sent == ["https://hooks.example.com/second"]
+    denied = webhooks.get_dead_letter_queue("first")["items"]
+    assert len(denied) == 10 and all(row["last_error"] == "authorization_denied" for row in denied)
+    assert not webhooks.get_dead_letter_queue("second")["items"]
+
+
+def test_later_authorization_error_cannot_replay_an_acknowledged_delivery(tmp_path, monkeypatch):
+    now = _queue_for_owners(tmp_path, monkeypatch, 1)
+    sent = []
+
+    def send(url, *_):
+        sent.append(url)
+        return 204
+
+    authorize = Mock(side_effect=[True, RuntimeError("authorization unavailable")])
+    with pytest.raises(RuntimeError, match="authorization unavailable"):
+        webhooks.deliver_pending(sender=send, authorize=authorize, now=now)
+    assert sent == ["https://hooks.example.com/first"]
+    webhooks.deliver_pending(sender=send, authorize=lambda sub: True, now=now + webhooks.CLAIM_LEASE_S + 1)
+    assert sent == ["https://hooks.example.com/first", "https://hooks.example.com/second"]

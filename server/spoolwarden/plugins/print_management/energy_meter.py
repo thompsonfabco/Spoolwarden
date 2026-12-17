@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+import logging
 import re
 from typing import Protocol, runtime_checkable
 
@@ -216,7 +217,7 @@ def classify_counter_transition(
 
 
 def poll_meters(
-    port: ReadOnlyMeterPort,
+    port: ReadOnlyMeterPort | None,
     endpoints: list[tuple[str, str]],
     *,
     allowlist: set[str] | frozenset[str] | None = None,
@@ -224,6 +225,9 @@ def poll_meters(
     registrations: dict[str, dict] | None = None,
 ) -> list[ProductionSampleEnvelope]:
     """Poll up to MAX_READINGS allowlisted read-only meter endpoints once per cycle."""
+    if port is None and not endpoints:
+        logging.getLogger(__name__).warning("Meter acquisition unavailable: no meter adapter")
+        return []
     if demo.is_on():
         raise MeterSecurityError("real meter polling unavailable during demo")
     assert_read_only_port(port)
@@ -273,6 +277,7 @@ def acquire_meters():
     unavailable = [("metering", 0.0)]
     configured = configured_meter_port()
     if not configured:
+        poll_meters(None, [])
         return unavailable
     port, allowlist = configured
     if not allowlist:

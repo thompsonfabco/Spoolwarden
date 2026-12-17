@@ -756,10 +756,7 @@ def deliver_pending(
     """Attempt delivery of due queued webhooks with bounded exponential backoff and DLQ capping."""
     tx_sender = sender or _default_sender
     current_time = float(time.time() if now is None else now)
-    delivered = 0
-    retried = 0
-    dead_lettered = 0
-    purged = 0
+    counts = {"delivered": 0, "retried": 0, "dead_lettered": 0, "purged": 0}
 
     due: list[tuple[dict[str, Any], dict[str, Any]]] = []
     with _LOCK:
@@ -780,61 +777,72 @@ def deliver_pending(
         if due:
             _save_state(state)
 
-    results: dict[str, tuple[bool, int, str]] = {}
+    results: dict[str, tuple[bool, int, str] | None] = {}
     for sub_snap, rec_snap in due:
-        try:
-            if authorize is not None:
-                if not authorize(sub_snap):
-                    _release_claim(sub_snap["id"], rec_snap["delivery_id"])
+        key = rec_snap["delivery_id"]
+        if authorize is not None:
+            if not authorize(sub_snap):
+                _record_results({key: None}, current_time, counts)
+                continue
+            with _LOCK:
+                current = _load_state()
+                active = current["subscriptions"].get(sub_snap["id"])
+                if not active or active.get("revoked_at") is not None:
                     continue
-                with _LOCK:
-                    current = _load_state()
-                    active = current["subscriptions"].get(sub_snap["id"])
-                    if not active or active.get("revoked_at") is not None:
-                        continue
-                    allowlist = list(current.get("egress_allowlist") or [])
-            results[rec_snap["delivery_id"]] = _send_one(sub_snap, rec_snap, allowlist, tx_sender, current_time)
+                allowlist = list(current.get("egress_allowlist") or [])
+        try:
+            results[key] = _send_one(sub_snap, rec_snap, allowlist, tx_sender, current_time)
         except WebhookValidationError as exc:
-            results[rec_snap["delivery_id"]] = (False, 0, _redact_string(str(exc))[:160])
+            results[key] = (False, 0, _redact_string(str(exc))[:160])
+        if authorize is not None:
+            # A later authorization lookup can fail. Persist this acknowledgement first.
+            _record_results(results, current_time, counts)
+            results.clear()
 
+    if results or not due:
+        _record_results(results, current_time, counts)
+    return counts
+
+
+def _record_results(results, current_time, counts):
+    """Apply completed sends or terminal authorization denials under the queue lock."""
     with _LOCK:
         state = _load_state()
         remaining: list[dict[str, Any]] = []
         for rec in state["queue"]:
             sub = state["subscriptions"].get(rec["subscription_id"])
             if sub is None or sub.get("revoked_at") is not None:
-                purged += 1
+                counts["purged"] += 1
                 continue
             delivery_id = rec["delivery_id"]
             if delivery_id not in results:
                 remaining.append(rec)
                 continue
             rec.pop("claim_until", None)
+            if results[delivery_id] is None:
+                rec.pop("body", None)
+                rec.update(last_error="authorization_denied", next_attempt_at=None, last_status_code=None)
+                _push_dead_letter(state, rec, current_time)
+                counts["dead_lettered"] += 1
+                continue
             ok, code, err = results[delivery_id]
             if ok:
-                delivered += 1
+                counts["delivered"] += 1
                 continue
             rec["attempt"] = int(rec.get("attempt") or 0) + 1
             rec["last_status_code"] = code or None
             rec["last_error"] = _redact_string(err or "delivery_failed")[:160]
             if rec["attempt"] >= MAX_RETRY_ATTEMPTS:
                 _push_dead_letter(state, rec, current_time)
-                dead_lettered += 1
+                counts["dead_lettered"] += 1
             else:
                 backoff = min(BASE_BACKOFF_S * (2 ** rec["attempt"]), MAX_BACKOFF_S)
                 rec["status"] = "retrying"
                 rec["next_attempt_at"] = current_time + backoff
                 remaining.append(rec)
-                retried += 1
+                counts["retried"] += 1
         state["queue"] = remaining
         _save_state(state)
-
-    return {
-        "delivered": delivered,
-        "retried": retried,
-        "dead_lettered": dead_lettered,
-        "purged": purged,
-    }
 
 
 def replay_delivery(
@@ -860,8 +868,8 @@ def replay_delivery(
         for bucket in (state["dead_letter_queue"], state["queue"]):
             for item in bucket:
                 if item["subscription_id"] == subscription_id and item["delivery_id"] == delivery_id:
-                    if item.get("last_error") == "payload_too_large" and "body" not in item:
-                        raise WebhookValidationError("payload_too_large")
+                    if "body" not in item and item.get("last_error") in ("payload_too_large", "authorization_denied"):
+                        raise WebhookValidationError(item["last_error"])
                     if _is_claimed(item, current_time):
                         return {
                             "status": "in_flight",
