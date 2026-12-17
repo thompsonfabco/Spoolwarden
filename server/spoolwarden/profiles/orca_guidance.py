@@ -18,7 +18,7 @@ def _requests(cfg, printers):
         if valid and valid[0].name not in seen:
             target = valid[0]
             seen.add(target.name)
-            yield target, entry.get("label")
+            yield target, target.label if entry.get("label") is not None else None
 
 
 def _covered(printer, requests, hw):
@@ -30,13 +30,10 @@ def _covered(printer, requests, hw):
     for target, label in requests:
         if name in (target.name, label):
             return True
-        for mapping in model.orca:
-            if not any(index._same_nozzle(n, mapping.nozzle) for n in target.nozzles):
-                continue
-            if target.name == mapping.printer or any(
-                index._same_nozzle(size, mapping.nozzle) and value == mapping.printer
-                for size, value in target.compat.items()
-            ):
+        for nozzle in target.nozzles:
+            # Overrides use the exact key passed to the generator, even for equal numeric sizes.
+            names = (target.name, target.compat.get(nozzle))
+            if any(index._same_nozzle(nozzle, m.nozzle) and m.printer in names for m in model.orca):
                 return True
     return False
 
@@ -53,6 +50,6 @@ def needed(cfg: dict | None = None) -> bool:
             return True
         hw = hardware.load()
         return any(not _covered(p, requests, hw) for p in klipper)
-    except (OSError, ValueError, hardware.KlipperHardwareError):
+    except (OSError, ValueError, registry.RegistryError, hardware.KlipperHardwareError):
         # A failed advisory read must not mask a build's own diagnostics.
         return False

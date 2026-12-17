@@ -56,6 +56,8 @@ def test_public_view_and_json_preserve_zero_result(klipper, capsys):
 
 @pytest.mark.parametrize(("settings", "needed"), [
     ({"presets_orca": True}, True),
+    ({"slicer_printers": [{"name": "Custom", "label": " SV08 MAX ", "nozzles": ["0.4"]}]}, False),
+    ({"slicer_printers": [{"name": "Brand SV08 MAX", "nozzles": ["0.4"]}]}, True),
     ({"slicer_printers": [{"name": "Other", "nozzles": ["0.4"]}]}, True),
     ({"slicer_printers": [{"name": "SV08 MAX", "nozzles": ["0.4"]}]}, False),
     ({"slicer_printers": [{"name": "Other", "label": "SV08 MAX", "nozzles": ["0.4"]}]}, False),
@@ -90,6 +92,20 @@ def test_existing_target_diagnostics_survive(klipper, capsys, nozzles, problem, 
     if not needed:
         assert "slicer_printers" not in text
 
+
+def test_unreadable_registry_omits_advice_without_losing_status(klipper, monkeypatch, capsys):
+    def unreadable():
+        raise registry.RegistryError("private printer details")
+
+    monkeypatch.setattr(registry, "peek", unreadable)
+    build = json.loads(_run(klipper, capsys, "build", "--json"))
+    assert build["ok"] and build["presets"] == 0
+    view = presets_tab._view()
+    assert view["on"] and "orca_guidance" not in view
+    assert "private printer details" not in json.dumps(view)
+    assert json.loads(_run(klipper, capsys, "status", "--json")) == json.loads(json.dumps(view))
+
+
 @pytest.mark.parametrize("entry", [
     {"name": "Sovol SV08 MAX 1.0"},
     {"name": "Custom", "compatible_printers": {"1.0": "Sovol SV08 MAX 1.0"}},
@@ -105,3 +121,8 @@ def test_saved_hardware_mapping_matches_orca_target(klipper, entry):
     detect.save(detect.Detected("SOVOL-SV08-MAX", "single", True, "SV08MAX", []), folder / "detected.xml")
     target = {**entry, "slicer": "orca", "nozzles": ["1.0"]}
     assert not orca_guidance.needed({**config.load(), "slicer_printers": [target]})
+    # Hardware sizes compare numerically, but the generator keys overrides by the requested string.
+    target["nozzles"] = ["1"]
+    assert orca_guidance.needed({"slicer_printers": [target]}) is ("compatible_printers" in entry)
+    target["compatible_printers"] = {"1": "Sovol SV08 MAX 1.0"}
+    assert not orca_guidance.needed({"slicer_printers": [target]})
