@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import re
 import socket
 import ssl
 import threading
@@ -184,7 +185,10 @@ def _resolve_and_pin_ip(url: str, *, allow_private_ip: bool = False) -> str:
     host = parsed.hostname
     if not host:
         raise AcmeError(f"ACME URL is missing hostname: {url!r}")
-    port = parsed.port or 443
+    return _pin_acme_host(host, parsed.port or 443, allow_private_ip=allow_private_ip)
+
+
+def _pin_acme_host(host: str, port: int, *, allow_private_ip: bool) -> str:
     try:
         ipaddress.ip_address(host)
     except ValueError:
@@ -222,6 +226,40 @@ def _resolve_and_pin_ip(url: str, *, allow_private_ip: bool = False) -> str:
     if pinned_ip is None:
         raise AcmeError(f"ACME host {host!r} resolved to no usable addresses")
     return pinned_ip
+
+
+def _http01_identifier(host: object) -> tuple[str, str]:
+    """Use the same identity for a requested name and its authorization."""
+    if not isinstance(host, str) or not host.isascii() or not egress.valid_host(host):
+        raise AcmeError("Invalid host for HTTP-01 authorization")
+    try:
+        return "ip", str(ipaddress.ip_address(host))
+    except ValueError:
+        return "dns", host.lower().removesuffix(".")
+
+
+def _preflight_http01(host: str, token: str, key_auth: str, *, allow_private_ip: bool) -> None:
+    """Check the deployment from here. Only the CA can verify its external path."""
+    expected = key_auth.encode("ascii")
+    conn = http.client.HTTPConnection(host, 80, timeout=5)
+    try:
+        pinned = _pin_acme_host(host, 80, allow_private_ip=allow_private_ip)
+        conn.sock = egress.create_connection((pinned, 80), timeout=conn.timeout)
+        conn.request("GET", f"/.well-known/acme-challenge/{token}", headers={"Connection": "close"})
+        with conn.getresponse() as response:
+            if response.status == 200 and response.read(len(expected) + 1) == expected:
+                return
+    except (AcmeError, OSError, ValueError, http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
+    raise AcmeError(
+        f"HTTP-01 preflight failed for {host}. Check DNS and firewall rules. Forward HTTP port 80 "
+        "requests for /.well-known/acme-challenge/ to the Hub serving the challenge. "
+        "In addition to directory HTTPS, check that the Hub can send outbound HTTP to each challenge "
+        "host on port 80, including CONNECT to port 80 through any configured egress proxy, then retry. "
+        "A successful local check cannot guarantee reachability from the certificate authority."
+    )
 
 
 def _validate_acme_url(url: str, *, allow_private_ip: bool = False) -> str:
@@ -562,13 +600,8 @@ def obtain_certificate(
     except Exception:  # noqa: BLE001 - account_url update is best-effort once key is stored
         pass
 
-    identifiers = []
-    for dom in clean_domains:
-        try:
-            ipaddress.ip_address(dom)
-            identifiers.append({"type": "ip", "value": dom})
-        except ValueError:
-            identifiers.append({"type": "dns", "value": dom})
+    requested = dict.fromkeys(_http01_identifier(dom) for dom in clean_domains)
+    identifiers = [{"type": kind, "value": host} for kind, host in requested]
 
     status, order_headers, order_body, nonce = _jws_post(
         directory["newOrder"],
@@ -588,8 +621,13 @@ def obtain_certificate(
         raise AcmeError("ACME newOrder response missing order Location")
 
     registered_tokens: list[str] = []
+    pending_urls: list[str] = []
+    remaining = set(requested)
     try:
-        for authz_url in order.get("authorizations", []):
+        authorizations = order.get("authorizations")
+        if not isinstance(authorizations, list) or len(authorizations) != len(remaining):
+            raise AcmeError("HTTP-01 order must include one authorization per requested host")
+        for authz_url in authorizations:
             status, _, authz_body, nonce = _jws_post(
                 authz_url,
                 None,
@@ -603,6 +641,13 @@ def obtain_certificate(
             if status >= 400:
                 raise AcmeError(f"ACME authorization fetch failed ({status})")
             authz = _parse_json(authz_body, "authorization")
+            identifier = authz.get("identifier")
+            if not isinstance(identifier, dict) or authz.get("wildcard", False) is not False:
+                raise AcmeError("HTTP-01 requires a non-wildcard authorization identifier")
+            kind, host = _http01_identifier(identifier.get("value"))
+            if identifier.get("type") != kind or (kind, host) not in remaining:
+                raise AcmeError("Unexpected or duplicate HTTP-01 authorization identifier")
+            remaining.remove((kind, host))
             if authz.get("status") == "valid":
                 continue
 
@@ -613,12 +658,19 @@ def obtain_certificate(
             if not http_chal or not http_chal.get("token") or not http_chal.get("url"):
                 raise AcmeError(f"No http-01 challenge available for authorization {authz_url}")
 
-            token = str(http_chal["token"])
-            register_challenge(token, f"{token}.{thumbprint}")
+            token = http_chal["token"]
+            if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,512}", token):
+                raise AcmeError("Invalid HTTP-01 challenge token")
+            key_auth = f"{token}.{thumbprint}"
+            register_challenge(token, key_auth)
             registered_tokens.append(token)
+            _preflight_http01(host, token, key_auth, allow_private_ip=allow_private_ip)
+            pending_urls.append(http_chal["url"])
 
+        # A broken route on any requested host must stop the entire order before validation.
+        for challenge_url in pending_urls:
             status, _, chal_body, nonce = _jws_post(
-                http_chal["url"],
+                challenge_url,
                 {},
                 account_key,
                 nonce,
