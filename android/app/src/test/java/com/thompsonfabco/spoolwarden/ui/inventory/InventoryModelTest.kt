@@ -401,11 +401,36 @@ class InventoryModelTest {
         assertFalse(vendors.state.value.missing)
     }
 
+    @Test fun failedRefreshAfterSaveRequiresAReadBeforeAnotherWrite() {
+        val backend = FakeBackend().apply { writeResult = InventoryResult.SavedRefreshFailed }
+        val fields = FieldsViewModel(backend)
+        fields.refresh()
+        val before = fields.state.value.fields
+        fields.save("spool", "a", "Updated")
+        assertEquals(InventoryNote.SavedRefreshFailed, fields.state.value.note)
+        assertEquals(before, fields.state.value.fields)
+        backend.writeResult = InventoryResult.Done
+        fields.save("spool", "a", "Updated")
+        assertTrue(backend.sent.isEmpty())
+        fields.refresh()
+        assertNull(fields.state.value.note)
+        assertTrue(backend.sent.isEmpty())
+        fields.save("spool", "a", "Next")
+        assertEquals(1, backend.sent.size)
+    }
+
+    @Test fun unavailableVerificationDoesNotAssumeDirectoryPasswordLogin() {
+        val note = noteOf(InventoryResult.StepUpUnavailable, R.string.inventory_field_saved, "fields")
+        assertTrue(note is InventoryNote.Words)
+        assertFalse(note == InventoryNote.Words(R.string.ent_auth_step_up_unavailable))
+    }
+
     @Test fun permissionsAndVerificationNeverOfferConsoleAccess() {
         for ((result, text) in listOf(
             InventoryResult.PermissionDenied to R.string.inventory_role_denied,
             InventoryResult.StepUp to R.string.ent_auth_step_up_text,
-            InventoryResult.StepUpUnavailable to R.string.ent_auth_step_up_unavailable,
+            InventoryResult.StepUpUnavailable to R.string.inventory_verification_unavailable,
+            InventoryResult.Reauthenticate to R.string.ent_auth_step_up_reauth_text,
         )) {
             val backend = FakeBackend().apply { stateAnswer = stateOf(); writeResult = result }
             val inventory = InventoryViewModel(backend)

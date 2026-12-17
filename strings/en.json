@@ -6650,6 +6650,8 @@
   "inventory_type_choice": "Choice",
   "inventory_field_choices": "Choices, separated by commas",
   "inventory_sample_not_started": "The Hub did not start the sample data.",
+  "inventory_saved_refresh_failed": "The field was saved, but the list could not be loaded. Refresh the list before making another change.",
+  "inventory_verification_unavailable": "The required verification is unavailable. Ask a Hub administrator for help.",
   "inventory_role_denied": "Your role does not allow this change. Ask a Hub administrator to review your permissions.",
   "inventory_admin_only": "This is done in the Hub console: it needs the Hub's setup code.",
   "inventory_console_open": "Open in the Hub console",

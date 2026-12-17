@@ -153,6 +153,7 @@ sealed interface InventoryNote {
 
     /** The Hub has no such route: older than 0.8.0. */
     data object NotOnHub : InventoryNote
+    data object SavedRefreshFailed : InventoryNote
 
     /** No route to the Hub, or an answer not understood. */
     data class Failed(val message: String?) : InventoryNote
@@ -163,7 +164,9 @@ internal fun noteOf(result: InventoryResult, @StringRes done: Int, console: Stri
     InventoryResult.AdminOnly -> InventoryNote.Console(console)
     InventoryResult.PermissionDenied -> InventoryNote.Words(R.string.inventory_role_denied)
     InventoryResult.StepUp -> InventoryNote.Words(R.string.ent_auth_step_up_text)
-    InventoryResult.StepUpUnavailable -> InventoryNote.Words(R.string.ent_auth_step_up_unavailable)
+    InventoryResult.StepUpUnavailable -> InventoryNote.Words(R.string.inventory_verification_unavailable)
+    InventoryResult.Reauthenticate -> InventoryNote.Words(R.string.ent_auth_step_up_reauth_text)
+    InventoryResult.SavedRefreshFailed -> InventoryNote.SavedRefreshFailed
     InventoryResult.Done -> InventoryNote.Said(done)
     InventoryResult.Missing -> InventoryNote.NotOnHub
     is InventoryResult.InUse -> InventoryNote.InUse(result.usedBy)
@@ -316,7 +319,7 @@ class FieldsViewModel(private val backend: InventoryBackend) : ViewModel() {
     }
 
     private fun send(entity: String, steps: List<Pair<String, FieldChange>>) {
-        if (steps.isEmpty() || _state.value.busy) return
+        if (steps.isEmpty() || _state.value.busy || _state.value.note == InventoryNote.SavedRefreshFailed) return
         _state.update { it.copy(busy = true, note = null) }
         viewModelScope.launch {
             try {

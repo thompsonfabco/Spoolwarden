@@ -37,6 +37,8 @@ sealed interface InventoryResult {
     data object PermissionDenied : InventoryResult
     data object StepUp : InventoryResult
     data object StepUpUnavailable : InventoryResult
+    data object Reauthenticate : InventoryResult
+    data object SavedRefreshFailed : InventoryResult
 
     /** The Hub answered 200 but did not start the sample data. */
     data object NotStarted : InventoryResult
@@ -76,7 +78,10 @@ private suspend fun Api.write(
         // a 2xx with no body (204) reads as `bad_response` in [Api.call]: the write went through
         e.status in 200..299 && e.code == ApiError.BAD_RESPONSE -> InventoryResult.Done
         e.routeMissing() -> InventoryResult.Missing
-        e.status == 403 && e.code == "step_up_required" -> InventoryResult.StepUp
+        e.status == 403 && e.code == "step_up_required" ->
+            if ((e.extra["options"] as? JsonArray)?.contains(JsonPrimitive("reauthenticate_at_idp")) == true) {
+                InventoryResult.Reauthenticate
+            } else InventoryResult.StepUp
         e.status == 403 && e.code == "step_up_unavailable" -> InventoryResult.StepUpUnavailable
         e.status == 403 && e.code == "forbidden" -> {
             // Use the credential attached to this request. The active session can change before the reply.
@@ -118,7 +123,7 @@ internal suspend fun inventoryFields(api: Api, entity: String): List<FieldDef>? 
  * is not a list (one field) makes the app read the list again.
  */
 internal suspend fun saveInventoryField(api: Api, entity: String, key: String, change: FieldChange): Pair<InventoryResult, List<FieldDef>> = with(api) {
-    var list = emptyList<FieldDef>()
+    var list: List<FieldDef>? = null
     val body = buildJsonObject {
         put("name", change.name)
         change.order?.let { put("order", it) }
@@ -127,9 +132,19 @@ internal suspend fun saveInventoryField(api: Api, entity: String, key: String, c
     }
     val req = request(ApiEndpoints.inventoryField(entity, key)).post(body.toBody())
     val result = write(req, adminOnly = true) { answer ->
-        list = InventoryWire.fieldsOrNull(answer) ?: inventoryFields(api, entity).orEmpty()
+        list = InventoryWire.fieldsOrNull(answer)
     }
-    result to list
+    if (result != InventoryResult.Done || list != null) return@with result to list.orEmpty()
+
+    // A single-field reply confirms the write. The follow-up read can use a different session.
+    val refreshed = try {
+        InventoryWire.fieldsOrNull(call(request(ApiEndpoints.inventoryFields(entity)).get()))
+    } catch (e: ApiError) {
+        if (e.status == 401) throw e
+        null
+    }
+    if (refreshed == null) InventoryResult.SavedRefreshFailed to emptyList()
+    else InventoryResult.Done to refreshed
 }
 
 /** `GET api/inventory/currency`; null on a Hub without it. */
