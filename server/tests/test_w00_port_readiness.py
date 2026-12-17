@@ -321,8 +321,110 @@ def test_unexpected_probe_failure_still_finishes_job_unverified(env, monkeypatch
     assert status.get("ready_port") is None
 
 
-def test_old_https_origin_serves_only_this_job_and_drives_verified_navigation(env, monkeypatch):
-    """Exercise both TLS sockets and the shipped poller. Only the systemctl restart is simulated."""
+@pytest.mark.parametrize("outage", [False, True])
+@pytest.mark.parametrize("enabled", [False, True, None, 1, "false"])
+def test_probe_uses_effective_mtls_policy(env, monkeypatch, outage, enabled):
+    from spoolwarden import enterprise
+    from spoolwarden.enterprise.store import network_lkg
+    from spoolwarden.enterprise.store.errors import StoreUnavailable
+
+    cfg = config.load()
+    cfg["modules"]["enterprise"] = True
+    config.save(cfg)
+    policy = {"mtls_enabled": enabled}
+
+    def read_policy():
+        if outage:
+            raise StoreUnavailable()
+        return policy
+
+    monkeypatch.setattr(enterprise.policy, "get_toggles", read_policy)
+    monkeypatch.setattr(network_lkg, "fallback", lambda: policy if outage else pytest.fail("unexpected fallback"))
+    if type(enabled) is bool:
+        assert _jobs._probe_mtls(cfg) is enabled
+    else:
+        with pytest.raises(ValueError):
+            _jobs._probe_mtls(cfg)
+
+
+@pytest.mark.parametrize("enterprise_on", [False, True])
+def test_probe_ignores_broken_client_when_mtls_off(env, monkeypatch, enterprise_on):
+    import ssl
+
+    from spoolwarden import enterprise, pairing
+
+    etc = config.paths().etc
+    pairing.make_cert("port-server", [], etc)
+    directory = etc / "enterprise"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "mtls_client.pem").write_bytes(b"invalid")
+    cfg = config.load()
+    cfg["modules"]["enterprise"] = enterprise_on
+    config.save(cfg)
+
+    def read_policy():
+        if not enterprise_on:
+            pytest.fail("policy read with Enterprise disabled")
+        return {"mtls_enabled": False}
+
+    async def ready(port, context, pin):
+        return True
+
+    monkeypatch.setattr(enterprise.policy, "get_toggles", read_policy)
+    monkeypatch.setattr(ssl.SSLContext, "load_cert_chain", lambda *a, **kw: pytest.fail("unexpected client load"))
+    monkeypatch.setattr(_jobs, "_wait_for_port", ready)
+    assert _jobs._port_ready(8443)
+
+
+@pytest.mark.parametrize("fault", ["unknown", "missing-policy", "missing-ca", "missing-pem", "wrong-key", "bad-key"])
+def test_invalid_mtls_configuration_stops_before_connection(env, monkeypatch, tmp_path, fault):
+    from spoolwarden import enterprise, pairing
+
+    etc = config.paths().etc
+    pairing.make_cert("port-server", [], etc)
+    cfg = config.load()
+    cfg["modules"]["enterprise"] = True
+    config.save(cfg)
+    policy = {"mtls_enabled": "off" if fault == "unknown" else True}
+    monkeypatch.setattr(enterprise.policy, "get_toggles", lambda: {} if fault == "missing-policy" else policy)
+    monkeypatch.setattr(_jobs, "_wait_for_port", lambda *args: pytest.fail("unexpected connection"))
+    directory = etc / "enterprise"
+    _install_loopback_client(etc, tmp_path, "missing" if fault == "missing-pem" else "combined")
+    if fault == "missing-ca":
+        (directory / "mtls_ca.pem").unlink()
+    elif fault in ("wrong-key", "bad-key"):
+        # A present separate key takes precedence even over a valid combined identity.
+        key = (etc / "key.pem").read_bytes() if fault == "wrong-key" else b"invalid"
+        (directory / "mtls_client.key").write_bytes(key)
+    assert _jobs._port_ready(8443) is False
+
+
+def _install_loopback_client(etc, tmp_path, identity):
+    from spoolwarden import pairing
+
+    trusted = tmp_path / "trusted-client"
+    pairing.make_cert("trusted-client", [], trusted)
+    directory = etc / "enterprise"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "mtls_ca.pem").write_bytes((trusted / "cert.pem").read_bytes())
+    if identity != "missing":
+        installed = trusted
+        if identity == "wrong":
+            installed = tmp_path / "untrusted-client"
+            pairing.make_cert("untrusted-client", [], installed)
+        cert = (installed / "cert.pem").read_bytes()
+        key = (installed / "key.pem").read_bytes()
+        if identity == "combined":
+            cert += key
+        else:
+            (directory / "mtls_client.key").write_bytes(key)
+        (directory / "mtls_client.pem").write_bytes(cert)
+
+
+@pytest.mark.parametrize("identity", ["ordinary", "separate", "combined", "missing", "wrong"])
+def test_old_https_origin_serves_only_this_job_and_drives_verified_navigation(env, monkeypatch, tmp_path, identity):
+    """Exercise both TLS sockets and the shipped poller across a simulated restart."""
+    import asyncio
     import ssl
     import threading
     import time
@@ -360,6 +462,17 @@ def test_old_https_origin_serves_only_this_job_and_drives_verified_navigation(en
     probe_started = threading.Event()
     release = threading.Event()
     real_probe = _jobs._port_ready
+    verified = identity not in ("missing", "wrong")
+    attempts = []
+
+    async def probe_once(port, context, pin):
+        # The listener is already running. One real handshake suffices for rejection cases.
+        attempts.append(port)
+        async with asyncio.timeout(2):
+            return await _jobs._setup_available(port, context, pin)
+
+    if not verified:
+        monkeypatch.setattr(_jobs, "_wait_for_port", probe_once)
 
     def controlled_probe(port):
         probe_started.set()
@@ -408,6 +521,12 @@ def test_old_https_origin_serves_only_this_job_and_drives_verified_navigation(en
                                  "/setup/api/job?job_id=" + "0" * 32):
                         assert client.get(origin + path).status_code in (400, 403, 404, 405)
                     assert client.post(endpoint).status_code in (403, 404, 405)
+                    if identity != "ordinary":
+                        # Only the destination requires mTLS. Leave the old Setup session guard unchanged.
+                        _install_loopback_client(etc, tmp_path, identity)
+                        monkeypatch.setattr(_jobs, "_probe_mtls", lambda cfg: True)
+                        tls.update(ssl_cert_reqs=ssl.CERT_REQUIRED,
+                                   ssl_ca_certs=str(etc / "enterprise" / "mtls_ca.pem"))
                     new = serving.start(app, sock=destination, **tls)
                     release.set()
                     deadline = time.monotonic() + 5
@@ -419,7 +538,12 @@ def test_old_https_origin_serves_only_this_job_and_drives_verified_navigation(en
                             break
                         assert time.monotonic() < deadline
                         time.sleep(0.05)
-                    assert status["job_id"] == job_id and status["ready_port"] == port
+                    assert status["job_id"] == job_id
+                    if verified:
+                        assert status["ready_port"] == port
+                    else:
+                        assert "ready_port" not in status
+                        assert attempts == ([port] if identity == "wrong" else [])
                     assert status["exit"] == 0 and status["lost"] is False
                     assert set(status) <= {"name", "job_id", "running", "exit", "lost", "ready_port"}
                 finally:
@@ -450,7 +574,7 @@ setImmediate(()=>console.log(JSON.stringify({calls,navigation})));
                          capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout) == {
-        "calls": [endpoint], "navigation": [f"https://127.0.0.1:{port}/setup#settings/network"],
+        "calls": [endpoint], "navigation": [f"https://127.0.0.1:{port}/setup#settings/network"] if verified else [],
     }
 
 
