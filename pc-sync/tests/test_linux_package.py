@@ -145,7 +145,14 @@ def test_pc_sync_windows_uses_job_local_python_and_builds_all_clients():
     assert windows.index("Get-FileHash") < windows.index("tar.exe") < windows.index("GITHUB_PATH")
     assert "venv.create(folder, with_pip=True)" in windows
     assert '"-m", "pip", "--version"' in windows
-    assert "package require Tk" in windows
+    assert "tkinter.Tcl()" not in windows
+    assert re.search(
+        r"root = tkinter\.Tk\(\)\s+try:\s+root\.withdraw\(\)\s+"
+        r'print\(root\.tk\.call\("package", "require", "Tk"\)\)\s+'
+        r"finally:\s+root\.destroy\(\)",
+        windows,
+    )
+    assert 'subprocess.run([python, "-I", "-c", tk_check], check=True)' in windows
     smoke = text.split("- name: Smoke test\n", 1)[1].split("- name: shellcheck", 1)[0]
     for exe in ("spoolwarden-sync", "spoolwarden-sync-task", "spoolwarden-sync-config"):
         assert f"dist/spoolwarden-sync/{exe}.exe" in smoke

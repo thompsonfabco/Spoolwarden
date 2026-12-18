@@ -65,11 +65,21 @@ jobs:
               import subprocess
               import sys
               import sysconfig
+              import textwrap
               if (sys.implementation.name, sys.version_info[:3], sysconfig.get_platform()) != ("cpython", (3, 12, 16), "win-amd64"):
                   raise SystemExit("Expected CPython 3.12.16 win-amd64")
               python = scripts / "python.exe"
               subprocess.run([python, "-I", "-m", "pip", "--version"], check=True)
-              subprocess.run([python, "-I", "-c", "import tkinter; print(tkinter.Tcl().eval('package require Tk'))"], check=True)
+              tk_check = textwrap.dedent("""
+                  import tkinter
+                  root = tkinter.Tk()
+                  try:
+                      root.withdraw()
+                      print(root.tk.call("package", "require", "Tk"))
+                  finally:
+                      root.destroy()
+              """)
+              subprocess.run([python, "-I", "-c", tk_check], check=True)
           with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as output:
               print(scripts, file=output)
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
