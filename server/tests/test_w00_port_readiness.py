@@ -594,7 +594,8 @@ async function scenario(reply, elapsed = 0) {
   Object.assign(globalThis, {
     location:{href:"https://kit.invalid:8710/setup#settings/network", origin:"https://kit.invalid:8710",
               replace:url => navigation.push(url)},
-    SW:{t:key => key}, followApply(){}, setTimeout:fn => timers.push(fn), clearTimeout(){},
+    SW:{t:(key, vars) => vars?.address ? key + " " + vars.address : key},
+    followApply(){}, setTimeout:fn => timers.push(fn), clearTimeout(){},
     h:(tag, attrs) => ({tag, ...attrs}),
     say:(box, value) => {
       const parts = Array.isArray(value) ? value : [value];
@@ -632,7 +633,7 @@ async function scenario(reply, elapsed = 0) {
             assert result["links"] == [], name
         else:
             link, = result["links"]
-            assert link["href"] == target and "unverified" in link["label"].lower(), name
+            assert link["href"] == target and link["label"] == f"port_unverified_link {target}", name
             if name in ("running", "wrongJob", "stale", "late"):
                 assert link["at"] >= 90100, name
 

@@ -431,6 +431,7 @@ return out;
     assert not page["active"] and page["sameOrigin"]
     assert page["recovery"]["href"].endswith(":8443/setup#settings/network")
     assert "unverified" in page["recovery"]["label"].lower()
+    assert page["recovery"]["label"] == T("port_unverified_link", address=page["recovery"]["href"])
     assert T("job_lost_touch") in page["lost"]
     assert [call["port"] for call in calls] == [8443]
 
@@ -454,7 +455,7 @@ async function scenario(replies) {
   Object.assign(globalThis, {
     location: { href: "https://kit.local:8710/setup#settings/network", origin: "https://kit.local:8710", replace: (url) => navigate.push(url) },
     h: (tag, attrs) => ({ tag, ...attrs }),
-    SW: { t: (key) => key },
+    SW: { t: (key, vars) => key === "port_unverified_link" ? process.argv[1].replace("{address}", vars.address) : key },
     say: (box, value, state) => results.push({ value, state }),
     followApply() {},
     setTimeout: (fn) => timers.push(fn),
@@ -472,7 +473,7 @@ async function scenario(replies) {
   failed: await scenario([started, failed]),
 })))();
 """
-    run = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+    run = subprocess.run([node, "-e", script, T("port_unverified_link")], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     out = json.loads(run.stdout)
     target = "https://kit.local:8443/setup#settings/network"
@@ -483,6 +484,8 @@ async function scenario(replies) {
         link, = [item for item in out[key]["results"][-1]["value"] if isinstance(item, dict) and item.get("href")]
         assert link["tag"] == "a" and link["href"] == target
         assert "unverified" in link["textContent"].lower()
+        assert link["textContent"] == T("port_unverified_link", address=target)
+        assert target in link["textContent"] and link["rel"] == "noreferrer noopener"
     assert out["recovered"]["navigate"] == [target]
     assert out["failed"]["navigate"] == [] and out["failed"]["results"][-1] == {"value": "job_failed", "state": False}
     specific = "job?job_id=" + "a" * 32

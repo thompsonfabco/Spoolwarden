@@ -4142,6 +4142,7 @@
   "port_dialog_field": "Port",
   "port_dialog_body": "Kopple deine Telefone und den Slicer Sync-PC erneut. Eine Wiegestation auf einem anderen Rechner muss neu gekoppelt werden. Für diesen Hub eingerichtete Tag-Lesegeräte müssen neu eingerichtet werden.",
   "port_moving": "Hub wird auf Port {port} umgestellt…",
+  "port_unverified_link": "Hub-Seite öffnen (Adresse nicht überprüft) {address}",
   "port_done": "Der Hub läuft auf Port {port}: {address}",
   "port_show": "Hub-Port: {port}",
   "port_show_address": "Adresse: {address}",

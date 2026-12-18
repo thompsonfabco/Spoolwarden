@@ -21,10 +21,8 @@ function waitNewPort(newPort, box, jobId) {
     // Keep the link focused while the old listener is unreachable.
     if (warning === key) return;
     warning = key;
-    const language = globalThis.document?.documentElement?.lang || "en";
-    const label = /^en(?:-|$)/i.test(language) ? "Unverified" : SW.t("prod_unconfirmed");
     const link = h("a", { href: next.href, rel: "noreferrer noopener",
-      textContent: `${SW.t("common_open_hub_page")} (${label}) ${next.href}` });
+      textContent: SW.t("port_unverified_link", { address: next.href }) });
     say(box, [SW.t(key), " ", link], "warn");
   };
   if (typeof jobId !== "string" || !/^[a-f0-9]{32}$/.test(jobId)) {

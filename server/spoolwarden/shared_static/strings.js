@@ -3792,6 +3792,7 @@ window.SW_TEXT = Object.freeze({
   "port_dialog_field": "Port",
   "port_dialog_body": "Pair your phones and the Slicer Sync PC again. A Weigh Station on another machine must be paired again. Tag Readers set up for this Hub must be set up again.",
   "port_moving": "Moving the Hub to port {port}…",
+  "port_unverified_link": "Open the Hub page (Unverified) {address}",
   "port_done": "The Hub is on port {port}: {address}",
   "port_show": "Hub port: {port}",
   "port_show_address": "Address: {address}",

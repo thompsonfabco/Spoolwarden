@@ -5204,6 +5204,8 @@
     <string name="port_dialog_body">Pair your phones and the Slicer Sync PC again. A Weigh Station on another machine must be paired again. Tag Readers set up for this Hub must be set up again.</string>
     <!-- 1=port -->
     <string name="port_moving">Moving the Hub to port %1$s…</string>
+    <!-- 1=address -->
+    <string name="port_unverified_link">Open the Hub page (Unverified) %1$s</string>
     <!-- 1=port 2=address -->
     <string name="port_done">The Hub is on port %1$s: %2$s</string>
     <!-- 1=port -->
