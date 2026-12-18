@@ -281,7 +281,15 @@ def apply(pid, model, actor, data, evidence=None, now=None):
             unit = data.get("unit")
             if unit not in ("hours", "grams"):
                 raise ValueError("Choose hours or grams.")
-            update_meter(state, unit, _number(data.get("reading"), 10**12), _text(data.get("source"), 100), now)
+            sample = _number(data.get("reading"), 10**12)
+            source = _text(data.get("source"), 100)
+            if not update_meter(state, unit, sample, source, now):
+                # A new request may acknowledge the exact current sample. After a reset
+                # the raw instrument reading can differ from the lifetime total.
+                current = state["meters"][unit]
+                if (current["at"] != now or current["source"] != source
+                        or _number(current["reading"], 10**12) != sample):
+                    raise ValueError("The meter has a newer or conflicting reading.")
         elif action == "downtime":
             start, end = _number(data.get("start"), now), _number(data.get("end"), now)
             if end <= start or data.get("reason") not in DOWNTIME:

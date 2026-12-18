@@ -327,3 +327,64 @@ def test_independent_refresh_at_capacity(owner, usage_rows, full, caplog):
         assert len(_history(after, other)) == 2
         assert _history(after, other)[-1].total == after["meters"][other]["total"]
     assert any(record.name == care.__name__ and full in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.parametrize("unit", ["hours", "grams"])
+@pytest.mark.parametrize("offset, reading, source", [
+    (-0.25, 20, "A"),
+    (-0.25, 0, "A"),
+    (0, 25, "A"),  # Lifetime total matches, but the instrument reset to zero.
+    (0, 0, "B"),
+])
+def test_conflicting_manual_sample_has_no_receipt(owner, unit, offset, reading, source):
+    schedule(unit)
+    meter(3, SERVICE - 1, 25, unit=unit)
+    meter(4, SERVICE, 0, unit=unit)
+    before = owner.read_bytes()
+    with pytest.raises(ValueError):
+        meter(5, SERVICE + offset, reading, source, unit)
+    assert owner.read_bytes() == before
+    assert str(UUID(int=5)) not in json.loads(before)["receipts"]
+    row, = put(2, ENTRY, "complete", schedule=S, serviced_at=SERVICE + offset)["completions"]
+    assert (row["baseline"], row["meter_source"]) == ((None, None) if offset else (25, "A"))
+
+
+@pytest.mark.parametrize("unit", ["hours", "grams"])
+def test_exact_manual_duplicate_only_adds_receipt(owner, unit):
+    schedule(unit)
+    meter(3, SERVICE - 1, 25, unit=unit)
+    original = meter(4, SERVICE, 0, unit=unit)
+    before = json.loads(owner.read_bytes())
+    assert meter(5, SERVICE, 0, unit=unit) == original
+    after = json.loads(owner.read_bytes())
+    receipt = after["receipts"].pop(str(UUID(int=5)))
+    assert receipt[:2] == ["meter", "owner"]
+    assert after == before
+
+    meter(6, SERVICE + 1, 0, unit=unit)
+    current = meter(7, SERVICE + 2, 3, unit=unit)
+    saved = owner.read_bytes()
+    rows = _history(json.loads(saved), unit)
+    assert [(row.at, row.total) for row in rows] == [
+        (SERVICE - 1, 25), (SERVICE, 25), (SERVICE + 1, 25), (SERVICE + 2, 28)]
+    for key in (4, 5):
+        assert meter(key, ENTRY, 0, unit=unit) == current
+        with pytest.raises(ValueError, match="already in use"):
+            put(key, ENTRY, "meter", actor="other", unit=unit, reading=0, source="A")
+        with pytest.raises(ValueError, match="already in use"):
+            meter(key, ENTRY, 3, unit=unit)
+        with pytest.raises(ValueError, match="already in use"):
+            put(key, ENTRY, "complete", schedule=S)
+    assert owner.read_bytes() == saved
+
+
+def test_manual_duplicate_requires_valid_stored_reading(owner):
+    schedule()
+    meter(3, SERVICE, 0)
+    data = json.loads(owner.read_bytes())
+    data["meters"]["hours"]["reading"] = False  # Compares equal to zero in Python.
+    storage.write(owner, data)
+    before = owner.read_bytes()
+    with pytest.raises(ValueError):
+        meter(4, SERVICE, 0)
+    assert owner.read_bytes() == before
