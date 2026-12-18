@@ -890,7 +890,7 @@ def _wrapper_run(tmp_path, *args) -> str:
     import subprocess
     stubs = tmp_path / "stubs"
     stubs.mkdir()
-    for name, body in (("id", 'echo 0'), ("runuser", 'shift 3; echo "as-user $*"'),
+    for name, body in (("id", 'echo 0'), ("getent", "exit 2"), ("runuser", 'shift 3; echo "as-user $*"'),
                        ("prog", 'echo "as-root $*"')):
         f = stubs / name
         f.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8", newline="\n")
@@ -1038,7 +1038,8 @@ def _wrapper_status(tmp_path, *, uid="0", folder=True, prog='echo "paired 192.0.
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     prog_body = f'echo "as-caller $*" >> log\nif [ "$1" = station ]; then {prog}; fi'
-    for name, body in (("id", f"echo {uid}"), ("runuser", 'shift 3; echo "as-user $*" >> log'), ("prog", prog_body)):
+    for name, body in (("id", f"echo {uid}"), ("getent", "exit 2"),
+                       ("runuser", 'shift 3; echo "as-user $*" >> log'), ("prog", prog_body)):
         f = stubs / name
         f.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8", newline="\n")
         f.chmod(0o755)
