@@ -29,7 +29,7 @@ from spoolwarden.station import state as st
 
 
 @pytest.fixture
-def fk_env(tmp_path, monkeypatch):
+def reader_env(tmp_path, monkeypatch):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
@@ -256,8 +256,8 @@ def test_station_http_ota_routes_proof_and_guard(tmp_path, reset_ota, monkeypatc
 
 # ---------- 3. reader_config.py & web/reader.py ----------
 
-def test_reader_config_crud_commands_and_xml_persistence(fk_env):
-    p = fk_env / "state" / "reader-config.xml"
+def test_reader_config_crud_commands_and_xml_persistence(reader_env):
+    p = reader_env / "state" / "reader-config.xml"
     assert len(reader_config.specs()) == 11
     eff = reader_config.effective("r1", path=p)
     assert eff["buzzer_enabled"] is True and eff["dim_after_s"] == 120 and eff["default_printer"] == ""
@@ -287,7 +287,7 @@ def test_reader_config_crud_commands_and_xml_persistence(fk_env):
         reader_config.queue_command("r1", "wipe", path=p)
 
 
-def test_web_reader_config_ack_and_build_tracking(fk_env, monkeypatch):
+def test_web_reader_config_ack_and_build_tracking(reader_env, monkeypatch):
     tid, tok = reader_tokens.TokenStore().issue("bench")
     seen_buf = reader_tokens.SeenBuffer(lambda: 1_800_000_000.0)
     kit_calls = []
@@ -343,7 +343,7 @@ class _FakePage:
         return endpoint
 
 
-def test_device_tab_readers_merge_detail_settings_ota_and_restart(fk_env, monkeypatch):
+def test_device_tab_readers_merge_detail_settings_ota_and_restart(reader_env, monkeypatch):
     tid, _ = reader_tokens.TokenStore().issue("bench")
     reader_tokens.record_seen([{"id": tid, "build": 77, "seen_at": "2026-11-25T10:00:00+00:00"}])
     merged = device_tab._readers()

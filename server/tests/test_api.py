@@ -369,12 +369,13 @@ def test_apk(sm, tmp_path):
     r = c.get("/app.apk")
     assert r.status_code == 404 and r.json()["error"] == "not_found"
     (tmp_path / "opt" / "app").mkdir()
-    (tmp_path / "opt" / "app" / "filament-kit.apk").write_bytes(b"PK apk")
+    installed_apk = tmp_path / "opt" / "app" / "filament-kit.apk"
+    installed_apk.write_bytes(b"PK apk")
     r = c.get("/app.apk")
     assert r.status_code == 200 and r.content == b"PK apk"
     assert r.headers["content-type"] == "application/vnd.android.package-archive"
     assert r.headers["content-disposition"] == 'attachment; filename="spoolwarden.apk"'
-    assert (tmp_path / "opt" / "app" / "filament-kit.apk").read_bytes() == b"PK apk"
+    assert installed_apk.read_bytes() == b"PK apk"
 
 
 def test_unknown_route_json_404(sm):

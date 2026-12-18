@@ -10,10 +10,10 @@ from spoolwarden import cli, local_intake_install, reader_api, reader_config, re
 from spoolwarden.cli import reader_usb
 from spoolwarden.setup_console import device_tab
 from test_reader_flash import BUILD, _answers, _args, _run
-from test_remote_ota_config import _FakePage, fk_env  # noqa: F401
+from test_remote_ota_config import _FakePage, reader_env  # noqa: F401
 
 
-def test_unrelated_hub_refresh_preserves_reader_buzzer_polarity(fk_env, monkeypatch):
+def test_unrelated_hub_refresh_preserves_reader_buzzer_polarity(reader_env, monkeypatch):
     tid, token = reader_tokens.TokenStore().issue("bench")
     reader = reader_api.Reader(SimpleNamespace(kit_bridge=lambda: None), None,
                                queue=reader_api.LoadQueue(start_thread=False))
@@ -36,8 +36,8 @@ def test_unrelated_hub_refresh_preserves_reader_buzzer_polarity(fk_env, monkeypa
 
 
 @pytest.mark.parametrize("wifi,server", [("fail", "-"), ("ok", "fail"), ("ok", "-")])
-def test_reader_setup_respects_terminal_wifi_failure_and_hub_retry_budget(fk_env, monkeypatch, wifi, server):
-    monkeypatch.setattr(reader_flash, "bundled_image", lambda: (fk_env / "reader.bin", BUILD))
+def test_reader_setup_respects_terminal_wifi_failure_and_hub_retry_budget(reader_env, monkeypatch, wifi, server):
+    monkeypatch.setattr(reader_flash, "bundled_image", lambda: (reader_env / "reader.bin", BUILD))
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(reader_setup, "find_readers", lambda: [reader_setup.Reader("/dev/ttyACM0", None, "USB JTAG")])
     monkeypatch.setattr(reader_usb, "_answers_as_panel", lambda port: False)
@@ -78,11 +78,11 @@ def test_reader_setup_respects_terminal_wifi_failure_and_hub_retry_budget(fk_env
 
 
 @pytest.mark.parametrize("manifest_only", [False, True])
-def test_no_reader_update_without_deliverable_firmware(fk_env, monkeypatch, manifest_only):
+def test_no_reader_update_without_deliverable_firmware(reader_env, monkeypatch, manifest_only):
     tid, _ = reader_tokens.TokenStore().issue("bench")
     reader_tokens.record_seen([{"id": tid, "build": 77, "seen_at": "2026-11-25T10:00:00+00:00"}])
     if manifest_only:
-        folder = fk_env / "state" / "reader-fw"
+        folder = reader_env / "state" / "reader-fw"
         folder.mkdir()
         (folder / "manifest.json").write_text('{"build":80}', encoding="utf-8")
     monkeypatch.setattr(device_tab, "_pairings", lambda: [])
@@ -104,7 +104,7 @@ def test_no_reader_update_without_deliverable_firmware(fk_env, monkeypatch, mani
     '<!DOCTYPE c [<!ENTITY note "x">]><c token="&note;&note;"/>',
 ])
 def test_reader_config_rejects_entity_declaration_without_replacing_token(tmp_path, monkeypatch, document):
-    monkeypatch.setenv("FK_LOCAL_INTAKE_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("SPOOLWARDEN_LOCAL_INTAKE_STATE_DIR", str(tmp_path))
     saved = []
     monkeypatch.setattr(local_intake_install.local_reader, "write_token", saved.append)
     path = tmp_path / "service_config.xml"
