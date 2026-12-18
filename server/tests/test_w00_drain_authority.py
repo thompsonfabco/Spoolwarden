@@ -7,14 +7,25 @@ import pytest
 from fakes.hub_settings import NATIVE
 from spoolwarden import config, modules
 from spoolwarden.enterprise import store
+from spoolwarden.enterprise.auth import helper_client
 from spoolwarden.enterprise.store import handles
-from spoolwarden.enterprise.store.errors import StoreUnavailable
+from spoolwarden.enterprise.store.errors import PermissionDenied, StoreUnavailable
 from spoolwarden.helper import ops_system, tx
+from spoolwarden.plugins.print_management import service
 from test_print_management_feature import _cfg
 
 
 def _persisted():
     return (config._file().read_bytes(), config._xml_file().read_bytes(), config.print_management_activation())
+
+
+def test_nonroot_cannot_select_helper_for_drain(monkeypatch):
+    monkeypatch.setattr(helper_client, "root_process", lambda: False)
+    monkeypatch.setattr(store, "get", lambda *a, **kw: pytest.fail("unexpected store access"))
+    off = {"modules": {"server": True, "enterprise": True}}
+    with pytest.raises(modules.ModuleError, match="cannot verify") as caught:
+        service.validate_transition(_cfg(draining=True), off, from_helper=True)
+    assert isinstance(caught.value.__cause__, PermissionDenied)
 
 
 @pytest.mark.parametrize("caller", ["module", "mode", "service"])
@@ -42,13 +53,15 @@ def test_drain_save_authority(pg_store, pg_role_conn, tmp_path, monkeypatch, cal
     config.save(dict(_cfg(draining=phase != "missing"), **NATIVE))
     before = _persisted()
     assert before[2] is not None
-    assert tx._store() is store.get("helper")
+    if caller != "service":
+        monkeypatch.setattr(helper_client, "root_process", lambda: True)
+        assert tx._store() is store.get("helper")
     selected, roles = [], []
     verify = handles.ReadHandle.production_drain_clear
     open_read = handles.ReadHandle._open_read_tx
 
     def check(self):
-        selected.append(next(key for key in ("helper", "service") if self is store.get(key).read))
+        selected.append(next(key for key in ("service", "helper") if self is store.get(key).read))
         if phase == "unavailable":
             raise StoreUnavailable("verification unavailable")
         return verify(self)
