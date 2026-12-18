@@ -454,3 +454,79 @@ def test_automatic_raw_is_not_limited_by_manual_input_range(owner, usage_rows):
     _watcher(10**12 + 2)
     care.refresh(P, ENTRY)
     assert care.view(P, now=ENTRY)["meters"]["hours"]["total"] == 10**12 + 2
+
+
+@pytest.mark.parametrize(
+    "reset, additions",
+    [
+        pytest.param(0, (1,), id="reset-zero"),
+        pytest.param(2, (1, 3), id="reset-nonzero-two-ids"),
+        pytest.param(0, (0,), id="unseen-zero"),
+    ],
+)
+def test_usage_increment_after_manual_reset(owner, usage_rows, reset, additions):
+    schedule("grams")
+    meter(2, SERVICE, 20, "usage", "grams")
+    meter(3, SERVICE + 1, reset, "usage", "grams")
+    before = json.loads(owner.read_bytes())
+    raw, total = reset, 20 + reset
+    assert before["meters"]["grams"] == {
+        "at": SERVICE + 1, "source": "usage", "reading": raw, "total": total}
+    assert before["schedules"][S]["baseline"] == 20
+    history = [(SERVICE, 20, "usage"), (SERVICE + 1, total, "usage")]
+    assert [(r.at, r.total, r.source) for r in _history(before, "grams")] == history
+    assert not before.get("usage_ids")
+
+    # Keep an independent manual meter unchanged and exclude unrelated rows.
+    meter(4, SERVICE + 2, 7, "counter-A", "hours")
+    peer = json.loads(owner.read_bytes())
+    _watcher(8)
+    usage_rows.extend([
+        ("other", "fixture", {"id": "foreign", "grams": 8, "ended": SERVICE}),
+        (P, "fixture", {"id": "private", "grams": 8, "ended": SERVICE, "private": True}),
+        (P, "fixture", {"id": "undone", "grams": 8, "ended": SERVICE, "undone": True}),
+    ])
+    consumed = {}
+    for index, increment in enumerate(additions):
+        stamp = SERVICE + 3 + index * 3
+        now = stamp + 1
+        key = f"line-{index}"
+        usage_rows.extend([_usage(key, increment, stamp), _usage(key, increment, stamp)])
+        consumed[key] = stamp
+        raw += increment
+        total += increment
+        history.append((now, total, "usage"))
+
+        care.refresh(P, now)
+        saved = owner.read_bytes()
+        state = json.loads(saved)
+        reopened = care.view(P, now)
+        care.refresh(P, now + 1)
+        assert owner.read_bytes() == saved
+        assert state["usage_ids"] == consumed
+        assert state["receipts"] == peer["receipts"]
+        assert state["meters"]["hours"] == peer["meters"]["hours"]
+        assert state["meter_history"]["hours"] == peer["meter_history"]["hours"]
+        assert reopened["meters"] == state["meters"]
+        row = task(reopened)
+        assert (row["baseline"], row["remaining"], row["due"]) == (20, 30 - total, False)
+        assert state["meters"]["grams"] == {
+            "at": now, "source": "usage", "reading": raw, "total": total}
+        assert [(r.at, r.total, r.source) for r in _history(state, "grams")] == history
+
+
+def test_usage_after_reset_refused_observation_leaves_id_eligible(owner, usage_rows):
+    schedule("grams")
+    meter(2, SERVICE, 20, "usage", "grams")
+    meter(3, SERVICE + 1, 0, "usage", "grams")
+    usage_rows.append(_usage("pending", 1, SERVICE + 1))
+    saved = owner.read_bytes()
+    care.refresh(P, SERVICE + 1)  # Same instant as the accepted reset.
+    assert owner.read_bytes() == saved
+    assert not json.loads(saved).get("usage_ids")
+    care.refresh(P, SERVICE + 2)
+    state = json.loads(owner.read_bytes())
+    assert state["usage_ids"] == {"pending": SERVICE + 1}
+    assert state["meters"]["grams"] == {
+        "at": SERVICE + 2, "source": "usage", "reading": 1, "total": 21}
+    assert task(care.view(P, SERVICE + 2))["remaining"] == 9

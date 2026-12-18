@@ -99,7 +99,7 @@ def _initialize_schedules(state, unit, total):
             task["baseline"] = total
 
 
-def update_meter(state, unit, sample, source, at):
+def update_meter(state, unit, sample, source, at, *, incremental=False):
     """Stage one accepted lifetime observation together with its instrument state."""
     history, current = _evidence(state, unit)
     if current and current.at >= at:
@@ -110,7 +110,11 @@ def update_meter(state, unit, sample, source, at):
         # Stored observations can exceed the manual entry limit.
         previous = _number(state["meters"][unit]["reading"], float_info.max)
         total = current.total
-        if current.source == source:
+        if incremental:
+            # Usage rows are deltas. A reset can leave the raw meter below lifetime.
+            total += sample
+            sample = _number(previous + sample, float_info.max)
+        elif current.source == source:
             total += sample if sample < previous else sample - previous
     reading = baseline.LifetimeReading(state["printer"], unit, at, total, source)
     updated = baseline.append_reading(history, reading)
@@ -121,9 +125,9 @@ def update_meter(state, unit, sample, source, at):
     return True
 
 
-def _observe(state, unit, sample, source, now):
+def _observe(state, unit, sample, source, now, *, incremental=False):
     try:
-        return update_meter(state, unit, sample, source, now)
+        return update_meter(state, unit, sample, source, now, incremental=incremental)
     except ValueError as exc:
         # A refused history must not consume usage IDs or starve the other meter.
         logging.getLogger(__name__).warning("Printer care %s observation refused: %s", unit, exc)
@@ -151,7 +155,7 @@ def refresh(pid, now):
             previous = state.get("usage_ids", {})
             known = {k: v for k, v in previous.items() if v >= expires}
             added = False
-            total = state["meters"].get("grams", {}).get("total", 0)
+            increment = 0
             for printer, _, row in analytics._collect_entries(90, pid, source_ids=True):
                 stamp = operating_report._time(row)
                 grams = operating_report._stored_grams(row.get("grams"))
@@ -160,11 +164,11 @@ def refresh(pid, now):
                 if stamp is None or not expires <= stamp <= now or grams is None or row["id"] in known:
                     continue
                 known[row["id"]] = stamp
-                total += grams
+                increment += grams
                 added = True
             # A new zero-gram transaction is evidence. Expiration alone never samples the meter.
             if added:
-                if _observe(state, "grams", total, "usage", now):
+                if _observe(state, "grams", increment, "usage", now, incremental=True):
                     state["usage_ids"] = known
                     changed = True
             elif len(known) != len(previous):
