@@ -251,3 +251,118 @@ def test_serialization_full_history_preserves_prior_evidence():
     with pytest.raises(ValueError):
         restore_history("P", "hours", data)
     assert rows[0] == reading(0, 0)
+
+
+def cycle(offset, total, source="A"):
+    return replace(reading(offset, total, source), unit="cycles")
+
+
+def cycle_service(request_facts, rows, *, offset=0, current=None, previous=None):
+    from spoolwarden.printer_care_baseline import resolve_baseline
+
+    service = replace(request_facts, unit="cycles", serviced_at=SERVICE + offset * HOUR)
+    return resolve_baseline(service, rows, scheduled_at=SERVICE - 20 * HOUR, recorded_at=ENTRY,
+                            current=current, previous=previous)
+
+
+@pytest.mark.parametrize("offset,total,source", [
+    (-2, 100, "A"), (-1, 103, "A"), (0, 103, "A"), (1, 105, "A"), (2, 105, "B"), (3, 107, "B"),
+])
+def test_cycle_lifetime_after_reset_and_replacement(request_facts, offset, total, source):
+    from spoolwarden.printer_care_baseline import history_record, restore_history
+
+    # Accepted lifetime totals. Raw A resets to 2 and B starts at 900.
+    rows = (cycle(-2, 100), cycle(-1, 103), cycle(0, 103),
+            cycle(1, 105), cycle(2, 105, "B"), cycle(3, 107, "B"))
+    saved = history_record("P", "cycles", reversed(rows))
+    restored = restore_history("P", "cycles", saved)
+    assert restored == rows
+    result = cycle_service(request_facts, restored, offset=offset, current=rows[-1])
+    assert (result.baseline, result.meter_source) == (total, source)
+    assert type(result.baseline) is int
+
+
+@pytest.mark.parametrize("value", [0, 2**53 + 1, 2**53 + 2])
+def test_cycle_exact_integer_round_trip(request_facts, value):
+    import json
+    from spoolwarden.printer_care_baseline import history_record, restore_history
+
+    row = cycle(0, value)
+    payload = json.loads(json.dumps(history_record("P", "cycles", [row, row])))
+    restored = restore_history("P", "cycles", payload)
+    assert restored == (row,) and type(restored[0].total) is int
+    result = cycle_service(request_facts, restored)
+    assert type(result.baseline) is int and result.baseline == value
+
+
+@pytest.mark.parametrize("bad", [True, False, 1.0, 0.5, "1", -1, None, float("inf"), float("nan")])
+def test_cycle_invalid_even_on_duplicate(request_facts, bad):
+    from spoolwarden.printer_care_baseline import append_reading, history_record, restore_history
+
+    first = cycle(0, 1)
+    invalid = cycle(0, bad)
+    assert cycle_service(request_facts, [first, invalid]).baseline is None
+    with pytest.raises(ValueError):
+        append_reading([first], invalid)
+    with pytest.raises(ValueError):
+        history_record("P", "cycles", [invalid])
+    saved = history_record("P", "cycles", [first])
+    saved["readings"].append({"at": SERVICE, "total": bad, "source": "A"})
+    with pytest.raises(ValueError):
+        restore_history("P", "cycles", saved)
+
+
+@pytest.mark.parametrize("conflict", [
+    cycle(0, 2**53), cycle(0, 2**53 + 1, "B"), cycle(1, 2**53), cycle(-1, 2**53 + 2),
+    cycle(1, 2**53 + 2, " A"), reading(0, 2**53 + 1), replace(cycle(0, 2**53 + 1), printer="Q"),
+])
+def test_cycle_conflicting_evidence(request_facts, conflict):
+    first = cycle(0, 2**53 + 1)
+    for rows in ([first, conflict], [conflict, first]):
+        result = cycle_service(request_facts, rows)
+        assert result.baseline is result.meter_source is None
+
+
+def test_cycle_current_only_for_immediate_service(request_facts):
+    current = cycle(4, 107, "B")
+    rows = [cycle(-1, 103), cycle(1, 105), current]
+    result = cycle_service(request_facts, rows, offset=5, current=current)
+    assert (result.baseline, result.meter_source) == (107, "B")
+    assert cycle_service(request_facts, [], offset=5, current=cycle(4, 0)).baseline == 0
+    assert cycle_service(request_facts, rows, offset=5).baseline is None
+    missed = cycle_service(request_facts, rows, current=current)
+    assert missed.baseline is missed.meter_source is None
+    assert cycle_service(request_facts, [cycle(0, 103)], previous=missed) is missed
+    assert cycle_service(request_facts, [], offset=5, previous=result) is result
+    with pytest.raises(ValueError):
+        cycle_service(replace(request_facts, actor="other"), [], previous=missed)
+
+
+@pytest.mark.parametrize("current", [
+    cycle(6, 110), cycle(4, 105.0), cycle(4, True), cycle(4, 104), cycle(2, 105),
+    cycle(3, 105, "B"), cycle(4, 105, ""), reading(4, 105), replace(cycle(4, 105), printer="Q"),
+])
+def test_cycle_invalid_current(request_facts, current):
+    result = cycle_service(request_facts, [cycle(3, 105)], offset=5, current=current)
+    assert result.baseline is result.meter_source is None
+
+
+def test_cycle_capacity(request_facts):
+    from spoolwarden.printer_care_baseline import append_reading, history_record, restore_history
+
+    rows = tuple(replace(cycle(0, i), at=SERVICE + i) for i in range(1024))
+    assert restore_history("P", "cycles", history_record("P", "cycles", rows)) == rows
+    assert append_reading(rows, rows[-1]) == rows
+    assert cycle_service(request_facts, rows).baseline == 0
+    assert cycle_service(request_facts, (*rows, rows[-1])).baseline is None
+    with pytest.raises(ValueError):
+        append_reading(rows, cycle(4, 1024))
+
+
+def test_cycle_previous_backdate_stays_historical(request_facts):
+    current = cycle(4, 107, "B")
+    assert cycle_service(request_facts, [], offset=4, current=current).baseline is None
+    assert cycle_service(request_facts, [cycle(0, 103)], current=current).baseline == 103
+    assert cycle_service(request_facts, [cycle(0, 103)], current=cycle(4, 102)).baseline is None
+    first = cycle_service(request_facts, [cycle(0, 103)], current=current)
+    assert cycle_service(request_facts, [], current=cycle(6, 108), previous=first) is first
