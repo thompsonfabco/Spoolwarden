@@ -112,3 +112,58 @@ def test_replay_binds_the_original_request(request_facts, change):
         resolve(replace(request_facts, **change), [], previous=first)
     with pytest.raises(FrozenInstanceError):
         first.baseline = 31
+
+
+@pytest.mark.parametrize("count", [1023, 1024, 1025])
+def test_history_bounds_include_repeated_records(request_facts, count):
+    sample = reading(0, 20)
+    result = resolve(request_facts, (sample for _ in range(count)))
+    expected = (20, "A") if count <= 1024 else (None, None)
+    assert (result.baseline, result.meter_source) == expected
+
+
+def test_history_overflow_never_accepts_a_prefix(request_facts):
+    def samples():
+        for second in range(1025):
+            yield replace(reading(0, 20), at=SERVICE + second)
+        pytest.fail("The resolver read past the first excess observation.")
+
+    result = resolve(request_facts, samples())
+    assert result.baseline is result.meter_source is None
+
+
+@pytest.mark.parametrize("source", [" A", "A ", "A\nB", "A\x00B", "A" * 101])
+def test_history_rejects_ambiguous_provenance(request_facts, source):
+    result = resolve(request_facts, [reading(0, 20, source)])
+    assert result.baseline is result.meter_source is None
+
+
+@pytest.mark.parametrize("replacement", ["source", "total", "printer", "unit"])
+def test_history_conflict_away_from_service(request_facts, replacement):
+    after = reading(2, 22)
+    changes = {"source": "B", "total": 21, "printer": "Q", "unit": "grams"}
+    other = replace(after, **{replacement: changes[replacement]})
+    rows = (reading(0, 20), after, other)
+    for order in (rows, reversed(rows)):
+        result = resolve(request_facts, order)
+        assert result.baseline is result.meter_source is None
+
+
+def test_history_unordered_exact_lookup_and_replay(request_facts):
+    sample = reading(0, 20, "Mètre " + "A" * 94)
+    rows = (reading(5, 25, "B"), sample, reading(-1, 19), sample, reading(1, 20, "B"))
+    first = resolve(request_facts, rows)
+    assert (first.baseline, first.meter_source) == (20, sample.source)
+    assert resolve(request_facts, reversed(rows)) == first
+    assert resolve(request_facts, iter(rows), previous=first) is first
+
+
+def test_history_unknown_replay_skips_new_evidence(request_facts):
+    first = resolve(request_facts, [reading(5, 25)])
+
+    def unavailable():
+        pytest.fail("Replay must not consult a replacement history.")
+        yield
+
+    assert resolve(request_facts, unavailable(), previous=first) is first
+    assert first.baseline is first.meter_source is None

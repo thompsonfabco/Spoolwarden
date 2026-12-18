@@ -11,6 +11,10 @@ from sys import float_info
 from uuid import UUID
 
 
+_MAX_HISTORY = 1024  # Bound work per resolution, including duplicate observations.
+_MAX_SOURCE = 100  # Match the Printer Care source label limit.
+
+
 @dataclass(frozen=True)
 class Service:
     """Identity of one verified completion request."""
@@ -53,13 +57,26 @@ def _label(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _valid_source(value: object) -> bool:
+    """Preserve exact instrument identities without trimming or aliasing."""
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= _MAX_SOURCE
+        and value.isprintable()
+        and value == value.strip()
+    )
+
+
 def _service_reading(service: Service, history: Iterable[LifetimeReading], recorded_at: float) -> LifetimeReading | None:
     """Require one unambiguous service observation within a consistent lifetime history."""
     by_time = {}
-    for row in history:
+    for count, row in enumerate(history, start=1):
+        if count > _MAX_HISTORY:
+            # An unseen record could contradict an otherwise exact match.
+            return None
         if not isinstance(row, LifetimeReading) or (row.printer, row.unit) != (service.printer, service.unit):
             return None
-        if not _valid_number(row.at) or row.at > recorded_at or not _valid_number(row.total) or not _label(row.source):
+        if not _valid_number(row.at) or row.at > recorded_at or not _valid_number(row.total) or not _valid_source(row.source):
             return None
         if by_time.setdefault(row.at, row) != row:
             return None
@@ -83,6 +100,8 @@ def resolve_baseline(
 ) -> Resolution:
     """Resolve a cumulative schedule using only the supplied printer and unit history.
 
+    Supply at most 1,024 accepted observations, including repeats. An oversized
+    history leaves the baseline unknown, even when the prefix contains a match.
     Supply the existing resolution for the request UUID on retries. Even a new
     observation at the service instant cannot amend an already recorded decision.
     """
