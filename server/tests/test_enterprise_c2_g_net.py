@@ -306,9 +306,11 @@ OUTSIDE = {
     "release.py": "the signed release download",
     "report.py": "this machine's name",
     "setup_console/voice_tab.py": "the Hub page's local checks",
+    "helper/_jobs.py": "pinned HTTPS readiness probe to 127.0.0.1 /setup without proxies or redirects",
     "helper/ops_certs.py": "the root helper's ACME/certificate checks",
     "helper/protocol.py": "the root helper's unix socket",
     "helper/server.py": "the root helper's unix socket",
+    "port_handoff.py": "temporary inbound job status on 0.0.0.0 at the old port with private socketpair control",
     "inventory_client.py": "the inventory service",      # the client moved here from spoolman.py
     "setup_page/proxy.py": "this machine",
     "station/__main__.py": "the Weigh Station",

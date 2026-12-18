@@ -1,5 +1,7 @@
 """X0390. Only this port job's verified destination can trigger navigation."""
 import json
+import os
+import shutil
 import subprocess
 
 import pytest
@@ -7,8 +9,30 @@ import pytest
 from spoolwarden import config, helper, port_handoff
 from spoolwarden.helper import _jobs
 from spoolwarden.setup_console import jobs
-from test_hub_page_audit import _missing, _node
 from test_setup_page import CODE, STATIC, env  # noqa: F401
+
+
+def _node() -> str | None:
+    node = shutil.which("node")
+    if not node:
+        return None
+    major = subprocess.run([node, "--version"], capture_output=True, text=True).stdout.strip().lstrip("v").split(".")[0]
+    return node if major.isdigit() and int(major) >= 22 else None
+
+
+def _missing(why: str):
+    if os.environ.get("AUT5_REQUIRED") == "1":
+        pytest.fail(f"AUT5_REQUIRED=1 but {why}")
+    pytest.skip(why)
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_missing_node_obeys_required_mode(monkeypatch, required):
+    monkeypatch.setenv("AUT5_REQUIRED", "1" if required else "0")
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert _node() is None
+    with pytest.raises(pytest.fail.Exception if required else pytest.skip.Exception, match="needs Node 22"):
+        _missing("port readiness needs Node 22")
 
 
 @pytest.fixture(autouse=True)
