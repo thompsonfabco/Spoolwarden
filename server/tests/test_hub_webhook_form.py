@@ -114,6 +114,39 @@ return {before, coded, stale: exposed(hooks), reads: calls("GET " + path).length
     assert result == {"before": 0, "coded": True, "stale": False, "reads": 3}
 
 
+@pytest.mark.parametrize("status", [403, 429])
+def test_saved_webhook_refresh_relocks_without_reposting(hub, tmp_path, status):
+    result = drive(hub, tmp_path, "webhook_refresh_lock", COMMON + """
+await unlockWithCode();
+const hooks = panel({enabled: false});
+document.body.append(hooks);
+hooks.open = true;
+const edit = await until(() => btnIn(hooks, T("common_edit")), "edit subscription");
+edit.click();
+btnIn(hooks, T("hook_save")).click();
+await until(() => hooks.textContent.includes("temporary-key"), "first signing key");
+const writes = () => calls("POST " + path).length;
+const before = writes();
+let locks = 0;
+document.addEventListener("sw:lock", e => { if (e.detail === "locked") locks++; });
+window.__fake["GET " + path] = () => ({status: __STATUS__, json: {field: "code", error: "Unlock required"}});
+btnIn(hooks, T("common_edit")).click();
+btnIn(hooks, T("hook_save")).click();
+await until(() => calls("GET " + path).length === 3 && !exposed(hooks), "clear refused refresh");
+const input = $("dialog[open] input[name=code]");
+const locked = SW.lock.state === "locked" && !hooks.open && !!input;
+if (locked) {
+  typeInto(input, "__CODE__");
+  btnIn(input.closest("dialog"), T("unlock_continue")).click();
+  await until(() => SW.lock.state === "unlocked" && !$("dialog[open]"), "unlock after save");
+}
+return {locked, locks, before, writes: writes() - before, reads: calls("GET " + path).length,
+        exposed: exposed(hooks), open: hooks.open};
+""".replace("__STATUS__", str(status)))
+    assert result == {"locked": True, "locks": 1, "before": 1, "writes": 1, "reads": 3,
+                      "exposed": False, "open": False}
+
+
 @pytest.mark.parametrize("method", ["POST", "GET"], ids=["save", "refresh"])
 def test_webhook_relock_discards_pending_response(hub, tmp_path, method):
     result = drive(hub, tmp_path, "webhook_relock", COMMON + """

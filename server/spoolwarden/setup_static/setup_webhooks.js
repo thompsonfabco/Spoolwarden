@@ -47,11 +47,13 @@ export function webhookControls() {
       let editing = null;
       const save = async payload => {
         if (!active(token)) return;
+        let response;
         try {
-          const response = await api("webhooks", { ...payload, code: theCode() });
-          if (!await load(token) || !active(token)) return;
-          result.textContent = response.signing_key ? t("hook_key", { key: response.signing_key }) : t("hook_disabled");
-        } catch (e) { refusal(e, token); }
+          response = await api("webhooks", { ...payload, code: theCode() });
+        } catch (e) { return refusal(e, token); }
+        // load handles its own refusal and may invalidate this token before throwing to the guard.
+        if (!await load(token) || !active(token)) return;
+        result.textContent = response.signing_key ? t("hook_key", { key: response.signing_key }) : t("hook_disabled");
       };
       body.replaceChildren(h("p", {}, t("hook_help")), h("ul", {}, ...data.rules.map(r => h("li", {},
         h("p", {}, r.url, " · ", r.kinds.join(", ")),
