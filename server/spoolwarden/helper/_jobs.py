@@ -451,7 +451,7 @@ def run_job(name: str, cmd: list[str] | None = None) -> int:
                 if ready:
                     fh.write(f"\n==> port ready {port_job} {port}")
                 else:
-                    fh.write("\nThe new Hub setup page could not be verified.")
+                    fh.write("\nThe new Hub address could not be verified.")
                 fh.write(f"\n{FINISHED} {code})\n")
                 fh.flush()
                 publish(ready)
