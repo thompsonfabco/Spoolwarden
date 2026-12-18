@@ -6,7 +6,13 @@ import { stCsvItem, stOpenCsvImport } from "./setup_storage_csv.js";
 
 const SW = globalThis.SW;
 
-export const loadStorage = () => api("settings/storage");
+export async function loadStorage() {
+  const form = document.getElementById("set-storage");
+  const fresh = await api("settings/storage");
+  // A newer save or import may have mounted a clean form while this quiet read was in flight.
+  if (form && form !== document.getElementById("set-storage")) throw new Error("Superseded storage read");
+  return fresh;
+}
 const previewStorage = (list) => api("settings/storage/preview", { locations: list });
 const ST_JOB_POLLS = 400;      // how often the rename job is asked about (600 ms apart, so about four minutes) before the page gives up waiting
 
@@ -16,7 +22,7 @@ async function saveStorage(list, baseline) {
   for (let polls = 0; polls < ST_JOB_POLLS; polls++) {
     await new Promise((done) => setTimeout(done, 600));
     const j = await api("settings/storage/job");
-    if (j.state === "done") return { ...(await loadStorage()), text: j.text || "" };
+    if (j.state === "done") return { ...(await api("settings/storage")), text: j.text || "" };
     if (j.state === "failed" || j.state === "none") throw new Error(j.error || j.text || SW.t("common_hub_no_answer"));
   }
   throw new Error(SW.t("storage_job_waited"));
@@ -120,12 +126,12 @@ function makeEditorChecks(form, cur, others) {
 
 export function storageGroup({ st }) {
   let rows = st.locations.slice().sort((a, b) => a.position - b.position).map((l) => ({ ...l, materials: (l.materials || []).slice(), _key: l.id }));
-  let baseline = JSON.stringify(stPayload(rows));
+  const baseline = JSON.stringify(stPayload(rows));
   const reload = SW.btn(SW.t("restart_reload"), { run: () => location.reload() });
   reload.hidden = true;
   let newKeys = 0, lastReply = null, panelData = st, previewing = 0, timer = 0;
   const items = new Map();
-  const input = h("input", { type: "hidden", name: "locations", value: JSON.stringify(stPayload(rows)) });
+  const input = h("input", { type: "hidden", name: "locations", value: baseline });
   Object.defineProperty(input, "labels", { value: [] });
   const panel = h("ul", { class: "storage__places" }), notices = h("div", { class: "storage__notices" });
   const table = h("div", { class: "coll coll--storage", role: "table", "aria-label": SW.t("settings_storage_locations") },
@@ -140,10 +146,7 @@ export function storageGroup({ st }) {
     { label: SW.t("csv_import_menu"), icon: "upload", action: "import-csv", run: () => needCode(() => stOpenCsvImport({
       kind: "locations", opener: barMore,
       onDone: async () => {
-        const fresh = await loadStorage();
-        rows = fresh.locations.slice().sort((a, b) => a.position - b.position).map((l) => ({ ...l, materials: (l.materials || []).slice(), _key: l.id }));
-        st = panelData = fresh; paint(); input.value = baseline = JSON.stringify(stPayload(rows));
-        reload.hidden = true;
+        adopt(await api("settings/storage"), baseline);
       },
     })) },
   ], { label: SW.t("common_actions_for", { name: SW.t("settings_storage_locations") }) });
@@ -288,6 +291,23 @@ export function storageGroup({ st }) {
     SW.openDetail(region, { opener });
     return { form, f };
   }
+  // The form snapshots its controls at construction. Mount the canonical rows and their
+  // Undo snapshot together, including IDs assigned to newly saved locations.
+  function adopt(fresh, expected) {
+    if (!el.isConnected) return;
+    if (input.value !== expected || el.querySelector(".storage__form")) {
+      // Keep the draft paired with its original baseline so a concurrent change still conflicts.
+      reload.hidden = false;
+      return;
+    }
+    clearTimeout(timer);
+    ++previewing;
+    const next = storageGroup({ st: fresh });
+    const focused = el.contains(document.activeElement);
+    el.replaceWith(next);
+    next.dispatchEvent(new CustomEvent("sw:dirty", { bubbles: true, detail: false }));
+    if (focused) next.querySelector(".group__title").focus({ preventScroll: true });
+  }
   const o = { send: null, done: () => [SW.t("settings_storage_saved"), lastReply && lastReply.text].filter(Boolean).join(" ") };
   o.send = async (_key, value) => {
     let reply;
@@ -307,9 +327,7 @@ export function storageGroup({ st }) {
       e.text = () => hubText(e.message);
       throw e;
     }
-    baseline = JSON.stringify(stPayload(reply.locations));
-    st = reply;
-    reload.hidden = true;
+    adopt(reply, value);
     lastReply = reply;
     return reply;
   };

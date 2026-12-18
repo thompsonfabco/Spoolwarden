@@ -598,19 +598,7 @@ def test_the_list_keeps_a_readable_width_with_the_add_or_edit_form_open(hub, tmp
             assert (w["list"] > 0) == (width >= 1776) and w["back"] == (width < 1776), (width, w, "the Settings list shows or hides wrongly")
 
 
-@pytest.mark.parametrize("width", [1280, 390])
-def test_container_clash_row_warn_and_import_csv_on_storage_and_spools(hub, tmp_path, width, monkeypatch):
-    st = storage.current()
-    st.locations.insert(1, Location("Rack", type=storage.CONTAINERS, count=2, prefix="Rack "))
-    st.locations.insert(2, Location("Rack 01", type=storage.BULK))
-    with monkeypatch.context() as m:
-        m.setattr(storage, "check", lambda *a, **k: None)
-        storage.save(st)
-    page = _drive_storage(hub, tmp_path, r"""
-SW.setLock("unlocked", { code: "__CODE__" });
-await sleep(300);
-const clashRow = rowEls().find((r) => text($(".storage__name", r)) === "Rack 01");
-out.clash = text($(".storage__clash", clashRow));
+IMPORT_ANNEX = r"""
 $(".storage__barmore").click();
 await until(() => $('[data-action="import-csv"]'), "storage csv menu");
 $('[data-action="import-csv"]').click();
@@ -624,6 +612,126 @@ await until(() => $("#csv-import-locations tbody tr") && !$("#csv-import-locatio
 out.locPreview = text($("#csv-import-locations tbody"));
 $("#csv-import-locations .btn--primary").click();
 await until(() => names().includes("Annex") && !$("#csv-import-locations"), "storage imported");
+"""
+
+
+CHECK_STORAGE_SAVE = r"""
+const read = globalThis.api;
+const path = "settings/storage";
+const annex = list => list.find(r => r.name === "Annex")?.id ?? null;
+const editLimit = async () => {
+  const f = await openEdit("Rack 1");
+  setField(f, "limit", "25");
+  await submit(f);
+  await until(() => !form(), "limit applied");
+};
+const save = () => $("#set-storage [type=submit]").click();
+const undoMove = async () => {
+  moveBtn("Rack 1", "down").click();
+  await until(() => names()[2] === "Rack 1", "move");
+  $('#set-storage [data-action="undo-changes"]').click();
+  await until(() => names()[1] === "Rack 1", "undo");
+  out.undo = names();
+};
+const checkSave = async () => {
+  globalThis.api = async (url, body) => {
+    if (url !== path || !body) return read(url, body);
+    out.sent = annex(body.locations);
+    out.base = annex(body.base_locations);
+    try { return await read(url, body); } finally { out.finished = true; }
+  };
+  save();
+  await until(() => out.finished, "second write");
+  const fresh = (await read(path)).locations;
+  out.fresh = annex(fresh);
+  out.limit = fresh.find(r => r.name === "Rack 1").limit;
+};
+await unlock();
+"""
+
+
+def _check_annex(page):
+    assert page["assigned"]
+    assert page["undo"] == START + ["Annex"], page
+    assert page["base"] == page["sent"] == page["fresh"] == page["assigned"], page
+    assert page["limit"] == 25
+
+
+def test_storage_import_undo_keeps_assigned_id(hub, tmp_path):
+    page = _drive_storage(hub, tmp_path, CHECK_STORAGE_SAVE + IMPORT_ANNEX + r"""
+out.assigned = annex((await read(path)).locations);
+await undoMove();
+await editLimit();
+await checkSave();
+""")
+    _check_annex(page)
+
+
+def test_storage_add_undo_keeps_assigned_id_during_quiet_reload(hub, tmp_path):
+    page = _drive_storage(hub, tmp_path, CHECK_STORAGE_SAVE + r"""
+const f = await openAdd();
+setField(f, "name", "Annex");
+await submit(f);
+await until(() => !form(), "new location");
+let release;
+globalThis.api = async (url, body) => {
+  const response = await read(url, body);
+  if (url === path && body) out.assigned = annex(response.locations);
+  if (url === path && !body && out.assigned) await new Promise(resolve => { release = resolve; });
+  return response;
+};
+save();
+await until(() => release, "quiet reload");
+await undoMove();
+await editLimit();
+release();
+await settled();
+out.dirty = dirty().form;
+await checkSave();
+""")
+    _check_annex(page)
+    assert page["dirty"] == "dirty"
+
+
+def test_storage_stale_baseline_shows_reload_and_keeps_edit(hub, tmp_path):
+    page = _drive_storage(hub, tmp_path, CHECK_STORAGE_SAVE + r"""
+await editLimit();
+const before = JSON.parse($("#set-storage").elements.locations.value);
+before.find(r => r.name === "Rack 1").limit = 20;
+const changed = structuredClone(before);
+changed.find(r => r.name === "Dry shelf").limit = 13;
+await read(path, { locations: changed, base_locations: before, code: "__CODE__" });
+globalThis.api = async (url, body) => {
+  try { return await read(url, body); }
+  catch (e) { if (url === path) out.status = e.status; throw e; }
+};
+save();
+await until(() => out.status && text($("#set-storage .group__foot .result__text")), "conflict");
+out.buttons = [...document.querySelectorAll("#set-storage button")].filter(shown).map(text);
+out.dirty = dirty().form;
+out.limit = cells("Rack 1").full;
+out.fresh = (await read(path)).locations.find(r => r.name === "Dry shelf").limit;
+""")
+    assert page["status"] == 409 and T("restart_reload") in page["buttons"]
+    assert page["dirty"] == "dirty" and page["limit"] == "18 of 25 spools"
+    assert page["fresh"] == 13
+
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_container_clash_row_warn_and_import_csv_on_storage_and_spools(hub, tmp_path, width, monkeypatch):
+    st = storage.current()
+    st.locations.insert(1, Location("Rack", type=storage.CONTAINERS, count=2, prefix="Rack "))
+    st.locations.insert(2, Location("Rack 01", type=storage.BULK))
+    with monkeypatch.context() as m:
+        m.setattr(storage, "check", lambda *a, **k: None)
+        storage.save(st)
+    page = _drive_storage(hub, tmp_path, r"""
+SW.setLock("unlocked", { code: "__CODE__" });
+await sleep(300);
+const clashRow = rowEls().find((r) => text($(".storage__name", r)) === "Rack 01");
+out.clash = text($(".storage__clash", clashRow));
+""" + IMPORT_ANNEX + r"""
 out.locAfter = names();
 """, width=width)
     assert page["clash"] == "Same name as a container in Rack."
