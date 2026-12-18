@@ -67,27 +67,79 @@ def _valid_source(value: object) -> bool:
     )
 
 
-def _service_reading(service: Service, history: Iterable[LifetimeReading], recorded_at: float) -> LifetimeReading | None:
-    """Require one unambiguous service observation within a consistent lifetime history."""
+def _validated_history(
+    printer: str, unit: str, history: Iterable[LifetimeReading], *, latest: float = float_info.max,
+) -> dict[float, LifetimeReading]:
+    """Validate every observation before deduplication, preserving exact source identities."""
+    if not _label(printer) or unit not in ("hours", "grams"):
+        raise ValueError("Invalid meter scope.")
     by_time = {}
     for count, row in enumerate(history, start=1):
         if count > _MAX_HISTORY:
-            # An unseen record could contradict an otherwise exact match.
-            return None
-        if not isinstance(row, LifetimeReading) or (row.printer, row.unit) != (service.printer, service.unit):
-            return None
-        if not _valid_number(row.at) or row.at > recorded_at or not _valid_number(row.total) or not _valid_source(row.source):
-            return None
+            raise ValueError("Too many lifetime observations.")
+        if not isinstance(row, LifetimeReading) or (row.printer, row.unit) != (printer, unit):
+            raise ValueError("Observation belongs to a different meter.")
+        if not _valid_number(row.at) or row.at > latest or not _valid_number(row.total) or not _valid_source(row.source):
+            raise ValueError("Invalid lifetime observation.")
         if by_time.setdefault(row.at, row) != row:
-            return None
+            raise ValueError("Conflicting lifetime observations.")
 
+    ordered = dict(sorted(by_time.items()))
     previous = None
-    for at in sorted(by_time):
-        row = by_time[at]
+    for row in ordered.values():
         if previous is not None and row.total < previous.total:
-            return None
+            raise ValueError("Lifetime totals cannot decrease.")
         previous = row
-    return by_time.get(service.serviced_at)
+    return ordered
+
+
+def history_record(printer: str, unit: str, history: Iterable[LifetimeReading]) -> dict:
+    """Return a detached JSON-compatible record for a single meter."""
+    rows = _validated_history(printer, unit, history)
+    return {
+        "version": 1,
+        "printer": printer,
+        "unit": unit,
+        "readings": [{"at": r.at, "total": r.total, "source": r.source} for r in rows.values()],
+    }
+
+
+def restore_history(printer: str, unit: str, record: object) -> tuple[LifetimeReading, ...]:
+    """Reject incomplete or foreign records rather than silently resetting history."""
+    if type(record) is not dict or record.keys() != {"version", "printer", "unit", "readings"}:
+        raise ValueError("Invalid history record.")
+    if type(record["version"]) is not int or record["version"] != 1:
+        raise ValueError("Unsupported history version.")
+    if (record["printer"], record["unit"]) != (printer, unit):
+        raise ValueError("History belongs to a different meter.")
+    rows = record["readings"]
+    if type(rows) is not list or len(rows) > _MAX_HISTORY:
+        raise ValueError("Invalid observation list.")
+    if any(type(row) is not dict or row.keys() != {"at", "total", "source"} for row in rows):
+        raise ValueError("Invalid observation fields.")
+    history = (LifetimeReading(printer, unit, **row) for row in rows)
+    return tuple(_validated_history(printer, unit, history).values())
+
+
+def append_reading(history: Iterable[LifetimeReading], reading: LifetimeReading) -> tuple[LifetimeReading, ...]:
+    """Accept late evidence in time order. Refuse overflow without evicting earlier evidence."""
+    if not isinstance(reading, LifetimeReading):
+        raise ValueError("Expected a lifetime observation.")
+    rows = _validated_history(reading.printer, reading.unit, history)
+    _validated_history(reading.printer, reading.unit, (reading,))
+    if rows.get(reading.at) == reading:
+        return tuple(rows.values())
+    combined = (*rows.values(), reading)
+    return tuple(_validated_history(reading.printer, reading.unit, combined).values())
+
+
+def _service_reading(service: Service, history: Iterable[LifetimeReading], recorded_at: float) -> LifetimeReading | None:
+    """An inconsistent or incomplete history cannot establish a service baseline."""
+    try:
+        rows = _validated_history(service.printer, service.unit, history, latest=recorded_at)
+    except ValueError:
+        return None
+    return rows.get(service.serviced_at)
 
 
 def resolve_baseline(

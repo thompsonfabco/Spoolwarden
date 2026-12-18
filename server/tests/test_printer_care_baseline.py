@@ -167,3 +167,87 @@ def test_history_unknown_replay_skips_new_evidence(request_facts):
 
     assert resolve(request_facts, unavailable(), previous=first) is first
     assert first.baseline is first.meter_source is None
+
+
+def test_serialization_round_trip_and_unresolved_replay(request_facts):
+    import json
+    from spoolwarden.printer_care_baseline import append_reading, history_record, restore_history
+
+    original = (reading(-20, 0), reading(5, 25, "B"))
+    unresolved = resolve(request_facts, original)
+    payload = history_record("P", "hours", reversed(original))
+    restored = restore_history("P", "hours", json.loads(json.dumps(payload)))
+    assert restored == original
+    updated = append_reading(restored, reading(0, 20))
+    assert resolve(request_facts, updated).baseline == 20
+    assert resolve(request_facts, updated, previous=unresolved) is unresolved
+    assert unresolved.baseline is None
+    payload["readings"].clear()
+    assert restored == original
+
+
+def test_serialization_empty_and_duplicate_grams():
+    from spoolwarden.printer_care_baseline import append_reading, history_record, restore_history
+
+    row = replace(reading(0, 12.5, "測定"), unit="grams")
+    assert restore_history("P", "grams", history_record("P", "grams", [])) == ()
+    data = history_record("P", "grams", [row])
+    data["readings"] *= 2
+    assert restore_history("P", "grams", data) == (row,)
+    assert append_reading((row,), row) == (row,)
+
+
+@pytest.mark.parametrize("change", [
+    {"version": True}, {"version": 1.0}, {"version": 2}, {"unexpected": None},
+    {"printer": "other"}, {"unit": "grams"}, {"readings": None}, {"readings": ()},
+    {"readings": [None]}, {"readings": [{}]},
+])
+def test_serialization_invalid_container(change):
+    from spoolwarden.printer_care_baseline import history_record, restore_history
+
+    with pytest.raises(ValueError):
+        restore_history("P", "hours", {**history_record("P", "hours", []), **change})
+
+
+@pytest.mark.parametrize("change", [
+    {"at": False}, {"at": float("nan")}, {"total": float("inf")}, {"total": -1},
+    {"source": " B"}, {"source": "A" * 101}, {"source": None}, {"extra": 0},
+    {"at": SERVICE, "total": 21}, {"at": SERVICE, "source": "B"}, {"total": 19},
+])
+def test_serialization_corrupt_reading(change):
+    from spoolwarden.printer_care_baseline import history_record, restore_history
+
+    payload = history_record("P", "hours", [reading(0, 20), reading(5, 25)])
+    payload["readings"][1].update(change)
+    with pytest.raises(ValueError):
+        restore_history("P", "hours", payload)
+
+
+@pytest.mark.parametrize("bad", [
+    replace(reading(1, 21), printer="Q"), replace(reading(1, 21), unit="grams"),
+    reading(1, 19), reading(0, 20, "other"), reading(0, 21),
+])
+def test_serialization_append_refuses_conflict(bad):
+    from spoolwarden.printer_care_baseline import append_reading, history_record
+
+    rows = [reading(0, 20)]
+    with pytest.raises(ValueError):
+        append_reading(rows, bad)
+    with pytest.raises(ValueError):
+        history_record("P", "hours", [*rows, bad])
+    assert rows == [reading(0, 20)]
+
+
+def test_serialization_full_history_preserves_prior_evidence():
+    from spoolwarden.printer_care_baseline import append_reading, history_record, restore_history
+
+    rows = tuple(reading(i, i) for i in range(1024))
+    data = history_record("P", "hours", rows)
+    assert restore_history("P", "hours", data) == rows
+    assert append_reading(rows, rows[0]) == rows
+    with pytest.raises(ValueError):
+        append_reading(rows, reading(1024, 1024))
+    data["readings"].append(data["readings"][0])
+    with pytest.raises(ValueError):
+        restore_history("P", "hours", data)
+    assert rows[0] == reading(0, 0)
