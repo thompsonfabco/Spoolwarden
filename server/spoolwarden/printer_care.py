@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import threading
 import time
 import uuid
 
 from . import config, demo, operational_state, printer_observations
+from . import printer_care_baseline as baseline
 
 _LOCK = threading.Lock()  # Serialize edits and idempotency receipts for the Hub-owned records.
 UNITS = ("days", "hours", "grams")  # Schedule dimensions supported by the shared maintenance contract.
@@ -53,15 +55,77 @@ def _known_meter(state, unit, now):
     return meter["total"] if meter else None
 
 
+def _evidence(state, unit):
+    """Only validated lifetime totals can supply a service baseline."""
+    pid = state["printer"]
+    records = state.get("meter_history", {})
+    if not isinstance(records, dict):
+        raise ValueError("Invalid meter history.")
+    history = baseline.restore_history(pid, unit, records[unit]) if unit in records else ()
+    meter = state["meters"].get(unit)
+    if meter is None:
+        return history, None
+    if not isinstance(meter, dict) or not {"at", "total", "source", "reading"} <= meter.keys():
+        raise ValueError("Invalid current meter.")
+    current = baseline.LifetimeReading(pid, unit, meter["at"], meter["total"], meter["source"])
+    # Validate separately so a full history can still be used for a completion.
+    baseline.history_record(pid, unit, (current,))
+    if history:
+        last = history[-1]
+        if (current.at < last.at or current.total < last.total
+                or (current.at == last.at and current != last)):
+            raise ValueError("Meter history conflicts with the current reading.")
+    return history, current
+
+
+def _service_baseline(state, task, common, serviced, fingerprint):
+    unit = task["unit"]
+    if unit == "days":
+        return _known_meter(state, unit, serviced), None
+    history, current = _evidence(state, unit)
+    now = common["at"]
+    service = baseline.Service(state["printer"], uuid.UUID(task["id"]), uuid.UUID(common["id"]),
+                               common["actor"], fingerprint, unit, serviced)
+    resolved = baseline.resolve_baseline(service, history, scheduled_at=task["at"], recorded_at=now, current=current)
+    return resolved.baseline, resolved.meter_source
+
+
+def _initialize_schedules(state, unit, total):
+    completed = {row.get("schedule") for row in state["completions"]}
+    for task in state["schedules"].values():
+        if (task["unit"] == unit and task["baseline"] is None and "completion" not in task
+                and "serviced_at" not in task and task["id"] not in completed):
+            task["baseline"] = total
+
+
 def update_meter(state, unit, sample, source, at):
-    """Accept a cumulative instrument reading. Confirmed resets retain previous lifetime increments."""
-    previous = state["meters"].get(unit)
-    if previous and previous["at"] >= at:
-        return
+    """Stage one accepted lifetime observation together with its instrument state."""
+    history, current = _evidence(state, unit)
+    if current and current.at >= at:
+        return False
     # A changed instrument/source needs its own baseline. Never count its initial value twice.
-    total = sample if not previous else previous["total"] + (
-        0 if previous["source"] != source else sample if sample < previous["reading"] else sample - previous["reading"])
+    total = sample
+    if current:
+        previous = state["meters"][unit]["reading"]
+        total = current.total
+        if current.source == source:
+            total += sample if sample < previous else sample - previous
+    reading = baseline.LifetimeReading(state["printer"], unit, at, total, source)
+    updated = baseline.append_reading(history, reading)
+    record = baseline.history_record(state["printer"], unit, updated)
+    state.setdefault("meter_history", {})[unit] = record
     state["meters"][unit] = {"reading": sample, "source": source, "at": at, "total": total}
+    _initialize_schedules(state, unit, total)
+    return True
+
+
+def _observe(state, unit, sample, source, now):
+    try:
+        return update_meter(state, unit, sample, source, now)
+    except ValueError as exc:
+        # A refused history must not consume usage IDs or starve the other meter.
+        logging.getLogger(__name__).warning("Printer care %s observation refused: %s", unit, exc)
+        return False
 
 
 def refresh(pid, now):
@@ -73,12 +137,18 @@ def refresh(pid, now):
         state = _read(pid)
         if not state["schedules"]:
             return
+        changed = False
         source = operational_state.read(printer_observations._path(pid), {})
-        if "busy_seconds" in source and state["meters"].get("hours", {}).get("source", "watcher") == "watcher":
-            update_meter(state, "hours", source["busy_seconds"] / 3600, "watcher", now)
+        hours = state["meters"].get("hours", {})
+        if "busy_seconds" in source and hours.get("source", "watcher") == "watcher":
+            sample = source["busy_seconds"] / 3600
+            if sample != hours.get("reading"):
+                changed = _observe(state, "hours", sample, "watcher", now)
         if state["meters"].get("grams", {}).get("source", "usage") == "usage":
             expires = now - 90 * 86400
-            known = {k: v for k, v in state.get("usage_ids", {}).items() if v >= expires}
+            previous = state.get("usage_ids", {})
+            known = {k: v for k, v in previous.items() if v >= expires}
+            added = False
             total = state["meters"].get("grams", {}).get("total", 0)
             for printer, _, row in analytics._collect_entries(90, pid, source_ids=True):
                 stamp = operating_report._time(row)
@@ -89,13 +159,17 @@ def refresh(pid, now):
                     continue
                 known[row["id"]] = stamp
                 total += grams
-            state["usage_ids"] = known
-            if known:
-                update_meter(state, "grams", total, "usage", now)
-        for task in state["schedules"].values():
-            if task["baseline"] is None:
-                task["baseline"] = _known_meter(state, task["unit"], now)
-        operational_state.write(_path(pid), state)
+                added = True
+            # A new zero-gram transaction is evidence. Expiration alone never samples the meter.
+            if added:
+                if _observe(state, "grams", total, "usage", now):
+                    state["usage_ids"] = known
+                    changed = True
+            elif len(known) != len(previous):
+                state["usage_ids"] = known
+                changed = True
+        if changed:
+            operational_state.write(_path(pid), state)
 
 
 def due_check():
@@ -197,9 +271,9 @@ def apply(pid, model, actor, data, evidence=None, now=None):
             serviced = _number(data.get("serviced_at", now), now)
             if serviced < task["at"] or serviced < task.get("serviced_at", 0):
                 raise ValueError("The service date precedes the active schedule baseline.")
-            value = _known_meter(state, task["unit"], serviced)
+            value, source = _service_baseline(state, task, common, serviced, fingerprint)
             state["completions"].append({**common, "schedule": task["id"], "task": task["task"], "baseline": value, "serviced_at": serviced,
-                                         "unit": task["unit"], "meter_source": (state["meters"].get(task["unit"]) or {}).get("source"),
+                                         "unit": task["unit"], "meter_source": source,
                                          "parts": _text(data.get("parts", ""), 180, False), "notes": _text(data.get("notes", ""), 400, False),
                                          "minutes": _number(data.get("minutes", 0), 10080)})
             task.update(baseline=value, completion=ref, serviced_at=serviced)
@@ -208,9 +282,6 @@ def apply(pid, model, actor, data, evidence=None, now=None):
             if unit not in ("hours", "grams"):
                 raise ValueError("Choose hours or grams.")
             update_meter(state, unit, _number(data.get("reading"), 10**12), _text(data.get("source"), 100), now)
-            for task in state["schedules"].values():
-                if task["unit"] == unit and task["baseline"] is None:
-                    task["baseline"] = _known_meter(state, unit, now)
         elif action == "downtime":
             start, end = _number(data.get("start"), now), _number(data.get("end"), now)
             if end <= start or data.get("reason") not in DOWNTIME:
