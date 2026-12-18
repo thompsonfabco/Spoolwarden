@@ -12,6 +12,7 @@ import math
 import threading
 import time
 import uuid
+from sys import float_info
 
 from . import config, demo, operational_state, printer_observations
 from . import printer_care_baseline as baseline
@@ -43,7 +44,7 @@ def _text(value, length, required=True):
 
 
 def _number(value, maximum, positive=False):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= maximum or positive and not value:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= maximum or not math.isfinite(value) or positive and not value:
         raise ValueError("Number is outside the allowed range.")
     return value
 
@@ -106,7 +107,8 @@ def update_meter(state, unit, sample, source, at):
     # A changed instrument/source needs its own baseline. Never count its initial value twice.
     total = sample
     if current:
-        previous = state["meters"][unit]["reading"]
+        # Stored observations can exceed the manual entry limit.
+        previous = _number(state["meters"][unit]["reading"], float_info.max)
         total = current.total
         if current.source == source:
             total += sample if sample < previous else sample - previous

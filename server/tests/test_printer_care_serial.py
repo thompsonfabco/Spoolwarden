@@ -388,3 +388,69 @@ def test_manual_duplicate_requires_valid_stored_reading(owner):
     with pytest.raises(ValueError):
         meter(4, SERVICE, 0)
     assert owner.read_bytes() == before
+
+
+@pytest.mark.parametrize("raw", [
+    False, True, -1, "20", None, float("nan"), float("inf"), -float("inf"),
+    pytest.param(10**400, id="oversized-integer"),
+])
+def test_invalid_previous_reading_blocks_forward_sample(owner, raw):
+    schedule()
+    meter(3, SERVICE, 20)
+    state = json.loads(owner.read_bytes())
+    state["meters"]["hours"]["reading"] = raw
+    # Only the fixture can inject nonfinite values past the strict JSON writer.
+    owner.write_bytes(json.dumps(state).encode())
+    before = owner.read_bytes()
+    with pytest.raises(ValueError, match="Number is outside"):
+        meter(4, ENTRY, 21)
+    assert owner.read_bytes() == before
+    reopened = care.view(P, now=ENTRY)
+    assert task(reopened)["remaining"] == 10
+    assert task(reopened)["due"] is False
+    assert str(UUID(int=4)) not in json.loads(before)["receipts"]
+
+
+@pytest.mark.parametrize("unit,raw", [("grams", False), ("hours", -1), ("grams", "20")])
+def test_refresh_preserves_refused_raw_and_advances_peer(owner, usage_rows, unit, raw):
+    schedule(unit)
+    _watcher(20)
+    usage_rows.append(_usage("first", 20))
+    care.refresh(P, SERVICE)
+    state = json.loads(owner.read_bytes())
+    state["meters"][unit]["reading"] = raw
+    storage.write(owner, state)
+    _watcher(21)
+    usage_rows.extend([_usage("new", 1, ENTRY)] * 2)
+    care.refresh(P, ENTRY)
+    refused = json.loads(owner.read_bytes())
+    peer = "hours" if unit == "grams" else "grams"
+    assert refused["meters"][unit] == state["meters"][unit]
+    assert refused["meter_history"][unit] == state["meter_history"][unit]
+    assert refused["receipts"] == state["receipts"]
+    assert refused["schedules"] == state["schedules"]
+    assert refused["meters"][peer]["total"] == 21
+    assert [r.total for r in _history(refused, peer)] == [20, 21]
+    expected = {"first": SERVICE, "new": ENTRY}
+    assert refused["usage_ids"] == ({"first": SERVICE} if unit == "grams" else expected)
+    assert task(care.view(P, now=ENTRY))["due"] is False
+    refused["meters"][unit]["reading"] = 20
+    storage.write(owner, refused)
+    care.refresh(P, ENTRY + 1)
+    recovered = owner.read_bytes()
+    after = json.loads(recovered)
+    assert after["usage_ids"] == expected
+    for name in ("hours", "grams"):
+        assert [r.total for r in _history(after, name)] == [20, 21]
+    assert task(care.view(P, now=ENTRY + 1))["remaining"] == 9
+    care.refresh(P, ENTRY + 2)
+    assert owner.read_bytes() == recovered
+
+
+def test_automatic_raw_is_not_limited_by_manual_input_range(owner, usage_rows):
+    schedule()
+    _watcher(10**12 + 1)
+    care.refresh(P, SERVICE)
+    _watcher(10**12 + 2)
+    care.refresh(P, ENTRY)
+    assert care.view(P, now=ENTRY)["meters"]["hours"]["total"] == 10**12 + 2
