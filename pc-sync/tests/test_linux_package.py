@@ -131,6 +131,26 @@ def test_pc_sync_workflow_runs_on_both():
     assert "-r tools/release-sync-linux-requirements.txt" in text
 
 
+def test_pc_sync_windows_uses_job_local_python_and_builds_all_clients():
+    text = _read(".github/workflows/pc-sync.yml")
+    assert text.count("uses: actions/setup-python@") == 1
+    assert re.search(r"uses: actions/setup-python@[^\n]+\n +if: runner.os == 'Linux'", text)
+    windows = text.split("- name: Select Windows Python", 1)[1].split("- name: Install", 1)[0]
+    assert "if: runner.os == 'Windows'" in windows
+    assert "cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only.tar.gz" in windows
+    assert re.search(r"\$expected = '[a-f0-9]{64}'", windows)
+    assert "-Algorithm SHA256).Hash -ne $expected" in windows
+    assert '("cpython", (3, 12, 16), "win-amd64")' in windows
+    assert "$env:RUNNER_TEMP" in windows
+    assert windows.index("Get-FileHash") < windows.index("tar.exe") < windows.index("GITHUB_PATH")
+    assert "venv.create(folder, with_pip=True)" in windows
+    assert '"-m", "pip", "--version"' in windows
+    assert "package require Tk" in windows
+    smoke = text.split("- name: Smoke test\n", 1)[1].split("- name: shellcheck", 1)[0]
+    for exe in ("spoolwarden-sync", "spoolwarden-sync-task", "spoolwarden-sync-config"):
+        assert f"dist/spoolwarden-sync/{exe}.exe" in smoke
+
+
 def test_release_builds_signs_and_publishes_the_tarball():
     text = _read(".github/workflows/release.yml")
     job = text[text.index("  sync-linux:"):text.index("  publish:")]

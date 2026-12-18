@@ -25,8 +25,31 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        if: runner.os == 'Linux'
         with:
           python-version: "3.12"
+
+      # The Windows runner cannot run the machine-wide CPython installer.
+      - name: Select Windows Python
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP ("pc-sync-python-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $archive = Join-Path $root 'python.tar.gz'
+          $url = 'https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only.tar.gz'
+          $expected = 'b5bd28026facbca690b9bd546d98e638a1fa9351298de0896f0d31073c4e7a81'
+          Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Unexpected Windows CPython archive'
+          }
+          tar.exe -xzf $archive -C $root
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = Join-Path $root 'python'
+          if (-not (Test-Path -LiteralPath "$python\python.exe" -PathType Leaf)) {
+            throw 'Missing Windows CPython executable'
+          }
+          [IO.File]::AppendAllText($env:GITHUB_PATH, "$python`n")
 
       - name: Create an isolated build environment
         shell: python
@@ -38,6 +61,15 @@ jobs:
           folder = Path(tempfile.mkdtemp(prefix="pc-sync-", dir=os.environ["RUNNER_TEMP"]))
           venv.create(folder, with_pip=True)
           scripts = folder / ("Scripts" if os.name == "nt" else "bin")
+          if os.name == "nt":
+              import subprocess
+              import sys
+              import sysconfig
+              if (sys.implementation.name, sys.version_info[:3], sysconfig.get_platform()) != ("cpython", (3, 12, 16), "win-amd64"):
+                  raise SystemExit("Expected CPython 3.12.16 win-amd64")
+              python = scripts / "python.exe"
+              subprocess.run([python, "-I", "-m", "pip", "--version"], check=True)
+              subprocess.run([python, "-I", "-c", "import tkinter; print(tkinter.Tcl().eval('package require Tk'))"], check=True)
           with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as output:
               print(scripts, file=output)
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
@@ -63,6 +95,13 @@ jobs:
           if (-not (Test-Path -LiteralPath dist/spoolwarden-sync/spoolwarden-sync-task.exe)) {
             Write-Output "::error::spoolwarden-sync-task.exe is missing"
             exit 1
+          }
+
+      - name: Check the configuration client
+        if: runner.os == 'Windows'
+        run: |
+          if (-not (Test-Path -LiteralPath dist/spoolwarden-sync/spoolwarden-sync-config.exe -PathType Leaf)) {
+            throw 'spoolwarden-sync-config.exe is missing'
           }
 
       - name: shellcheck (Linux package scripts)
