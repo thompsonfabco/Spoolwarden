@@ -71,9 +71,14 @@ async def roles_upsert(ctx: EnterpriseRouteCtx, request: Request, body: dict):
             or (existing is not None and existing["id"] == "administrator")
         ):
             raise Refused(403, "only an administrator may create or change an administrator-class role")
+    baseline = body.get("baseline")
+    if action == "update" or "baseline" in body:
+        if action != "update" or not isinstance(baseline, str) or not re.fullmatch(r"[0-9a-f]{64}", baseline):
+            raise Refused(409, "Role changed. Reload roles and review the changes before saving.")
     r = await ctx.page._helper({
         "op": "enterprise_role_op",
         "action": action,
+        **({"baseline": baseline} if action == "update" else {}),
         "code": body.get("code", ""),
         "id": role_id,
         "name": name,

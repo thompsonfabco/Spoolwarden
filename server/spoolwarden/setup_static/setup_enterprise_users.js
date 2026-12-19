@@ -85,7 +85,7 @@ function entRoleCard(role, sections, box) {
   for (const [k, v] of Object.entries(role.functions || role.overrides || {})) { const norm = entNormLevel(v); if (norm) funcLevels[k] = norm; }
   const legacyPerms = role.permissions || {};
   const sectionRows = (sections || ENT_DEFAULT_SECTIONS).map((sec) => buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms));
-  const saveBtn = SW.btn(SW.t("ent_role_save"), { cls: "btn--primary", run: () => change(box, "enterprise/roles", { id: roleId, name: role.name, sections: secLevels, functions: funcLevels, overrides: funcLevels }, () => say(box, SW.t("ent_role_saved"), true)) });
+  const saveBtn = SW.btn(SW.t("ent_role_save"), { cls: "btn--primary", run: () => change(box, "enterprise/roles", { id: roleId, baseline: role.baseline || null, name: role.name, sections: secLevels, functions: funcLevels, overrides: funcLevels }, () => say(box, SW.t("ent_role_saved"), true)) });
   const delBtn = role.builtin ? null : SW.btn(SW.t("ent_role_delete"), { cls: "danger", run: () => asking(box, `enterprise/roles/${encodeURIComponent(roleId)}/delete`,
     destroy("ent_role_delete_title", "ent_role_delete_text", "ent_role_delete", { role: role.name }), () => ({}), () => say(box, SW.t("ent_role_deleted"), true)) });
   return h("div", { class: "ent__role-card" }, h("div", { class: "ent__role-head" }, h("h3", { class: "ent__role-name", textContent: role.name }), h("div", { class: "ent__actions" }, saveBtn, delBtn)), ...sectionRows);

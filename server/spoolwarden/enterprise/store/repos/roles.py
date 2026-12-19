@@ -65,6 +65,34 @@ def _row_to_role(
     )
 
 
+def editor_roles(tx: Tx) -> list[RoleRecord]:
+    """Read the helper editor rows and their grants in one PostgreSQL snapshot."""
+    tx.cur.execute(
+        "SELECT r.id, r.name, r.builtin, r.device, r.admin_class, r.created_at, r.updated_at, "
+        "g.scope, CASE WHEN g.scope = 'function' AND g.name LIKE 'production.%' "
+        "THEN f.canonical_key ELSE g.name END, g.level "
+        "FROM policy.role r LEFT JOIN policy.role_grant g ON g.role_id = r.id "
+        "LEFT JOIN policy.function f ON g.scope = 'function' AND f.name = g.name "
+        "ORDER BY r.builtin DESC, r.id, g.scope, g.name"
+    )
+    rows = {}
+    grants = {}
+    for row in tx.cur.fetchall():
+        rid = row[0]
+        rows[rid] = row[:7]
+        scope, name, level = row[7:]
+        if scope is not None and name is not None:
+            sections, functions = grants.setdefault(rid, ({}, {}))
+            (sections if scope == "section" else functions)[name] = int(level)
+    return [_row_to_role(row, grants) for row in rows.values()]
+
+
+def lock_role(tx: Tx, role_id: str) -> bool:
+    """Serialize grant replacement before reading the role's current grants."""
+    tx.cur.execute("SELECT id FROM policy.role WHERE id = %s FOR UPDATE", (role_id,))
+    return tx.cur.fetchone() is not None
+
+
 def list_roles(tx: Tx) -> list[RoleRecord]:
     """List all roles with their section and function grants. Consistency: R(lagging) / HR."""
     sql = _pg_sql()
@@ -156,8 +184,7 @@ def update_role(
     functions: dict[str, int] | None = None,
 ) -> RoleRecord:
     """Update a role's display name and/or grants (admin_class re-derived by trigger). Handle: HW."""
-    tx.cur.execute("SELECT id FROM policy.role WHERE id = %s FOR UPDATE", (role_id,))
-    if tx.cur.fetchone() is None:
+    if not lock_role(tx, role_id):
         raise KeyError(role_id)
 
     if name is not None:

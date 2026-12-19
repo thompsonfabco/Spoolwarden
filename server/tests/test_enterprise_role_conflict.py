@@ -115,3 +115,30 @@ def test_preserve_omitted_clear_explicit_and_isolate_roles(editor):
     assert current["functions"]["production.gateway.manage"] == 2
     assert editor.save(id="crew", name="New", sections={}, functions={}, baseline=current["baseline"])["ok"]
     assert editor.read()[0]["functions"]["production.gateway.manage"] == 0
+
+
+def test_concurrent_editors_only_one_commits(editor):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    left, right = editor.read()[0], editor.read()[0]
+    assert left["baseline"] == right["baseline"]
+    start = Barrier(2)
+    before, notices = editor.events()
+
+    def submit(role, name):
+        start.wait(timeout=10)
+        try:
+            assert editor.save(id=role["id"], name=name, sections={}, baseline=role["baseline"])["ok"]
+        except Refused as conflict:
+            assert conflict.status == 409
+            return None
+        return name
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(submit, [left, right], ["Left", "Right"]))
+    winner, = [result for result in results if result]
+    assert editor.read()[0]["name"] == winner
+    after, emitted = editor.events()
+    assert len(after) == len(before) + 1
+    assert len(emitted) == len(notices) + 1

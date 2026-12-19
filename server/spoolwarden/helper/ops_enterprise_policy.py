@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from contextlib import contextmanager
 
@@ -22,7 +23,6 @@ from .tx import (
     _pg_admins_local_only,
     _pg_get_toggles,
     _pg_has_second_factor,
-    _pg_list_roles,
     _pg_load_policy,
     _repos,
     _role_effective_perms,
@@ -53,6 +53,12 @@ def _role_rec_dict(rec) -> dict:
         "admin_class": bool(rec.admin_class), "sections": dict(rec.sections or {}),
         "functions": dict(rec.functions or {}), "created_at": _dt_ts(rec.created_at), "updated_at": _dt_ts(rec.updated_at),
     }
+
+
+def _role_baseline(rec) -> str:
+    # Include creation identity and the complete grant maps, even when a module is hidden.
+    state = _role_rec_dict(rec)
+    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
 
 
 def _session_rec_dict(rec) -> dict:
@@ -488,6 +494,8 @@ def _role_update(req: dict, role_id: str, rbac) -> dict:
     with _store().read.helper() as rtx:
         existing = _repos().roles.get_role(rtx, role_id)
         if existing is None:
+            if "baseline" in req:
+                raise Refused(409, "Role changed. Reload roles and review the changes before saving.")
             raise Refused(404, f"role {role_id!r} not found", field="id")
         if existing.builtin:
             raise Refused(400, f"built-in role {role_id!r} cannot be modified", field="id")
@@ -507,6 +515,11 @@ def _role_update(req: dict, role_id: str, rbac) -> dict:
             raise Refused(403, f"admins_local_only is enabled: making role {role_id!r} administrator-class would "
                                f"affect non-local account(s): {', '.join(non_local)}", code="admins_local_only")
     with _helper_write_tx() as tx:
+        if "baseline" in req:
+            roles = _repos().roles
+            current = roles.get_role(tx, role_id) if roles.lock_role(tx, role_id) else None
+            if current is None or _role_baseline(current) != req["baseline"]:
+                raise Refused(409, "Role changed. Reload roles and review the changes before saving.")
         rec = _repos().roles.update_role(tx, role_id, name=req.get("name"),
                                          sections=merged_sec if sections is not None else None,
                                          functions=merged_fn if functions is not None else None)
@@ -521,7 +534,9 @@ def _enterprise_role_op(req: dict) -> dict:
     if action not in ("list", "create", "update", "delete"):
         raise Refused(400, f"unknown role action {action!r}", field="action")
     if action == "list":
-        return {"roles": [_role_rec_dict(r) for r in _pg_list_roles()]}
+        with _store().read.helper() as tx:
+            return {"roles": [dict(_role_rec_dict(r), baseline=_role_baseline(r))
+                              for r in _repos().roles.editor_roles(tx)]}
     raw_id = req.get("id") if req.get("id") is not None else req.get("role_id")
     if not isinstance(raw_id, str) or not raw_id.strip():
         raise Refused(400, "role id is required", field="id")
@@ -566,6 +581,6 @@ OP_SPECS: tuple[OpSpec, ...] = (
     }, _POL_RW, _enterprise_policy_set, "enterprise.policy_changed"),
     OpSpec("enterprise_role_op", {
         "action": _n_choice("list", "create", "update", "delete"), "id": _n_text(64), "role_id": _n_text(64),
-        "name": _n_text(100), "sections": _n_obj, "functions": _n_obj, "overrides": _n_obj,
+        "name": _n_text(100), "sections": _n_obj, "functions": _n_obj, "overrides": _n_obj, "baseline": _n_text(64),
     }, _ROLE_RW, _enterprise_role_op, "enterprise.role_changed"),
 )
