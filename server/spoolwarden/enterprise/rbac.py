@@ -692,7 +692,8 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("spools.inventory", RW)       # a vendor rename, as its Hub API twin PATCH /api/vendors/{id}
     if clean_path == "/setup/api/operations/devices":
         return ("devices.paired", RO)
-    if clean_path in ("/setup/api/operations/assurance", "/setup/api/environment/sensors", "/setup/api/environment/review"):
+    if clean_path in ("/setup/api/operations/assurance", "/setup/api/environment/sensors",
+                      "/setup/api/environment/sensors/transfer", "/setup/api/environment/review"):
         return ("system.settings", need)
     if clean_path in ("/setup/api/overview/layout", "/setup/api/environment/drying", "/setup/api/environment/policies"):
         return ("spools.inventory", need)

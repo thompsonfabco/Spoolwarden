@@ -107,6 +107,48 @@ class ApiInventoryTest {
         assertEquals(listOf("POST", "GET"), hub.requests.map { it.method })
     }
 
+    private suspend fun saveWithFailedRefresh(writeToken: String, readToken: String, failure: Pair<Int, String>): InventoryResult {
+        var token = writeToken
+        val changing = Api(api.client, { "https://hub.test:8443" }, { token }, localNetworkMissing = { false })
+        hub.handler = { r ->
+            if (r.method == "POST") {
+                token = readToken
+                200 to """{"key":"dryer","name":"Dryer","order":1,"field_type":"text"}"""
+            } else failure
+        }
+        return changing.saveInventoryField("spool", "dryer", FieldChange("Dryer", fieldType = "text")).first
+    }
+
+    private fun assertSaveAndRefresh(writeToken: String, readToken: String) {
+        assertEquals(listOf("POST", "GET"), hub.requests.map { it.method })
+        assertEquals("/api/inventory/fields/spool/dryer", hub.requests[0].url.encodedPath)
+        assertEquals("/api/inventory/fields/spool", hub.requests[1].url.encodedPath)
+        assertEquals("Bearer $writeToken", hub.requests[0].header("Authorization"))
+        assertEquals("Bearer $readToken", hub.requests[1].header("Authorization"))
+    }
+
+    @Test fun pairedSaveSurvivesForbiddenSignedInRefresh() = runBlocking {
+        val result = saveWithFailedRefresh("tok-123", "fks_inventory", 403 to """{"error":"forbidden"}""")
+        assertSaveAndRefresh("tok-123", "fks_inventory")
+        assertEquals(InventoryResult.SavedRefreshFailed, result)
+    }
+
+    @Test fun signedInSaveSurvivesForbiddenPairedRefresh() = runBlocking {
+        val result = saveWithFailedRefresh("fks_inventory", "tok-123", 403 to """{"error":"forbidden"}""")
+        assertSaveAndRefresh("fks_inventory", "tok-123")
+        assertEquals(InventoryResult.SavedRefreshFailed, result)
+    }
+
+    @Test fun expiredRefreshPropagatesTheTokenUsedForTheRead() {
+        val expired = assertThrows(ApiError::class.java) {
+            runBlocking { saveWithFailedRefresh("tok-123", "fks_inventory", 401 to """{"error":"session_expired"}""") }
+        }
+        assertSaveAndRefresh("tok-123", "fks_inventory")
+        assertEquals(401, expired.status)
+        assertEquals("session_expired", expired.code)
+        assertEquals("fks_inventory", expired.sentToken)
+    }
+
     @Test fun aTypeChangeIsTheHubsRefusalWithItsWords() = runBlocking {
         hub.handler = { _ -> 400 to """{"error": "bad_field", "message": "A field's type cannot change."}""" }
         val (result, _) = api.saveInventoryField("spool", "dryer", FieldChange("Dryer"))
@@ -171,6 +213,61 @@ class ApiInventoryTest {
         assertEquals(InventoryResult.AdminOnly, api.deleteVendor(1))
         assertEquals(InventoryResult.AdminOnly, api.startDemo())
     }
+
+    @Test fun signedInForbiddenMeansPermissionDeniedOnAdminWrites() = runBlocking {
+        val signedIn = hub.api(token = "fks_inventory")
+        hub.handler = { _ -> 403 to """{"error":"forbidden","message":"Admin only."}""" }
+        val field = signedIn.saveInventoryField("spool", "k", FieldChange("n", fieldType = "text"))
+        assertEquals(InventoryResult.PermissionDenied, field.first)
+        assertEquals(InventoryResult.PermissionDenied, signedIn.setInventoryCurrency("EUR"))
+        assertEquals(InventoryResult.PermissionDenied, signedIn.deleteFilament(1))
+        assertEquals(InventoryResult.PermissionDenied, signedIn.deleteVendor(1))
+        assertEquals(InventoryResult.PermissionDenied, signedIn.startDemo())
+        assertTrue(hub.requests.all { it.header("Authorization") == "Bearer fks_inventory" })
+    }
+
+    @Test fun forbiddenUsesTheTokenSentEvenIfTheSessionEndsDuringTheRequest() = runBlocking {
+        var token = "fks_inventory"
+        val changing = Api(api.client, { "https://hub.test:8443" }, { token }, localNetworkMissing = { false })
+        hub.handler = { _ ->
+            token = "tok-123"
+            403 to """{"error":"forbidden"}"""
+        }
+        assertEquals(InventoryResult.PermissionDenied, changing.deleteVendor(1))
+        assertEquals("Bearer fks_inventory", hub.requests.single().header("Authorization"))
+        assertEquals(InventoryResult.AdminOnly, changing.deleteVendor(1))
+    }
+
+    @Test fun stepUpCodesWithoutMessagesTakePrecedenceForBothKindsOfCaller() = runBlocking {
+        for (caller in listOf(hub.api(token = "fks_inventory"), api)) {
+            hub.handler = { _ -> 403 to """{"error":"step_up_required"}""" }
+            assertEquals(InventoryResult.StepUp, caller.setInventoryCurrency("EUR"))
+            hub.handler = { _ -> 403 to """{"error":"forbidden","code":"step_up_unavailable"}""" }
+            assertEquals(InventoryResult.StepUpUnavailable, caller.deleteFilament(1))
+        }
+    }
+
+    @Test fun stepUpWithIdentityProviderOptionRequestsSignInAgain() = runBlocking {
+        hub.handler = { _ -> 403 to """{"error":"step_up_required","options":["reauthenticate_at_idp"]}""" }
+        val result = hub.api(token = "fks_inventory").setInventoryCurrency("EUR")
+        assertEquals(InventoryResult.Reauthenticate, result)
+    }
+
+    @Test fun signedInWritesPreserveExpiryInUseAndMissingRoutes() {
+        val signedIn = hub.api(token = "fks_inventory")
+        hub.handler = { _ -> 401 to """{"error":"session_expired"}""" }
+        val expired = assertThrows(ApiError::class.java) { runBlocking { signedIn.deleteVendor(1) } }
+        assertEquals(401, expired.status)
+        assertEquals("session_expired", expired.code)
+        assertEquals("fks_inventory", expired.sentToken)
+        runBlocking {
+            hub.handler = { _ -> 409 to """{"error":"in_use","used_by":3}""" }
+            assertEquals(InventoryResult.InUse(3), signedIn.deleteVendor(1))
+            hub.handler = oldHub
+            assertEquals(InventoryResult.Missing, signedIn.deleteVendor(1))
+        }
+    }
+
 
     @Test fun aVendorEditOr401IsNotAHandOff() {
         hub.handler = { _ -> 403 to """{"error": "forbidden", "message": "No."}""" }

@@ -57,6 +57,7 @@ private fun noteText(note: InventoryNote): String? = when (note) {
     is InventoryNote.Hub -> note.text
     is InventoryNote.InUse -> note.usedBy?.let { stringResource(R.string.inventory_in_use_count, it) } ?: stringResource(R.string.inventory_in_use)
     InventoryNote.NotOnHub -> stringResource(R.string.inventory_not_on_hub)
+    InventoryNote.SavedRefreshFailed -> stringResource(R.string.inventory_saved_refresh_failed)
     is InventoryNote.Failed -> note.message ?: stringResource(R.string.common_offline_text)
 }
 
@@ -270,7 +271,12 @@ internal fun FieldsScreen(ui: FieldsUi, onTryAgain: () -> Unit, onSave: FieldSav
             loaded = ui.loaded, loading = !ui.loaded && !ui.failed,
             error = if (ui.failed) ui.message ?: stringResource(R.string.common_offline_text) else null, onTryAgain = onTryAgain,
         ) {
-            FieldEntity.ALL.forEach { entity ->
+            if (ui.note == InventoryNote.SavedRefreshFailed) {
+                NoticeCard(
+                    NoticeKind.Info, stringResource(R.string.inventory_saved_refresh_failed),
+                    actions = listOf(SwAction(stringResource(R.string.common_refresh)) { onTryAgain() }),
+                )
+            } else FieldEntity.ALL.forEach { entity ->
                 val title = when (entity) {
                     FieldEntity.SPOOL -> R.string.inventory_field_spool
                     FieldEntity.FILAMENT -> R.string.inventory_field_filament
@@ -284,7 +290,7 @@ internal fun FieldsScreen(ui: FieldsUi, onTryAgain: () -> Unit, onSave: FieldSav
                     AddField(entity, ui.busy, onSave)
                 }
             }
-            NoteView(ui.note, onNoteShown, handOffFor)
+            if (ui.note != InventoryNote.SavedRefreshFailed) NoteView(ui.note, onNoteShown, handOffFor)
         }
     }
 }

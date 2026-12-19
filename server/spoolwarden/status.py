@@ -390,16 +390,39 @@ def _key_lines(client_factory, live_key: bool) -> Iterator[Row]:
                   + "  (option 4) or check internet access", key="label-reader.anthropic-key")
 
 
-def _outdated_devices() -> int:
+class DeviceWarning(Row):
+    """Overview uses the original values. Keep them out of the status JSON fields."""
+
+    def __init__(self, count: int, names: tuple[str, ...]):
+        self.count = count
+        self.names = names
+        if names:
+            text = address_texts.say("check_devices_out_of_date_named", count=count, names=", ".join(names))
+        else:
+            text = address_texts.say("check_devices_out_of_date", count=count)
+        super().__init__(FAIL, text, address_texts.say("check_devices_out_of_date_fix"),
+                         group="Devices", key="devices.out-of-date")
+
+
+def device_warning(*, paired: bool = False, readers: bool = False) -> Row | None:
+    """Keep names out of shared status, reports and alert history by default."""
     try:
         from .setup_console import device_tab
-        return sum(1 for r in device_tab.rows() if r.get("out_of_date"))
+        outdated = [r for r in device_tab.rows() if r.get("out_of_date")]
     except Exception:  # noqa: BLE001
-        return 0
+        return None
+    if not outdated:
+        return None
+    names = []
+    for device in outdated:
+        allowed = readers if device.get("kind") == "reader" else paired
+        if allowed and (name := address_texts.clean_line(device.get("name") or "")):
+            names.append(name)
+    return DeviceWarning(len(outdated), tuple(names))
 
 
 def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
-         station_pairing: str | None = None) -> Iterator[Row]:
+         station_pairing: str | None = None, device_names: bool = False) -> Iterator[Row]:
     """`spoolwarden status`, row by row, each filed under its group (the Overview's headings).
     `live_key` False: the Anthropic key is only looked at, not tried.
     `station_pairing`: server_api.pairing_state() as root gave it, for a process that can't read the pairing."""
@@ -461,10 +484,8 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     if "server" in on:
         yield Row(INFO, f"display name: {cfg['server_name']}", group="Hub", key="hub.display-name")
         yield Row(INFO, f"paired devices: {len(pairing.devices())}", group="Devices", key="devices.paired")
-        outdated = _outdated_devices()
-        if outdated:
-            yield Row(FAIL, address_texts.say("check_devices_out_of_date", count=outdated),
-                      address_texts.say("check_devices_out_of_date_fix"), group="Devices", key="devices.out-of-date")
+        if warning := device_warning(paired=device_names, readers=device_names):
+            yield warning
         yield Row(INFO, f"reads used today: {cli._reads_today()} of {cfg['reads_per_day']}", group="Label Reader",
                   key="label-reader.reads-today")
     if "printers" in on:

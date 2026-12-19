@@ -9,7 +9,7 @@ export function environmentCard() {
   const panels = h("div");
   function render(workshop) {
     const request = (path, ...args) => api(workshop ? path + (path.includes("?") ? "&" : "?") + "scope=workshop" : path, ...args);
-    panels.replaceChildren(environmentHistory(request), environmentPolicies(request), environmentSensors(request), environmentReview(request));
+    panels.replaceChildren(environmentHistory(request), environmentPolicies(request), environmentSensors(request, owner && workshop), environmentReview(request));
   }
   const owner = getState()?.enterprise_user?.role === "administrator";
   const scope = owner ? field({ label: t("env_scope"), type: "select", options: [

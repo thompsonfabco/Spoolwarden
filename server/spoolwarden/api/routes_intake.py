@@ -325,21 +325,22 @@ async def station_hello(request: Request):
     told = {k: q.get(k) for k in ("fp", "port", "version", "plain")}
     if told["plain"]:
         told["plain"] = address_texts.clean_line(told["plain"]) or None
-    if any(told.values()):
+    device = getattr(request.state, "paired_device_id", None)
+    kept, epoch = True, None
+    if (device and device == getattr(request.state, "device", None)
+            and getattr(request.state, "paired_device_scope", None) == "station"):
+        from ..plugins.environment_monitoring.observations import record_hello
+        kept, epoch = await run_in_threadpool(record_hello, device, told)
+    elif any(told.values()):
         kept = await run_in_threadpool(
             pairing.record_station_hello, request.state.device, told["fp"], told["port"], told["version"], told["plain"]
         )
-        if not kept:
-            return _err(400, "bad_hello", "the certificate fingerprint, port or version is not valid, or this token is not a Weigh Station's")
+    if not kept:
+        return _err(400, "bad_hello", "the certificate fingerprint, port or version is not valid, or this token is not a Weigh Station's")
     cfg = await run_in_threadpool(config.load)
     reply = {"ok": True, "voice": await run_in_threadpool(voice_tab.hello_voice, cfg)}
-    from .. import modules
-    if ("environment_monitoring" in modules.enabled(cfg)
-            and getattr(request.state, "paired_device_scope", None) == "station"):
-        from ..plugins.environment_monitoring.observations import station_enrollment
-        epoch = await run_in_threadpool(station_enrollment, getattr(request.state, "paired_device_id", None))
-        if epoch:
-            reply["environment"] = {"epoch": epoch}
+    if epoch:
+        reply["environment"] = {"epoch": epoch}
     return JSONResponse(reply)
 
 

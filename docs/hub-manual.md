@@ -247,6 +247,11 @@ The Enterprise console is organized into five sub-tabs:
 - **Certificates**: Manage Hub TLS certificates via **ACME** or a **custom CA**, as well as optional mutual TLS (mTLS) client certificate settings.
 - **User Activity**: Browse the PostgreSQL-backed, hash-chained audit trail and configure **SIEM** log forwarding targets.
 
+Before using **Renew Now**, [set up HTTP-01 forwarding](enterprise.md#http-01-forwarding-for-hub-certificates)
+for each domain. Forward public HTTP requests on port 80 for `/.well-known/acme-challenge/` to the Hub's
+configured HTTPS port, preserving the full token path. Saving ACME settings does not check reachability.
+Enterprise renews the Hub certificate only. Manage any certificate presented by a proxy separately.
+
 For PostgreSQL cluster administration, break-glass recovery procedures, and security hardening details, see the [Enterprise Guide](enterprise.md).
 
 ---

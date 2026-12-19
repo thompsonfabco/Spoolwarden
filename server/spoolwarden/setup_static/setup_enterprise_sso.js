@@ -148,7 +148,9 @@ export function entCertsPanel(data, out) {
     h("section", { class: "card" }, h("h2", {}, SW.t("ent_certs_title")), h("dl", { class: "kv" }, kvRow("ent_cert_subject", c.subject), kvRow("ent_cert_issuer", c.issuer), kvRow("ent_cert_valid_from", entFmtTime(c.not_before || c.valid_from)), kvRow("ent_cert_valid_to", entFmtTime(c.not_after || c.valid_to)), kvRow("ent_cert_fingerprint", c.sha256_fingerprint || c.fingerprint), kvRow("ent_cert_sans", Array.isArray(c.sans) ? c.sans.join(", ") : c.sans)), h("div", { class: "ent__actions" }, renewBtn, csrBtn), csrOut, certBox),
     h("div", { class: "ent__grid" }, h("section", { class: "card" }, h("h2", {}, SW.t("ent_cert_upload_title")), h("div", { class: "ent__form" }, upCert, upKey), h("div", { class: "ent__actions" }, upBtn)),
       h("section", { class: "card" }, h("div", { class: "ent__role-head" }, h("h2", {}, SW.t("ent_cert_ca_title")), caStatus), h("div", { class: "ent__form" }, caPem), h("div", { class: "ent__actions" }, caBtn), caBox)),
-    h("div", { class: "ent__grid" }, h("section", { class: "card" }, h("h2", {}, SW.t("ent_acme_title")), h("div", { class: "ent__form" }, acmeDir, acmeEmail, acmeDomains), h("div", { class: "ent__actions" }, acmeSave, acmeRenew), acmeBox),
+    h("div", { class: "ent__grid" }, h("section", { class: "card" }, h("h2", {}, SW.t("ent_acme_title")),
+      h("p", { class: "muted" }, SW.t("ent_acme_http01_hint")),
+      h("div", { class: "ent__form" }, acmeDir, acmeEmail, acmeDomains), h("div", { class: "ent__actions" }, acmeSave, acmeRenew), acmeBox),
       h("section", { class: "card" }, h("h2", {}, SW.t("ent_net_title")), h("div", { class: "ent__form" }, trustedProxies, adminAllowlist), h("div", { class: "ent__actions" }, netSave), netBox)));
 }
 

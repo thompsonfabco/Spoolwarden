@@ -112,6 +112,9 @@ Use this if you have a domain name, or want the Claude connector to reach your H
 
    From then on the certificate renews itself.
 
+The temporary port 80 rule here is for Remote's standalone Certbot. If you also use Enterprise ACME
+for the Hub's own certificate, configure [HTTP-01 forwarding](enterprise.md#http-01-forwarding-for-hub-certificates) separately.
+
 More about this, and keeping port 80 closed most of the time: [user guide, Remote access](user-guide.md#remote-access).
 
 ## Open it in Safari and add it to the home screen

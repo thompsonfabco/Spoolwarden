@@ -321,6 +321,30 @@ or IdP groups to an administrator-class role.
 the Hub's entire HTTPS port for every client (browsers, phones, desktop sync, Home Assistant). Loopback health checks use
 `mtls_client.pem` when present. Test with a spare client first and keep root shell access ready.
 
+### HTTP-01 forwarding for Hub certificates
+
+Enterprise ACME renews the Hub's TLS certificate. A reverse proxy that terminates TLS needs its own
+certificate. Remote's standalone Certbot handles that certificate separately.
+
+1. Check that public DNS for each domain points to the proxy and that the firewall allows inbound
+   HTTP on port 80 during issuance and renewal. The Hub needs outbound HTTPS to the certificate
+   authority (CA) and a separate outbound HTTP path to each challenge host on TCP 80.
+   By default, `filament-kit.service` restricts access to public addresses. The ACME allowlist
+   covers the directory host only. Confirm that the service has an approved route to each challenge
+   host. If you use the configured egress proxy, allow CONNECT to port 80 for those hosts.
+   Keep the service restrictions in place.
+2. Forward only `/.well-known/acme-challenge/<token>` to the Hub's configured HTTPS port. Preserve the
+   entire path, including the token, without redirects or a web prefix. Have the proxy verify the Hub's
+   certificate and hostname. If the Hub requires mTLS, configure the proxy to present a trusted client certificate.
+3. Save the settings and select **Renew Now**. Saving alone does not test the route. Before triggering
+   any challenges, the Hub must retrieve the exact expected response over HTTP for every pending domain.
+   The CA checks reachability independently. A successful local check cannot guarantee external access.
+
+If the check fails, verify DNS from both the Hub and the public internet, firewall rules, the forwarding
+path and the proxy's TLS connection to the Hub. Even when inbound forwarding works, the Hub's own
+request can fail. Check the service's outbound policy and any egress proxy logs, then correct the
+problem and retry.
+
 ### Paired devices and device roles
 
 With multi-user login on, older unscoped phone pairings need "Allow legacy device tokens"

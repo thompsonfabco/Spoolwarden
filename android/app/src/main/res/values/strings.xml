@@ -446,6 +446,12 @@
     <!-- 1=location 2=replaced 3=due -->
     <string name="env_inspect_planned">%1$s · Replaced %2$s, next inspection %3$s.</string>
     <string name="env_replaced_today">Record replacement today</string>
+    <string name="env_transfer_recipient">New sensor owner</string>
+    <string name="env_transfer_choose">Choose an active account</string>
+    <string name="env_transfer_button">Transfer sensor</string>
+    <!-- 1=device 2=username -->
+    <string name="env_transfer_confirm">Transfer %1$s to %2$s? Only new readings will go to this account. Earlier readings stay in the workshop.</string>
+    <string name="env_transfer_done">Sensor transferred.</string>
     <string name="env_sensor_title">Sensor observations and calibration</string>
     <string name="env_no_station">No paired station is available.</string>
     <string name="env_station">Paired station</string>
@@ -1669,6 +1675,7 @@
     <string name="presets_build_asked">A build was asked for. It runs in a moment.</string>
     <!-- 1=error -->
     <string name="presets_build_failed">The last preset build failed: %1$s</string>
+    <string name="presets_orca_guidance">Adding a Klipper printer does not request Orca presets. In slicer_printers, set the exact Orca printer name, \"slicer\": \"orca\" and nozzle sizes. Then rebuild the presets and sync the PC. presets_orca alone covers only Bambu printers.</string>
     <string name="presets_build_none">No build yet.</string>
     <string name="presets_build_now">Build now</string>
     <!-- 1=stamp 2=presets 3=count -->
@@ -3910,6 +3917,8 @@
     <string name="spool_sealed_total">Sealed · %1$s g</string>
     <string name="spool_state_opened">Opened</string>
     <string name="spool_update_weight">Update weight</string>
+    <!-- 1=gross 2=tare -->
+    <string name="spool_weight_below_tare">The weight you entered (%1$s g) is less than the empty spool (%2$s g). Weigh the spool with the filament and enter the total.</string>
     <string name="spool_weight_hint">Put the spool on the scale and type what it shows.</string>
     <string name="spool_weight_need_preview">Enter the weight to see the result first.</string>
     <!-- 1=left 2=now -->
@@ -5365,6 +5374,11 @@
     <plurals name="check_devices_out_of_date">
         <item quantity="one">%1$d device is out of date.</item>
         <item quantity="other">%1$d devices are out of date.</item>
+    </plurals>
+    <!-- 1=count 2=names -->
+    <plurals name="check_devices_out_of_date_named">
+        <item quantity="one">%1$d device is out of date: %2$s.</item>
+        <item quantity="other">%1$d devices are out of date: %2$s.</item>
     </plurals>
     <string name="check_devices_out_of_date_fix">see Devices on the Hub page</string>
     <string name="check_station_cert_changed">The Weigh Station\'s certificate is not the one the Hub trusts.</string>
@@ -7361,7 +7375,7 @@
     <string name="alerts_saved">Saved.</string>
     <string name="alerts_save_failed">Could not save alert rules.</string>
     <string name="nav_enterprise">Enterprise</string>
-    <string name="features_name_enterprise">Enterprise access</string>
+    <string name="features_name_enterprise">Enterprise</string>
     <string name="features_line_enterprise">Multi-user sign-in, role permissions, SSO, certificates and activity audit.</string>
     <!-- 1=user 2=method -->
     <string name="event_auth_login">%1$s signed in (%2$s).</string>
@@ -7724,7 +7738,8 @@
     <string name="ent_acme_dir_url">ACME directory URL</string>
     <string name="ent_acme_email">Contact email</string>
     <string name="ent_acme_domains">Domains (comma-separated)</string>
-    <string name="ent_acme_saved">ACME settings saved.</string>
+    <string name="ent_acme_http01_hint">For HTTP-01, forward inbound HTTP requests on port 80 for each domain to the configured Hub HTTPS port. Keep the full /.well-known/acme-challenge/ token path unchanged. Authenticate the proxy to the Hub if required. The Hub needs outbound HTTPS to the certificate authority and HTTP to each challenge host on TCP 80. If you use an egress proxy, permit CONNECT to port 80 for those hosts. A local check cannot guarantee inbound access from that authority. If renewal fails, check DNS and firewall rules, then retry. This renews only the Hub certificate. Manage the proxy certificate separately. Remote uses its own Certbot setup.</string>
+    <string name="ent_acme_saved">ACME settings saved. HTTP-01 reachability has not been checked.</string>
     <string name="ent_acme_renew_now">Renew Now</string>
     <string name="ent_acme_renew_text">Request a certificate renewal from the configured ACME directory.</string>
     <string name="ent_acme_renewed">ACME renewal requested.</string>
@@ -8238,6 +8253,9 @@
     <string name="inventory_type_choice">Choice</string>
     <string name="inventory_field_choices">Choices, separated by commas</string>
     <string name="inventory_sample_not_started">The Hub did not start the sample data.</string>
+    <string name="inventory_saved_refresh_failed">The field was saved, but the list could not be loaded. Refresh the list before making another change.</string>
+    <string name="inventory_verification_unavailable">The required verification is unavailable. Ask a Hub administrator for help.</string>
+    <string name="inventory_role_denied">Your role does not allow this change. Ask a Hub administrator to review your permissions.</string>
     <string name="inventory_admin_only">This is done in the Hub console: it needs the Hub\'s setup code.</string>
     <string name="inventory_console_open">Open in the Hub console</string>
     <string name="inventory_field_key">Key</string>

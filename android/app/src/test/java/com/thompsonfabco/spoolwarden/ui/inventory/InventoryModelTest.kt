@@ -11,6 +11,7 @@ import com.thompsonfabco.spoolwarden.net.HubAnswer
 import com.thompsonfabco.spoolwarden.net.InventoryResult
 import com.thompsonfabco.spoolwarden.net.InventoryState
 import com.thompsonfabco.spoolwarden.net.VendorChoice
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -237,6 +238,134 @@ class InventoryModelTest {
 
     // ---- field definitions ----
 
+    @Test fun olderReadCannotReplaceAnEditOrItsReadbackWarning() {
+        for (result in listOf(InventoryResult.Done, InventoryResult.SavedRefreshFailed)) {
+            for (response in listOf("success", "missing", "error")) {
+                val b = FakeBackend().apply { writeResult = result }
+                val hold = CompletableDeferred<Unit>()
+                var pause = false
+                var writes = 0
+                val vm = FieldsViewModel(object : InventoryBackend by b {
+                    override suspend fun fields(entity: String): List<FieldDef>? {
+                        if (pause && entity == "vendor") {
+                            hold.await()
+                            if (response == "missing") return null
+                            if (response == "error") error("stale")
+                        }
+                        return b.fields(entity)
+                    }
+
+                    override suspend fun saveField(entity: String, key: String, change: FieldChange): Pair<InventoryResult, List<FieldDef>> {
+                        writes++
+                        return b.saveField(entity, key, change)
+                    }
+                })
+                vm.refresh()
+                pause = true
+                vm.refresh()
+                vm.save("spool", "a", "Edited")
+                val acknowledged = vm.state.value
+                assertFalse(acknowledged.busy)
+                hold.complete(Unit)
+                assertEquals(acknowledged, vm.state.value)
+                if (result == InventoryResult.SavedRefreshFailed) {
+                    vm.move("spool", "a", 1)
+                    vm.save("spool", "a", "Stale")
+                    assertEquals(InventoryNote.SavedRefreshFailed, vm.state.value.note)
+                } else assertEquals("Edited", vm.state.value.fields.getValue("spool").first().name)
+                assertEquals(1, writes)
+            }
+        }
+    }
+
+    @Test fun refreshCannotClearBusyDuringAWriteOrUnlockAfterAnIncompleteRetry() {
+        val b = FakeBackend().apply { writeResult = InventoryResult.SavedRefreshFailed }
+        val read = CompletableDeferred<Unit>()
+        val write = CompletableDeferred<Unit>()
+        var writes = 0
+        var pause = false
+        val vm = FieldsViewModel(object : InventoryBackend by b {
+            override suspend fun fields(entity: String): List<FieldDef>? {
+                if (pause) read.await()
+                return b.fields(entity)
+            }
+
+            override suspend fun saveField(entity: String, key: String, change: FieldChange): Pair<InventoryResult, List<FieldDef>> {
+                writes++
+                write.await()
+                return b.saveField(entity, key, change)
+            }
+        })
+        vm.refresh()
+        pause = true
+        vm.refresh()
+        vm.save("spool", "a", "Updated")
+        vm.refresh()
+        read.complete(Unit)
+        assertTrue(vm.state.value.busy)
+        vm.move("spool", "a", 1)
+        write.complete(Unit)
+        assertFalse(vm.state.value.busy)
+        b.old = true
+        vm.refresh()
+        vm.save("spool", "a", "Stale")
+        assertEquals(1, writes)
+        assertEquals(InventoryNote.SavedRefreshFailed, vm.state.value.note)
+        b.old = false
+        b.writeResult = InventoryResult.Done
+        vm.refresh()
+        assertNull(vm.state.value.note)
+        vm.save("spool", "a", "Current")
+        assertEquals(2, writes)
+        assertEquals("Current", vm.state.value.fields.getValue("spool").first().name)
+    }
+
+    @Test fun laterRefreshWinsEvenIfTheEarlierReadFinishesLast() {
+        val b = FakeBackend()
+        val hold = CompletableDeferred<Unit>()
+        var first = true
+        val vm = FieldsViewModel(object : InventoryBackend by b {
+            override suspend fun fields(entity: String): List<FieldDef>? {
+                val rows = b.fields(entity)
+                if (first) {
+                    first = false
+                    hold.await()
+                }
+                return rows
+            }
+        })
+        vm.refresh()
+        b.fieldList = b.fieldList.reversed()
+        vm.refresh()
+        hold.complete(Unit)
+        assertEquals(b.fieldList, vm.state.value.fields.getValue("spool"))
+    }
+
+    @Test fun cancelledAndFailedRefreshCannotDismissTheSavedWarning() {
+        val b = FakeBackend().apply { writeResult = InventoryResult.SavedRefreshFailed }
+        var failure: Exception? = null
+        val vm = FieldsViewModel(object : InventoryBackend by b {
+            override suspend fun fields(entity: String): List<FieldDef>? {
+                if (entity == "vendor") failure?.let { throw it }
+                return b.fields(entity)
+            }
+        })
+        vm.refresh()
+        vm.save("spool", "a", "Updated")
+        val saved = vm.state.value
+        failure = kotlinx.coroutines.CancellationException("cancelled")
+        vm.refresh()
+        assertEquals(saved, vm.state.value)
+        failure = IllegalStateException("offline")
+        vm.refresh()
+        assertTrue(vm.state.value.failed)
+        assertEquals(InventoryNote.SavedRefreshFailed, vm.state.value.note)
+        failure = null
+        vm.refresh()
+        assertFalse(vm.state.value.failed)
+        assertNull(vm.state.value.note)
+    }
+
     @Test fun fieldsAreListedForEveryEntity() {
         val vm = FieldsViewModel(FakeBackend())
         vm.refresh()
@@ -399,6 +528,48 @@ class InventoryModelTest {
         vendors.deleteFilament(9)
         assertEquals(InventoryNote.Console("vendors"), vendors.state.value.note)
         assertFalse(vendors.state.value.missing)
+    }
+
+    @Test fun failedRefreshAfterSaveRequiresAReadBeforeAnotherWrite() {
+        val backend = FakeBackend().apply { writeResult = InventoryResult.SavedRefreshFailed }
+        val fields = FieldsViewModel(backend)
+        fields.refresh()
+        val before = fields.state.value.fields
+        fields.save("spool", "a", "Updated")
+        assertEquals(InventoryNote.SavedRefreshFailed, fields.state.value.note)
+        assertEquals(before, fields.state.value.fields)
+        backend.writeResult = InventoryResult.Done
+        fields.save("spool", "a", "Updated")
+        assertTrue(backend.sent.isEmpty())
+        fields.refresh()
+        assertNull(fields.state.value.note)
+        assertTrue(backend.sent.isEmpty())
+        fields.save("spool", "a", "Next")
+        assertEquals(1, backend.sent.size)
+    }
+
+    @Test fun unavailableVerificationDoesNotAssumeDirectoryPasswordLogin() {
+        val note = noteOf(InventoryResult.StepUpUnavailable, R.string.inventory_field_saved, "fields")
+        assertTrue(note is InventoryNote.Words)
+        assertFalse(note == InventoryNote.Words(R.string.ent_auth_step_up_unavailable))
+    }
+
+    @Test fun permissionsAndVerificationNeverOfferConsoleAccess() {
+        for ((result, text) in listOf(
+            InventoryResult.PermissionDenied to R.string.inventory_role_denied,
+            InventoryResult.StepUp to R.string.ent_auth_step_up_text,
+            InventoryResult.StepUpUnavailable to R.string.inventory_verification_unavailable,
+            InventoryResult.Reauthenticate to R.string.ent_auth_step_up_reauth_text,
+        )) {
+            val backend = FakeBackend().apply { stateAnswer = stateOf(); writeResult = result }
+            val inventory = InventoryViewModel(backend)
+            inventory.refresh()
+            inventory.saveCurrency("USD")
+            assertEquals(InventoryNote.Words(text), inventory.state.value.note)
+            assertEquals("EUR", inventory.state.value.currency)
+            assertFalse(inventory.state.value.busy)
+            assertEquals(InventoryNote.Words(text), noteOf(result, R.string.inventory_field_saved, "fields"))
+        }
     }
 
     @Test fun theHandOffCellsOfA403() {

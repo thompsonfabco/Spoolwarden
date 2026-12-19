@@ -649,6 +649,88 @@ def test_overview_with_the_code_is_whole_and_a_wrong_code_counts(app, owned, hel
     assert post(c, "overview", {}, code=None).status_code == 403
 
 
+def test_outdated_device_names_are_only_in_the_authorized_overview(app, owned, monkeypatch):
+    from spoolwarden.setup_console import device_tab
+
+    devices = [
+        {"name": "Orchard reader", "out_of_date": True, "id": "private-reader-id"},
+        {"name": "Library PC", "out_of_date": False},
+        {"name": "Spare handset", "out_of_date": True},
+        {"name": "Unknown version"},
+    ]
+    monkeypatch.setattr(device_tab, "rows", lambda: devices)
+    c = client(app)
+
+    def warning(response):
+        assert response.status_code == 200
+        row, = [r for r in response.json()["rows"] if r["key"] == "devices.out-of-date"]
+        assert row["state"] == "fail"
+        return row
+
+    locked = warning(c.get("/setup/api/overview"))
+    assert locked["text"] == "2 devices are out of date."
+    whole = warning(post(c, "overview"))
+    assert "Orchard reader" in whole["text"] and "Spare handset" in whole["text"]
+    assert "Library PC" not in whole["text"] and "Unknown version" not in whole["text"]
+    assert "private-reader-id" not in json.dumps(whole)
+    assert warning(c.get("/setup/api/overview")) == locked
+    assert post(c, "overview", code="00000000").status_code == 403
+
+
+def test_overview_names_follow_device_permissions_without_changing_cache(app, owned, monkeypatch):
+    from types import SimpleNamespace
+
+    from spoolwarden.enterprise import rbac
+    from spoolwarden.setup_console import device_tab
+    from spoolwarden.setup_page.app import SetupPage
+
+    monkeypatch.setattr(device_tab, "rows", lambda: [
+        {"kind": "reader", "name": "Desk\nreader", "out_of_date": True},
+        {"kind": "phone", "name": "Office phone", "out_of_date": True},
+        {"kind": "phone", "id": "secret-id", "out_of_date": True},
+    ])
+    permissions = {}
+    monkeypatch.setattr(rbac, "effective_permissions", lambda role_id, **kw: permissions)
+    authorize = SetupPage._authorize_request
+    principal = SimpleNamespace(restrictions=())
+    step_up = set()
+
+    async def signed_in(self, request, **kwargs):
+        result = await authorize(self, request, **kwargs)
+        request.state.enterprise_on = True
+        request.state.enterprise_user = {"role": "operator"}
+        request.state.principal = principal
+        return result
+
+    monkeypatch.setattr(SetupPage, "_authorize_request", signed_in)
+    monkeypatch.setattr(SetupPage, "_step_up_check", staticmethod(
+        lambda method, path, who: {} if path in step_up else None))
+    c = client(app)
+
+    def message(*names):
+        response = post(c, "overview")
+        assert response.status_code == 200
+        assert "secret-id" not in response.text
+        row = next(r for r in response.json()["rows"] if r["key"] == "devices.out-of-date")
+        assert row["device_count"] == 3
+        assert row.get("device_names", []) == list(names)
+        return row["text"]
+
+    permissions["devices.paired"] = rbac.RO
+    assert message("Office phone") == "3 devices are out of date: Office phone."
+    permissions.clear()
+    assert message() == "3 devices are out of date."
+    permissions["devices.readers"] = rbac.RO
+    assert message("Desk reader") == "3 devices are out of date: Desk reader."
+    step_up.add("/setup/api/readers")
+    assert message() == "3 devices are out of date."
+    step_up.clear()
+    principal.restrictions = ("must_change_password",)
+    assert message() == "3 devices are out of date."
+    assert "Desk reader" not in c.get("/setup/api/overview").text
+    assert status.device_warning().text == "3 devices are out of date."
+
+
 def test_overview_never_tries_the_anthropic_key(app, owned, monkeypatch):
     from spoolwarden import cli
     cfg = config.load()

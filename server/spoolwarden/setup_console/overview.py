@@ -13,14 +13,47 @@ from .. import __version__, config, redact, status, updates
 from . import jobs
 
 
+def _overview_row(row: status.Row, *, include_names: bool = False) -> dict:
+    result = asdict(row)
+    if isinstance(row, status.DeviceWarning):
+        result["device_count"] = row.count
+        if include_names and row.names:
+            result["device_names"] = row.names
+    return result
+
+
 def _rows(page, station_pairing: str | None) -> list[dict]:
     def run() -> list[dict]:
-        return [asdict(r) for r in status.collect(config.load(), page.client_factory, station_pairing)]
+        return [_overview_row(r) for r in status.collect(config.load(), page.client_factory, station_pairing)]
     return page.overview_cache.get(station_pairing, run)
 
 
-def answer(page, whole: bool, station_pairing: str | None = None) -> dict:
+def _device_access(page, state, verified_admin) -> tuple[bool, bool]:
+    if not state.enterprise_on:
+        return True, True
+    user = state.enterprise_user
+    if user is None:
+        return verified_admin, verified_admin
+    principal = state.principal
+    if principal is None or principal.restrictions:
+        return False, False
+
+    def allowed(path):
+        return page._rbac_allowed(user, "GET", path) and page._step_up_check("GET", path, principal) is None
+
+    return allowed("/setup/api/devices"), allowed("/setup/api/readers")
+
+
+def answer(page, whole: bool, station_pairing: str | None = None, state=None, verified_admin=False) -> dict:
     rows = _rows(page, station_pairing)
+    if whole and state is not None and any(r["key"] == "devices.out-of-date" for r in rows):
+        paired, readers = _device_access(page, state, verified_admin)
+        if paired or readers:
+            # Never put names into the shared cache, even on an unlocked request.
+            warning = status.device_warning(paired=paired, readers=readers)
+            if warning:
+                named = _overview_row(warning, include_names=True)
+                rows = [named if r["key"] == warning.key else r for r in rows]
     if not whole:
         known = redact.known_values()
         rows = [{**r, "text": redact.text(r["text"], known), "fix": redact.text(r["fix"], known)} for r in rows]
@@ -30,13 +63,21 @@ def answer(page, whole: bool, station_pairing: str | None = None) -> dict:
 
 
 def routes(page) -> list[tuple]:
-    from ..setup_page import Refused
-
     async def read(request, body):
         return await anyio.to_thread.run_sync(answer, page, False)
 
     async def read_whole(request, body):
         r = await page._helper({"op": "station_pairing", "code": body.get("code", "")})
-        return await anyio.to_thread.run_sync(answer, page, True, r.get("state"))
+        state = request.state
+        verified_admin = False
+        if state.enterprise_on and state.enterprise_user is None:
+            # The pairing operation checks the code but does not issue a client-bound grant.
+            checked = await page._code_ok(request, body)
+            ref = checked.get("grant_ref")
+            if checked.get("db_unavailable"):
+                await page.code_grant(request)  # Preserve the guard's database-unavailable refusal.
+            elif checked.get("admin_level") is True and isinstance(ref, str) and ref:
+                verified_admin = await page.code_grant(request) == ref
+        return await anyio.to_thread.run_sync(answer, page, True, r.get("state"), state, verified_admin)
 
     return [("/overview", page.guard(read), "GET"), ("/overview", page.guard(read_whole, write="helper"), "POST")]

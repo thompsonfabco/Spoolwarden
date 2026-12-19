@@ -153,6 +153,7 @@ sealed interface InventoryNote {
 
     /** The Hub has no such route: older than 0.8.0. */
     data object NotOnHub : InventoryNote
+    data object SavedRefreshFailed : InventoryNote
 
     /** No route to the Hub, or an answer not understood. */
     data class Failed(val message: String?) : InventoryNote
@@ -161,6 +162,11 @@ sealed interface InventoryNote {
 /** Turns a write's result into the note to show; [done] is the text for success. */
 internal fun noteOf(result: InventoryResult, @StringRes done: Int, console: String? = null): InventoryNote = when (result) {
     InventoryResult.AdminOnly -> InventoryNote.Console(console)
+    InventoryResult.PermissionDenied -> InventoryNote.Words(R.string.inventory_role_denied)
+    InventoryResult.StepUp -> InventoryNote.Words(R.string.ent_auth_step_up_text)
+    InventoryResult.StepUpUnavailable -> InventoryNote.Words(R.string.inventory_verification_unavailable)
+    InventoryResult.Reauthenticate -> InventoryNote.Words(R.string.ent_auth_step_up_reauth_text)
+    InventoryResult.SavedRefreshFailed -> InventoryNote.SavedRefreshFailed
     InventoryResult.Done -> InventoryNote.Said(done)
     InventoryResult.Missing -> InventoryNote.NotOnHub
     is InventoryResult.InUse -> InventoryNote.InUse(result.usedBy)
@@ -268,18 +274,27 @@ class FieldsViewModel(private val backend: InventoryBackend) : ViewModel() {
     private val _state = MutableStateFlow(FieldsUi()) // the model behind [state]
     val state: StateFlow<FieldsUi> = _state.asStateFlow() // what the screen draws from
 
+    // Only a complete read started after the last edit can reopen the editor.
+    private var readVersion = 0L
+
     fun refresh() {
+        if (_state.value.busy) return
+        val version = ++readVersion
         viewModelScope.launch {
             try {
                 val all = FieldEntity.ALL.associateWith { backend.fields(it) }
+                if (version != readVersion) return@launch
                 if (all.values.any { it == null }) {
-                    _state.value = FieldsUi(loaded = true, missing = true)
+                    if (_state.value.note != InventoryNote.SavedRefreshFailed) {
+                        _state.value = FieldsUi(loaded = true, missing = true)
+                    }
                 } else {
                     _state.value = FieldsUi(fields = all.mapValues { it.value.orEmpty() }, loaded = true)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (version != readVersion) return@launch
                 _state.update { it.copy(loaded = true, failed = true, message = printersFailure(e).message) }
             }
         }
@@ -313,7 +328,8 @@ class FieldsViewModel(private val backend: InventoryBackend) : ViewModel() {
     }
 
     private fun send(entity: String, steps: List<Pair<String, FieldChange>>) {
-        if (steps.isEmpty() || _state.value.busy) return
+        if (steps.isEmpty() || _state.value.busy || _state.value.note == InventoryNote.SavedRefreshFailed) return
+        readVersion++
         _state.update { it.copy(busy = true, note = null) }
         viewModelScope.launch {
             try {

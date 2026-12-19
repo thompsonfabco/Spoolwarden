@@ -290,11 +290,19 @@ async function ovHistoryBody(region) {
 AX_PLACES.history = (opener) => axDialog("history", SW.t("overview_history_title"), ovHistoryBody, opener, SW.phone());
 
 // ----- the checks: the Hub's rows in groups, a detail row under the row before it -----
+function deviceWarning(row) {
+  const count = row.device_count, names = row.device_names;
+  if (row.key !== "devices.out-of-date" || !Number.isSafeInteger(count) || count < 1) return row;
+  const text = Array.isArray(names) && names.length
+    ? SW.t("check_devices_out_of_date_named", { count, names: names.join(", ") })
+    : SW.t("check_devices_out_of_date", { count });
+  return { ...row, text, fix: SW.t("check_devices_out_of_date_fix") };
+}
 function checkItems(rows) {
   const out = [];
   for (const r of rows) {
     if (r.state === "detail" && out.length) out[out.length - 1].details.push(r.text);
-    else out.push({ ...r, state: r.state === "detail" ? "info" : r.state, details: [], group: r.group || "" });
+    else out.push({ ...deviceWarning(r), state: r.state === "detail" ? "info" : r.state, details: [], group: r.group || "" });
   }
   return out;
 }

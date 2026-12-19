@@ -380,6 +380,11 @@ private fun Details(spool: SpoolSummary) {
     }
 }
 
+// The Hub uses bad_request for several weight errors. Translate only its full below-tare sentence.
+private val belowTareMessage = Regex(
+    """gross ([0-9]+(?:\.[0-9]+)?) g is below the spool tare ([0-9]+(?:\.[0-9]+)?) g - check the weight""",
+)
+
 /** Update weight: type what the scale shows, see what the Hub makes of it, then save. */
 @Composable
 private fun WeightSheet(vm: SpoolViewModel, w: WeightUi, now: Double?, onPairAgain: () -> Unit) {
@@ -420,7 +425,13 @@ private fun WeightSheet(vm: SpoolViewModel, w: WeightUi, now: Double?, onPairAga
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            w.failure?.let { HubFailureNotice(it, onPairAgain, onTryAgain = vm::retryWeight) }
+            w.failure?.let { failure ->
+                val weights = (failure as? HubFailure.Message)?.let { belowTareMessage.matchEntire(it.text) }
+                val notice = if (weights == null) failure else HubFailure.Message(
+                    stringResource(R.string.spool_weight_below_tare, weights.groupValues[1], weights.groupValues[2]),
+                )
+                HubFailureNotice(notice, onPairAgain, onTryAgain = vm::retryWeight)
+            }
             if (!w.canSave && !w.saving && !w.invalid && w.failure == null) {
                 Text(stringResource(R.string.spool_weight_need_preview), style = MaterialTheme.typography.bodySmall, color = SpoolwardenTheme.colors.muted)
             }

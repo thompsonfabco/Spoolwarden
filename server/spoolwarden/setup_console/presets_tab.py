@@ -27,7 +27,10 @@ LINE_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 
 
 def _view() -> dict:
-    if "presets" not in modules.enabled(config.load()):
+    from ..profiles import orca_guidance
+
+    cfg = config.load()
+    if "presets" not in modules.enabled(cfg):
         return {"on": False}
     st = profiles_api._status_view()
     pc = st.get("pc")
@@ -44,7 +47,7 @@ def _view() -> dict:
     attempt = st.get("last_attempt")
     if isinstance(attempt, dict) and attempt.get("error"):      # holds whatever the exception held, a path usually
         attempt = {**attempt, "error": redact.text(str(attempt["error"]), known)}
-    return {"on": True, "lines": rows, "lines_error": lines_error, "build": st.get("build"),
+    return {"on": True, **({"orca_guidance": True} if orca_guidance.needed(cfg) else {}), "lines": rows, "lines_error": lines_error, "build": st.get("build"),
             "presets": st.get("presets"), "orca_presets": st.get("orca_presets"),
             "last_attempt": attempt, "installed": st.get("installed"), "pc": pc,
             # from the status's own times, which it words in local time; _status_view has made them ISO text
