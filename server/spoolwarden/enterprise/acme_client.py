@@ -240,19 +240,12 @@ def _http01_identifier(host: object) -> tuple[str, str]:
 
 def _preflight_http01(host: str, token: str, key_auth: str, *, allow_private_ip: bool) -> None:
     """Check the deployment from here. Only the CA can verify its external path."""
-    expected = key_auth.encode("ascii")
-    conn = http.client.HTTPConnection(host, 80, timeout=5)
     try:
         pinned = _pin_acme_host(host, 80, allow_private_ip=allow_private_ip)
-        conn.sock = egress.create_connection((pinned, 80), timeout=conn.timeout)
-        conn.request("GET", f"/.well-known/acme-challenge/{token}", headers={"Connection": "close"})
-        with conn.getresponse() as response:
-            if response.status == 200 and response.read(len(expected) + 1) == expected:
-                return
-    except (AcmeError, OSError, ValueError, http.client.HTTPException):
+        if egress.check_http01(host, pinned, token, key_auth.encode("ascii")):
+            return
+    except (AcmeError, OSError, ValueError):
         pass
-    finally:
-        conn.close()
     raise AcmeError(
         f"HTTP-01 preflight failed for {host}. Check DNS and firewall rules. Forward HTTP port 80 "
         "requests for /.well-known/acme-challenge/ to the Hub serving the challenge. "

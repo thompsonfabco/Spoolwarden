@@ -297,6 +297,24 @@ def create_connection(address: tuple[str, int], timeout: float | None = DEFAULT_
         raise
 
 
+def check_http01(host: str, pinned: str, token: str, expected: bytes) -> bool:
+    """Fetch one HTTP-01 token over the approved route, keeping the original Host header."""
+    conn = http.client.HTTPConnection(host, 80, timeout=5)
+    conn.auto_open = False  # Never let http.client open a replacement socket directly.
+    try:
+        conn.sock = create_connection((pinned, 80), timeout=conn.timeout)
+        conn.request("GET", f"/.well-known/acme-challenge/{token}", headers={"Connection": "close"})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                return False
+            body = response.read(len(expected) + 1)
+            return body == expected and response.length in (None, 0)
+    except http.client.HTTPException:
+        return False
+    finally:
+        conn.close()
+
+
 class HTTPSConnection(http.client.HTTPSConnection):
     """HTTPSConnection whose socket is opened exclusively through `egress.create_connection` (F-082)."""
 

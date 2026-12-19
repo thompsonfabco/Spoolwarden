@@ -22,6 +22,71 @@ from spoolwarden.helper import ops_certs
 from spoolwarden.setup_console.enterprise import routes_certs
 
 
+@pytest.mark.parametrize("route", ["direct", "proxy", "proxy-denied"])
+def test_http01_uses_current_egress_route(monkeypatch, route):
+    proxy = ("10.1.2.3", 3128) if route != "direct" else None
+    monkeypatch.setattr(acme.egress, "current_proxy", lambda: proxy)
+    resolve = Mock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 80))])
+    monkeypatch.setattr(acme.egress, "getaddrinfo", resolve)
+    sock = Mock()
+    sock.recv.return_value = (b"HTTP/1.1 403 Forbidden\r\n\r\n" if route == "proxy-denied"
+                              else b"HTTP/1.1 200 OK\r\n\r\n")
+    sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nt.key")
+    dial = Mock(return_value=sock)
+    monkeypatch.setattr(socket, "create_connection", dial)
+
+    if route == "proxy-denied":
+        with pytest.raises(acme.AcmeError, match="HTTP-01"):
+            acme._preflight_http01("one.test", "t", "t.key", allow_private_ip=False)
+    else:
+        acme._preflight_http01("one.test", "t", "t.key", allow_private_ip=False)
+
+    dial.assert_called_once_with(proxy or ("8.8.8.8", 80), 5, None)
+    sent = [call.args[0] for call in sock.sendall.call_args_list]
+    if proxy:
+        resolve.assert_not_called()
+        assert sent.pop(0) == b"CONNECT one.test:80 HTTP/1.1\r\nHost: one.test:80\r\n\r\n"
+    else:
+        resolve.assert_called_once_with("one.test", 80, type=socket.SOCK_STREAM)
+    if route == "proxy-denied":
+        assert not sent
+    else:
+        request, = sent
+        assert request.startswith(b"GET /.well-known/acme-challenge/t HTTP/1.1\r\n")
+        assert b"\r\nHost: one.test\r\n" in request
+        assert b"\r\nConnection: close\r\n" in request
+    sock.close.assert_called_once()
+
+
+@pytest.mark.parametrize("wire", [
+    b"malformed\r\n",
+    b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nt.key",
+    b"HTTP/1.1 200 OK\r\n\r\nt.key" + b"x" * 4096,
+])
+def test_http01_rejects_bad_or_inexact_response_and_bounds_read(monkeypatch, wire):
+    stream = io.BytesIO(wire)
+    read = Mock(wraps=stream.read)
+    stream.read = read
+    sock = Mock()
+    sock.makefile.return_value = stream
+    monkeypatch.setattr(acme.egress, "create_connection", Mock(return_value=sock))
+    assert not acme.egress.check_http01("one.test", "8.8.8.8", "t", b"t.key")
+    if wire.startswith(b"HTTP/"):
+        read.assert_called_once_with(6)
+    else:
+        read.assert_not_called()
+    assert stream.closed
+    sock.close.assert_called_once()
+
+
+def test_http01_never_reconnects_outside_egress(monkeypatch):
+    monkeypatch.setattr(acme.egress, "create_connection", Mock(return_value=None))
+    direct = Mock(side_effect=AssertionError("unexpected reconnect"))
+    monkeypatch.setattr(socket, "create_connection", direct)
+    assert not acme.egress.check_http01("one.test", "8.8.8.8", "t", b"t.key")
+    direct.assert_not_called()
+
+
 def forward_http(monkeypatch):
     page = setup_page.SetupPage(helper=AsyncMock(), hosts=lambda: {"hub.test"})
     hub = TestClient(Starlette(routes=page.routes()), base_url="https://hub.test:8710",
