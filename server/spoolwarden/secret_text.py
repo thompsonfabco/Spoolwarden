@@ -193,7 +193,8 @@ def _without_private_keys(s: str) -> str:
                     line = line[:at] + HIDDEN
                 elif leading is not None and line[at:].strip():
                     leading.append(len(out))
-            elif len(out) >= KEY_LINES:     # up to there it can be another message inside a key that was cut
+            # up to there it can be another message inside a key that was cut; `-- ` begins a line of journalctl's own
+            elif len(out) >= KEY_LINES and not line.startswith("-- "):
                 leading = None
             left = max(0, left - 1)
         if "PRIVATE KEY" in line:
