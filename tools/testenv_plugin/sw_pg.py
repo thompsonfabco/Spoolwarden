@@ -337,9 +337,11 @@ class PgCluster:
     def start(self, timeout: int = 30) -> None:
         if self.data_dir is None:
             raise RuntimeError("PgCluster.data_dir is not set")
+        # synchronous_commit stays on: without it a commit of the last 0.6 s is lost by `stop()`. With fsync off it costs a
+        # write to the system's cache, no wait for the disk.
         opts = (
             f"-p {self.port} "
-            "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c timezone=UTC"
+            "-c fsync=off -c synchronous_commit=on -c full_page_writes=off -c timezone=UTC"
         )
         proc = _run_pg_cmd(
             [
@@ -810,7 +812,7 @@ def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
             f"port = {port}",
             f"listen_addresses = {_quote_pg_conf('127.0.0.1' if is_windows else '')}",
             "fsync = off",
-            "synchronous_commit = off",
+            "synchronous_commit = on",
             "full_page_writes = off",
             "timezone = 'UTC'",
             "log_timezone = 'UTC'",
