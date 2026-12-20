@@ -1025,11 +1025,12 @@ and nothing is taken off any spool (`spool_changed`). If the Hub stopped before 
 spool's weight yourself.
 
 After a reconnect or a restart of the Hub a printer can report its last print once more. The Hub takes nothing off for it
-when the print has the same id (`print_repeated`). Prints from the LAN, a card or the touchscreen have no id: when the Hub
-did not hear that the printer was idle or preparing in between, it asks whether the same file was printed again. Choose
-**Taken off** if it was one print, and **Not taken off** if it was printed again. Until you answer, the entry is in no
-total. When nothing was taken off for the first report, for example because the printer could not be reached, the Hub
-settles the second one.
+when the print has the same id, file and plate (`print_repeated`). It asks whether the file was printed again when the id is
+the same but the file or the plate is another one, and also when there is no id (a print from the LAN, a card or the
+touchscreen) and the Hub did not hear that the printer was idle or preparing in between. Choose **Taken off** if it was
+one print, and **Not taken off** if it was printed again. Until you answer, the entry is in no total. When nothing was taken
+off for any earlier report, for example because the printer could not be reached, the Hub settles the next one. It asks first
+when the spool in the slot, or its weight, is not the one of the first report, or when the Hub could not see the spools then.
 
 While the Hub cannot write its files, for example on a full disk, an ended print is marked as not saved
 (`settlement_unsaved`). The Hub keeps it in memory, tries again every minute, and takes the filament off when the print is

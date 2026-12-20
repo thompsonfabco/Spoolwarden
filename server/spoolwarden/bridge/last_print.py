@@ -11,8 +11,9 @@ How to extend in 2 steps:
 A printer says RUNNING and FINISH; only a cloud print also has ids of its own (a LAN, card or touchscreen print says "0").
 So what decides is whether a start was seen after the last settled end: the printer said it was idle or preparing. The
 note keeps that, also over a restart. A print without one is either the last one reported again after a reconnect
-or restart, or a second one that started while nobody listened. With the same id it is the same print (`SAME`), with two
-ids it is another. Without an id another file or plate is another print, and else nobody can say (`UNSURE`), also when
+or restart, or a second one that started while nobody listened. With the same id it is the same print (`SAME`), but with
+another file or plate nobody can say (`UNSURE`): a report can still have the id of the print before. With two ids it is
+another. Without an id another file or plate is another print, and else nobody can say (`UNSURE`), also when
 one of the two reports names no plate. A report that may be a repeat does not replace the reports before it: the note has
 the `print_id` of each, because what one of them took off counts for all. When the first one took nothing off, the note
 also has the spools that were in the printer then (`remember`): a later report may find others there."""
@@ -75,7 +76,7 @@ class LastPrint:
         self._path = _file(serial)
         self._serial = serial
         self._lock = threading.RLock()  # guards what follows
-        self._known: dict | None = None  # its identity with `settled`, the `print_id` it was settled under, the `earlier` ones and `spools`
+        self._known: dict | None = None  # its identity with `settled`, the `print_id` it was settled under, the `earlier` ones, `unsure` and `spools`
         self._is_read = False  # the file was read, or what it says is out of date
         self._is_saved = True  # the file says what `_known` says
         self._said: str | None = None  # the trouble with the file that was logged last
@@ -114,8 +115,9 @@ class LastPrint:
             raise ValueError("it is damaged")
         self._known, self._is_read = known, True
 
-    def _note(self, what: dict, settled: bool, print_id: str = '', earlier: list[str] | None = None) -> None:
-        known = {**what, 'settled': settled, 'print_id': print_id, 'earlier': earlier or []}
+    def _note(self, what: dict, settled: bool, print_id: str = '', earlier: list[str] | None = None,
+              unsure: bool = False) -> None:
+        known = {**what, 'settled': settled, 'print_id': print_id, 'earlier': earlier or [], 'unsure': unsure}
         with self._lock:
             if earlier and self._is_read and self._known is not None and 'spools' in self._known:
                 known['spools'] = self._known['spools']
@@ -169,18 +171,22 @@ class LastPrint:
         if last is None or not last['settled']:
             return None
         pairs = [(last[k], what[k]) for k in IDS if last[k] and what[k]]
-        if pairs:                       # ids decide alone: a report may lack the plate
-            return SAME if all(one == other for one, other in pairs) else None
-        other_plate = last['plate'] and what['plate'] and last['plate'] != what['plate']
-        return None if last['job'] != what['job'] or other_plate else UNSURE
+        if any(one != other for one, other in pairs):
+            return None
+        other_plate = last['plate'] and what['plate'] and last['plate'] != what['plate']    # a report may lack it
+        is_other = last['job'] != what['job'] or other_plate
+        if pairs:                       # after a doubt the same id can be that of either print
+            return UNSURE if is_other or last['unsure'] else SAME
+        return None if is_other else UNSURE
 
     def settled(self, what: dict, print_id: str, earlier: list[str]) -> None:
         """Its end is in the Hub's hands now (its plan is stored or kept). `earlier`: as `ended` gave it."""
-        self._note(what, settled=True, print_id=print_id, earlier=earlier)
+        unsure = bool(earlier) and self._again(what) == UNSURE
+        self._note(what, settled=True, print_id=print_id, earlier=earlier, unsure=unsure)
 
 
 def _is_sound(known) -> bool:
-    return (isinstance(known, dict) and type(known.get('settled')) is bool
+    return (isinstance(known, dict) and all(type(known.get(k)) is bool for k in ('settled', 'unsure'))
             and all(isinstance(known.get(k), str) for k in ('job', 'print_id', *IDS)) and isinstance(known.get('plate'), (str, type(None)))
             and is_ids(known.get('earlier')) and _are_spools(known.get('spools', {})))
 

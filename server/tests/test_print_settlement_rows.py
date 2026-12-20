@@ -445,12 +445,36 @@ def test_a_print_whose_plate_is_named_in_one_report_only_is_not_settled_again(pr
     assert sm.sent == ONCE and _found() == ["None", "None", *doubt]
 
 
-def test_an_equal_id_decides_before_the_file(printer, sm):
+# what a report of another print says
+OTHERS = {"file": {"subtask_name": "another", "gcode_file": "/cache/another_plate_1.gcode.3mf"}, "plate": {"plate_idx": 2}}
+
+
+@pytest.mark.parametrize("other", OTHERS)
+@pytest.mark.parametrize("how", ["reconnect", "restart"])
+@pytest.mark.parametrize("ids", [("771234", "991"), ("-1", "-1")], ids=["id", "minus one"])
+@pytest.mark.parametrize("why", [None, *TROUBLE, "settlement_interrupted"])
+def test_an_equal_id_with_another_file_or_plate_asks(printer, sd, sm, monkeypatch, other, how, ids, why):  # noqa: F811
+    """The report may still have the id of the print before. `why`: what goes wrong with that report; the next one asks."""
+    put(sd, "/cache/another_plate_1.gcode.3mf", build_3mf(TWO_COLOUR))
+    put(sd, "/cache/bracket_v3_plate_2.gcode.3mf", build_3mf({2: TWO_COLOUR[1]}))
+    job = dict(CLOUD, task_id=ids[0], subtask_id=ids[1])
+    r = printer()
+    r.print_job(job=job)
+    for trouble in [None] if why is None else [why, None]:
+        r = _reported(r, printer, sm, monkeypatch, how, {**job, **OTHERS[other]}, trouble)
+        assert sm.sent == ONCE and _totals() == (1, 31.52)
+    assert [e["why"] for e in usage.entries(SERIAL, 7) if "attempt" in e] == ["print_repeated"] * 2
+    _answer(False, sm)
+    assert sorted(sm.sent) == sorted(ONCE * 2) and _totals() == (2, 63.04)
+
+
+def test_a_print_whose_report_keeps_the_id_of_the_cloud_print_before_it_asks(printer, sd, sm):  # noqa: F811
+    """A LAN print straight after the cloud print, on one connection, whose reports do not mention the ids."""
+    put(sd, "/cache/another_plate_1.gcode.3mf", build_3mf(TWO_COLOUR))
     r = printer()
     r.print_job(job=CLOUD)
-    r = _connect(r, printer, "restart", dict(CLOUD, subtask_name="another name"))
-    _end(r)
-    assert sm.sent == ONCE and _found() == ["None", "None", "print_repeated"]
+    r.print_job(job={k: v for k, v in {**CLOUD, **OTHERS["file"]}.items() if not k.endswith("task_id")})
+    assert sm.sent == ONCE and [e["why"] for e in usage.entries(SERIAL, 7) if "attempt" in e] == ["print_repeated"] * 2
 
 
 def test_nothing_is_sent_before_the_note_of_the_last_print_is_written(printer, sm, monkeypatch):
@@ -486,7 +510,7 @@ def test_a_damaged_note_of_the_last_print_asks_once_and_is_replaced(printer, sm,
     note = json.loads(_last(tmp_path).read_text())
     assert usage.ENTRY_ID.fullmatch(note.pop("print_id"))
     assert note == {"job": "bracket_v3", "plate": "1", "task_id": "771234", "subtask_id": "991", "settled": True,
-                    "earlier": [""]}                            # one that nobody knows
+                    "earlier": [""], "unsure": True}            # one that nobody knows
     r.push({"gcode_state": "IDLE"})
     r.print_job(job=CLOUD)
     assert sm.sent == ONCE * 2
