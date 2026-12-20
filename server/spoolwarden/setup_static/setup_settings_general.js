@@ -104,7 +104,9 @@ export function groupGeneral({ g }) {
 
 const SET_LANG_KEY = "spoolwarden.language";
 let setLangSeen = null;
-let setLangAsked = null;      // the stored choice the last answer of the Hub was read with: another choice (a second tab) asks again
+let setLangAsked = null;      // the stored choice the last question to the Hub was made with: another choice (a second tab) asks again
+let setLangAsking = null;      // the question that still waits for its answer
+let setLangRenote = () => {};      // draws the message of the present Appearance group again, after every answer of the Hub
 const setLangStored = () => { try { return localStorage.getItem(SET_LANG_KEY) || ""; } catch { return ""; } };
 const setLangKeep = (code) => {
   try { if (code) localStorage.setItem(SET_LANG_KEY, code); else localStorage.removeItem(SET_LANG_KEY); } catch { /* storage refused */ }
@@ -126,7 +128,12 @@ function setLangNote(box, name) {
 export async function setLangApply(fresh) {
   const own = setLangStored();
   if (own && !document.cookie.includes("spoolwarden_lang=")) setLangKeep(own);      // a stored choice whose cookie is gone: the Hub must get it again
-  if (!setLangSeen || fresh || own !== setLangAsked) { setLangAsked = own; setLangSeen = await api("languages"); }
+  if (fresh || own !== setLangAsked || (!setLangSeen && !setLangAsking)) {
+    setLangAsked = own;
+    const ask = setLangAsking = api("languages").then((d) => { setLangSeen = d; setLangRenote(); },
+      (e) => { setLangAsked = null; throw e; }).finally(() => { if (setLangAsking === ask) setLangAsking = null; });
+  }
+  await setLangAsking;
   return setLangSeen;
 }
 globalThis.setLangApply = setLangApply;
@@ -247,7 +254,8 @@ function setLangChoice() {
   };
   paint(setLangSeen);
   setLangNote(res);
-  if (!setLangSeen) later(setLangApply().then((d) => { if (d && holder.isConnected && !holder.contains(document.activeElement)) { paint(d); setLangNote(res); } },
+  setLangRenote = () => setLangNote(res);
+  if (!setLangSeen || setLangStored() !== setLangAsked) later(setLangApply().then((d) => { if (d && holder.isConnected && !holder.contains(document.activeElement)) { paint(d); setLangNote(res); } },
     (e) => { if (holder.isConnected) langUnread(holder, e); }));
   return holder;
 }

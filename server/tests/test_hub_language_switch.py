@@ -316,3 +316,41 @@ def test_a_message_appears_only_when_the_hubs_rule_gives_another_language(polish
     assert "loaded again" in out["german"], out
     assert out["browser"] == "" and out["english"] == "", out
     assert out["cookie"] and "loaded again" in out["again"], out
+
+
+# page script parts of the tests below: the Appearance picker, its message, and a choice made in another tab (same storage and cookie)
+PICKER = """
+await pageUp();
+await unlockWithCode();
+location.hash = "#settings/appearance";
+await until(() => { const p = $('[name="appearance.language"]'); return p && p.querySelector('option[value="de"]') && p; }, "installed locales");
+await sleep(1000);
+const pick = () => $('[name="appearance.language"]');
+const note = () => $(".result", pick().closest(".settings__choice"))?.textContent || "";
+const choose = (code) => { pick().value = code; pick().dispatchEvent(new Event("change", { bubbles: true })); };
+const otherTab = (code) => {
+  if (code) localStorage.setItem("spoolwarden.language", code); else localStorage.removeItem("spoolwarden.language");
+  document.cookie = code ? "spoolwarden_lang=" + code + "; path=/" : "spoolwarden_lang=; path=/; max-age=0";
+};
+"""
+
+# page script: another tab chooses German, then takes the choice back; one refresh of this page after each
+OTHER_TAB = PICKER + """
+const out = { start: note() };
+otherTab("de");
+await refresh();
+await sleep(1000);
+out.chosen = { picker: pick().value, note: note() };
+otherTab("");
+await refresh();
+await sleep(1000);
+out.back = { picker: pick().value, note: note() };
+return out;
+"""
+
+
+def test_a_choice_in_another_tab_shows_its_message_with_the_first_refresh(hub, tmp_path):
+    out = driver.drive(hub, tmp_path, "other_tab", OTHER_TAB, ARM)
+    assert out["start"] == "", out
+    assert out["chosen"]["picker"] == "de" and "loaded again" in out["chosen"]["note"], out
+    assert out["back"] == {"picker": "", "note": ""}, out
