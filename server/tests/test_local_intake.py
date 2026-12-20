@@ -519,6 +519,7 @@ def test_a_redirect_is_never_followed_with_the_token(sm, tmp_path):
     elsewhere = serving.start(Starlette(routes=[Route("/v1/read", other, methods=["GET", "POST"])]))
 
     async def redirect(request):
+        await request.body()      # the whole photo first: an earlier answer can reach the Hub as a broken connection
         return RedirectResponse(f"{elsewhere.url}/v1/read", status_code=302)
     reader = serving.start(Starlette(routes=[Route("/v1/read", redirect, methods=["POST"])]))
     try:

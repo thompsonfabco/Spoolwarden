@@ -37,9 +37,12 @@ import json
 import zipfile
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
+
+from .whole_body import WholeBody
 
 ITEM = {"photos": [0], "existing_filament_id": None, "vendor": "SUNLU", "name": "PLA+ Grey", "material": "PLA",
         "line": "PLA+", "color_hex": "8A8C8E", "net": 1000, "tare": 213, "density": 1.24, "count": 1, "nozzle": 220,
@@ -260,4 +263,4 @@ def app(data: dict) -> Starlette:
         Route("/v1/feedback/submit", feedback_submit, methods=["POST"]),
         Route("/v1/feedback/submit", feedback_submit_status, methods=["GET"]),
         Route("/v1/feedback/{entry_id}/image", feedback_image, methods=["GET"]),
-        Route("/v1/feedback/{entry_id}", feedback_delete, methods=["DELETE"])])
+        Route("/v1/feedback/{entry_id}", feedback_delete, methods=["DELETE"])], middleware=[Middleware(WholeBody)])

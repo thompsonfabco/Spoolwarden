@@ -10,9 +10,12 @@ from datetime import datetime, timezone
 from typing import Any
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
+
+from .whole_body import WholeBody
 
 VERSION = "0.27.0"
 V1 = "/api/v1"   # the route prefix of the routes added for the native service
@@ -304,4 +307,4 @@ def app(store: dict[str, Any] | None = None) -> Starlette:
         Route("/api/v1/spool/{id:int}/use", spool_use, methods=["PUT"]),
         Route("/api/v1/field/{entity}", fields),
         Route("/api/v1/field/{entity}/{key}", field_create, methods=["POST"]),
-    ])
+    ], middleware=[Middleware(WholeBody)])
