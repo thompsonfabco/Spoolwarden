@@ -14,6 +14,8 @@ None for the list as a whole; `fix` is the second line of the Error/Fix pair.
 from __future__ import annotations
 
 import logging
+import re
+import secrets
 import threading
 from collections import Counter
 
@@ -25,6 +27,7 @@ from .storage import BULK, CONTAINERS, MATERIALS, Location, Problem, Storage
 log = logging.getLogger("spoolwarden.storage")
 
 JOB_STEPS_ABOVE = inventory.RENAME_BATCH       # up to this many renamed spools: done inside the save's own answer
+JOB_ID = re.compile(r"[0-9a-f]{32}")           # the form of a job's id: 128 random bits in hex
 
 
 class StorageRefused(ValueError):
@@ -46,6 +49,7 @@ MESSAGES = {
     "restart_reload": "Reload the page",
     "storage_error_list_shape": "Send the whole list as locations.",
     "storage_fix_list_shape": "Send {locations: [...]}, every location in fill order.",
+    "storage_error_job_id": "The save has a job ID in the wrong form. Nothing was saved. Reload the page, then try again.",
     "storage_error_row_object": "Each location must be an object.",
     "storage_fix_row_object": "Send name, type, fill and the other fields.",
     "storage_error_id_type": "The id must be text or null.",
@@ -427,10 +431,23 @@ _lock = threading.Lock()          # one save at a time; a running rename job kee
 _job: dict | None = None
 
 
+def unfinished_rename() -> dict:
+    """{rename_unfinished: "save" | "review"} while a rename is recorded and no save works on it, else {}: the list
+    already shows the new names, so a reader must be told that spools may still have the old ones. "save": the next
+    save finishes it; "review": its inventory has to be checked first."""
+    if _lock.locked():
+        return {}
+    plan = inventory.pending_rename()
+    if plan is None:
+        return {}
+    return {"rename_unfinished": "review" if "authority" in plan or "registered" in plan else "save"}
+
+
 def job_state() -> dict:
-    """The rename job of the last save that needed one: {state: none | running | done | failed, step, progress,
+    """The rename job of the last save that needed one: {id, state: none | running | done | failed, step, progress,
     text, error}. A datastore refusal adds the public refusal fields. `step` is {index, count, text} of the newest
-    batch; `progress` runs 0 to 1."""
+    batch; `progress` runs 0 to 1. `id` is the one in the answer to the save; a state that is not of a job this
+    process ran (none, or a rename left unfinished before a restart) has none."""
     if _job:
         return dict(_job)
     plan = inventory.pending_rename()
@@ -547,14 +564,26 @@ def _conflict() -> StorageRefused:
     return StorageRefused(message, [{"field": "base_locations", "row": None, "error": message}], 409)
 
 
+def _job_id(body) -> str:
+    """The id of the job that this save may start: the one the caller sent, so that it can ask about its own job even
+    when the answer to the save is lost, or a new one. It only tells jobs apart: it gives no right and names no file."""
+    sent = body.get("job_id") if isinstance(body, dict) else None
+    if sent is None:
+        return secrets.token_hex(16)
+    if not isinstance(sent, str) or not JOB_ID.fullmatch(sent):
+        raise StorageRefused(say("storage_error_job_id"), [])
+    return sent
+
+
 def save(sm, body) -> dict:
     """Save the whole submitted list. A rename a failed save left half-done is finished first, from its recorded plan,
     and the submitted list is applied on the list that rename was making. Answers {ok, saved: true, text, updated,
     **view} (`text` is the rename sentence "Renamed Rack 1 to PLA rack 1. 18 spools updated." once per rename, or ""),
-    or, when more than JOB_STEPS_ABOVE spools are renamed, {ok, saved: false, job: {steps}}: the save is finished by
+    or, when more than JOB_STEPS_ABOVE spools are renamed, {ok, saved: false, job: {id, steps}}: the save is finished by
     the job (`job_state`), and a second save is refused (409) while it runs. Raises StorageRefused with `errors` per
     row and field."""
     global _job
+    job_id = _job_id(body)
     if not _lock.acquire(blocking=False):
         raise StorageRefused(say("storage_error_busy"), [], 409)
     release = True
@@ -580,7 +609,7 @@ def save(sm, body) -> dict:
         steps += _steps_for(sm, items) if items else 0
         if steps:
             actor = event_sink.current_actor()
-            _job = {"state": "running", "step": None, "progress": 0.0, "text": "", "error": None, "steps": steps}
+            _job = {"id": job_id, "state": "running", "step": None, "progress": 0.0, "text": "", "error": None, "steps": steps}
 
             def run() -> None:
                 global _job
@@ -639,7 +668,7 @@ def save(sm, body) -> dict:
                     _lock.release()
             threading.Thread(target=run, name="storage-rename", daemon=True).start()
             release = False
-            return {"ok": True, "saved": False, "job": {"steps": steps}}
+            return {"ok": True, "saved": False, "job": {"id": job_id, "steps": steps}}
         _job = None                    # an older job's end is not this save's state
         done = _save_all(sm, body, snapshot, on_resumed=completed_prior)
         return {"ok": True, "saved": True, "text": done["text"], "updated": done["updated"],

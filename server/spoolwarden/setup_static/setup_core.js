@@ -104,7 +104,7 @@ async function _apiImpl(path, body, steppedUp = false) {
       && typeof hooks.entStepUpDialog === "function" && await hooks.entStepUpDialog(data)) {
     return api(path, body, true);
   }
-  if (!r.ok || data.error) throw Object.assign(hubError(r.status, data, sent), { path });
+  if (!r.ok || data.error) throw Object.assign(hubError(r.status, data, sent), { path, unreadable: !hubAnswered });
   if (path === "state" && body !== undefined && hubAnswered) supplementalStates.add(data);
   return data;
 }
@@ -204,6 +204,9 @@ export function gone(box) {
 }
 
 export const secret = (placeholder) => h("input", { type: "password", autocomplete: "new-password", placeholder });
+// The request may have reached the Hub, but its answer did not reach the page: nobody knows here what it did.
+// `unreadable`: the answer was cut off, or something else than the Hub answered.
+export const lostAnswer = (e) => !e.locked && !!(e.unreachable || e.timeout || e.unreadable);
 export const sentWith = (ctl) => (ctl && ctl.closest ? ctl.closest("[data-group], .row") : null);
 
 export const slot = () => h("div", { class: "result result--block", role: "status" });

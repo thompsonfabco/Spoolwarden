@@ -8,7 +8,12 @@ from test_hub_storage_locations import _drive_storage, stock  # noqa: F401
 def test_failed_rename_displays_datastore_action(hub, stock, tmp_path, monkeypatch):
     refusal = dm.DatastoreRefused("sealed_source")
     job = {"state": "failed", "error": "/private/diagnostic", **dm.refusal_fields(refusal)}
-    monkeypatch.setattr(storage_api, "save", lambda sm, body: {"ok": True, "saved": False, "job": {"steps": 21}})
+
+    def save(sm, body):
+        job["id"] = body["job_id"]
+        return {"ok": True, "saved": False, "job": {"id": job["id"], "steps": 21}}
+
+    monkeypatch.setattr(storage_api, "save", save)
     monkeypatch.setattr(storage_api, "job_state", lambda: job)
     page = _drive_storage(hub, tmp_path, r"""
 SW.setLock("unlocked", { code: "__CODE__" });

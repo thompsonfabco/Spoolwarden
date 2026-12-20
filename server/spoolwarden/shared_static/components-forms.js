@@ -281,7 +281,8 @@ export function formGroup(form, o = {}) {
   const io = { controls, read, snap, labelOf, effect, save, res, paint };
   g.save = () => {
     if (save.getAttribute("aria-busy") === "true") return Promise.resolve();
-    const keys = changed(), fields = $$(".field", form), old = $(".group__summary", form);
+    // `o.resend` names the keys that a save without a change sends all the same: for work that only another save finishes.
+    const now = changed(), keys = now.length || !o.resend ? now : o.resend(), fields = $$(".field", form), old = $(".group__summary", form);
     if (!keys.length) return Promise.resolve(result(res, "neutral", t("common_nothing_changed")));
     const bad = fields.filter((f) => { const err = f._check && f._check(); fieldError(f, err || null); return !!err; });
     if (old) old.remove();

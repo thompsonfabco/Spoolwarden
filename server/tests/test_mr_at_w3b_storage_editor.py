@@ -49,8 +49,9 @@ window.setTimeout = (fn, ms, ...rest) => realTimeout(fn, ms === 600 ? 0 : ms, ..
 
 # a save the Hub answers with "still working" and a job that never ends (a real rename job needs a large library)
 JOB_ARM = FAST_TIMERS + """
-window.__fake["POST /setup/api/settings/storage"] = () => ({ json: { saved: false } });
-window.__fake["GET /setup/api/settings/storage/job"] = () => ({ json: { state: "running" } });
+let jobId;
+window.__fake["POST /setup/api/settings/storage"] = (call) => { jobId = JSON.parse(call.body).job_id; return { json: { saved: false, job: { id: jobId } } }; };
+window.__fake["GET /setup/api/settings/storage/job"] = () => ({ json: { id: jobId, state: "running" } });
 """
 
 # the page script of the storage save: move a row, press Save, read what the page says

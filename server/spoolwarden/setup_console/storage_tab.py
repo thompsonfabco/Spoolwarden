@@ -1,17 +1,19 @@
 """The Storage locations group of the Settings tab: one list, saved whole.
 
     GET  settings/storage                the saved list as GET api/storage gives it (locations with how full, the order a
-                                         new spool goes by material, notices), no code
+                                         new spool goes by material, notices), no code; `rename_unfinished` (save|review)
+                                         while a rename that stopped half-way is recorded
     POST settings/storage/preview {locations}   the same for a list not saved yet, plus `errors` (a list of
                                          {row, id, name, field, error, fix}; empty = it could be saved) and `renames`:
                                          the panel "Where a new spool goes" is built from it. Writes nothing, no code
-    POST settings/storage {code, locations[, dry_run]}   save the whole list (ids kept for existing rows, none for new
+    POST settings/storage {code, locations[, job_id, dry_run]}   save the whole list (ids kept for existing rows, none for new
                                          ones). Answers {ok, saved: true, text, updated, locations, ...} or, when more
-                                         than 20 spools are renamed, {ok, saved: false, job: {steps}}. A refusal is 400
+                                         than 20 spools are renamed, {ok, saved: false, job: {id, steps}}. `job_id` (32 hex
+                                         digits) is the id the caller gives that job. A refusal is 400
                                          with `error` (the first line) and `errors` per row and field; 409 while a rename
                                          job runs. `dry_run: true` answers as the preview, with the code checked
-    GET  settings/storage/job            the rename job: {state: none|running|done|failed, step: {index, count, text},
-                                         progress, text, error}
+    GET  settings/storage/job            the rename job: {id, state: none|running|done|failed, step: {index, count, text},
+                                         progress, text, error}; no id: not of a job of this Hub process
 """
 from __future__ import annotations
 
@@ -44,7 +46,7 @@ def routes(page) -> list[tuple]:
             raise Refused(502, storage_api.say("storage_error_spoolman_unreachable") if e.status is None else str(e)) from None
 
     def read() -> dict:
-        return storage_api.display_view(sm())
+        return {**storage_api.display_view(sm()), **storage_api.unfinished_rename()}
 
     async def get(request, body):
         return await anyio.to_thread.run_sync(run, read)

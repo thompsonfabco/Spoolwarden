@@ -205,6 +205,7 @@ def _months_before(now: dt.datetime, months: int) -> dt.datetime:
     return now.replace(year=year, month=month + 1, day=min(now.day, 28), hour=12, minute=0, second=0, microsecond=0)
 
 
+# Keep fixed dates before and after noon: the former notice a limit that is too short, the latter one that is too long.
 @pytest.mark.parametrize("clock", [
     None,       # the present
     "2026-12-31T23:59:59", "2027-01-01T00:00:00", "2027-01-31T12:00:00", "2027-02-28T12:00:00",

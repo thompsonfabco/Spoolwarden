@@ -1,5 +1,5 @@
 // CSV export and import helpers for Storage locations and Spools.
-import { h, hubError, needCode, theCode, hubText } from "./setup_core.js";
+import { h, hubError, needCode, theCode, hubText, lostAnswer } from "./setup_core.js";
 
 const SW = globalThis.SW;
 const ST_STUB = {
@@ -64,9 +64,9 @@ async function postCsvImport(kind, dry, rawText) {
       throw Object.assign(new Error(SW.t("common_hub_no_answer")), { unreachable: true });
     }
     clearTimeout(timer);
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw hubError(r.status, body, sent);
-    d = body;
+    const body = await r.json().catch(() => null);
+    if (!r.ok || (!body && !dry && kind === "locations")) throw Object.assign(hubError(r.status, body || {}, sent), { unreadable: !body });
+    d = body || {};
   });
   return d;
 }
@@ -89,7 +89,8 @@ function renderCsvPreview(d, isSpools, table, note, commitBtn) {
   if (isSpools) commitBtn.textContent = SW.t("csv_import_add_spools", { count: d.add || 0 });
 }
 
-export function stOpenCsvImport({ kind, opener, onDone }) {
+// `onLost`: the answer to the import itself is lost, so nobody knows here whether it was saved.
+export function stOpenCsvImport({ kind, opener, onDone, onLost }) {
   const isSpools = kind === "spools", title = SW.t(isSpools ? "csv_import_spools_title" : "csv_import_locations_title");
   let lastPreview = null, rawText = "", region = null, inFlight = false;
   const fileField = SW.field({ label: SW.t("csv_import_file_label"), type: "file", accept: ".csv,text/csv" });
@@ -129,7 +130,11 @@ export function stOpenCsvImport({ kind, opener, onDone }) {
       }
       lastPreview = d;
       renderCsvPreview(d, isSpools, table, note, commitBtn);
-    } catch (e) { if (e.locked) throw e; SW.fieldError(fileField, hubText(e.message)); } finally {
+    } catch (e) {
+      if (e.locked) throw e;
+      if (!dry && onLost && lostAnswer(e)) { SW.closeDetail(region); onLost(); return; }
+      SW.fieldError(fileField, hubText(e.message));
+    } finally {
       inFlight = false; SW.idle(activeBtn); checkBtn.disabled = !rawText;
       const badCount = lastPreview ? (lastPreview.rows || []).filter((row) => !row.ok).length : 0;
       commitBtn.disabled = !canCommit(lastPreview, badCount);

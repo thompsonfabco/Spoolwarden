@@ -3902,6 +3902,15 @@
   "storage_notice_default_overflow_no_limit": "The default overflow has no limit, so the other overflow places are never used. Give it a spool limit to let them fill.",
   "storage_preview_failed": "Could not update the numbers above. {reason}",
   "storage_job_waited": "The Hub is still saving the locations. Check again in a moment; the save may have finished.",
+  "storage_job_waiting": "No answer from the Hub. Waiting for it to say how the save ended.",
+  "storage_result_unknown": "It is not known whether the last save finished. Reload the page to see the saved list.",
+  "storage_import_unknown": "It is not known whether the import finished. Reload the page to see the saved list.",
+  "storage_last_saved": "The last change is saved.",
+  "storage_import_saved": "The import is saved.",
+  "storage_list_unread": "The new list could not be read. {reason} Reload the page before the next change.",
+  "storage_list_old": "This page still has an older list, and open changes are not saved. Reload the page, then make them again.",
+  "storage_read_no_answer": "The Hub did not answer.",
+  "storage_old_list_refused": "Nothing was saved. This page has an older list than the Hub. Reload the page, then make the change again.",
   "storage_renamed": {
     "one": "Renamed {from} to {to}. {count} spool updated.",
     "other": "Renamed {from} to {to}. {count} spools updated."
@@ -3922,6 +3931,7 @@
   "storage_error_busy": "Another change to the storage locations is still running. Try again when it is done.",
   "storage_nothing_more_saved": "Nothing more was saved.",
   "storage_error_list_shape": "Send the whole list as locations.",
+  "storage_error_job_id": "The save has a job ID in the wrong form. Nothing was saved. Reload the page, then try again.",
   "storage_fix_list_shape": "Send {locations: [...]}, every location in fill order.",
   "storage_error_row_object": "Each location must be an object.",
   "storage_fix_row_object": "Send name, type, fill and the other fields.",

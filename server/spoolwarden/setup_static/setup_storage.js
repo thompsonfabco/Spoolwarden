@@ -1,5 +1,5 @@
 // The Settings section's Storage locations group.
-import { h, api, needCode, theCode, hubText } from "./setup_core.js";
+import { h, api, needCode, theCode, hubText, lostAnswer } from "./setup_core.js";
 import { hubCanExport } from "./setup_history.js";
 import { callLoadGroup, setGroup } from "./setup_settings_ui.js";
 import { stCsvItem, stOpenCsvImport } from "./setup_storage_csv.js";
@@ -24,26 +24,67 @@ export async function loadStorage() {
   return fresh;
 }
 const previewStorage = (list) => api("settings/storage/preview", { locations: list });
-const ST_JOB_POLLS = 400;      // how often the rename job is asked about (600 ms apart, so about four minutes) before the page gives up waiting
+const ST_JOB_PAUSE_MS = 600;   // the pause before each question about the rename job
+const ST_JOB_POLLS = 400;      // how often the rename job is asked about (so about four minutes) before the page gives up waiting
+const ST_JOB_ASK_MS = 30000;   // a question without an answer uses up at most this much of that patience: the transport's own limit
 
-async function saveStorage(list, baseline) {
-  const r = await api("settings/storage", { locations: list, base_locations: JSON.parse(baseline), code: theCode() });
-  if (r.saved !== false) return r;
+// The write before this read is finished: a read that fails is reported beside it, never as a failed write.
+async function readSaved() {
+  // Not the transport's own sentence for no answer: it ends with "try again", and here the page has to be reloaded.
+  try { return await api("settings/storage"); } catch (e) { return { unread: e.unreachable ? SW.t("storage_read_no_answer") : hubText(e.message) }; }
+}
+
+// The Hub took the save, but the page cannot say how it ended. `refused`: the Hub answered, and declined to say.
+const unknownEnd = (text, refused = false) => Object.assign(new Error(text), { unknown: true, refused });
+
+// The job stopped, perhaps half-way: the Hub may already compare with another list than the one this page has.
+const jobFailed = (text) => Object.assign(new Error(text), { jobFailed: true });
+
+// The page names the job of its save itself, so that it knows the name even when the answer to the save is lost.
+// crypto.randomUUID is missing on a Hub page without HTTPS; getRandomValues is not.
+const newJobId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+async function saveStorage(list, baseline, waiting) {
+  const id = newJobId();
+  let r = null;
+  try { r = await api("settings/storage", { locations: list, base_locations: JSON.parse(baseline), job_id: id, code: theCode() }); } catch (e) {
+    if (!lostAnswer(e)) throw e;
+    waiting(true);
+  }
+  if (r && r.saved !== false) return r;
+  let lost = !r;
   for (let polls = 0; polls < ST_JOB_POLLS; polls++) {
-    await new Promise((done) => setTimeout(done, 600));
+    await new Promise((done) => setTimeout(done, ST_JOB_PAUSE_MS));
+    const asked = Date.now();
     let j;
     try { j = await api("settings/storage/job"); } catch (e) {
+      if (lostAnswer(e) || (!e.locked && e.status >= 500)) {
+        polls += Math.floor(Math.min(Date.now() - asked, ST_JOB_ASK_MS) / ST_JOB_PAUSE_MS);
+        if (!lost) waiting(true);
+        lost = true;
+        continue;
+      }
       // The shared transport rejects job replies with an error even when polling succeeded.
-      if (e.locked || e.data?.state !== "failed" || e.data.code !== "datastore_refused") throw e;
+      if (e.data?.state !== "failed") {
+        // Never pass `locked` on: the form would send the whole save again after the unlock.
+        if (e.locked) SW.setLock("locked");
+        const why = e.status === 401 && e.data?.login_required ? SW.t("ent_signin_session_expired") : hubText(e.message);
+        throw unknownEnd([why, SW.t("storage_result_unknown")].join(" "), true);
+      }
       j = e.data;
     }
-    if (j.state === "done") return { ...(await api("settings/storage")), text: j.text || "" };
+    if (lost) waiting(false);
+    lost = false;
+    // The Hub keeps only the newest job. Another id, or none (a save without a job, a restarted Hub), says nothing about this save.
+    // But a failure without an id is about a recorded rename that is not finished: true for every page, whoever began it.
+    if (j.id !== id) throw unknownEnd([j.state === "failed" && !j.id ? j.error : null, SW.t("storage_result_unknown")].filter(Boolean).join(" "));
+    if (j.state === "done") return { ...(await readSaved()), text: j.text || "" };
     if (j.state === "failed" && j.code === "datastore_refused") {
-      throw new Error([j.message, j.reason, j.action].filter(Boolean).join(" "));
+      throw jobFailed([j.message, j.reason, j.action].filter(Boolean).join(" "));
     }
-    if (j.state === "failed" || j.state === "none") throw new Error(j.error || j.text || SW.t("common_hub_no_answer"));
+    if (j.state === "failed") throw jobFailed(j.error || j.text || SW.t("common_hub_no_answer"));
   }
-  throw new Error(SW.t("storage_job_waited"));
+  throw unknownEnd(SW.t(lost ? "storage_result_unknown" : "storage_job_waited"));
 }
 
 function stFull(r) {
@@ -90,6 +131,13 @@ function paintPanelNodes(panel, notices, panelData) {
   } else if (panelData.counts_unavailable) {
     const b = SW.banner({ kind: "warn", inline: true, text: SW.t("common_spoolman_unreachable") });
     b.dataset.notice = "spoolman_unreachable";
+    list.push(b);
+  }
+  // The list has the new names already, so without this the page would look finished. The refusal above says it itself.
+  if (panelData.rename_unfinished && !panelData.counts_refusal?.inventory_reason) {
+    const fix = panelData.rename_unfinished === "review" ? "storage_fix_review_inventory" : "storage_fix_rename_unfinished";
+    const b = SW.banner({ kind: "warn", inline: true, text: [SW.t("storage_error_rename_unfinished"), SW.t(fix)].join(" ") });
+    b.dataset.notice = "rename_unfinished";
     list.push(b);
   }
   notices.replaceChildren(...list);
@@ -161,6 +209,9 @@ export function storageGroup({ st }) {
   const baseline = JSON.stringify(stPayload(rows));
   const reload = SW.btn(SW.t("restart_reload"), { run: () => location.reload() });
   reload.hidden = true;
+  const behind = h("div", { hidden: true });       // says that the Hub has a newer list than this form
+  let tooOld = null;                 // why the baseline cannot be used for another save: the text that refuses it
+  let settledValue = baseline;       // the list without a draft: the list read, or the one saved last
   let newKeys = 0, panelData = st, previewing = 0, timer = 0;
   const items = new Map();
   const input = h("input", { type: "hidden", name: "locations", value: baseline });
@@ -178,13 +229,22 @@ export function storageGroup({ st }) {
     { label: SW.t("csv_import_menu"), icon: "upload", action: "import-csv", run: () => needCode(() => stOpenCsvImport({
       kind: "locations", opener: barMore,
       onDone: async () => {
-        adopt(await api("settings/storage"), baseline);
+        // A running save comes first: until it ends, nobody can say which list this page needs. It may bring the list itself.
+        try { await saving; } catch { /* the save says it */ }
+        if (!el.isConnected || tooOld) return;
+        const fresh = await readSaved(), imported = SW.t("storage_import_saved");
+        if (fresh.unread) keepOldList(imported, "storage_list_unread", { reason: fresh.unread });
+        else adopt(fresh, settledValue, imported);
+      },
+      onLost: () => {
+        tooOld = SW.t("storage_import_unknown");
+        showBehind(tooOld);
       },
     })) },
   ], { label: SW.t("common_actions_for", { name: SW.t("settings_storage_locations") }) });
   const el = setGroup("storage", { desc: SW.t("settings_storage_desc"), save: SW.t("settings_storage_save"), body: [
     h("div", { class: "storage__bar" }, h("h3", { class: "settings__heading", textContent: SW.t("settings_storage_locations") }), h("div", { class: "actions" }, add, barMore)),
-    table, notices, reload,
+    table, notices, behind, reload,
     h("section", { class: "storage__panel", "aria-labelledby": "storage-panel-title" },
       h("h3", { class: "settings__heading", id: "storage-panel-title", textContent: SW.t("storage_panel_title") }), panel),
     input,
@@ -250,7 +310,7 @@ export function storageGroup({ st }) {
       try {
         const r = await previewStorage(stPayload(rows));
         if (!current()) return;
-        panelData = { ...r, counts_refusal: panelData.counts_refusal };
+        panelData = { ...r, counts_refusal: panelData.counts_refusal, rename_unfinished: panelData.rename_unfinished };
         paintPanelNodes(panel, notices, panelData);
         for (const problem of r.errors || []) {
           if (problem.field !== "count" || !problem.id) continue;
@@ -347,13 +407,23 @@ export function storageGroup({ st }) {
     SW.openDetail(region, { opener });
     return { form, f };
   }
+  // The form stays, with any draft. Its baseline is too old for another save, so only a reload leads on.
+  // `saved`: what is saved, or nothing when the footer says it.
+  function keepOldList(saved, key, vars) {
+    tooOld = SW.t("storage_old_list_refused");
+    showBehind([saved, SW.t(key, vars)].filter(Boolean).join(" "));
+  }
+  function showBehind(message) {
+    behind.replaceChildren(SW.banner({ kind: "warn", inline: true, late: true, text: message }));
+    behind.hidden = reload.hidden = false;
+  }
   // The form snapshots its controls at construction. Mount the canonical rows and their
   // Undo snapshot together, including IDs assigned to newly saved locations.
-  function adopt(fresh, expected) {
+  function adopt(fresh, expected, saved) {
     if (!el.isConnected) return;
     if (input.value !== expected || el.querySelector(".storage__form")) {
-      // Keep the draft paired with its original baseline so a concurrent change still conflicts.
-      reload.hidden = false;
+      // Never pair the draft with the fresh list: it was not made from it.
+      keepOldList(saved, "storage_list_old");
       return;
     }
     cancelPreview();
@@ -364,14 +434,22 @@ export function storageGroup({ st }) {
     if (focused) next.querySelector(".group__title").focus({ preventScroll: true });
     return next;
   }
-  let refresh;
+  let refresh, receipt, unsure;
   async function send(_key, value) {
     cancelPreview();
     const submitted = view;
-    refresh = null;
+    refresh = receipt = unsure = null;
+    if (tooOld) throw Object.assign(new Error(tooOld), { text: () => tooOld });
     let reply;
-    try { reply = await saveStorage(JSON.parse(value), baseline); } catch (e) {
+    const waiting = (on) => SW.result(el.querySelector(":scope > .group__foot .result"), on ? "run" : null, SW.t("storage_job_waiting"));
+    try { reply = await saveStorage(JSON.parse(value), baseline, waiting); } catch (e) {
       if (e.locked) throw e;
+      if (e.unknown) {
+        tooOld = SW.t("storage_result_unknown");
+        reload.hidden = false;
+        if (!e.refused) unsure = e.message;
+      }
+      if (e.jobFailed) reload.hidden = false;
       const errs = e.data && e.data.errors;
       if (e.status === 409 && errs?.some(x => x.field === "base_locations")) reload.hidden = false;
       if (errs && errs.length) {
@@ -389,9 +467,17 @@ export function storageGroup({ st }) {
     // The shared form finishes on the old footer. Acknowledge the actual
     // replacement now, even if the subsequent read cannot refresh counts.
     // Keep committed IDs and the baseline even after a lock or navigation invalidates the receipt.
-    const next = adopt(reply, value);
+    settledValue = value;
+    const message = [SW.t("settings_storage_saved"), reply.text].filter(Boolean).join(" ");
+    // Beside a newer draft the footer's "saved" would read as if it were about that draft: there the banner says it.
+    if (submitted === view && input.value === value) receipt = message;
+    const inBanner = receipt ? null : SW.t("storage_last_saved");
+    if (reply.unread) {
+      keepOldList(inBanner, "storage_list_unread", { reason: reply.unread });
+      return reply;
+    }
+    const next = adopt(reply, value, inBanner);
     if (next && submitted === view) {
-      const message = [SW.t("settings_storage_saved"), reply.text].filter(Boolean).join(" ");
       SW.result(next.querySelector(".group__foot .result"), "ok", message);
       const current = () => submitted === view && next === document.getElementById("set-storage")
         && next.dataset.state !== "dirty" && !next.querySelector(".storage__form");
@@ -401,17 +487,23 @@ export function storageGroup({ st }) {
     }
     return reply;
   }
-  const g = SW.formGroup(el, { title: SW.t("settings_group_storage"), send, onSaved(saved) {
-    if (!saved.length) return;
+  // The Hub finishes a recorded rename with the next save, also of the same list: the notice asks for just that.
+  const resend = () => (panelData.rename_unfinished ? ["locations"] : []);
+  const g = SW.formGroup(el, { title: SW.t("settings_group_storage"), send, resend, onSaved(saved) {
+    if (!saved.length) {
+      // The shared form has just called it a failure, which nobody knows.
+      if (unsure) SW.result(el.querySelector(":scope > .group__foot .result"), "warn", unsure);
+      return;
+    }
     if (refresh) refresh();
-    else SW.result(el.querySelector(":scope > .group__foot .result"), null);
+    else SW.result(el.querySelector(":scope > .group__foot .result"), receipt ? "ok" : null, receipt);
   } }), undone = g.reset;
   const save = g.save;
-  let saving = false;
+  let saving = null;                 // the running save
   g.save = async () => {
     if (saving) return;
-    saving = true;
-    try { return await save(); } finally { saving = false; }
+    saving = save();
+    try { return await saving; } finally { saving = null; }
   };
   input.addEventListener("change", () => {
     const result = el.querySelector(':scope > .group__foot .result[data-state="ok"]');

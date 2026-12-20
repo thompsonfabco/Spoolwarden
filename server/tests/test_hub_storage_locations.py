@@ -7,6 +7,8 @@ real routes and storage.xml with spools in the fake Spoolman. The same skip rule
 no Node 22 or no browser is a skip (a failure with AUT5_REQUIRED=1)."""
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
@@ -1054,8 +1056,10 @@ await settled();
 out.state = footer().dataset.state;
 out.said = text(footer());
 out.dirty = dirty().form;
+out.reload = shown(reload());
 """))
     assert page["job"] is True and page["state"] == "bad" and page["dirty"] == "dirty"
+    assert page["reload"], "the Hub may refuse the next save of this page, and nothing offers the saved list"
     assert "/private/store" not in page["said"]
     if kind == "refused":
         assert refusal.reason in page["said"] and refusal.action in page["said"]
@@ -1063,3 +1067,596 @@ out.dirty = dirty().form;
         assert "The inventory service may be down." in page["said"]
     storage._cache = None
     assert storage.load().by_name("Rack 1"), "the list changed although the job did not finish"
+
+
+# The read of the list after a finished write, on the network side of the page's own transport. It is held until release(),
+# then it ends as END says; a timeout is the transport's own, which is shortened here for this one read.
+END_OF_READ = r"""
+let release, armed = false, reads = 0, posts = 0;
+const realFetch = globalThis.fetch, realTimer = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...a) => realTimer(fn, ms === 30000 && armed && "__END__" === "timeout" ? 2500 : ms, ...a);
+globalThis.fetch = async (url, init = {}) => {
+  const at = new URL(url, location.href).pathname, write = init.method === "POST";
+  if (at === "/setup/api/settings/storage" && !write && armed) {
+    armed = false; ++reads;
+    if ("__END__" === "timeout") await new Promise((_, no) => {
+      release = () => {};
+      init.signal.addEventListener("abort", () => no(new DOMException("aborted", "AbortError")));
+    });
+    await new Promise(resolve => { release = resolve; });
+    if ("__END__" === "network") throw new TypeError("Failed to fetch");
+    if ("__END__" === "error") return new Response(JSON.stringify({ error: "the list is away" }), { status: 500, headers: { "Content-Type": "application/json" } });
+  }
+  if (at === "/setup/api/settings/storage" && write) ++posts;
+  const r = await realFetch(url, init);
+  if (at === "/setup/api/settings/storage/job" && (await r.clone().json()).state === "done") armed = true;
+  if (at === "/setup/api/import/locations" && String(url).includes("dry_run=0")) armed = true;
+  return r;
+};
+"""
+
+# What the page shows after a save, and a second save. The script before it counts the saves sent in `posts`.
+SAID = r"""
+const footer = () => $("#set-storage > .group__foot .result");
+const reload = () => [...document.querySelectorAll("#set-storage .btn")].find(b => text(b) === "__RELOAD__");
+const told = () => [...document.querySelectorAll("#set-storage .banner--warn")].filter(b => shown(b) && !b.dataset.notice).map(text);
+const look = () => ({ state: footer().dataset.state || null, said: text(footer()), told: told(), reload: shown(reload()), dirty: dirty().form, names: names() });
+const again = async () => {                 // a second save without a reload
+  const before = posts;
+  SW.result(footer(), null);
+  save();
+  await until(() => posts > before || footer().dataset.state === "bad", "the second save");
+  await until(() => footer().dataset.state !== "run" && footer().dataset.state && text(footer()), "its end");
+  out.second = { ...look(), sent: posts - before, limit: JSON.parse($("#set-storage").elements.locations.value).find(r => r.name === "Dry shelf").limit };
+};
+"""
+
+REASON = {"network": "storage_read_no_answer", "timeout": "common_timeout"}     # what the page says about each failed read
+
+
+def _end_script(end, body):
+    return CHECK_STORAGE_SAVE + (END_OF_READ + SAID + body).replace("__END__", end).replace("__RELOAD__", T("restart_reload"))
+
+
+def _behind(end, saved=None):
+    """The notice about the older list. `saved`: the text that says what is saved, where the footer does not say it."""
+    if end == "late":
+        told = T("storage_list_old")
+    else:
+        told = T("storage_list_unread").replace("{reason}", T(REASON[end]) if end in REASON else "The list is away.")
+    return f"{T(saved)} {told}" if saved else told
+
+
+def _check_refused_second_save(page):
+    """The draft stays, the Hub gets no list with the old base, and the page says what to do."""
+    second = page["second"]
+    assert second["state"] == "bad" and T("storage_old_list_refused") in second["said"], second
+    assert second["sent"] == 0 and second["dirty"] == "dirty" and second["limit"] == 14 and second["reload"], second
+    storage._cache = None
+    assert storage.load().by_name("Dry shelf").limit == 10
+
+
+@pytest.mark.parametrize("editor", [False, True], ids=["no editor", "open editor"])
+@pytest.mark.parametrize("end", ["network", "error", "timeout", "late"])
+def test_a_finished_rename_is_said_to_be_saved_however_the_read_after_it_ends(hub, tmp_path, many_spools, end, editor):
+    page = _drive_storage(hub, tmp_path, _end_script(end, r"""
+const f = await openEdit("Rack 1");
+setField(f, "name", "PLA rack 1");
+await submit(f);
+await until(() => !form(), "the new name");
+save();
+await until(() => release, "the read after the job");
+const edit = async () => { const g = await openEdit("Dry shelf"); setField(g, "limit", "14"); };
+if (__EDITOR__) await edit();
+release();
+await until(() => ["ok", "bad"].includes(footer().dataset.state) && text(footer()), "the end of the save");
+await settled();
+out.first = look();
+out.draft = form() && form().elements.limit.value;
+if (!__EDITOR__) await edit();
+await submit(form());
+await until(() => !form(), "the second edit");
+await again();
+""".replace("__EDITOR__", "true" if editor else "false")))
+    first = page["first"]
+    assert all(s["location"] == "PLA rack 1" for s in many_spools.spools)
+    assert first["state"] == "ok" and first["said"].startswith(T("settings_storage_saved")), first
+    assert first["names"][1] == "PLA rack 1" and page["draft"] == ("14" if editor else None)
+    if end == "late" and not editor:
+        assert first["told"] == [] and not first["reload"] and first["dirty"] is None, first
+        assert page["second"]["state"] == "ok" and page["second"]["sent"] == 1, page
+        storage._cache = None
+        assert storage.load().by_name("Dry shelf").limit == 14
+        return
+    assert first["told"] == [_behind(end)] and first["reload"], first
+    assert first["dirty"] is None, "the saved list is marked as not saved"
+    _check_refused_second_save(page)
+    # what Reload the page does: the next save has the saved list as its base
+    page = _drive_storage(hub, tmp_path, CHECK_STORAGE_SAVE + r"""
+out.names = names();
+const f = await openEdit("Dry shelf");
+setField(f, "limit", "14");
+await submit(f);
+await until(() => !form(), "the edit");
+save();
+await until(() => ["ok", "bad"].includes($("#set-storage > .group__foot .result").dataset.state), "the save");
+out.state = $("#set-storage > .group__foot .result").dataset.state;
+""")
+    assert page["names"][1] == "PLA rack 1" and page["state"] == "ok"
+    storage._cache = None
+    assert storage.load().by_name("Dry shelf").limit == 14
+
+
+@pytest.mark.parametrize("end", ["network", "late"])
+def test_a_change_made_during_the_save_is_not_said_to_be_saved(hub, tmp_path, many_spools, end):
+    page = _drive_storage(hub, tmp_path, _end_script(end, r"""
+const f = await openEdit("Rack 1");
+setField(f, "name", "PLA rack 1");
+await submit(f);
+await until(() => !form(), "the new name");
+save();
+await until(() => release, "the read after the job");
+moveBtn("Overflow", "up").click();
+release();
+await until(() => told().length || footer().dataset.state === "bad", "the end of the save");
+await settled();
+out.first = look();
+"""))
+    first = page["first"]
+    assert first["told"] == [_behind(end, "storage_last_saved")] and first["reload"], first
+    assert first["state"] is None and first["dirty"] == "dirty", first
+    assert first["names"][1] == "PLA rack 1" and first["names"][3] == "Overflow", "the newer change is lost"
+
+
+def test_a_failed_read_after_a_rename_is_told_when_the_section_was_left(hub, tmp_path, many_spools):
+    page = _drive_storage(hub, tmp_path, _end_script("network", r"""
+const f = await openEdit("Rack 1");
+setField(f, "name", "PLA rack 1");
+await submit(f);
+await until(() => !form(), "the new name");
+save();
+await until(() => release, "the read after the job");
+location.hash = "#settings/general";
+await settled();
+release();
+await until(() => told().length || footer().dataset.state === "bad", "the end of the save");
+await settled();
+out.first = look();
+"""))
+    first = page["first"]
+    assert first["state"] is None and first["told"] == [_behind("network", "storage_last_saved")] and first["reload"], first
+    assert first["dirty"] is None and first["names"][1] == "PLA rack 1", first
+
+
+@pytest.mark.parametrize("end", ["network", "error", "timeout", "late"])
+def test_an_import_is_said_to_be_saved_however_the_read_after_it_ends(hub, tmp_path, end):
+    page = _drive_storage(hub, tmp_path, _end_script(end, IMPORT_ANNEX.rsplit("await until(", 1)[0] + r"""
+await until(() => release, "the read after the import");
+out.toast = [...document.querySelectorAll(".toast")].map(text).join(" ");
+release();
+await until(() => told().length || names().includes("Annex"), "the end of the import", 8000);
+await settled();
+out.first = look();
+const g = await openEdit("Dry shelf");
+setField(g, "limit", "14");
+await submit(g);
+await until(() => !form(), "the edit");
+await again();
+"""))
+    assert storage.load().by_name("Annex") and page["toast"], page
+    first = page["first"]
+    if end == "late":
+        assert first["names"] == START + ["Annex"] and first["told"] == [] and page["second"]["state"] == "ok", page
+        return
+    assert first["told"] == [_behind(end, "storage_import_saved")] and first["reload"] and first["state"] is None, first
+    _check_refused_second_save(page)
+
+
+# The questions about the running job, on the network side of the page's own transport: LOST names how the first ones end
+# ("*" at the end: all later ones too), the rest reach the Hub. The pause between them and the timeout are shortened, and
+# the page's clock is moved on by the time that a timeout really takes. SAVED names how the answer to the save itself is
+# lost ("unsent": the Hub never gets the save), and `between` runs once before the first question ends.
+JOB_QUESTIONS = r"""
+let asked = 0, posts = 0, skew = 0, jobId, between = null;
+const savedEnd = "__SAVED__";
+const lost = __LOST__, always = lost.at(-1) === "*" && lost.at(-2);
+const seen = new Set();
+const realFetch = globalThis.fetch, realTimer = globalThis.setTimeout, realNow = Date.now;
+Date.now = () => realNow() + skew;
+let limit;                                 // the transport's own timeout of the request that is sent next
+globalThis.setTimeout = (fn, ms, ...a) => {
+  if (ms === 30000) limit = fn;
+  return realTimer(fn, ms === 600 ? __PAUSE__ : ms, ...a);
+};
+const answer = (status, json) => new Response(JSON.stringify(json), { status, headers: { "Content-Type": "application/json" } });
+const timedOut = (init, expire) => new Promise((_, no) => {
+  init.signal.addEventListener("abort", () => { skew += 30000; no(new DOMException("aborted", "AbortError")); });
+  realTimer(expire, 50);
+});
+const broken = (end) => new Response(end === "cut" ? '{"id": "' : "<!doctype html><title>Sign in to this network</title>",
+  { status: 200, headers: { "Content-Type": end === "cut" ? "application/json" : "text/html" } });
+const loseAnswer = async (end, url, init) => {      // the Hub does the work, then its answer is lost
+  const expire = limit;
+  if (end === "unsent") throw new TypeError("Failed to fetch");
+  const reply = await realFetch(url, init);
+  if (end === "network") throw new TypeError("Failed to fetch");
+  if (end === "cut" || end === "html") return broken(end);
+  return end === "timeout" ? timedOut(init, expire) : reply;
+};
+globalThis.fetch = async (url, init = {}) => {
+  const at = new URL(url, location.href).pathname;
+  if (at === "/setup/api/settings/storage" && init.method === "POST") {
+    ++posts;
+    jobId = JSON.parse(init.body).job_id;
+    return loseAnswer(posts === 1 ? savedEnd : "", url, init);
+  }
+  if (at !== "/setup/api/settings/storage/job") return realFetch(url, init);
+  if (between) { const run = between; between = null; await run(); }
+  const end = asked >= lost.length - (always ? 2 : 0) && always || lost[asked] || "answered";
+  ++asked;
+  if (footer().dataset.state === "run") seen.add(text(footer()));
+  if (end === "network") throw new TypeError("Failed to fetch");
+  if (end === "timeout") return timedOut(init, limit);
+  if (end === "cut" || end === "html") return broken(end);
+  if (end === "running") return answer(200, { id: jobId, state: "running" });
+  if (end === "signed out") return answer(401, { error: "login_required", login_required: true });   // the Hub's answer without a session
+  if (end === "401") return answer(401, { error: "enter the code", field: "code" });
+  if (typeof end === "string" && /^[45]/.test(end)) return answer(+end, { error: "answer " + end });
+  return realFetch(url, init);
+};
+"""
+
+RENAME = r"""
+const f = await openEdit("Rack 1");
+setField(f, "name", "PLA rack 1");
+await submit(f);
+await until(() => !form(), "the new name");
+save();
+await until(() => ["ok", "bad", "warn"].includes(footer().dataset.state) && text(footer()), "the end of the save");
+await settled();
+out.first = look(); out.asked = asked; out.posts = posts; out.seen = [...seen]; out.lock = SW.lock.state;
+"""    # renames Rack 1 and reads how the page ends that save
+
+EDIT_AGAIN = r"""
+const g = await openEdit("Dry shelf");
+setField(g, "limit", "14");
+await submit(g);
+await until(() => !form(), "the second edit");
+await again();
+await settled();
+out.total = posts;
+"""    # a further change and a second save without a reload
+
+
+def _job_script(lost, body, pause=600, saved=""):
+    script = (JOB_QUESTIONS + SAID + body).replace("__LOST__", json.dumps(lost)).replace("__PAUSE__", str(pause)).replace("__SAVED__", saved)
+    return CHECK_STORAGE_SAVE + script.replace("__RELOAD__", T("restart_reload"))
+
+
+def _check_no_second_save(page):
+    """The draft stays, and the page sends no second list."""
+    second = page["second"]
+    assert page["posts"] == page["total"] == 1 and second["sent"] == 0, page
+    assert second["state"] == "bad" and T("storage_result_unknown") in second["said"], second
+    assert second["reload"] and second["dirty"] == "dirty" and second["limit"] == 14, second
+
+
+def _check_not_known(page, many_spools):
+    """No second save, and a page that is read again has the list that the job really saved."""
+    _check_no_second_save(page)
+    assert all(s["location"] == "PLA rack 1" for s in many_spools.spools)
+    storage._cache = None
+    assert storage.load().by_name("PLA rack 1") and storage.load().by_name("Dry shelf").limit == 10
+
+
+@pytest.mark.parametrize("lost", [["network"], ["timeout"], ["500"], ["503"], ["cut"], ["html"], ["network", "timeout", "502", "network", "504"]],
+                         ids=lambda x: "-".join(x))
+def test_a_lost_question_about_the_job_does_not_end_the_save(hub, tmp_path, many_spools, lost):
+    page = _drive_storage(hub, tmp_path, _job_script(lost, RENAME + EDIT_AGAIN))
+    first = page["first"]
+    assert first["state"] == "ok" and first["said"].startswith(T("settings_storage_saved")) and first["dirty"] is None, first
+    assert page["posts"] == 1 and page["asked"] > len(lost), page
+    assert any(T("storage_job_waiting") in s for s in page["seen"]), "the page did not say that it waits for the Hub"
+    assert page["second"]["state"] == "ok" and page["second"]["sent"] == 1, page
+    storage._cache = None
+    assert storage.load().by_name("PLA rack 1") and storage.load().by_name("Dry shelf").limit == 14
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["finished", "unfinished"])
+def test_a_hub_restarted_during_the_job(hub, tmp_path, many_spools, monkeypatch, finished):
+    """A new Hub process has no job in memory; only the recorded plan of an unfinished rename is left."""
+    import time
+
+    from spoolwarden import storage_api
+    from spoolwarden.inventory_client import InventoryError
+
+    real_state, real_patch, restarted, moved = storage_api.job_state, many_spools.patch, [], []
+
+    def state():
+        if not restarted:
+            restarted.append(1)
+            for _ in range(200):
+                if real_state()["state"] != "running":
+                    break
+                time.sleep(0.05)
+            storage_api._job = None
+        return real_state()
+
+    def patch(path, body):
+        if not finished and not restarted and len(moved) == 20:
+            raise InventoryError("down", 500)
+        moved.append(path)
+        return real_patch(path, body)
+
+    monkeypatch.setattr(storage_api, "job_state", state)
+    monkeypatch.setattr(many_spools, "patch", patch, raising=False)
+    page = _drive_storage(hub, tmp_path, _job_script(["network", "network"], RENAME + EDIT_AGAIN))
+    first = page["first"]
+    assert page["posts"] == 1 and first["dirty"] == "dirty", page
+    assert first["state"] == "warn" and T("storage_result_unknown") in first["said"] and first["reload"], first
+    if finished:
+        _check_not_known(page, many_spools)
+        return
+    # the recorded plan does not say whose save it was, but the rename is not finished, and the page says that too
+    assert storage_api.say("storage_error_rename_unfinished") in first["said"], first
+    _check_no_second_save(page)
+    assert [s["location"] for s in many_spools.spools].count("Rack 1") == 25
+    # after the reload the list has the new name, so a notice says that spools still have the old one; a save finishes both
+    page = _drive_storage(hub, tmp_path, _job_script([], """
+const notice = () => text($('#set-storage [data-notice="rename_unfinished"]'));
+out.reloaded = { names: names(), notice: notice() };
+""" + EDIT_AGAIN + "out.after = notice();"))
+    assert page["reloaded"]["names"][1] == "PLA rack 1", page
+    assert page["reloaded"]["notice"] == f"{T('storage_error_rename_unfinished')} {T('storage_fix_rename_unfinished')}", page
+    assert page["after"] is None, page
+    assert page["second"]["sent"] == 1 and page["second"]["state"] == "ok", page
+    assert all(s["location"] == "PLA rack 1" for s in many_spools.spools)
+    storage._cache = None
+    assert storage.load().by_name("PLA rack 1") and storage.load().by_name("Dry shelf").limit == 14
+
+
+@pytest.mark.parametrize("end,most", [("network", 400), ("500", 400), ("timeout", 9), ("running", 400)])
+def test_the_page_stops_asking_and_says_that_the_result_is_not_known(hub, tmp_path, many_spools, end, most):
+    """`most`: the questions that fit in the page's four minutes; one that times out takes 30 s of them."""
+    page = _drive_storage(hub, tmp_path, _job_script([end, "*"], RENAME + EDIT_AGAIN, pause=0))
+    first = page["first"]
+    assert first["state"] == "warn" and first["reload"] and first["dirty"] == "dirty", first
+    assert T("storage_job_waited" if end == "running" else "storage_result_unknown") in first["said"], first
+    assert 1 < page["asked"] <= most, page
+    _check_not_known(page, many_spools)
+
+
+@pytest.mark.parametrize("status", ["401", "signed out", "403", "404"])
+def test_a_refused_question_about_the_job_ends_at_once_and_sends_nothing_again(hub, tmp_path, many_spools, status):
+    page = _drive_storage(hub, tmp_path, _job_script([status], RENAME + r"""
+out.dialog = !!$("dialog[open]");
+if (SW.lock.state === "locked") { await unlock(); await settled(); }
+""" + EDIT_AGAIN))
+    first = page["first"]
+    assert page["asked"] == 1 and first["state"] == "bad" and first["reload"], page
+    said = {"401": "Enter the code", "signed out": T("ent_signin_session_expired")}.get(status, f"Answer {status}")
+    assert first["said"].startswith(said) and "login_required" not in first["said"].lower(), first
+    assert T("storage_result_unknown") in first["said"] and not page["dialog"], page
+    assert (page["lock"] == "locked") == (status == "401"), page
+    _check_not_known(page, many_spools)
+
+
+# A second client, on the same Hub, while the page has lost contact: it renames Rack 1 (or what it is called now) to B rack.
+OTHER_CLIENT = r"""
+const jobEnd = async () => {
+  for (;;) {
+    const j = await (await realFetch("/setup/api/settings/storage/job")).json();
+    if (j.state !== "running") return j.state;
+    await sleep(50);
+  }
+};
+between = async () => {
+  out.own = await jobEnd();
+  const keys = ["id", "name", "type", "limit", "count", "fill", "materials", "overflow", "default_overflow", "sealed"];
+  const rows = (await (await realFetch("/setup/api/settings/storage")).json()).locations.map(r => Object.fromEntries(keys.map(k => [k, r[k]])));
+  const r = await realFetch("/setup/api/settings/storage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+    code: SW.lock.code, base_locations: rows, locations: rows.map((x, i) => i === 1 ? { ...x, name: "B rack" } : x) }) });
+  out.otherSaved = (await r.json()).saved;
+  out.other = await jobEnd();
+};
+"""
+
+
+@pytest.mark.parametrize("failing", [0, 1], ids=["own job failed", "other job failed"])
+def test_the_end_of_another_clients_job_is_not_taken_for_the_pages_own(hub, tmp_path, many_spools, monkeypatch, failing):
+    import threading
+
+    from spoolwarden.inventory_client import InventoryError
+
+    real_get, jobs = many_spools.get, []
+
+    def get(path):
+        job = threading.current_thread()
+        if job.name == "storage-rename":
+            if job not in jobs:
+                jobs.append(job)
+            if jobs.index(job) == failing:           # before anything is recorded or moved
+                raise InventoryError("down", 500)
+        return real_get(path)
+
+    monkeypatch.setattr(many_spools, "get", get, raising=False)
+    page = _drive_storage(hub, tmp_path, _job_script(["network", "network"], OTHER_CLIENT + RENAME + EDIT_AGAIN))
+    assert [page["own"], page["otherSaved"], page["other"]] == (["failed", False, "done"] if failing == 0 else ["done", False, "failed"]), page
+    first = page["first"]
+    assert first["state"] == "warn" and first["said"].startswith(T("storage_result_unknown")) and first["reload"], first
+    assert first["dirty"] == "dirty" and first["names"][1] == "PLA rack 1", "the page dropped its own change"
+    _check_no_second_save(page)
+
+
+LOST_SAVES = ["network", "timeout", "cut", "html"]      # how the answer to a save gets lost after the Hub has taken it
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["finished", "failed"])
+@pytest.mark.parametrize("saved", LOST_SAVES)
+def test_a_lost_answer_to_the_save_ends_as_its_job_ends(hub, tmp_path, many_spools, saved, finished):
+    from spoolwarden.inventory_client import InventoryError
+
+    def stop(path, body):
+        raise InventoryError("down", 500)
+
+    if not finished:
+        many_spools.patch = stop
+    page = _drive_storage(hub, tmp_path, _job_script(["network"], RENAME + (EDIT_AGAIN if finished else ""), saved=saved))
+    first = page["first"]
+    assert page["posts"] == 1 and any(T("storage_job_waiting") in s for s in page["seen"]), page
+    if not finished:
+        assert first["state"] == "bad" and "The inventory service may be down." in first["said"] and first["dirty"] == "dirty", first
+        return
+    assert first["state"] == "ok" and first["said"].startswith(T("settings_storage_saved")) and first["dirty"] is None, first
+    assert page["second"]["state"] == "ok" and page["second"]["sent"] == 1, page
+
+
+@pytest.mark.parametrize("saved", [*LOST_SAVES, "unsent"])
+def test_a_lost_answer_to_a_save_without_a_job_is_not_known(hub, tmp_path, stock, saved):
+    page = _drive_storage(hub, tmp_path, _job_script([], RENAME.replace("Rack 1", "Overflow").replace("PLA rack 1", "Spare") + EDIT_AGAIN, saved=saved))
+    first = page["first"]
+    assert first["state"] == "warn" and first["said"].startswith(T("storage_result_unknown")) and first["reload"], first
+    assert first["dirty"] == "dirty", first
+    _check_no_second_save(page)
+    storage._cache = None
+    assert bool(storage.load().by_name("Spare")) == (saved != "unsent")
+
+
+# The answer to the import itself is lost after the Hub has done it.
+LOSE_IMPORT = r"""
+const sendImport = globalThis.fetch;
+globalThis.fetch = async (url, init = {}) => {
+  if (!String(url).includes("import/locations?dry_run=0")) return sendImport(url, init);
+  return loseAnswer("__IMPORT__", url, init);
+};
+"""
+
+
+@pytest.mark.parametrize("lost", LOST_SAVES)
+def test_a_lost_answer_to_an_import_is_not_known(hub, tmp_path, lost):
+    page = _drive_storage(hub, tmp_path, _job_script([], LOSE_IMPORT.replace("__IMPORT__", lost) + IMPORT_ANNEX.rsplit("await until(", 1)[0] + r"""
+await until(() => told().length || text($("#csv-import-locations .field__error")), "the end of the import");
+await settled();
+out.drawer = !!$("#csv-import-locations");
+out.first = look();
+""" + EDIT_AGAIN))
+    first = page["first"]
+    assert first["told"] == [T("storage_import_unknown")] and first["reload"] and not page["drawer"], page
+    assert page["second"]["sent"] == 0 and T("storage_import_unknown") in page["second"]["said"], page
+    storage._cache = None
+    assert storage.load().by_name("Annex")
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["finished", "failed"])
+def test_an_import_during_a_save_is_told_after_the_save(hub, tmp_path, many_spools, monkeypatch, finished):
+    """While the page waits for the end of its save, a notice that the last change is saved would contradict the footer."""
+    import threading
+
+    from spoolwarden.inventory_client import InventoryError
+
+    real_get = many_spools.get
+
+    def get(path):
+        if not finished and threading.current_thread().name == "storage-rename":
+            raise InventoryError("down", 500)
+        return real_get(path)
+
+    monkeypatch.setattr(many_spools, "get", get, raising=False)
+    page = _drive_storage(hub, tmp_path, _job_script([], OTHER_CLIENT.split("between = ", 1)[0] + r"""
+let imported, waits;
+const hold = async () => {                  // the second question stays open until the import is done
+  waits = true;
+  await new Promise(resolve => { imported = resolve; });
+  throw new TypeError("Failed to fetch");
+};
+between = async () => {                     // the first one is lost, so the page says that it waits
+  await jobEnd();
+  between = hold;
+  throw new TypeError("Failed to fetch");
+};
+const f = await openEdit("Rack 1");
+setField(f, "name", "PLA rack 1");
+await submit(f);
+await until(() => !form(), "the new name");
+save();
+await until(() => waits, "the second question");
+""" + IMPORT_ANNEX.rsplit("await until(", 1)[0] + r"""
+await until(() => document.querySelector(".toast"), "the import");
+await settled();
+out.during = { told: told(), state: footer().dataset.state };
+imported();
+await until(() => footer().dataset.state !== "run" && text(footer()), "the end of the save");
+await settled();
+out.first = look();
+"""))
+    assert page["during"] == {"told": [], "state": "run"}, page
+    first = page["first"]
+    if finished:
+        assert first["state"] == "ok" and first["told"] == [] and first["dirty"] is None, first
+        assert first["names"][1] == "PLA rack 1" and first["names"][-1] == "Annex", first
+        return
+    assert first["state"] == "bad" and first["told"] == [_behind("late", "storage_import_saved")], first
+    assert first["reload"] and first["dirty"] == "dirty" and first["names"][1] == "PLA rack 1", first
+
+
+def test_one_save_without_a_change_finishes_an_interrupted_rename(hub, tmp_path, many_spools, monkeypatch):
+    """What the notice asks for: the rename stopped part-way, the page is opened again, and Save is all it takes."""
+    from spoolwarden import storage_api
+    from spoolwarden.inventory_client import InventoryError
+
+    real_patch, moved = many_spools.patch, []
+
+    def patch(path, body):
+        if len(moved) == 20:
+            raise InventoryError("down", 500)
+        moved.append(path)
+        real_patch(path, body)
+
+    many_spools.patch = patch
+    rows = storage_api.current_view(many_spools)["locations"]
+    rows[1]["name"] = "PLA rack 1"
+    assert storage_api.save(many_spools, {"locations": rows})["saved"] is False
+    assert storage_api._lock.acquire(timeout=10)                       # the job has ended
+    storage_api._lock.release()
+    monkeypatch.setattr(storage_api, "_job", None)                     # and the Hub was started again
+    many_spools.patch = real_patch
+    assert [s["location"] for s in many_spools.spools].count("Rack 1") == 25
+    page = _drive_storage(hub, tmp_path, _job_script([], r"""
+const notice = () => text($('#set-storage [data-notice="rename_unfinished"]'));
+const press = async () => {
+  SW.result(footer(), null);
+  save();
+  await until(() => footer().dataset.state && footer().dataset.state !== "run" && text(footer()), "the end of the save");
+  await settled();
+  return { ...look(), notice: notice(), posts };
+};
+out.before = { notice: notice(), dirty: dirty().form };
+out.first = await press();
+out.second = await press();
+"""))
+    assert page["before"]["notice"].startswith(T("storage_error_rename_unfinished")) and page["before"]["dirty"] is None, page
+    first, second = page["first"], page["second"]
+    assert first["posts"] == 1 and first["state"] == "ok" and "Renamed Rack 1 to PLA rack 1. 45 spools updated." in first["said"], first
+    assert first["notice"] is None and first["names"][1] == "PLA rack 1", first
+    assert all(s["location"] == "PLA rack 1" for s in many_spools.spools)
+    assert second["posts"] == 1 and second["state"] == "neutral" and second["said"].startswith(T("common_nothing_changed")), second
+
+
+def test_other_forms_still_say_that_nothing_changed(hub, tmp_path):
+    page = _drive_storage(hub, tmp_path, CHECK_STORAGE_SAVE + r"""
+let posts = 0;
+const realFetch = globalThis.fetch;
+globalThis.fetch = (url, init = {}) => { if (init.method === "POST") ++posts; return realFetch(url, init); };
+out.said = {};
+for (const id of ["general", "alerts", "storage"]) {
+  location.hash = "#settings/" + id;
+  const foot = () => $(`#set-${id} > .group__foot .result`);
+  await until(() => foot(), "the group " + id);
+  $(`#set-${id} > .group__foot [type=submit]`).click();
+  await until(() => foot().dataset.state && text(foot()), "the answer of " + id);
+  out.said[id] = [foot().dataset.state, text(foot())];
+}
+out.posts = posts;
+""")
+    assert list(page["said"]) == ["general", "alerts", "storage"] and page["posts"] == 0, page
+    assert all(state == "neutral" and said.startswith(T("common_nothing_changed")) for state, said in page["said"].values()), page

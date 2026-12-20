@@ -4864,6 +4864,16 @@
     <!-- 1=reason -->
     <string name="storage_preview_failed">Could not update the numbers above. %1$s</string>
     <string name="storage_job_waited">The Hub is still saving the locations. Check again in a moment; the save may have finished.</string>
+    <string name="storage_job_waiting">No answer from the Hub. Waiting for it to say how the save ended.</string>
+    <string name="storage_result_unknown">It is not known whether the last save finished. Reload the page to see the saved list.</string>
+    <string name="storage_import_unknown">It is not known whether the import finished. Reload the page to see the saved list.</string>
+    <string name="storage_last_saved">The last change is saved.</string>
+    <string name="storage_import_saved">The import is saved.</string>
+    <!-- 1=reason -->
+    <string name="storage_list_unread">The new list could not be read. %1$s Reload the page before the next change.</string>
+    <string name="storage_list_old">This page still has an older list, and open changes are not saved. Reload the page, then make them again.</string>
+    <string name="storage_read_no_answer">The Hub did not answer.</string>
+    <string name="storage_old_list_refused">Nothing was saved. This page has an older list than the Hub. Reload the page, then make the change again.</string>
     <!-- 1=from 2=to 3=count -->
     <plurals name="storage_renamed">
         <item quantity="one">Renamed %1$s to %2$s. %3$d spool updated.</item>
@@ -4890,6 +4900,7 @@
     <string name="storage_error_busy">Another change to the storage locations is still running. Try again when it is done.</string>
     <string name="storage_nothing_more_saved">Nothing more was saved.</string>
     <string name="storage_error_list_shape">Send the whole list as locations.</string>
+    <string name="storage_error_job_id">The save has a job ID in the wrong form. Nothing was saved. Reload the page, then try again.</string>
     <string name="storage_fix_list_shape">Send {locations: [...]}, every location in fill order.</string>
     <string name="storage_error_row_object">Each location must be an object.</string>
     <string name="storage_fix_row_object">Send name, type, fill and the other fields.</string>

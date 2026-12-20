@@ -3902,6 +3902,15 @@
   "storage_notice_default_overflow_no_limit": "Der Standard-Überlauf hat kein Limit, sodass die anderen Überlaufplätze nie genutzt werden. Legen Sie ein Spulenlimit fest, damit sie befüllt werden können.",
   "storage_preview_failed": "Die Zahlen oben konnten nicht aktualisiert werden. {reason}",
   "storage_job_waited": "Der Hub speichert die Lagerorte noch. Prüfen Sie es gleich noch einmal; das Speichern ist möglicherweise schon fertig.",
+  "storage_job_waiting": "Der Hub antwortet nicht. Die Seite wartet auf die Antwort, wie das Speichern ausgegangen ist.",
+  "storage_result_unknown": "Es ist nicht bekannt, ob das letzte Speichern fertig wurde. Laden Sie die Seite neu, um die gespeicherte Liste zu sehen.",
+  "storage_import_unknown": "Es ist nicht bekannt, ob der Import fertig wurde. Laden Sie die Seite neu, um die gespeicherte Liste zu sehen.",
+  "storage_last_saved": "Die letzte Änderung ist gespeichert.",
+  "storage_import_saved": "Der Import ist gespeichert.",
+  "storage_list_unread": "Die neue Liste konnte nicht gelesen werden. {reason} Laden Sie die Seite vor der nächsten Änderung neu.",
+  "storage_list_old": "Diese Seite zeigt noch eine ältere Liste, und offene Änderungen sind nicht gespeichert. Laden Sie die Seite neu und nehmen Sie die Änderungen dann erneut vor.",
+  "storage_read_no_answer": "Der Hub hat nicht geantwortet.",
+  "storage_old_list_refused": "Es wurde nichts gespeichert. Diese Seite hat eine ältere Liste als der Hub. Laden Sie die Seite neu und nehmen Sie die Änderung dann erneut vor.",
   "storage_renamed": {
     "one": "{from} in {to} umbenannt. {count} Spule aktualisiert.",
     "other": "{from} in {to} umbenannt. {count} Spulen aktualisiert."
@@ -3922,6 +3931,7 @@
   "storage_error_busy": "Eine andere Änderung an den Lagerorten läuft noch. Versuchen Sie es erneut, wenn sie abgeschlossen ist.",
   "storage_nothing_more_saved": "Es wurde nichts weiter gespeichert.",
   "storage_error_list_shape": "Senden Sie die gesamte Liste als locations.",
+  "storage_error_job_id": "Das Speichern hat eine Auftrags-ID in der falschen Form. Es wurde nichts gespeichert. Laden Sie die Seite neu und versuchen Sie es erneut.",
   "storage_fix_list_shape": "Senden Sie {locations: [...]}, alle Lagerorte in Befüllreihenfolge.",
   "storage_error_row_object": "Jeder Lagerort muss ein Objekt sein.",
   "storage_fix_row_object": "Senden Sie name, type, fill und die übrigen Felder.",
