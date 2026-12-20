@@ -27,24 +27,30 @@ LOSSES = ("missing", "no_modules", "damaged", "unreadable")  # what can have hap
 SETTINGS = {"placement": {"box_count": 2}, "modules": {"server": True, "enterprise": True}}  # the healthy settings
 
 
+def _settings_files():
+    """config.xml and the config.json it falls back on."""
+    etc = config.paths().etc
+    return etc / "config.xml", etc / "config.json"
+
+
 def _lose(how):
-    """Damage the settings file as `how` says."""
-    path = config.paths().etc / "config.xml"
+    """Damage both settings files as `how` says."""
     if how == "no_modules":
         config.save({"placement": {"box_count": 2}})
         return
-    path.unlink()
-    if how == "damaged":
-        path.write_text("<config><modules>", encoding="utf-8")
-    elif how == "unreadable":
-        path.mkdir()        # opening it fails for every account, also for root
+    for path in _settings_files():
+        path.unlink()
+        if how == "damaged":
+            path.write_text("<config><modules>", encoding="utf-8")
+        elif how == "unreadable":
+            path.mkdir()    # opening it fails for every account, also for root
 
 
 def _repair():
-    path = config.paths().etc / "config.xml"
-    if path.is_dir():
-        path.rmdir()
-    path.unlink(missing_ok=True)
+    for path in _settings_files():
+        if path.is_dir():
+            path.rmdir()
+        path.unlink(missing_ok=True)
     config.save(SETTINGS)
 
 
