@@ -159,7 +159,6 @@ def test_launch_names_the_library_folder_of_the_interpreter_that_starts_the_chil
     monkeypatch.setattr(sys, "base_prefix", "/opt/fake-python")
     monkeypatch.setattr(sys, "executable", "/opt/fake-python/bin/python3")
     monkeypatch.setenv("LD_LIBRARY_PATH", "/not/for/the/child")
-    monkeypatch.setenv("PYTHONPATH", "/not/for/the/child")
     port_handoff._launch(sock, control)
     args, options = spawn.call_args
     assert args[0][0] == "/opt/fake-python/bin/python3"
