@@ -113,8 +113,8 @@ img.qr { display: block; width: var(--qr); height: var(--qr); max-width: 100%; p
 .row > .result { flex-basis: 100%; }
 /* Slicer presets, Product lines: the column template of the collection. The expand column is for narrow
    screens, where the parents are in the expansion; a Hub without Orca Slicer presets has no Orca parent column. */
-.coll--lines { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) max-content minmax(0, 1.5fr) minmax(0, 1.5fr) max-content; }
-.coll--lines-one { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) max-content minmax(0, 1.5fr) max-content; }
+.coll--lines { grid-template-columns: minmax(min-content, 2fr) minmax(min-content, 1fr) minmax(min-content, max-content) minmax(min-content, 1.5fr) minmax(min-content, 1.5fr) minmax(min-content, max-content); }
+.coll--lines-one { grid-template-columns: minmax(min-content, 2fr) minmax(min-content, 1fr) minmax(min-content, max-content) minmax(min-content, 1.5fr) minmax(min-content, max-content); }
 .coll--lines .coll__cell[data-col="expand"] { display: none; }
 :root[data-look]:not([data-look="console"]) .coll--lines .coll__cell[data-col="expand"] { display: flex; }
 .panes-only { display: none; }
@@ -128,7 +128,7 @@ img.qr { display: block; width: var(--qr); height: var(--qr); max-width: 100%; p
 /* a line led by a status mark carries a Hub text (a problem names a file): it wraps inside its card */
 .card .status { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 1024px) {
-  .coll--lines, .coll--lines-one { grid-template-columns: auto minmax(0, 2fr) minmax(0, 1fr) max-content max-content; }
+  .coll--lines, .coll--lines-one { grid-template-columns: auto minmax(min-content, 2fr) minmax(min-content, 1fr) minmax(min-content, max-content) minmax(min-content, max-content); }
   .coll--lines .coll__cell[data-col="expand"] { display: flex; }
 }
 

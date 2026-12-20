@@ -31,7 +31,7 @@
 .settings__row { display: flex; align-items: center; gap: var(--s3); min-height: var(--s7); padding: var(--s2) var(--s3); border: var(--hairline) solid var(--border);
                  border-radius: var(--r); background: var(--surface); color: var(--text); text-decoration: none; }
 .settings__row .icon { flex: none; color: var(--muted); }
-.settings__name { flex: 0 0 auto; font-weight: var(--fw-title); }
+.settings__name { flex: 0 1 auto; min-width: 0; font-weight: var(--fw-title); }
 .settings__state { flex: 1 1 auto; min-width: 0; text-align: right; color: var(--muted); font-size: var(--fs-s); overflow-wrap: anywhere; }
 .settings__row:hover { background: var(--surface-2); }
 .settings__back .icon { transform: rotate(180deg); }
