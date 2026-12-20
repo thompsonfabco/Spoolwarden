@@ -38,7 +38,7 @@ READY_NONCE_HEX = re.compile(r"[0-9a-f]{1,64}")  # what a challenge looks like: 
 READY_PROOF_TIMEOUT_S = 2               # how long the root check waits for the proving answer, in seconds
 _proving = contextvars.ContextVar("port_proving", default=False)    # set while a check before the arming runs: `_look` then proves the answer too
 PORT_LOOK_WAIT_S = 0.3                  # the pause between two of those looks, in seconds
-PORT_REASONS = ("foreign", "unseen", "unreadable", "stopped", "unproven")    # why the port is not proven to be the unit's
+PORT_REASONS = ("foreign", "unseen", "unreadable", "stopped", "unproven", "unconfirmed")    # why the port is not proven to be the unit's
 PORT_REASON_TEXT = {                    # the same as the owner reads it; {port} and {program} are filled in
     "foreign": "Another program is using port {port}{program}. Stop it before switching the listener on.",
     "unseen": ("Port {port} is in use, but the Hub cannot see which program holds it; it may run in another container. "
@@ -49,6 +49,8 @@ PORT_REASON_TEXT = {                    # the same as the owner reads it; {port}
     "unproven": ("The listener holds port {port}, but what answers there did not prove that it comes from the listener: "
                  "something may redirect the port to another program. Remove the redirect (a container publishing the port, "
                  "or a firewall rule), restart the listener, then try again."),
+    "unconfirmed": ("The Hub cannot confirm that its own listener has port {port}: the program on it could not be seen from "
+                    "here. Check the Hub system log, then try again."),
 }
 MOONRAKER_CONF = "moonraker.conf"       # the file of Moonraker's config root that holds the compatibility section
 SECTION = "spoolman"                    # Moonraker's own name for the section that points at the inventory
@@ -409,6 +411,7 @@ class ListenerState:
     port_holder: str            # listener, other or free
     printer_edits: bool         # printer web pages may edit spools (the D7 switch)
     api_clients: int = 0        # the entries of the D12 API client list, which keep the listener on without a printer
+    port_reason: str = ""       # when port_holder is other: what is known (a PORT_REASONS entry, foreign only when a program was seen); "" if not known
 
 
 @dataclass(frozen=True)
@@ -640,18 +643,35 @@ def _answers_as_listener() -> bool:
         return False
 
 
-def _port_holder() -> str:
-    """Who holds PORT, for showing it: `listener`, `other` or `free`. Root proves it. Another user cannot see the unit's
-    process, so it goes by the socket's owner and the answer, which is why nothing is armed on this."""
+def _port_look() -> PortLook:
+    """Who holds PORT, for showing it, with what is known when it is `other`. Root proves it. Another user cannot see the
+    unit's process, so it goes by the socket's owner and the answer, which is why nothing is armed on this: a socket of
+    another user is a program seen (`foreign`); the unit's own user whose answer did not come in time is `unconfirmed`."""
     if hasattr(os, "geteuid") and os.geteuid() == 0:
-        return _look().holder
+        return _look()
     try:
         sockets = _port_sockets()
     except (OSError, ValueError):
-        return "free"       # no such table, as on Windows
+        return PortLook("free")     # no such table, as on Windows
     if not sockets:
-        return "free"
-    return "listener" if set(sockets.values()) == {_unit_uid()} and _answers_as_listener() else "other"
+        return PortLook("free")
+    unit = _unit_uid()
+    if unit is not None and set(sockets.values()) == {unit}:
+        return PortLook("listener") if _answers_as_listener() else PortLook("other", "unconfirmed")
+    return PortLook("other", "foreign" if unit is not None else "unconfirmed")
+
+
+def _port_holder() -> str:
+    """Who holds PORT, for showing it: `listener`, `other` or `free` (see `_port_look`)."""
+    return _port_look().holder
+
+
+def _port_reason(holder: str) -> str:
+    """What is known about a `holder` of `other`: a PORT_REASONS entry, "" when it is not (looked at again, once)."""
+    if holder != "other":
+        return ""
+    look = _port_look()
+    return look.reason if look.holder == "other" else ""
 
 
 def _unit_uid() -> int | None:
@@ -676,8 +696,10 @@ def state(cfg: dict) -> ListenerState:
         armed = False
     api =_api_clients()
     wanted = policy is not None or bool(api.clients)      # the listener runs for printers or for listed clients
+    holder = _port_holder()
     return ListenerState(wanted and _unit_enabled(), armed, listener_bind(policy, api),
-                         policy.clients if policy else (), _port_holder(), read_printer_edits(POLICY), len(api.clients))
+                         policy.clients if policy else (), holder, read_printer_edits(POLICY), len(api.clients),
+                         _port_reason(holder))
 
 
 def hand_line(printer) -> str:

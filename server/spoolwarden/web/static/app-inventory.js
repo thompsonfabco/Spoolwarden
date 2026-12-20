@@ -82,9 +82,11 @@ function bringInBlock(state) {
 function klipperBlock(state) {
   const l = state.listener;
   if (!l) return null;
-  const taken = l.on && l.port_holder === "other";     // the switch is on, but the printers reach another program
+  const taken = l.on && l.port_holder === "other";     // the switch is on, but the port is not confirmed to be the listener's
+  const seen = l.port_reason === "foreign";            // a program was seen on it; otherwise only say it is not confirmed
   return group(ft("inv_klipper_title", "Klipper compatibility"),
-    taken ? note("warn", ft("inv_klipper_port_taken", "Another program is using the Klipper compatibility port on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again."))
+    taken ? note("warn", seen ? ft("inv_klipper_port_taken", "Another program is using the Klipper compatibility port on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.")
+        : ft("inv_klipper_port_unconfirmed", "The Hub cannot confirm that its own listener has the Klipper compatibility port, so Klipper printers may not be able to report their usage here. Check the Hub's status page, then turn the compatibility on again."))
       : h("p", {}, l.on ? ft("inv_klipper_on", "On: Klipper printers can report their usage to this Hub.") : ft("inv_klipper_off", "Off.")),
     h("p", {}, handoff(state, "klipper", ft("inv_open_console", "Open in the Hub console"))));
 }

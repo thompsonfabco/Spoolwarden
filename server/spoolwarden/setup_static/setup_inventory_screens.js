@@ -44,6 +44,7 @@ const WORDS = {
   inv_klipper_edits: "Allow spool edits from printer web pages",
   inv_klipper_started: "The change is running.",
   inv_klipper_port_taken: "Another program is using the Klipper compatibility port on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.",
+  inv_klipper_port_unconfirmed: "The Hub cannot confirm that its own listener has the Klipper compatibility port, so Klipper printers may not be able to report their usage here. Check the Hub's status page, then turn the compatibility on again.",
   inv_fields_title: "Field definitions",
   inv_fields_key: "Key",
   inv_fields_name: "Name",
@@ -192,7 +193,7 @@ function klipperScreen(data) {
     });
     list.replaceChildren(...(rows.length ? rows : [line(T("inv_klipper_none"))]));
     const l = k.listener;
-    if (l && l.on && l.port_holder === "other") say(taken, T("inv_klipper_port_taken"), false);     // as on the web block: only while the switch is on (turning it on is refused until the port is free)
+    if (l && l.on && l.port_holder === "other") say(taken, T(l.port_reason === "foreign" ? "inv_klipper_port_taken" : "inv_klipper_port_unconfirmed"), false);     // as on the web block: only while the switch is on (turning it on is refused until the port is free)
     const sw = SW.check ? SW.check({ label: T("inv_klipper_edits"), checked: !!(l && l.printer_edits) }) : null;
     if (sw) sw._control.addEventListener("change", () => settingAct(box, "inventory/printer-edits", { on: sw._control.checked }));
     edits.replaceChildren(...(sw ? [sw] : []));

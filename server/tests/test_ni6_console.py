@@ -102,7 +102,7 @@ def fresh(monkeypatch, tmp_path):
 
 FAIL_CLOSED = SimpleNamespace(   # the "native not running" case of fail_closed
     case="native_off", text="The built-in inventory is not running.", fix="sudo spoolwarden modules apply")
-ON = SimpleNamespace(on=True, armed=True, port_holder="listener", printer_edits=False, clients=("192.0.2.40", "192.0.2.41"), api_clients=0)   # an armed listener for two printers
+ON = SimpleNamespace(on=True, armed=True, port_holder="listener", port_reason="", printer_edits=False, clients=("192.0.2.40", "192.0.2.41"), api_clients=0)   # an armed listener for two printers
 
 
 # ---------- F30 and the first run ----------
@@ -459,24 +459,24 @@ def test_enterprise_names_how_many_printers_the_port_is_open_to(env, monkeypatch
 
 def test_the_port_row_counts_listed_api_clients_and_shows_for_a_clients_only_hub(env, monkeypatch, tmp_path):  # noqa: F811
     """B-S4: a Hub with API clients and no printer runs the listener, so the row shows and counts them."""
-    only = SimpleNamespace(on=True, armed=True, port_holder="listener", printer_edits=False, clients=(), api_clients=3)
+    only = SimpleNamespace(on=True, armed=True, port_holder="listener", port_reason="", printer_edits=False, clients=(), api_clients=3)
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()      # each run of the fakes makes its own old-data folder
     rows = _rows(monkeypatch, tmp_path / "a", listener=only)
     assert rows["printers.klipper-port"].state == status.INFO and "3 printers and clients" in rows["printers.klipper-port"].text
-    both = SimpleNamespace(on=True, armed=True, port_holder="listener", printer_edits=False, clients=("192.0.2.40",), api_clients=2)
+    both = SimpleNamespace(on=True, armed=True, port_holder="listener", port_reason="", printer_edits=False, clients=("192.0.2.40",), api_clients=2)
     assert "3 printers and clients" in _rows(monkeypatch, tmp_path / "b", enterprise=True, listener=both)["printers.klipper-port-open"].text
 
 
 def test_an_unarmed_listener_is_its_own_row_unless_the_unfinished_card_says_it(env, monkeypatch, tmp_path):  # noqa: F811
-    off = SimpleNamespace(on=True, armed=False, port_holder="other", printer_edits=False, clients=(), api_clients=0)
+    off = SimpleNamespace(on=True, armed=False, port_holder="other", port_reason="", printer_edits=False, clients=(), api_clients=0)
     assert _rows(monkeypatch, tmp_path, listener=off)["printers.klipper-port"].action == "apply"
 
 
 def test_a_foreign_program_on_the_klipper_port_is_a_failed_row(env, monkeypatch, tmp_path):  # noqa: F811
     """The printers reach that program, so the row that says the port is open to them is not shown."""
     from spoolwarden import moonraker_takeover as takeover
-    taken = SimpleNamespace(**{**vars(ON), "port_holder": "other"})
+    taken = SimpleNamespace(**{**vars(ON), "port_holder": "other", "port_reason": "foreign"})
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()      # each run of the fakes makes its own old-data folder
     rows = _rows(monkeypatch, tmp_path / "a", listener=taken)
@@ -484,6 +484,18 @@ def test_a_foreign_program_on_the_klipper_port_is_a_failed_row(env, monkeypatch,
     assert r.state == status.FAIL and r.text == f"Another program is using the Klipper compatibility port {takeover.PORT}"
     assert f"ss -ltnp 'sport = :{takeover.PORT}'" in r.fix and r.fix.endswith(" features apply") and "printers.klipper-port" not in rows
     assert "printers.klipper-port-taken" not in _rows(monkeypatch, tmp_path / "b", listener=ON)
+
+
+@pytest.mark.parametrize("reason", ["", "unseen", "unreadable", "unconfirmed", "unproven", "stopped"])
+def test_a_port_nobody_was_seen_on_is_not_called_another_program(env, monkeypatch, tmp_path, reason):  # noqa: F811
+    """Where no program was seen (the check could not read, the answer was slow), the row says only that the Hub cannot confirm."""
+    from spoolwarden import moonraker_takeover as takeover
+    unknown = SimpleNamespace(**{**vars(ON), "port_holder": "other", "port_reason": reason})
+    rows = _rows(monkeypatch, tmp_path, listener=unknown)
+    r = rows["printers.klipper-port-unconfirmed"]
+    assert r.state == status.FAIL and r.text == f"The Hub cannot confirm that its own listener has the Klipper compatibility port {takeover.PORT}"
+    assert "Another program" not in r.text + r.fix and r.fix.endswith(" features apply")
+    assert "printers.klipper-port-taken" not in rows and "printers.klipper-port" not in rows
 
 
 def test_status_has_no_old_group_or_fields_row(env, monkeypatch, tmp_path):  # noqa: F811

@@ -8202,6 +8202,10 @@
     <string name="check_klipper_port_taken">Another program is using the Klipper compatibility port %1$s</string>
     <!-- 1=port -->
     <string name="check_klipper_port_taken_fix">to see which one: sudo ss -ltnp \'sport = :%1$s\'; stop it, then run: sudo spoolwarden features apply</string>
+    <!-- 1=port -->
+    <string name="check_klipper_port_unconfirmed">The Hub cannot confirm that its own listener has the Klipper compatibility port %1$s</string>
+    <!-- 1=port -->
+    <string name="check_klipper_port_unconfirmed_fix">check the Hub system log; to see what uses the port: sudo ss -ltnp \'sport = :%1$s\'; then run: sudo spoolwarden features apply</string>
     <!-- 1=count -->
     <string name="check_klipper_port_on">Klipper compatibility port open to %1$d printers and clients</string>
     <!-- 1=count -->
@@ -8360,6 +8364,7 @@
     <string name="inv_klipper_on">On: Klipper printers can report their usage to this Hub.</string>
     <string name="inv_klipper_off">Off.</string>
     <string name="inv_klipper_port_taken">Another program is using the Klipper compatibility port on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.</string>
+    <string name="inv_klipper_port_unconfirmed">The Hub cannot confirm that its own listener has the Klipper compatibility port, so Klipper printers may not be able to report their usage here. Check the Hub\'s status page, then turn the compatibility on again.</string>
     <string name="inv_admin_only">Only an administrator can do this: use the Hub console.</string>
     <string name="inv_vendor_name">Vendor name</string>
     <string name="inv_save">Save</string>

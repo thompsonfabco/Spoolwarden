@@ -80,7 +80,7 @@ def _fail_closed(cfg: dict):
 def _listener(cfg: dict):
     from .. import moonraker_takeover
     s = moonraker_takeover.state(cfg)
-    return {"on": s.on, "armed": s.armed, "port_holder": s.port_holder, "printer_edits": s.printer_edits}
+    return {"on": s.on, "armed": s.armed, "port_holder": s.port_holder, "port_reason": s.port_reason, "printer_edits": s.printer_edits}
 
 
 def state_body(sm) -> dict:

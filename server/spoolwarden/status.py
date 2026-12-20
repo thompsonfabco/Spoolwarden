@@ -657,12 +657,18 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
     state = inv.listener(cfg)
     if state is not None and state["on"]:
         from .moonraker_takeover import PORT as LISTENER_PORT
-        if state.get("port_holder") == "other":     # whatever answers there, the printers do not reach this Hub
+        if state.get("port_holder") == "other" and state.get("port_reason") == "foreign":     # a program was seen: the printers do not reach this Hub
             yield Row(FAIL, catalogue_text("check_klipper_port_taken", "Another program is using the Klipper compatibility port {port}",
                                            port=str(LISTENER_PORT)),
                       catalogue_text("check_klipper_port_taken_fix", "to see which one: sudo ss -ltnp 'sport = :{port}'; stop it, then run: sudo {command} features apply",
                                      port=str(LISTENER_PORT)),
                       group="Printers", key="printers.klipper-port-taken")
+        elif state.get("port_holder") == "other":       # nothing was seen, or not all: say only that it is not confirmed
+            yield Row(FAIL, catalogue_text("check_klipper_port_unconfirmed", "The Hub cannot confirm that its own listener has the Klipper compatibility port {port}",
+                                           port=str(LISTENER_PORT)),
+                      catalogue_text("check_klipper_port_unconfirmed_fix", "check the Hub system log; to see what uses the port: sudo ss -ltnp 'sport = :{port}'; then run: sudo {command} features apply",
+                                     port=str(LISTENER_PORT)),
+                      group="Printers", key="printers.klipper-port-unconfirmed")
         n = len(state["clients"]) + state.get("api_clients", 0)      # printers and listed API clients
         if "enterprise" in on:
             yield Row(FAIL, catalogue_text("check_klipper_port_open", "Klipper compatibility port open to {count} printers and clients", count=str(n)),

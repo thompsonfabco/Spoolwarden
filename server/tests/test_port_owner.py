@@ -297,8 +297,9 @@ def test_every_reason_has_a_text_for_the_owner():
 
 
 @POSIX
-@pytest.mark.parametrize("uid, answers, shown", [(990, True, "listener"), (990, False, "other"), (1000, True, "other")])
-def test_another_user_shows_the_unit_only_for_the_units_own_socket(proc, monkeypatch, uid, answers, shown):
+@pytest.mark.parametrize("uid, answers, shown, reason", [(990, True, "listener", ""), (990, False, "other", "unconfirmed"),
+                                                         (1000, True, "other", "foreign")])
+def test_another_user_shows_the_unit_only_for_the_units_own_socket(proc, monkeypatch, uid, answers, shown, reason):
     """The display of a user that cannot see the unit's process: a replayed answer on somebody else's socket is `other`."""
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     monkeypatch.setattr(takeover, "_unit_uid", lambda: 990)
@@ -306,6 +307,39 @@ def test_another_user_shows_the_unit_only_for_the_units_own_socket(proc, monkeyp
     assert takeover._port_holder() == "free"
     proc.listen(500, uid=uid)
     assert takeover._port_holder() == shown
+    assert takeover._port_look() == takeover.PortLook(shown, reason)        # a program is named only when one was seen
+    assert takeover._port_reason(shown) == reason
+
+
+@POSIX
+def test_a_unit_user_that_does_not_exist_leaves_the_holder_unconfirmed_not_foreign(proc, monkeypatch):
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(takeover, "_unit_uid", lambda: None)
+    proc.listen(500, uid=1000)
+    assert takeover._port_look() == takeover.PortLook("other", "unconfirmed")
+
+
+@POSIX
+@pytest.mark.parametrize("error", [OSError("no /proc"), ValueError("bad row")])
+def test_a_display_that_cannot_read_the_tables_says_free_not_another_program(proc, monkeypatch, error):
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+
+    def broken():
+        raise error
+
+    monkeypatch.setattr(takeover, "_port_sockets", broken)
+    assert takeover._port_look() == takeover.PortLook("free") and takeover._port_reason("free") == ""
+
+
+@POSIX
+@pytest.mark.parametrize("reason", ["unseen", "unreadable", "stopped", "unproven"])
+def test_the_state_carries_what_the_root_check_knows(proc, monkeypatch, reason):
+    """Root's reasons reach the display as they are: only `foreign` names a program."""
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(takeover, "_look", lambda: takeover.PortLook("other", reason))
+    assert takeover._port_reason("other") == reason
+    monkeypatch.setattr(takeover, "_look", lambda: takeover.PortLook("free"))
+    assert takeover._port_reason("other") == ""         # it settled in between: nothing is known
 
 
 # ---------- a redirect of the port: the unit holds the socket, the traffic goes to another program ----------
@@ -605,11 +639,13 @@ def test_the_web_app_says_the_port_is_taken(tmp_path):
 const ft = (key) => key, handoff = () => "", note = (kind, text) => kind + ":" + text;
 const h = (tag, props, ...kids) => kids.join(""), group = (title, ...kids) => kids.join("|");
 """ + _function("web/static/app-inventory.js", "klipperBlock") + """
-const show = (on, port_holder) => klipperBlock({ listener: { on, port_holder } });
-console.log(JSON.stringify([show(true, "other"), show(true, "listener"), show(false, "other")]));
+const show = (on, port_holder, port_reason) => klipperBlock({ listener: { on, port_holder, port_reason } });
+console.log(JSON.stringify([show(true, "other", "foreign"), show(true, "listener", ""), show(false, "other", "foreign"),
+                            show(true, "other", "unconfirmed"), show(true, "other", ""), show(true, "other", "unseen")]));
 """)
     assert out[0].startswith("warn:inv_klipper_port_taken") and "inv_klipper_on" not in out[0]
     assert out[1].startswith("inv_klipper_on") and out[2].startswith("inv_klipper_off")
+    assert [o.split(":")[:2] for o in out[3:]] == [["warn", "inv_klipper_port_unconfirmed"]] * 3     # nothing seen: not "another program"
 
 
 def test_the_console_screen_says_the_port_is_taken(tmp_path):
@@ -619,8 +655,8 @@ const T = (key) => key, line = (text) => text, hubText = (text) => text, startJo
 const h = () => ({ replaceChildren() {} }), sbox = () => ({}), block = (...kids) => kids;
 const say = (box, text, ok) => said.push([text, ok]);
 const SW = { btn: () => null };
-let holder, on = true;
-const api = () => Promise.resolve({ printers: [], listener: { on, port_holder: holder } });
+let holder, on = true, reason = "foreign";
+const api = () => Promise.resolve({ printers: [], listener: { on, port_holder: holder, port_reason: reason } });
 """ + _function("setup_static/setup_inventory_screens.js", "klipperScreen") + """
 const out = {};
 for (holder of ["other", "listener", "free"]) {
@@ -635,6 +671,12 @@ said.length = 0;
 klipperScreen({});
 await new Promise((done) => setTimeout(done, 0));
 out.off = [...said];
+on = true;      // on, a program on the port that nobody was seen to run
+reason = "unconfirmed";
+said.length = 0;
+klipperScreen({});
+await new Promise((done) => setTimeout(done, 0));
+out.unconfirmed = [...said];
 console.log(JSON.stringify(out));
 """)
-    assert out == {"other": [["inv_klipper_port_taken", False]], "listener": [], "free": [], "off": []}
+    assert out == {"other": [["inv_klipper_port_taken", False]], "listener": [], "free": [], "off": [], "unconfirmed": [["inv_klipper_port_unconfirmed", False]]}
