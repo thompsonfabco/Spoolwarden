@@ -484,7 +484,7 @@ if [ "$PURGE" -eq 1 ]; then
                     pg_left "$1" "it could not be removed completely. Check its data first, in $folder.${missing:+ $missing.}"
                     return 1
                 fi
-                echo "The PostgreSQL packages of cluster $1/spoolwarden stay: its record $conf/$PG_MARKER does not name them."
+                UNNAMED_PG="$UNNAMED_PG $1"
                 UNSEEN="$UNSEEN The database was not found: it may still be in another folder or on another disk."
                 return 0
             fi
@@ -651,6 +651,7 @@ if [ "$PURGE" -eq 1 ]; then
     PG_MARKER=.fk-installed                             # the record of our cluster, its packages and its data folder
     KIT_PG_PKGS=""
     GONE_PG=""                                          # the versions whose spoolwarden cluster is gone
+    UNNAMED_PG=""                                       # those of them without a record that can be used: it names no packages
     for v in $PG_MAJORS; do
         if [ -f "${PG_ETC:-/etc/postgresql}/$v/spoolwarden/$PG_MARKER" ]; then
             packages=""
@@ -679,6 +680,11 @@ if [ "$PURGE" -eq 1 ]; then
             [ -z "$LEFT_PKGS" ] || echo "Left the PostgreSQL packages:$LEFT_PKGS"
         fi
     fi
+    for v in $UNNAMED_PG; do                            # another cluster's record may have named them
+        if [ -n "$LEFT_PG" ] || [ -z "$KIT_PG_PKGS" ] || [ -n "$(pg_still_installed "postgresql-$v")" ]; then
+            echo "The PostgreSQL packages of cluster $v/spoolwarden stay: its record ${PG_ETC:-/etc/postgresql}/$v/spoolwarden/$PG_MARKER does not name them."
+        fi
+    done
     if [ -z "$LEFT_PG$LEFT_PKGS" ]; then
         for v in $GONE_PG; do pg_own_files "$v" || true; done
     fi

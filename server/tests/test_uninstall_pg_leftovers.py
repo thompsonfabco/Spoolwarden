@@ -550,6 +550,22 @@ def test_the_words_about_an_unusable_record_fit_the_machine(machine, at):
     assert "pg_dropcluster" not in out and (data / "PG_VERSION").is_file()
 
 
+@pytest.mark.parametrize("named", ["by the other record", "by none", "but left"])
+def test_packages_are_said_to_stay_only_when_they_do(machine, named):
+    """One cluster has no usable record; the packages in the other one's record go in the same purge."""
+    folder, other = machine.add("16/spoolwarden"), machine.add("17/spoolwarden")
+    (folder / MARKER).write_text("")
+    (folder / "postgresql.conf").unlink()
+    shutil.rmtree(machine.var / "16/spoolwarden")
+    packages = "postgresql-17" if named == "by none" else "postgresql-16 postgresql-17"
+    (other / MARKER).write_text(f"installed_packages={packages}\n")
+    (machine.tmp / "bin/dpkg-query").write_text(                # what apt-get removed is not installed any more
+        '#!/bin/sh\nfor p; do :; done\n! grep -q "^apt .* remove .* $p\\( \\|$\\)" "$CALLS" || exit 1\nprintf installed\n')
+    out = machine.run(status=int(named == "but left"), **({"KEEP_DATA": "1"} if named == "but left" else {}))
+    assert ("The PostgreSQL packages of cluster 16/spoolwarden stay: " in out) == (named != "by the other record")
+    assert any(c.startswith("apt") for c in machine.calls()) == (named != "but left")
+
+
 def test_an_unusable_record_without_settings_is_not_the_end_while_data_is_there(machine):
     folder = machine.add("16/spoolwarden")
     (folder / MARKER).write_text("")
