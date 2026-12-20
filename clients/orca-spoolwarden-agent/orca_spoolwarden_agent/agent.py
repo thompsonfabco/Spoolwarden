@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .client import AgentAuthRefused, AgentHttpError, SpoolwardenHttpClient, _seg
-from .status_map import clear_stale_state, map_gateway_status
+from .status_map import clear_stale_state, map_gateway_status, start_at_zero
 from .tls import validate_https_origin
 
 AGENT_ID = "spoolwarden"  # unique PrinterAgentBase identifier for Spoolwarden
@@ -148,6 +148,7 @@ class SpoolwardenOrcaAgent:
         self._permission_state: str = "granted"
         self._ui_callback: Callable[[dict], None] | None = None
         self._endpoint_states: dict[str, dict] = {}
+        self._ended: dict[str, bool] = {}  # per endpoint: no reading of a print since the last one ended
         self._canceled_uploads: set[str] = set()
         self.last_envelope: dict = clear_stale_state(reason="uninitialized")
         self._queue: queue.Queue[tuple[int, Callable[[], None]] | None] = queue.Queue(maxsize=max_queue_size)
@@ -237,6 +238,7 @@ class SpoolwardenOrcaAgent:
         with self._lock:
             if expected_gen != self._generation_id or self._detached or self._active_endpoint_id != endpoint_id:
                 return
+            envelope, self._ended[endpoint_id] = start_at_zero(envelope, self._ended.get(endpoint_id, False))
             self._endpoint_states[endpoint_id] = envelope
             self.last_envelope = envelope
             cb = self._ui_callback

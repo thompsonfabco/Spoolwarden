@@ -89,6 +89,24 @@ def _remaining_minutes(snapshot: dict) -> int | None:
     return max(0, minutes) if minutes is not None else None
 
 
+STARTING = ("PREPARE", "SLICING")  # Orca states before the first layer: a print that has no reading yet has just started
+UNDER_WAY = (*STARTING, "RUNNING", "PAUSE")  # Orca states of a print that has not ended
+
+
+def start_at_zero(envelope: dict, ended: bool) -> tuple[dict, bool]:
+    """(envelope, ended) with progress 0 for a new print until its first reading: Orca keeps its last number for a null,
+    the 100 of the print before. `ended`: the last job state heard was the end of a print or an idle printer, or the new
+    print since then has no reading yet. Progress that is lost during a print stays null."""
+    frame = envelope["print"]
+    if frame["gcode_state"] not in UNDER_WAY:
+        return envelope, ended or frame["gcode_state"] != "OFFLINE"     # offline says nothing about the print
+    if frame["mc_percent"] is not None:
+        return envelope, False
+    if not ended and frame["gcode_state"] not in STARTING:
+        return envelope, False
+    return {"print": {**frame, "mc_percent": 0}}, True
+
+
 def map_gateway_status(snapshot: dict) -> dict:
     """Translate a Hub `gateway-status.json` snapshot into Orca's native `print` JSON envelope."""
     if not isinstance(snapshot, dict):

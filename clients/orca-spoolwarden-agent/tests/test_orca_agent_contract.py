@@ -480,6 +480,45 @@ def test_a_reading_that_is_known_to_be_0_stays_0() -> None:
     assert all(env[key] == 0 and env[key] is not None for key in TEMPERATURE_KEYS + PROGRESS_KEYS)
 
 
+@pytest.mark.parametrize("states,percents,expected", [
+    (["finished", "printing", "printing", "printing"], [100, None, None, 3], [100, 0, 0, 3]),
+    (["finished", "preparing", "printing", "paused", "printing"], [100, None, None, None, 7], [100, 0, 0, 0, 7]),
+    (["failed", "idle", "printing"], [60, None, None], [60, None, 0]),
+    (["finished", "unknown", "printing"], [100, None, None], [100, None, 0]),
+    (["preparing", "printing"], [None, None], [0, 0]),
+    (["printing", "printing", "paused", "printing"], [40, None, None, 41], [40, None, None, 41]),
+    (["printing", "unknown", "printing"], [40, None, None], [40, None, None]),
+    (["finished", "printing", "printing"], [100, 5, None], [100, 5, None]),
+    (["printing"], [None], [None]),
+], ids=["new", "prepared", "after-idle", "after-unknown", "first-seen-preparing", "lost-in-a-print", "lost-over-unknown",
+        "lost-after-a-reading", "first-seen-printing"])
+def test_a_new_print_starts_at_0_and_a_lost_reading_stays_null(states, percents, expected) -> None:
+    agent = SpoolwardenOrcaAgent("https://localhost:9", "fka_scoped_agent_token")
+    shown: list = []
+    try:
+        gen = agent.select_endpoint("ep-a", callback=lambda env: shown.append(env["print"]["mc_percent"]))
+        for state, percent in zip(states, percents, strict=True):
+            agent.handle_status_snapshot(gen, "ep-a", {"printer_state": state, "connection_state": "connected",
+                                                       "progress_percent": percent})
+            assert agent.last_envelope["print"]["mc_percent"] == shown[-1]
+    finally:
+        agent.shutdown()
+    assert shown == expected
+
+
+def test_the_end_of_a_print_counts_for_its_own_printer_only() -> None:
+    agent = SpoolwardenOrcaAgent("https://localhost:9", "fka_scoped_agent_token")
+    frame = {"printer_state": "printing", "connection_state": "connected", "progress_percent": None}
+    try:
+        agent.handle_status_snapshot(agent.select_endpoint("ep-a"), "ep-a", {**frame, "printer_state": "finished"})
+        agent.handle_status_snapshot(agent.select_endpoint("ep-b"), "ep-b", frame)
+        assert agent.last_envelope["print"]["mc_percent"] is None
+        agent.handle_status_snapshot(agent.select_endpoint("ep-a"), "ep-a", frame)
+        assert agent.last_envelope["print"]["mc_percent"] == 0
+    finally:
+        agent.shutdown()
+
+
 def test_at051_at061_at062_at064_probe_held_start_gcode_and_permissions(tmp_path: Path) -> None:
     """AT-051, AT-061, AT-062, AT-064: verify_job no-op, held start != 0, raw G-code -7010/-7020, permission flow."""
     ca_good, cert_good, key_good = _make_ca_and_leaf(tmp_path, name="ops")
