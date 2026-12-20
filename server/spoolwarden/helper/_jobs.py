@@ -92,9 +92,6 @@ BUSY = {
 }
 LOG_READ = 2 * JOURNAL_MAX      # how much of a job's log, from its end, is read and redacted for Service logs
 KEEP_SECONDS = 1.5              # the longest time a new job waits while the log before it is put aside
-# At the start of a cut and redacted text: what may stand between a word that marks a secret and the secret, over line ends too (redact.text),
-# and the rest of the line that has the secret.
-_AFTER_CUT = re.compile(r"""[=:\s"']*(?:bearer[=:\s"']+)?[^\n]*\n?""", re.I)
 HEADER_WORDS = ("spoolwarden", "filament-kit")
 
 
@@ -148,9 +145,15 @@ def redacted_log(known: list[str] | None = None) -> tuple[str | None, str, bool]
         return None, "", False
     text = data[:data.rfind(b"\n") + 1].decode("utf-8", "replace")
     if start:
-        # The cut line goes before the redaction. What follows it goes after: that line can itself be the start of a secret.
-        text = redact.text(text.partition("\n")[2], known)
-        text = text[_AFTER_CUT.match(text).end():]
+        # The cut line goes before the redaction. After it go the lines that a secret which began there can still fill: one at
+        # least, and no more once half of what was read is gone, so that the end of a log with very long lines stays.
+        cut_line, _, text = text.partition("\n")
+        text, at = redact.text(text, known), 0
+        for _ in range(redact.SPAN):
+            at = text.find("\n", at) + 1 or len(text)
+            if len(cut_line) + at >= LOG_READ // 2:
+                break
+        text = text[at:]
     else:
         text = redact.text(re.sub(r"\A([^\n]*\n)==> run [0-9a-f]{32}\r?\n", r"\1", text), known)
     return job_name_of(first.decode("utf-8", "replace")), text, start > 0

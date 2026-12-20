@@ -93,6 +93,12 @@ def test_a_long_log_keeps_its_end(app):  # noqa: F811
     assert got["text"].startswith("line ") and "line 00399" in got["text"]
 
 
+def test_the_end_of_a_cut_log_stays_when_its_lines_are_very_long(app, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(helper_jobs, "LOG_READ", 1000)
+    write_log(setup_helper.header("backup") + "\n" + "part done\r" * 150 + "\nthe next line\nthe last words\n==> finished (exit 0)\n")
+    assert _read(app).json()["text"] == "the last words\n==> finished (exit 0)\n"
+
+
 def test_it_needs_the_code_and_a_jobs_unit(app):  # noqa: F811
     c = client(app)
     assert post(c, "job/unit", {"unit": BACKUP}, code=None).status_code in (401, 403)
@@ -141,6 +147,10 @@ SHAPES = {      # how a secret stands in a log: before it, and it
     "three lines": "authorization:\nbearer\n{}\n",
     "a sign by itself": "password\n=\n{}\n",
     "two in a row": "password:\nother-one\ntoken:\n{}\n",
+    "three names in a row": "password:\ntoken:\nsecret=\n{}\n",
+    "in quotes over some lines": 'password="one\ntwo\nthree\n{}"\n',
+    "on indented lines": "password: one\n  two\n  three\n  {}\n",
+    "on lines that go on": "password=one \\\ntwo \\\n{}\n",
 }
 
 
