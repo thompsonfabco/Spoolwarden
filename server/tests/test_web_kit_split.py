@@ -227,7 +227,7 @@ def test_web_tools_send_preset_writes_to_the_kit(kit):
 
 def test_the_web_app_builds_its_tools_with_kit_writes():
     src = (ROOT / "server/spoolwarden/web/app.py").read_text(encoding="utf-8")
-    assert "mcp_tools.Tools(sm, kit_api=kit_api, kit_writes=True)" in src
+    assert "mcp_tools.Tools(sm, kit_api=kit_api, kit_writes=True, hub_saves=True)" in src
 
 
 # ---------- what the web user is granted now ----------
