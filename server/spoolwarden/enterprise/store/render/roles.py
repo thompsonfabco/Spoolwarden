@@ -1,20 +1,23 @@
 """PostgreSQL role resolution, catalog inspection, and manager-scope rendering."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from .manifests import _Manifest, _normalize_role_key
 
-_PROCESS_KEYS: tuple[str, ...] = (
+_PROCESS_KEYS: tuple[str, ...] = (    # runtime login roles: the ops.process names
     "service_r",
     "service_w",
     "web_r",
     "helper_r",
     "helper_w",
     "backup",
+    "inventory_r",
+    "inventory_w",
 )
 _DEFINER_KEYS: tuple[str, ...] = ("owner", "views", "ctx", "mint", "api")
-_LOGIN_KEYS: tuple[str, ...] = (
+_LOGIN_KEYS: tuple[str, ...] = (    # every role a process logs in as, the owner included
     "owner",
     "service_r",
     "service_w",
@@ -22,8 +25,11 @@ _LOGIN_KEYS: tuple[str, ...] = (
     "helper_r",
     "helper_w",
     "backup",
+    "inventory_r",
+    "inventory_w",
 )
-_READ_ONLY_KEYS: frozenset[str] = frozenset({"service_r", "web_r", "helper_r", "backup"})
+# login roles whose sessions are read-only
+_READ_ONLY_KEYS: frozenset[str] = frozenset({"service_r", "web_r", "helper_r", "backup", "inventory_r"})
 _VIEW_SCHEMAS: dict[str, str] = {
     "self": "v_self",
     "manager": "v_manager",
@@ -182,8 +188,11 @@ _BUILTIN_FUNCTION_GRANTS: dict[tuple[str, str], frozenset[str]] = {
 }
 
 
-def _resolve_roles(cur: Any) -> dict[str, str]:
-    """Map logical role keys (owner, service_r, ...) to PostgreSQL role names."""
+def _resolve_roles(cur: Any, manifest: _Manifest) -> dict[str, str]:
+    """Map logical role keys (owner, service_r, ...) to PostgreSQL role names.
+
+    An optional role the server does not have is left out, so nothing is rendered for it. Every other role stays in
+    the map whether or not it exists: a statement that names a missing one fails."""
     roles: dict[str, str] = {k: f"sw_{k}" for k in (*_DEFINER_KEYS, *_PROCESS_KEYS)}
     cur.execute("SELECT current_user::text")
     row = cur.fetchone()
@@ -200,7 +209,17 @@ def _resolve_roles(cur: Any) -> dict[str, str]:
         for proc, role_name in cur.fetchall():
             if proc in roles and role_name:
                 roles[proc] = role_name
+    if manifest.optional_roles:
+        existing = _existing_pg_roles(cur)
+        for key in manifest.optional_roles:
+            if key in roles and roles[key] not in existing:
+                del roles[key]
     return roles
+
+
+def _present_roles(keys: Iterable[str], roles: dict[str, str]) -> list[str]:
+    """The role names of `keys`, without the optional roles that _resolve_roles left out."""
+    return [roles[key] for key in keys if key in roles]
 
 
 def _existing_pg_roles(cur: Any) -> set[str]:
@@ -278,9 +297,11 @@ def _set_role_default_privs(cur: Any, roles: dict[str, str], existing_roles: set
 def _expand_role_token(token: str, roles: dict[str, str]) -> list[str]:
     norm = _normalize_role_key(token)
     if norm in ("all_login", "login", "*"):
-        return [roles[k] for k in _LOGIN_KEYS]
+        return _present_roles(_LOGIN_KEYS, roles)
     if norm in roles:
         return [roles[norm]]
+    if norm in _PROCESS_KEYS:
+        return []    # an optional role this server does not have
     return [token]
 
 

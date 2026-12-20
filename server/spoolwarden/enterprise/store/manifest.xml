@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <store-manifest version="1">
-  <!-- 14 schemas (public dropped; restore_state never dropped during restore step 2) -->
-  <schema name="restore_state" backup="none" usage="sw_owner sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w sw_backup"/>
-  <schema name="ops"           backup="data" usage="sw_owner sw_views sw_ctx sw_mint sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w sw_backup"/>
+  <!-- Login roles a database may lack: a remote server has them only after its administrator runs the current role
+       script. Nothing is rendered for an absent one. Every other role is mandatory. -->
+  <role name="inventory_r" optional="true"/>
+  <role name="inventory_w" optional="true"/>
+
+  <!-- 15 schemas (public dropped; restore_state never dropped during restore step 2) -->
+  <schema name="restore_state" backup="none" usage="sw_owner sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w sw_backup sw_inventory_r sw_inventory_w"/>
+  <schema name="ops"           backup="data" usage="sw_owner sw_views sw_ctx sw_mint sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w sw_backup sw_inventory_r sw_inventory_w"/>
   <schema name="policy"        backup="data" usage="sw_owner sw_views sw_ctx sw_mint sw_api sw_helper_r sw_helper_w sw_backup"/>
   <schema name="identity"      backup="data" usage="sw_owner sw_views sw_ctx sw_mint sw_api sw_helper_r sw_helper_w sw_backup"/>
   <schema name="auth"          backup="data" usage="sw_owner sw_views sw_ctx sw_mint sw_api sw_helper_r sw_helper_w sw_backup"/>
@@ -14,6 +19,8 @@
   <schema name="v_manager"     backup="none" usage="sw_owner sw_views sw_service_r"/>
   <schema name="v_auditor"     backup="none" usage="sw_owner sw_views sw_service_r"/>
   <schema name="v_admin"       backup="none" usage="sw_owner sw_views sw_service_r"/>
+
+  <schema name="sw_meta"       backup="data" usage="sw_owner sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w sw_backup sw_inventory_r sw_inventory_w"/>
 
   <schema name="production" backup="data" usage="sw_owner sw_views sw_ctx sw_backup"/>
   <table schema="production" name="artifact_blob_hold" template="ops" backup="data">
@@ -433,10 +440,16 @@
 
   <!-- ================================================================ restore_state (1 table) -->
   <table schema="restore_state" name="restore_pending" template="ops" backup="none">
-    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+    <read role="owner service_r service_w web_r helper_r helper_w backup inventory_r inventory_w" access="direct"/>
     <policy name="restore_pending_login_select" command="select"
-            roles="sw_owner sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w sw_backup"
+            roles="sw_owner sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w sw_backup sw_inventory_r sw_inventory_w"
             using="true"/>
+  </table>
+
+  <!-- ================================================================ sw_meta (1 table) -->
+  <!-- The identity and epoch of the PostgreSQL dataset. Empty until the move to PostgreSQL inserts its only row. -->
+  <table schema="sw_meta" name="datastore_singleton" template="ops" backup="data">
+    <read role="owner service_r service_w web_r helper_r helper_w backup inventory_r inventory_w" access="direct"/>
   </table>
 
   <!-- ================================================================ ops (9 tables) -->
@@ -502,19 +515,19 @@
   </table>
 
   <table schema="ops" name="schema_state" template="ops" backup="schema-only">
-    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+    <read role="owner service_r service_w web_r helper_r helper_w backup inventory_r inventory_w" access="direct"/>
   </table>
 
   <table schema="ops" name="schema_migration" template="ops" backup="schema-only">
-    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+    <read role="owner service_r service_w web_r helper_r helper_w backup inventory_r inventory_w" access="direct"/>
   </table>
 
   <table schema="ops" name="process" template="ops" backup="schema-only">
-    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+    <read role="owner service_r service_w web_r helper_r helper_w backup inventory_r inventory_w" access="direct"/>
   </table>
 
   <table schema="ops" name="process_role" template="ops" backup="schema-only">
-    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+    <read role="owner service_r service_w web_r helper_r helper_w backup inventory_r inventory_w" access="direct"/>
     <definer role="sw_ctx"  ops="select"/>
     <definer role="sw_mint" ops="select"/>
     <definer role="sw_api"  ops="select"/>
@@ -522,11 +535,11 @@
   </table>
 
   <table schema="ops" name="task" template="ops" backup="schema-only">
-    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+    <read role="owner service_r service_w web_r helper_r helper_w backup inventory_r inventory_w" access="direct"/>
   </table>
 
   <table schema="ops" name="task_grant" template="ops" backup="schema-only">
-    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+    <read role="owner service_r service_w web_r helper_r helper_w backup inventory_r inventory_w" access="direct"/>
     <definer role="sw_ctx" ops="select"/>
   </table>
 
@@ -1361,5 +1374,6 @@
     <function schema="api"    name="kind_security"          args="text[]"                                                                                                        owner="sw_api" execute="sw_service_w sw_helper_w" context="any"/>
     <function schema="api"    name="event_append"           args="timestamptz, text, text, text[], text[], text[], bigint, text[], text[], uuid"                                 owner="sw_api" execute="sw_service_w sw_helper_w sw_owner" context="any"/>
     <function schema="api"    name="siem_target_update"     args="text, bigint, integer, integer, timestamptz, bigint, timestamptz, bigint, integer, text, bigint"               owner="sw_api" execute="sw_service_w" context="task:siem|task:maintenance"/>
+    <function schema="sw_meta" name="raise_datastore_epoch" args="" owner="sw_owner" execute="sw_owner sw_service_w sw_helper_w"/>
   </functions>
 </store-manifest>

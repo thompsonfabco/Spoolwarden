@@ -54,7 +54,7 @@ def apply_manifest(conn: Any, *, additive: bool = False) -> None:
 
     manifest = _load_manifest()
     with conn.cursor() as cur:
-        roles = _resolve_roles(cur)
+        roles = _resolve_roles(cur, manifest)
         existing_roles = _existing_pg_roles(cur)
         existing_schemas = _existing_schemas(cur)
         base_tables = _existing_base_tables(cur)

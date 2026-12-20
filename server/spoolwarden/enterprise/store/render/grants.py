@@ -18,6 +18,7 @@ from .roles import (
     _existing_base_tables,
     _existing_pg_roles,
     _expand_role_token,
+    _present_roles,
     _resolve_roles,
 )
 
@@ -463,7 +464,7 @@ def _render_function_grants(
             rkeys.difference_update(_READ_ONLY_KEYS)
 
     owner_role = roles["owner"]
-    all_managed_roles = [roles[k] for k in (*_DEFINER_KEYS, *_PROCESS_KEYS) if roles[k] in existing_roles]
+    all_managed_roles = [r for r in _present_roles((*_DEFINER_KEYS, *_PROCESS_KEYS), roles) if r in existing_roles]
 
     funcs_by_owner: dict[str, list[dict[str, Any]]] = {}
     for fn_info in _fetch_functions(cur):
@@ -540,11 +541,10 @@ def _render_schema_usage(
         if sentry.backup in ("data", "schema-only"):
             schema_usage.setdefault(sname, set()).add(backup_role)
 
-    # Always ensure all 7 login roles have USAGE on restore_state and ops
+    # Always ensure every login role has USAGE on restore_state and ops
     for sname in ("restore_state", "ops"):
         if sname in existing_schemas:
-            for k in _LOGIN_KEYS:
-                schema_usage.setdefault(sname, set()).add(roles[k])
+            schema_usage.setdefault(sname, set()).update(_present_roles(_LOGIN_KEYS, roles))
 
     # Always ensure sw_ctx has USAGE on ctx/auth/policy/identity/ops, and sw_api on api
     for sname in ("ctx", "auth", "policy", "identity", "ops"):
@@ -555,16 +555,15 @@ def _render_schema_usage(
 
     # Never grant read-only roles USAGE on api
     if "api" in schema_usage:
-        for rk in _READ_ONLY_KEYS:
-            schema_usage["api"].discard(roles[rk])
+        schema_usage["api"].difference_update(_present_roles(_READ_ONLY_KEYS, roles))
 
     managed_schemas = sorted(
         (set(manifest.schemas) | set(_VIEW_SCHEMAS.values()) | {"restore_state", "ctx", "api"})
         & existing_schemas
     )
     non_owner_roles = [
-        roles[k] for k in (*_DEFINER_KEYS, *_PROCESS_KEYS)
-        if roles[k] != owner_role and roles[k] in existing_roles
+        r for r in _present_roles((*_DEFINER_KEYS, *_PROCESS_KEYS), roles)
+        if r != owner_role and r in existing_roles
     ]
 
     for sname in managed_schemas:
@@ -655,8 +654,8 @@ def _render_partitions(
     owner_role = roles["owner"]
     backup_role = roles["backup"]
     non_owner_non_backup = [
-        roles[k] for k in (*_DEFINER_KEYS, *_PROCESS_KEYS)
-        if roles[k] not in (owner_role, backup_role) and roles[k] in existing_roles
+        r for r in _present_roles((*_DEFINER_KEYS, *_PROCESS_KEYS), roles)
+        if r not in (owner_role, backup_role) and r in existing_roles
     ]
 
     for key, tbl in manifest.tables.items():
@@ -728,7 +727,7 @@ def ensure_partitions(conn: Any) -> None:
 
     manifest = _load_manifest()
     with conn.cursor() as cur:
-        roles = _resolve_roles(cur)
+        roles = _resolve_roles(cur, manifest)
         existing_roles = _existing_pg_roles(cur)
         base_tables = _existing_base_tables(cur)
         _render_partitions(

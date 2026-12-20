@@ -21,6 +21,7 @@ from .roles import (
     _existing_base_tables,
     _existing_policies,
     _expand_role_token,
+    _present_roles,
     _resolve_roles,
     _table_columns,
 )
@@ -465,7 +466,7 @@ def _render_backup_and_self_check_policies(
     schema, table = tbl.schema, tbl.name
     key = (schema, table)
     backup_role = roles["backup"]
-    login_roles = [roles[k] for k in _LOGIN_KEYS]
+    login_roles = _present_roles(_LOGIN_KEYS, roles)
 
     # Never grant backup SELECT on backup="none" tables (e.g. ctx.key or restore_state.restore_pending)
     if _effective_backup(manifest, tbl) != "none":
@@ -754,7 +755,7 @@ def _render_table_grants_and_rls(
             )
         )
         non_owner_roles = [
-            roles[k] for k in (*_DEFINER_KEYS, *_PROCESS_KEYS) if roles[k] != owner_role
+            r for r in _present_roles((*_DEFINER_KEYS, *_PROCESS_KEYS), roles) if r != owner_role
         ]
         cur.execute(
             sql.SQL("REVOKE ALL ON TABLE {}.{} FROM {}").format(
@@ -897,7 +898,7 @@ def check_rls_gate(conn: Any) -> None:
     from .. import remote
 
     with conn.cursor() as cur:
-        roles = _resolve_roles(cur)
+        roles = _resolve_roles(cur, manifest)
         base_tables_now = _existing_base_tables(cur)
         owner_role = roles["owner"]
         backup_role = roles["backup"]
@@ -1030,7 +1031,7 @@ def check_rls_gate(conn: Any) -> None:
 
         # 7. No login role (nor PUBLIC) may take advisory locks or touch large objects, but the transaction-scoped lock
         #    for the login roles in remote.XACT_LOCK_ROLE_KEYS (remote.render_catalog_acl)
-        login_roles = sorted({roles[k] for k in _LOGIN_KEYS})
+        login_roles = sorted(set(_present_roles(_LOGIN_KEYS, roles)))
         cur.execute(
             "SELECT p.oid::regprocedure::text, 'PUBLIC' "
             "  FROM pg_catalog.pg_proc p "
