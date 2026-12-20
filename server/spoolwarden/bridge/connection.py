@@ -45,6 +45,8 @@ DEVELOPER_MODE_REASON = re.compile(r'verify|auth|permission|denied|developer', r
 DEVELOPER_MODE_HOLD = 600.0   # seconds a Developer Mode refusal is shown without a new one (the owner may have fixed it)
 DEVELOPER_MODE_ERR_CODES = {84033543}   # Bambu: "mqtt message verify failed" (LAN-only without Developer Mode)
 ACTIONS = ('pause', 'resume', 'stop', 'light_on', 'light_off')
+HEAT_KEYS = ('nozzle_temper', 'nozzle_target_temper', 'bed_temper', 'bed_target_temper', 'chamber_temper',
+             'device')           # report keys that carry heater readings and targets (status._temps)
 SEQ_RANGE = 1_000_000_000        # sequence ids start at a random number below this
 STICKY = ('wrong_code', 'cert_changed')   # states only a new code / re-add clears; a drop does not reset them
 
@@ -153,6 +155,8 @@ class PrinterConnection:
         self.pm_session = None  # Opaque identity of this connected reporting session.
         self.job_percent = None  # Progress reported in the current job and MQTT session.
         self.job_state_at: float | None = None  # Last explicit state delta in this MQTT session.
+        self.status_at: float | None = None  # Last status of any kind in this MQTT session; never the job state's age.
+        self.heat_report: dict = {}  # Heater fields reported in this MQTT session, merged like the report.
         self._state = 'offline'
         self._developer_mode_needed = False
         self._developer_mode_at = 0.0
@@ -259,6 +263,8 @@ class PrinterConnection:
                 self._tag_report = None
                 self.job_percent = None
                 self.job_state_at = None
+                self.status_at = None
+                self.heat_report = {}
                 self.pm_session = secrets.token_hex(16)
                 self._fresh = True
             self._unit_ids = None
@@ -323,6 +329,11 @@ class PrinterConnection:
                 if ids is not None:
                     self._unit_ids = ids
                 self.updated = time.time()
+                if isinstance(payload.get('print'), dict):
+                    self.status_at = self.updated
+                heat = {key: pr[key] for key in HEAT_KEYS if key in pr}
+                if heat:
+                    self.heat_report = status.merge(self.heat_report, heat)
                 if isinstance(pr.get("ams"), dict) and isinstance(pr["ams"].get("ams"), list):
                     self._tag_report = (self.updated, pr)
                 report, first = self._report, self._fresh
@@ -722,8 +733,10 @@ class Manager:
                 return None
             state, observed, percent = conn.report().get("gcode_state"), conn.job_state_at, conn.job_percent
             slots, session = conn._tag_report, conn.pm_session
+            status_at, heat = conn.status_at, conn.heat_report
         units = layout.build(slots[1], conn.model).units if slots is not None else ()
-        return {"gcode_state": state, "updated": observed, "percent": percent, "session": session,
+        return {"gcode_state": state, "updated": observed, "status_at": status_at, "percent": percent,
+                "session": session, "temps": status._temps(heat),
                 "ams": [{"slots": [{"present": slot.present} for slot in unit.slots]} for unit in units]}
 
     def status(self, serial: str) -> dict | None:

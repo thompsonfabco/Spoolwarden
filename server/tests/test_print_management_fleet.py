@@ -214,7 +214,14 @@ def test_bambu_mqtt_reconnect_waits_for_new_job_state(monkeypatch, enabled):
 
 
 def test_klipper_subscription_epoch_and_temperature_delta(monkeypatch, enabled):
+    from spoolwarden.bridge import provider_status
+    from spoolwarden.bridge.klipper import manager as klipper
     from spoolwarden.bridge.klipper.manager import KlipperFamily, _Conn
+
+    clock = SimpleNamespace(now=1000.0)
+    clock.time = lambda: clock.now
+    monkeypatch.setattr(klipper, "time", clock)
+    monkeypatch.setattr(fleet, "time", clock)
 
     record = bind(monkeypatch, "klipper")
     manager = KlipperFamily(None, mr_factory=lambda *args, **kwargs: object())
@@ -230,13 +237,33 @@ def test_klipper_subscription_epoch_and_temperature_delta(monkeypatch, enabled):
     initial = reader.observe("fixture", generation=1)
     assert initial.execution == "finished" and initial.percent == 100 and initial.slot_presence == (True, False)
     assert not initial.stage and not initial.start
-    conn._on_status({"heater_bed": {"temperature": 28}})
+
+    def temperatures():
+        return provider_status.normalize(manager.production_status("fixture"))["temps"]
+
+    assert temperatures() == {"nozzle": [], "bed": None, "chamber": None}
+    clock.now += 2
+    conn._on_status({"extruder": {"temperature": 0, "target": 215},
+                     "heater_bed": {"temperature": 28, "target": 0}})
+    assert temperatures() == {"nozzle": [{"current": 0, "target": 215}],
+                              "bed": {"current": 28, "target": 0}, "chamber": None}
+    assert reader.observe("fixture", generation=1).temperatures == (0, 28, None)
+    conn._on_status({"extruder": {"temperature": None}, "heater_bed": {"target": None}})
+    assert temperatures()["nozzle"] == [{"current": None, "target": 215}]
+    assert temperatures()["bed"] == {"current": 28, "target": None}
+    clock.now += 14
+    conn._on_status({"extruder": {"target": 0}, "heater_bed": {"temperature": 0}})
+    assert temperatures()["nozzle"] == [{"current": None, "target": 0}]
+    assert temperatures()["bed"] == {"current": 0, "target": None}
+    assert reader.observe("fixture", generation=1).connectivity == "stale"
     assert reader.observe("fixture", generation=1).reported_at == initial.reported_at
     conn.sub.drops += 1
-    conn._on_status({"heater_bed": {"temperature": 29}})
+    conn._on_status({"heater_bed": {"target": 0}})
+    assert manager.production_status("fixture") is None
     reopened = reader.observe("fixture", generation=2)
     assert reopened.execution == "unknown" and reopened.reported_at is None
     conn._on_status({"print_stats": {"state": "printing"}})
+    assert temperatures() == {"nozzle": [], "bed": {"current": None, "target": 0}, "chamber": None}
     running = reader.observe("fixture", generation=2)
     assert running.execution == "printing" and running.percent is None and running.slot_presence == ()
     conn._on_status({"virtual_sdcard": {"progress": 0.05}, "mmu": {"gate_status": [0, 1]}})

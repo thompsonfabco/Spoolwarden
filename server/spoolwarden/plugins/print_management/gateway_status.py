@@ -22,6 +22,8 @@ class _Source:
     observation: object  # Immutable, normalized producer observation.
     expired: bool        # A time-only freshness transition advances the sequence.
     watermark: int       # Last accepted dispatcher revision, including unchanged samples.
+    targets_at: float | None  # Last status of any kind; renews temperatures and targets, never the job state.
+    targets_expired: bool  # Like `expired`, for the temperatures and targets alone.
 
 
 def _assignment_enabled():
@@ -67,10 +69,18 @@ class StatusBroker:
                 (prior.observation.connectivity == "online") == (observation.connectivity == "online"))
             if continuity and self._values(prior.observation) == self._values(observation):
                 prior.watermark = observation.revision
+                renewed = getattr(observation, "targets_at", None)
+                if renewed is not None and (prior.targets_at is None or renewed > prior.targets_at):
+                    prior.targets_at = renewed
+                    if prior.targets_expired and not self._aged(renewed):
+                        prior.targets_expired = False
+                        prior.sequence += 1
                 return
             epoch = prior.epoch if continuity else uuid4().hex
             seq = prior.sequence + 1 if continuity else 1
-            self._sources[printer] = _Source(epoch, seq, identity, observation, self._expired(observation), observation.revision)
+            targets_at = getattr(observation, "targets_at", None)
+            self._sources[printer] = _Source(epoch, seq, identity, observation, self._expired(observation), observation.revision,
+                                             targets_at, self._aged(targets_at))
             self._sources.move_to_end(printer)
             if len(self._sources) > self._max_sources:
                 self._sources.popitem(last=False)
@@ -78,11 +88,14 @@ class StatusBroker:
     @staticmethod
     def _values(sample):
         return (sample.connectivity, sample.execution, sample.reported_at, sample.percent, sample.slot_presence,
-                sample.remaining_min, sample.layer, sample.total_layers, sample.temperatures, sample.slots_reported)
+                sample.remaining_min, sample.layer, sample.total_layers, sample.temperatures, sample.slots_reported,
+                getattr(sample, "temperature_targets", (None, None)))
 
     def _expired(self, sample):
-        return sample.connectivity == "stale" or (sample.reported_at is not None
-            and not 0 <= self._now() - sample.reported_at <= 15)
+        return sample.connectivity == "stale" or self._aged(sample.reported_at)
+
+    def _aged(self, at):
+        return at is not None and not 0 <= self._now() - at <= 15
 
     def reserve(self, user):
         with self._lock:
@@ -117,16 +130,21 @@ class StatusBroker:
             if src and src.identity[:3] == (binding.epoch, binding.generation, binding.enrollment):
                 sample = src.observation
                 # Clock corrections cannot restore a previously expired observation.
-                if not src.expired and self._expired(sample):
-                    src.expired = True
+                expired = src.expired or self._expired(sample)
+                targets_expired = src.targets_expired or self._aged(src.targets_at)
+                if (expired, targets_expired) != (src.expired, src.targets_expired):
+                    src.expired, src.targets_expired = expired, targets_expired
                     src.sequence += 1
                 epoch, seq = src.epoch, src.sequence
             stale = bool(sample and src.expired)
             live = bool(sample and sample.connectivity == "online" and sample.reported_at is not None and not stale)
+            # A stale job state leaves temperatures and targets alone while other status of the printer keeps arriving.
+            # A source that gives no such time has the job state's age only.
+            heat_live = not src.targets_expired if sample and src.targets_at is not None else live
         connection = "connected" if live else "stale" if stale else sample.connectivity if sample else "unknown"
         reason = binding.reason or (connection if connection != "connected" else "not_reported")
         observed = sample.reported_at if sample else None
-        temps = sample.temperatures if live and len(sample.temperatures) == 3 else (None, None, None)
+        temps = sample.temperatures if heat_live and len(sample.temperatures) == 3 else (None, None, None)
         remaining = sample.remaining_min if live else None
         fields = {"progress_percent": sample.percent if live else None,
                   "eta_seconds": 60 * remaining if remaining is not None else None,
@@ -138,7 +156,9 @@ class StatusBroker:
         if fields["slot_presence"] is None:
             nulls["slot_presence"] = "not_reported" if live else reason
         temperature = dict(zip(("nozzle","bed","chamber"), temps))
-        nulls.update({"temperatures_c."+key: reason if not live else "not_reported"
+        targets = getattr(sample, "temperature_targets", (None, None)) if heat_live else (None, None)
+        temperature["nozzle_target"], temperature["bed_target"] = targets
+        nulls.update({"temperatures_c."+key: reason if not heat_live else "not_reported"
                       for key, value in temperature.items() if value is None})
         return {"schema_version": 1, "endpoint_id": binding.endpoint, "endpoint_revision": binding.revision,
                 "collector_epoch": epoch, "sequence": seq, "observed_at_utc": _utc(observed),

@@ -70,6 +70,8 @@ class Observation:
     temperatures: tuple = ()          # Normalized current nozzle, bed and chamber readings.
     physical_snapshot: PhysicalSnapshot | None = None  # No physical eligibility from advisory display slots.
     managed_evidence: ManagedRunEvidence | None = None  # Private adapter evidence, never projected to status readers.
+    temperature_targets: tuple[float | None, float | None] = (None, None)  # Nozzle and bed in this session.
+    targets_at: float | None = None   # Last status of any kind: the age of temperatures and targets, never of the job state.
 
 
 
@@ -98,6 +100,11 @@ def _slot_presence(raw, common):
             value = slot.get("present")
             presence.append(value if type(value) is bool else None)
     return tuple(presence)
+
+
+def _report_time(value, now):
+    """A provider's report time, or None when it is no time up to `now`."""
+    return value if type(value) in (int, float) and 0 < value <= now and math.isfinite(value) else None
 
 
 def _read(provider, pid, family):
@@ -153,9 +160,7 @@ class FleetObservations:
         else:
             connectivity, raw = _read(provider, pid, family)
         sampled_at = time.time()
-        reported = raw.get("updated")
-        if type(reported) not in (int, float) or not 0 < reported <= sampled_at or not math.isfinite(reported):
-            reported = None
+        reported = _report_time(raw.get("updated"), sampled_at)
         if connectivity == "online" and reported is not None and sampled_at - reported > _STALE_SECONDS:
             connectivity = "stale"
         # A cache read alone never establishes when its device data was observed.
@@ -172,6 +177,12 @@ class FleetObservations:
                     if connectivity == "online" else None)
         temps = common["temps"]
         sensors = ((temps["nozzle"] or [None])[0], temps["bed"], temps["chamber"])
+        # Printers report changed fields only, so a set target stays current while any status keeps arriving.
+        targets, targets_at = (None, None), None
+        if connectivity in ("online", "stale") and session is not None:
+            targets_at = _report_time(raw.get("status_at", reported), sampled_at)
+            if targets_at is not None and sampled_at - targets_at <= _STALE_SECONDS:
+                targets = tuple(sensor["target"] if sensor else None for sensor in sensors[:2])
         presence = _slot_presence(raw, common)
         observation = Observation(family, generation, revision, sampled_at, reported, connectivity,
                                   execution, common["percent"], presence, session,
@@ -181,7 +192,8 @@ class FleetObservations:
                                   slots_reported=bool(presence) or raw.get("slots") == [] or raw.get("ams") == [],
                                   remaining_min=common["remaining_min"], layer=common["layer"],
                                   total_layers=common["total_layers"],
-                                  temperatures=tuple(s["current"] if s else None for s in sensors))
+                                  temperatures=tuple(s["current"] if s else None for s in sensors),
+                                  temperature_targets=targets, targets_at=targets_at)
         if registry.load().get(pid) != record:
             raise SupersededObservation("printer registration changed during observation")
         with self._lock:

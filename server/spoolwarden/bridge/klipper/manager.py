@@ -727,6 +727,7 @@ class KlipperFamily(LoadsMixin):
             state = GCODE_STATE.get(c.job_state, "UNKNOWN")
             session = c.pm_session
             drops, observed = c.job_sample
+            status_at = c.updated                # any status of this session; job_sample above is the state's own age
             fresh = {obj: {key: c.status[obj][key] for key in keys} for obj, keys in c.pm_fields.items()}
             progress = fresh.get("virtual_sdcard", {}).get("progress")
         model, system, adapter = self.model(pid)
@@ -735,7 +736,7 @@ class KlipperFamily(LoadsMixin):
             return None
         if not any(slot.present is not None for unit in units for slot in unit.slots):
             units = ()
-        return {"gcode_state": state, "updated": observed, "session": session,
+        return {"gcode_state": state, "updated": observed, "status_at": status_at, "session": session, "temps": _temps(fresh),
                 "percent": progress * 100 if type(progress) in (int, float) and 0 <= progress <= 1 else None,
                 "ams": [{"slots": [{"present": slot.present} for slot in unit.slots]} for unit in units]}
 

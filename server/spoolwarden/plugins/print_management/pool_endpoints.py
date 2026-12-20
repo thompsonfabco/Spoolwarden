@@ -7,7 +7,8 @@ import json
 
 from ...enterprise.store.repos import production_assignment
 
-_NULL_TEMPERATURES = {"nozzle": None, "bed": None, "chamber": None}  # Honest null telemetry for unassigned pools.
+# Honest null telemetry for unassigned pools, with the same keys as a printer's frame.
+_NULL_TEMPERATURES = {"nozzle": None, "bed": None, "chamber": None, "nozzle_target": None, "bed_target": None}
 
 
 class PoolCursorResetRequired(ValueError):
@@ -152,9 +153,7 @@ def project_pool_snapshot(
         "slot_presence": reason,
         "speed_percent": "unsupported",
         "alerts": "unsupported",
-        "temperatures_c.nozzle": reason,
-        "temperatures_c.bed": reason,
-        "temperatures_c.chamber": reason,
+        **{"temperatures_c." + key: reason for key in _NULL_TEMPERATURES},
     }
     return {
         "schema_version": 1,

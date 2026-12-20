@@ -444,7 +444,10 @@ def test_at041_pool_status_and_cursor_reset(monkeypatch):
     assert queued_snap["endpoint_kind"] == "pool"
     assert queued_snap["pool_state"] == "queued"
     assert queued_snap["printer_state"] is None
-    assert queued_snap["temperatures_c"] == {"nozzle": None, "bed": None, "chamber": None}
+    assert queued_snap["temperatures_c"] == {"nozzle": None, "bed": None, "chamber": None,
+                                            "nozzle_target": None, "bed_target": None}
+    for key in ("nozzle_target", "bed_target"):
+        assert queued_snap["null_reasons"]["temperatures_c." + key] == "unassigned_pool"
     assert queued_snap["null_reasons"]["printer_state"] == "unassigned_pool"
 
     obs = SimpleNamespace(

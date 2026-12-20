@@ -203,3 +203,70 @@ def test_bounded_subscriptions_stale_gap_and_scope():
     assert broker.reserve("extra")
     broker.reset()
     assert broker.snapshot(binding)["printer_state"] == "unknown"
+
+
+def test_session_heater_targets_change_once_without_refreshing_job(monkeypatch):
+    from types import SimpleNamespace
+    from spoolwarden.plugins.print_management import fleet, service
+
+    now = [100.0]
+    monkeypatch.setattr(fleet, "time", SimpleNamespace(time=lambda: now[0]))
+    monkeypatch.setattr(service, "require_capability", lambda *a, **kw: {"modules": {"klipper": True}})
+    bind(monkeypatch, "klipper")
+    reports = Reports()
+    reports.report.update(updated=100.0, session="a" * 32)
+    reader = Printers(klipper=reports).production_fleet
+    broker = StatusBroker(now=lambda: now[0])
+    binding = Binding("ep", 1, "fixture", 1, "store", ("operator", 1), 1, None)
+    proof = (b"test", "owner")
+
+    def publish():
+        obs = reader.observe("fixture", generation=1)
+        broker.publish("fixture", "store", "collector", 1, obs)
+        return broker.snapshot(binding)
+
+    def check(frame, nozzle, bed, reason="not_reported"):
+        for key, value in (("nozzle_target", nozzle), ("bed_target", bed)):
+            assert frame["temperatures_c"][key] == value
+            name = "temperatures_c." + key
+            if value is None:
+                assert frame["null_reasons"][name] == reason
+            else:
+                assert name not in frame["null_reasons"]
+
+    reports.report["temps"] = {"nozzle": [{"current": 0, "target": 230}], "bed": {"target": 65}}
+    start = publish()
+    check(start, 230, 65)
+    assert start["temperatures_c"]["nozzle"] == 0
+    assert start["temperatures_c"]["bed"] is None
+    cursor = broker.cursor(proof, binding, start["collector_epoch"], start["sequence"])
+    now[0] = 114.0
+    reports.report["temps"]["nozzle"][0]["target"] = 0
+    second = publish()
+    check(second, 0, 65)
+    assert broker.position(cursor, proof, binding, second) == 1
+    assert second["sequence"] == 2 and second["age_ms"] == 14000
+    assert publish() == second
+    reports.report["temps"]["bed"]["target"] = None
+    third = publish()
+    check(third, 0, None)
+    assert third["sequence"] == 3
+    del reports.report["temps"]["bed"]["target"]
+    assert publish() == third
+    now[0] = 116.0
+    stale = broker.snapshot(binding)
+    check(stale, None, None, "stale")
+    assert stale["sequence"] == 4 and stale["observed_at_utc"] == start["observed_at_utc"]
+    assert broker.snapshot(binding) == stale
+
+    reports.report.update(updated=116.0, session="b" * 32, temps={"bed": {"target": 50}})
+    restored = publish()
+    check(restored, None, 50)
+    assert restored["collector_epoch"] != start["collector_epoch"]
+    reports.connected = "offline"
+    check(publish(), None, None, "offline")
+    reports.connected = "connected"
+    reports.report.update(session="c" * 32, temps={"bed": {"current": 48}})
+    check(publish(), None, None)
+    reports.report.update(session=None, temps={"bed": {"target": 80}})
+    check(publish(), None, None)
