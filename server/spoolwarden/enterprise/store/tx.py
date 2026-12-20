@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -165,6 +165,8 @@ class Tx:
         self._spool_source: Literal["root", "service"] = spool_source
         self._queued: list[_QueuedEvent] = []
         self._flushed: bool = False
+        self._high_note: int | None = None
+        self._read_committed_chain: Callable[[int], tuple[int, str] | None] | None = None
 
     @contextmanager
     def savepoint(self) -> Iterator[None]:
@@ -174,10 +176,12 @@ class Tx:
         unchanged. If the rollback itself fails, that error propagates and the whole transaction rolls back.
         Nesting is safe: PostgreSQL resolves a repeated savepoint name to the most recent one.
         """
+        prior_note = self._high_note
         self.cur.execute("SAVEPOINT sw_sp")
         try:
             yield
         except BaseException:
+            self._high_note = prior_note
             self.cur.execute("ROLLBACK TO SAVEPOINT sw_sp")
             self.cur.execute("RELEASE SAVEPOINT sw_sp")
             raise
@@ -373,6 +377,11 @@ class Tx:
                 _spool_queued(ev, source=self._spool_source)
                 appended_ids.append(None)
 
+        # Only successful, non-duplicate appends survived their savepoints.
+        for event_id in reversed(appended_ids):
+            if event_id is not None:
+                self._high_note = int(event_id)
+                break
         return appended_ids
 
 

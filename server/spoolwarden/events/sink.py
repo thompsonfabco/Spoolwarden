@@ -43,10 +43,23 @@ def _use_pg() -> bool:
 
     A settings read that fails never sends an event to the file store by itself (a security event would leave the
     chain): the process keeps the store it last found; a process that never read them uses the file store only when no
-    Enterprise database is configured (the base install), and otherwise refuses the event."""
+    Enterprise database is configured (the base install), and otherwise refuses the event.
+
+    The database mode is read first, outside that fallback: ENTERPRISE_PG always means PostgreSQL;
+    RECOVERY_REQUIRED or a MIGRATING record raises DatastoreRefused, forgets the remembered answer, and no event is
+    spooled for it (event_sink.write passes the refusal on)."""
     if demo.is_on():
         return False
-    from .. import modules
+    from .. import datastore_mode, modules
+    state = datastore_mode.read_mode()
+    if state.mode in (datastore_mode.RECOVERY_REQUIRED, datastore_mode.MIGRATING):
+        _USE_PG_LAST.clear()                # a refusal is never followed by a remembered store
+        raise datastore_mode.DatastoreRefused(
+            state.reason or ("migrating" if state.mode == datastore_mode.MIGRATING else "recovery_required"),
+            "the event store", mode=state.mode, action=state.action or None)
+    if state.mode == datastore_mode.ENTERPRISE_PG:
+        _USE_PG_LAST[:] = [True]
+        return True
     try:
         on = "enterprise" in modules.enabled(config.load())
     except Exception as exc:  # noqa: BLE001 - any failure to read the settings
@@ -68,7 +81,8 @@ def spool_unplaced(kind: str, subject, actor, data: dict | None = None, *, sever
                    key: str | None = None, now: datetime | None = None, undo_of: int | None = None) -> None:
     """Keep an event whose store cannot be chosen (`_use_pg` refused it: the settings cannot be read on a Hub with an
     Enterprise database) in this process's audit spool; the drain writes it to the database. An event that is not
-    valid, or a spool that cannot be written either, is logged as an error. Never raises."""
+    valid, or a spool that cannot be written either, is logged as an error. Never raises. Never called for a
+    database mode refusal (a DatastoreRefused is not an EventError): a refused action's event is not spooled."""
     from .. import iso_time
     from ..enterprise.store import audit_spool
 
@@ -267,7 +281,23 @@ class PgEventStore:
                     undo_of=ev.get("undo_of"),
                     data=ev["data"],
                 )
-        except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError):
+                if event_id is not None and event_kinds.is_security(ev["kind"]):
+                    # Reuse the existing fresh read before the first (throttled) note publication.
+                    def read_chain(committed_id: int) -> tuple[int, str] | None:
+                        with self._open_read(st, auditor=True, consistency="fresh") as rtx:
+                            rec = events_repo.get_by_id(rtx, committed_id)
+                        if rec is None or rec.id != committed_id or rec.hash is None:
+                            return None
+                        ev["prev_hash"] = rec.prev_hash.hex() if rec.prev_hash is not None else ZERO_HASH
+                        ev["entry_hash"] = rec.hash.hex()
+                        ev["chain_version"] = int(rec.chain_version)
+                        return rec.id, ev["entry_hash"]
+
+                    tx._read_committed_chain = read_chain
+        except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError) as exc:
+            from .. import datastore_mode
+            if getattr(exc, "reason", None) in datastore_mode.REASONS:
+                raise                           # a mode or identity refusal: no spool fallback
             try:
                 audit_spool.spool_event(
                     kind=ev["kind"],
@@ -285,17 +315,6 @@ class PgEventStore:
             raise
 
         ev["id"] = int(event_id) if event_id is not None else 0
-        if ev["id"] > 0 and event_kinds.is_security(ev["kind"]):
-            try:
-                with self._open_read(st, auditor=True, consistency="fresh") as rtx:
-                    rec = events_repo.get_by_id(rtx, ev["id"])
-                if rec is not None and rec.hash is not None:
-                    ev["prev_hash"] = rec.prev_hash.hex() if rec.prev_hash is not None else ZERO_HASH
-                    ev["entry_hash"] = rec.hash.hex()
-                    ev["chain_version"] = int(rec.chain_version)
-                    events_repo.write_db_high_note(ev["id"], chain_id=ev["id"], chain_hash_hex=ev["entry_hash"])
-            except Exception:  # noqa: BLE001 - event is already committed
-                pass
         with _pg_cond:
             _pg_cond.notify_all()
         return ev
@@ -587,8 +606,35 @@ class PgEventStore:
 # ---------------------------------------------------------------- the Hub's own store
 
 def store() -> EventStore | PgEventStore:
-    custom = get_providers().storage.open_event_store()
+    from .. import datastore_mode as dm
+
+    try:
+        return _select_store()
+    except dm.DatastoreRefused:
+        # Even opening the provider or reading its descriptor can refuse.
+        # A later deferral cannot reuse the choice made before that refusal.
+        _USE_PG_LAST.clear()
+        raise
+
+
+def _select_store() -> EventStore | PgEventStore:
+    provider = get_providers().storage
+    custom = provider.open_event_store()
     if custom is not None:
+        from .. import datastore_mode as dm
+
+        state = dm.read_mode()
+        backend = provider.backend_name
+        if state.mode in (dm.MIGRATING, dm.RECOVERY_REQUIRED):
+            raise dm.DatastoreRefused(state.reason or ("migrating" if state.mode == dm.MIGRATING
+                                                       else "recovery_required"),
+                                      "the event store", mode=state.mode, action=state.action or None)
+        if (not dm.storage_backend_allowed(state.mode, backend)
+                or (isinstance(custom, EventStore) and backend != "sqlite")
+                or (isinstance(custom, PgEventStore) and backend != "postgresql")
+                or not all(callable(getattr(custom, name, None))
+                           for name in ("read", "write", "write_many", "get", "last_id", "all_events"))):
+            raise dm.DatastoreRefused("recovery_required", "invalid event store selection", mode=state.mode)
         return custom
     return PgEventStore() if _use_pg() else EventStore()
 

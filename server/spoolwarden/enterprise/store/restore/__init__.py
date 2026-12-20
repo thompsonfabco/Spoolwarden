@@ -26,7 +26,14 @@ from .pg_dump_restore import (
     restore_data_tables,
     seal_dump_at_rest,
 )
-from .steps import _has_restore_pending_row, _restore_pending_row_state, restore_pending_row, run
+from .steps import (
+    DestinationRefused,
+    _has_restore_pending_row,
+    _restore_pending_row_state,
+    destination_refusal,
+    restore_pending_row,
+    run,
+)
 from .verifier import (
     record_drill_event,
     verify_drill_audit_chain,
@@ -35,8 +42,10 @@ from .verifier import (
     verify_drill_self_check,
 )
 
+# Public restore API and compatibility hooks.
 __all__ = [
     "DEFAULT_MARKER_REL",
+    "DestinationRefused",
     "WORK_KEEP_DAYS",
     "_after_step_hook",
     "_apply_never_wider",
@@ -47,6 +56,7 @@ __all__ = [
     "_restore_pending_row_state",
     "default_live_conninfo",
     "default_marker_path",
+    "destination_refusal",
     "dump_sha256",
     "dump_to_file",
     "find_pg_binary",

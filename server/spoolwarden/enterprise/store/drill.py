@@ -23,7 +23,7 @@ from pathlib import Path
 
 from defusedxml import ElementTree as SafeET
 
-from ... import config
+from ... import config, datastore_mode
 from ...envnames import env_for_old
 from . import restore
 from .errors import StoreError
@@ -176,6 +176,7 @@ def _save_last_result(result: DrillResult) -> None:
     ET.indent(el)
     blob = ET.tostring(el, encoding="utf-8", xml_declaration=True) + b"\n"
     try:
+        datastore_mode.guard_store("E13a", path)
         restore._atomic_write_bytes(path, blob, 0o640, group_kit=True)
     except OSError:
         log.warning("drill: could not persist last drill result to %s", path, exc_info=True)
@@ -185,6 +186,7 @@ def last_result() -> DrillResult | None:
     """Return the most recently persisted ``DrillResult``, or ``None`` if no drill has run."""
     path = _last_drill_path()
     try:
+        datastore_mode.guard_store("E13a", path)
         raw = path.read_bytes()
     except OSError:
         return None
@@ -451,7 +453,8 @@ def _drill(
 ) -> tuple[DrillResult, RestoreResult | None]:
     started = time.monotonic()
     now = _utc_now()
-    prev = last_result()
+    # The optional result file stays closed once PostgreSQL owns the store.
+    prev = None if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG else last_result()
     prev_failures = prev.failures_in_a_row if prev is not None else 0
 
     base = _drill_base_dir()
@@ -529,6 +532,8 @@ def _drill(
             removed_by_never_wider=removed_by_never_wider,
             reason="",
         )
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception as exc:  # noqa: BLE001
         duration_s = time.monotonic() - started
         result = DrillResult(
@@ -545,7 +550,11 @@ def _drill(
             _remove_drill_dir(sock_dir)
         _remove_drill_dir(drill_dir)
 
-    _save_last_result(result)
+    # Recheck after the potentially long restore and throwaway cluster shutdown.
+    if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
+        log.info("drill: result cache skipped in PostgreSQL mode (ok=%s, duration=%.3fs)", result.ok, result.duration_s)
+    else:
+        _save_last_result(result)
     restore.record_drill_event(
         ok=result.ok,
         duration_s=result.duration_s,

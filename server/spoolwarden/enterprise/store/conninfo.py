@@ -487,7 +487,8 @@ def build_conninfo_params(cfg: DatabaseConfig, role_key: str) -> dict[str, str]:
         "sslrootcert": cfg.sslrootcert,
         "ssl_min_protocol_version": cfg.min_tls or "TLSv1.2",
         "gssencmode": "disable",
-        "target_session_attrs": "read-write",
+        # A read-only login fails libpq's read-write check even on the primary.
+        "target_session_attrs": "primary" if role_key in ("service_r", "web_r", "helper_r", "backup") else "read-write",
         "application_name": f"spoolwarden-{role_key}",
         "connect_timeout": "5",
     }

@@ -11,7 +11,7 @@ from typing import Any
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from .... import config, iso_time
+from .... import config, datastore_mode, iso_time
 from .. import audit_spool
 from ..types import DrillResult, MaintenanceReport
 from .probes import _fmt_utc, _last_drill_safe, _measure_disk_percent, _read_database_xml
@@ -514,7 +514,11 @@ def _run_weekly_analyze(owner_conn: Any, now: datetime) -> bool:
 
 
 def _monthly_drill_due(owner_conn: Any, now: datetime) -> bool:
-    last_res = _last_drill_safe()
+    try:
+        last_res = _last_drill_safe()
+    except datastore_mode.DatastoreRefused:
+        # The health probe reports the refusal. Keep scheduling from the database note.
+        last_res = None
     if last_res is not None:
         return (now - last_res.at.astimezone(timezone.utc)) >= timedelta(days=DRILL_INTERVAL_DAYS)
     note = _get_ops_note(owner_conn, "db_last_drill")

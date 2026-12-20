@@ -12,9 +12,10 @@ from __future__ import annotations
 from . import event_kinds
 
 
-def may_read(user: dict | object | None, *, unlocked: bool = False) -> bool:
+def may_read(user: dict | object | None, *, unlocked: bool = False, tx=None) -> bool:
     """True when `user` (a dict with `role`/`role_id`, or a Principal; None: no user signed in) may read security
-    events; with no user, only an unlocked Hub page may. Never raises: an error means no."""
+    events; with no user, only an unlocked Hub page may. `tx`: the transaction a custom role is read in, for a process
+    that may not open the Hub's. Never raises: an error means no."""
     if user is None:
         return bool(unlocked)
     try:
@@ -25,7 +26,7 @@ def may_read(user: dict | object | None, *, unlocked: bool = False) -> bool:
         if not role:
             return False
         from .enterprise import rbac
-        return bool(rbac.allows(role, "enterprise.audit", rbac.RO))
+        return bool(rbac.allows(role, "enterprise.audit", rbac.RO, tx=tx))
     except Exception:  # noqa: BLE001 - a role that cannot be checked reads nothing
         return False
 

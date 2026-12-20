@@ -485,6 +485,94 @@ def _restored_chain_values(
     return vals
 
 
+class DestinationRefused(StoreError):
+    """The current dump format cannot safely replace this datastore."""
+
+
+# Current archives do not carry a verified datastore identity.
+_REVERSE_EXPORT = (
+    "Current dumps have no trusted datastore mode, cutover ID or epoch. "
+    "Use the reverse export to return to a legacy datastore before restoring."
+)
+
+
+def _mode_refusal() -> str:
+    from .... import datastore_mode
+
+    state = datastore_mode.read_mode()
+    if state.mode == datastore_mode.ENTERPRISE_PG:
+        return f"Restore refused for ENTERPRISE_PG. {_REVERSE_EXPORT}"
+    if not state.ok or state.mode not in datastore_mode.FILE_MODES:
+        return (f"Restore refused in {state.mode} ({state.reason or 'transition pending'}). "
+                f"{state.action or 'Complete datastore migration or recovery before restoring.'}")
+    return ""
+
+
+def _cutover_refusal(cur: Any, *, lock: bool = False) -> str:
+    cur.execute("SELECT pg_catalog.to_regclass('sw_meta.datastore_singleton')")
+    if cur.fetchone()[0] is None:
+        return ""
+    if lock:
+        # Keep even an empty table empty through the schema drop. Do not wait on a concurrent cutover.
+        cur.execute("LOCK TABLE sw_meta.datastore_singleton IN ACCESS EXCLUSIVE MODE NOWAIT")
+    cur.execute("SELECT EXISTS (SELECT 1 FROM sw_meta.datastore_singleton)")
+    if cur.fetchone()[0] is False:
+        return ""
+    return f"The restore destination has a datastore cutover row. {_REVERSE_EXPORT}"
+
+
+def _guard_restore_transaction(cur: Any) -> None:
+    """Recheck on the connection that will drop schemas, after dump preparation."""
+    try:
+        refusal = _mode_refusal() or _cutover_refusal(cur, lock=True)
+    except Exception:  # noqa: BLE001 - do not expose connection or driver details
+        raise DestinationRefused(
+            "Cannot verify or lock the restore destination. Check owner permissions and retry when idle."
+        ) from None
+    if refusal:
+        raise DestinationRefused(refusal)
+
+
+def destination_refusal(archive_database_xml: bytes | None = None, *, target_conninfo: str | None = None) -> str:
+    """Check the destination before swapping files and again before applying a dump.
+
+    An explicit owner connection is the actual target of a direct restore or drill.
+    An archive may describe the configured destination but never supply credentials.
+    """
+    from .. import conninfo
+
+    try:
+        refusal = _mode_refusal()
+        if refusal:
+            return refusal
+        if target_conninfo is None:
+            live = conninfo.load_config()
+            if archive_database_xml is not None:
+                proposed = conninfo.parse_database_xml(archive_database_xml.decode("utf-8"))
+                if proposed != live:
+                    return ("The archived database.xml differs from the live configuration. "
+                            "Restore without --with-host-files or verify and configure the destination first.")
+            target_conninfo = conninfo.build_conninfo(live, "owner")
+        elif archive_database_xml is not None:
+            return "Cannot verify archived database.xml against an explicit target. Restore without --with-host-files."
+
+        conn = _connect(target_conninfo, autocommit=True)
+        try:
+            with conn.cursor() as cur:
+                return _cutover_refusal(cur)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - configuration and driver errors may contain secrets
+        return ("Cannot verify the restore destination. Check datastore mode, database.xml, "
+                "connectivity and the live owner's read permissions before retrying.")
+
+
+def _require_destination(target_conninfo: str) -> None:
+    refusal = destination_refusal(target_conninfo=target_conninfo)
+    if refusal:
+        raise DestinationRefused(refusal)
+
+
 def _restore_pending_row_state(conninfo_str: str) -> bool | None:
     """True when ``restore_state.restore_pending`` holds a row, False when it does not, None when unreadable."""
     try:
@@ -625,6 +713,7 @@ def _execute_steps_2_to_5(
     conn = _connect(target_conninfo, autocommit=False)
     try:
         with conn.cursor() as cur:
+            _guard_restore_transaction(cur)
             _ensure_restore_state_table(cur)
             cur.execute("SELECT EXISTS (SELECT 1 FROM restore_state.restore_pending)")
             row_before = bool(cur.fetchone()[0])
@@ -654,7 +743,11 @@ def _execute_steps_2_to_5(
                 "ORDER BY n.nspname",
                 (known_drop,),
             )
-            for (nsp,) in cur.fetchall():
+            schemas = cur.fetchall()
+            # A new sw_meta schema could have appeared after the initial lookup found no table to lock.
+            if any(nsp == "sw_meta" for (nsp,) in schemas):
+                _guard_restore_transaction(cur)
+            for (nsp,) in schemas:
                 cur.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(str(nsp))))
 
             migrate.run_migrations(conn, to_version=dump_ver, render=False, pre_dump=False)
@@ -702,7 +795,9 @@ def _execute_steps_2_to_5(
         refused = isinstance(exc, (StoreError, _psycopg_mod.Error))
         commit_unknown = committing and not (
             isinstance(exc, _psycopg_mod.Error) and not isinstance(exc, _psycopg_mod.OperationalError))
-        if row_before is False and not isinstance(exc, _psycopg_mod.OperationalError) and not commit_unknown:
+        fresh_refusal = isinstance(exc, DestinationRefused) and not resumed and result_mode_override is None
+        if fresh_refusal or (row_before is False and not isinstance(exc, _psycopg_mod.OperationalError)
+                             and not commit_unknown):
             try:
                 _unlink_path(marker_path)
             except OSError:
@@ -945,6 +1040,10 @@ def run(
         t_conninfo = target_conninfo
         owner_role = _params_from_conninfo(t_conninfo).get("user") or _default_role_name("owner")
 
+    # Abandon may only clear a marker. Check its destination below if it actually replays a dump.
+    if not abandon:
+        _require_destination(t_conninfo)
+
     l_conninfo = live_conninfo if live_conninfo is not None else t_conninfo
     from_config = target_conninfo is None and live_conninfo is None
 
@@ -981,6 +1080,7 @@ def run(
             )
 
         if pre_dump is not None and pre_dump.is_file() and live_xml.is_file():
+            _require_destination(t_conninfo)
             pre_sha = _sha256_file(pre_dump)
             return _execute_steps_2_to_5(
                 restore_id=restore_id,

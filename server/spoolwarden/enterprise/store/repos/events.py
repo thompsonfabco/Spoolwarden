@@ -6,6 +6,7 @@ import re
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
@@ -26,9 +27,6 @@ _BAD_CHARS = re.compile("[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\U0001000
 
 _HIGH_LOCK = threading.Lock()
 _HIGH_LAST_WRITE_MONO: float = 0.0
-_HIGH_LAST_ID: int = 0
-_HIGH_LAST_CHAIN_ID: int = 0
-_HIGH_LAST_HASH_HEX: str = _ZERO_HASH_HEX
 
 
 def _require_utc(dt: datetime, name: str = "at") -> datetime:
@@ -62,12 +60,9 @@ def _to_utc_dt(value: Any) -> datetime:
 
 def reset_high_note_throttle() -> None:
     """Reset the in-process db-high.xml throttle state (used by tests)."""
-    global _HIGH_LAST_WRITE_MONO, _HIGH_LAST_ID, _HIGH_LAST_CHAIN_ID, _HIGH_LAST_HASH_HEX
+    global _HIGH_LAST_WRITE_MONO
     with _HIGH_LOCK:
         _HIGH_LAST_WRITE_MONO = 0.0
-        _HIGH_LAST_ID = 0
-        _HIGH_LAST_CHAIN_ID = 0
-        _HIGH_LAST_HASH_HEX = _ZERO_HASH_HEX
 
 
 def write_db_high_note(
@@ -76,13 +71,14 @@ def write_db_high_note(
     chain_id: int | None = None,
     chain_hash_hex: str | None = None,
     force: bool = False,
+    read_chain: Callable[[], tuple[int, str] | None] | None = None,
 ) -> bool:
     """Write `events/db-high.xml` atomically at most once every 10 s (unless `force=True`).
 
     Never raises: a confined process (such as the root setup helper under ProtectSystem=strict)
     may not write to `/var/lib/filament-kit/events/`.
     """
-    global _HIGH_LAST_WRITE_MONO, _HIGH_LAST_ID, _HIGH_LAST_CHAIN_ID, _HIGH_LAST_HASH_HEX
+    global _HIGH_LAST_WRITE_MONO
     now = time.monotonic()
     with _HIGH_LOCK:
         if (
@@ -91,37 +87,27 @@ def write_db_high_note(
             and (now - _HIGH_LAST_WRITE_MONO) < _HIGH_NOTE_INTERVAL_S
         ):
             return False
-        new_id = max(int(last_id), _HIGH_LAST_ID)
-        new_chain_id = _HIGH_LAST_CHAIN_ID
-        new_hash = _HIGH_LAST_HASH_HEX
-        if chain_id is not None and int(chain_id) >= new_chain_id and chain_hash_hex:
-            new_chain_id = int(chain_id)
-            new_hash = str(chain_hash_hex)
         _HIGH_LAST_WRITE_MONO = now
-        _HIGH_LAST_ID = new_id
-        _HIGH_LAST_CHAIN_ID = new_chain_id
-        _HIGH_LAST_HASH_HEX = new_hash
+
+    # Resolve the optional anchor only for a publication, outside the throttle lock.
+    if read_chain is not None:
+        try:
+            anchor = read_chain()
+            if anchor is not None:
+                chain_id, chain_hash_hex = anchor
+        except Exception:
+            log.debug("Committed chain unavailable for the high-water note", exc_info=True)
 
     try:
         from .... import events as events_mod
 
         file_store = events_mod.EventStore()
-        existing = file_store.read_note(DB_HIGH_NOTE)
-        if existing is not None:
-            try:
-                ex_id = int(existing.get("id", "0"))
-                if ex_id > new_id:
-                    new_id = ex_id
-            except ValueError:
-                pass
-            if new_hash == _ZERO_HASH_HEX:
-                ex_hash = existing.get("hash", "")
-                if len(ex_hash) == 64:
-                    new_hash = ex_hash
-                    try:
-                        new_chain_id = int(existing.get("chain-id", existing.get("id", "0")))
-                    except ValueError:
-                        pass
+        # Only the store can compare with the latest on-disk note under its writer lock.
+        new_id = int(last_id)
+        new_chain_id, new_hash = 0, _ZERO_HASH_HEX
+        if (chain_id is not None and 0 < chain_id <= new_id and chain_hash_hex
+                and chain_hash_hex != _ZERO_HASH_HEX and re.fullmatch(r"[0-9a-f]{64}", chain_hash_hex)):
+            new_chain_id, new_hash = chain_id, chain_hash_hex
         el = ET.Element(
             "db-high",
             {
@@ -332,15 +318,7 @@ def append_via_api(
         return None
     event_id = int(row[0])
 
-    chain_id: int | None = None
-    chain_hash_hex: str | None = None
-    if _has_direct_select(tx, "audit.chain_head"):
-        tx.cur.execute("SELECT chain_id, chain_hash FROM audit.chain_head LIMIT 1")
-        hrow = tx.cur.fetchone()
-        if hrow is not None:
-            chain_id = int(hrow[0])
-            chain_hash_hex = bytes(hrow[1]).hex()
-    write_db_high_note(event_id, chain_id=chain_id, chain_hash_hex=chain_hash_hex)
+    tx._high_note = event_id
     return event_id
 
 

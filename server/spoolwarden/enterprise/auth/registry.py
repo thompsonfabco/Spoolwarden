@@ -23,10 +23,12 @@ def _provider_id(provider: AuthenticatorProvider) -> str:
 
 
 def register(provider: AuthenticatorProvider) -> None:
-    """Register an AuthenticatorProvider by its unique id."""
+    """Register an AuthenticatorProvider by its unique id. ValueError when another provider has that id: the first one
+    stays, or a later one could take over its sign-ins. Registering the same provider again changes nothing."""
     pid = _provider_id(provider)
     with _LOCK:
-        _PROVIDERS[pid] = provider
+        if _PROVIDERS.setdefault(pid, provider) is not provider:
+            raise ValueError(f"An authentication provider with the id {pid!r} is already registered")
 
 
 def register_if_absent(provider: AuthenticatorProvider) -> None:

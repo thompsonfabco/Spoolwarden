@@ -34,6 +34,8 @@ _spool_extra: contextvars.ContextVar = contextvars.ContextVar("event_spool_extra
 class NullSink:
     """Writes nothing."""
 
+    store_process: str | None = None  # the database process name of a sink outside the Hub and root (the web unit's)
+
     def write(self, kind, subject, actor=None, data=None, **kw):
         return None
 
@@ -247,6 +249,7 @@ def held():
     if _held.get() is not None:
         yield
         return
+    _check_event_store()                    # refuse before the change, not after it
     queue: list = []
     token = _held.set(queue)
     try:
@@ -257,6 +260,32 @@ def held():
             _write(kind, subject, actor, data, kw)
 
 
+def _check_event_store() -> None:
+    """Raise DatastoreRefused now when the database mode refuses the event store (RECOVERY_REQUIRED, or MIGRATING
+    without the migration), so a held block refuses before its change instead of losing the events after it. A store
+    that cannot be chosen for another reason (EventError) is left to the write, which spools the event as before."""
+    try:
+        # Resolve a dynamic StoreSink before mutation. Flush selects again
+        # because authority can change while events are held.
+        if isinstance(_sink, StoreSink) and _sink._store is None:
+            events.store()
+        else:
+            events._use_pg()
+    except events.EventError:
+        pass
+
+
+def _audit_toggles() -> dict:
+    """The policy's toggles, read with the database role of the process the sink in force works for."""
+    from .enterprise import policy
+
+    process = getattr(_sink, "store_process", None)
+    if process is None:
+        return policy.get_toggles()
+    from .enterprise import store
+    return policy.get_toggles(read=store.get(process).read, apply_break_glass=False)
+
+
 def _should_audit(kind: str) -> bool:
     """Security kinds (event_kinds.is_security: sign-ins, users, roles, policy, sessions, SSO, certificates, the
     audit trail itself) are always recorded; the activity-audit switch governs only the other kinds."""
@@ -265,7 +294,7 @@ def _should_audit(kind: str) -> bool:
     try:
         from . import enterprise
 
-        if enterprise.is_enabled() and not enterprise.policy.get_toggles().get("activity_audit", True):
+        if enterprise.is_enabled() and not _audit_toggles().get("activity_audit", True):
             return False
     except Exception:  # noqa: BLE001 - never block event emission on policy read error
         log.debug("event_sink: policy read failed checking activity_audit for %s; defaulting to audit", kind, exc_info=True)
@@ -281,9 +310,16 @@ def _write(kind, subject, actor, data, kw, to=None):
     if not _should_audit(kind):
         return None
     try:
-        ev = (to or _sink).write(kind, subject, actor, data, **kw)
+        target = to or _sink
+        deliver = True
+        if isinstance(target, StoreSink):
+            from . import webhooks
+            deliver = webhooks.check_delivery(kind, subject)
+        ev = target.write(kind, subject, actor, data, **kw)
     except Exception as e:  # noqa: BLE001
-        from . import safe_fs
+        from . import datastore_mode, safe_fs
+        if isinstance(e, datastore_mode.DatastoreRefused):
+            raise           # a mode refusal keeps its reason: the caller's boundary answers it
         if isinstance(e, safe_fs.LockWaitExpired) and event_kinds.is_security(kind) and _is_root():
             # root gave up on the store's lock (another process holds it): a security event is never dropped in
             # silence, the caller fails (E13); the change it reports may already be made, so say so
@@ -294,9 +330,17 @@ def _write(kind, subject, actor, data, kw, to=None):
     if ev is not None:
         try:
             from . import webhooks
-            webhooks.enqueue(ev)
-        except Exception:
-            log.warning("Webhook queue unavailable for event %s", kind)
+            if deliver:
+                webhooks.enqueue(ev)
+        except Exception as e:  # noqa: BLE001
+            from . import datastore_mode
+            if isinstance(e, datastore_mode.DatastoreRefused):
+                if not isinstance(target, StoreSink):
+                    raise
+                # The queue changed after preflight. Retrying would duplicate the committed event.
+                log.warning("Webhook queue refused after recording %s: %s", kind, e.reason)
+            else:
+                log.warning("Webhook queue unavailable for event %s: %s", kind, e)
         buf = _captured.get()
         if buf is not None:
             buf.append(ev)
@@ -336,7 +380,10 @@ def current_actor() -> dict:
     if a and callable(a.get("name")):
         try:
             a["name"] = a["name"]()
-        except Exception:  # noqa: BLE001 - a name is a courtesy
+        except Exception as exc:  # noqa: BLE001 - a name is a courtesy
+            from . import datastore_mode
+            if datastore_mode.refusal_from(exc) is not None:
+                raise
             a["name"] = ""
     return a or HUB
 
