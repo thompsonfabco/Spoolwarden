@@ -38,10 +38,11 @@ function exportDialog(mode, current) {
       const chosen = columns.filter(([, control]) => control._control.checked).map(([key]) => key);
       if (!chosen.length) throw new Error(t("inv_report_choose_column"));
       const type = sheet ? "sheet" : format._control.value;
+      const sent = globalThis.SW.heldGrant();
       const r = await fetch("/setup/api/spools/export/report", { method: "POST", credentials: "same-origin",
         headers: { "Content-Type": "application/json", "X-Setup-Code": theCode() },
         body: JSON.stringify({ ...filter, ids: selected?._control.checked ? filter.ids : [], format: type, columns: chosen }) });
-      if (!r.ok) throw hubError(r.status, await r.json().catch(() => ({})));
+      if (!r.ok) throw hubError(r.status, await r.json().catch(() => ({})), sent);
       if (sheet) { printSheet(await r.json()); return; }
       const url = URL.createObjectURL(await r.blob());
       const link = h("a", { href: url, download: "inventory." + type });

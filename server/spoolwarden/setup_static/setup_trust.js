@@ -43,6 +43,15 @@ export function trustGone() {
   SW.toast(SW.t("lock_trust_gone"), "warn");
 }
 
+// A late trust loss of an older grant closed nothing. Ask the Hub, so the page does not go on showing a trust that is gone as well.
+export async function trustDoubt() {
+  const asked = SW.lock.generation;
+  let now;
+  try { now = await api("trust"); } catch { return; }       // not answering: the next change is checked by the Hub
+  if (SW.lock.generation !== asked || SW.lock.state !== "trusted") return;
+  if (!now.trusted) trustGone(); else if (now.id !== SW.lock.trustId) await loadTrust();
+}
+
 function buildTrustRows(r) {
   return r.devices.map((d) => {
     const at = boxFor("trust:" + d.id);

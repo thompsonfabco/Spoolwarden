@@ -71,8 +71,9 @@ const presetsT = (key, vars) => {
 };
 
 async function presetsDownloadCsv(set, fallback) {
+  const sent = SW.heldGrant();
   const r = await fetch(`/setup/api/export/${set}.csv`, { credentials: "same-origin", headers: { "X-Setup-Code": theCode() } });
-  if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d); }
+  if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d, sent); }
   const m = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "");
   const url = URL.createObjectURL(await r.blob());
   const a = h("a", { href: url, download: m ? m[1] : fallback });

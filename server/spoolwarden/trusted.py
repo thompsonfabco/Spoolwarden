@@ -49,25 +49,49 @@ _SYSTEMS = (("Windows", "Windows"), ("Android", "Android"), ("iPhone", "iPhone")
             ("Linux", "Linux"))
 
 
+def _own_name(token: str) -> str:
+    """The name of the cookie that belongs to this one token."""
+    return f"{COOKIE}_{_hash(token)[:12]}"
+
+
+def _own_tokens(cookies) -> list[str]:
+    """The tokens a request holds under their own names, in the order the browser sent them (oldest first)."""
+    return [value for name, value in cookies.items() if TOKEN.fullmatch(value or "") and name == _own_name(value)]
+
+
 def cookie_token(cookies) -> str | None:
     """The trusted-computer token from a request's cookies, read old name first: the old name's value if it has the
-    token's form, else the new name's value, else whatever the old name held (a caller checks the form), else None.
-    The one place that reads either name."""
+    token's form, else the new name's value, else the newest one under its own name (see `set_cookie`), else whatever
+    the old name held (a caller checks the form), else None. The one place that reads any of these names."""
     old = cookies.get(LEGACY_COOKIE)
     if old and TOKEN.fullmatch(old):
         return old
-    return cookies.get(COOKIE) or old or None
+    return cookies.get(COOKIE) or (_own_tokens(cookies) or [None])[-1] or old or None
 
 
-def set_cookie(resp, token: str) -> None:
-    """Set the token under both names, the same way: the release before the rename reads the old one."""
-    for name in (LEGACY_COOKIE, COOKIE):
+def set_cookie(resp, token: str, cookies=None) -> None:
+    """Set the token under both names, the same way: the release before the rename reads the old one. With the request's
+    `cookies` the token is also set under a name of its own, and the other tokens that request held are cleared.
+
+    An answer can reach the browser after the browser was trusted again. A removal names a cookie, not its value, so a late
+    "no longer trusted" would take the newer token from the shared names; it never knows the newer token's own name."""
+    names = [LEGACY_COOKIE, COOKIE]
+    if cookies is not None:
+        names.append(_own_name(token))
+        _delete(resp, [_own_name(other) for other in _own_tokens(cookies) if other != token])
+    for name in names:
         resp.set_cookie(name, token, max_age=LIFETIME, path="/setup", secure=True, httponly=True, samesite="strict")
 
 
-def clear_cookie(resp) -> None:
-    """Clear the token under both names."""
-    for name in (LEGACY_COOKIE, COOKIE):
+def clear_cookie(resp, cookies=None, lost: str | None = None) -> None:
+    """Clear the token under both names, and under its own: only `lost` when that is the token that is not trusted any more,
+    else every one the request's `cookies` held."""
+    own = _own_tokens(cookies or {}) if lost is None else [lost] if TOKEN.fullmatch(lost) else []
+    _delete(resp, [LEGACY_COOKIE, COOKIE, *map(_own_name, own)])
+
+
+def _delete(resp, names) -> None:
+    for name in names:
         resp.delete_cookie(name, path="/setup", secure=True, httponly=True, samesite="strict")
 
 

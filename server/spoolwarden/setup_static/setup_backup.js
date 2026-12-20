@@ -40,8 +40,9 @@ const bkT = (key, vars) => { const v = SW.t(key, vars); return v !== key ? v : B
 export async function download(path, body, fallback, code = "") {
   const init = body === undefined ? { method: "GET", headers: { "X-Setup-Code": code } }
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const sent = SW.heldGrant();
   const r = await fetch("/setup/api/" + path, { ...init, credentials: "same-origin" });
-  if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d); }
+  if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d, sent); }
   const m = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "");
   const url = URL.createObjectURL(await r.blob());
   const a = h("a", { href: url, download: m ? m[1] : fallback });
@@ -54,7 +55,7 @@ export async function download(path, body, fallback, code = "") {
 // A request whose body is a file; the code goes in a header, never in the address. `progress(share)` follows the upload.
 function upload(path, file, code, progress, onXhr) {
   return new Promise((resolve, reject) => {
-    const x = new XMLHttpRequest();
+    const x = new XMLHttpRequest(), sent = SW.heldGrant();
     if (onXhr) onXhr(x);
     x.open("POST", "/setup/api/" + path);
     x.withCredentials = true;
@@ -64,7 +65,7 @@ function upload(path, file, code, progress, onXhr) {
     x.onload = () => {
       let d;
       try { d = JSON.parse(x.responseText); } catch { d = { error: `HTTP ${x.status}` }; }
-      if (x.status < 200 || x.status >= 300 || d.error) reject(hubError(x.status, d)); else resolve(d);
+      if (x.status < 200 || x.status >= 300 || d.error) reject(hubError(x.status, d, sent)); else resolve(d);
     };
     x.onerror = () => reject(Object.assign(new Error(SW.t("common_hub_no_answer")), { unreachable: true }));
     x.onabort = () => reject(Object.assign(new Error(SW.t("common_cancel")), { aborted: true }));

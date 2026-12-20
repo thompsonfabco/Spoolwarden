@@ -18,7 +18,7 @@ import { setLangApply, registerSettingsGeneralHooks } from "./setup_settings_gen
 import { pairCard, stationAsksCard, webAppCard, readersCard, registerDevicesHooks } from "./setup_devices.js";
 import { registerPairHooks } from "./setup_devices_pair.js";
 import { printersTab, registerPrintersHooks } from "./setup_printers.js";
-import { loadTrust, trustGone, trustCard, registerTrustHooks } from "./setup_trust.js";
+import { loadTrust, trustGone, trustDoubt, trustCard, registerTrustHooks } from "./setup_trust.js";
 import { presetsTab, registerPresetsHooks } from "./setup_presets.js";
 import { logsTab, registerLogsHooks } from "./setup_logs.js";
 import { intakeTab, registerIntakeHooks } from "./setup_intake.js";
@@ -319,7 +319,7 @@ function wireHooks() {
 wireHooks();
 
 document.addEventListener("DOMContentLoaded", () => {
-  SW.configure({ base: "/setup/api/", checkPath: "code/check" });
+  SW.configure({ base: "/setup/api/", checkPath: "code/check", trustDoubt });
   settleAddress();
   const skip = h("a", { class: "skip", href: "#main" }, SW.t("common_skip_to_content"));
   const main = h("main", { class: "shell__main", id: "main", tabindex: "-1" }, page);

@@ -43,8 +43,9 @@ export function printerLive(p, ctx = {}) {
   const units = plE("div", "plive__units"), usageBox = plE("div", "plive__log"), usageMsg = hx("p", { class: "result", role: "status" });
 
   async function downloadUsage(days) {
+    const sent = SW.heldGrant();
     const r = await fetch(`/setup/api/export/usage.csv?printer=${enc(p.serial)}&days=${days}`, { credentials: "same-origin", headers: { "X-Setup-Code": theCode() } });
-    if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d); }
+    if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d, sent); }
     const m = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "");
     const url = URL.createObjectURL(await r.blob()), a = hx("a", { href: url, download: m ? m[1] : "usage.csv" });
     document.body.append(a); a.click(); a.remove();

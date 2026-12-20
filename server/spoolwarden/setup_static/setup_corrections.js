@@ -240,8 +240,9 @@ export function correctionsCard(on, reader = true) {   // `reader`: the reader m
     if (sending) return;
     working(res, SW.t("common_working"));
     try {
+      const sent = SW.heldGrant();
       const r = await fetch("/setup/api/label-reader/corrections/package", { credentials: "same-origin" });
-      if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d); }
+      if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d, sent); }
       const m = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "");
       const url = URL.createObjectURL(await r.blob());
       const a = h("a", { href: url, download: m ? m[1] : "corrections.zip" });

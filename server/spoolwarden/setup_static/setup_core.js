@@ -52,7 +52,7 @@ export function h(tag, props, ...kids) {
 // `sent` is the grant the request was sent under: a trust loss closes only that one. Without it the loss counts for the current one.
 function _hubErrorImpl(status, data, sent) {
   const trustLost = !!data.trust_gone && SW.isHeldGrant(sent);
-  if (trustLost) hooks.trustGone();
+  if (trustLost) hooks.trustGone(); else if (data.trust_gone) SW.doubtTrust();
   const msg = data.error === "bad origin" ? SW.t("hub_bad_origin")
     : data.code === "own_account_self_service" ? SW.t("ent_own_account_self_service")
     : data.code === "ent_db_unavailable" && data.message ? data.message

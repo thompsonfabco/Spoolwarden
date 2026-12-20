@@ -492,7 +492,7 @@ class SetupPage:
             ):
                 raise
             if e.extra.get("trust_gone"):
-                request.state.clear_trust = True
+                request.state.clear_trust = token or True       # only the lost one: the browser may hold a newer trust
             return False
         _UNLOCK_CODE.set(code.strip())
         self._capture_grant(request, r)
@@ -510,12 +510,13 @@ class SetupPage:
         return token
 
     @staticmethod
-    def _set_trust(resp: Response, token: str) -> None:
-        trusted.set_cookie(resp, token)
+    def _set_trust(resp: Response, request: Request, token: str) -> None:
+        trusted.set_cookie(resp, token, request.cookies)
 
     @staticmethod
-    def _clear_trust(resp: Response) -> None:
-        trusted.clear_cookie(resp)
+    def _clear_trust(resp: Response, request: Request, gone: str | bool = True) -> None:
+        """`gone` is the token the Hub no longer trusts, or True when the browser is to hold none."""
+        trusted.clear_cookie(resp, request.cookies, gone if isinstance(gone, str) else None)
 
     @staticmethod
     def _verify_session(sid: str) -> dict | None:
@@ -744,7 +745,7 @@ class SetupPage:
             if ent_on and is_enterprise_get and not await self._is_unlocked(request, propagate_explicit_refusal=True):
                 resp = JSONResponse({"error": NEED_CODE, "field": "code"}, 401)
                 if getattr(request.state, "clear_trust", False):
-                    self._clear_trust(resp)
+                    self._clear_trust(resp, request, request.state.clear_trust)
                 return resp
             if request.method in _MUTATING_METHODS and write:
                 token = self._trusted_token(request, body)
@@ -795,9 +796,9 @@ class SetupPage:
                 else:
                     resp = JSONResponse(res, headers={"Cache-Control": "no-store"})
                 if getattr(request.state, "clear_trust", False):
-                    self._clear_trust(resp)
+                    self._clear_trust(resp, request, request.state.clear_trust)
                 elif getattr(request.state, "set_trust", None) or token:
-                    self._set_trust(resp, getattr(request.state, "set_trust", None) or token)
+                    self._set_trust(resp, request, getattr(request.state, "set_trust", None) or token)
                 return resp
             except Refused as e:
                 if e.status == 503 and e.extra.get("code") == "ent_db_unavailable":
@@ -806,7 +807,7 @@ class SetupPage:
                 if e.status == 503:                 # a refusal (database mode, outage) is never cached
                     resp.headers["Cache-Control"] = "no-store"
                 if e.extra.get("trust_gone"):
-                    self._clear_trust(resp)
+                    self._clear_trust(resp, request, trusted.cookie_token(request.cookies) or True)
                 return resp
             except demo.DemoError as e:
                 return JSONResponse({"error": e.message, "code": e.code}, 409)

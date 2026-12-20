@@ -116,6 +116,9 @@ export const heldGrant = () => ({ generation: lock.generation, trustId: lock.sta
 export const isHeldGrant = (sent) => !sent || lock.state === "locked" || sent.generation === lock.generation ||
   (lock.state === "trusted" && sent.trustId != null && sent.trustId === lock.trustId);
 
+// After a trust loss that is not about the held grant: the page asks the Hub whether it still trusts this browser.
+export const doubtTrust = () => { if (lock.state === "trusted" && conf.trustDoubt) conf.trustDoubt(); };
+
 const unlock = (...a) => globalThis.SW_LOCK.unlock(...a);
 const restarting = () => !!$('.shell[data-state="restarting"]');
 
@@ -183,6 +186,7 @@ export async function api(path, o = {}) {
   }
   const lost = !!(data && data.trust_gone), held = !lost || isHeldGrant(sent);
   if (lost && held && lock.state === "trusted") setLock("locked");
+  if (!held) doubtTrust();
   if (!r.ok || !data || data.error) {
     throw new HubError({ status: r.status, error: data && data.error, message: data && data.message,
       field: data && data.field, data, locked: r.status === 401 && held });
