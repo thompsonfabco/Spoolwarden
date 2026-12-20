@@ -10,9 +10,10 @@ How to extend in 2 steps:
 
 A printer says RUNNING and FINISH; only a cloud print also has ids of its own (a LAN, card or touchscreen print says "0").
 So what decides is whether a start was seen after the last settled end: the printer said it was idle or preparing. The
-note keeps that, also over a restart. A print without one, of the same file and plate, is either the last one reported again after a reconnect
+note keeps that, also over a restart. A print without one is either the last one reported again after a reconnect
 or restart, or a second one that started while nobody listened. With the same id it is the same print (`SAME`), with two
-ids it is another, and with none nobody can say (`UNSURE`)."""
+ids it is another. Without an id another file or plate is another print, and else nobody can say (`UNSURE`), also when
+one of the two reports names no plate."""
 from __future__ import annotations
 
 import logging
@@ -128,12 +129,13 @@ class LastPrint:
         last = self._known
         if not self._is_read:
             return UNSURE  # it may be the one that the unreadable file names
-        if last is None or not last['settled'] or any(last[k] != what[k] for k in ('job', 'plate')):
+        if last is None or not last['settled']:
             return None
         pairs = [(last[k], what[k]) for k in IDS if last[k] and what[k]]
-        if any(one != other for one, other in pairs):
-            return None
-        return SAME if pairs else UNSURE
+        if pairs:                       # ids decide alone: a report may lack the plate
+            return SAME if all(one == other for one, other in pairs) else None
+        other_plate = last['plate'] and what['plate'] and last['plate'] != what['plate']
+        return None if last['job'] != what['job'] or other_plate else UNSURE
 
     def settled(self, what: dict, print_id: str) -> None:
         """Its end is in the Hub's hands now (its plan is stored or kept)."""

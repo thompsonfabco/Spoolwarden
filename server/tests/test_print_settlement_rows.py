@@ -381,15 +381,38 @@ def test_a_hub_that_is_away_between_any_two_moments_of_two_prints(printer, sm, h
     assert _found() == sorted(["None"] * 2 * (prints - unknown) + doubt)
 
 
-@pytest.mark.parametrize("other", [{"task_id": "771235"}, {"subtask_name": "another"}, {"plate_idx": 2}], ids=lambda o: next(iter(o)))
-def test_another_print_that_started_while_nobody_listened_is_settled(printer, sd, sm, other):  # noqa: F811
+@pytest.mark.parametrize("job,other", [(CLOUD, {"task_id": "771235"}), (NO_ID, {"subtask_name": "another"}), (NO_ID, {"plate_idx": 2})],
+                         ids=["id", "file", "plate"])
+def test_another_print_that_started_while_nobody_listened_is_settled(printer, sd, sm, job, other):  # noqa: F811
     put(sd, "/cache/another_plate_1.gcode.3mf", build_3mf(TWO_COLOUR))
     put(sd, "/cache/bracket_v3_plate_2.gcode.3mf", build_3mf({2: TWO_COLOUR[1]}))
     r = printer()
-    r.print_job(job=CLOUD)
-    r = _connect(r, printer, "restart", {**CLOUD, **other})
+    r.print_job(job=job)
+    r = _connect(r, printer, "restart", {**job, **other})
     _end(r)
     assert sm.sent == ONCE * 2 and _found() == ["None"] * 4
+
+
+@pytest.mark.parametrize("job", [NO_ID, CLOUD], ids=["no id", "id"])
+@pytest.mark.parametrize("named_first", [True, False])
+def test_a_print_whose_plate_is_named_in_one_report_only_is_not_settled_again(printer, sd, sm, job, named_first):  # noqa: F811
+    put(sd, "/cache/bracket_v3.gcode.3mf", build_3mf(TWO_COLOUR))
+    bare = {k: v for k, v in job.items() if k not in ("plate_idx", "gcode_file")}
+    one, two = (job, bare) if named_first else (bare, job)
+    r = printer()
+    r.print_job(job=one)
+    r = _connect(r, printer, "restart", two)
+    _end(r)
+    doubt = ["print_repeated"] if job is CLOUD else [usage.UNCERTAIN] * 2
+    assert sm.sent == ONCE and _found() == ["None", "None", *doubt]
+
+
+def test_an_equal_id_decides_before_the_file(printer, sm):
+    r = printer()
+    r.print_job(job=CLOUD)
+    r = _connect(r, printer, "restart", dict(CLOUD, subtask_name="another name"))
+    _end(r)
+    assert sm.sent == ONCE and _found() == ["None", "None", "print_repeated"]
 
 
 def test_nothing_is_sent_before_the_note_of_the_last_print_is_written(printer, sm, monkeypatch):
@@ -429,7 +452,7 @@ def test_a_damaged_note_of_the_last_print_asks_once_and_is_replaced(printer, sm,
     r.print_job(job=CLOUD)
     assert sm.sent == ONCE * 2
     r.close()
-    printer(IDLE)
+    printer(IDLE).close()
     assert [p.name for p in _last(tmp_path).parent.glob("last-print*")] == [last_print.FILE]
 
 
