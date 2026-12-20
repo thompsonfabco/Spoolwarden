@@ -413,3 +413,22 @@ def test_loop_isolates_tracking_and_schedule_refusals(state, monkeypatch, caplog
         dm.seal_path(path).unlink()
         assert loop.tick() == (1 if schedule else 0)
         assert seen == [1] and "resumed" in caplog.text
+
+
+@posix_only
+def test_a_refusal_after_a_good_read_leaves_no_sensor_binding_written(state, monkeypatch):
+    """O10's own check in the writer: the read before it passed, the store was sealed in between, nothing may be written."""
+    path = state / "environment/sensors.json"
+    read = observations._bindings
+
+    def sealed_after_the_read():
+        data = read()       # the read's own guard allows: the seal comes after it
+        _seal(path)
+        return data
+
+    monkeypatch.setattr(observations, "_bindings", sealed_after_the_read)
+    body = {"model": "AHT20", "location": "shop", "firmware": "v1", "reference": "test", "min_c": 0, "max_c": 50,
+            "min_rh": 0, "max_rh": 100, "revision": 0, "calibrated_at": "2025-01-01T00:00:00+00:00"}
+    with pytest.raises(dm.DatastoreRefused):
+        observations.enroll("s", "shop", body, {"s"})
+    assert not path.exists()
