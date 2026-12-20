@@ -229,6 +229,14 @@ class PrinterLoadTest {
         )
     }
 
+    @Test fun usageLineOfAPrintReportedMoreThanOnceSaysItIsInNoTotal() {
+        val again = entry("a", error = "printer_unreachable").copy(why = "print_repeated")
+        assertEquals(com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_not_counted), usageNotCounted(again))
+        assertNull(usageNotCounted(entry("a", error = "printer_unreachable")))
+        assertNull(usageNotCounted(entry("a", error = "deduction_uncertain").copy(attempt = 0, why = "print_repeated")))
+        assertNull(usageNotCounted(entry("a").copy(why = "print_repeated")))
+    }
+
     @Test fun usageLinesMarkObserveErrorsAndUndo() {
         assertTrue(UsageHelp.canUndo(entry("a")))
         assertFalse(UsageHelp.canUndo(entry("a", observe = true)))

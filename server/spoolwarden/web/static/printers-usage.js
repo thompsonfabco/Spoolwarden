@@ -58,7 +58,13 @@ function monthBars(g, months, capId) {
   return { chart, caption };
 }
 
+// "in no total" after the note: the Hub says that the printer reported this print more than once, or may have.
 function usageNote(e) {
+  const said = usageSaid(e);
+  return e.why === "print_repeated" && e.error && e.error !== "deduction_uncertain" ? [said, t("printer_usage_note_not_counted")].filter(Boolean).join(" · ") : said;
+}
+
+function usageSaid(e) {
   if (e.undone) return t("printer_usage_note_undone");
   if (e.error === "settlement_interrupted") return t("printer_usage_note_interrupted");
   if (e.error === "settlement_failed") return t("printer_usage_note_failed");
@@ -67,7 +73,7 @@ function usageNote(e) {
   if (e.error === "deduction_uncertain" && e.why === "print_repeated") return t("printer_usage_note_print_repeated");
   if (e.error === "deduction_uncertain") return t(e.attempt == null ? "printer_usage_note_waiting" : "printer_usage_note_uncertain");
   if (e.observe) return t("printer_usage_note_logged");
-  if (e.spool_id == null) return t("printer_usage_note_no_spool");
+  if (e.spool_id == null && !e.error) return t("printer_usage_note_no_spool");
   if (e.error) { const k = "printer_usage_reason_" + e.error; return t("printer_usage_note_not_taken", { reason: SW.t(k) !== k ? t(k) : String(e.error).replace(/_/g, " ") }); }
   return "";
 }

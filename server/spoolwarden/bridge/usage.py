@@ -84,7 +84,7 @@ serve):
   why       with `attempt`, when nothing was sent yet: "other_spool" (the Hub could not settle the print at its end,
             and the spool in that slot may not be the one it used) | "print_repeated" (the printer reported the same file
             as before, and nobody can say whether it was printed again). With another error "print_repeated" says that the
-            printer reported the print more than once, or may have: the entry counts for no print
+            printer reported the print more than once, or may have: the entry counts for no print, and the list says so
 An entry was written to Spoolman iff observe is false, spool_id is set, grams > 0 and there is no error; only
 those can be undone.
 
@@ -1235,13 +1235,18 @@ def entries(serial: str, days: float = UNDO_DAYS, *, by: str | None = None, evid
     UsageNotFound for a malformed serial; a printer without a log has none."""
     since = _now() - max(0.0, float(days)) * 86400
     recs, undone = _read(serial, _iso(since)[:7] if since > 0 else None)
-    out = [_view(r, undone, evidence or by == 'month') for r in recs
+    out = [_view(r, undone, True) for r in recs
            if (_epoch(r.get('at')) or 0) >= since or r.get('error') in (UNCERTAIN, UNSAVED)]
     elsewhere = _counted_elsewhere(recs)
     ids = {r['id'] for r in recs if r.get('print_id') in elsewhere}
     for e in out:
         if e['id'] in ids:                  # such an entry has an error: nothing was written for it
             e['why'] = settlement.REPEATED
+    for e in counted(out):                  # its print was charged after all: it counts, so the list does not say otherwise
+        if e.get('why') == settlement.REPEATED and e.get('error') != UNCERTAIN:
+            del e['why']
+    if not (evidence or by == 'month'):
+        out = [{k: v for k, v in e.items() if k not in EVIDENCE} for e in out]
     out.reverse()
     if by == 'month':
         return {'months': by_month(out)}

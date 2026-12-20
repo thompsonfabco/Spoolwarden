@@ -3730,6 +3730,7 @@
     <string name="printer_usage_note_waiting">not taken off yet: it waits for the inventory or for another entry of this spool</string>
     <string name="printer_usage_note_other_spool">not taken off yet: the Hub could not settle this print when it ended, and the spool in that slot may not be the one it used. Check the spools, then settle it on the Hub page or in the web app</string>
     <string name="printer_usage_note_print_repeated">not taken off yet: the printer reported this file again, and the Hub cannot tell whether it was printed twice. One print: choose Taken off. Printed again: choose Not taken off. Do it on the Hub page or in the web app</string>
+    <string name="printer_usage_note_not_counted">in no total: the printer reported this file more than once, and that may be one print</string>
     <!-- 1=answer 2=grams 3=job -->
     <string name="printer_usage_settle_name">%1$s: %2$s g, %3$s</string>
     <string name="printer_usage_settle_not_taken">Not taken off</string>
@@ -6296,6 +6297,7 @@
     <string name="cli_usage_empty_default">No filament used lately.</string>
     <string name="cli_usage_empty_month">No filament used this month.</string>
     <string name="cli_usage_no_spool">no spool</string>
+    <string name="cli_usage_not_counted">in no total</string>
     <string name="cli_usage_observed">seen only</string>
     <string name="cli_usage_undone">undone</string>
     <string name="cli_watch_no_state">No state yet.</string>

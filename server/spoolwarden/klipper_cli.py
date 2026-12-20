@@ -324,6 +324,7 @@ CLI_USAGE_EMPTY_DEFAULT = "No filament used lately."
 CLI_USAGE_NO_SPOOL = "no spool"
 CLI_USAGE_UNDONE = "undone"
 CLI_USAGE_OBSERVED = "seen only"
+CLI_USAGE_NOT_COUNTED = "in no total"  # the note of an entry whose print may have been reported more than once
 CLI_USAGE_DAYS_BAD = "{value} is not a number of days."
 CLI_WATCH_STOP = "(Ctrl-C stops)"
 CLI_WATCH_NO_STATE = "No state yet."
@@ -468,6 +469,11 @@ def _when(at) -> str:
     return f"{m.group(1)} {m.group(2)}" if m else (str(at) if at else "")
 
 
+def _not_counted(e: dict) -> bool:
+    """The Hub says that the printer reported this entry's print more than once, or may have: it is in no total."""
+    return e.get("why") == "print_repeated" and e.get("error") not in (None, "deduction_uncertain")
+
+
 def cmd_printer_usage(api, printer: dict, days=None) -> int:
     """`printer usage <name> [--days n]`: the filament the printer used, newest first, with the spool it came off."""
     query = ""
@@ -494,7 +500,8 @@ def cmd_printer_usage(api, printer: dict, days=None) -> int:
 
     def note(e: dict) -> str:
         return ", ".join(x for x in (CLI_USAGE_UNDONE if e.get("undone") else "",
-                                     CLI_USAGE_OBSERVED if e.get("observe") else "", e.get("error") or "") if x)
+                                     CLI_USAGE_OBSERVED if e.get("observe") else "", e.get("error") or "",
+                                     CLI_USAGE_NOT_COUNTED if _not_counted(e) else "") if x)
 
     def spool_cell(e: dict) -> str:
         if e.get("spool"):

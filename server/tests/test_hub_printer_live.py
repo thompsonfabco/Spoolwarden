@@ -1016,6 +1016,23 @@ out.rows = whys.map((why) => text(used(why))); out.buttons = whys.map((why) => $
     assert page["buttons"] == [["settle-taken", "settle-not-taken"]] * len(notes)
 
 
+def test_an_entry_in_no_total_says_why_and_its_error_before_the_empty_slot(hub, tmp_path):
+    page = drive(hub, tmp_path, r"""
+const entry = (id, more) => ({ id, at: "2026-10-01T10:00:00+00:00", job: "lid.3mf", grams: null, spool_id: null, slot: null, observe: false, undone: false, spool: null, ...more });
+hub.usage.push(entry("again", { error: "printer_unreachable", why: "print_repeated" }), entry("failed", { error: "printer_unreachable" }),
+  entry("asked", { grams: 9.6, spool_id: 7, slot: "A2", error: "deduction_uncertain", attempt: 0, why: "print_repeated", spool: { id: 7, name: "PLA" } }));
+mount();
+await until(() => $$(".plive__used").length === 7, "the usage");
+const used = (id) => $$(".plive__used").find((r) => r.dataset.entry === id);
+out.rows = ["again", "failed", "asked"].map((id) => text(used(id)));
+""")
+    again, failed, asked = page["rows"]
+    reason = T("printer_usage_note_not_taken", reason=T("printer_usage_reason_printer_unreachable"))
+    assert reason in again and T("printer_usage_note_not_counted") in again and T("printer_usage_note_no_spool") not in again
+    assert reason in failed and T("printer_usage_note_not_counted") not in failed
+    assert T("printer_usage_note_print_repeated") in asked and T("printer_usage_note_not_counted") not in asked
+
+
 def test_the_camera_asks_for_a_ticket_off_a_trusted_computer_and_directly_on_one(hub, tmp_path):
     page = drive(hub, tmp_path, r"""
 mount();

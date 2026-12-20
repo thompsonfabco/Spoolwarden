@@ -764,6 +764,32 @@ def test_two_prints_that_both_ended_in_an_error_stay_two_in_the_totals(printer, 
     assert _totals()[0] == 2 and not any("why" in e for e in usage.entries(SERIAL, 7))
 
 
+@pytest.mark.parametrize("why", ["printer_unreachable", "settlement_interrupted"])
+def test_a_second_print_whose_start_was_not_heard_says_why_it_is_in_no_total(printer, sm, monkeypatch, why):
+    r = printer()
+    r.print_job(job=NO_ID)
+    r = _reported(r, printer, sm, monkeypatch, "restart", NO_ID, why)
+    r.tracker.recover()
+    r.settled()
+    failed = [e for e in usage.entries(SERIAL, 7) if e.get("error") == why]
+    assert failed and all(e["why"] == "print_repeated" for e in failed) and _totals() == (1, 31.52)
+
+
+@pytest.mark.parametrize("taken", [True, False])
+def test_an_entry_in_trouble_of_a_repeat_says_it_is_in_no_total_only_while_it_is_in_none(printer, sm, taken):
+    sm.change(OTHER, location=sm.service.get(API + f"spool/{B}").json()["location"])    # two spools claim slot HT-A
+    r = printer()
+    r.print_job(job=NO_ID)
+    r = _connect(r, printer, "reconnect", NO_ID)
+    _end(r)
+    def trouble():                              # the newest entry of slot HT-A, the repeat's
+        return next(e for e in usage.entries(SERIAL, 7) if e.get("error") == "ambiguous_spool").get("why")
+    assert trouble() == "print_repeated" and _totals() == (1, 31.52)
+    _answer(taken, sm)
+    assert trouble() == ("print_repeated" if taken else None)
+    assert _totals() == ((1, 31.52) if taken else (2, 63.04))
+
+
 REPLACED = {**CHANGES,  # those, and a spool whose place in the inventory another one took
             "another spool with the same number": lambda sm: sm.change(A, registered="2026-12-01T00:00:00+00:00")}
 

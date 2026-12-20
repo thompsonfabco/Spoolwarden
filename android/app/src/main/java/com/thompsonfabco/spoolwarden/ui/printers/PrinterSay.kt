@@ -138,6 +138,10 @@ internal fun usageNote(e: UsageEntry): Say? = when {
     else -> null
 }
 
+/** "In no total" after the note: the Hub says that the printer reported this print more than once, or may have. */
+internal fun usageNotCounted(e: UsageEntry): Say? =
+    if (e.why == "print_repeated" && e.error != null && e.error != "deduction_uncertain") Say.Words(R.string.printer_usage_note_not_counted) else null
+
 /** The reason inside a note: a catalogue text, or the Hub's code with underscores as spaces. */
 internal sealed interface UsageReason {
     data class Known(@StringRes val id: Int) : UsageReason

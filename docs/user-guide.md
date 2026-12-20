@@ -1029,7 +1029,9 @@ when the print has the same id, file and plate (`print_repeated`). It asks wheth
 the same but the file or the plate is another one, when the id is the same and the printer was idle in between, and when
 there is no id (a print from the LAN, a card or the touchscreen) and the Hub did not hear that the printer was idle in
 between. When the Hub heard that the printer prepared a print, that print is a new one. Choose **Taken off** if it was
-one print, and **Not taken off** if it was printed again. Until you answer, the entry is in no total. When nothing was taken
+one print, and **Not taken off** if it was printed again. Until you answer, the entry is in no total. A report that may be
+such a repeat and for which nothing was taken off, for example because the printer could not be reached, is in no total
+either, and its entry says so. When nothing was taken
 off for any earlier report, for example because the printer could not be reached, the Hub settles the next one, and the totals
 count these reports as one print. It asks first when the spool in the slot, or its weight, is not the one of the first report,
 or when the Hub could not see the spools then.

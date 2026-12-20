@@ -190,7 +190,11 @@ ENTRIES = {"entries": [
      "observe": False, "undone": False,
      "spool": {"id": 12, "vendor": "Acme", "name": "PLA Red", "material": "PLA", "color_hex": "cc0000", "state": "opened"}},
     {"id": "u2", "at": "2026-11-16T09:00:00+01:00", "job": "Clip", "grams": 3, "spool_id": None, "slot": "A2",
-     "observe": True, "undone": True, "spool": None}]}
+     "observe": True, "undone": True, "spool": None},
+    {"id": "u3", "at": "2026-11-15T09:00:00+01:00", "job": "Clip", "grams": None, "spool_id": None, "slot": None,
+     "observe": False, "undone": False, "error": "printer_unreachable", "why": "print_repeated", "spool": None},
+    {"id": "u4", "at": "2026-11-14T09:00:00+01:00", "job": "Clip", "grams": 3, "spool_id": 12, "slot": "A2",
+     "observe": False, "undone": False, "error": "deduction_uncertain", "why": "print_repeated", "attempt": 0, "spool": None}]}
 
 
 def test_usage_table(capsys):
@@ -199,6 +203,9 @@ def test_usage_table(capsys):
     out = capsys.readouterr().out
     assert "2026-11-17 14:05" in out and "Benchy" in out and "12.4 g" in out and "12 Acme PLA Red" in out
     assert "no spool" in out and "undone, seen only" in out
+    lines = out.splitlines()
+    assert "printer_unreachable, in no total" in next(x for x in lines if "2026-11-15" in x)
+    assert "in no total" not in next(x for x in lines if "2026-11-14" in x)   # it waits for the owner's answer
 
 
 def test_usage_days_and_json(capsys):
