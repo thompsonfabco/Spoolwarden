@@ -107,6 +107,11 @@ def header(name: str) -> str:
     return f"==> {HEADER_WORDS[0]} " + " ".join(JOBS[name])
 
 
+def run_line(run: str) -> str:
+    """The second line of a job's log: which run wrote it. The page's job routes take it out and hand it over as `run`."""
+    return f"==> run {run}\n"
+
+
 def job_name_of(first_line: str) -> str | None:
     line = first_line.strip()
     return next((n for n in JOBS if any(line == f"==> {w} " + " ".join(JOBS[n]) for w in HEADER_WORDS)), None)
@@ -442,7 +447,8 @@ def run_job(name: str, cmd: list[str] | None = None) -> int:
             cmd = [WRAPPER, "port", str(port), "--yes"]
         else:
             cmd = cmd or [WRAPPER, *JOBS[name]]
-            fh.write(header(name) + "\n")
+            # One write, so a reader never finds the first line of this run without its id. A port change names its own run.
+            fh.write(header(name) + "\n" + ("" if name == "port_change" else run_line(secrets.token_hex(16))))
             fh.flush()
         code = _exec_job_cmd(name, cmd, fh)
         if port_job is not None and code == 0:

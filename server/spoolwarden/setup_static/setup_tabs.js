@@ -3,6 +3,7 @@ import { h, api, S, coded, theCode } from "./setup_core.js";
 import { fill } from "./setup_regions.js";
 import { change, asking } from "./setup_form_kit.js";
 
+const SW = globalThis.SW;           // the shared components
 const SW_JOBS = globalThis.SW_JOBS; // the shared job strip component
 let refreshHook = async () => {};
 
@@ -13,6 +14,19 @@ export function registerTabsHooks({ refresh }) {
 export const fmtDate = (t) => (t ? new Date(t * 1000).toLocaleString() : null);
 export const link = (tab, text) => h("a", { href: "#" + tab, textContent: text });
 
+// The whole log of one run, in pieces; null once the strip shows another run. The Hub refuses a piece of any other log.
+async function readLog(run, current) {
+  let at = 0, all = "";
+  for (;;) {
+    const r = await api("job/log", { from: at, ...(run ? { run } : {}), code: theCode() });
+    if (!current()) return null;
+    all += r.text;
+    if (r.next === at) return all;
+    at = r.next;
+    run = run || r.run;
+  }
+}
+
 let hubJobsMade = null; // the one job strip, made on first use
 export const hubJobs = () => hubJobsMade || (hubJobsMade = SW_JOBS.create({
   // a Hub that answers 502/503/504 to the poll (its proxy or database is not up yet after a restart) is not answering: the strip treats it as it does a refused connection
@@ -22,17 +36,16 @@ export const hubJobs = () => hubJobsMade || (hubJobsMade = SW_JOBS.create({
   banners: () => document.querySelector("main"),
   onEnd: () => refreshHook(),
   onBack: () => refreshHook(),
-  wholeLog: async (box) => {
+  wholeLog: async (box, run, current) => {
     let text = null;
     await coded(box, async () => {
-      let at = 0, all = "";
-      for (;;) {
-        const r = await api("job/log", { from: at, code: theCode() });
-        all += r.text;
-        if (r.next === at) break;
-        at = r.next;
+      if (!current()) return;       // the code was typed after another job had taken the strip
+      const sent = SW.lock.generation;
+      try { text = await readLog(run, current); } catch (e) {
+        if (current()) throw e;
+        // a late refusal says nothing beside the newer job and asks for nothing; a refused code still locks
+        if (e.locked && SW.lock.generation === sent) SW.setLock("locked");
       }
-      text = all;
     });
     return text;
   },

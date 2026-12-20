@@ -26,6 +26,7 @@ import {
   lock,
   phone,
   progress,
+  result,
   setProgress,
   shape,
   spinner,
@@ -45,10 +46,10 @@ const newest = (text) => text.trimEnd().split("\n").pop().replace(/^==> /, "");
 const parts = (s) => s.split("`").map((p, i) => (i % 2 ? E("code", "mono", p) : p));
 const UPDATED = "sw.updated";
 
-// create({job(from), state(), version(), banners(), wholeLog(box), onEnd(reply, title), onBack()}) -> {strip, chip, follow, restart,
+// create({job(from), state(), version(), banners(), wholeLog(box, run, current), onEnd(reply, title), onBack()}) -> {strip, chip, follow, restart,
 // down, up}. job and state are the page's own requests (they throw an error with `unreachable` or `status`); version() is the
-// version the page was loaded with; banners() the element the not-answering banner goes at the top of; wholeLog(box)
-// passes the lock and resolves with the whole log's text (null when cancelled); onEnd runs once when a job has ended; onBack
+// version the page was loaded with; banners() the element the not-answering banner goes at the top of; wholeLog(box, run, current)
+// passes the lock and resolves with the whole log's text of that run (null when cancelled; current() is false once the strip shows another run); onEnd runs once when a job has ended; onBack
 // when the Hub answers again after a restart or after not answering.
 export function create(o) {
   const say = h("span", { class: "sr", role: "status" });                // the only live part: the start and the end, never a step
@@ -56,7 +57,7 @@ export function create(o) {
   const toggle = h("button", { class: "btn btn--ghost btn--icon job__toggle", type: "button", "aria-expanded": "false", "aria-controls": "job-log",
     "aria-label": t("job_log_show"), on: { click: () => (collapsed() ? open(true) : logShown(log.hidden)) } }, icon("chevron"));
   const hide = iconBtn("close", t("job_hide"), { run: () => (phone() ? strip.setAttribute("data-collapsed", "") : (strip.hidden = true, chip.setAttribute("aria-expanded", "false"))) });
-  const close = iconBtn("close", t("job_close"), { run: () => { strip.hidden = chip.hidden = true; const t1 = $("main h1"); if (t1) t1.focus({ preventScroll: true }); } });
+  const close = iconBtn("close", t("job_close"), { run: () => { if (reading) reading.open = false; strip.hidden = chip.hidden = true; const t1 = $("main h1"); if (t1) t1.focus({ preventScroll: true }); } });
   const lost = h("p", { class: "job__lost", hidden: true }, shape("s-triangle"), t("job_lost_touch"));
   const log = h("pre", { class: "job__log", id: "job-log", tabindex: "0", "aria-label": t("job_log_label"), hidden: true });
   const whole = btn(t("job_show_whole_log"), { run: () => wholeLog() }), box = h("div", { class: "result result--block", role: "status" });
@@ -67,7 +68,7 @@ export function create(o) {
   let bar = null, barKey = "";
   const chip = h("button", { class: "chip chip--job", type: "button", "aria-controls": "job", "aria-expanded": "false", hidden: true, on: { click: () => open(true) } });
   const collapsed = () => strip.hasAttribute("data-collapsed");
-  const logShown = (on) => { log.hidden = !on; toggle.setAttribute("aria-expanded", String(on)); toggle.setAttribute("aria-label", t("job_log_show")); };
+  const logShown = (on) => { if (!on && reading) reading.open = false; log.hidden = !on; toggle.setAttribute("aria-expanded", String(on)); toggle.setAttribute("aria-label", t("job_log_show")); };
   // the chip, the collapsed bar or a hidden strip opens the strip with the log expanded, focus on the log toggle (2.2)
   function open(focus) {
     strip.hidden = false; strip.removeAttribute("data-collapsed"); chip.setAttribute("aria-expanded", "true"); logShown(true);
@@ -106,7 +107,8 @@ export function create(o) {
   }
 
   // ----- following a job (8.4 "Behaviour") -----
-  let from = 0, name = null, live = false, text = "", stepKey = "", stepAt = 0, ended = false, onceEnd = null;
+  // run is the Hub's id of the run on screen (null: none known). turn counts the logs the strip has started over: an answer asked for in an earlier one is dropped
+  let from = 0, name = null, run = null, turn = 0, live = false, text = "", stepKey = "", stepAt = 0, ended = false, onceEnd = null;
   let pendingName = null;       // a job known from the action or running state, before its first job answer
   function view(r) {
     const ttl = titleOf(r.name), failed = !r.running && (r.lost || r.exit !== 0), st = r.running ? "running" : failed ? "failed" : "done";
@@ -120,11 +122,21 @@ export function create(o) {
       value: r.running ? (r.progress == null ? null : r.progress) : (failed ? (r.progress == null ? 1 : r.progress) : 1),
       text: counted ? t("progress_step", { step: s.index, total: s.count }) : null };
   }
+  let reading = null;           // the whole-log read in progress: {open: show the log when it arrives}
+  function startOver() {
+    turn++; from = 0; run = null; text = ""; log.textContent = ""; stepKey = "";
+    if (reading) { reading = null; idle(whole); }
+    result(box, null);
+  }
+  // whether `r` is about another log than the one on screen. A port change has no id until its second line is written.
+  const otherLog = (r) => r.next < from || !!(name && r.name) && (r.name !== name || ((r.run || null) !== run && !(run === null && r.name === "port_change")));
   let last = null, restartTimer = 0, bannerEl = null, timer = 0;
   async function tick() {
+    const mine = turn;
     let r;
     try { r = await o.job(from); }
     catch (e) {
+      if (mine !== turn) return tick();
       // a release without this route answers 404: reload
       if (e.status === 404) { location.reload(); return; }
       if (e.unreachable && RESTARTS.has(name || pendingName)) { restart(null, true); return; }
@@ -132,17 +144,18 @@ export function create(o) {
       setTimeout(tick, JOB_POLL_MS);
       return;
     }
+    if (mine !== turn) return tick();       // the strip follows a newer job now: ask for that one
     if (o.version() && r.version !== o.version()) { remember(r.version); location.reload(); return; }   // the new release's own page
     if (r.name || !r.running) pendingName = null;
-    if (r.next < from || (name && r.name && r.name !== name)) {    // another job started over
-      from = 0; text = ""; log.textContent = ""; name = r.name; stepKey = "";
+    if (otherLog(r)) {    // another job started over
+      startOver(); name = r.name; run = r.run || null;
       begin(r);
       setTimeout(tick, JOB_RESTART_SWITCH_MS);
       return;
     }
     if (!r.name && !r.running) { live = false; return; }       // no job has run yet
     if (!name) begin(r);
-    name = r.name;
+    name = r.name; run = r.run || run;
     const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
     if (r.text) { text += r.text; log.textContent += r.text; }
     from = r.next;
@@ -173,7 +186,7 @@ export function create(o) {
     const idle = !live && !restartTimer;
     const newJob = fresh || (idle && expected && (ended || (name && expected !== name)));
     if (newJob) {
-      from = 0; name = null; text = ""; log.textContent = ""; stepKey = ""; ended = false; last = null;
+      startOver(); name = null; ended = false; last = null;
       lost.hidden = true;
     }
     if (fresh) { strip.hidden = false; strip.removeAttribute("data-collapsed"); }
@@ -259,11 +272,16 @@ export function create(o) {
   // ----- the whole log (8.4 "Behaviour" 5) -----
   async function wholeLog() {
     if (whole.getAttribute("aria-disabled") === "true") return;
+    const mine = reading = { open: true }, current = () => reading === mine;
+    result(box, null);
     busy(whole, t("common_working"));
     try {
-      const all = await o.wholeLog(box);
-      if (all != null) { log.textContent = all; text = all; logShown(true); log.scrollTop = log.scrollHeight; }
-    } finally { idle(whole); }
+      const all = await o.wholeLog(box, run, current);
+      if (all == null || !current()) return;
+      log.textContent = all; text = all;
+      if (mine.open) logShown(true);
+      log.scrollTop = log.scrollHeight;
+    } finally { if (current()) { reading = null; idle(whole); } }
   }
 
   // ----- the Hub is not answering -----
