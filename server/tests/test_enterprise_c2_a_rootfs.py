@@ -484,6 +484,7 @@ def _write_everything(kit) -> None:
     from spoolwarden import cli, setup_code
     from spoolwarden.enterprise import secrets_store
     # Write a base-install event while Enterprise is off so state/events/* is exercised too
+    config.save({"modules": {"server": True, "enterprise": False}})   # Enterprise off said by readable settings (D377)
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
     cfg = config.load()
     cfg["modules"] = {"server": True, "enterprise": True}
@@ -699,6 +700,7 @@ def test_f077_disable_login_fails_loudly_when_root_gives_up_on_the_event_stores_
     """Refuter a-R02 #1: with the service user holding state/events/.lock, root's `enterprise disable-login` saved
     the policy, dropped its audit event in event_sink._write and exited 0 (E9, E13)."""
     from spoolwarden import cli
+    config.save({"modules": {"server": True, "enterprise": False}})   # Enterprise off said by readable settings (D377)
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})      # the store exists
     held = os.open(kit / "state" / "events" / ".lock", os.O_RDWR)
     fcntl.flock(held, fcntl.LOCK_EX)                     # the service user holds the store's lock
@@ -845,6 +847,7 @@ def _root_env(kit, monkeypatch, inventory_url=None):
     monkeypatch.setenv("FK_WEB", str(kit / "web"))
     (kit / "web").mkdir(exist_ok=True)
     pairing.make_cert("fkhost", [], kit / "etc")
+    config.save({"modules": {"server": True, "enterprise": False}})   # Enterprise off said by readable settings (D377)
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
     # a 0.8 Hub: the built-in inventory (settings without it name Spoolman, and every inventory command fails closed),
     # at the fake inventory's address when the test drives inventory commands
