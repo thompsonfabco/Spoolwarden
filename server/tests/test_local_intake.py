@@ -671,6 +671,11 @@ def test_the_small_question_has_one_limit_for_all_of_it(slow_reader, status):
     assert time.monotonic() - began < 4.0
 
 
+def test_only_a_complete_401_names_the_token(slow_reader):
+    assert _first_error(slow_reader, "complete") == "unauthorized"
+    assert _first_error(slow_reader, "forbidden") == "unreachable"      # another status, whatever its code says
+
+
 def test_a_claude_call_that_never_reached_it_gives_its_read_back(sm, fake_reader):
     """Note 3: local unsure, Claude unreachable: the unsure local answer is returned and the cap ticket refunded."""
     url, data = fake_reader

@@ -299,7 +299,7 @@ def _refuses_token(url: str, headers: dict, fp: str | None, timeout: float) -> b
     """Whether the reader refuses the token of a call that it cut off. It checks the token before it reads the body, and
     its answer is lost when it closes the connection on a large one. A read without photos carries the same token in a
     body too small for that, and the reader reads nothing for it. `timeout` is for the whole question, not for each socket
-    step; no redirect is followed; whatever goes wrong with the answer, the answer is no."""
+    step; no redirect is followed; only a complete 401 is a yes, whatever goes wrong with the answer is a no."""
     base, found, _rest = url.partition("/v1/")
     u = urlparse(base)
     if not found or not u.hostname:
@@ -333,7 +333,7 @@ def _refuses_token(url: str, headers: dict, fp: str | None, timeout: float) -> b
         resp = conn.getresponse()
         body = resp.read(ASK_AGAIN_CAP + 1)
         whole = len(body) <= ASK_AGAIN_CAP and not resp.length and not late.is_set()    # nothing left of the body
-        return whole and (resp.status == 401 or _error_of(body)[0] == "unauthorized")
+        return whole and resp.status == 401
     except (http.client.HTTPException, OSError, ValueError):
         return False
     finally:
