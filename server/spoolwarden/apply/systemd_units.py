@@ -365,7 +365,7 @@ def inventory_db_dropin_text(*, local: bool, source_exists: Callable[[str], bool
     from ..enterprise.store import cluster, conninfo
 
     text = "[Service]\n" + ("SupplementaryGroups=spoolwarden-db\n" if local else "") + "LimitCORE=0\n"
-    lines = conninfo.inventory_credential_lines(conninfo.DATABASE_XML_CREDENTIAL, str(cluster.database_xml_path()),
+    lines = conninfo.inventory_credential_lines(conninfo.DATABASE_XML_CREDENTIAL, cluster.database_xml_path().as_posix(),
                                                 source_exists)
     text += "".join(f"{line}\n" for line in lines)
     _check_unit_text(text)

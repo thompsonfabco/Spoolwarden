@@ -22,12 +22,13 @@ from spoolwarden.enterprise import store as hub_store
 from spoolwarden.enterprise.store import cluster, conninfo, datastore_identity, health, migrate, pool, remote, render, restore
 from spoolwarden.enterprise.store.errors import StoreError, StoreUnavailable
 from at02.pg_fixture import pin_etc
+from enterprise_no_skip import WIN_PG_SKIP
 from test_enterprise_pg_migrations import _fresh_owner_db
 from test_enterprise_pg_remote import _CUSTOM_ROLES, _extract_hostssl_line, _generate_tls_pki, _free_tcp_port, _valid_cfg
 from test_enterprise_pg_restore_scope import _ci, _dump, _release, _seed_policy, _seed_user
 
 # The store opens for a Hub in the split layout, as every Enterprise Hub is today.
-pytestmark = [pytest.mark.datastore_legacy_split, pytest.mark.skipif(os.name == "nt", reason="PostgreSQL on Linux")]
+pytestmark = [pytest.mark.datastore_legacy_split, pytest.mark.skipif(os.name == "nt", reason=WIN_PG_SKIP)]
 
 _CONTRACT = Path(__file__).resolve().parents[2] / "docs/architecture/datastore_singleton.sql"   # the reference schema
 # What the previous release printed for the database administrator, with the role names of _REMOTE_ROLES.
