@@ -1,4 +1,5 @@
 """The old HTTPS port serves only the moving job's public status."""
+import os
 import socket
 import subprocess
 import sys
@@ -149,7 +150,20 @@ def test_launch_drops_privileges_and_limits_inheritance(launch_args, monkeypatch
     assert options["pass_fds"] == (17, 23)
     assert options.get("close_fds", True)
     assert options["cwd"] == "/"
-    assert options["env"] == {}
+    assert options["env"] == {"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")}      # nothing else of ours reaches the child
+
+
+def test_launch_names_the_library_folder_of_the_interpreter_that_starts_the_child(launch_args, monkeypatch):
+    """A Python outside the system folders (a CI runner's, a bundled one) cannot load libpython with an empty environment."""
+    sock, control, pwd, grp, spawn = launch_args
+    monkeypatch.setattr(sys, "base_prefix", "/opt/fake-python")
+    monkeypatch.setattr(sys, "executable", "/opt/fake-python/bin/python3")
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/not/for/the/child")
+    monkeypatch.setenv("PYTHONPATH", "/not/for/the/child")
+    port_handoff._launch(sock, control)
+    args, options = spawn.call_args
+    assert args[0][0] == "/opt/fake-python/bin/python3"
+    assert options["env"] == {"LD_LIBRARY_PATH": os.path.join("/opt/fake-python", "lib")}
 
 
 @pytest.mark.parametrize("identity", ["user", "group"])

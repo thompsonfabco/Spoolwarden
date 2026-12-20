@@ -84,9 +84,10 @@ def _launch(sock, control):
     if uid <= 0 or gid <= 0:
         raise PermissionError("Missing unprivileged service identity")
     fds = (sock.fileno(), control.fileno())
+    env = {"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")}   # only what a Python outside the system folders needs to start
     return subprocess.Popen(
         [sys.executable, "-I", "-m", "spoolwarden.port_handoff", *map(str, fds)],
-        user=uid, group=gid, extra_groups=[], pass_fds=fds, cwd="/", env={},
+        user=uid, group=gid, extra_groups=[], pass_fds=fds, cwd="/", env=env,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
 
