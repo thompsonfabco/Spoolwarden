@@ -125,6 +125,7 @@ const setLangPage = document.documentElement.lang || "en";      // the language 
 const setLangDue = () => (setLangSeen && setLangSeen.next || setLangPage) !== setLangPage;      // `next`: the language the Hub will make the page in, by its own rule
 // The lasting message under the picker: it is drawn again by every redraw of the group until the page is loaded or the old language is chosen.
 function setLangNote(box, name) {
+  if (setLangRefused && !setLangStored()) setLangRefused = false;      // nothing is chosen any more (the old language was chosen in another tab): no cookie is wanted
   if (setLangRefused && setLangStored()) {      // cookies may be allowed again: write the stored choice once more, and ask what the Hub makes of it
     setLangKeep(setLangStored());
     if (!setLangRefused) setLangApply(true).catch(() => {});
