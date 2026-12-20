@@ -211,7 +211,14 @@ def test_a_web_unit_started_meanwhile_delivers_once(log, prepared, tmp_path, how
     _cold()
     _lose(how)
     sock = serving.bind()
-    with _listen(app, sock), _web_unit(sm, f"http://127.0.0.1:{sock.getsockname()[1]}", token_file):
+    url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+    if how in ("damaged", "unreadable"):
+        with pytest.raises((OSError, ValueError)):     # the unit does not start without settings it can read
+            with _web_unit(sm, url, token_file):
+                pass
+        assert not _months()
+        _repair()                   # the service manager starts it again
+    with _listen(app, sock), _web_unit(sm, url, token_file):
         event_sink.emit("auth.denied", HUB, {"method": "GET", "path": "/web"})
         time.sleep(1)               # the sender's first try, while the settings are still lost
         _repair()
