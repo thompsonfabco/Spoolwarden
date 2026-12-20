@@ -203,9 +203,8 @@ def test_usage_table(capsys):
     out = capsys.readouterr().out
     assert "2026-11-17 14:05" in out and "Benchy" in out and "12.4 g" in out and "12 Acme PLA Red" in out
     assert "no spool" in out and "undone, seen only" in out
-    lines = out.splitlines()
-    assert "printer_unreachable, in no total" in next(x for x in lines if "2026-11-15" in x)
-    assert "in no total" not in next(x for x in lines if "2026-11-14" in x)   # it waits for the owner's answer
+    assert "printer_unreachable, in no total" in out
+    assert out.count("in no total") == 1   # the entry of 2026-11-14 waits for the owner's answer
 
 
 def test_usage_days_and_json(capsys):

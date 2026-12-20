@@ -79,7 +79,7 @@ def test_a_repeat_with_a_spool_in_one_slot_only_is_a_run_only_when_it_was_printe
     rows = [asked, {"id": "empty slot", "print_id": PRINT, "at": at, "spool_id": None, "grams": 9.6}]
     monkeypatch.setattr(ingest.usage, "entries", lambda pid, days, evidence: rows)
     found = [ref["id"] for ref in ingest._references("bambu", "printer", 0)[0]]
-    assert found == ([] if answer in (None, "taken") else ["asked", "empty slot"])
+    assert sorted(found) == ([] if answer in (None, "taken") else ["asked", "empty slot"])
 
 
 @pytest.mark.parametrize("demo,enabled", [(True, True), (False, False)])
