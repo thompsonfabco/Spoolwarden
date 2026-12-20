@@ -68,10 +68,10 @@ def hub(tmp_path, monkeypatch, provision_audit_parent):
     """The Hub's sink on a LEGACY_SPLIT record with healthy settings and no reachable database."""
     for name in ("etc", "state"):
         (tmp_path / name).mkdir(exist_ok=True)
-    if not os.environ.get("FK_ETC"):
-        monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
-    monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    if not (config.paths().etc / "enterprise" / "database.xml").exists():    # pg_db's folder stays when it gave one
+        monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     assert dm.read_mode().mode == dm.LEGACY_SPLIT
     provision_audit_parent()
     config.save(SETTINGS)
