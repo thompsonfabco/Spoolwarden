@@ -5,7 +5,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent     # the folder of the server tests (late_report.py is imported from it)
 # Threads that run Python all the time: what the crashing option could not bear
 CHURN = '''
 import threading, time, pytest
@@ -34,6 +34,7 @@ def test_a_long_test_is_named_and_the_process_survives(tmp_path):
     assert done.stderr.count("has run for over 0.2 s") == 12 and "Thread busy" in done.stderr and "in deep" in done.stderr
 
 
+# Two tests that run 1.5 s without work: the case of the xdist workers
 SLEEP = '''
 import time
 import pytest
@@ -49,6 +50,7 @@ def hold():
 def test_holds_the_lock():
     hold()
 '''
+# A test that ends the process with a segmentation fault
 CRASH = '''
 import faulthandler
 def test_crash():
