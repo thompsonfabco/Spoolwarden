@@ -23,7 +23,7 @@ from xml.sax.saxutils import quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from . import config, datastore_mode, demo, locks, pairing
+from . import config, datastore_mode, demo, elapsed, locks, pairing
 
 log = logging.getLogger(__name__)
 
@@ -237,7 +237,7 @@ class TokenStore:
 
 SEEN_FILE = "reader-seen"
 SEEN_EVERY = 60.0            # seconds: a reader is recorded at most this often (at once when its build changes)
-SEEN_AHEAD = 86400.0         # seconds: a reader's time further ahead of the Hub's clock than this is no time
+SEEN_AHEAD = 60.0            # seconds: a reader's time further ahead of the Hub's clock than this is no time
 BUILD = re.compile(r"[0-9]{1,12}")
 
 
@@ -276,17 +276,18 @@ def seen_time(text, now: float | None = None) -> datetime.datetime | None:
 class SeenBuffer:
     """The web unit's side, in memory only: the newest {build, seen_at} per reader and what was last handed over.
     `note` after each reader call; `due` is what to send now (a changed build at once, otherwise a reader at most every
-    SEEN_EVERY seconds); `sent` after the Hub answered. A call that failed leaves everything due for the next try."""
+    SEEN_EVERY seconds); `sent` after the Hub answered. A call that failed leaves everything due for the next try.
+    The intervals and the age of a call are measured with `since`, which no setting of the Hub's clock moves."""
 
-    def __init__(self, clock=time.time):
-        self.clock = clock
+    def __init__(self, clock=time.time, since=elapsed.seconds):
+        self.clock, self.since = clock, since
         self._lock = threading.Lock()
         self._rows: dict[str, dict] = {}
 
     def note(self, token_id: str, build: int | None) -> None:
         if not TOKEN_ID.fullmatch(token_id or ""):
             return
-        now = self.clock()
+        now = self.since()
         with self._lock:
             r = self._rows.setdefault(token_id, {"build": None, "at": now, "sent_build": None, "sent_at": None,
                                                  "dirty": True, "due_at": None})
@@ -295,7 +296,7 @@ class SeenBuffer:
             r["at"], r["dirty"] = now, True
 
     def due(self) -> list[dict]:
-        now = self.clock()
+        now, wall = self.since(), self.clock()
         with self._lock:
             out = []
             for tid, r in sorted(self._rows.items()):
@@ -303,11 +304,11 @@ class SeenBuffer:
                 if r["dirty"] and (changed or r["sent_at"] is None or now - r["sent_at"] >= SEEN_EVERY):
                     r["due_at"] = r["at"]
                     out.append({"id": tid, **({"build": r["build"]} if r["build"] is not None else {}),
-                                "seen_at": _utc(r["at"])})
+                                "seen_at": _utc(round(wall - (now - r["at"])))})
             return out
 
     def sent(self, batch: list[dict]) -> None:
-        now = self.clock()
+        now = self.since()
         with self._lock:
             for b in batch:
                 r = self._rows.get(b["id"])
@@ -424,7 +425,7 @@ def record_seen(readers, store: "TokenStore | None" = None, seen: "SeenStore | N
                 now: float | None = None) -> dict:
     """Record the newest build and last seen of each reader named.
     {"ok": True}, plus `ignored` (the ids that are no reader token of this Hub) when there are any. SeenError for a
-    body that is not a list of {id, build?, seen_at} (at most MAX_TOKENS), or a time more than a day ahead; nothing is
+    body that is not a list of {id, build?, seen_at} (at most MAX_TOKENS), or a time ahead of the Hub's clock (SEEN_AHEAD); nothing is
     kept then. Ids are checked against the token list, so a revoked reader is ignored."""
     if not isinstance(readers, list) or len(readers) > MAX_TOKENS:
         raise SeenError(f"readers must be a list of at most {MAX_TOKENS} entries")

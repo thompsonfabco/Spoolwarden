@@ -25,7 +25,7 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from . import hardware, layout, registry, status, tlspin
-from .. import datastore_mode, demo
+from .. import datastore_mode, demo, elapsed
 from ..inventory_client import InventoryError
 from ..inventory_port import inventory_provider
 
@@ -152,10 +152,13 @@ class PrinterConnection:
         self._changed = threading.Condition(self._lock)   # notified on every report and every state change
         self._report: dict = {}
         self.updated: float | None = None
+        self.heard_at: float | None = None  # `updated` on the clock that no setting moves; ages are taken from it.
         self.pm_session = None  # Opaque identity of this connected reporting session.
         self.job_percent = None  # Progress reported in the current job and MQTT session.
         self.job_state_at: float | None = None  # Last explicit state delta in this MQTT session.
         self.status_at: float | None = None  # Last status of any kind in this MQTT session; never the job state's age.
+        self.job_state_mark: float | None = None  # `job_state_at` on the clock that no setting moves.
+        self.status_mark: float | None = None  # `status_at` on the clock that no setting moves.
         self.heat_report: dict = {}  # Heater fields reported in this MQTT session, merged like the report.
         self._state = 'offline'
         self._developer_mode_needed = False
@@ -264,6 +267,7 @@ class PrinterConnection:
                 self.job_percent = None
                 self.job_state_at = None
                 self.status_at = None
+                self.job_state_mark = self.status_mark = None
                 self.heat_report = {}
                 self.pm_session = secrets.token_hex(16)
                 self._fresh = True
@@ -328,19 +332,19 @@ class PrinterConnection:
                     ask = True
                 if ids is not None:
                     self._unit_ids = ids
-                self.updated = time.time()
+                self.updated, self.heard_at = time.time(), elapsed.seconds()
                 if isinstance(payload.get('print'), dict):
-                    self.status_at = self.updated
+                    self.status_at, self.status_mark = self.updated, self.heard_at
                 heat = {key: pr[key] for key in HEAT_KEYS if key in pr}
                 if heat:
                     self.heat_report = status.merge(self.heat_report, heat)
                 if isinstance(pr.get("ams"), dict) and isinstance(pr["ams"].get("ams"), list):
-                    self._tag_report = (self.updated, pr)
+                    self._tag_report = (self.heard_at, pr)
                 report, first = self._report, self._fresh
                 if 'gcode_state' in pr:
                     from .. import work_admission
                     work_admission.observe(self.serial, "bambu", pr["gcode_state"])
-                    self.job_state_at = self.updated
+                    self.job_state_at, self.job_state_mark = self.updated, self.heard_at
                     self._fresh = False
                 self._changed.notify_all()
             if ask:
@@ -651,7 +655,7 @@ class Manager:
                     with self._lock:
                         conns = list(self._conns.values())
                     for conn in conns:
-                        if conn.state != 'offline' and time.time() - (conn.updated or 0) > QUIET_PUSHALL:
+                        if conn.state != 'offline' and (conn.heard_at is None or elapsed.seconds() - conn.heard_at > QUIET_PUSHALL):
                             conn.request_pushall()
                 except Exception:
                     log.exception("printer manager housekeeping failed")
@@ -711,7 +715,7 @@ class Manager:
         conn = self._conn(serial)
         if conn is None or conn.state != "connected":
             return None
-        sampled = time.time()
+        sampled = elapsed.seconds()
         conn.request_pushall()
         with conn._changed:
             if not conn._changed.wait_for(lambda: conn._tag_report and conn._tag_report[0] >= sampled, timeout=3):
@@ -734,8 +738,9 @@ class Manager:
             state, observed, percent = conn.report().get("gcode_state"), conn.job_state_at, conn.job_percent
             slots, session = conn._tag_report, conn.pm_session
             status_at, heat = conn.status_at, conn.heat_report
+            marks = {"updated_mark": conn.job_state_mark, "status_mark": conn.status_mark}
         units = layout.build(slots[1], conn.model).units if slots is not None else ()
-        return {"gcode_state": state, "updated": observed, "status_at": status_at, "percent": percent,
+        return {"gcode_state": state, "updated": observed, "status_at": status_at, **marks, "percent": percent,
                 "session": session, "temps": status._temps(heat),
                 "ams": [{"slots": [{"present": slot.present} for slot in unit.slots]} for unit in units]}
 

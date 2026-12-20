@@ -9,7 +9,7 @@ import time
 import httpx
 import pytest
 
-from spoolwarden import demo
+from spoolwarden import demo, elapsed
 from spoolwarden.bridge import family, prusalink, registry
 from spoolwarden.plugins.print_management import fleet, service
 
@@ -222,6 +222,7 @@ def test_klipper_subscription_epoch_and_temperature_delta(monkeypatch, enabled):
     clock.time = lambda: clock.now
     monkeypatch.setattr(klipper, "time", clock)
     monkeypatch.setattr(fleet, "time", clock)
+    monkeypatch.setattr(elapsed, "seconds", clock.time)
 
     record = bind(monkeypatch, "klipper")
     manager = KlipperFamily(None, mr_factory=lambda *args, **kwargs: object())

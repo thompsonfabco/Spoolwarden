@@ -207,10 +207,12 @@ def test_bounded_subscriptions_stale_gap_and_scope():
 
 def test_session_heater_targets_change_once_without_refreshing_job(monkeypatch):
     from types import SimpleNamespace
+    from spoolwarden import elapsed
     from spoolwarden.plugins.print_management import fleet, service
 
     now = [100.0]
     monkeypatch.setattr(fleet, "time", SimpleNamespace(time=lambda: now[0]))
+    monkeypatch.setattr(elapsed, "seconds", lambda: now[0])
     monkeypatch.setattr(service, "require_capability", lambda *a, **kw: {"modules": {"klipper": True}})
     bind(monkeypatch, "klipper")
     reports = Reports()

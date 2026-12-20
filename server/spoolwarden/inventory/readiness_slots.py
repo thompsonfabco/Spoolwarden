@@ -1,10 +1,9 @@
 """Material readiness uses actual controller or tag reports for one selected printer."""
 from __future__ import annotations
 
-import time
 from collections import defaultdict
 
-from .. import demo, tags
+from .. import demo, elapsed, tags
 from ..bridge import registry
 
 MAX_AGE = 30  # Freshness bound in seconds for direct slot reports.
@@ -33,12 +32,12 @@ def read(dispatcher, pid, cfg, all_spools, visible):
                 tag_ids[tags.normalize_uid(raw)].append(spool["id"])
             except ValueError:
                 continue
-    started = time.time()
+    started = elapsed.seconds()
     try:
         rows = observe(pid, cfg["spoolman_url"])
     except Exception:  # A failed provider read cannot authorize a slot; no private transport errors cross the route.
         return {}, "unknown"
-    if not isinstance(rows, list) or time.time()-started > MAX_AGE or len(rows) > 128:
+    if not isinstance(rows, list) or elapsed.seconds()-started > MAX_AGE or len(rows) > 128:
         return {}, "unknown"
     assignments = defaultdict(set)
     labels = defaultdict(set)
@@ -46,7 +45,7 @@ def read(dispatcher, pid, cfg, all_spools, visible):
         if not isinstance(row, dict):
             return {}, "unknown"
         label, sid, at = row.get("label"), row.get("spool_id"), row.get("observed")
-        if not isinstance(label, str) or not label.strip() or len(label) > 64 or type(at) not in (float, int) or not 0 <= time.time()-at <= MAX_AGE:
+        if not isinstance(label, str) or not label.strip() or len(label) > 64 or type(at) not in (float, int) or not 0 <= elapsed.seconds()-at <= MAX_AGE:
             return {}, "unknown"
         if printer.family == "bambu":
             tag = row.get("tag")

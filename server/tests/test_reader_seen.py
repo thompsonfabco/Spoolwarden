@@ -59,7 +59,7 @@ def test_identify_names_the_token_and_check_still_agrees(env):
 
 def test_the_first_call_and_a_build_change_are_sent_at_once_and_a_second_call_within_a_minute_is_not():
     clock, rec = Clock(), Recorder()
-    buf = SeenBuffer(clock)
+    buf = SeenBuffer(clock, clock)
     buf.note("r1", 100)
     assert flush(buf, rec) is True
     assert rec.calls == [[{"id": "r1", "build": 100, "seen_at": "2027-01-15T08:00:00+00:00"}]]
@@ -77,7 +77,7 @@ def test_the_first_call_and_a_build_change_are_sent_at_once_and_a_second_call_wi
 
 def test_one_post_carries_every_reader_due():
     clock, rec = Clock(), Recorder()
-    buf = SeenBuffer(clock)
+    buf = SeenBuffer(clock, clock)
     buf.note("r2", 5)
     buf.note("r1", None)
     assert flush(buf, rec) and [r["id"] for r in rec.calls[0]] == ["r1", "r2"]
@@ -86,7 +86,7 @@ def test_one_post_carries_every_reader_due():
 
 def test_a_hub_that_does_not_answer_keeps_the_newest_value_for_the_next_call():
     clock, rec = Clock(), Recorder()
-    buf = SeenBuffer(clock)
+    buf = SeenBuffer(clock, clock)
     rec.down = True
     buf.note("r1", 100)
     assert flush(buf, rec) is False                                     # no exception to the caller
@@ -103,7 +103,7 @@ def test_a_hub_that_does_not_answer_keeps_the_newest_value_for_the_next_call():
 
 def test_a_call_that_arrives_while_the_batch_is_in_flight_stays_due():
     clock = Clock()
-    buf = SeenBuffer(clock)
+    buf = SeenBuffer(clock, clock)
     buf.note("r1", 100)
     batch = buf.due()
     clock.t += 70
@@ -151,7 +151,8 @@ def test_a_stored_time_out_of_range_does_not_block_the_next_report(env, damaged)
         record_seen([{"id": a, "build": 300, "seen_at": damaged}], now=T0 + 20)
 
 
-@pytest.mark.parametrize("ahead", [at(86400 + 11), "9999-12-31T23:59:59+00:00"], ids=["a-day", "far"])
+@pytest.mark.parametrize("ahead", [at(20 * 3600), at(86400 + 11), "9999-12-31T23:59:59+00:00"],
+                         ids=["under-a-day", "a-day", "far"])
 def test_a_stored_time_ahead_of_the_clock_does_not_block_the_next_report(env, ahead):
     a, _ = TokenStore().issue("bench")
     b, _ = TokenStore().issue("other")
@@ -164,16 +165,32 @@ def test_a_stored_time_ahead_of_the_clock_does_not_block_the_next_report(env, ah
     assert SeenStore().read()[a] == {"build": 200, "last_seen": at(20)}
 
 
-def test_a_stored_time_at_most_a_day_ahead_still_wins(env):
+def test_a_stored_time_at_most_a_minute_ahead_still_wins(env):
     a, _ = TokenStore().issue("bench")
-    seen_path().write_bytes(SeenStore._render({a: {"build": 100, "last_seen": at(86400)}}))
+    seen_path().write_bytes(SeenStore._render({a: {"build": 100, "last_seen": at(60)}}))
     record_seen([{"id": a, "build": 90, "seen_at": at(0)}], now=T0)
-    assert SeenStore().read()[a] == {"build": 100, "last_seen": at(86400)}
+    assert SeenStore().read()[a] == {"build": 100, "last_seen": at(60)}
 
 
-def test_a_stored_time_ahead_of_the_clock_is_not_shown(env, monkeypatch):
+def test_a_hub_clock_set_back_keeps_calls_coming_at_their_real_age():
+    """The clock goes back 20 hours between two calls: the waiting call and the next ones are handed over as usual."""
+    clock, since, rec = Clock(), Clock(), Recorder()
+    buf = SeenBuffer(clock, since)
+    buf.note("r1", 100)
+    assert flush(buf, rec) is True
+    since.t += 30
+    buf.note("r1", 100)
+    clock.t = T0 - 20 * 3600
+    since.t += 31
+    assert flush(buf, rec) is True                                      # a minute has passed, whatever the clock says
+    assert rec.calls[-1][0]["seen_at"] == at(-20 * 3600 - 31)           # 31 s ago on the clock of now
+
+
+@pytest.mark.parametrize("ahead", [at(20 * 3600), "9999-12-31T23:59:59+00:00"], ids=["under-a-day", "far"])
+def test_a_stored_time_ahead_of_the_clock_is_not_shown(env, monkeypatch, ahead):
+    monkeypatch.setattr(reader_tokens, "time", SimpleNamespace(time=Clock()))
     a, _ = TokenStore().issue("bench")
-    seen_path().write_bytes(SeenStore._render({a: {"build": 100, "last_seen": "9999-12-31T23:59:59+00:00"}}))
+    seen_path().write_bytes(SeenStore._render({a: {"build": 100, "last_seen": ahead}}))
     (row,) = hub_view.build(paired=[])["devices"]
     assert row["last_seen"] is None and row["version"] == "100"
     monkeypatch.setattr(device_tab, "_pairings", lambda: [])

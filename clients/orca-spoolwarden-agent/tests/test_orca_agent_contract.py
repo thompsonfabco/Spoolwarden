@@ -453,6 +453,33 @@ def test_heater_targets_of_a_stale_frame_are_unknown_not_off(frame) -> None:
     assert off["nozzle_target_temper"] == off["bed_target_temper"] == 0.0   # a heater known to be off stays 0
 
 
+# The other readings of Orca's print envelope
+PROGRESS_KEYS = ("mc_percent", "mc_remaining_time")
+
+
+@pytest.mark.parametrize("frame", [
+    {"printer_state": "unknown", "connection_state": "unknown", "stale": False, "progress_percent": None,
+     "eta_seconds": None, "temperatures_c": dict.fromkeys(("nozzle", "bed", "chamber", "nozzle_target", "bed_target"))},
+    {"connection_state": "unknown"},
+    {"printer_state": "printing", "connection_state": "connected", "progress_percent": None, "eta_seconds": None,
+     "temperatures_c": {"nozzle": None, "bed": None, "chamber": None}},
+    {"printer_state": "idle", "connection_state": "connected"},
+    {"printer_state": "printing", "connection_state": "connected", "progress_percent": "?", "eta_seconds": float("inf"),
+     "temperatures_c": {"nozzle": float("nan"), "bed": True, "chamber": "warm"}},
+], ids=["unknown-connection", "unknown-connection-empty", "live-null", "live-absent", "live-no-number"])
+def test_a_reading_that_the_hub_does_not_know_is_null_and_never_0(frame) -> None:
+    env = map_gateway_status(frame)["print"]
+    assert {key: env[key] for key in TEMPERATURE_KEYS + PROGRESS_KEYS} == dict.fromkeys(TEMPERATURE_KEYS + PROGRESS_KEYS)
+    json.dumps(env, allow_nan=False)
+
+
+def test_a_reading_that_is_known_to_be_0_stays_0() -> None:
+    temps = dict.fromkeys(("nozzle", "bed", "chamber", "nozzle_target", "bed_target"), 0)
+    env = map_gateway_status({"printer_state": "idle", "connection_state": "connected", "progress_percent": 0,
+                              "eta_seconds": 0, "temperatures_c": temps})["print"]
+    assert all(env[key] == 0 and env[key] is not None for key in TEMPERATURE_KEYS + PROGRESS_KEYS)
+
+
 def test_at051_at061_at062_at064_probe_held_start_gcode_and_permissions(tmp_path: Path) -> None:
     """AT-051, AT-061, AT-062, AT-064: verify_job no-op, held start != 0, raw G-code -7010/-7020, permission flow."""
     ca_good, cert_good, key_good = _make_ca_and_leaf(tmp_path, name="ops")

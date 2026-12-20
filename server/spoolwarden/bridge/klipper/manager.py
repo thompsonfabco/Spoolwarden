@@ -27,7 +27,7 @@ from uuid import uuid4
 import urllib.parse
 from pathlib import Path
 
-from ... import config, datastore_mode, demo, hostaddr, moonraker_takeover
+from ... import config, datastore_mode, demo, elapsed, hostaddr, moonraker_takeover
 from .. import registry
 from ..connection import PrinterOffline, UnknownPrinter
 from . import adapters, detect, discovery, lanes
@@ -99,10 +99,12 @@ class _Conn:
         self.lane_last: dict = {}                # lane_data values the kit last wrote (only changes are sent)
         self.job_state: str | None = None        # print_stats.state as last seen (job-end detection)
         self.updated: float | None = None
+        self.heard_at: float | None = None     # `updated` on the clock that no setting moves; ages are taken from it
         self.pm_session = uuid4().hex  # Opaque source identity across status updates in a subscription.
         self.pm_epoch: int | None = None  # Current subscription generation for auxiliary observations.
         self.pm_fields: dict[str, set[str]] = {}  # Fields actually reported within that generation.
         self.job_sample: tuple[int, float] | None = None  # Websocket drop count and time of last explicit state.
+        self.job_mark: float | None = None  # That state's time on the clock that no setting moves.
         self.sub: Subscriber | None = None
         self.lock = threading.RLock()
         self._stop = threading.Event()
@@ -313,9 +315,9 @@ class _Conn:
             if now != self.job_state:
                 log.info("klipper %s: print %s -> %s", self.p.serial, self.job_state, now)
             self.job_state = now
-            self.updated = time.time()
+            self.updated, self.heard_at = time.time(), elapsed.seconds()
             if isinstance(reported, dict) and "state" in reported:
-                self.job_sample = (epoch, self.updated)
+                self.job_sample, self.job_mark = (epoch, self.updated), self.heard_at
             if self.state not in ONLINE and self.detected is not None and self.state != "klippy_not_ready":
                 self.state = "connected" if self.detected.model_key != "generic" else "unknown_model"
         if klippy.get("state") in ("shutdown", "error", "startup"):
@@ -675,7 +677,7 @@ class KlipperFamily(LoadsMixin):
         wanted = dict(c.sub.objects)
         if not wanted or len(wanted) > 128:
             return None
-        observed = time.time()
+        observed = elapsed.seconds()
         spool_id = c.client.spool_id()
         values = c.client.query(wanted)
         db = c.client.db_get("lane_data") if system and system.adapter == "lanedata" else None
@@ -728,6 +730,7 @@ class KlipperFamily(LoadsMixin):
             session = c.pm_session
             drops, observed = c.job_sample
             status_at = c.updated                # any status of this session; job_sample above is the state's own age
+            marks = {"updated_mark": c.job_mark, "status_mark": c.heard_at}
             fresh = {obj: {key: c.status[obj][key] for key in keys} for obj, keys in c.pm_fields.items()}
             progress = fresh.get("virtual_sdcard", {}).get("progress")
         model, system, adapter = self.model(pid)
@@ -736,7 +739,8 @@ class KlipperFamily(LoadsMixin):
             return None
         if not any(slot.present is not None for unit in units for slot in unit.slots):
             units = ()
-        return {"gcode_state": state, "updated": observed, "status_at": status_at, "session": session, "temps": _temps(fresh),
+        return {"gcode_state": state, "updated": observed, "status_at": status_at, **marks,
+                "session": session, "temps": _temps(fresh),
                 "percent": progress * 100 if type(progress) in (int, float) and 0 <= progress <= 1 else None,
                 "ams": [{"slots": [{"present": slot.present} for slot in unit.slots]} for unit in units]}
 

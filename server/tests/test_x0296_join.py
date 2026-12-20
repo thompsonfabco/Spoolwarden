@@ -20,6 +20,7 @@ finally:
 EP = "00000000-0000-4000-8000-000000000001"  # endpoint id used by the fixtures
 BASE = "/api/production/v1/gateway/endpoints/" + EP  # gateway endpoint URL prefix
 
+from spoolwarden import elapsed
 from spoolwarden.bridge import provider_status, registry
 from spoolwarden.enterprise.store.repos.production_gateway_status import Binding
 from spoolwarden.plugins.print_management import fleet
@@ -36,6 +37,7 @@ def test_joined(monkeypatch, enabled):
     timer = SimpleNamespace(time=lambda: clock[0])
     monkeypatch.setattr(klipper, "time", timer)
     monkeypatch.setattr(fleet, "time", timer)
+    monkeypatch.setattr(elapsed, "seconds", timer.time)
     manager = klipper.KlipperFamily(None, mr_factory=lambda *a, **k: object())
     conn = klipper._Conn(manager, bind(monkeypatch, "klipper"))
     manager._conns["fixture"] = conn
@@ -126,9 +128,7 @@ def test_joined(monkeypatch, enabled):
                     reason = "stale" if now==116 else "not_reported"
                     assert get["null_reasons"].get("temperatures_c."+key) == (reason if expected is None else None)
                     for out in mapped:
-                        # the agent passes on what the frame knows, stale or not; a live frame's unknown reading is 0
-                        unknown = None if now==116 or "target" in key else 0
-                        assert out[key+"_temper"] == (unknown if expected is None else expected)
+                        assert out[key+"_temper"] == expected     # the agent passes on what the frame knows, stale or not
                 previous = get
         finally:
             if stream:

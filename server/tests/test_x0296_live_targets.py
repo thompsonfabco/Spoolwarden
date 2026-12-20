@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from spoolwarden import elapsed
 from spoolwarden.bridge import connection, family
 from spoolwarden.bridge.klipper import manager as klipper
 from spoolwarden.bridge.klipper.adapters.happyhare import HappyHare
@@ -16,12 +17,17 @@ from test_print_management_fleet import bind, enabled  # noqa: F401
 BINDING = Binding("ep", 1, "fixture", 1, "store", ("operator", 1), 1, None)  # the endpoint every frame is read for
 
 
+START = 86400.0  # seconds: the date at the feed's zero, late enough to be set back by hours (no system has to know a date before 1970)
+
+
 class Feed:
     """One printer's real report handler, joined to the fleet reader and the gateway broker on one clock."""
 
     def __init__(self, monkeypatch, source):
         self.now = 100.0
-        clock = SimpleNamespace(time=lambda: self.now, monotonic=lambda: self.now)
+        self.shift = 0.0        # what the Hub's date and time were set forward (or back, below 0) since the start
+        clock = SimpleNamespace(time=lambda: START + self.now + self.shift, monotonic=lambda: self.now)
+        monkeypatch.setattr(elapsed, "seconds", clock.monotonic)
         monkeypatch.setattr(fleet, "time", clock)
         record = bind(monkeypatch, source)
         if source == "klipper":
@@ -90,7 +96,7 @@ def test_heater_reports_keep_targets_current_and_the_job_state_stale(monkeypatch
         late = feed.now > 115
         # admission and drain read these: a heater report never renews them
         assert frame["stale"] is late and frame["printer_state"] == ("unknown" if late else "printing")
-        assert feed.seen.connectivity == ("stale" if late else "online") and feed.seen.reported_at == 100
+        assert feed.seen.connectivity == ("stale" if late else "online") and feed.seen.reported_at == START + 100
         assert feed.seen.execution == ("unknown" if late else "printing")
         assert frame["observed_at_utc"] == start["observed_at_utc"]
         assert frame["age_ms"] == (feed.now - 100) * 1000
@@ -144,7 +150,9 @@ def test_an_unchanged_report_renews_expired_targets_with_one_step(monkeypatch, e
     assert targets(gone) == (None, None) and gone["sequence"] == held["sequence"] + 1
     back = feed.frame()
     assert targets(back) == (230, 65) and back["sequence"] == gone["sequence"] + 1
-    feed.now = 125.0                        # a clock correction brings nothing back
+    feed.now = 160.0
+    assert targets(feed.broker.snapshot(BINDING)) == (None, None)
+    feed.shift = -20.0                      # a clock correction brings nothing back
     assert targets(feed.broker.snapshot(BINDING)) == (None, None)
 
 
@@ -181,6 +189,7 @@ def test_temperatures_of_a_source_without_a_session_keep_the_job_age(monkeypatch
     """Contributed families give one time and no session: readings show with the job state and end with it."""
     now = [100.0]
     monkeypatch.setattr(fleet, "time", SimpleNamespace(time=lambda: now[0]))
+    monkeypatch.setattr(elapsed, "seconds", lambda: now[0])
     bind(monkeypatch, "prusa")
     report = {"updated": 100.0, "gcode_state": "RUNNING", "temps": {"nozzle": [{"current": 210, "target": 215}]}}
     source = SimpleNamespace(state=lambda pid: "connected", status=lambda pid: report)
@@ -208,3 +217,82 @@ def test_bambu_targets_of_a_captured_full_report(monkeypatch, enabled):
     feed.send(packed)
     frame = feed.frame()
     assert targets(frame) == (215, 70) and frame["temperatures_c"]["nozzle"] == 190
+
+
+# ---------- the Hub's date and time are set while printers report ----------
+
+HOURS = 3600.0  # seconds
+
+
+@pytest.mark.parametrize("source", sorted(CASES))
+@pytest.mark.parametrize("shift", [-10.0, -20 * HOURS, 20 * HOURS], ids=["back-10s", "back-20h", "forward-20h"])
+def test_a_set_clock_changes_no_age(monkeypatch, enabled, source, shift):
+    """A report of 12 s ago is current, one of 16 s ago is not, whatever the clock was set to in between."""
+    first, warm, _ = CASES[source]
+    feed = Feed(monkeypatch, source)
+    feed.send(first)
+    feed.frame()
+    feed.now, feed.shift = 112.0, shift
+    for frame in (feed.broker.snapshot(BINDING), feed.frame()):
+        assert frame["connection_state"] == "connected" and frame["printer_state"] == "printing"
+        assert frame["age_ms"] == 12000 and targets(frame) == (230, 65) and readings(frame) == (212, 61)
+    assert feed.seen.reported_at == START + 100 + shift             # the same moment on the clock of now
+    feed.now = 116.0
+    for frame in (feed.broker.snapshot(BINDING), feed.frame()):
+        assert frame["stale"] and frame["printer_state"] == "unknown"
+        assert targets(frame) == readings(frame) == (None, None)
+
+
+@pytest.mark.parametrize("source", sorted(CASES))
+def test_reports_after_the_clock_was_set_back_count_at_once(monkeypatch, enabled, source):
+    first, warm, change = CASES[source]
+    feed = Feed(monkeypatch, source)
+    feed.shift = 20 * HOURS
+    feed.send(first)
+    feed.frame()
+    feed.now, feed.shift = 120.0, 0.0
+    feed.send(warm(1))
+    held = feed.frame()
+    assert held["stale"] and targets(held) == (230, 65) and readings(held) == (213, 61)
+    feed.send({**first, **change})
+    live = feed.frame()
+    assert live["connection_state"] == "connected" and live["printer_state"] == "printing" and live["age_ms"] == 0
+    feed.now = 140.0
+    assert feed.frame()["stale"]
+
+
+def test_a_source_with_wall_times_alone_keeps_its_age_when_the_clock_is_set_back(monkeypatch, enabled):
+    now, shift = [100.0], [0.0]
+    monkeypatch.setattr(fleet, "time", SimpleNamespace(time=lambda: now[0] + shift[0]))
+    monkeypatch.setattr(elapsed, "seconds", lambda: now[0])
+    bind(monkeypatch, "prusa")
+    report = {"updated": 100.0, "gcode_state": "RUNNING"}
+    source = SimpleNamespace(state=lambda pid: "connected", status=lambda pid: report)
+    reader = family.Printers(providers={"prusa": source}).production_fleet
+    assert reader.observe("fixture", generation=1).connectivity == "online"
+    now[0], shift[0] = 112.0, -10.0
+    assert reader.observe("fixture", generation=1).connectivity == "online"
+    now[0] = 116.0
+    assert reader.observe("fixture", generation=1).connectivity == "stale"
+    report["updated"] = now[0] + shift[0]                   # its next report, on the clock that was set
+    assert reader.observe("fixture", generation=1).connectivity == "online"
+    report["updated"] = now[0] + shift[0] + 50              # a time ahead of the clock is no time
+    assert reader.observe("fixture", generation=1).connectivity == "unknown"
+
+
+def test_a_tag_report_from_before_the_clock_was_set_back_does_not_pass_for_a_new_one(monkeypatch, enabled):
+    feed = Feed(monkeypatch, "bambu")
+    feed.conn.model = "X1C"
+    tray = {"id": "0", "tag_uid": "AABBCCDD", "tray_type": "PLA"}
+    feed.send({"ams": {"tray_exist_bits": "1", "ams": [{"id": "0", "tray": [tray]}]}})
+    asked = []
+    monkeypatch.setattr(feed.conn._changed, "wait_for", lambda test, timeout: asked.append(timeout) or test(), raising=False)
+    assert len(feed.manager.readiness_slots("fixture", "")) == 1
+    feed.now, feed.shift = 200.0, -20 * HOURS
+    assert feed.manager.readiness_slots("fixture", "") is None
+    assert asked == [3, 3]
+
+
+@pytest.mark.skipif(not hasattr(elapsed.time, "CLOCK_BOOTTIME"), reason="the boot clock is Linux only")
+def test_ages_run_on_while_the_computer_sleeps():
+    assert abs(elapsed.seconds() - elapsed.time.clock_gettime(elapsed.time.CLOCK_BOOTTIME)) < 5

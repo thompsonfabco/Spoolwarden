@@ -131,7 +131,7 @@ def _kind_of(d: dict, built_in: bool) -> str | None:
 
 def _seen(t, fmt):
     """A reader's last-seen time as the page shows it: the reader store keeps ISO text, which `fmt` (numbers only) would drop.
-    None for a time that cannot be read, lies before 1970 or more than a day ahead."""
+    None for a time that cannot be read, lies before 1970 or is ahead of the Hub's clock."""
     try:
         if isinstance(t, str):
             parsed = reader_tokens.seen_time(t)

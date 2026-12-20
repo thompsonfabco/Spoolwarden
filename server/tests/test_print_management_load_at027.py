@@ -13,7 +13,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from spoolwarden import cli, config, demo
+from spoolwarden import cli, config, demo, elapsed
 from spoolwarden.api import create_app
 from spoolwarden.bridge import registry
 from spoolwarden.bridge.family import Printers
@@ -451,6 +451,7 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
                 **obs_same.__dict__,
                 "revision": obs_off.revision + 1,
                 "reported_at": stale_ts,
+                "reported_mark": elapsed.seconds() - 40,
                 "connectivity": "stale",
             }
         )
@@ -466,6 +467,7 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
                 "revision": obs_off.revision + 2,
                 "sampled_at": fresh_ts,
                 "reported_at": fresh_ts,
+                "reported_mark": elapsed.seconds(),
                 "connectivity": "online",
                 "session": "reconnected-" + "2" * 20,
             }

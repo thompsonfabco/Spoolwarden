@@ -1,11 +1,11 @@
 """Fresh printer evidence for material coverage through the ordinary Hub route."""
 import threading
-import time
 from types import SimpleNamespace
 
 import httpx
 from starlette.testclient import TestClient
 
+from spoolwarden import elapsed
 from spoolwarden.bridge import connection, layout
 from spoolwarden.inventory import readiness_slots
 from fakes.workshop_hub import hub_app  # noqa: F401 -- disposable inventory authority and guarded Hub
@@ -20,7 +20,7 @@ def test_guarded_coverage_checks_actual_ams_tag_report(hub_app, spoolman_url, mo
     raw = {"ams": {"tray_exist_bits": "1", "ams": [{"id": "0", "tray": [tray]}]}}
     label = layout.build(raw, "X1C").units[0].slots[0].label
     conn = SimpleNamespace(state="connected", model="X1C", _changed=threading.Condition())
-    conn.request_pushall = lambda: setattr(conn, "_tag_report", (time.time(), raw))
+    conn.request_pushall = lambda: setattr(conn, "_tag_report", (elapsed.seconds(), raw))
     provider = SimpleNamespace(_conn=lambda pid: conn)
     provider.readiness_slots = lambda pid, url: connection.Manager.readiness_slots(provider, pid, url)
     monkeypatch.setattr(FakeManager, "provider_for", lambda self, family: provider if family == "bambu" else None, raising=False)
@@ -56,11 +56,11 @@ def test_source_rejects_stale_conflicting_and_invisible_identities(monkeypatch):
     monkeypatch.setattr(readiness_slots, "choices", lambda _: {"p": SimpleNamespace(family="klipper")})
     def read():
         return readiness_slots.read(dispatcher, "p", {"spoolman_url": "http://stock"}, [], [{"id": 2}])
-    observed.append({"label": "T0", "spool_id": 2, "observed": time.time() - 45})
+    observed.append({"label": "T0", "spool_id": 2, "observed": elapsed.seconds() - 45})
     assert read() == ({}, "unknown")
-    observed[0]["observed"] = time.time()
+    observed[0]["observed"] = elapsed.seconds()
     assert read() == ({2: "T0"}, "reported")
-    observed.append({"label": "T0", "spool_id": 3, "observed": time.time()})
+    observed.append({"label": "T0", "spool_id": 3, "observed": elapsed.seconds()})
     assert read() == ({}, "reported")
     observed.pop(0)
     assert read() == ({}, "reported")

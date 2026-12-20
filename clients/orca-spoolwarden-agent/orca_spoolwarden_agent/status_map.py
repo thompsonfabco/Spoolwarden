@@ -1,6 +1,8 @@
 """Mapping from Hub `gateway-status.json` snapshots to Orca Slicer's native `print` envelope."""
 from __future__ import annotations
 
+import math
+
 STATE_MAP = {
     "idle": "IDLE",
     "ready": "IDLE",
@@ -27,26 +29,19 @@ STATE_MAP = {
 }  # normalized mapping from Hub gateway state strings to Orca gcode_state values
 
 
-def _as_float(value, default: float = 0.0) -> float:
-    try:
-        return float(value) if value is not None else default
-    except (TypeError, ValueError):
-        return default
-
-
 def _known(value) -> float | None:
-    """A temperature as a number; None when it is not known. Orca leaves a null temperature out of its update."""
+    """A reading as a number; None when it is not known. Orca leaves a null reading out of its update."""
     try:
-        return float(value) if value is not None else None
-    except (TypeError, ValueError):
+        number = float(value) if value is not None and not isinstance(value, bool) else None
+    except (TypeError, ValueError, OverflowError):
         return None
+    return number if number is not None and math.isfinite(number) else None
 
 
-def _as_int(value, default: int = 0) -> int:
-    try:
-        return int(value) if value is not None else default
-    except (TypeError, ValueError):
-        return default
+def _known_int(value) -> int | None:
+    """`_known` as a whole number."""
+    number = _known(value)
+    return int(number) if number is not None else None
 
 
 def _pick(mapping: dict, *keys: str):
@@ -78,13 +73,20 @@ def clear_stale_state(*, reason: str = "disconnected", temps: dict | None = None
     }
 
 
-def _remaining_minutes(snapshot: dict) -> int:
+def _percent(snapshot: dict) -> int | None:
+    """The progress from 0 to 100; None when it is not known."""
+    percent = _known_int(_pick(snapshot, "progress_percent", "mc_percent"))
+    return max(0, min(100, percent)) if percent is not None else None
+
+
+def _remaining_minutes(snapshot: dict) -> int | None:
     """Orca's mc_remaining_time is minutes: the Hub's remaining_seconds / eta_seconds rounded up (RTA-X0147); an
-    mc_remaining_time already in the snapshot is Orca's own minutes."""
-    seconds = _pick(snapshot, "remaining_seconds", "eta_seconds")
+    mc_remaining_time already in the snapshot is Orca's own minutes. None when it is not known."""
+    seconds = _known_int(_pick(snapshot, "remaining_seconds", "eta_seconds"))
     if seconds is not None:
-        return max(0, -(-_as_int(seconds) // 60))
-    return max(0, _as_int(snapshot.get("mc_remaining_time")))
+        return max(0, -(-seconds // 60))
+    minutes = _known_int(snapshot.get("mc_remaining_time"))
+    return max(0, minutes) if minutes is not None else None
 
 
 def map_gateway_status(snapshot: dict) -> dict:
@@ -130,13 +132,13 @@ def map_gateway_status(snapshot: dict) -> dict:
 
     envelope: dict[str, object] = {
         "gcode_state": gcode_state,
-        "mc_percent": max(0, min(100, _as_int(_pick(snapshot, "progress_percent", "mc_percent")))),
+        "mc_percent": _percent(snapshot),
         "mc_remaining_time": _remaining_minutes(snapshot),
-        "nozzle_temper": _as_float(nozzle_val),
+        "nozzle_temper": _known(nozzle_val),
         "nozzle_target_temper": _known(nozzle_target_val),
-        "bed_temper": _as_float(bed_val),
+        "bed_temper": _known(bed_val),
         "bed_target_temper": _known(bed_target_val),
-        "chamber_temper": _as_float(chamber_val),
+        "chamber_temper": _known(chamber_val),
         "subtask_name": str(snapshot.get("job_name") or snapshot.get("subtask_name") or ""),
         "spoolwarden_available": gcode_state != "OFFLINE",
         "spoolwarden_held": held,

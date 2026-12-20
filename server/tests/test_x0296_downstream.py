@@ -20,6 +20,7 @@ finally:
 EP = "00000000-0000-4000-8000-000000000001"  # endpoint id used by the fixtures
 BASE = "/api/production/v1/gateway/endpoints/" + EP  # gateway endpoint URL prefix
 
+from spoolwarden import elapsed
 from spoolwarden.bridge import provider_status, registry
 from spoolwarden.enterprise.store.repos.production_gateway_status import Binding
 from spoolwarden.plugins.print_management import fleet
@@ -30,6 +31,7 @@ from spoolwarden.plugins.print_management.gateway_status import StatusBroker
 def stream(monkeypatch):
     clock = [100.0]
     monkeypatch.setattr(fleet, "time", SimpleNamespace(time=lambda: clock[0]))
+    monkeypatch.setattr(elapsed, "seconds", lambda: clock[0])
     monkeypatch.setattr(service, "require_capability", lambda *a, **kw: {"modules": {"printers": True}})
     record = registry.Printer(serial="fixture", family="bambu", configured=True)
     monkeypatch.setattr(registry, "load", lambda: {"fixture": record})
@@ -113,7 +115,7 @@ def test_supplied_projection(stream, monkeypatch):
                 assert frame["temperatures_c"][name] == reading
                 if reading is None:
                     assert frame["null_reasons"]["temperatures_c."+name] == "not_reported"
-                assert mapped[path][name+"_temper"] == (reading or 0)
+                assert mapped[path][name+"_temper"] == reading
                 if type(target) in (float,int):
                     actual = mapped[path][name+"_target_temper"]
                     if actual != target:

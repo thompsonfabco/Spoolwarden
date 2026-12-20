@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -31,6 +32,8 @@ log = logging.getLogger("spoolwarden.enterprise.store.pool")
 
 MIN_SERVER_VERSION_NUM = 160000
 DEFAULT_SCHEMA_REQUIRES = 4
+OPEN_TIMEOUT = 5.0  # seconds: what the first connections of a store's pools may take together, as connect_timeout
+LONG_OPEN_PAUSE = 60.0  # seconds after an opening that used up OPEN_TIMEOUT in which a pool's first connection has PoolSpec.timeout
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,35 @@ class SelfCheckInfo:
     server_encoding: str
     schema_version: int
     compatible_from: int
+
+
+class _OpenWaits:
+    """How long the pools of one store may wait for their first connection: OPEN_TIMEOUT together, so a slow database
+    can still open. After an opening that used it up, the next ones wait as a request does (PoolSpec.timeout) for
+    LONG_OPEN_PAUSE seconds: every request opens a store that failed again, and a database that is down must not cost
+    each of them the long wait."""
+
+    _lock = threading.Lock()          # guards _ran_out_at
+    _ran_out_at: float | None = None  # monotonic time of the last opening that used up OPEN_TIMEOUT, in this process
+
+    def __init__(self) -> None:
+        with self._lock:
+            at = _OpenWaits._ran_out_at
+        self._left = OPEN_TIMEOUT if at is None or time.monotonic() - at >= LONG_OPEN_PAUSE else None
+
+    def open(self, connector: _PooledConnector, spec: PoolSpec) -> None:
+        """Open one pool and take its waiting time off what is left for the next one."""
+        if self._left is None:
+            connector.open()
+            return
+        try:
+            connector.open(timeout=self._left)
+        except StoreUnavailable:
+            if OPEN_TIMEOUT - self._left + connector.open_wait > spec.timeout:     # longer than a request may wait
+                with self._lock:
+                    _OpenWaits._ran_out_at = time.monotonic()
+            raise
+        self._left = max(0.0, self._left - connector.open_wait)
 
 
 def _import_psycopg() -> tuple[Any, Any]:
@@ -429,6 +461,7 @@ class _PooledConnector:
         self._pool: Any = None
         self._closed = False
         self.self_check_info: SelfCheckInfo | None = None
+        self.open_wait = 0.0  # seconds that the last open() waited for the pool's first connection
         self._checkout = threading.local()
 
     def _check_checkout(self, conn: Any) -> None:
@@ -457,7 +490,10 @@ class _PooledConnector:
             # losing the refusal. Recheck it on this connection in the caller before allowing any use.
             return
 
-    def open(self) -> SelfCheckInfo:
+    def open(self, timeout: float | None = None) -> SelfCheckInfo:
+        """Check a first connection, then open the pool. The pool's own first connection, self-check included, has
+        `timeout` seconds (PoolSpec.timeout when None); requests on the open pool always have PoolSpec.timeout."""
+        self.open_wait = 0.0
         _check_before_connect()
         psycopg, psycopg_pool = _import_psycopg()
         dsn = conninfo.build_conninfo(self._cfg, self._role_key)
@@ -497,8 +533,15 @@ class _PooledConnector:
         )
         try:
             pool.open(wait=False)
-            with pool.connection(timeout=self._spec.timeout) as conn:
-                info = run_self_check(conn, self._cfg, self._role_key)
+            began = time.monotonic()
+            reached = False
+            try:
+                with pool.connection(timeout=self._spec.timeout if timeout is None else timeout) as conn:
+                    self.open_wait, reached = time.monotonic() - began, True
+                    info = run_self_check(conn, self._cfg, self._role_key)
+            finally:
+                if not reached:
+                    self.open_wait = time.monotonic() - began
             self._pool = pool
             self._closed = False
             self.self_check_info = info
@@ -820,12 +863,13 @@ def open_store(
     cfg = config if config is not None else conninfo.require_config(process=process)
     read_role_key, write_role_key = PROCESS_ROLE_MAP[process]
     read_spec, write_spec = POOL_SPECS[process]
+    waits = _OpenWaits()
 
     if read_spec.pooled:
         read_conn: Any = _PooledConnector(
             cfg, read_role_key, read_spec, prepare_threshold=prepare_threshold
         )
-        read_conn.open()
+        waits.open(read_conn, read_spec)
     else:
         read_conn = _OnDemandConnector(
             cfg, read_role_key, read_spec, prepare_threshold=prepare_threshold
@@ -840,7 +884,7 @@ def open_store(
                 cfg, write_role_key, write_spec, prepare_threshold=prepare_threshold
             )
             try:
-                write_conn.open()
+                waits.open(write_conn, write_spec)
             except BaseException:
                 read_conn.close()
                 raise
