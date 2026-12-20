@@ -8,10 +8,11 @@ import time
 import threading
 from contextlib import contextmanager
 
-from . import config, datastore_mode, demo, operational_state, pairing
+from . import config, datastore_mode, demo, elapsed, operational_state, pairing
 
 FRESH_SECONDS = 120  # Maximum age of an actual provider state observation for maintenance admission.
 WATCHER_GRACE = 3.0  # Seconds a running watcher gets to answer a maintenance request before the printers are asked directly.
+CLOCK_STEP = 1.0  # Seconds a receipt's wall time may lie after its age before the Hub's clock counts as set back.
 DIRECT_TIMEOUT = 4.0  # Seconds one direct Moonraker job-state query may take.
 
 _SOURCE = {}  # Actual printer job-state field receipts for this running Hub.
@@ -110,20 +111,29 @@ def command(pid):
 
 
 def observe(pid, family, raw):
-    now = time.time()
+    now, mark = time.time(), elapsed.seconds()
     states = {"standby": "IDLE", "complete": "FINISH", "cancelled": "FAILED", "error": "FAILED",
               "printing": "RUNNING", "paused": "PAUSE"} if family == "klipper" else {
                   state: state for state in ("IDLE", "FINISH", "FAILED", "RUNNING", "PAUSE")}
     with _SOURCE_LOCK:
         if len(_SOURCE) >= 256 and pid not in _SOURCE:
-            oldest = min(_SOURCE, key=lambda key: _SOURCE[key]["observed"])
+            oldest = min(_SOURCE, key=lambda key: _SOURCE[key]["mark"])
             del _SOURCE[oldest]
-        _SOURCE[pid] = {"family": family, "observed": now, "state": states.get(raw) if isinstance(raw, str) else None}
+        _SOURCE[pid] = {"family": family, "observed": now, "mark": mark,
+                        "state": states.get(raw) if isinstance(raw, str) else None}
 
 
 def source(pid):
+    """The last receipt of a printer's job state, {} without one. `observed` is wall time, for other processes. A Hub clock
+    set back since moves it along, so the state never looks younger than it is; one set forward leaves it, so a state from
+    before a command never looks newer than the command."""
     with _SOURCE_LOCK:
-        return dict(_SOURCE.get(pid, {}))
+        row = dict(_SOURCE.get(pid, {}))
+    if row:
+        due = time.time() - (elapsed.seconds() - row.pop("mark"))
+        if row["observed"] - due > CLOCK_STEP:
+            row["observed"] = due
+    return row
 
 
 def request_path():
