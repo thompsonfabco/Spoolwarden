@@ -552,7 +552,7 @@
   "values": [
    ":(?::|(?:[0-9a-f]{1,4}:){4})",
    "\\.(?:local|lan|home|internal|arpa|example)",
-   "(?<![a-z0-9._-])[._-]*[a-z0-9][a-z0-9._-]*?\\.(?:local|local\u0064omain|lan|home|internal|arpa|example)\\b(?::\\d{1,5})?"
+   "(?<![a-z0-9._-])[._-]*[a-z0-9][a-z0-9._-]*\\.(?:local|local\u0064omain|lan|home|internal|arpa|example)\\b(?::\\d{1,5})?"
   ]
  },
  "release.py::<module>": {
@@ -682,7 +682,8 @@
    "(?:none|null|nil|true|false|yes|no|on|off|ok|(?:is |was |not |already |now )*(?:set|unset|given|asked|needed|found|stored|saved|known|changed|unchanged|removed|empty|missing|required|optional|wrong|invalid|incorrect|rejected|refused|accepted|expired|unknown|present|absent|configured|encrypted|hidden|redacted|read|spent)|n/a|-+|\\*+|\\.\\.\\.|\\((?:none|not set|unset|empty)\\)|keep\\s+the\\s+password\\s+safe\\s+to\\s+restore\\s+it|delete\\s+it\\s+once\\s+the\\s+reader\\s+is\\s+flashed|wrong\\s+password,\\s+or\\s+the\\s+file\\s+is\\s+damaged\\.\\s+nothing\\s+was\\s+changed)[.!)]*(?=[ \\t\\r]*(?:\\n|\\Z|[,;]|[)}\\]]|[ \\t][\\w.-]+=))",
    "(?:\\d{4}-\\d\\d-\\d\\dT[\\d:.,]+(?:[+-]\\d\\d:?\\d\\d|Z)? \\S+ [^\\s:\\[]+(?:\\[\\d+\\])?: ?)?",
    "(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\\b|==> |Traceback ",
-   "[\\s\\\"'|>#*]*(?:[A-Za-z0-9+/=]*|(?:Proc-Type|DEK-Info|Version|Comment|Hash): ?[^\\n]*)(?:\\\\[nr])*[\\s\\\"',\\\\]*",
+   "Fix: (?:for more, )?(?:run )?(?:sudo )?(?:spoolwarden|journalctl)(?: -{0,2}[a-z][a-z.-]*)*[ \\t\\r]*",
+   "[\\s\\\"'|>#*]*(?![\\s\\\"'|>#*])(?:[A-Za-z0-9+/=]*|(?:Proc-Type|DEK-Info|Version|Comment|Hash): ?[^\\n]*)(?:\\\\[nr])*[\\s\\\"',\\\\]*",
    "://[^\\s/?#\\\"'<>,;|()]*@",
    "(?<=[,;|\\\"'<>()])[A-Za-z][\\w+.-]*://",
    "&(?:#0*64|#x0*40|commat);|[\\uff20\\ufe6b]",
