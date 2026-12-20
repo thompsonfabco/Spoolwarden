@@ -2,6 +2,7 @@
 as the older release wrote it, so `update --rollback` finds files that are current. The same tests run on the Hub copy and
 the Slicer Sync copy (the Hub's file also holds the test that the shared block of the two is identical)."""
 import json
+import os
 import sys
 from pathlib import Path
 
