@@ -1,7 +1,7 @@
 // Add spools tab: photos + Label Reader, search/hand entry, draft persistence, preview, and submit.
 import { AI, HISTORY, SEALED, SW, act, answer, api, clear, disabled, failed, h, hubBack, hubGroup, isHubGone, needsHub, openHere, refreshStorage, resultLine, whereAndWhy } from "./app-core.js";
 import { buildAddCard } from "./app-add-card.js";
-import { ADD_ADDED, ADD_ADDED_MAX, ADD_DRAFT, ADD_FIND_LIMIT, ADD_LABEL, ADD_MAX_PHOTOS, ADD_NEW, ADD_PAGE, ADD_RATED, ADD_SENT, duplicateProduct, intakeDefaults, newIntakeItem, addHex, addSummary, ageText, cleanDraft, cleanSent, colourFact, drawFoundSummary, invalid, isObj, keyed, keysOf, missing, newSaveId, openPhotoSheet, shrinkPhoto, wire, wrong } from "./app-add-helpers.js";
+import { ADD_ADDED, ADD_ADDED_MAX, ADD_DRAFT, ADD_FIND_LIMIT, ADD_LABEL, ADD_MAX_PHOTOS, ADD_NEW, ADD_PAGE, ADD_RATED, ADD_SENT, duplicateProduct, intakeDefaults, newIntakeItem, addHex, addSummary, ageText, cleanDraft, cleanSent, colourFact, drawFoundSummary, invalid, isObj, keyed, missing, newSaveId, openPhotoSheet, shrinkPhoto, wire, wrong } from "./app-add-helpers.js";
 import { readShare } from "./app-recent-helpers.js";
 
 const draftStore = {
@@ -91,7 +91,7 @@ export function addTab() {
     dropOffered(); if (!pending) return;
     const d = pending; pending = null; slot = ADD_DRAFT; draftBox.replaceChildren(); const mine = items; items = [];
     for (const raw of d.items || []) { if (open?.keys.includes(raw._key)) raw._save = open.id; else if (raw._save !== open?.id) delete raw._save; }
-    for (const raw of d.items || []) items.push(Object.assign(raw, { _id: nextId++, _back: true, _problems: {}, _levels: isObj(raw._levels) ? raw._levels : {}, _fill: isObj(raw._fill) ? raw._fill : {}, _text: isObj(raw._text) ? raw._text : {}, _est: Array.isArray(raw._est) ? raw._est : Array.isArray(raw.estimates) ? raw.estimates : [] }));
+    for (const raw of d.items || []) items.push(Object.assign(raw, { _id: nextId++, _problems: {}, _levels: isObj(raw._levels) ? raw._levels : {}, _fill: isObj(raw._fill) ? raw._fill : {}, _text: isObj(raw._text) ? raw._text : {}, _est: Array.isArray(raw._est) ? raw._est : Array.isArray(raw.estimates) ? raw.estimates : [] }));
     items.push(...mine);
     listBox.replaceChildren(...items.map((it) => (cards.get(it._id) || addCard(it)).el));
     if (d.note && !noteField._control.value.includes(d.note)) noteField._control.value = [d.note, noteField._control.value].filter(Boolean).join("\n");
@@ -121,7 +121,7 @@ export function addTab() {
   function openNew(body) {
     const id = newSaveId();
     for (const it of items) it._save = id;
-    open = { v: 1, id, count: spoolsOf(), keys: items.flatMap(keysOf), body: { save_replay_v1: { ...body, save_id: id, save_sender: offered.save_sender } } };
+    open = { v: 1, id, count: spoolsOf(), keys: items.map((it) => it._key), body: { save_replay_v1: { ...body, save_id: id, save_sender: offered.save_sender } } };
     save(); noStorage(!draftStore.put(JSON.stringify(open), ADD_SENT)); drawOpen();
   }
   function closeOpen(id) {
@@ -169,8 +169,7 @@ export function addTab() {
 
   function changed(it) {
     rev++;
-    // Changed after it was restored, or after another tab sent or added it: no longer the card that the other tab has
-    if (it && (it._back || open?.keys.includes(it._key) || addedKeys().has(it._key))) { it._was = keysOf(it); it._key = newSaveId(); it._back = false; }
+    if (it) it._key = newSaveId();      // a changed card is another card: adding it leaves the card as it was in other drafts
     if (previewed) { if (working !== "add") { previewBox.replaceChildren(); memo = null; } edited = it ? it._id : null; }
     else if (working && it) edited = it._id;
     previewed = false; problemsShown = false; changedAt = Date.now();
@@ -428,7 +427,7 @@ export function addTab() {
         const ids = res.spool_ids || [], made = new Set((res.items || []).filter((r) => r.filament === "new").map((r, i) => r.filament_id ?? "row" + i)).size;      // new products, not rows: rows of one new product share its id
         previewBox.replaceChildren(); addedBox.replaceChildren(mine);
         mine.querySelector(".group__title").textContent = SW.t("add_done_title"); mine.querySelector(".add__sub")?.remove();
-        dropSaved(save?.id, [...(save ? save.keys : []), ...sentItems.flatMap(keysOf)]);
+        dropSaved(save?.id, [...(save ? save.keys : []), ...sentItems.map((it) => it._key)]);
         if (!save || sentItems.length) everything(sentItems);
         if (save) closeOpen(save.id);
         refreshStorage(); SW.toast(SW.t("add_added_toast", { count: ids.length || n }));

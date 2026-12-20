@@ -96,7 +96,31 @@ COURSES = {      # the course, and how many spools it adds
     "changed_in_the_first_tab": (r"""
   const a = await tab(); await a.make('Red'); await kept('Red');
   const b = await tab(); await b.restore(); await a.told(); a.type(a.cards()[0], 'Name', 'Crimson');
-  await a.add(); await b.reload(); need('the second tab does not offer it', !b.offer()); await b.close(); return offered();
+  await a.add(); await b.close(); return offered();
+""", 1, "Red"),
+    "changed_and_added_in_the_second_tab": (r"""
+  const a = await tab(); await a.make('Red'); await kept('Red');
+  const b = await tab(); await b.restore(); await a.reload(); await a.restore(); await kept('Red'); await b.told();
+  b.type(b.cards()[0], 'Name', 'Blue'); await b.add();
+  need('the first tab still has its card', a.names() === 'Red'); await b.close(); await a.close(); return offered();
+""", 1, "Red"),
+    "both_add_the_same_card": (r"""
+  const a = await tab(); await a.make('Red'); await kept('Red');
+  const b = await tab(); await b.restore(); await a.told(); b.type(b.cards()[0], 'Spools', '2');
+  await a.add(); await b.add(); await b.close(); await a.close(); return offered();
+""", 3, ""),
+    "three_tabs_with_two_offers": (r"""
+  const a = await tab(); await a.make('Red'); await kept('Red');
+  const b = await tab(), c = await tab(); need('both offer it', b.offer() && c.offer());
+  await a.add(); await wait('both offers go', () => !b.offer() && !c.offer());
+  for (const t of [a, b, c]) await t.reload(); need('no tab offers it after a reload', ![a, b, c].some((t) => t.offer()));
+  for (const t of [a, b, c]) await t.close(); return offered();
+""", 1, ""),
+    "storage_is_full_when_it_is_added": (r"""
+  const a = await tab(); await a.make('Red'); await kept('Red');
+  const b = await tab(); await b.restore(); await a.told(); await b.close();
+  const room = a.w.Storage.prototype.setItem; a.w.Storage.prototype.setItem = function () { throw new a.w.DOMException('full', 'QuotaExceededError'); };
+  await a.add(); a.w.Storage.prototype.setItem = room; await a.close(); return offered();
 """, 1, ""),
     "the_answer_is_lost_and_the_second_tab_asks_again": (r"""
   const a = await tab(); await a.make('Red'); await kept('Red');

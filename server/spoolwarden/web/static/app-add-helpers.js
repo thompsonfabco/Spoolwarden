@@ -150,8 +150,6 @@ function tidy(it) {
 // The cards of a stored draft, each with a key; a draft of an older page has none, so its place in that draft is the key
 export const keyed = (d) => (isObj(d) && Array.isArray(d.items) ? d.items.filter(isObj) : [])
   .map((it, i) => ({ ...it, _key: typeof it._key === "string" ? it._key : [d.tab, d.started, it._id, i].join(".") }));
-// The keys an added card takes out of the drafts: its own and those it had before it was changed in a second tab
-export const keysOf = (it) => [it._key, ...(Array.isArray(it._was) ? it._was : [])];
 
 export function cleanDraft(d) {
   if (!isObj(d) || d.v !== 1 || !Array.isArray(d.items)) return null;
