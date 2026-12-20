@@ -169,8 +169,8 @@ export function addTab() {
 
   function changed(it) {
     rev++;
-    // Changed after it was restored, or after another tab added it: no longer the card that the other tab has
-    if (it && (it._back || addedKeys().has(it._key))) { it._was = keysOf(it); it._key = newSaveId(); it._back = false; }
+    // Changed after it was restored, or after another tab sent or added it: no longer the card that the other tab has
+    if (it && (it._back || open?.keys.includes(it._key) || addedKeys().has(it._key))) { it._was = keysOf(it); it._key = newSaveId(); it._back = false; }
     if (previewed) { if (working !== "add") { previewBox.replaceChildren(); memo = null; } edited = it ? it._id : null; }
     else if (working && it) edited = it._id;
     previewed = false; problemsShown = false; changedAt = Date.now();

@@ -24,16 +24,19 @@ const stored = () => [DRAFT, DRAFT + '-new'].flatMap((k) => (JSON.parse(localSto
 const tabOf = (w) => {
   const all = (s) => [...w.document.querySelectorAll(s)], one = (s) => w.document.querySelector(s), says = (s) => (one(s) ? one(s).textContent.replace(/\s+/g, ' ') : '');
   const button = (label) => all('.add button').find((b) => b.textContent.trim() === label);
-  const type = (card, label, v) => { const el = [...card.querySelectorAll('.field')].find((f) => f.querySelector('.field__label').firstChild.textContent.trim() === label).querySelector('input');
+  const field = (root, label) => [...root.querySelectorAll('.field')].find((f) => f.querySelector('.field__label')?.firstChild.textContent.trim() === label).querySelector('input, textarea');
+  const type = (card, label, v) => { const el = field(card, label);
     el.value = v; for (const name of ['input', 'change']) el.dispatchEvent(new w.Event(name, { bubbles: true })); };
   const bar = (label) => wait(() => 'the bar should say ' + label + ', it says ' + says('.add__bar'), () => { const b = one('.add__bar-btn'); return b.textContent.trim().startsWith(label) && b.getAttribute('aria-disabled') !== 'true' && b.getAttribute('aria-busy') !== 'true' && b; });
-  const me = { w, says, bar, type, cards: () => all('.add__card'), offer: () => !!button('Restore them'),
+  const me = { w, says, bar, type, cards: () => all('.add__card'), names: () => me.cards().map((c) => field(c, 'Name').value).sort().join(), offer: () => !!button('Restore them'),
     ready: () => wait('the page is drawn', () => w.document.readyState === 'complete' && one('.add__bar-text') && !one('[aria-busy="true"]:not(button)')),
     make: async (name) => { button('New filament').click(); const card = me.cards().pop(); type(card, 'Brand', 'Elegoo'); type(card, 'Name', name); type(card, 'Material', 'PLA'); type(card, 'Empty spool weight', '160'); },
     restore: async () => { button('Restore them').click(); await wait('the restored card', () => me.cards().length); },
     preview: async () => { (await bar('Preview')).click(); await wait('the preview', () => one('.add__result-row')); await bar('Add'); },
     send: async () => { (await bar('Add')).click(); },
     add: async () => { await me.preview(); await me.send(); await me.done(); },
+    lose: () => { const real = w.fetch.bind(w); w.fetch = async (u, i) => { const r = await real(u, i); return String(u).includes('/api/add') ? new w.Response('{"error":"Lost reply"}', { status: 500, headers: { 'Content-Type': 'application/json' } }) : r; }; return () => { w.fetch = real; }; },
+    again: async () => { (await bar('Try again')).click(); },
     done: () => wait('the spools are added', () => /Added \d+ spool/.test(says('.add__added'))),
     told: () => wait('it says the other tab keeps the draft', () => one('.add__other')),
     reload: async () => { w.__old = true; w.location.reload(); await wait('the page loads again', () => !w.__old && w.document.readyState === 'complete' && w.document.querySelector('.add__bar-text')); await me.ready(); },
@@ -98,10 +101,8 @@ COURSES = {      # the course, and how many spools it adds
     "the_answer_is_lost_and_the_second_tab_asks_again": (r"""
   const a = await tab(); await a.make('Red'); await kept('Red');
   const b = await tab(); await b.restore(); await b.make('Blue'); await kept('Blue,Red'); await a.told();
-  await a.preview(); const real = a.w.fetch.bind(a.w);
-  a.w.fetch = async (u, i) => { const r = await real(u, i); return String(u).includes('/api/add') ? new a.w.Response('{"error":"Lost reply"}', { status: 500, headers: { 'Content-Type': 'application/json' } }) : r; };
-  await a.send(); await a.bar('Try again'); await a.close();
-  (await b.bar('Try again')).click(); await b.done();
+  await a.preview(); a.lose(); await a.send(); await a.bar('Try again'); await a.close();
+  await b.again(); await b.done();
   need('the card that was not sent stays', b.cards().length === 1); await kept('Blue'); await b.close(); return offered();
 """, 1, "Blue"),
     "a_draft_of_an_older_page": (r"""
@@ -110,6 +111,22 @@ COURSES = {      # the course, and how many spools it adds
   const a = await tab(), b = await tab(); await a.restore(); await a.add();
   await wait('the open offer goes', () => !b.offer()); await b.close(); return offered();
 """, 2, ""),
+    "changed_after_the_first_tab_sent_it": (r"""
+  const b = await tab(); await b.make('Red'); await kept('Red');
+  const a = await tab(); await a.restore(); await b.told();
+  await a.preview(); a.lose(); await a.send(); await a.bar('Try again');
+  await b.bar('Try again'); b.type(b.cards()[0], 'Name', 'Blue'); await b.again(); await b.done();
+  need('the changed card stays on the screen', b.names() === 'Blue');
+  await b.add(); await b.close(); await a.close(); return offered();
+""", 2, ""),
+    "typed_while_the_answer_is_lost": (r"""
+  const b = await tab(); await b.make('Red'); await kept('Red');
+  const a = await tab(); await a.restore(); await b.told();
+  await a.preview(); a.lose(); await a.send(); await a.bar('Try again');
+  await b.bar('Try again'); await b.make('Green'); b.type(b.cards()[0], 'Name', 'Blue'); await b.again(); await b.done();
+  need('both typed cards stay on the screen', b.names() === 'Blue,Green');
+  await b.close(); await a.close(); return offered();
+""", 1, ""),
     "the_second_tab_adds_only_its_own": (r"""
   const a = await tab(); await a.make('Red'); await kept('Red');
   const b = await tab(); await b.make('Blue'); await kept('Blue,Red'); await b.add(); await kept('Red');
