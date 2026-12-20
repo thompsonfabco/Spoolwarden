@@ -199,9 +199,10 @@ def _missing_optional_roles(store: Any, db_cfg: dict[str, Any]) -> list[str]:
     role script of this version yet. A local database gets its roles from apply."""
     from .. import conninfo
 
-    if db_cfg["mode"] != "remote" or datastore_mode.read_mode().mode != datastore_mode.LEGACY_SPLIT:
+    if db_cfg.get("mode") != "remote" or datastore_mode.read_mode().mode != datastore_mode.LEGACY_SPLIT:
         return []
-    names = [str(db_cfg["roles"].get(key) or conninfo.DEFAULT_ROLES[key]) for key in conninfo.OPTIONAL_ROLE_KEYS]
+    configured = db_cfg.get("roles") or {}
+    names = [str(configured.get(key) or conninfo.DEFAULT_ROLES[key]) for key in conninfo.OPTIONAL_ROLE_KEYS]
     try:
         ctx_cm = store.read.helper() if _default_process() == "helper" else store.read.task("status")
         with ctx_cm as tx:
