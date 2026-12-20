@@ -205,6 +205,16 @@ class SpoolViewModel(
         return true
     }
 
+    /**
+     * A write was confirmed: the Hub's answer is newer than a screen read that failed before, so that error and its Try
+     * again go. An error of another action stays.
+     */
+    private fun dropReadError() {
+        if (!failedScreenRead) return
+        failedScreenRead = false
+        _state.update { it.copy(failure = null, retry = null) }
+    }
+
     /** Try again: repeats what failed. */
     fun retry() {
         when (val r = _state.value.retry) {
@@ -333,6 +343,7 @@ class SpoolViewModel(
             }
             clearWeightKeys()
             endOlderRead()
+            dropReadError()
             _state.update {
                 it.copy(
                     spool = shown(updated), weight = null, loadedAt = now(), result = SpoolResult.WeightUpdated(updated.remaining),
@@ -442,6 +453,7 @@ class SpoolViewModel(
         ) {
             val updated = backend.update(id, null, location, empty = false, dryRun = false).toSpoolSummary()
             val ended = endOlderRead()
+            dropReadError()
             _state.update {
                 it.copy(
                     spool = shown(updated), move = null, loadedAt = now(), result = SpoolResult.Moved(location),
@@ -479,6 +491,7 @@ class SpoolViewModel(
             val raw = backend.returnSpool(id)
             val updated = raw.toSpoolSummary()
             endOlderRead()
+            dropReadError()
             val event = undoFlow.find(UndoOffer(listOf("spool:$id"), setOf(CheckedOutRules.RETURNED_KIND)))
             _state.update {
                 it.copy(
@@ -531,6 +544,7 @@ class SpoolViewModel(
         run(onFailure = { f -> _state.update { it.copy(home = it.home?.copy(savingTo = null, failure = f, lastTry = location)) } }) {
             val updated = backend.setHome(id, location).toSpoolSummary()
             endOlderRead()
+            dropReadError()
             _state.update {
                 it.copy(
                     spool = shown(updated), home = null, loadedAt = now(), failure = it.failure.afterSuccess(),
@@ -566,6 +580,7 @@ class SpoolViewModel(
         }) {
             val updated = backend.update(id, null, null, empty = true, dryRun = false).toSpoolSummary()
             endOlderRead()
+            dropReadError()
             _state.update {
                 it.copy(
                     spool = shown(updated), emptying = false, confirmEmpty = false, loadedAt = now(),

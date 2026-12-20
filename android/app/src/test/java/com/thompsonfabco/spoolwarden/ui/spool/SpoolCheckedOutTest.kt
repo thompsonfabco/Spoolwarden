@@ -204,6 +204,86 @@ class SpoolCheckedOutTest {
         assertNull(vm.state.value.retry)
     }
 
+    /** Each write of the screen that shows the Hub's new answer, by its name. */
+    private val writes = mapOf<String, SpoolViewModel.() -> Unit>(
+        "move" to { openMove(); move("Shelf C") },
+        "undo move" to { undoMove("Shelf C") },
+        "return" to { returnToHome() },
+        "home" to { openHome(); setHome("Dry box 1") },
+        "empty" to { askMarkEmpty(); confirmEmpty() },
+    )
+
+    @Test fun aConfirmedWriteRemovesTheErrorOfAReadThatFailedBefore() = runTest(dispatcher) {
+        val left = mutableListOf<String>()      // the writes that kept the old error or its Try again
+        for ((name, write) in writes) {
+            base.failure = "spool" to ApiError(503, "earlier", "Earlier error")
+            val vm = vm()
+            vm.refresh()
+            advanceUntilIdle()
+            assertEquals(name, Retry.Refresh, vm.state.value.retry)
+            vm.write()
+            advanceUntilIdle()
+            assertFalse(name, vm.state.value.writing)
+            if (vm.state.value.failure != null || vm.state.value.retry != null) left += name
+        }
+        assertEquals(emptyList<String>(), left)
+    }
+
+    @Test fun aConfirmedWriteRemovesTheErrorOfAReadThatFailedMeanwhile() = runTest(dispatcher) {
+        val left = mutableListOf<String>()      // the writes that kept the old error or its Try again
+        for ((name, write) in writes) {
+            val read = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            val held = object : SpoolBackend by backend {
+                override suspend fun spool(id: Int): JsonObject {
+                    read.await()
+                    throw ApiError(503, "earlier", "Earlier error")
+                }
+                override suspend fun update(spoolId: Int, gross: Double?, location: String?, empty: Boolean, dryRun: Boolean): JsonObject {
+                    answer.await()
+                    return base.update(spoolId, gross, location, empty, dryRun)
+                }
+                override suspend fun returnSpool(spoolId: Int): JsonObject {
+                    answer.await()
+                    return backend.returnSpool(spoolId)
+                }
+                override suspend fun setHome(spoolId: Int, home: String): JsonObject {
+                    answer.await()
+                    return backend.setHome(spoolId, home)
+                }
+            }
+            val vm = SpoolViewModel(214, held, out)
+            vm.refresh()
+            vm.write()
+            advanceUntilIdle()
+            read.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(name, HubFailure.Message("Earlier error"), vm.state.value.failure)
+            answer.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(name, vm.state.value.writing)
+            if (vm.state.value.failure != null || vm.state.value.retry != null) left += name
+        }
+        assertEquals(emptyList<String>(), left)
+    }
+
+    @Test fun aConfirmedWriteKeepsTheErrorOfAnotherAction() = runTest(dispatcher) {
+        for (name in listOf("move", "home")) {
+            base.failure = "spool" to ApiError(503, "earlier", "Earlier error")
+            val vm = vm()
+            vm.refresh()
+            advanceUntilIdle()
+            base.failure = "update" to ApiError(400, "refused", "Move rejected")
+            vm.undoMove("Shelf B")
+            advanceUntilIdle()
+            writes.getValue(name)(vm)
+            advanceUntilIdle()
+            assertFalse(name, vm.state.value.writing)
+            assertEquals(name, HubFailure.Message("Move rejected"), vm.state.value.failure)
+            assertEquals(name, Retry.UndoMove("Shelf B"), vm.state.value.retry)
+        }
+    }
+
     @Test fun aSpoolThatIsNotCheckedOutHasNoReturn() = runTest(dispatcher) {
         val vm = SpoolViewModel(214, backend, withFields(spoolJson(214), out = false, home = null).toSpoolSummary())
         advanceUntilIdle()

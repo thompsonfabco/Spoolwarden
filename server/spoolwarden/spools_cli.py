@@ -625,7 +625,7 @@ def cmd_devices_show(page, ident: str) -> int:
     pairs = [("Kind", kind_word(d.get("kind")) or "unknown"), ("Version", version_cell(d))]
     if d.get("paired"):
         pairs.append(("Paired", d["paired"]))
-    pairs.append(("Last seen", d.get("last_seen") or "never"))
+    pairs.append(("Last seen", d.get("last_seen") or ("unknown" if d.get("last_seen_unknown") else "never")))
     if d.get("reachable") is not None:
         pairs.append(("Connection", "answering" if d["reachable"] else "not answering"))
     out = [d.get("name") or ident] + _kv(pairs)

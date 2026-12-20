@@ -404,26 +404,29 @@ class FieldsViewModel(private val backend: InventoryBackend) : ViewModel() {
         if (i < 0 || j !in list.indices) return
         val moved = list.toMutableList().also { it.add(j, it.removeAt(i)) }
         val steps = moved.mapIndexedNotNull { n, f -> if (f.order != n + 1) f.key to n + 1 else null }
-        if (steps.isNotEmpty()) write(entity) { fieldNote(renumber(steps)) }
+        if (steps.isNotEmpty()) write(entity) { renumber(steps) }
     }
 
     /**
      * Sends the new numbers of [steps], each alone. A Hub older than this rule refuses a number without a name (400
-     * `bad_field`) before anything is stored: it gets the name the list, read again, gives.
+     * `bad_field`) before anything is stored: it gets the name the list, read again, gives. When the list cannot be read
+     * after a step that is not the last, the order the Hub now holds is not known: the move is not "saved".
      */
-    private suspend fun FieldWrite.renumber(steps: List<Pair<String, Int>>): InventoryResult {
+    private suspend fun FieldWrite.renumber(steps: List<Pair<String, Int>>): InventoryNote {
         var names = false // the Hub wants the name with the number
-        for ((key, order) in steps) {
+        for ((step, change) in steps.withIndex()) {
+            val (key, order) = change
             var result = send(key, FieldChange(name = if (names) nameOf(key) else null, order = order))
             if (!names && confirmed == 0 && result is InventoryResult.Refused && result.code == "bad_field") {
                 read()
-                val name = nameOf(key) ?: return result // the field is gone
+                val name = nameOf(key) ?: return fieldNote(result) // the field is gone
                 names = true
                 result = send(key, FieldChange(name, order))
             }
-            if (result != InventoryResult.Done) return result
+            if (result == InventoryResult.SavedRefreshFailed && step < steps.lastIndex) return FIELD_UNCERTAIN
+            if (result != InventoryResult.Done) return fieldNote(result)
         }
-        return InventoryResult.Done
+        return fieldNote(InventoryResult.Done)
     }
 
     private fun FieldWrite.nameOf(key: String): String? = list?.firstOrNull { it.key == key }?.name

@@ -34,6 +34,14 @@ def _as_float(value, default: float = 0.0) -> float:
         return default
 
 
+def _known(value) -> float | None:
+    """A temperature as a number; None when it is not known. Orca leaves a null temperature out of its update."""
+    try:
+        return float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _as_int(value, default: int = 0) -> int:
     try:
         return int(value) if value is not None else default
@@ -49,18 +57,20 @@ def _pick(mapping: dict, *keys: str):
     return None
 
 
-def clear_stale_state(*, reason: str = "disconnected") -> dict:
-    """Return a clean disconnected `print` envelope with zeroed progress and temperatures."""
+def clear_stale_state(*, reason: str = "disconnected", temps: dict | None = None) -> dict:
+    """Return a clean disconnected `print` envelope with zeroed progress. Each temperature is None, not known, unless
+    `temps` (the frame's own `temperatures_c`) has it: a 0 would say that a heater is cold or off."""
+    temps = temps or {}
     return {
         "print": {
             "gcode_state": "OFFLINE",
             "mc_percent": 0,
             "mc_remaining_time": 0,
-            "nozzle_temper": 0.0,
-            "nozzle_target_temper": 0.0,
-            "bed_temper": 0.0,
-            "bed_target_temper": 0.0,
-            "chamber_temper": 0.0,
+            "nozzle_temper": _known(temps.get("nozzle")),
+            "nozzle_target_temper": _known(temps.get("nozzle_target")),
+            "bed_temper": _known(temps.get("bed")),
+            "bed_target_temper": _known(temps.get("bed_target")),
+            "chamber_temper": _known(temps.get("chamber")),
             "subtask_name": "",
             "spoolwarden_available": False,
             "spoolwarden_reason": reason,
@@ -81,12 +91,15 @@ def map_gateway_status(snapshot: dict) -> dict:
     """Translate a Hub `gateway-status.json` snapshot into Orca's native `print` JSON envelope."""
     if not isinstance(snapshot, dict):
         return clear_stale_state(reason="invalid_snapshot")
-    if snapshot.get("stale") is True or snapshot.get("available") is False:
-        return clear_stale_state(reason=str(snapshot.get("reason") or "stale"))
-
+    temps = snapshot.get("temperatures_c") if isinstance(snapshot.get("temperatures_c"), dict) else {}
     conn_state = str(snapshot.get("connection_state") or "").strip().lower()
+    # Only the job state of a stale frame is old: the Hub still gives the temperatures it knows to be current.
+    current = temps if snapshot.get("available") is not False and conn_state not in ("offline", "disconnected") else None
+    if snapshot.get("stale") is True or snapshot.get("available") is False:
+        return clear_stale_state(reason=str(snapshot.get("reason") or "stale"), temps=current)
+
     if conn_state in ("offline", "stale", "disconnected"):
-        return clear_stale_state(reason=str(snapshot.get("reason") or conn_state))
+        return clear_stale_state(reason=str(snapshot.get("reason") or conn_state), temps=current)
 
     raw_state = str(
         snapshot.get("gcode_state")
@@ -99,7 +112,6 @@ def map_gateway_status(snapshot: dict) -> dict:
         snapshot.get("approval_held")
     )
 
-    temps = snapshot.get("temperatures_c") if isinstance(snapshot.get("temperatures_c"), dict) else {}
     nozzle_val = _pick(snapshot, "nozzle_temp", "nozzle_temper")
     if nozzle_val is None:
         nozzle_val = temps.get("nozzle")
@@ -121,9 +133,9 @@ def map_gateway_status(snapshot: dict) -> dict:
         "mc_percent": max(0, min(100, _as_int(_pick(snapshot, "progress_percent", "mc_percent")))),
         "mc_remaining_time": _remaining_minutes(snapshot),
         "nozzle_temper": _as_float(nozzle_val),
-        "nozzle_target_temper": _as_float(nozzle_target_val),
+        "nozzle_target_temper": _known(nozzle_target_val),
         "bed_temper": _as_float(bed_val),
-        "bed_target_temper": _as_float(bed_target_val),
+        "bed_target_temper": _known(bed_target_val),
         "chamber_temper": _as_float(chamber_val),
         "subtask_name": str(snapshot.get("job_name") or snapshot.get("subtask_name") or ""),
         "spoolwarden_available": gcode_state != "OFFLINE",

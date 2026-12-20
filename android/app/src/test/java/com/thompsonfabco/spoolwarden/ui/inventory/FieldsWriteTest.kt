@@ -131,6 +131,48 @@ class FieldsWriteTest {
         assertEquals(listOf("b=Field b@1", "a=Field a@2"), vm.rows())
     }
 
+    /** A Hub that confirms a write with the one field, as JSON, so the app has to read the list itself. */
+    private fun FieldsHub.answerWithTheField() {
+        onWrite = { key, apply -> apply().let { 200 to stored.getValue("spool").getValue(key).toString() } }
+    }
+
+    @Test fun aHalfSentMoveIsNotSaidToBeSaved() {
+        val hub = hubWith("a", "b")
+        val vm = open(hub)
+        hub.answerWithTheField()
+        hub.onRead = { throw IOException("offline") }
+        val ui = vm.finish { move("spool", "a", 1) }
+        assertEquals(uncertain, ui.note)
+        assertTrue("no other change before the list is read", ui.locked)
+        assertEquals(listOf("POST spool/b {\"order\":1}"), hub.log.filter { it.startsWith("POST") })
+        hub.onRead = { null }
+        vm.readAll()
+        assertEquals(listOf("a=Field a@1", "b=Field b@1"), vm.rows())
+        assertFalse(vm.state.value.locked)
+    }
+
+    @Test fun aHalfSentMoveShowsTheStoredOrderWhenTheNextReadWorks() {
+        val hub = hubWith("a", "b")
+        val vm = open(hub)
+        hub.answerWithTheField()
+        var reads = 0
+        hub.onRead = { if (++reads == 1) throw IOException("offline") else null }
+        val ui = vm.finish { move("spool", "a", 1) }
+        assertEquals(uncertain, ui.note)
+        assertFalse(ui.locked)
+        assertEquals(listOf("POST spool/b {\"order\":1}", "GET spool", "GET spool"), hub.log)
+        assertEquals(listOf("a=Field a@1", "b=Field b@1"), vm.rows())
+    }
+
+    @Test fun aMoveWhoseEveryStepIsConfirmedStaysSavedWhenTheListCannotBeRead() {
+        val hub = hubWith("a", "b")
+        val vm = open(hub)
+        hub.answerWithTheField()
+        hub.onRead = { if (hub.log.count { it.startsWith("POST") } == 2) throw IOException("offline") else null }
+        assertEquals(InventoryNote.SavedRefreshFailed, vm.finish { move("spool", "a", 1) }.note)
+        assertEquals(listOf("b=Field b@1", "a=Field a@2"), hub.rows())
+    }
+
     @Test fun anOlderHubGetsTheNameItJustGave() {
         val hub = hubWith("a", "b", old = true)
         val vm = open(hub)

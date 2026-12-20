@@ -2,7 +2,7 @@
 
     GET  devices                    {devices: [{id, name, kind, version?, newest?, out_of_date, advice?, paired?, last_seen?,
                                     reachable?, built_in, page}], read}: the pairings and the Tag Reader tokens (kind "reader",
-                                    with last_seen_unknown: a stored time that cannot be read); `read` is [process,
+                                    with last_seen_unknown: a stored time that cannot be read or lies ahead); `read` is [process,
                                     count] of the read behind the readers, higher is newer, also in a reader's detail
     GET  device/{id}                {device, status?, settings?, settings_dropped?, own_page?, photo}: a station's status and
                                     settings come from the station as checked data
@@ -31,7 +31,7 @@ import urllib.parse
 import anyio
 from starlette.responses import Response
 
-from .. import __version__, config, demo, iso_time, pairing, reader_config, reader_tokens, station_client
+from .. import __version__, config, demo, pairing, reader_config, reader_tokens, station_client
 from ..station import panel_setup
 
 KINDS = ("phone", "pc", "station", "web", "reader", "home-assistant", "builtin")
@@ -131,10 +131,10 @@ def _kind_of(d: dict, built_in: bool) -> str | None:
 
 def _seen(t, fmt):
     """A reader's last-seen time as the page shows it: the reader store keeps ISO text, which `fmt` (numbers only) would drop.
-    None for a time that cannot be read or lies before 1970."""
+    None for a time that cannot be read, lies before 1970 or more than a day ahead."""
     try:
         if isinstance(t, str):
-            parsed = iso_time.parse_utc(t)
+            parsed = reader_tokens.seen_time(t)
             t = parsed.timestamp() if parsed else None
         return fmt(t) if t is not None and t > 0 else None
     except (ArithmeticError, OSError, TypeError, ValueError):      # damaged: out of a clock's range, or no time at all

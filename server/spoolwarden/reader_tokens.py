@@ -237,6 +237,7 @@ class TokenStore:
 
 SEEN_FILE = "reader-seen"
 SEEN_EVERY = 60.0            # seconds: a reader is recorded at most this often (at once when its build changes)
+SEEN_AHEAD = 86400.0         # seconds: a reader's time further ahead of the Hub's clock than this is no time
 BUILD = re.compile(r"[0-9]{1,12}")
 
 
@@ -263,6 +264,13 @@ def parse_time(text) -> datetime.datetime | None:
     """An ISO 8601 time with an offset (UTC when it has none) as an aware datetime, else None."""
     from . import iso_time
     return iso_time.parse_utc(text)
+
+
+def seen_time(text, now: float | None = None) -> datetime.datetime | None:
+    """`parse_time` of a reader's last call; None also for a time more than SEEN_AHEAD ahead of the Hub's clock. Such a
+    stored time was written while that clock was wrong, and would otherwise win over every later report."""
+    at = parse_time(text)
+    return at if at is not None and at.timestamp() <= (now if now is not None else time.time()) + SEEN_AHEAD else None
 
 
 class SeenBuffer:
@@ -384,16 +392,16 @@ class SeenStore:
         lines.append("</reader-seen>")
         return ("\n".join(lines) + "\n").encode("utf-8")
 
-    def merge(self, updates: dict[str, dict], known: set[str] | None = None) -> None:
+    def merge(self, updates: dict[str, dict], known: set[str] | None = None, now: float | None = None) -> None:
         """Keep the newest `last_seen` per id (and its build; an update with no build keeps the one known). Ids not in
-        `known` (revoked tokens) are dropped. OSError when the file cannot be written."""
+        `known` (revoked tokens) are dropped. A stored time that `seen_time` does not take loses to any update. OSError when the file cannot be written."""
         self._guard()
         with _seen_lock(self.path):
             rows = self.read()
             for tid, u in updates.items():
                 old = rows.get(tid)
                 new_t = parse_time(u["last_seen"])
-                old_t = parse_time(old["last_seen"]) if old else None
+                old_t = seen_time(old["last_seen"], now) if old else None
                 if old is None or old_t is None or new_t >= old_t:
                     rows[tid] = {"build": u["build"] if u["build"] is not None else (old or {}).get("build"),
                                  "last_seen": u["last_seen"]}
@@ -420,13 +428,12 @@ def record_seen(readers, store: "TokenStore | None" = None, seen: "SeenStore | N
     kept then. Ids are checked against the token list, so a revoked reader is ignored."""
     if not isinstance(readers, list) or len(readers) > MAX_TOKENS:
         raise SeenError(f"readers must be a list of at most {MAX_TOKENS} entries")
-    horizon = (now if now is not None else time.time()) + 86400
     updates, ignored = {}, []
     for r in readers:
         if not isinstance(r, dict) or not isinstance(r.get("id"), str) or not TOKEN_ID.fullmatch(r["id"]):
             raise SeenError("each reader needs an id like r1")
-        at = parse_time(r.get("seen_at"))
-        if at is None or at.timestamp() > horizon:
+        at = seen_time(r.get("seen_at"), now)
+        if at is None:
             raise SeenError(f"{r['id']}: seen_at must be a time with an offset, not in the future")
         build = parse_build(r["build"]) if r.get("build") is not None else None
         if r.get("build") is not None and build is None:
@@ -441,7 +448,7 @@ def record_seen(readers, store: "TokenStore | None" = None, seen: "SeenStore | N
             ignored.append(tid)
             del updates[tid]
     if updates:
-        (seen or SeenStore()).merge(updates, known=ids)
+        (seen or SeenStore()).merge(updates, known=ids, now=now)
     return {"ok": True, **({"ignored": ignored} if ignored else {})}
 
 

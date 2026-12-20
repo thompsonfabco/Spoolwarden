@@ -8,6 +8,8 @@ import { renderAnalyticsView, renderMaintenanceView } from "./setup_production_a
 const SW = globalThis.SW; // The Hub's active theme, language and accessible status components.
 const STATUS_POLL_MS = 10000; // How often a mounted production page reads the drain status again.
 const PAGE = 25; // Requests bound both the printer list and each printer's observed-run timeline.
+let unread = false; // True while the newest status read failed
+let parts = {}; // Which parts the last readable status offered; it says nothing about the drain
 const STATES = ["online", "offline", "stale", "unsupported", "unknown"]; // Filter values accepted by the fleet API.
 
 function hasProdPerm(action) {
@@ -74,7 +76,21 @@ function subnav(active, st) {
     }, label)));
 }
 
+// Which parts of print management a status offers, without its drain state.
+function partsOf(st) {
+  return Object.fromEntries(Object.entries(st || {}).filter(([key]) => key === "capabilities" || key.endsWith("_enabled")));
+}
+
+// After a failed read: the pages drawn next keep their tabs and say that the status is unknown, never an old drain state.
+function keepOutage() {
+  if (!S) return;
+  const status = { ...parts, unreadable: true };
+  S.production = { ...(S.production || {}), status };
+  if (S.print_management) S.print_management = { ...S.print_management, status };
+}
+
 function renderDrainBanner(st) {
+  if (st?.unreadable) return renderStatusUnavailable();
   if (!st || (!st.draining && !st.recovery_hold)) return null;
   const counts = SW.t("prod_drain_counts", {
     pending: st.pending_commands ?? st.pending_count ?? 0,
@@ -151,6 +167,7 @@ export function productionTab() {
     if (banner) drainSlot.replaceChildren(banner);
     else drainSlot.replaceChildren();
   }
+  if (unread) keepOutage(); // a new state of the Hub page has dropped it
   const cachedStatus = S?.print_management?.status || S?.production?.status;
   paintSubnav(cachedStatus);
   if (cachedStatus) paintDrain(cachedStatus);
@@ -166,12 +183,14 @@ export function productionTab() {
   }
   // One reading as soon as the tab is visible again; the listener ends with the page.
   function onVisible() {
-    if (!drainSlot.isConnected) { document.removeEventListener("visibilitychange", onVisible); return; }
+    if (!drainSlot.isConnected) { leave(); return; }
     if (!waits()) { clearTimeout(pollTimer); readStatus(); }
   }
-  function forget() { // An unreadable status must not leave an old answer to be drawn by the next page
-    if (S?.production) S.production = { ...S.production, status: null };
-    if (S?.print_management) S.print_management = { ...S.print_management, status: null };
+  const taken = new MutationObserver(() => { if (!root.isConnected) leave(); }); // Sees the shell take this page out
+  function leave() {
+    taken.disconnect();
+    clearTimeout(pollTimer);
+    document.removeEventListener("visibilitychange", onVisible);
   }
   // Reads the status again while this panel is mounted; a failed read says so instead of dropping the guidance.
   function readStatus() {
@@ -179,6 +198,8 @@ export function productionTab() {
     reading = true;
     later(api("production/status").then(st => {
       if (!drainSlot.isConnected) return;
+      unread = false;
+      parts = partsOf(st);
       const seen = JSON.stringify(st);
       if (seen !== lastStatus) {
         lastStatus = seen;
@@ -189,7 +210,8 @@ export function productionTab() {
         root.dispatchEvent(new CustomEvent("prod-status-updated", { detail: st }));
       }
     }).catch(() => {
-      forget();
+      unread = true;
+      keepOutage();
       if (!drainSlot.isConnected) return;
       lastStatus = null;
       drainSlot.replaceChildren(renderStatusUnavailable());
@@ -200,6 +222,11 @@ export function productionTab() {
   }
   if (productionVisible()) {
     document.addEventListener("visibilitychange", onVisible);
+    // The shell puts the page in right after this call and replaces it on navigation and refresh.
+    queueMicrotask(() => {
+      if (root.isConnected) taken.observe(root.parentNode, { childList: true });
+      else leave();
+    });
     readStatus();
   }
   if (view === "fleet" && !fleetVisible()) {

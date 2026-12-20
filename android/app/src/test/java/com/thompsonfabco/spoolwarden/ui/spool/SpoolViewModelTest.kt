@@ -526,6 +526,33 @@ class SpoolViewModelTest {
         }
     }
 
+    @Test fun aSavedWeightClearsOnlyTheEarlierReadFailure() = runTest(dispatcher) {
+        for (otherAction in listOf(false, true)) {
+            val vm = vm()
+            backend.failure = "spool" to ApiError(503, "earlier", "Earlier error")
+            vm.refresh()
+            advanceUntilIdle()
+            assertEquals(Retry.Refresh, vm.state.value.retry)
+            if (otherAction) {
+                backend.failure = "update" to ApiError(400, "refused", "Move rejected")
+                vm.undoMove("Shelf B")
+                advanceUntilIdle()
+            }
+            backend.failure = null
+            vm.openWeight()
+            vm.setWeight("622")
+            advanceUntilIdle()
+            assertTrue(vm.state.value.weight!!.canSave)
+            vm.saveWeight()
+            advanceUntilIdle()
+            val state = vm.state.value
+            assertNull(state.weight)
+            assertTrue(state.result is SpoolResult.WeightUpdated)
+            assertEquals(if (otherAction) HubFailure.Message("Move rejected") else null, state.failure)
+            assertEquals(if (otherAction) Retry.UndoMove("Shelf B") else null, state.retry)
+        }
+    }
+
     @Test fun aFailedReadOrPreviewRequiresAnotherReadBeforeSave() = runTest(dispatcher) {
         val vm = vm()
         uncertain(vm)

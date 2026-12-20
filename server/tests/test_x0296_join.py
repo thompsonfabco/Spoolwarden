@@ -126,7 +126,9 @@ def test_joined(monkeypatch, enabled):
                     reason = "stale" if now==116 else "not_reported"
                     assert get["null_reasons"].get("temperatures_c."+key) == (reason if expected is None else None)
                     for out in mapped:
-                        assert out[key+"_temper"] == (0 if now==116 else expected or 0)  # the agent clears a stale frame
+                        # the agent passes on what the frame knows, stale or not; a live frame's unknown reading is 0
+                        unknown = None if now==116 or "target" in key else 0
+                        assert out[key+"_temper"] == (unknown if expected is None else expected)
                 previous = get
         finally:
             if stream:

@@ -416,6 +416,43 @@ def test_at045_at063_status_mapping_and_stale_clearing() -> None:
     assert clear_stale_state()["print"]["spoolwarden_available"] is False
 
 
+# The temperatures and heater targets of Orca's print envelope
+TEMPERATURE_KEYS = ("nozzle_temper", "nozzle_target_temper", "bed_temper", "bed_target_temper", "chamber_temper")
+
+
+def test_a_stale_frame_passes_on_the_temperatures_the_hub_still_knows() -> None:
+    temps = {"nozzle": 212, "nozzle_target": 230, "bed": 61, "bed_target": 0, "chamber": None}
+    frame = {"printer_state": "unknown", "stale": True, "connection_state": "stale", "temperatures_c": temps}
+    env = map_gateway_status(frame)["print"]
+    assert env["gcode_state"] == "OFFLINE" and env["spoolwarden_available"] is False
+    assert [env[key] for key in TEMPERATURE_KEYS] == [212.0, 230.0, 61.0, 0.0, None]
+    for lost in ({"available": False}, {"connection_state": "offline"}, {"connection_state": "disconnected"}):
+        env = map_gateway_status({**frame, **lost})["print"]
+        assert all(env[key] is None for key in TEMPERATURE_KEYS), lost
+
+
+@pytest.mark.parametrize("temps", [{"nozzle": 212, "bed": 61, "nozzle_target": None, "bed_target": None}, {}],
+                         ids=["null", "absent"])
+def test_an_unknown_target_of_a_live_frame_stays_unknown(temps) -> None:
+    env = map_gateway_status({"printer_state": "printing", "connection_state": "connected", "temperatures_c": temps})["print"]
+    assert env["gcode_state"] == "RUNNING"
+    assert env["nozzle_target_temper"] is None and env["bed_target_temper"] is None
+
+
+@pytest.mark.parametrize("frame", [
+    {"state": "printing", "stale": True, "temperatures_c": {"nozzle": None, "nozzle_target": None, "bed_target": None}},
+    {"state": "printing", "available": False},
+    {"state": "printing", "connection_state": "offline"},
+    None,
+], ids=["stale", "unavailable", "offline", "no-frame"])
+def test_heater_targets_of_a_stale_frame_are_unknown_not_off(frame) -> None:
+    env = map_gateway_status(frame)["print"]
+    assert env["gcode_state"] == "OFFLINE"
+    assert all(env[key] is None for key in TEMPERATURE_KEYS)
+    off = map_gateway_status({"state": "idle", "nozzle_target_temp": 0, "bed_target_temp": 0})["print"]
+    assert off["nozzle_target_temper"] == off["bed_target_temper"] == 0.0   # a heater known to be off stays 0
+
+
 def test_at051_at061_at062_at064_probe_held_start_gcode_and_permissions(tmp_path: Path) -> None:
     """AT-051, AT-061, AT-062, AT-064: verify_job no-op, held start != 0, raw G-code -7010/-7020, permission flow."""
     ca_good, cert_good, key_good = _make_ca_and_leaf(tmp_path, name="ops")

@@ -216,8 +216,11 @@ def devices(cfg: dict, this_device: str | None = None, hub_version: str | None =
     if readers is None:
         readers = _safe("the tag readers", tag_readers, [], failures=failures, group="Devices")
     for r in readers:
+        seen = r.get("last_seen")
+        if isinstance(seen, str) and reader_tokens.seen_time(seen) is None:      # damaged, or from a Hub clock that was ahead
+            seen = None
         rows.append({"name": r["name"], "kind": "reader", **({"version": str(r["build"])} if r.get("build") else {}),
-                     "last_seen": iso(r.get("last_seen")), "out_of_date": bool(r.get("out_of_date")), "this": False})
+                     "last_seen": iso(seen), "out_of_date": bool(r.get("out_of_date")), "this": False})
     return rows
 
 

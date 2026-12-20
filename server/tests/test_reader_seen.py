@@ -3,11 +3,13 @@ memory and hands them to the Hub on POST /api/readers/web/seen; the Hub keeps th
 import hashlib
 import json
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 import test_reader as tr
 from spoolwarden import config, hub_view, reader_tokens
+from spoolwarden.setup_console import device_tab
 from spoolwarden.reader_tokens import SeenBuffer, SeenError, SeenStore, TokenStore, flush, record_seen
 
 env, sm, kit, queue, app, client = tr.env, tr.sm, tr.kit, tr.queue, tr.app, tr.client   # fixtures
@@ -149,6 +151,37 @@ def test_a_stored_time_out_of_range_does_not_block_the_next_report(env, damaged)
         record_seen([{"id": a, "build": 300, "seen_at": damaged}], now=T0 + 20)
 
 
+@pytest.mark.parametrize("ahead", [at(86400 + 11), "9999-12-31T23:59:59+00:00"], ids=["a-day", "far"])
+def test_a_stored_time_ahead_of_the_clock_does_not_block_the_next_report(env, ahead):
+    a, _ = TokenStore().issue("bench")
+    b, _ = TokenStore().issue("other")
+    seen_path().write_bytes(SeenStore._render({a: {"build": 100, "last_seen": ahead}}))
+    record_seen([{"id": b, "build": 7, "seen_at": at(5)}], now=T0 + 10)
+    assert SeenStore().read()[a] == {"build": 100, "last_seen": ahead}          # another reader's report leaves it alone
+    record_seen([{"id": a, "seen_at": at(10)}], now=T0 + 10)
+    assert SeenStore().read()[a] == {"build": 100, "last_seen": at(10)}         # the build it told stays known
+    record_seen([{"id": a, "build": 200, "seen_at": at(20)}], now=T0 + 20)
+    assert SeenStore().read()[a] == {"build": 200, "last_seen": at(20)}
+
+
+def test_a_stored_time_at_most_a_day_ahead_still_wins(env):
+    a, _ = TokenStore().issue("bench")
+    seen_path().write_bytes(SeenStore._render({a: {"build": 100, "last_seen": at(86400)}}))
+    record_seen([{"id": a, "build": 90, "seen_at": at(0)}], now=T0)
+    assert SeenStore().read()[a] == {"build": 100, "last_seen": at(86400)}
+
+
+def test_a_stored_time_ahead_of_the_clock_is_not_shown(env, monkeypatch):
+    a, _ = TokenStore().issue("bench")
+    seen_path().write_bytes(SeenStore._render({a: {"build": 100, "last_seen": "9999-12-31T23:59:59+00:00"}}))
+    (row,) = hub_view.build(paired=[])["devices"]
+    assert row["last_seen"] is None and row["version"] == "100"
+    monkeypatch.setattr(device_tab, "_pairings", lambda: [])
+    monkeypatch.setattr(device_tab.station_client, "station_reach", lambda devs, url: {})
+    (row,) = device_tab.rows()
+    assert row["last_seen"] is None and row["last_seen_unknown"] is True          # it did call: not "never"
+
+
 def test_the_hubs_file_is_xml_in_its_state_folder(env):
     a, _ = TokenStore().issue("bench")
     record_seen([{"id": a, "build": 5, "seen_at": at(0)}], now=T0)
@@ -287,7 +320,8 @@ def test_readers_lists_build_last_seen_and_out_of_date(env):
     assert rows[b]["last_seen"] == at(0)
 
 
-def test_hub_view_shows_build_and_last_seen_from_the_hubs_store(env):
+def test_hub_view_shows_build_and_last_seen_from_the_hubs_store(env, monkeypatch):
+    monkeypatch.setattr(reader_tokens, "time", SimpleNamespace(time=Clock()))        # the Hub's clock at the report's time
     a, _ = TokenStore().issue("bench")
     record_seen([{"id": a, "build": 1794551072, "seen_at": at(0)}], now=T0)
     d = hub_view.build(paired=[])["devices"]
@@ -298,7 +332,6 @@ def test_hub_view_shows_build_and_last_seen_from_the_hubs_store(env):
 def test_the_hand_over_thread_is_waited_for_by_the_suite(env, monkeypatch):
     """A reader's call is handed to the Hub on a `reader-seen` thread, off the request; the suite's autouse fixture waits
     for it, so it never outlives its test (it did, and wrote to the default state folder during another test)."""
-    from types import SimpleNamespace
     from conftest import wait_for_reader_seen_threads
     from spoolwarden import reader_api
     release, flushed = threading.Event(), []

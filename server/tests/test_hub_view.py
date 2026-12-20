@@ -137,12 +137,12 @@ def test_a_device_that_sends_no_version_is_never_out_of_date():
 
 
 def test_the_tag_readers_are_devices():
-    rows = [{"id": "r1", "name": "bench", "created": "x", "build": 100, "last_seen": "2027-01-15T08:00:00+00:00",
+    rows = [{"id": "r1", "name": "bench", "created": "x", "build": 100, "last_seen": "2026-11-15T08:00:00+00:00",
              "out_of_date": True},
             {"id": "r2", "name": "never", "created": "x", "build": None, "last_seen": None, "out_of_date": False}]
     d = {x["name"]: x for x in get(readers=rows)["devices"]}
     assert d["bench"] == {"name": "bench", "kind": "reader", "version": "100",
-                          "last_seen": "2027-01-15T08:00:00+00:00", "out_of_date": True, "this": False}
+                          "last_seen": "2026-11-15T08:00:00+00:00", "out_of_date": True, "this": False}
     assert d["never"]["kind"] == "reader" and "version" not in d["never"]
 
 
