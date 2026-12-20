@@ -1,15 +1,16 @@
 """What the Hub keeps about each save, so that it can finish one after a stop and answer a repeated one.
 
 Responsibility: the files `<state>/intake-saves/<key>.xml`: reading, checking, storing, keeping in memory while the disk
-refuses, setting a damaged one aside, and the tag a record reserves. What a record means for the inventory is decided by
-the marks on the spools (`inventory_database.SAVE_MARK`) in `save_replay`, never by the record alone.
+refuses, setting a damaged one aside, the tag a record reserves, and the ids of the saves whose records are gone. What a
+record means for the inventory is decided by the marks on the spools (`inventory_database.SAVE_MARK`) in `save_replay`.
 
 How to extend in 2 steps:
 1. Add the field in `save_replay`, where the record is made, and its kind to `_is_sound` below.
 2. Raise VERSION when an older release would misread it: a newer record is left alone by this one.
 
-A damaged file is set aside and shown in Checks; one that a newer release wrote stays where it is. Neither is acted on.
-Only the Hub process writes here. Another process that cannot read the folder sees no reservations."""
+Each file ends with the checksum of what is before it, so one wrong character makes it a damaged one. A damaged file is
+set aside and shown in Checks; one that a newer release wrote stays where it is. Neither is acted on. Beside the record of a
+save that reserves a tag there is an empty `<key>.tag`, so that asking for a tag reads these records only. Only the Hub process writes here. Another process that cannot read the folder sees no reservations."""
 from __future__ import annotations
 
 import copy
@@ -34,8 +35,14 @@ STORE = "I29"  # the records' code in the datastore guard
 FOLDER = "intake-saves"  # their folder in the state directory
 FILE = re.compile(r"([0-9a-f]{64})\.xml")  # a save's record
 ASIDE_FILE = re.compile(FILE.pattern + r"\.unreadable(?:\.\d)?")  # a damaged one that was set aside
+TAG_FILE = re.compile(r"([0-9a-f]{64})\.tag")  # says that the record beside it may reserve a tag
 LEFT_FILE = re.compile(FILE.pattern + r"\.\w+\.tmp")  # what a stop in the middle of a write leaves
+SUM = re.compile(rb"<!-- sha256 ([0-9a-f]{64}) -->\n\Z")  # a record's last line: the checksum of the rest
+FINISHED = "finished.txt"  # the keys of the finished saves whose records are gone, one in a line, only added to
 KEEP_S = 30 * 86400  # a finished record is kept this long; an unfinished one until it is finished
+WRITE_S = 600  # a file that a write left behind is at least this old: a younger one may be in use
+SHOWN = 12  # so much of a key names a save in Checks and in the log
+LOOKS = 3  # after so many looks without success an unfinished save is shown in Checks
 CANNOT_STORE = (OSError, datastore_mode.DatastoreRefused)  # a full disk, a folder without the right, a refusing mode
 
 PLANNED = "planned"  # stored before anything was written; its spools may be there in part
@@ -47,8 +54,7 @@ TAG_STATES = ("none", RESERVED, "linked", "refused")  # none: the save links no 
 EVENT_STATES = ("due", "unsure", "done", "off")  # unsure: perhaps written; off: not recorded by the settings, or not proven
 
 _kept: dict[str, dict] = {}  # records that could not be stored, by key: the memory knows more than the disk
-_seen: dict[str, tuple] = {}  # (file identity, the tag it reserves with its inventory) by key, so a look reads only new files
-_guard = threading.Lock()  # guards _kept and _seen
+_guard = threading.Lock()  # guards _kept
 
 
 def digest(value) -> str:
@@ -67,17 +73,32 @@ def _path(key: str) -> Path:
     return folder() / f"{key}.xml"
 
 
+def _tag_path(key: str) -> Path:
+    return folder() / f"{key}.tag"
+
+
+def render(rec: dict) -> bytes:
+    """The record's file."""
+    raw = statexml.dumps(TAG, rec)
+    return raw + b"<!-- sha256 %s -->\n" % hashlib.sha256(raw).hexdigest().encode()
+
+
 # ---------------------------------------------------------------- one record
 
 def store(rec: dict) -> None:
     """Write the record so that it survives a power loss, or raise one of CANNOT_STORE."""
     path = _path(rec["key"])
     datastore_mode.guard_store(STORE, path)
-    raw = statexml.dumps(TAG, rec)
+    raw = render(rec)
     new_folder = not path.parent.is_dir()
     pairing.make_state_dir(path.parent)
     datastore_mode.guard_store(STORE, path)
     pairing._write_atomic(path, raw, 0o600, state_owned=True)
+    if _reservation(rec) is not None:
+        if not _tag_path(rec["key"]).exists():
+            pairing._write_atomic(_tag_path(rec["key"]), b"", 0o600, state_owned=True)
+    else:
+        _tag_path(rec["key"]).unlink(missing_ok=True)
     if os.name == "nt":
         inventory_database.fsync_file(path)
     else:
@@ -127,22 +148,25 @@ class NewerRecord(ValueError):
 
 
 def _parse(raw: bytes, key: str) -> dict:
-    rec = statexml.loads(raw, TAG, keep_version=True)
+    found = SUM.search(raw)
+    body = raw if found is None else raw[:found.start()]
+    rec = statexml.loads(body, TAG, keep_version=True)
     if type(rec.get("version")) is int and rec["version"] > VERSION:
         raise NewerRecord("this save's record is from a newer release")
-    if not _is_sound(rec) or rec["key"] != key:
+    if found is None or hashlib.sha256(body).hexdigest().encode() != found[1] or not _is_sound(rec) or rec["key"] != key:
         raise ValueError("this save's record is damaged")
     return rec
 
 
 def _is_sound(rec) -> bool:
     """The record has everything `save_replay` reads, each of its kind."""
-    texts = ("key", "save", "authority", "digest", "at", "batch", "refusal", "outcome")
+    texts = ("key", "save", "authority", "digest", "at", "batch", "refusal", "outcome", "why")
     return (isinstance(rec, dict) and rec.get("version") == VERSION and rec.get("phase") in PHASES
             and all(isinstance(rec.get(k), str) for k in texts) and rec.get("tag") in TAG_STATES
             and (rec.get("uid") is None or isinstance(rec["uid"], str)) and isinstance(rec.get("actor"), dict)
-            and all(type(rec.get(k)) is int for k in ("total", "stamp")) and type(rec.get("keep_sealed")) is bool
+            and all(type(rec.get(k)) is int for k in ("total", "stamp", "looks")) and type(rec.get("keep_sealed")) is bool
             and all(type(rec.get(k)) is bool for k in ("lined", "audited")) and isinstance(rec.get("exact"), dict)
+            and isinstance(rec.get("filaments"), dict) and all(type(f) is int for f in rec["filaments"].values())
             and (rec.get("history") is None or isinstance(rec["history"], dict)) and rec.get("recorded") in ("due", "done")
             and (rec["phase"] == PLANNED or isinstance(rec.get("result"), dict))
             and _all(rec.get("placed"), lambda it: isinstance(it, dict) and type(it.get("_i")) is int and type(it.get("count")) is int)
@@ -165,6 +189,7 @@ def remove(key: str) -> None:
         _kept.pop(key, None)
     if path.parent.is_dir():
         path.unlink(missing_ok=True)
+        _tag_path(key).unlink(missing_ok=True)
         safe_fs.fsync_dir(path.parent)
 
 
@@ -172,6 +197,7 @@ def forget_left(key: str) -> None:
     """Remove what a failed first write of the record may have left, so that a save that wrote nothing is no record."""
     try:
         _path(key).unlink(missing_ok=True)
+        _tag_path(key).unlink(missing_ok=True)
     except OSError as e:
         log.warning("the record of save %s, which wrote nothing, cannot be removed: %s", key[:12], e)
 
@@ -185,6 +211,39 @@ def set_aside(key: str) -> None:
         raise OSError(f"cannot keep the damaged {path.name} aside")
     safe_fs.fsync_dir(path.parent)
     log.warning("the record of save %s is damaged; kept aside as %s", key[:12], aside.name)
+
+
+def count_look(key: str, why: str) -> None:
+    """A look could not finish the save because of `why`. The caller holds both locks of `save_replay`. Nothing is written
+    any more once Checks shows the save with this reason."""
+    rec = load(key)
+    if rec is None or rec["phase"] == CLOSED or (rec["looks"] >= LOOKS and why in ("", rec["why"])):
+        return
+    rec.update(looks=min(rec["looks"] + 1, LOOKS), why=why or rec["why"])
+    keep(rec)
+
+
+# ---------------------------------------------------------------- the saves whose records are gone
+
+def is_finished(key: str) -> bool:
+    """The save was finished, and its record was removed after KEEP_S."""
+    path = folder() / FINISHED
+    datastore_mode.guard_store(STORE, path)
+    try:
+        return key.encode() in safe_fs.read_bytes(path).split()
+    except FileNotFoundError:
+        return False
+
+
+def _note_finished(keys_: list[str]) -> None:
+    path = folder() / FINISHED
+    datastore_mode.guard_store(STORE, path)
+    fd = safe_fs.open_path(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "ab") as fh:         # the first line end closes a line that a stop cut off
+        fh.write(("\n" + "\n".join(keys_) + "\n").encode())
+        fh.flush()
+        os.fsync(fh.fileno())
+    safe_fs.fsync_dir(path.parent)
 
 
 # ---------------------------------------------------------------- all of them
@@ -203,51 +262,57 @@ def keys() -> list[str]:
     return sorted({FILE.fullmatch(n)[1] for n in _names(FILE)} | kept)
 
 
-def has_files() -> bool:
-    return bool(_names(FILE) or _names(LEFT_FILE))
-
-
 def tidy(now: float | None = None) -> None:
-    """Remove what a stop left of unfinished writes and the finished records that are old enough, and set the damaged ones
-    aside. The caller holds the inventory's `_LOCK`."""
-    for name in _names(LEFT_FILE):
-        datastore_mode.guard_store(STORE, folder() / name)
-        (folder() / name).unlink(missing_ok=True)
-    oldest = (now or time.time()) - KEEP_S
+    """Remove what a stop left of unfinished writes, and the finished records that are old enough once their keys are noted;
+    set the damaged ones aside. It needs no lock: a finished record is final, and a file that may be in use is left."""
+    now = now or time.time()
+    for name in [*_names(LEFT_FILE), *(n for n in _names(TAG_FILE) if not _path(TAG_FILE.fullmatch(n)[1]).exists())]:
+        path = folder() / name
+        datastore_mode.guard_store(STORE, path)
+        try:
+            if path.stat().st_mtime < now - WRITE_S:
+                path.unlink()
+        except FileNotFoundError:
+            continue                        # its write ended meanwhile
+    old = []
     for key in keys():
         try:
             rec = load(key)
-            if rec is not None and rec["phase"] == CLOSED and rec["stamp"] < oldest and not is_kept(key):
-                remove(key)
+            if rec is not None and rec["phase"] == CLOSED and rec["stamp"] < now - KEEP_S and not is_kept(key):
+                old.append(key)
         except NewerRecord:
             continue
         except ValueError:
             set_aside(key)
+    if old:
+        _note_finished(old)
+        for key in old:
+            remove(key)
 
 
-def _file_state(key: str) -> str:
-    """"damaged", "newer" or "" for one file."""
-    path = _path(key)
-    datastore_mode.guard_store(STORE, path)
+def _judged(key: str) -> tuple[str, dict | None]:
+    """("damaged", "newer" or "", the record) of one save."""
     try:
-        _parse(safe_fs.read_bytes(path), key)
-    except FileNotFoundError:
-        return ""
+        return "", load(key)
     except NewerRecord:
-        return "newer"
+        return "newer", None
     except ValueError:
-        return "damaged"
-    return ""
+        return "damaged", None
 
 
-def problems() -> tuple[list[Path], list[Path], int]:
-    """(damaged records, set aside or not yet; records of a newer release; saves that are only in memory) for Checks."""
+def problems() -> tuple[list[Path], list[Path], int, list[dict]]:
+    """(damaged records, set aside or not yet; records of a newer release; saves that are only in memory; unfinished ones
+    that LOOKS looks could not finish) for Checks."""
     found = {"damaged": [folder() / n for n in _names(ASIDE_FILE)], "newer": [], "": []}
-    for name in _names(FILE):
-        found[_file_state(FILE.fullmatch(name)[1])].append(folder() / name)
+    waiting = []
+    for key in keys():
+        state, rec = _judged(key)
+        found[state].append(_path(key))
+        if rec is not None and rec["phase"] != CLOSED and rec["looks"] >= LOOKS:
+            waiting.append(rec)
     with _guard:
         kept = len(_kept)
-    return found["damaged"], found["newer"], kept
+    return found["damaged"], found["newer"], kept, waiting
 
 
 # ---------------------------------------------------------------- the tags they reserve
@@ -256,31 +321,24 @@ def holder(sm, uid: str) -> str | None:
     """The key of the unfinished save that still has to link the tag `uid` in this client's inventory, or None. The caller
     holds `_LOCK`. Where no records can be (another inventory, the demo, the Enterprise database) there are none."""
     sm = getattr(sm, "client", sm)          # a provider around the client
-    if getattr(sm, "inventory_backend_key", None) != "native" or demo.is_on() or not (names := keys()):
+    if getattr(sm, "inventory_backend_key", None) != "native" or demo.is_on():
         return None
-    if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
+    with _guard:
+        names = set(_kept)
+    names |= {TAG_FILE.fullmatch(n)[1] for n in _names(TAG_FILE)}
+    if not names or datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
         return None
     wanted = (client_authority(sm), uid)
-    return next((key for key in names if _reserves(key) == wanted), None)
+    return next((key for key in sorted(names) if _reserves(key) == wanted), None)
 
 
 def _reserves(key: str) -> tuple | None:
     """(inventory, tag) that the save reserves. A record that cannot be judged reserves nothing."""
-    with _guard:
-        kept, seen = _kept.get(key), _seen.get(key)
-    if kept is not None:
-        return _reservation(kept)
     try:
-        st = _path(key).stat()
-        now = (st.st_mtime_ns, st.st_size, st.st_ino)
-        if seen is None or seen[0] != now:
-            rec = load(key)
-            seen = (now, None if rec is None else _reservation(rec))
-            with _guard:
-                _seen[key] = seen
-        return seen[1]
-    except (FileNotFoundError, PermissionError, ValueError):
+        rec = load(key)
+    except (PermissionError, ValueError):
         return None
+    return None if rec is None else _reservation(rec)
 
 
 def _reservation(rec: dict) -> tuple | None:

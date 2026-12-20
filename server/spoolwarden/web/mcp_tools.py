@@ -164,10 +164,14 @@ class Tools:
             r = save(self.sm, items, self._rules(), uid, tag_check)
         else:
             r = inventory.add_and_link(self.sm, items, self._rules(), bool(dry_run), uid, tag_check=tag_check)
+            if r.dry and uid and r.lines and r.lines[-1] == f"would link tag {uid}":    # the readers are asked without the lock
+                if (found := tagsources.still_there(self.cfg(), uid)) != "same":
+                    r.tag_refused = say(f"save_tag_{found}")
+                    r.lines[-1] = f"tag not linked: {r.tag_refused}"
         if r.dry and ai_note:
             notes.append("dry run: nothing written. Show the user, then call again with dry_run=false.")
         return {"output": "\n".join(r.lines + notes), "exit_code": 0, "spool_ids": r.spool_ids, "dry": r.dry,
-                "items": r.items}
+                "items": r.items, **({"tag_text": r.tag_refused} if r.dry and r.tag_refused else {})}
 
     def _still_on_reader(self, uid: str):
         """The check that a spool's tag is still the readers' last tap: TapChanged with what the person sees."""

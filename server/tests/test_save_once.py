@@ -22,7 +22,7 @@ PLA = {"vendor": "SUNLU", "name": "PLA+ Grey", "material": "PLA", "color_hex": "
 CASES = {  # the name of a save -> its items, its tag, its spools
     "three": ([{**PLA, "count": 2}, {**PLA, "name": "PETG Red", "material": "PETG", "count": 1}], None, 3),
     "tagged": ([{**PLA, "count": 1, "sealed": False}], UID, 1)}
-STEPS = {"three": 44, "tagged": 38}  # at least as many cuts as each save has (`test_the_sweep_covers_every_step`)
+STEPS = {"three": 60, "tagged": 50}  # at least as many cuts as each save has (`test_the_sweep_covers_every_step`)
 WANTED = {  # what the sweep must have stopped at, of the design's table of steps
     "three": ["record", "POST vendor", "POST filament", "POST spool/save", "history", "publish history", "event"],
     "tagged": ["record", "POST spool/save", "PATCH spool", "history", "publish history", "event"]}

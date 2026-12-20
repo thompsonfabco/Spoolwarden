@@ -278,11 +278,11 @@ def settlement_rows() -> Iterator[Row]:
 
 
 def save_rows() -> Iterator[Row]:
-    """The saves of new spools the Hub cannot judge or cannot store: damaged records, records of a newer release, and saves
-    that only the Hub process has in memory. Nothing when all is well."""
+    """The saves of new spools the Hub cannot judge, cannot store or cannot finish: damaged records, records of a newer
+    release, saves that only the Hub process has in memory, and saves that go on failing. Nothing when all is well."""
     from .inventory import save_records
     try:
-        damaged, newer, kept = save_records.problems()
+        damaged, newer, kept, waiting = save_records.problems()
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "hub.saves", "Hub")
         return
@@ -302,6 +302,15 @@ def save_rows() -> Iterator[Row]:
         yield Row(FAIL, catalogue_text("check_saves_unsaved", "{count} saves of new spools cannot be recorded; their spools are in the inventory", count=str(kept)),
                   catalogue_text("check_saves_unsaved_fix", "free disk space or make the Hub's state folder writable; the Hub then finishes them by itself"),
                   group="Hub", key="hub.saves-unsaved")
+    for rec in waiting:
+        number, made, total = rec["key"][:save_records.SHOWN], str(len(rec["rows"])), str(rec["total"])
+        yield Row(FAIL, catalogue_text("check_saves_waiting", "The spools added on {at} are not finished: {made} of {total} are in the inventory. {reason}",
+                                       at=rec["at"], made=made, total=total, reason=rec["why"]),
+                  catalogue_text("check_saves_waiting_fix", "the Hub tries again every minute. Give up, in Checks on the Hub page, leaves the spools as they are and frees the tag"),
+                  action=f"save_give_up:{number}", group="Hub", key=f"hub.saves-waiting.{number}")
+        if rec["tag"] == save_records.RESERVED:
+            yield Row(DETAIL, catalogue_text("check_saves_waiting_tag", "Tag {tag} is reserved for them", tag=rec["uid"]), group="Hub",
+                      key=f"hub.saves-waiting.{number}.tag")
 
 
 def _klipper_hardware_rows(module) -> Iterator[Row]:

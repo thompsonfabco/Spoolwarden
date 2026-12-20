@@ -262,7 +262,7 @@ def _write_items(sm, placed, vendors, fils, result, dry, exact, once=None) -> No
         index = it.pop("_i", None)
         it.pop("duplicate_product", None)  # A draft reference does not enter intake history.
         vn = it["vendor"]
-        earlier = once.filament(it["count"]) if once else None      # its first spool is there from before a stop
+        earlier, begun = once.filament(it) if once else (None, False)       # decided before; `begun`: before a stop
         v = vendors.get(vn.lower()) or (earlier or {}).get("vendor")
         if v is None:
             new_vendors.add(vn.lower())
@@ -279,8 +279,10 @@ def _write_items(sm, placed, vendors, fils, result, dry, exact, once=None) -> No
             state = "new filament"
         else:
             state = "existing filament"
-            if index not in exact and earlier is None:
+            if index not in exact and not begun:
                 _join_line(sm, f, it, result, dry)
+        if once:
+            once.use(f)
         tare = f.get("spool_weight") or it["tare"]
         remaining = round(it["gross"] - tare, 1) if it.get("gross") is not None else it["net"]
         opened = it.get("sealed") is False
@@ -363,7 +365,7 @@ def link_tag(sm: Spoolman | InventoryProvider, spool_id: int, uid: str, force: b
             if tags.stored(target) and not force:
                 raise TagConflict(None, f"{describe(target)} already has tag {tags.stored(target)}; "
                                         f"tapped {uid} (force replaces it)", reason="spool_has_other_tag")
-            if save_records.holder(sm, uid) not in (None, _save):
+            if not dry and save_records.holder(sm, uid) not in (None, _save):
                 raise TagReserved(uid)
             patch: dict = {}
             if not keep_sealed:
@@ -415,7 +417,8 @@ def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dic
     """Add the spools (and link the tag of a single opened one; with `keep_sealed`, of a single sealed one too,
     which the link leaves sealed: the intake station's spool with its tag on the bag). The Bambu parents are checked before _LOCK is
     taken and the lines recorded after it is released: both may wait for a build (live.lock, the lines lock), and
-    a spool load needs _LOCK meanwhile (final review I6). `tag_check`: see `check_tag`."""
+    a spool load needs _LOCK meanwhile (final review I6). `tag_check`: see `check_tag`; a preview does not call it, and only
+    says what stands against the tag."""
     if uid is not None:
         uid = tags.normalize_uid(uid)  # refuse before anything is written
     single_opened = (isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict)
@@ -425,8 +428,14 @@ def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dic
     record: list[dict] = []
     try:
         with event_sink.held(), _LOCK:
+            against = None
             if uid is not None and single_opened:
-                check_tag(sm, uid, tag_check=tag_check)
+                try:
+                    check_tag(sm, uid, tag_check=None if dry else tag_check)
+                except TagConflict as e:
+                    if not dry:
+                        raise
+                    against = str(e)
             try:
                 result = add_spools(sm, items, rules, dry, parents_checked=True)
             except AddFailed as e:  # Spoolman failed part-way: the items that got a spool still join their lines
@@ -440,7 +449,8 @@ def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dic
             if not single_opened:
                 result.lines.append("tag not linked: it can only be linked when exactly one opened spool is added")
             elif dry:
-                result.lines.append(f"would link tag {uid}")
+                result.lines.append(f"would link tag {uid}" if against is None else f"tag not linked: {against}")
+                result.tag_refused = against or ""
             else:
                 try:
                     _pkg_fn("link_tag", link_tag)(sm, result.spool_ids[0], uid, force=False, dry=False, keep_sealed=keep_sealed)

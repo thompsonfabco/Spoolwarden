@@ -574,6 +574,7 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (    # path prefix -> the
     ("/setup/api/import", "spools.import_export"),
     ("/setup/api/export", "spools.import_export"),
     ("/setup/api/intake/history", "recent.intake"),
+    ("/setup/api/saves", "recent.intake"),   # giving an unfinished save up is the end of an add
     ("/setup/api/report", "system.logs"),
     ("/setup/api/storage", "spools.storage"),
     ("/api/storage", "spools.storage"),

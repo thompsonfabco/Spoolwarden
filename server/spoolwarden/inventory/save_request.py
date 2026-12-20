@@ -110,7 +110,7 @@ def notes(result: AddResult) -> dict:
     """What an answer says about a save beside its spools."""
     out = {"finishing": True} if result.finishing else {}
     if result.tag_refused:
-        out |= {"tag_refused": result.tag_refused, "tag_text": not_linked(result)}
+        out |= {"tag_refused": result.tag_refused, "tag_text": result.tag_refused if result.dry else not_linked(result)}
     return out
 
 

@@ -185,7 +185,7 @@ async def intake_add(request: Request):
         scope = _save_scope(request)
         if dry:
             r = inventory.add_and_link(ctx.sm, body.get("items"), ctx.rules(), True, uid)
-            more = save_request.offer(ctx.sm, scope)
+            more = save_request.offer(ctx.sm, scope) | save_request.notes(r)
         else:
             r = save_request.save(ctx.sm, body.get("items"), ctx.rules(), uid, save=save_request.asked(body, scope),
                                   history={"source": "phone", "device": _device_name(device), "read_id": read_id, "tag": uid})

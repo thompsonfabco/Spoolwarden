@@ -90,7 +90,6 @@ def rig(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setattr(records, "_kept", {})
-    monkeypatch.setattr(records, "_seen", {})
     before = event_sink._sink
     event_sink.set_sink(event_sink.StoreSink(events.EventStore()))
     with TestClient(create_app(make_inventory(tmp_path / "native.db")), base_url="http://localhost") as service:
@@ -645,6 +644,223 @@ def test_a_lost_record_of_a_part_of_the_spools_creates_nothing(rig):
     assert len(rig.refused(save_replay.SavePartly).spool_ids) == 2 and len(rig.spools()) == 2
 
 
+# ---------------------------------------------------------------- what a person did while the save waited
+
+def _stopped_at(rig, number, **more):
+    """A save that the inventory stopped answering at spool `number`."""
+    rig.client.before = _on_create(number, _raise(NOT_THERE))
+    rig.refused(save_replay.SavePending, **more)
+    rig.client.before = _quiet
+
+
+def _go_on(rig, by, **more):
+    if by == "keeper":
+        assert save_replay.recover(rig.client) is False
+    return rig.save(**more)
+
+
+def _filaments(rig):
+    return [s["filament"]["id"] for s in rig.spools()]
+
+
+@pytest.mark.parametrize("by", ["keeper", "client"])
+def test_the_missing_spools_get_the_filament_the_save_began_with(rig, by):
+    _stopped_at(rig, 1)
+    first, = rig.spools()
+    used = first["filament"]["id"]
+    black = rig.client.post("filament", {"name": "PETG Black", "material": "PETG", "density": 1.27, "diameter": 1.75, "weight": 1000,
+                                         "vendor_id": first["filament"]["vendor"]["id"]})["id"]
+    rig.client.patch(f"spool/{first['id']}", {"filament_id": black})
+    ids = _go_on(rig, by).spool_ids
+    rig.check()
+    assert _filaments(rig) == [black, used, used] and len(ids) == 3
+    saved, = intake_history._load(rig.history()[0]["id"])["saved"]
+    assert saved["filament_id"] == used and saved["spool_ids"] == ids
+    assert {e["subject"]["name"] for e in rig.events()} == {event_sink.spool_event("spool.added", {**first, "filament": {
+        **first["filament"]}}, first["id"])[0]["name"]}
+
+
+@pytest.mark.parametrize("by", ["keeper", "client"])
+@pytest.mark.parametrize("stop", [1, 2])
+def test_a_filament_that_was_renamed_is_still_the_one_of_the_save(rig, stop, by):
+    two = [item(count=2), item(count=1, note="second line")]
+    _stopped_at(rig, stop, items=two)
+    used = rig.spools()[0]["filament"]["id"]
+    rig.client.patch(f"filament/{used}", {"name": "PLA+ Gray"})
+    _go_on(rig, by, items=two)
+    rig.check()
+    assert _filaments(rig) == [used] * 3 and "PLA+ Grey" not in {f["name"] for f in rig.client.get("filament")}
+
+
+@pytest.mark.parametrize("by", ["keeper", "client"])
+def test_the_rest_is_not_made_when_the_filament_was_deleted(rig, by):
+    _stopped_at(rig, 1)
+    first, = rig.spools()
+    other = rig.client.post("filament", {**{k: first["filament"][k] for k in ("material", "density", "diameter", "weight")}, "name": "Other"})["id"]
+    rig.client.patch(f"spool/{first['id']}", {"filament_id": other})
+    rig.sql("DELETE FROM filament WHERE id=?", first["filament"]["id"])
+    if by == "keeper":
+        assert save_replay.recover(rig.client) is False
+    partly = rig.refused(save_replay.SavePartly)
+    assert partly.spool_ids == [first["id"]] and "its filament was deleted" in str(partly)
+    assert rig.refused(save_replay.SavePartly).spool_ids == [first["id"]]
+    rig.check(spools=1)
+
+
+def test_a_filament_only_a_stopped_hub_knew_is_taken_from_the_spool_while_that_still_fits(rig):
+    for change, made in (({}, 3), ({"name": "Something else"}, 1)):
+        _stopped_at(rig, 1, save_id=SAVE_ID if made == 3 else OTHER_ID)
+        rec = next(r for r in map(records.load, records.keys()) if r["phase"] == records.PLANNED)
+        records.store({**rec, "filaments": {}})
+        if change:
+            rig.client.patch(f"filament/{rec['filaments']['0']}", change)
+        assert save_replay.recover(rig.client) is False
+        assert len(records.load(rec["key"])["rows"]) == made
+
+
+@pytest.mark.parametrize("left", [0, 1, 2])
+@pytest.mark.parametrize("by", ["keeper", "client"])
+def test_a_spool_the_record_knows_is_not_made_again_when_it_is_gone(rig, by, left):
+    _stopped_at(rig, 2)
+    for spool in rig.spools()[left:]:
+        rig.sql("DELETE FROM spool WHERE id=?", spool["id"])
+    if left == 2:
+        _go_on(rig, by)
+        return rig.check()
+    if by == "keeper":
+        assert save_replay.recover(rig.client) is False and rig.record()["outcome"] == "lost"
+    for _ in range(2):
+        rig.refused(save_replay.SaveLost)
+    assert len(rig.spools()) == left and rig.record()["phase"] == records.CLOSED
+
+
+def test_an_old_id_whose_spools_are_gone_makes_nothing(rig):
+    rig.save()
+    records.tidy(time.time() + records.KEEP_S + 60)
+    assert records.keys() == [] and len(rig.save().spool_ids) == 3
+    rig.sql("DELETE FROM spool")
+    rig.refused(save_replay.SaveLost)
+    assert rig.spools() == []
+
+
+# ---------------------------------------------------------------- a save that cannot go on
+
+def _waiting():
+    return [r for r in status.save_rows() if r.key.startswith("hub.saves-waiting")]
+
+
+def _no_link(method, path, body):
+    if method == "PATCH" and (body or {}).get("extra", {}).get("nfc_id"):
+        raise InventoryError("internal error", status=500)
+
+
+@pytest.mark.parametrize("error", [InventoryError("internal error", status=500), KeyError("nothing natural")])
+def test_a_save_that_cannot_go_on_is_shown_with_its_reason_and_can_be_given_up(rig, monkeypatch, error):
+    def fails(method, path, body):
+        if method == "PATCH" and (body or {}).get("extra", {}).get("nfc_id"):
+            raise error
+    looks = []
+    monkeypatch.setattr(save_replay, "look_again", lambda: looks.append(1))
+    rig.client.before = fails
+    sid, = rig.refused(save_replay.SavePending, items=ONE, uid=UID).spool_ids
+    assert looks
+    for _ in range(records.LOOKS):
+        assert _waiting() == []
+        assert save_replay.recover(rig.client) is True
+    row, tag = _waiting()
+    assert row.state == status.FAIL and "1 of 1" in row.text and (str(error) in row.text or "nothing natural" in row.text)
+    assert tags.normalize_uid(UID) in tag.text
+    before = rig.record()
+    assert save_replay.recover(rig.client) is True and rig.record() == before      # shown once: no more writes
+    rig.client.before = _quiet
+    number = row.action.partition(":")[2]
+    with pytest.raises(inventory.TagReserved):
+        inventory.add_and_link(rig.client, ONE, RULES, False, UID)
+    assert not save_replay.give_up("") and not save_replay.give_up("f" * records.SHOWN)
+    assert save_replay.give_up(number) and not save_replay.give_up(number)
+    assert _waiting() == [] and save_replay.recover(rig.client) is False
+    given_up = rig.refused(save_replay.SaveGivenUp, items=ONE, uid=UID)
+    assert given_up.spool_ids == [sid] and len(rig.spools()) == 1
+    assert len(inventory.add_and_link(rig.client, ONE, RULES, False, UID).spool_ids) == 1       # the tag is free
+
+
+def test_a_save_that_gets_through_is_no_longer_shown(rig):
+    rig.client.before = _no_link
+    rig.refused(save_replay.SavePending, items=ONE, uid=UID)
+    for _ in range(records.LOOKS):
+        save_replay.recover(rig.client)
+    assert _waiting()
+    rig.client.before = _quiet
+    assert save_replay.recover(rig.client) is False and _waiting() == []
+    rig.check(spools=1)
+
+
+def test_events_that_never_get_through_are_shown_and_can_be_given_up(rig, monkeypatch):
+    with monkeypatch.context() as broken:
+        _break_events(broken)
+        ids = rig.save().spool_ids
+        for _ in range(records.LOOKS):
+            assert save_replay.recover(rig.client) is True
+        row, = _waiting()
+        assert "3 of 3" in row.text and "activity" in row.text
+        assert save_replay.give_up(row.action.partition(":")[2])
+    assert save_replay.recover(rig.client) is False and rig.events() == []
+    assert rig.save().spool_ids == ids                  # its spools are all there: the repeat is answered with them
+
+
+@pytest.mark.parametrize("where", ["filaments", "spools", "tag"])
+def test_an_error_nobody_thought_of_leaves_no_reservation_behind(rig, monkeypatch, where):
+    module, name = {"filaments": (save_replay.mutations, "_new_filament"), "spools": (save_replay.mutations, "_item_result"),
+                    "tag": (inventory, "link_tag")}[where]
+    with monkeypatch.context() as broken:
+        broken.setattr(module, name, _raise(KeyError("nothing natural")))
+        refused = rig.refused(save_replay.SaveError, items=ONE, uid=UID)
+    assert refused.code == ("save_unavailable" if where == "filaments" else "save_pending")
+    assert (records.holder(rig.client, tags.normalize_uid(UID)) is None) is (where == "filaments")
+    assert save_replay.recover(rig.client) is False
+    assert records.holder(rig.client, tags.normalize_uid(UID)) is None
+    sid, = rig.save(ONE, UID).spool_ids
+    assert tags.stored(rig.client.get(f"spool/{sid}")) == tags.normalize_uid(UID)
+    rig.check(spools=1)
+
+
+@pytest.mark.parametrize("phase", ["planned", "made"])
+def test_one_wrong_character_in_a_record_reaches_nobody_as_an_error(rig, monkeypatch, phase):
+    if phase == "made":
+        path = _unfinished(rig, monkeypatch, ONE, UID)
+    else:
+        rig.client.before = _no_link
+        rig.refused(save_replay.SavePending, items=ONE, uid=UID)
+        rig.client.before = _quiet
+        path = records._path(records.keys()[0])
+    whole, spools = path.read_bytes(), rig.spools()
+    for n, at in enumerate(range(0, len(whole), 97)):
+        path.write_bytes(whole[:at] + (b"#" if whole[at:at + 1] != b"#" else b"+") + whole[at + 1:])
+        if n % 2:
+            assert save_replay.recover(rig.client) is False
+        answer = rig.save(ONE, UID)
+        assert answer.spool_ids == [spools[0]["id"]] and rig.spools() == spools
+        aside, = records.folder().glob("*.unreadable")
+        assert "hub.saves-damaged" in {r.key for r in status.save_rows()}
+        aside.unlink()
+
+
+def test_old_records_go_while_the_hub_runs_well(rig, monkeypatch):
+    monkeypatch.setattr(save_replay, "TIDY_S", 0.05)
+    keeper = save_replay.Keeper(rig.client)
+    keeper.start()
+    try:
+        rig.save()
+        records.store({**rig.record(), "stamp": 1})
+        end = time.monotonic() + 20
+        while records.keys():
+            assert time.monotonic() < end, "the old record stays"
+            time.sleep(0.02)
+    finally:
+        keeper.stop()
+    assert len(rig.save().spool_ids) == 3 and len(rig.spools()) == 3
+
+
 def test_finished_records_go_after_30_days_and_unfinished_ones_stay(rig, monkeypatch):
     rig.save()
     now, other = time.time(), records.key_of(SCOPE, OTHER_ID)
@@ -655,5 +871,5 @@ def test_finished_records_go_after_30_days_and_unfinished_ones_stay(rig, monkeyp
         rig.save(save_id=OTHER_ID)
     (records.folder() / f"{other}.xml.x1_y.tmp").write_text("<")
     records.tidy(now + records.KEEP_S + 60)
-    assert rig.files() == [f"{other}.xml"]
+    assert rig.files() == sorted([f"{other}.xml", records.FINISHED])
     assert len(rig.save().spool_ids) == 3 and len(rig.spools()) == 6            # the marks still answer the first one

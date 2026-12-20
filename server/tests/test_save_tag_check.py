@@ -139,6 +139,36 @@ def test_a_tag_that_is_still_there_is_linked(hub, way):
     assert tags.stored(sm.get(f"spool/{sid if way == 'open' else out['spool_ids'][0]}")) == tags.normalize_uid(UID)
 
 
+@pytest.mark.parametrize("against", [*CHANGES, "reserved", "on another spool"])
+def test_a_preview_is_shown_whatever_stands_against_the_tag(hub, monkeypatch, against):
+    sm, data = hub
+    if against == "reserved":
+        reserve(monkeypatch, tags.normalize_uid(UID))
+        words = "Another save is using this tag"
+    elif against == "on another spool":
+        inventory.link_tag(sm, sealed(sm), UID, force=False, dry=False)
+        words = "is already linked to"
+    else:
+        reply, _, words = CHANGES[against]
+        data["tag"] = reply
+        if reply is None:
+            monkeypatch.setattr(tagsources, "_get", lambda *_: (_ for _ in ()).throw(OSError("no route")))
+    before, held, ask = stock(sm), [], tagsources.still_there
+
+    def asked(cfg, uid):
+        free = []
+        other = threading.Thread(target=lambda: free.append(mutations._LOCK.acquire(blocking=False)) or (free[0] and mutations._LOCK.release()))
+        other.start()
+        other.join()
+        held.append(not free[0])
+        return ask(cfg, uid)
+    monkeypatch.setattr(tagsources, "still_there", asked)
+    shown = mcp_tools.Tools(sm).add_spools([dict(ITEM)], dry_run=True, link_tag=UID)
+    assert shown["dry"] and shown["items"] and words in shown["tag_text"] and "would link" not in shown["output"]
+    assert stock(sm) == before and not any(held)
+    assert "tag_text" not in mcp_tools.Tools(sm).add_spools([dict(ITEM)], dry_run=True)
+
+
 def _reserved(reply):
     assert reply.status_code == 409, reply.text
     return reply.json()
@@ -176,8 +206,9 @@ def test_the_save_that_reserved_a_tag_links_it(hub, monkeypatch):
     sm, _ = hub
     sid = sealed(sm)
     reserve(monkeypatch, tags.normalize_uid(UID), key="mine")
+    assert mutations.link_tag(sm, sid, UID, force=False, dry=True).dry      # a preview refuses nothing for it
     with pytest.raises(inventory.TagReserved):
-        mutations.link_tag(sm, sid, UID, force=False, dry=True)
+        mutations.link_tag(sm, sid, UID, force=False, dry=False)
     mutations.link_tag(sm, sid, UID, force=False, dry=False, _save="mine")
     assert tags.stored(sm.get(f"spool/{sid}")) == tags.normalize_uid(UID)
 

@@ -17,6 +17,7 @@ def _record(key=KEY, **change):
             "tag": records.RESERVED, "placed": [{"_i": 0, "count": 1, "vendor": "B&W <x>", "gross": 700.5, "note": " a\nb ", "lot": None}],
             "exact": {"0": 7}, "total": 1, "rows": [{"number": 0, "id": 3, "registered": "2026"}],
             "events": [{"number": 0, "kind": "spool.added", "subject": {"id": "3"}, "data": {"spool": "3"}, "state": "due"}],
+            "filaments": {"0": 7}, "looks": 0, "why": "",
             "result": None, "lined": False, "audited": True, "history": {"source": "phone"}, "recorded": "due",
             "actor": {"type": "user"}, "batch": "b-1", **change}
 
@@ -27,35 +28,36 @@ def folders(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setattr(records, "_kept", {})
-    monkeypatch.setattr(records, "_seen", {})
 
 
 def test_a_record_reads_back_as_it_was_written():
     records.store(_record())
     assert records.load(KEY) == _record() and records.keys() == [KEY] and records.load(OTHER) is None
-    path, = records.folder().iterdir()
+    path = records._path(KEY)
     assert os.name == "nt" or path.stat().st_mode & 0o777 == 0o600
+    assert records._tag_path(KEY).exists()
     records.remove(KEY)
     assert records.keys() == [] and list(records.folder().iterdir()) == []
 
 
 @pytest.mark.parametrize("change", [{"phase": "x"}, {"tag": None}, {"uid": 7}, {"rows": [{"id": 1}]}, {"rows": None}, {"events": [7]},
                                     {"placed": [{}]}, {"stamp": "x"}, {"phase": records.MADE}, {"key": OTHER}, {"version": 0},
-                                    {"actor": "me"}, {"recorded": "x"}, {"history": 5}])
+                                    {"actor": "me"}, {"recorded": "x"}, {"history": 5},
+                                    {"filaments": {"0": "7"}}, {"looks": None}])
 def test_a_record_with_something_wrong_is_damaged(change):
     records.store(_record())
-    path, = records.folder().iterdir()
-    path.write_bytes(records.statexml.dumps(records.TAG, _record(**change)))
+    path = records._path(KEY)
+    path.write_bytes(records.render(_record(**change)))
     with pytest.raises(ValueError):
         records.load(KEY)
     assert "hub.saves-damaged" in {r.key for r in status.save_rows()}
     records.tidy()
-    assert [p.name for p in records.folder().iterdir()] == [f"{KEY}.xml.unreadable"] and records.keys() == []
+    assert [p.name for p in records.folder().glob("*.xml*")] == [f"{KEY}.xml.unreadable"] and records.keys() == []
 
 
 def test_a_newer_record_is_not_damaged_and_stays():
     records.store(_record())
-    path, = records.folder().iterdir()
+    path = records._path(KEY)
     path.write_bytes(records.statexml.dumps(records.TAG, {"version": 2, "anything": "else"}))
     with pytest.raises(records.NewerRecord):
         records.load(KEY)
@@ -100,3 +102,54 @@ def test_a_record_the_disk_refuses_is_kept_in_memory_and_known(monkeypatch):
 def test_a_key_tells_the_sender_and_the_id_apart():
     assert len({records.key_of("a", "b"), records.key_of("ab", ""), records.key_of("b", "a")}) == 3
     assert json.dumps(records.digest({"b": 1, "a": 2})) == json.dumps(records.digest({"a": 2, "b": 1}))
+
+
+def test_one_wrong_character_anywhere_makes_a_record_a_damaged_one():
+    records.store(_record())
+    path = records._path(KEY)
+    whole = path.read_bytes()
+    for at in range(len(whole)):
+        path.write_bytes(whole[:at] + (b"x" if whole[at:at + 1] != b"x" else b"y") + whole[at + 1:])
+        with pytest.raises(ValueError):
+            records.load(KEY)
+    path.write_bytes(whole)
+    assert records.load(KEY) == _record()
+
+
+def test_asking_for_a_tag_reads_only_the_records_that_may_reserve_one(monkeypatch):
+    here, finished = Client().paired("here"), [f"{n:064x}" for n in range(50)]
+    for key in finished:
+        records.store(_record(key=key, phase=records.CLOSED, tag="linked", result={}))
+    records.store(_record())
+    read, load = [], records.load
+    monkeypatch.setattr(records, "load", lambda key: read.append(key) or load(key))
+    assert records.holder(here, UID) == KEY and records.holder(here, "other") is None
+    assert read == [KEY, KEY]
+    records.store(_record(tag="linked"))
+    assert records.holder(here, UID) is None and read == [KEY, KEY]
+
+
+@pytest.mark.parametrize("name", [f"{OTHER}.xml.x1_y.tmp", f"{OTHER}.tag"])
+def test_a_file_that_another_save_may_be_writing_is_left(name):
+    records.store(_record())
+    left = records.folder() / name
+    left.write_text("")
+    records.tidy()
+    assert left.exists()
+    old = left.stat().st_mtime - records.WRITE_S - 60
+    os.utime(left, (old, old))
+    records.tidy()
+    assert not left.exists() and records.load(KEY) == _record()
+
+
+def test_the_key_of_a_removed_record_stays_known_after_a_write_that_was_cut_off():
+    old, newer = "1" * 64, "2" * 64
+    records.store(_record(key=old, phase=records.CLOSED, result={}, stamp=1))
+    records.tidy()
+    assert records.keys() == [] and records.is_finished(old) and not records.is_finished(newer)
+    with open(records.folder() / records.FINISHED, "ab") as fh:
+        fh.write(newer[:30].encode())           # the Hub stopped in the middle of a line
+    records.store(_record(key=newer, phase=records.CLOSED, result={}, stamp=1))
+    assert not records.is_finished(newer)
+    records.tidy()
+    assert records.is_finished(old) and records.is_finished(newer)

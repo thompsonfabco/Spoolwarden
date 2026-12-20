@@ -6019,6 +6019,7 @@
     <string name="event_record_changed">changed</string>
     <string name="undo_why_changed_since">This changed again since, so it cannot be undone.</string>
     <string name="undo_why_tag_save_pending">Another save is using this tag. Nothing was undone; try again in a minute.</string>
+    <string name="undo_why_tag_taken">Another spool has this tag now. Nothing was undone.</string>
     <string name="undo_why_too_old">This is older than 7 days, so it cannot be undone.</string>
     <string name="undo_why_already_undone">This was already undone.</string>
     <string name="undo_why_not_undoable">This cannot be undone.</string>
@@ -8193,6 +8194,14 @@
     <!-- 1=count -->
     <string name="check_saves_unsaved">%1$d saves of new spools cannot be recorded; their spools are in the inventory</string>
     <string name="check_saves_unsaved_fix">free disk space or make the Hub\'s state folder writable; the Hub then finishes them by itself</string>
+    <!-- 1=at 2=made 3=total 4=reason -->
+    <string name="check_saves_waiting">The spools added on %1$s are not finished: %2$s of %3$s are in the inventory. %4$s</string>
+    <!-- 1=tag -->
+    <string name="check_saves_waiting_tag">Tag %1$s is reserved for them</string>
+    <string name="check_saves_waiting_fix">the Hub tries again every minute. Give up, in Checks on the Hub page, leaves the spools as they are and frees the tag</string>
+    <string name="check_saves_give_up">Give up</string>
+    <string name="check_saves_given_up">Given up. Check the list before you add the rest.</string>
+    <string name="check_saves_none">This save is finished or gone.</string>
     <string name="save_unsupported">This inventory cannot recognise a repeated save. Nothing was saved.</string>
     <!-- 1=reason -->
     <string name="save_unavailable">The Hub cannot save right now: %1$s. Your entry is kept.</string>
@@ -8205,6 +8214,11 @@
     <string name="save_unknown">The inventory has not answered. Try again: it will not add the spools twice.</string>
     <!-- 1=made 2=total 3=reason -->
     <string name="save_partly">%1$s of %2$s spools are saved. The rest was refused: %3$s.</string>
+    <!-- 1=made 2=total -->
+    <string name="save_given_up">This save was given up on the Hub with %1$s of %2$s spools. Check the list before you add the rest.</string>
+    <string name="save_filament_gone">its filament was deleted</string>
+    <string name="save_history_waits">The history cannot be written</string>
+    <string name="save_activity_waits">The activity cannot be written</string>
     <string name="save_no_record">the record of this save is missing</string>
     <string name="save_tag_reserved">Another save is using this tag. Nothing was saved; try again in a minute.</string>
     <string name="save_tag_changed">Another tag is on the reader now. Nothing was saved.</string>

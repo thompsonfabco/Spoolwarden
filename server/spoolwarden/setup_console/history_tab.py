@@ -2,6 +2,7 @@
 
     GET  /setup/api/activity                  (open)     activity events with actor/subject/kind filters
     POST /setup/api/events/{id}/undo          (code)     undo a reversible event
+    POST /setup/api/saves/{id}/give-up        (code)     end an unfinished save of new spools that Checks shows
     GET  /setup/api/health                    (open)     check health history (days=7|30)
     GET  /setup/api/export/{set}.csv          (code)     CSV export download
     POST /setup/api/import/spools             (code)     CSV spool import (raw body, X-Setup-Code)
@@ -264,12 +265,20 @@ def routes(page) -> list[tuple]:
         except Exception as e:
             status = getattr(e, "status", None)
             code = getattr(e, "code", None) or getattr(e, "error", None)
-            if status in (404, 409) or code in ("changed_since", "too_old", "already_undone", "not_undoable", "tag_save_pending"):
+            if status in (404, 409) or code in ("changed_since", "too_old", "already_undone", "not_undoable", "tag_save_pending", "tag_taken"):
                 extra = {"code": code} if code else {}
                 raise Refused(int(status or 409), str(e), **extra) from None
             raise
         page.audit(request, f"event {event_id} undone")
         return res
+
+    async def give_up_route(request, body):
+        from ..inventory import save_replay
+        number = request.path_params.get("id", "")
+        if not await anyio.to_thread.run_sync(save_replay.give_up, number):
+            raise Refused(404, say("check_saves_none"))
+        page.audit(request, f"save {number} of new spools given up")
+        return {"given_up": True}
 
     async def health_route(request, body):
         days = _parse_int(request.query_params.get("days"), "days")
@@ -404,6 +413,7 @@ def routes(page) -> list[tuple]:
         *assurance_tab.routes(page),
         ("/activity", g(activity), "GET"),
         ("/events/{id}/undo", w(undo_route), "POST"),
+        ("/saves/{id}/give-up", w(give_up_route), "POST"),
         ("/health", g(health_route), "GET"),
         ("/export/{set}.csv", g(export_csv), "GET"),
         ("/import/spools", rw(import_spools), "POST"),

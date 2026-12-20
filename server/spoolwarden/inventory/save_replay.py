@@ -10,8 +10,10 @@ How to extend in 2 steps:
 
 The order: the record with the tag's reservation is stored -> vendors, filaments and spools are made, each spool with its
 mark -> the tag is linked or refused -> the record says `made` and the lock is released -> history, product lines and
-events, each once -> `closed`. The marks and not the record say whether a spool is there. Only the Hub process saves here:
-a retry and the `Keeper` both work under `_LOCK` and then `_FINISH`, so neither repeats what the other did."""
+events, each once -> `closed`. The marks and not the record say whether a spool is there. The record says which filament a
+line was begun with and which spools were seen, so neither a filament that a person changed meanwhile nor a spool that is
+gone changes what is made. Only the Hub process saves here: a retry and the `Keeper` both work under `_LOCK` and then
+`_FINISH`, so neither repeats what the other did."""
 from __future__ import annotations
 
 import copy
@@ -33,10 +35,15 @@ from .spoolman_client import _LOCK, AddFailed, AddResult, TagConflict, _record_l
 log = logging.getLogger(__name__)  # this module's logger
 
 RETRY_S = 60  # the pause before the Hub looks again at a save it could not finish
+TIDY_S = 86400  # the pause between two looks for old records while the Hub runs
 EARLIER = datetime.timedelta(days=1)  # how far before its save an event is looked for (a clock that was set back)
-TROUBLE = (InventoryError, RuntimeError, ValueError, datastore_mode.DatastoreRefused)  # what ends the writing of spools
+GIVEN_UP = "given up"  # the outcome of a save that a person ended before its spools were settled
 
 _FINISH = threading.Lock()  # one finisher at a time, so no two look for an event and both write it. Never take _LOCK inside
+
+
+class FilamentGone(Exception):
+    """The filament that a line was begun with is no longer in the inventory, so the rest of the line cannot be made."""
 
 
 class SaveError(Exception):
@@ -105,6 +112,12 @@ class SavePartly(SaveError):
     code = "save_partly"  # the rest needs a new save
 
 
+class SaveGivenUp(SaveError):
+    """A person ended the save in Checks before it was finished."""
+
+    code = "save_given_up"  # the person must look at the list
+
+
 # ---------------------------------------------------------------- one save
 
 def save_once(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: str, scope: str, keep_sealed: bool = False,
@@ -130,7 +143,13 @@ def save_once(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: s
             _make(sm, rec, [], known)
         elif rec["phase"] == records.PLANNED:
             _make(sm, rec, marks)
-    return _answer(finish(key, fresh=fresh) or rec)
+    try:
+        done = finish(key, fresh=fresh)
+    except (OSError, ValueError) as e:      # the spools are there; only the rest has to wait
+        log.warning("what follows save %s waits: %s", key[:12], e)
+        done = None
+        look_again()
+    return _answer(done or rec)
 
 
 def _require_marks(sm) -> None:
@@ -165,7 +184,11 @@ def _known(sm, key: str, digest: str) -> tuple[dict | None, list[dict]]:
         marks = inventory_provider(sm).saved_spools(_mark(authority, key))
     except InventoryError as e:
         raise SaveUnavailable(reason=_reason(e)) from e
-    if rec is not None and rec["phase"] != records.PLANNED and _gone(rec, marks):
+    if rec is not None and _gone(rec, marks):
+        if rec["phase"] == records.PLANNED:
+            _close(rec, "lost")
+        raise SaveLost()
+    if rec is None and not marks and records.is_finished(key):
         raise SaveLost()
     return rec, marks
 
@@ -216,16 +239,17 @@ def _plan(sm, key, digest, items, rules, uid, keep_sealed, history, tag_check) -
     if link is not None:
         mutations.check_tag(sm, link, tag_check=tag_check, save=key)
     placed, vendors, fils, exact = mutations._place_items(sm, items, rules)
+    known = {str(n): f["id"] for n, it in enumerate(placed) if (f := exact.get(it["_i"]) or fils.get(_product(it)))}
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     authority = client_authority(sm)
     rec = {"version": records.VERSION, "key": key, "save": _mark(authority, key), "authority": authority, "digest": digest,
            "at": now.isoformat(), "stamp": int(now.timestamp()), "phase": records.PLANNED, "outcome": "", "refusal": "",
            "uid": uid, "keep_sealed": keep_sealed, "tag": "none" if link is None else records.RESERVED,
-           "placed": copy.deepcopy(placed), "exact": {str(i): f["id"] for i, f in exact.items()},
+           "placed": copy.deepcopy(placed), "exact": {str(i): f["id"] for i, f in exact.items()}, "filaments": known,
            "total": sum(it["count"] for it in placed), "rows": [], "events": [], "result": None, "lined": False,
            "history": history, "recorded": "done" if history is None else "due",
            "actor": dict(event_sink.current_actor()), "batch": event_sink.current_batch() or event_sink.new_batch(),
-           "audited": event_sink.is_recorded("spool.added")}
+           "audited": event_sink.is_recorded("spool.added"), "looks": 0, "why": ""}
     try:
         records.store(rec)
     except OSError as e:
@@ -234,8 +258,14 @@ def _plan(sm, key, digest, items, rules, uid, keep_sealed, history, tag_check) -
     return rec, (vendors, fils, exact)
 
 
+def _product(it: dict) -> tuple[str, str]:
+    """What an item without a pinned filament is matched by."""
+    return it["vendor"].lower(), it["name"].lower()
+
+
 class Stock:
-    """What `mutations._write_items` asks for the spools of one save: each is made under its number, or is there already."""
+    """What `mutations._write_items` asks for the spools of one save: each is made under its number, or is there already,
+    and the spools of one line have one filament, the one the line was begun with."""
 
     def __init__(self, sm, rec: dict, marks: list[dict]):
         self._inventory, self._rec = inventory_provider(sm), rec  # where the spools are made, and for which save
@@ -243,15 +273,49 @@ class Stock:
         self.made: list[tuple[int, dict, dict]] = []  # (number, the spool, the body it was made from)
         self.asked = False  # the last request for a spool failed without a clear refusal: the spool may be there
         self.unsure = False  # ... and it had no answer, so it may still arrive
+        self._line = -1  # the place of the current line in the record's `placed`
+        self._filament: dict = {}  # the filament of the current line
+        self._no_more = False  # ... is gone: the line's spools that are there are told, and none is made
 
-    def filament(self, count: int) -> dict | None:
-        """The filament of the next `count` spools, when one of them is there already."""
-        first = len(self.made)
-        found = next((self._there[n] for n in range(first, first + count) if n in self._there), None)
-        return None if found is None else self._inventory.get_spool(found)["filament"]
+    def filament(self, it: dict) -> tuple[dict | None, bool]:
+        """(the filament the next line uses, whether one of its spools is there already); None: no filament is decided."""
+        first, self._line = len(self.made), self._line + 1
+        there = next((self._there[n] for n in range(first, first + it["count"]) if n in self._there), None)
+        known = self._rec["filaments"].get(str(self._line))
+        found = None if known is None else self._find(known)
+        self._no_more = known is not None and found is None
+        if there is None:
+            if self._no_more:
+                raise FilamentGone()
+            return found, False
+        if found is None:
+            found = self._inventory.get_spool(there)["filament"]
+            if known is None:               # only the memory of a Hub that stopped knew it: the spool may have another now
+                vendor = (found.get("vendor") or {}).get("name") or ""
+                self._no_more = _product({"vendor": vendor, "name": found.get("name") or ""}) != _product(it)
+        return found, True
+
+    def _find(self, filament_id: int) -> dict | None:
+        try:
+            return self._inventory.get_filament(filament_id)
+        except InventoryError as e:
+            if e.status != 404:
+                raise
+            return None
+
+    def use(self, filament: dict) -> None:
+        """The current line gets this filament. A new one is stored before its first spool, for every line of the product."""
+        self._filament = filament
+        lines, placed = self._rec["filaments"], self._rec["placed"]
+        if str(self._line) not in lines and not self._no_more:
+            mine = _product(placed[self._line])
+            lines.update({str(n): filament["id"] for n, it in enumerate(placed) if str(n) not in lines and _product(it) == mine})
+            records.keep(self._rec)
 
     def create(self, body: dict) -> dict:
         number = len(self.made)
+        if self._no_more and number not in self._there:
+            raise FilamentGone()
         try:
             spool = self._ask(number, body)
         except InventoryError:
@@ -259,6 +323,8 @@ class Stock:
                 raise
             spool = self._ask(number, body)         # no answer: the same number cannot be made twice
         self.asked = self.unsure = False
+        if (spool.get("filament") or {}).get("id") != self._filament["id"]:
+            spool = {**spool, "filament": self._filament}       # a person gave it another one since: the save is told as it was
         self.made.append((number, spool, body))
         return spool
 
@@ -272,10 +338,14 @@ class Stock:
 
     def rows(self) -> list[dict]:
         """The spools as far as this process knows them, or as the inventory has them when a request is open."""
-        rows = {m["number"]: m for m in _rows_of([{**spool, "number": n} for n, spool, _ in self.made])}
+        rows = {r["number"]: r for r in _rows_of_made(self)}
         if self.asked or self.unsure:
             rows |= {r["number"]: r for r in _rows_of(self._inventory.saved_spools(self._rec["save"]))}
         return [rows[n] for n in sorted(rows)]
+
+
+def _rows_of_made(stock: Stock) -> list[dict]:
+    return _rows_of([{**spool, "number": n} for n, spool, _ in stock.made])
 
 
 def _is_refused(e: Exception) -> bool:
@@ -291,6 +361,9 @@ def _never_arrived(e: Exception) -> bool:
 
 
 def _reason(e: Exception) -> str:
+    if isinstance(e, FilamentGone):
+        from ..station.page import say
+        return say("save_filament_gone")
     refused = datastore_mode.refusal_from(e)
     if refused is not None:
         return datastore_mode.REASONS.get(refused.reason, refused.reason)
@@ -298,27 +371,28 @@ def _reason(e: Exception) -> str:
         return e.strerror or type(e).__name__
     if isinstance(e, InventoryError) and e.body.get("code") == MAINTENANCE_CODE:
         return str(e.body.get("message") or e)
-    return getattr(e, "said", "") or str(e)
+    return getattr(e, "said", "") or str(e) or type(e).__name__
 
 
 def _make(sm, rec: dict, marks: list[dict], known: tuple | None = None) -> None:
     """Make the spools that are missing, link the tag and store the result; the caller holds `_LOCK`. `marks`: the spools
-    that are there. `known`: what `_plan` read just now. Raises SavePending when the inventory cannot say now. When nothing
-    was made the save is off: AddFailed for a refusal, else what says that it may be sent again."""
+    that are there. `known`: what `_plan` read just now. Raises SavePending when the inventory cannot say now, and after any
+    other error, so that the keeper goes on. When nothing was made the save is off: AddFailed for a refusal, else what says
+    that it may be sent again."""
     placed, result, stock = copy.deepcopy(rec["placed"]), AddResult(), Stock(sm, rec, marks)
     try:
         vendors, fils, exact = known or _known_again(sm, rec)
         mutations._write_items(sm, placed, vendors, fils, result, False, exact, once=stock)
-    except TROUBLE as e:
+    except Exception as e:  # noqa: BLE001 - whatever it is, the save ends or waits: it never keeps its tag unseen
         _stopped(rec, stock, marks, result, e)
     else:
         try:
             _link(sm, rec, stock, result)
-        except (InventoryError, datastore_mode.DatastoreRefused) as e:
-            _wait(rec, stock.rows(), e)
+        except Exception as e:  # noqa: BLE001 - the spool is there
+            _wait(rec, _rows_of_made(stock), e)
     result.added, result.saved = _written(rec, stock)
     rec.update(rows=stock.rows(), events=_events(rec, stock), result=dataclasses.asdict(result), phase=records.MADE,
-               outcome=rec["outcome"] or "saved")
+               outcome=rec["outcome"] or "saved", looks=0, why="")
     records.keep(rec)
 
 
@@ -335,7 +409,7 @@ def _stopped(rec: dict, stock: Stock, marks: list[dict], result: AddResult, e: E
         rows = stock.rows()
     except (InventoryError, datastore_mode.DatastoreRefused):
         _wait(rec, _rows_of(marks), e)          # nobody can say what the last request did
-    if rows and _is_refused(e):
+    if rows and (_is_refused(e) or isinstance(e, FilamentGone)):
         rec.update(outcome="partly", refusal=_reason(e))
         return
     if rows or marks or stock.unsure:           # without an answer the request may still arrive: the keeper looks later
@@ -345,14 +419,14 @@ def _stopped(rec: dict, stock: Stock, marks: list[dict], result: AddResult, e: E
     except records.CANNOT_STORE as why:         # it keeps its reservation until the keeper can remove it
         log.warning("the record of save %s, which made nothing, cannot be removed: %s", rec["key"][:12], why)
         look_again()
-    if _is_refused(e):
+    if _is_refused(e) or isinstance(e, FilamentGone):
         raise AddFailed(f"the inventory refused: {_reason(e)}", result) from e
     raise (datastore_mode.refusal_from(e) or SaveUnavailable(reason=_reason(e))) from e
 
 
 def _wait(rec: dict, rows: list[dict], e: Exception) -> None:
     """Leave the save to the keeper, or to its client's next try."""
-    rec["rows"] = rows
+    rec.update(rows=rows, why=_reason(e))
     records.keep(rec)
     look_again()
     log.warning("save %s waits with %d of %d spools: %s", rec["key"][:12], len(rows), rec["total"], e)
@@ -394,7 +468,7 @@ def _written(rec: dict, stock: Stock) -> tuple[list[dict], list[dict]]:
             values = {k: v for k, v in it.items() if k not in ("_i", "duplicate_product")}
             added.append(values)
             saved.append({"values": values, "spool_ids": [spool["id"] for _, spool, _ in mine],
-                          "filament_id": (mine[0][1].get("filament") or {}).get("id")})
+                          "filament_id": mine[0][2]["filament_id"]})
     return added, saved
 
 
@@ -420,6 +494,8 @@ def _event(rec: dict, kind: str, number: int, spool: dict, **values) -> dict:
 def _answer(rec: dict) -> AddResult:
     if rec["outcome"] == "partly":
         raise SavePartly([r["id"] for r in rec["rows"]], rec["total"], reason=rec["refusal"])
+    if rec["outcome"] == GIVEN_UP:
+        raise SaveGivenUp([r["id"] for r in rec["rows"]], rec["total"])
     result = AddResult(**rec["result"])
     result.finishing = rec["phase"] != records.CLOSED or records.is_kept(rec["key"])
     return result
@@ -450,7 +526,8 @@ def finish(key: str, *, fresh: bool = False) -> dict | None:
         if rec is None or rec["phase"] != records.MADE:
             return rec
         rec["lined"] = True
-        done = all([_write_history(rec), _publish(rec, fresh)])
+        failed = [why for why in (_write_history(rec), _publish(rec, fresh)) if why]
+        done, rec["why"] = not failed, "; ".join(failed)
         if done:
             _close(rec, rec["outcome"])
         else:
@@ -460,25 +537,32 @@ def finish(key: str, *, fresh: bool = False) -> dict | None:
     return rec
 
 
-def _write_history(rec: dict) -> bool:
+def _write_history(rec: dict) -> str:
+    """Why the history is not written, or nothing."""
     if rec["recorded"] == "done":
-        return True
+        return ""
     try:
         at = datetime.datetime.fromisoformat(rec["at"]).astimezone().isoformat(timespec="seconds")
         rec["result"]["history_id"] = intake_history.record_save(rec["result"]["saved"], save_key=rec["save"], at=at,
                                                                  **rec["history"])
     except datastore_mode.DatastoreRefused as e:
         log.warning("the intake history of save %s waits (%s). %s", rec["key"][:12], e.reason, e.action)
-        return False
-    except Exception:  # noqa: BLE001 - the spools are there; the history is tried again
+        return _unwritten("history", e)
+    except Exception as e:  # noqa: BLE001 - the spools are there; the history is tried again
         log.exception("the intake history of save %s cannot be written now", rec["key"][:12])
-        return False
+        return _unwritten("history", e)
     rec["recorded"] = "done"
-    return True
+    return ""
 
 
-def _publish(rec: dict, fresh: bool) -> bool:
-    """Write the events that are missing, in order, up to the first one that is not known to be stored."""
+def _unwritten(what: str, e: Exception | None = None) -> str:
+    from ..station.page import say
+    return say(f"save_{what}_waits") + (f" ({_reason(e)})" if e is not None else "")
+
+
+def _publish(rec: dict, fresh: bool) -> str:
+    """Write the events that are missing, in order, up to the first one that is not known to be stored: why that one is
+    not, or nothing."""
     at = datetime.datetime.fromisoformat(rec["at"])
     since = (at - EARLIER).strftime("%Y-%m-%dT%H:%M:%SZ")
     for ev in rec["events"]:
@@ -490,11 +574,14 @@ def _publish(rec: dict, fresh: bool) -> bool:
                                          actor=rec["actor"], at=at)
         except datastore_mode.DatastoreRefused as e:
             log.warning("an event of save %s waits (%s). %s", rec["key"][:12], e.reason, e.action)
-            return False
+            return _unwritten("activity", e)
+        except Exception as e:  # noqa: BLE001 - the spools are there; the event is tried again
+            log.exception("an event of save %s cannot be written now", rec["key"][:12])
+            return _unwritten("activity", e)
         if not known:
-            return False
+            return _unwritten("activity")
         ev["state"] = "done"
-    return True
+    return ""
 
 
 # ---------------------------------------------------------------- what a stop or a failure left
@@ -506,32 +593,65 @@ def recover(sm) -> bool:
     if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:     # no save has an id there
         return False
     again = False
-    if records.has_files():
-        try:
-            with _LOCK:
-                records.tidy()
-        except (OSError, datastore_mode.DatastoreRefused) as e:
-            log.warning("the records of saves cannot be tidied: %s", e)
-            again = True
     for key in records.keys():
+        why = ""
         try:
-            again = _take_up(sm, key) or again
+            if not _take_up(sm, key):
+                continue
         except AddFailed as e:
             log.info("save %s made nothing and is off: %s", key[:12], e)
+            continue
+        except SavePending as e:            # its record has the reason
+            log.warning("save %s waits: %s", key[:12], e)
         except (SaveError, InventoryError, OSError, datastore_mode.DatastoreRefused) as e:
             log.warning("save %s waits: %s", key[:12], e)
-            again = True
-        except Exception:  # noqa: BLE001 - one save's trouble must not keep the others waiting
+            why = _reason(e)
+        except Exception as e:  # noqa: BLE001 - one save's trouble must not keep the others waiting
             log.exception("save %s could not be finished", key[:12])
-            again = True
+            why = _reason(e)
+        again = True
+        try:
+            with _LOCK, _FINISH:
+                records.count_look(key, why)
+        except (OSError, ValueError, datastore_mode.DatastoreRefused) as e:
+            log.warning("the record of save %s cannot be read: %s", key[:12], e)
     return again
+
+
+def tidy() -> None:
+    """Remove the records that are old enough; what cannot be removed now is tried the next day."""
+    if demo.is_on():
+        return
+    try:
+        if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
+            records.tidy()
+    except (OSError, datastore_mode.DatastoreRefused) as e:
+        log.warning("the records of saves cannot be tidied: %s", e)
+
+
+def give_up(number: str) -> bool:
+    """End an unfinished save for good, as a person asks in Checks: its spools stay as they are, nothing more is made or
+    told, and its tag is free. `number`: the start of its key, as Checks gives it. False: there is no such save."""
+    key = next((k for k in records.keys() if k.startswith(number)), None) if len(number) >= records.SHOWN else None
+    if key is None:
+        return False
+    with _LOCK, _FINISH:
+        rec = records.load(key)
+        if rec is None or rec["phase"] == records.CLOSED:
+            return False
+        _close(rec, GIVEN_UP if rec["phase"] == records.PLANNED else rec["outcome"])
+    log.warning("save %s is given up with %d of %d spools", key[:12], len(rec["rows"]), rec["total"])
+    return True
 
 
 def _take_up(sm, key: str) -> bool:
     """Finish one save. True: something is left of it."""
     try:
         rec = records.load(key)
-    except ValueError:                      # from a newer release, or damaged and not set aside yet
+    except records.NewerRecord:
+        return False
+    except ValueError:
+        records.set_aside(key)
         return False
     if rec is None or (rec["phase"] == records.CLOSED and not records.is_kept(key)):
         return False
@@ -548,6 +668,10 @@ def _take_up(sm, key: str) -> bool:
             return records.is_kept(key)
         marks = inventory_provider(sm).saved_spools(rec["save"])
         if rec["phase"] == records.PLANNED:
+            if _gone(rec, marks):
+                log.warning("save %s is closed: spools of it are gone", key[:12])
+                _close(rec, "lost")
+                return records.is_kept(key)
             if not marks:
                 log.info("save %s made nothing before it stopped; its tag is free again", key[:12])
                 records.remove(key)
@@ -571,18 +695,21 @@ def look_again() -> None:
 
 
 class Keeper:
-    """Finishes the Hub's unfinished saves at its start, and every RETRY_S while something is left."""
+    """Finishes the Hub's unfinished saves at its start, and every RETRY_S while something is left. Removes old records at
+    the start and every TIDY_S."""
 
     def __init__(self, sm):
         self._sm = sm  # the Hub's inventory
-        self._lock = threading.Lock()  # guards the two below
+        self._lock = threading.Lock()  # guards the three below
         self._timer: threading.Timer | None = None  # the next look
+        self._daily: threading.Timer | None = None  # the next removal of old records
         self._stopped = False  # the Hub is ending
 
     def start(self) -> None:
         global _keeper
         _keeper = self
         self.later(0)
+        self._tidy_in(0)
 
     def stop(self) -> None:
         global _keeper
@@ -590,8 +717,23 @@ class Keeper:
             _keeper = None
         with self._lock:
             self._stopped = True
-            if self._timer is not None:
-                self._timer.cancel()
+            for timer in (self._timer, self._daily):
+                if timer is not None:
+                    timer.cancel()
+
+    def _tidy_in(self, pause: float) -> None:
+        with self._lock:
+            if not self._stopped:
+                self._daily = threading.Timer(pause, self._tidy)
+                self._daily.daemon = True
+                self._daily.start()
+
+    def _tidy(self) -> None:
+        try:
+            tidy()
+        except Exception:  # noqa: BLE001 - tomorrow may go better
+            log.exception("the records of saves cannot be tidied")
+        self._tidy_in(TIDY_S)
 
     def later(self, pause: float | None = None) -> None:
         with self._lock:

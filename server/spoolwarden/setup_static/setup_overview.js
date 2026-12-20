@@ -317,6 +317,11 @@ function fixCell(r) {
     return h("div", {}, m ? ovCode(m[1]) : null, h("div", { class: "actions" }, SW.btn(textOr("overview_finish_update", "Finish the update"),
       { cls: "btn--primary", action: "finish-update", run: () => change(box, "apply", {}, () => say(box, textOr("features_applying_again", "Applying again"), "info")) })));
   }
+  if ((r.action || "").startsWith("save_give_up:")) {      // an unfinished save of new spools
+    const box = boxFor("check:" + r.action);
+    return h("div", {}, h("p", { textContent: hubText(r.fix) }), h("div", { class: "actions" }, SW.btn(SW.t("check_saves_give_up"),
+      { action: "give-up-save", run: () => change(box, `saves/${r.action.split(":")[1]}/give-up`, {}, () => say(box, SW.t("check_saves_given_up"), true)) })));
+  }
   if (r.action === "storage_use") return ovStorageFix();      // the Storage row's panel, whatever its state (setup_overview_alerts.js)
   if (r.state === "ok") return null;
   if (!r.fix) return null;

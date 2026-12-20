@@ -349,6 +349,10 @@ export function addTab() {
     noteField._control.value = ""; searchField._control.value = ""; rows = []; findBox.replaceChildren(); clear(findLine);
     drawFound(); drawPhotos(); drawList(); clearDraft();
   }
+  const withoutTag = () => SW.btn(SW.t("add_without_tag"), { run: () => {
+    if (working) return;
+    tag = null; if (found) found.tag = null; extras.replaceChildren(); drawFound(); changed(); submit(true);
+  } });
   async function submit(dry) {
     if (working || barBtn.getAttribute("aria-disabled") === "true") return;
     open = open || cleanSent(draftStore.get(ADD_SENT));      // another tab's counts too: one Add at a time
@@ -372,10 +376,7 @@ export function addTab() {
           const state = save && e instanceof SW.HubError ? e.data?.save_state : null;      // none: nothing saved; over: not to be sent again
           if (save && state !== "none" && state !== "over") throw e;      // no final answer: it stays as it is
           if (save) { closeOpen(save.id); if (state === "over") throw e; }
-          if (link && e instanceof SW.HubError && e.status === 409) extras.append(SW.btn(SW.t("add_without_tag"), { run: () => {
-            if (working) return;
-            tag = null; if (found) found.tag = null; extras.replaceChildren(); drawFound(); changed(); submit(true);
-          } }));
+          if (link && e instanceof SW.HubError && e.status === 409) extras.append(withoutTag());
           if (e instanceof SW.HubError && e.data && Array.isArray(e.data.problems)) { if (rev !== sent) { previewBox.replaceChildren(); memo = null; return null; } showProblems(e.data.problems); return shown({ kind: "bad", text: SW.t(dry ? "add_summary_error_preview" : "add_summary_error_change") }); }
           if (e instanceof SW.HubError && e.status === 409) e.message = `${e.text("")} ${SW.t("add_tag_conflict")}`; throw e;
         }
@@ -387,6 +388,7 @@ export function addTab() {
           for (const it of items) { const c = cards.get(it._id); c.problems([]); c.place(""); }
           drawResults(res.items || []);
           for (const r of res.items || []) { const it = items[r.index]; if (it && !it.location) cards.get(it._id).place(whereAndWhy(r, it)); }
+          if (res.tag_text) extras.append(addLine("warn", res.tag_text), withoutTag());      // the Add itself would be refused
           return shown({ text: SW.t("add_summary_preview_ok"), code: res.output });
         }
         const ids = res.spool_ids || [], made = new Set((res.items || []).filter((r) => r.filament === "new").map((r, i) => r.filament_id ?? "row" + i)).size;      // new products, not rows: rows of one new product share its id
