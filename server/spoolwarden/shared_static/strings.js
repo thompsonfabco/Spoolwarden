@@ -899,6 +899,7 @@ window.SW_TEXT = Object.freeze({
   "nav_devices": "Devices",
   "nav_everyday": "Everyday",
   "nav_flash_device": "Flash a device",
+  "nav_hyphenation": "Over-view Print-ers Ana-lyt-ics Re-cent-ly add-ed De-vices de-vice Slic-er pre-sets Fea-tures Set-tings Up-dates En-ter-prise",
   "nav_label": "Sections",
   "nav_logs": "Logs",
   "nav_more_current": "More, current: {section}",

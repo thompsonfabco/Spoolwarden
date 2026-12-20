@@ -1,0 +1,172 @@
+"""Every navigation label, measured line by line in a browser: each language, look and width, with the text at 100 and 200 percent.
+
+A label that fits on one line stays on one line. A longer one breaks at a space or a hyphen first, and inside a word only where
+the word is wider than its place, with a hyphen shown. No label is cut off. With the text at 200 percent a part of a word that has
+no further break point can be wider than the whole rail: only there is a break without a hyphen accepted."""
+import io
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from spoolwarden import languages
+import test_web_app_audit
+from test_hub_page_audit import hub_app, _node, _missing  # noqa: F401  (hub_app is a fixture)
+from test_hub_presets_ui import hub  # noqa: F401  (a fixture)
+from test_web_app_audit import PrintersKit, served_printers  # noqa: F401  (served_printers is a fixture)
+
+DRIVER = Path(__file__).resolve().parents[2] / "tests" / "hub_drive.mjs"  # the page driver of the Hub tests
+LANGUAGES = ["en", "de", "ru"]  # the languages the product ships
+LOOKS = ["console", "workbench", "palette", "panes"]  # every look of the pages
+WIDTHS = [601, 700, 1024, 1280]  # both sides of each layout change above the phone width
+SIZES = [100, 200]  # text size in percent of the browser's default
+
+# Browser driver steps: load the page in one language, then log one row per label for every look, width and text size
+STEPS = r"""
+const measure = () => {
+  const nav = document.querySelector(".shell > .nav"), navBox = nav.getBoundingClientRect(), navStyle = getComputedStyle(nav);
+  const navLeft = navBox.left + nav.clientLeft, navRight = navLeft + nav.clientWidth;
+  const navRoom = nav.clientWidth - parseFloat(navStyle.paddingLeft) - parseFloat(navStyle.paddingRight);
+  const round = (n) => Math.round(n * 100) / 100;
+  return [...nav.querySelectorAll(".nav__group a.nav__item")].filter((a) => a.getClientRects().length).map((item) => {
+    const label = item.querySelector(".nav__label"), box = item.getBoundingClientRect(), style = getComputedStyle(item), place = label.getBoundingClientRect();
+    const chars = [], walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+    for (let node; (node = walker.nextNode());) {
+      if (node.parentElement.closest(".sr, .nav__label-short")) continue;
+      for (let i = 0; i < node.length; i++) {
+        const range = document.createRange();
+        range.setStart(node, i); range.setEnd(node, i + 1);
+        chars.push({ char: node.data[i], node, rect: [...range.getClientRects()].find((r) => r.width > 0) });
+      }
+    }
+    // the width on one line, in the label's own font
+    const natural = (text) => {
+      const probe = document.createElement("span");
+      probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap;max-width:none";
+      probe.textContent = text; label.append(probe);
+      const width = probe.getBoundingClientRect().width; probe.remove();
+      return width;
+    };
+    const ring = getComputedStyle(label, "::after"), extra = ring.content === "none" || ring.display === "none" ? 0 : parseFloat(ring.width) + 2 * parseFloat(ring.borderLeftWidth) + parseFloat(ring.marginLeft);
+    let left = navLeft, right = navRight, room = nav.clientWidth;
+    if (style.display === "grid") { left = place.left; right = place.right; room = place.width - extra; }
+    else if (style.flexDirection === "row") {
+      right = Math.min(navRight, box.right - parseFloat(style.paddingRight));
+      room = document.documentElement.dataset.look === "palette" ? navRoom - (box.width - place.width) : right - place.left;
+      room -= extra;
+    }
+    // a hyphen drawn at a break: the element between the two letters, which has a width only there
+    const hyphens = [...label.querySelectorAll(".nav__break")].filter((e) => e.getBoundingClientRect().width > 0);
+    const hyphenBetween = (a, b) => hyphens.find((e) => a.node.compareDocumentPosition(e) & 4 && e.compareDocumentPosition(b.node) & 4);
+    const text = chars.map((c) => c.char).join(""), breaks = [], words = [];
+    let lines = 1, last = null;
+    for (const [i, c] of chars.entries()) {
+      if (!c.rect || !c.char.trim()) continue;
+      if (last !== null && c.rect.top > chars[last].rect.top + c.rect.height / 2) {
+        lines++;
+        if (last === i - 1 && chars[last].char !== "-") breaks.push({ at: i, hyphen: !!hyphenBetween(chars[last], c) });
+      }
+      last = i;
+    }
+    for (const m of text.matchAll(/[^\s-]+-?/g)) {
+      const inside = breaks.filter((b) => b.at > m.index && b.at < m.index + m[0].length);
+      const box = chars[m.index].node.parentElement.closest(".nav__word");
+      const parts = box ? [...box.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data) : [m[0]];
+      const part = Math.max(...parts.map((text, i) => natural(text + (i < parts.length - 1 ? "-" : ""))));
+      words.push({ word: m[0], width: round(natural(m[0])), part: round(part), breaks: inside.length, bare: inside.filter((b) => !b.hyphen).length });
+    }
+    const drawn = [...chars.filter((c) => c.rect && c.char.trim()).map((c) => c.rect), ...hyphens.map((e) => e.getBoundingClientRect())];
+    const over = Math.max(...drawn.map((r) => Math.max(left - r.left, r.right - right, box.top - r.top, r.bottom - box.bottom)));
+    return { id: item.hash, text, lines, width: round(natural(text)), room: round(room), over: round(over), words, rail: nav.offsetWidth, inner: nav.clientWidth, height: round(box.height) };
+  });
+};
+export default async function run(page) {
+  const { lang, looks, widths, sizes } = JSON.parse(page.arg), sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const ready = "window.__old !== true && document.querySelectorAll('.shell > .nav .nav__item').length > 3";
+  await page.waitFor(ready, "the navigation");
+  if (lang !== "en") {
+    await page.eval(`window.__old = true; document.cookie = "spoolwarden_lang=${lang}; path=/"; setTimeout(() => location.reload(), 0); true`);
+    await sleep(300);
+    await page.waitFor(ready, "the navigation in " + lang);
+  }
+  await page.eval("document.fonts.ready.then(() => true)");
+  await page.settled();
+  for (const look of looks) for (const width of widths) for (const size of sizes) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.eval(`SW.setLook("${look}"); document.documentElement.style.fontSize = "${size}%"; new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok(true))))`);
+    page.log({ look, width, size, settings: await page.eval("SW.t('nav_settings')"), labels: await page.eval(`(${measure})()`) });
+  }
+}
+"""
+
+
+class LanguageKit(PrintersKit):
+    """The web app's fake kit with every language pack installed."""
+
+    def get(self, path):
+        if path == "/api/languages":
+            return {"hub": "en", "languages": [{"code": code, "name": code, "installed": True} for code in LANGUAGES[1:]]}
+        return super().get(path)
+
+    def raw(self, path):
+        if path.startswith("/api/strings/"):
+            return 200, "text/javascript", io.BytesIO(languages.strings_js(path.split("/")[-1].removesuffix(".js")))
+        return super().raw(path)
+
+
+@pytest.fixture
+def web(monkeypatch, request):
+    monkeypatch.setattr(test_web_app_audit, "PrintersKit", LanguageKit)
+    return request.getfixturevalue("served_printers")
+
+
+def problems(row, size):
+    """What is wrong with one measured label, in words."""
+    out = []
+    if row["width"] <= row["room"] and row["lines"] > 1:
+        out.append("fits on one line but has more")
+    if any(w["width"] <= row["room"] and w["breaks"] for w in row["words"]):
+        out.append("a word that fits is broken")
+    if any(w["bare"] and (size == 100 or w["part"] <= row["room"]) for w in row["words"]):
+        out.append("a word is broken without a hyphen")
+    if row["over"] > 1:
+        out.append("cut off")
+    return out
+
+
+def check_labels(app, url, lang, tmp_path):
+    node = _node()
+    if not node:
+        _missing("Node 22 required")
+    driver, steps = tmp_path / "labels.mjs", tmp_path / "steps.mjs"
+    source = DRIVER.read_text(encoding="utf-8").replace('from "./', 'from "' + DRIVER.parent.as_uri() + "/")
+    driver.write_text(source.replace("const api = {", "const api = { send,"), encoding="utf-8")
+    steps.write_text(STEPS, encoding="utf-8")
+    arg = json.dumps({"lang": lang, "looks": LOOKS, "widths": WIDTHS, "sizes": SIZES})
+    run = subprocess.run([node, str(driver), "--url", url, "--steps", str(steps), "--width", "1280", "--arg", arg],
+                         capture_output=True, encoding="utf-8", timeout=300)
+    if run.returncode == 3:
+        _missing("Chrome, Chromium or Edge required")
+    assert run.returncode == 0, run.stdout[-1500:] + run.stderr[-600:]
+    views = json.loads(run.stdout)["log"]
+    texts = json.loads((DRIVER.parents[1] / "strings" / f"{lang}.json").read_text(encoding="utf-8"))
+    assert len(views) == len(LOOKS) * len(WIDTHS) * len(SIZES)
+    wrong = []
+    for view in views:
+        print("LABELS", app, lang, json.dumps(view, ensure_ascii=False), flush=True)
+        assert view["settings"] == texts["nav_settings"] and len(view["labels"]) > 3, view      # the page speaks this language
+        wrong += [(view["look"], view["width"], view["size"], row["text"], why) for row in view["labels"] for why in problems(row, view["size"])]
+    assert not wrong, f"{len(wrong)} of {sum(len(v['labels']) for v in views)} labels: {wrong}"
+
+
+@pytest.mark.browser_audit
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_hub_labels(hub, lang, tmp_path):  # noqa: F811
+    check_labels("Hub", hub, lang, tmp_path)
+
+
+@pytest.mark.browser_audit
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_web_labels(web, lang, tmp_path):
+    check_labels("Web", web, lang, tmp_path)

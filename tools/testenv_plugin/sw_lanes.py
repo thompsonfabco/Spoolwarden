@@ -92,6 +92,8 @@ BROWSER_LANE = (      # file name patterns of the tests that run on the browser 
     "test_mr_at_x0391_activity_links.py",
     "test_mr_at_x0394_form_error_summary.py",
     "test_mr_at_x0396_restart_late_hang.py",
+    "test_nav_label_lines.py",
+    "test_nav_rail_focus.py",
 )
 
 
