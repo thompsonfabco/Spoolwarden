@@ -117,8 +117,12 @@ def without_values(s: str) -> str:
     if any(start in s for start in _KEY_STARTS):
         s = _KEYS.sub(HIDDEN, s)
     # The wide reading is a second one, so that it can only hide more: what it takes for the value of a name further up can hold
-    # a name with a value of its own.
-    s = _Values(_Values(s).hidden(), wide=True).hidden()
+    # a name with a value of its own. Before it the user of each address goes as `without_user` takes it, so that a value it
+    # hides cannot end inside an address and leave its password behind.
+    s = _Values(s).hidden()
+    if "@" in s:
+        s = in_lines(s, _AT, lambda line: _AT_WORD.sub(lambda m: _without_scheme_user(m.group(0)), line))
+    s = _Values(s, wide=True).hidden()
     return _without_a_cut_key(s) if "PRIVATE KEY" in s else s
 
 
@@ -154,13 +158,18 @@ def without_user(text: str, *, host_too: bool = False) -> str:
     return text
 
 
-def _word_without_user(word: str, host_too: bool) -> str:
+def _without_scheme_user(word: str) -> str:
+    """`word` without the user and password of each address with a scheme in it."""
     starts = [0, *(m.start() for m in _NEXT_ADDRESS.finditer(word)), len(word)]
     parts = []
     for part in (word[a:b] for a, b in zip(starts, starts[1:])):
         scheme, at = part.find("://"), part.rfind("@")
         parts.append(part[:scheme + 3] + part[at + 1:] if 0 <= scheme < at else part)
-    word = "".join(parts)
+    return "".join(parts)
+
+
+def _word_without_user(word: str, host_too: bool) -> str:
+    word = _without_scheme_user(word)
     at = word.rfind("@")        # the same without a scheme: `user:password@host`
     if not 0 <= word.find(":") < at or _MAIL_LINK.fullmatch(word):
         return word
@@ -214,10 +223,11 @@ def _without_a_cut_key(s: str) -> str:
     if not end or _KEY_BEGIN.search(s, 0, end.start()) or s.count("\n", 0, end.start()) >= KEY_LINES:
         return s
     lines = s[:end.start()].split("\n")
-    for i, line in enumerate(lines):
+    for i, line in enumerate(lines[:-1]):
         at = _message(line)
         if line[at:].strip() and _KEY_LINE.fullmatch(line, at):
             lines[i] = line[:at] + HIDDEN
+    lines[-1] = lines[-1][:_message(lines[-1])]        # its last line goes up to the end, as in a key whose start is seen
     return "\n".join(lines) + HIDDEN + s[end.end():]
 
 

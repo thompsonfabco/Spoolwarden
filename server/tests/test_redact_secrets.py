@@ -283,7 +283,9 @@ def test_the_hubs_own_advice_below_a_value_stays(text, out, place):
 
 @pytest.mark.parametrize("text", ["Bearer \u00a0password:\nHUSH", 'token: \u00a0--password "HUSH"', "password:\n-----END PRIVATE KEY-----HUSH HUSH",
                                   "authorization:\u00a0passphrase: none HUSH HUSH", "passphrase: none \u00a0HUSH HUSH",
-                                  "password:\n\n\n\n\\\npassword:\nHUSH"])
+                                  "password:\n\n\n\n\\\npassword:\nHUSH", "--password\u2003=\u00a0http://bob:token,\"HUSH@host",
+                                  "bearer = \u3000http://bob:token,\"HUSH@host",
+                                  "http://bob:HUSH=#HUSH HUSH?Studio-----END PRIVATE KEY-----[@x"])
 def test_a_wider_reading_never_shows_more(text):
     assert "HUSH" not in redact.secrets(text)
 
