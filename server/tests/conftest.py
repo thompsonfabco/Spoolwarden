@@ -18,6 +18,9 @@ from enterprise_no_skip import (  # noqa: F401
     pytest_runtest_setup,
 )
 
+# a test that runs over 5 minutes is named with its threads' stacks (late_report.py)
+from late_report import pytest_configure, pytest_runtest_protocol, pytest_unconfigure  # noqa: F401
+
 # Throwaway PostgreSQL fixtures (tools/testenv_plugin/sw_pg.py); psycopg is imported lazily inside fixtures only
 _TESTENV_PLUGIN_DIR = str(Path(__file__).resolve().parents[2] / "tools" / "testenv_plugin")
 if _TESTENV_PLUGIN_DIR not in sys.path:

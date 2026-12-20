@@ -44,8 +44,7 @@ spoolwarden = ["web/static/*", "setup_static/*", "shared_static/*", "station/sta
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Dump every thread's stack when one test runs over 5 minutes, so a hang names its test and line (the test keeps running).
-faulthandler_timeout = 300
+# No faulthandler_timeout: its dump can crash the process. tests/late_report.py names a test that runs over 5 minutes.
 markers = ["real_system_paths(reason): a root-only test that works on real system paths on purpose; the system_writes guard leaves it alone",
            "datastore_record: a test that manages datastore_mode.record_path() itself; the conftest's temporary HOME record is not installed",
            "datastore_legacy_split: a test of a file in tests/datastore_harness/legacy_split_files.txt (Enterprise/PostgreSQL); the conftest installs a temporary LEGACY_SPLIT record instead of HOME",
