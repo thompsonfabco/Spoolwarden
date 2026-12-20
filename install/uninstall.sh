@@ -293,6 +293,8 @@ if [ "$PURGE" -eq 1 ]; then
         echo "Left PostgreSQL cluster $1/spoolwarden: $2"
     }
     pg_marker_value() { sed -n "s/^$2=//p" "${PG_ETC:-/etc/postgresql}/$1/spoolwarden/$PG_MARKER" | head -n 1; }
+    # pg_record_ok MAJOR: the marker can be used. postgres can make a link there, and without a note every purge would be a first one.
+    pg_record_ok() ( pg_enter "$(pg_etc_real)/$1/spoolwarden" && [ ! -L "$PG_MARKER" ] && [ -s "$PG_MARKER" ]; )
     # pg_note MAJOR KEYS LINES: puts LINES into the marker, where lines with KEYS (a pattern) go. The first purge notes, before the
     # drop, where it saw the data and what tells that folder from others; no later purge changes that. The keys:
     #   data_folder, data_mount   the data folder and the mount it is on
@@ -458,14 +460,32 @@ if [ "$PURGE" -eq 1 ]; then
     # pg_drop MAJOR: drops that version's spoolwarden cluster. It fails, and says why, unless the data is proven gone: the
     # command also ends with 0 when it could not delete the data, and the data folder may be anywhere.
     pg_drop() {
-        local conf="${PG_ETC:-/etc/postgresql}/$1/spoolwarden" data mount links folder shared missing="" by_hand noted gone here empty="" advice inside="" again="" again_drop="" version signal own others
+        local conf="${PG_ETC:-/etc/postgresql}/$1/spoolwarden" data mount links folder shared missing="" by_hand noted gone here empty="" advice inside="" again="" again_drop="" drop version signal own others
         if ! command -v pg_dropcluster >/dev/null 2>&1 || ! command -v pg_conftool >/dev/null 2>&1; then
             missing="PostgreSQL's commands are missing: install the package postgresql-common, then purge again"
         fi
         by_hand=${missing:-"When its data is deleted, run: pg_dropcluster $1 spoolwarden"}
-        # postgres can make such a link. Without a note of its own every purge would be a first one.
-        if ! (pg_enter "$(pg_etc_real)/$1/spoolwarden" && [ ! -L "$PG_MARKER" ] && [ -s "$PG_MARKER" ]); then
-            pg_left "$1" "its record $conf/$PG_MARKER is empty, is a link or is reached through one, and no data was deleted. Put the real folder and file back in their place, then purge again. If that cannot be done, check its data folder by hand. ${by_hand/When its data is deleted/When that folder is gone or empty}"
+        drop="run: ${by_hand##*run: }"                  # that command: it deletes the data folder with all that is in it
+        if ! pg_record_ok "$1"; then
+            if [ ! -e "$conf/postgresql.conf" ] && [ ! -L "$conf/postgresql.conf" ]; then
+                # The settings were dropped by hand, as the words below say. Nothing is dropped or deleted on the word of such a record.
+                folder="${PG_VAR:-/var/lib/postgresql}/$1/spoolwarden"
+                if [ -e "$folder" ] && ! pg_empty_mount "$folder"; then
+                    pg_left "$1" "it could not be removed completely. Check its data first, in $folder.${missing:+ $missing.}"
+                    return 1
+                fi
+                echo "The PostgreSQL packages of cluster $1/spoolwarden stay: its record $conf/$PG_MARKER does not name them."
+                UNSEEN="$UNSEEN The database was not found: it may still be in another folder or on another disk."
+                return 0
+            fi
+            data=$(pg_conftool -s "$1" spoolwarden show data_directory 2>/dev/null) || data=""
+            if [ -n "$data" ] && mountpoint -q -- "$data"; then
+                by_hand=${by_hand/"$drop"/"unmount $data and purge again"}
+            else
+                by_hand=${by_hand/"$drop"/"$drop. Then purge again"}
+            fi
+            by_hand=${by_hand/When its data is deleted/When that folder is gone or empty}
+            pg_left "$1" "its record $conf/$PG_MARKER is empty, is a link or is reached through one, and no data was deleted. Put the real folder and file back in their place, then purge again. If that cannot be done, check its data folder${data:+ $data} by hand. $by_hand"
             return 1
         fi
         noted=$(pg_marker_value "$1" data_folder)       # an earlier purge saw the data there
@@ -490,7 +510,7 @@ if [ "$PURGE" -eq 1 ]; then
                 return 1
             fi
             here=$(pg_mount_of "$data")
-            if [ "$here" = "$data" ]; then by_hand=${by_hand/is deleted, run/is deleted, unmount $data and run}; fi     # a mount cannot be dropped
+            if [ "$here" = "$data" ]; then by_hand=${by_hand/"$drop"/"unmount $data and purge again"}; fi     # files of others may lie under it
             if [ -n "$(pg_marker_value "$1" settings_gone)" ]; then     # installed again after an earlier purge
                 noted="" gone="" again="settings_gone|inside_mount"
             fi
@@ -626,7 +646,9 @@ if [ "$PURGE" -eq 1 ]; then
     GONE_PG=""                                          # the versions whose spoolwarden cluster is gone
     for v in $PG_MAJORS; do
         if [ -f "${PG_ETC:-/etc/postgresql}/$v/spoolwarden/$PG_MARKER" ]; then
-            for p in $(pg_marker_value "$v" installed_packages); do
+            packages=""
+            if pg_record_ok "$v"; then packages=$(pg_marker_value "$v" installed_packages); fi
+            for p in $packages; do
                 case "$p" in
                     "" | *[!a-z0-9.+-]*) continue ;;
                 esac

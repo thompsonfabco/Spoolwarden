@@ -361,7 +361,8 @@ def test_an_empty_mount_where_no_data_was_seen_stops_the_purge(machine, holds):
     if holds == "lost+found":
         (data / holds).mkdir()
     out = machine.run(status=1, MOUNT=str(data))
-    assert f"its data is not in {data}. Is the disk mounted? When its data is deleted, unmount {data} and run: pg_dropcluster" in out
+    assert f"its data is not in {data}. Is the disk mounted? When its data is deleted, unmount {data} and purge again\n" in out
+    assert "pg_dropcluster" not in out                          # it would delete what lies under the mount
     assert "all data:" in out and "including" not in out and not (machine.tmp / "calls").exists()
     assert (folder / "postgresql.conf").is_file() and (folder / MARKER).is_file()
 
@@ -492,6 +493,52 @@ def test_purge_leaves_a_link_in_the_place_of_its_file(machine, name):
     assert (machine.var / "16/spoolwarden/PG_VERSION").exists() == (name == MARKER)
     assert target.read_text() == text and (folder / name).is_symlink()
     assert name in out
+
+
+@pytest.mark.parametrize("record", ["empty", "link", "linked folder"])
+def test_the_words_about_an_unusable_record_lead_to_the_end(machine, record):
+    """The owner checks the data, drops the settings with the named command and purges again."""
+    folder, data, outside = machine.add("16/spoolwarden"), machine.var / "16/spoolwarden", machine.tmp / "outside"
+    if record == "empty":
+        (folder / MARKER).write_text("")
+    else:
+        at = folder / MARKER if record == "link" else folder
+        at.rename(outside)
+        at.symlink_to(outside)
+    out = machine.run(status=1)
+    assert f"check its data folder {data} by hand. When that folder is gone or empty, run: pg_dropcluster 16 spoolwarden. Then purge again\n" in out
+    assert (data / "PG_VERSION").is_file() and not (machine.tmp / "calls").exists()
+    shutil.rmtree(data)
+    subprocess.run(["pg_dropcluster", "--stop", "16", "spoolwarden"], env=machine.env, check=True)
+    calls = machine.calls()
+    for _ in range(2):
+        out = machine.run()
+        assert out.endswith(NOT_FOUND) and "including all data" not in out
+        if record == "empty":
+            break
+    assert ("The PostgreSQL packages of cluster 16/spoolwarden stay" in out) and machine.calls() == calls
+    assert tree(machine.etc) == {} if record == "empty" else os.path.lexists(at) and outside.exists()
+
+
+@pytest.mark.parametrize("at", ["mount", "no commands"])
+def test_the_words_about_an_unusable_record_fit_the_machine(machine, at):
+    folder, data = machine.add("16/spoolwarden"), machine.var / "16/spoolwarden"
+    (folder / MARKER).write_text("")
+    if at == "mount":
+        out = machine.run(status=1, MOUNT=str(data))
+        assert f"by hand. When that folder is gone or empty, unmount {data} and purge again\n" in out
+    else:
+        out = machine.run(status=1, PATH=without(machine, "pg_dropcluster"))
+        assert "by hand. PostgreSQL's commands are missing: install the package postgresql-common, then purge again\n" in out
+    assert "pg_dropcluster" not in out and (data / "PG_VERSION").is_file()
+
+
+def test_an_unusable_record_without_settings_is_not_the_end_while_data_is_there(machine):
+    folder = machine.add("16/spoolwarden")
+    (folder / MARKER).write_text("")
+    (folder / "postgresql.conf").unlink()
+    assert f"Check its data first, in {machine.var / '16/spoolwarden'}." in machine.run(status=1)
+    assert (machine.var / "16/spoolwarden/PG_VERSION").is_file() and (folder / MARKER).is_file()
 
 
 def test_without_purge_nothing_changes(machine):
@@ -640,6 +687,10 @@ not_found() { purge | tee "$AT.out"; grep -q "its data is not found" "$AT.out"; 
 copy_above() { tmpfs "$AT.2"; cp -a "$DATA" "$AT.2"; mount --bind "$AT.2" "$AT"; }
 full_settings() { mkdir "$AT.3"; mount -t tmpfs -o size=64k disk "$AT.3"; cp -a "$CONF/." "$AT.3"; mount --bind "$AT.3" "$CONF"; head -c 1M /dev/zero > "$CONF/full" 2>/dev/null || true; }
 no_disk_folder() { mkdir -p "$DATA"; }
+# what an owner does who follows the words of the last purge: the named command as it is, after the unmounting that is asked for
+follow() { purge | tee "$AT.out"; ! grep -q "unmount $DATA" "$AT.out" || umount "$DATA"
+    ! grep -q "run: pg_dropcluster 16 spoolwarden" "$AT.out" || pg_dropcluster --stop 16 spoolwarden; }
+finished() { purge | tee "$AT.out"; grep -q "^Spoolwarden removed. The database was not found" "$AT.out"; gone "$MARK" "$CONF"; }
 photo() { mkdir -p "$1"; echo x > "$1/photo"; }
 no_data() { rm -r "${DATA:?}"; }                                    # the cluster will be on a disk instead
 no_files() { rm -rf "${DATA:?}/PG_VERSION" "${DATA:?}/global" "${DATA:?}/base"; }
@@ -682,6 +733,14 @@ DISK_CASES = {
         "no_files; tmpfs $DATA; database $DATA; mkdir $AT.2; mount --bind $DATA $AT.2; failed; umount $DATA; rmdir $DATA; not_found;"
         " mkdir $DATA; mount --bind $AT.2 $DATA; purge; gone $DATA/PG_VERSION", [False, False, True]),
     "disk off before the first purge, mount point gone": ("no_data; rmdir $AT; purge; kept $CONF/postgresql.conf", [False]),
+    # the words of the output are followed, and files of others lie under an empty mount
+    "empty disk over a photo, first purge": ("no_files; photo $DATA; tmpfs $DATA; follow; kept $DATA/photo; follow; kept $DATA/photo;"
+                                             " mv $DATA/photo $AT; follow; finished; kept $AT/photo", [False] * 4),
+    "empty disk over a photo, later purge": ("failed; no_data; photo $DATA; tmpfs $DATA; follow; kept $DATA/photo; purge;"
+                                             " kept $DATA/photo; mv $DATA/photo $AT; follow; finished; kept $AT/photo", [False] * 5),
+    "empty disk over the data": ("tmpfs $DATA; follow; kept $DATA/PG_VERSION; purge; gone $DATA", [False, True]),
+    "marker emptied, empty disk over a photo": ("no_files; photo $DATA; : > $MARK; tmpfs $DATA; follow; kept $DATA/photo;"
+                                                " mv $DATA/photo $AT; follow; finished; kept $AT/photo", [False] * 3),
     # the folder is the same, but someone else uses it now
     "emptied and used again": ("failed; no_files; photo $DATA; purge; kept $DATA/photo", [False, False]),
     "half deleted, the rest removed, used again": ("HALF=1 purge; rm -r ${DATA:?}/base; photo $DATA; purge; kept $DATA/photo", [False, False]),
