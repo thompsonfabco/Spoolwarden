@@ -255,6 +255,7 @@ def problems() -> tuple[list[Path], list[Path], int]:
 def holder(sm, uid: str) -> str | None:
     """The key of the unfinished save that still has to link the tag `uid` in this client's inventory, or None. The caller
     holds `_LOCK`. Where no records can be (another inventory, the demo, the Enterprise database) there are none."""
+    sm = getattr(sm, "client", sm)          # a provider around the client
     if getattr(sm, "inventory_backend_key", None) != "native" or demo.is_on() or not (names := keys()):
         return None
     if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:

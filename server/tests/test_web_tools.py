@@ -15,6 +15,7 @@ from spoolwarden import config, inventory, modules, pairing, tags, tagsources  #
 from spoolwarden.profiles import bbl, builds, lines as lines_mod  # noqa: E402
 from spoolwarden.inventory_client import InventoryClient  # noqa: E402
 from spoolwarden.web import mcp_tools, slots  # noqa: E402
+from spoolwarden.web.errors import TapChanged  # noqa: E402
 from spoolwarden.web.mcp_tools import Problem  # noqa: E402
 
 
@@ -115,12 +116,11 @@ def test_add_spools_links_tag_by_id(tools, sm, env):
     res = tools.add_spools([item(material="PETG", name="PETG Red", sealed=False)], dry_run=False, link_tag=UID)
     (sid,) = res["spool_ids"]
     assert tags.stored(sm.get(f"spool/{sid}")) == UID and f"linked tag {UID}" in res["output"]
-    # the reader's last tag moved on since the read: nothing is linked, the spool is still added
+    # the reader's last tag moved on since the read: nothing is added
     tap(data, UID2)
-    res = tools.add_spools([item(material="PETG", name="PETG Blue", sealed=False)], dry_run=False,
-                           link_tag="4:1:2:3")
-    assert tags.stored(sm.get(f"spool/{res['spool_ids'][0]}")) is None
-    assert "not linked" in res["output"]
+    with pytest.raises(TapChanged):
+        tools.add_spools([item(material="PETG", name="PETG Blue", sealed=False)], dry_run=False, link_tag="4:1:2:3")
+    assert len(sm.get("spool?allow_archived=true")) == 1
 
 
 def test_tag_state(tools, sm, env):

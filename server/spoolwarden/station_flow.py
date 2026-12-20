@@ -226,6 +226,11 @@ def return_spool(sm, rules: dict, body: dict, returner=None) -> dict:
     return {"spool_id": sid, **returned_answer(_spool_view(linked)["name"], out)}
 
 
+def _tag_reserved(e: inventory.TagReserved) -> FlowError:
+    """Another save still has to link this tag."""
+    return FlowError(409, e.reason, str(e), lines("Tag in use", "by another save", "try again soon"))
+
+
 def save(sm, rules: dict, body: dict, returner=None) -> dict:
     """The long press: update the tag's spool's weight, or add a new spool and link the tag. `return: true` (a checked-out
     spool) weighs it and then sends it back (409 not_checked_out, before anything is written, if it is not)."""
@@ -261,6 +266,8 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
                 target = _read_spool(sm, sid)
                 sealed_now = inventory.SEALED_COMMENT in (target.get("comment") or "")
                 inventory.link_tag(sm, sid, uid, force=False, dry=dry, keep_sealed=sealed_now)  # opened: first_used
+            except inventory.TagReserved as e:
+                raise _tag_reserved(e) from e
             except inventory.TagConflict as e:
                 raise FlowError(409, "tag_mismatch", str(e), lines("Tag mismatch", "scan again")) from e
             except RuntimeError as e:
@@ -303,6 +310,8 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
     try:
         # one inventory lock around the tag check, the add and the link (a sealed spool's link keeps it sealed)
         r = inventory.add_and_link(sm, [it], rules, dry, uid, keep_sealed=sealed)
+    except inventory.TagReserved as e:
+        raise _tag_reserved(e) from e
     except inventory.TagConflict as e:
         raise FlowError(409, "tag_in_use", str(e), lines("Tag in use", "linked to another spool")) from e
     except inventory.AddFailed as e:  # Spoolman failed part-way: say which spool exists, so nobody saves it twice

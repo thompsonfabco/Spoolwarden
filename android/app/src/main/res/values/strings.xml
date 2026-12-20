@@ -8200,6 +8200,9 @@
     <string name="save_partly">%1$s of %2$s spools are saved. The rest was refused: %3$s.</string>
     <string name="save_no_record">the record of this save is missing</string>
     <string name="save_tag_reserved">Another save is using this tag. Nothing was saved; try again in a minute.</string>
+    <string name="save_tag_changed">Another tag is on the reader now. Nothing was saved.</string>
+    <string name="save_tag_gone">No tag is on the reader. Nothing was saved.</string>
+    <string name="save_tag_silent">The tag reader does not answer. Nothing was saved; your entry is kept.</string>
     <!-- 1=count -->
     <string name="check_old_data">%1$d old inventory data items are kept on this machine</string>
     <!-- 1=count -->

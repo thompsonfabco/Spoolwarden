@@ -28,7 +28,7 @@ from ..inventory_client import MAINTENANCE_CODE, InventoryError
 from ..inventory_identity import client_authority
 from . import mutations, save_records as records
 from .provider import inventory_provider
-from .spoolman_client import _LOCK, AddFailed, AddResult, TagConflict, TagReserved, _record_lines, by_tag
+from .spoolman_client import _LOCK, AddFailed, AddResult, TagConflict, _record_lines
 
 log = logging.getLogger(__name__)  # this module's logger
 
@@ -214,7 +214,7 @@ def _plan(sm, key, digest, items, rules, uid, keep_sealed, history, tag_check) -
     single = len(items) == 1 and items[0]["count"] == 1 and (items[0].get("sealed") is False or keep_sealed)
     link = uid if single else None
     if link is not None:
-        check_tag(sm, link, key=key, live=tag_check)
+        mutations.check_tag(sm, link, tag_check=tag_check, save=key)
     placed, vendors, fils, exact = mutations._place_items(sm, items, rules)
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     authority = client_authority(sm)
@@ -232,17 +232,6 @@ def _plan(sm, key, digest, items, rules, uid, keep_sealed, history, tag_check) -
         records.forget_left(key)
         raise (SaveNoSpace() if e.errno == errno.ENOSPC else SaveUnavailable(reason=_reason(e))) from e
     return rec, (vendors, fils, exact)
-
-
-def check_tag(sm, uid: str, *, key: str | None = None, live=None) -> None:
-    """Refuse a tag for a new spool before anything is written. The caller holds `_LOCK`. `live`: the reader's check."""
-    if live is not None:
-        live()
-    other = by_tag(sm, uid)
-    if other is not None:
-        raise TagConflict(other, f"tag {uid} is already linked to {mutations.describe(other)}")
-    if records.holder(sm, uid) not in (None, key):
-        raise TagReserved(uid)
 
 
 class Stock:
@@ -379,7 +368,7 @@ def _link(sm, rec: dict, stock: Stock, result: AddResult) -> None:
     sid, uid = stock.made[0][1]["id"], rec["uid"]
     try:
         mutations._pkg_fn("link_tag", mutations.link_tag)(sm, sid, uid, force=False, dry=False,
-                                                          keep_sealed=rec["keep_sealed"], _events=False)
+                                                          keep_sealed=rec["keep_sealed"], _events=False, _save=rec["key"])
     except TagConflict as e:
         why = str(e)
     except InventoryError as e:

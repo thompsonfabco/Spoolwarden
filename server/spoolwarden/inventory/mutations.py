@@ -19,6 +19,7 @@ from ..profiles import builds, lines as lines_mod
 from ..profiles.errors import ProfileError
 from ..spoolman import Spoolman, SpoolmanError
 from .provider import InventoryProvider, inventory_provider
+from . import save_records
 from .queries import checked_out, describe, prev_entry, prev_extra, spool_view, state_of, view_context
 from .spoolman_client import (
     _LOCK,
@@ -31,6 +32,7 @@ from .spoolman_client import (
     SEALED_COMMENT,
     SpoolEditError,
     TagConflict,
+    TagReserved,
     _all_spools,
     _is_int,
     _is_num,
@@ -344,10 +346,11 @@ def _item_result(result: AddResult, index: int | None, it: dict, f: dict, new_fi
 
 
 def link_tag(sm: Spoolman | InventoryProvider, spool_id: int, uid: str, force: bool, dry: bool, keep_sealed: bool = False,
-             _events: bool = True) -> LinkResult:
+             _events: bool = True, _save: str | None = None) -> LinkResult:
     """Link the tag to the spool. Linking opens a spool (first_used set, the sealed note dropped) unless
     `keep_sealed` (the intake station's sealed spool with its tag already on the bag). A spool that was sealed and is
-    opened by it is reported as spool.opened (`_events` False: the caller, open_spool, reports its own)."""
+    opened by it is reported as spool.opened (`_events` False: the caller, open_spool, reports its own). A tag that an
+    unfinished save has reserved is linked by that save only (`_save`: its key)."""
     uid = tags.normalize_uid(uid)
     with event_sink.capture() as cap:
         with event_sink.held(), _LOCK:
@@ -360,6 +363,8 @@ def link_tag(sm: Spoolman | InventoryProvider, spool_id: int, uid: str, force: b
             if tags.stored(target) and not force:
                 raise TagConflict(None, f"{describe(target)} already has tag {tags.stored(target)}; "
                                         f"tapped {uid} (force replaces it)", reason="spool_has_other_tag")
+            if save_records.holder(sm, uid) not in (None, _save):
+                raise TagReserved(uid)
             patch: dict = {}
             if not keep_sealed:
                 if not target.get("first_used"):
@@ -393,12 +398,24 @@ def link_tag(sm: Spoolman | InventoryProvider, spool_id: int, uid: str, force: b
     return result
 
 
+def check_tag(sm, uid: str, *, tag_check=None, save: str | None = None) -> None:
+    """Refuse a tag for a new spool before anything is written. The caller holds `_LOCK`. `tag_check`: the reader's own
+    check, which raises when the tag is no longer there. `save`: the save that may have reserved it."""
+    if tag_check is not None:
+        tag_check()
+    other = by_tag(sm, uid)
+    if other is not None:  # refuse before writing, so a retry cannot duplicate the spool
+        raise TagConflict(other, f"tag {uid} is already linked to {describe(other)}")
+    if save_records.holder(sm, uid) not in (None, save):
+        raise TagReserved(uid)
+
+
 def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict, dry: bool, uid: str | None,
-                 keep_sealed: bool = False) -> AddResult:
+                 keep_sealed: bool = False, tag_check=None) -> AddResult:
     """Add the spools (and link the tag of a single opened one; with `keep_sealed`, of a single sealed one too,
     which the link leaves sealed: the intake station's spool with its tag on the bag). The Bambu parents are checked before _LOCK is
     taken and the lines recorded after it is released: both may wait for a build (live.lock, the lines lock), and
-    a spool load needs _LOCK meanwhile (final review I6)."""
+    a spool load needs _LOCK meanwhile (final review I6). `tag_check`: see `check_tag`."""
     if uid is not None:
         uid = tags.normalize_uid(uid)  # refuse before anything is written
     single_opened = (isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict)
@@ -409,9 +426,7 @@ def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dic
     try:
         with event_sink.held(), _LOCK:
             if uid is not None and single_opened:
-                other = by_tag(sm, uid)
-                if other is not None:  # refuse before writing, so a retry cannot duplicate the spool
-                    raise TagConflict(other, f"tag {uid} is already linked to {describe(other)}")
+                check_tag(sm, uid, tag_check=tag_check)
             try:
                 result = add_spools(sm, items, rules, dry, parents_checked=True)
             except AddFailed as e:  # Spoolman failed part-way: the items that got a spool still join their lines
@@ -451,10 +466,11 @@ def _cap_remaining(spool: dict, patch: dict) -> None:
 
 def open_spool(sm: Spoolman | InventoryProvider, spool_id: int, uid: str, rules: dict, *, gross: float | None = None,
                location: str | None = None, force: bool = False, dry: bool,
-               humidity: float | None = None, remaining: float | None = None) -> dict:
+               humidity: float | None = None, remaining: float | None = None, tag_check=None) -> dict:
     """Link the tag and mark the spool opened: first_used, SEALED comment dropped, moved out of sealed stock.
     `gross` (scale weight with the spool) or `remaining` (filament grams) sets the weight; `humidity` (the box
-    hygrometer, %) is kept as `extra.box_humidity` with `extra.humidity_checked` = now (UTC), as ops did."""
+    hygrometer, %) is kept as `extra.box_humidity` with `extra.humidity_checked` = now (UTC), as ops did. `tag_check`: called
+    under the lock before anything is written; it raises when the tag is no longer on the reader."""
     uid = tags.normalize_uid(uid)
     if gross is not None and remaining is not None:
         raise ValueError("give only one of gross or remaining")
@@ -466,6 +482,8 @@ def open_spool(sm: Spoolman | InventoryProvider, spool_id: int, uid: str, rules:
         raise ValueError("humidity must be a percentage (0-100)")
     with event_sink.capture() as cap:
         with event_sink.held(), _LOCK:
+            if tag_check is not None and not dry:
+                tag_check()
             spool = inventory_provider(sm).get_spool(spool_id)
             if spool.get("archived"):
                 raise ValueError(f"spool {spool_id} is marked empty (archived): it cannot be opened")

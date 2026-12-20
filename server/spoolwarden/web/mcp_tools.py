@@ -23,6 +23,7 @@ from .. import config, demo, inventory, modules, placement, storage, storage_api
 from ..inventory import AddFailed, TagConflict
 from ..profiles.errors import ProfileError
 from ..spoolman import Spoolman, SpoolmanError
+from ..station.page import say
 from . import presets, slots
 from .errors import Problem, TapChanged
 
@@ -139,7 +140,7 @@ class Tools:
                    new_filaments_only_lines: bool = False, with_saved: bool = False, ai_note: bool = False,
                    via_hub: bool = False) -> dict:
         """Add spools (vendor + name reuse an existing filament). `link_tag` (the web app): the tag a label read
-        saw; it is linked to the one opened spool only while it is still the readers' last tap.
+        saw; nothing is added when it is no longer the readers' last tap (checked while the inventory is locked).
         `new_filaments_only_lines` (the MCP path, ): `line` / `bambu_parent` are dropped from items that
         match an existing filament, so a routine add never moves that filament to another preset line (the web
         app sends the label read's own line, which is the filament's, and keeps them).
@@ -156,16 +157,9 @@ class Tools:
                 notes.append("dry run: nothing written. Show the user, then call again with dry_run=false.")
             return {"output": "\n".join([*(res.get("lines") or []), *notes]), "exit_code": 0,
                     "spool_ids": res.get("spool_ids") or [], "dry": bool(res.get("dry")), "items": res.get("items") or []}
-        uid = None
-        if link_tag:
-            uid = tags.normalize_uid(str(link_tag))
-            last = tagsources.latest(self.cfg())
-            now = _uid(last.get("nfc_id")) if last else None
-            if now != uid:
-                notes.append(f"Tag {uid} not linked: the reader's last tag is now {now or 'none'}. "
-                             "Tap it again and link it on Open spool.")
-                uid = None
-        r = inventory.add_and_link(self.sm, items, self._rules(), bool(dry_run), uid)
+        uid = tags.normalize_uid(str(link_tag)) if link_tag else None
+        r = inventory.add_and_link(self.sm, items, self._rules(), bool(dry_run), uid,
+                                   tag_check=self._still_on_reader(uid) if uid else None)
         if r.dry and ai_note:
             notes.append("dry run: nothing written. Show the user, then call again with dry_run=false.")
         out = {"output": "\n".join(r.lines + notes), "exit_code": 0, "spool_ids": r.spool_ids, "dry": r.dry,
@@ -173,6 +167,14 @@ class Tools:
         if with_saved:                  # the kit's own page records the save in the intake history
             out.update(saved=r.saved, tag=uid)
         return out
+
+    def _still_on_reader(self, uid: str):
+        """The check that a spool's tag is still the readers' last tap: TapChanged with what the person sees."""
+        def check() -> None:
+            found = tagsources.still_there(self.cfg(), uid)
+            if found != "same":
+                raise TapChanged(say(f"save_tag_{found}"), "tap_changed" if found != "silent" else "tag_reader_silent")
+        return check
 
     def _through_hub(self) -> bool:
         """The connector's spool writes go through the Hub (api.ENTERPRISE_WEB_ROUTES) when this unit writes through
@@ -255,7 +257,8 @@ class Tools:
         else:
             out = inventory.open_spool(self.sm, int(spool), uid, self._rules(), gross=_num(gross),
                                        location=location or None, force=bool(force), dry=bool(dry_run),
-                                       humidity=_num(humidity), remaining=_num(remaining))
+                                       humidity=_num(humidity), remaining=_num(remaining),
+                                       tag_check=self._still_on_reader(uid))
         head = (f"{'would link' if dry_run else 'linked'} tag {uid} ({ago(t['age_seconds'])} on the {t['reader']} "
                 f"reader) to {inventory.describe(out)}")
         if dry_run and ai_note:

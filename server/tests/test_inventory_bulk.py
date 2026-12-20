@@ -230,6 +230,10 @@ def test_reviewed_changes_check_each_record_and_reconcile_replay(tmp_path, monke
         assert run("tag", [{"id": 4}])[0]["status"] == "unavailable"
         scan["nfc_id"] = "01020304"
         second = run("tag", [{"id": 4}])
+        with monkeypatch.context() as reserved:         # an unfinished save still has to link this tag
+            reserved.setattr(bulk.mutations.save_records, "holder", lambda sm, uid: "another save")
+            assert run("tag", second, True)[0]["status"] == "unavailable"
+            assert not tags.stored(get(None, "spool/4"))
         scan["age_seconds"] = tagsources.TAG_FRESH + 1
         assert run("tag", second, True)[0]["status"] == "unavailable"
         assert not tags.stored(get(None, "spool/4"))

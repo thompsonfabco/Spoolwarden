@@ -3,7 +3,8 @@
 Sources: each `tag_sources[*].url` (a lasttag service such as the SV08's, shape
 `{status, nfc_id, read_at_unix, age_seconds, held?}`) plus the intake station's `/last-tag` when `station.url`
 is set (reader name "station"). The newest tag is the one with the smallest age. A source that fails is skipped
-for 60 s, so a dead reader costs one connect timeout a minute, not one per call (same idea as station_client).
+for 60 s, so a dead reader costs one wait a minute, not one per call (same idea as station_client). All are asked at the
+same time and waited for at most READ_S together: a save asks them while it holds the inventory's lock (`still_there`).
 
 HTTPS: a source at an https address is read over a connection pinned to the fingerprint
 kept for it (`station_client.pin_get("tag", origin)`, in the state folder's pins.xml). The first time the Hub reads
@@ -19,6 +20,7 @@ seconds (or is held on the station's panel) and no spool has it yet, i.e. the us
 """
 from __future__ import annotations
 
+import contextvars
 import http.client
 import json
 import threading
@@ -31,6 +33,7 @@ from . import demo, station_client, tags
 from .pairing import AmbiguousStation
 
 TIMEOUT = 4
+READ_S = 4  # the longest wait for all sources together, however slowly one of them sends
 BACKOFF = 60
 TAG_FRESH = 300  # a tap or a weight this recent (seconds) belongs to the spool in the photos
 
@@ -42,7 +45,8 @@ TEXT_CERT_FIX = "Save the tag source again to trust the new certificate."
 PIN_KIND = "tag"
 
 _failed: dict[str, float] = {}  # url -> monotonic time of its last failure
-_lock = threading.Lock()
+_hung: set[str] = set()  # sources whose last question is still open after READ_S: not asked again until it ends
+_lock = threading.Lock()  # guards the two above
 
 
 class _WebRedirects(urllib.request.HTTPRedirectHandler):
@@ -99,9 +103,7 @@ def _get(url: str, via_station: bool) -> bytes:
 
 
 def _fetch(url: str, via_station: bool = False) -> dict | None:
-    """One source's tag, or None for no tag / a failure (which also starts its back-off)."""
-    if demo.is_on():             # no source is asked in the demo: no tag
-        return None
+    """One source's reply, or None when it did not answer (which also starts its back-off) or is not asked now."""
     with _lock:
         failed = _failed.get(url)
     if failed is not None and time.monotonic() - failed < BACKOFF:
@@ -141,13 +143,61 @@ def _sources(cfg: dict) -> list[tuple[str, str]]:
     return out
 
 
-def latest(cfg: dict) -> dict | None:
-    """Newest `{nfc_id, read_at_unix, age_seconds, reader, held}` over all sources, or None."""
-    best: dict | None = None
+def _read_all(cfg: dict) -> list[tuple[str, dict | None]]:
+    """(reader, its reply, None without one) of every source, after READ_S at the latest."""
+    if demo.is_on():             # no source is asked in the demo: no tag
+        return []
     st = (cfg.get("station") or {}).get("url")
     station_url = str(st).rstrip("/") + "/last-tag" if st else None
-    for name, url in _sources(cfg):
-        d = _fetch(url, via_station=True) if url == station_url else _fetch(url)
+    sources, replies, threads = _sources(cfg), {}, []
+    deadline = time.monotonic() + READ_S
+
+    def ask(n: int, url: str) -> None:
+        reply = None
+        try:
+            reply = _fetch(url, via_station=True) if url == station_url else _fetch(url)
+        finally:
+            with _lock:
+                replies[n] = reply
+                _hung.discard(url)
+    with _lock:
+        asked = {n: url for n, (_, url) in enumerate(sources) if url not in _hung}
+    for n, url in asked.items():
+        threads.append(threading.Thread(target=contextvars.copy_context().run, args=(ask, n, url), daemon=True,
+                                        name="tag-source"))
+        threads[-1].start()
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    with _lock:
+        late = [url for n, url in asked.items() if n not in replies]
+        _hung.update(late)
+        _failed.update(dict.fromkeys(late, time.monotonic()))
+        return [(name, replies.get(n)) for n, (name, _) in enumerate(sources)]
+
+
+def latest(cfg: dict) -> dict | None:
+    """Newest `{nfc_id, read_at_unix, age_seconds, reader, held}` over all sources, or None."""
+    return _newest(_read_all(cfg))
+
+
+def still_there(cfg: dict, uid: str) -> str:
+    """Whether `uid` is the newest tag now: "same", "changed" (another one is), "gone" (no reader has one) or "silent" (a
+    reader that could have it did not answer)."""
+    replies = _read_all(cfg)
+    newest = _newest(replies)
+    try:
+        if newest and tags.normalize_uid(str(newest["nfc_id"])) == uid:
+            return "same"
+    except ValueError:
+        pass                     # a tap that is no tag UID is another one
+    if any(reply is None for _, reply in replies):
+        return "silent"
+    return "changed" if newest else "gone"
+
+
+def _newest(replies: list[tuple[str, dict | None]]) -> dict | None:
+    best: dict | None = None
+    for name, d in replies:
         if not d or d.get("status") != "ok" or not d.get("nfc_id"):
             continue
         age = d.get("age_seconds")

@@ -243,7 +243,7 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         if text is None:
             log.exception("intake %s", request.url.path)
             return JSONResponse({"error": "Something went wrong on the Hub. The details are in its log."}, 500)
-        status = 409 if type(exc).__name__ in ("TagConflict", "TapChanged") or isinstance(exc, demo.DemoError) else 400
+        status = 409 if type(exc).__name__ in ("TagConflict", "TagReserved", "TapChanged") or isinstance(exc, demo.DemoError) else 400
         field = getattr(exc, "field", None)
         problems = getattr(exc, "problems", None)
         payload = {"error": text}
