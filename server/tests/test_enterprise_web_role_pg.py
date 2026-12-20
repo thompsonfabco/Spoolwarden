@@ -310,8 +310,8 @@ def test_an_unreadable_policy_stays_closed(web, monkeypatch):
 
 @pytest.mark.parametrize("document", [
     "<enterprise-policy><toggles>", "<settings/>", '<?xml version="1.0" encoding="none-such"?><enterprise-policy/>',
-    '<?xml version="1.0" encoding="utf-32"?><enterprise-policy/>', '<?xml version="1.0" encoding="undefined"?><enterprise-policy/>',
-], ids=["cut off", "another document", "unknown encoding", "multi-byte encoding", "undefined encoding"])
+    "<enterprise-policy/>", '<?xml version="1.0" encoding="utf-32"?><enterprise-policy/>', '<?xml version="1.0" encoding="undefined"?><enterprise-policy/>',
+], ids=["cut off", "another document", "unknown encoding", "bare root", "multi-byte encoding", "undefined encoding"])
 def test_a_damaged_policy_stays_closed_and_says_so(web, caplog, document):
     admin, operator = web.sign_in("administrator"), web.sign_in("operator")
     web.damage_policy(document)

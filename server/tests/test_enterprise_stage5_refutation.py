@@ -246,6 +246,23 @@ def test_a_blank_document_is_missing_and_not_the_default_policy(monkeypatch, doc
     assert policy.load_policy(tx=fake_tx, apply_break_glass=False)["network"]["admin_allowlist"] == []
 
 
+@pytest.mark.parametrize("document", [
+    "<enterprise-policy/>", '<enterprise-policy version="1"></enterprise-policy>', "<enterprise-policy>\n  <!-- none -->\n</enterprise-policy>",
+], ids=["bare", "empty element", "comment only"])
+def test_a_document_without_settings_is_damage_and_not_the_defaults(monkeypatch, document):
+    from spoolwarden.enterprise.store.repos import policy as policy_repo
+
+    with pytest.raises(policy.PolicyError, match="no settings"):
+        policy._parse_xml(document)
+    fake_tx = SimpleNamespace(kind="helper", read_only=True)
+    monkeypatch.setattr(policy_repo, "current", lambda tx: SimpleNamespace(document=document, admins_local_only=True))
+    monkeypatch.setattr(helper_tx, "_repos", lambda: SimpleNamespace(policy=policy_repo))
+    with pytest.raises(policy.PolicyError):
+        policy.load_policy(tx=fake_tx, apply_break_glass=False)
+    with pytest.raises(policy.PolicyError):
+        helper_tx._pg_load_policy(tx=fake_tx)
+
+
 # ---------------------------------------------------------------------------
 # 5. break_glass.is_active() overlay when DB is down
 # ---------------------------------------------------------------------------
@@ -457,7 +474,8 @@ def test_enterprise_factor_revoke_excludes_recovery_codes_from_remaining_second(
             second_factor_required=lambda tx, uid: True,
         ),
         policy=SimpleNamespace(
-            current=lambda tx: SimpleNamespace(document="<enterprise-policy/>", admins_local_only=True),
+            current=lambda tx: SimpleNamespace(document=policy._render_xml(policy._normalize_policy(None)).decode("utf-8"),
+                                               admins_local_only=True),
         ),
     )
     for mod in (helper_tx, _auth_enrol, _auth_factors):

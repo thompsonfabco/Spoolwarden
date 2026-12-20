@@ -536,6 +536,8 @@ def _parse_xml(raw: bytes | str) -> dict:
         raise PolicyError(f"Malformed enterprise policy XML: {exc}") from exc
     if root.tag != "enterprise-policy":
         raise PolicyError("Invalid enterprise policy root element")
+    if len(root) == 0:      # a save writes every section, also with the defaults: a root with none of them is damage
+        raise PolicyError("The enterprise policy document holds no settings")
 
     data: dict = {
         "toggles": {},
