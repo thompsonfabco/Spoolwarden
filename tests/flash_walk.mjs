@@ -6,9 +6,9 @@
 // The control file ({"boards": n, "jobfail": bool}) is how the test's fake Hub is told what is plugged in and how its job ends.
 import { spawn } from "node:child_process";
 import { START_MS, announcedPort, endOwnBrowser } from "./aut5_browser_end.mjs";
+import { makeProfile, markBrowser, removeProfile } from "./aut5_profile.mjs";
 import { connectToPage } from "./aut5_run.mjs";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,12 +22,13 @@ const exe = env.AUT5_BROWSER || [...roots.flatMap((r) => [`${r}\\Microsoft\\Edge
   "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/microsoft-edge", "/snap/bin/chromium",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].find(existsSync);
 if (!exe) { console.error("AUT-5: no Chrome, Edge or Chromium found (set AUT5_BROWSER)"); process.exit(2); }
-const profile = mkdtempSync(join(tmpdir(), "aut5-flash-"));
+const profile = makeProfile("aut5-flash-");      // the browser's own folder, marked as this run's
 const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
 const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu", ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: profile } });  // the headless browser; its temp folders go in its profile
-const cleanup = () => { endOwnBrowser(proc); try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* held */ } };
+const cleanup = () => { endOwnBrowser(proc); removeProfile(profile); };
 process.once("exit", cleanup);
 for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
+markBrowser(profile, proc);      // after the clean-up is in place: a mark that cannot be written must not leave the browser
 const checks = [], audit = [];
 // Leave time for this runner to reap its own browser before the Python subprocess deadline.
 const walkDeadline = setTimeout(() => {

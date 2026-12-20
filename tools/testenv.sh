@@ -153,7 +153,9 @@ while IFS= read -r -d '' stale; do
 done < <(find "$CACHE" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -mtime +7 -print0)
 
 # A run killed outright (SIGKILL, a lost runner) skips its trap and leaves its sw-run.* TMPDIR behind. Remove those that
-# are a day old or more and whose lease no live run holds; a run holds its own from start to end.
+# are a day old or more and whose lease no live run holds; a run holds its own from start to end. The age alone proves
+# nothing (a run with a moved clock sees every folder as old): one without a lease stays, and is named once below.
+no_lease=0                                  # old sw-run.* folders without a lease: kept
 STALE_TMP_DAYS=1                            # a sw-run.* folder older than this, with its lease free, is a dead run's
 while IFS= read -r -d '' stale; do
     [[ "$(basename "$stale")" =~ ^sw-run\.[A-Za-z0-9]{6}$ ]] || continue
@@ -165,9 +167,10 @@ while IFS= read -r -d '' stale; do
             rm -rf -- "$stale"
         ) 7<"$stale/.lease"
     else
-        rm -rf -- "$stale"
+        no_lease=$((no_lease + 1))
     fi
 done < <(find "$(python3 -c 'import tempfile; print(tempfile.gettempdir())')" -mindepth 1 -maxdepth 1 -type d -name 'sw-run.*' -mtime +$((STALE_TMP_DAYS - 1)) -print0 2>/dev/null)
+[ "$no_lease" -eq 0 ] || echo "note: kept $no_lease old sw-run.* folder(s) without a lease in the temp folder: nothing shows whether a run still uses them" >&2
 
 # RAM-backed run directories hold scratch only; result files live in CACHE.
 # Reclaim scratch left by cancelled runs without touching jobs that still hold a lease.

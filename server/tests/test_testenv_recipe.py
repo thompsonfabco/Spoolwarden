@@ -200,11 +200,12 @@ def test_a_killed_runs_temp_folder_is_pruned_but_not_a_live_ones(recipe, tmp_pat
     import fcntl                                   # POSIX only, like the recipe
     tmp = tmp_path / "t"
     tmp.mkdir()
-    dead, live, fresh, other = (tmp / n for n in ("sw-run.AAAAAA", "sw-run.BBBBBB", "sw-run.CCCCCC", "sw-run.not-a-run"))
-    for d in (dead, live, fresh, other):
+    dead, live, fresh, other, unmarked, unmarked2 = (tmp / f"sw-run.{n}" for n in ("AAAAAA", "BBBBBB", "CCCCCC", "not-a-run", "DDDDDD", "EEEEEE"))
+    for d in (dead, live, fresh, other, unmarked, unmarked2):
         (d / "x").mkdir(parents=True)
-    (live / ".lease").touch()
-    for d in (dead, live, other):
+    for d in (dead, live):
+        (d / ".lease").touch()
+    for d in (dead, live, other, unmarked, unmarked2):
         _age(d, 3)
     with open(live / ".lease") as held:         # a run still going holds its lease
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -212,7 +213,9 @@ def test_a_killed_runs_temp_folder_is_pruned_but_not_a_live_ones(recipe, tmp_pat
     assert r.returncode == 0, r.stdout + r.stderr
     assert not dead.exists()
     assert live.exists() and fresh.exists() and other.exists()
-    assert sorted(p.name for p in tmp.iterdir()) == sorted(p.name for p in (live, fresh, other))  # its own one went too
+    assert unmarked.exists() and unmarked2.exists()      # no lease: nothing shows whether a run uses it, whatever its age
+    assert r.stderr.count("note: kept ") == 1 and "kept 2 old sw-run.* folder(s) without a lease" in r.stderr
+    assert sorted(p.name for p in tmp.iterdir()) == sorted(p.name for p in (live, fresh, other, unmarked, unmarked2))  # its own one went too
 
 
 def test_a_venv_no_run_used_for_two_weeks_is_pruned(recipe, tmp_path):

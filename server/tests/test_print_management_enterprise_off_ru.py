@@ -92,7 +92,7 @@ def run(tmp_path,monkeypatch,enabled,app=None):
         driver=tmp_path/'x0343_driver.mjs'  # outside tests/, where a stray runner fails the runner-list test
         js=src.read_text().replace('if (o.click)',"""if(o.enter)for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,text:type==='keyDown'?'\\r':''});
         if (o.click)""").replace('    if (args.shot',EXTRA+'    if (args.shot')
-        for sibling in ('aut5_browser_end','aut5_run'):
+        for sibling in ('aut5_browser_end','aut5_run', 'aut5_profile'):
             js=js.replace(f'"./{sibling}.mjs"',json.dumps((src.parent/f'{sibling}.mjs').as_uri()))
         driver.write_text(js)
         init=tmp_path/'init.js'

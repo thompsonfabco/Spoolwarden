@@ -9,10 +9,9 @@
 // (the facts are for the test to judge), 2 when it did not (no browser, a call timed out), 3 when the browser cannot run here.
 import { spawn } from "node:child_process";
 import { START_MS, announcedPort, endOwnBrowser, endRun } from "./aut5_browser_end.mjs";
+import { makeProfile, markBrowser, removeProfile } from "./aut5_profile.mjs";
 import { connectToPage } from "./aut5_run.mjs";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 
 process.exitCode = 2;
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) =>
@@ -36,7 +35,7 @@ async function main() {
   if (!base || !flow) { console.error("usage: --url <page> --flow add-found|add-klipper|add-guided|clear-slot|forget"); return 2; }
   const exe = findBrowser();
   if (!exe) { console.error("AUT-5: no Chrome, Edge or Chromium found (set AUT5_BROWSER)"); return 2; }
-  const profile = mkdtempSync(join(tmpdir(), "aut5-"));
+  const profile = makeProfile();
   const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
   const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
     "--no-default-browser-check", "--disable-extensions", "--disable-gpu", ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: profile } });
@@ -46,10 +45,11 @@ async function main() {
   proc.on("error", (e) => { browserExit = e.code || e.message; });
   const cleanup = () => {
     endOwnBrowser(proc);
-    try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* still held */ }
+    removeProfile(profile);
   };
   process.once("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
+  markBrowser(profile, proc);      // after the clean-up is in place: a mark that cannot be written must not leave the browser
   try {
     const port = await announcedPort(proc, START_MS);
     if (!port) { console.error(`AUT-5: the browser could not start (${exe}; ${browserExit === null ? `no DevTools port after ${START_MS} ms` : "it exited: " + browserExit})\n${browserErr.trim()}`); return 3; }

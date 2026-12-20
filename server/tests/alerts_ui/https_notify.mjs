@@ -9,10 +9,9 @@
 // Prints one JSON object. Exit 0; 2: no browser or the run failed; 3: the browser cannot run headless here.
 import https from "node:https";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { START_MS, announcedPort, endOwnBrowser, endRun } from "../../../tests/aut5_browser_end.mjs";
+import { makeProfile, markBrowser, removeProfile } from "../../../tests/aut5_profile.mjs";
 
 process.exitCode = 2;
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => a.startsWith("--") ? [...acc, [a.slice(2), all[i + 1]]] : acc, []));
@@ -28,7 +27,7 @@ const server = https.createServer({ key: readFileSync(args.key), cert: readFileS
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const origin = `https://localhost:${server.address().port}`;
-const profile = mkdtempSync(join(tmpdir(), "aut5-https-"));
+const profile = makeProfile("aut5-https-");      // the browser's own folder, marked as this run's
 const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
 // the headless browser; its temp folders go in its profile
 const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu", "--no-default-browser-check",
@@ -37,8 +36,9 @@ let err = "", gone = null;
 proc.stderr.on("data", (d) => { err = (err + d).slice(-1500); });
 proc.on("exit", (c, s) => { gone = s || c; });
 proc.on("error", (e) => { gone = e.code || e.message; });
-const cleanup = () => { endOwnBrowser(proc); server.close(); try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* held */ } };
+const cleanup = () => { endOwnBrowser(proc); server.close(); removeProfile(profile); };
 process.once("exit", cleanup);
+markBrowser(profile, proc);      // after the clean-up is in place: a mark that cannot be written must not leave the browser
 try {
   const port = await announcedPort(proc, START_MS);
   if (!port) { console.error(`AUT-5: the browser could not start (${exe}; ${gone === null ? `no DevTools port after ${START_MS} ms` : "it exited: " + gone})\n${err.trim().split("\n").slice(-6).join("\n")}`); process.exit(3); }

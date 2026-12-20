@@ -10,9 +10,9 @@
 // wider letters of a Linux machine, on any machine.
 import { spawn } from "node:child_process";
 import { announcedPort, endOwnBrowser, endRun } from "./aut5_browser_end.mjs";
+import { makeProfile, markBrowser, removeProfile } from "./aut5_profile.mjs";
 import { connectToPage } from "./aut5_run.mjs";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Also: --scheme light|dark (the emulated colour scheme), --shot <file.png> (a screenshot of the page as the script left it),
@@ -55,7 +55,7 @@ async function main() {
   const exe = directPort ? "" : findBrowser();
   if (!directPort && !exe) { console.error("AUT-5: no Chrome, Edge or Chromium found (set AUT5_BROWSER)"); return 2; }
   const script = readFileSync(args.script, "utf8");
-  const profile = directPort ? null : mkdtempSync(join(tmpdir(), "aut5-"));
+  const profile = directPort ? null : makeProfile();
   const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
   const proc = directPort ? null : spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
     "--no-default-browser-check", "--disable-extensions", "--disable-gpu", ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: profile } });
@@ -67,10 +67,11 @@ async function main() {
   }
   const cleanup = () => {
     if (proc) endOwnBrowser(proc);
-    if (profile) try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* still held */ }
+    if (profile) removeProfile(profile);
   };
   process.once("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
+  if (proc) markBrowser(profile, proc);      // after the clean-up is in place: a mark that cannot be written must not leave the browser
   try {
     const startMs = Number(args["start-timeout"] || process.env.AUT5_START_MS || 30000);
     const port = directPort || await announcedPort(proc, startMs);

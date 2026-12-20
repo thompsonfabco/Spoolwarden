@@ -34,8 +34,8 @@
 // WebSocket (Node 22 or later): no npm package.
 import { spawn } from "node:child_process";
 import { announcedPort, endOwnBrowser, endRun } from "./aut5_browser_end.mjs";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { makeProfile, markBrowser, removeProfile, sweepDeadProfiles } from "./aut5_profile.mjs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -94,7 +94,6 @@ const BUSY_FINDING = "region still aria-busy after load";      // page_audit.js
 const COUNTS = (args.count || "").split(";").filter(Boolean).map((c) => { const [view, sel, n] = c.split("|"); return { view, sel, n: Number(n) }; });
 const CALL_TIMEOUT = 30000;
 const LOAD_TIMEOUT = 30000;      // a deadline measured in time, not in polls: a loaded machine can take longer than 5 s to finish a load
-const PROFILE_PREFIX = "aut5-";
 const AUDIT = readFileSync(join(HERE, "page_audit.js"), "utf8");
 
 // --allow is a file, or a folder of .txt files (tests/allowlists/<list>/: one file per source file or section)
@@ -124,16 +123,6 @@ function findBrowser() {
   const nix = ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
     "/usr/bin/microsoft-edge", "/snap/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
   return [...win, ...nix].find((p) => existsSync(p));
-}
-
-// profiles of earlier runs that ended without cleaning up (a killed run): ours by prefix, older than an hour
-function sweepOldProfiles() {
-  const cutoff = Date.now() - 3600_000;
-  for (const name of readdirSync(tmpdir())) {
-    if (!name.startsWith(PROFILE_PREFIX)) continue;
-    const dir = join(tmpdir(), name);
-    try { if (statSync(dir).mtimeMs < cutoff) rmSync(dir, { recursive: true, force: true }); } catch { /* in use */ }
-  }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -178,8 +167,8 @@ async function main() {
   if (!URL_BASE || !VIEWS.length) { console.error("usage: --url <page> --views <#a,#b>"); return 2; }
   const exe = findBrowser();
   if (!exe) { console.error("AUT-5: no Chrome, Edge or Chromium found (set AUT5_BROWSER)"); return 2; }
-  sweepOldProfiles();
-  const profile = mkdtempSync(join(tmpdir(), PROFILE_PREFIX));
+  sweepDeadProfiles();
+  const profile = makeProfile();
   // Linux CI runners (ubuntu-24.04) refuse the browser's sandbox (no unprivileged user namespaces) and have a small
   // /dev/shm; the page under test is the test's own local server, so the sandbox adds nothing here
   const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
@@ -193,10 +182,11 @@ async function main() {
   proc.on("error", (e) => { browserExit = e.code || e.message; });     // could not be started at all
   const cleanup = () => {
     endOwnBrowser(proc);
-    try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* still held */ }
+    removeProfile(profile);
   };
   process.once("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
+  markBrowser(profile, proc);      // after the clean-up is in place: a mark that cannot be written must not leave the browser
   try {
     const startMs = Number(process.env.AUT5_START_MS || 30000);      // how long the browser may take to start (as in page_drive.mjs)
     const port = await announcedPort(proc, startMs);
