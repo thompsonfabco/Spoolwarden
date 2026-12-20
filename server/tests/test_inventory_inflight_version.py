@@ -25,6 +25,7 @@ WRITES = {
     "create_vendor": lambda inventory: inventory.create_vendor({"name": "New"}),
     "create_filament": lambda inventory: inventory.create_filament({"vendor_id": 101, "material": "PETG"}),
     "create_spool": lambda inventory: inventory.create_spool({"filament_id": 102}),
+    "save_spool_once": lambda inventory: inventory.save_spool_once({"filament_id": 102}, save="a" * 64, number=0, digest="b" * 64),
     "update_vendor": lambda inventory: inventory.update_vendor(101, {"name": "Changed"}),
     "update_filament": lambda inventory: inventory.update_filament(102, {"material": "ABS"}),
     "update_spool": lambda inventory: inventory.update_spool(1, {"location": "changed"}),

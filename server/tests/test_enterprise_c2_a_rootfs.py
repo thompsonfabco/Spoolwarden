@@ -1356,6 +1356,7 @@ MODULE_REASON: dict[str, str] = {      # why each package module is safe from ro
     'hubport.py': 'a read only (O_NOFOLLOW where it matters), nothing is changed (/proc/net)',
     'intake.py': K,
     'intake_history.py': K,
+    'inventory/save_records.py': K,
     'languages.py': READ,
     'library.py': "traced (X-a-05): root reaches it in-process from `modules apply` (apply_plan._library_missing -> load: the pointers through statexml, index.json and the owner's entries through safe_fs.read_bytes/is_file) and from `catalog token` (write_token/remove_token: etc/github_token, the settings folder, root's). The listed writes below state/library (update, rollback, adopt, add, remove_local, _prune, _drop_state) run as filament-kit: the library unit is User=filament-kit and the CLI wrapper runs `catalog update/rollback/add/adopt` through runuser",
     'local_intake_install.py': "root's own paths only (/opt, /etc/systemd, a mkdtemp folder of root's, the root-only report and backups folders): no service user can plant a name there (the local reader's /opt folder and its unit)",
