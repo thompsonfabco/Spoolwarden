@@ -8,6 +8,7 @@ Applies to [Spoolwarden 0.8.2](../release-notes/v0.8.2.md).
 - **Klipper usage:** Moonraker's recorded deductions cannot be undone in the Hub. Correct the remaining weight in the inventory. See [Klipper printers](klipper.md).
 - **Spoolman migration:** Normal update rollback cannot reverse the migration. Going back requires 0.7.7 and the pre-update backup; changes made since that backup are lost. See [Going back to Spoolman](going-back-to-spoolman.md).
 - **Spoolman-compatible API:** Port 7912 implements a subset of the Spoolman API. Only registered printers and explicitly allowed clients can use it. See [supported API calls and permissions](compatible-inventory-api.md).
+- **Going back to an older 0.8 release:** Spools added by a release that [saves once](user-guide.md#when-a-save-gets-no-answer) carry a hidden mark, `_sw_save`. Older releases keep it and work, but show it in the inventory's answers and its CSV export.
 - **Translations:** English is reviewed. German and Russian are provided but have not been human-reviewed.
 
 <a id="outstanding-validation"></a>

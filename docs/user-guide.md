@@ -1604,6 +1604,39 @@ records and their photos go first. **Recently added** shows how much disk the ph
 | `spoolwarden recent edit <record> [--item N] field=value ...` | Edits by hand. |
 | `spoolwarden recent undo <record>` | Undoes the newest correction. |
 
+## When a save gets no answer
+
+Adding spools from the app, the web app or the Weigh Station's buttons happens once, also when the connection breaks or
+the Hub stops in the middle. The device keeps the save until the Hub has answered it.
+
+- **No answer.** Press **Try again**, also after closing the app, the browser or restarting the station. The same save is sent
+  again and the Hub does not add the spools twice. Change nothing in between: other values are a new save.
+- **"The Hub is finishing the rest".** The Hub goes on by itself, every minute and after a restart. The missing spools get the
+  filament the save began with, even when you rename it or give the first spool another one meanwhile.
+- **"Saved. The Hub is still writing the history".** The spools are there; the record in **Recently added** follows.
+- **The tag.** While a save is unfinished no other spool can take its tag, and an undo does not give it away. When the tag left
+  the reader or is on another spool, nothing is saved. Tap it again, or choose **Add without the tag** in the web app. A preview
+  shows the reason and refuses nothing.
+- **A save that cannot go on** is shown under **Checks** on the Hub page after three tries, with the reason. **Give up** ends
+  it: the spools it made stay, nothing more is added, and its tag is free. Give up only there; `sudo spoolwarden status` shows
+  the same line without the button.
+- **The spools are gone.** A save whose spools were removed is not made again. Check the list, then add them as new.
+
+What this does not cover:
+
+- **The Claude connector and CSV import** send no id. A stop of the Hub in the middle of one connector add does not double spools,
+  but asking a second time, or importing the same file twice, adds them again. Look at the list first.
+- **An inventory that a plugin provides** cannot recognise a repeated save. The devices then save as before, without
+  the protection.
+- **A Hub with user sign-in** protects the app, the station and its own page. The public address of the `web` Feature saves as before
+  there, and so does every device while the Hub's data is in PostgreSQL.
+- **A new pairing or another sign-in** makes the Hub see another sender. A save that waited is then refused with the
+  advice to check the list.
+- **A browser that keeps no data** (a private window) keeps the save only while the page is open. The page says so.
+- **Late activity entries.** When the activity could not be written at once, the entries for the new spools come later than a change
+  you made to them meanwhile, and that change can then no longer be undone.
+- **Large saves.** While the Hub writes the history of several hundred spools, another save waits some seconds for its answer.
+
 ## Tag readers and printer slots
 
 ### More tag readers
@@ -1700,6 +1733,8 @@ The Hub serves the web app itself, whatever Features are on: open
 **Devices** section shows the address and a QR code), accept Safari's warning about the Hub's own certificate once,
 and add the page to the home screen if you like. With the `web` Feature on, `<public address>/intake` serves the
 same app as well, with your certificate (step by step: [Use the web app on an iPhone](install-iphone-web-app.md)).
+On a Hub without user sign-in this service does not add or open spools itself: it asks the Hub, which reads the tag and
+[saves once](#when-a-save-gets-no-answer). When the Hub does not answer, the page says so and keeps your entry.
 There is no sign-in: anyone on your home network can use it (as with the app's pairing, the home network is
 the gate). Since it is part of the Hub, it is always on: anyone on the home network who opens it can add and edit
 spools, read labels (within the daily cap, with `ai_intake`) and, with the `printers` Feature, use its Printers tab.
