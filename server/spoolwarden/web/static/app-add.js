@@ -1,7 +1,7 @@
 // Add spools tab: photos + Label Reader, search/hand entry, draft persistence, preview, and submit.
 import { AI, HISTORY, SEALED, SW, act, answer, api, clear, disabled, failed, h, hubBack, hubGroup, isHubGone, needsHub, openHere, refreshStorage, resultLine, whereAndWhy } from "./app-core.js";
 import { buildAddCard } from "./app-add-card.js";
-import { ADD_DRAFT, ADD_FIND_LIMIT, ADD_LABEL, ADD_MAX_PHOTOS, ADD_NEW, ADD_PAGE, ADD_RATED, duplicateProduct, intakeDefaults, newIntakeItem, addHex, addSummary, ageText, cleanDraft, colourFact, drawFoundSummary, invalid, isObj, missing, openPhotoSheet, shrinkPhoto, wire, wrong } from "./app-add-helpers.js";
+import { ADD_DRAFT, ADD_FIND_LIMIT, ADD_LABEL, ADD_MAX_PHOTOS, ADD_NEW, ADD_PAGE, ADD_RATED, ADD_SENT, duplicateProduct, intakeDefaults, newIntakeItem, addHex, addSummary, ageText, cleanDraft, cleanSent, colourFact, drawFoundSummary, invalid, isObj, missing, newSaveId, openPhotoSheet, shrinkPhoto, wire, wrong } from "./app-add-helpers.js";
 import { readShare } from "./app-recent-helpers.js";
 
 const draftStore = {
@@ -22,8 +22,9 @@ export function addTab() {
   let rev = 0, started = 0, changedAt = 0, pending = null, keeping = true, wrote = false, saveTimer = 0, nextId = 1, memo = null;
   let vendorTare = new Map(), rows = [], more = false, page = 1, findStamp = 0, foundAt = 0, pendingFind = false;
   const cards = new Map(), deferred = [];
+  let offered = null, open = null;      // the last preview's word on save ids; the Add that was sent and has no answer yet
 
-  const lines = h("div", { class: "add__notes" }), draftBox = h("div", { class: "add__draft" }), addedBox = h("div", { class: "add__added" });
+  const lines = h("div", { class: "add__notes" }), draftBox = h("div", { class: "add__draft" }), openBox = h("div", { class: "add__open" }), addedBox = h("div", { class: "add__added" });
   const photoGroup = h("section", { class: "group add__group" }), handGroup = h("section", { class: "group add__group" }), foundBox = h("div");
   const listHead = h("h2", { class: "group__title", tabindex: "-1", id: SW.uid("list") }), count = h("span", { class: "mono add__count" });
   const empty = SW.empty({ icon: "spool", title: SW.t("add_empty"), level: 3 }), listBox = h("div", { class: "add__cards" }), previewBox = h("div");
@@ -80,6 +81,7 @@ export function addTab() {
   function restore() {
     if (working === "add" || !pending) return;
     const d = pending; pending = null; draftBox.replaceChildren(); const mine = items; items = [];
+    for (const raw of d.items || []) if (raw._save !== open?.id) delete raw._save;
     for (const raw of d.items || []) items.push(Object.assign(raw, { _id: nextId++, _problems: {}, _levels: isObj(raw._levels) ? raw._levels : {}, _fill: isObj(raw._fill) ? raw._fill : {}, _text: isObj(raw._text) ? raw._text : {}, _est: Array.isArray(raw._est) ? raw._est : Array.isArray(raw.estimates) ? raw.estimates : [] }));
     items.push(...mine);
     listBox.replaceChildren(...items.map((it) => (cards.get(it._id) || addCard(it)).el));
@@ -87,7 +89,7 @@ export function addTab() {
     if (!found && !readId && !tag) { found = d.found || null; readId = d.readId || null; tag = d.tag || null; }
     started = d.started || Date.now();
     if (d.readId || d.found) draftBox.append(addLine("info", SW.t("add_draft_photos_not_kept")));
-    drawFound(); drawList(); changed(); save();
+    drawFound(); drawList(); drawOpen(); changed(); save();
     SW.announce(SW.t("add_draft_banner", { age: ageText(d.changed || started), count: heldOf(d.items || []) }));
   }
   async function discard(e) {
@@ -98,6 +100,39 @@ export function addTab() {
     pending = null; draftStore.drop(); draftBox.replaceChildren(); paintBadge();
     SW.toast(SW.t("add_draft_discarded"));
     if (items.length || noteField._control.value) save();
+  }
+
+  // ---- the Add without an answer ----
+  // It is sent again exactly as it was, until the Hub says how it ended. Its cards are marked with its id and cannot be edited.
+  function drawOpen() {
+    for (const it of items) cards.get(it._id).el.inert = !!open && it._save === open.id;
+    openBox.replaceChildren();
+    if (open) openBox.append(SW.banner({ kind: "warn", inline: true, text: SW.t("add_open_save"), actions: [SW.btn(SW.t("common_discard"), { run: discardOpen })] }));
+  }
+  function openNew(body) {
+    const id = newSaveId();
+    for (const it of items) it._save = id;
+    open = { v: 1, id, count: spoolsOf(), body: { save_replay_v1: { ...body, save_id: id, save_sender: offered.save_sender } } };
+    save(); noStorage(!draftStore.put(JSON.stringify(open), ADD_SENT)); drawOpen();
+  }
+  function closeOpen(id) {
+    if (cleanSent(draftStore.get(ADD_SENT))?.id === id) draftStore.drop(ADD_SENT);
+    for (const it of [...items, ...(pending?.items || [])]) if (it._save === id) delete it._save;
+    if (open?.id === id) open = null;
+    drawOpen(); save();
+  }
+  // The spools of this Add are saved: the cards of a draft that was not restored since go too
+  function dropSaved(id) {
+    if (!pending || !pending.items.some((it) => it._save === id)) return;
+    pending.items = pending.items.filter((it) => it._save !== id);
+    if (pending.items.length) { if (keeping) draftStore.put(JSON.stringify(pending)); } else { pending = null; if (keeping) draftStore.drop(); }
+    drawDraft(); paintBadge();
+  }
+  async function discardOpen(e) {
+    if (working || !open) return;
+    const { id } = open;
+    if (await SW.ask({ kind: "destructive", title: SW.t("home_draft_discard_title"), text: SW.t("add_open_discard_body"), confirm: SW.t("common_discard"),
+      cancel: SW.t("common_keep"), open: openHere, opener: e && e.currentTarget }) && !working) { closeOpen(id); paintBar(); }
   }
 
   function changed(it) {
@@ -162,7 +197,7 @@ export function addTab() {
   const drawFound = () => drawFoundSummary(foundBox, found, addLine, addGroup);
   async function read() {
     if (working) return;
-    const old = items.filter((it) => it._read);
+    const old = items.filter((it) => it._read && !it._save);
     if (old.some((it) => it._edited) && !(await SW.ask({ kind: "confirm", title: SW.t("add_replace_title"), text: SW.t("add_replace_body", { count: old.filter((it) => it._edited).length }),
       confirm: SW.t("add_replace_confirm"), cancel: SW.t("add_replace_keep"), open: openHere, opener: readBtn }))) return;
     const fd = new FormData(); photos.forEach((p, i) => fd.append("photos", p.blob, `photo${i}.jpg`)); fd.append("hint", noteField._control.value);
@@ -171,7 +206,7 @@ export function addTab() {
       let res;
       try { res = await call("read", { form: fd }); } catch (e) { if (e instanceof SW.HubError && e.status === 429) e.message = `${e.text("")} ${SW.t("add_daily_limit")}`; throw e; }
       for (const it of old) dropCard(it);
-      items = items.filter((it) => !it._read); tag = res.tag || null; readId = res.read_id || null;
+      items = items.filter((it) => !it._read || it._save); tag = res.tag || null; readId = res.read_id || null;
       const got = res.items.map((raw) => adopt({ price_per_kg: "", ...raw,
         ...Object.fromEntries(Object.entries(defaults).filter(([key]) => raw[key] == null || raw[key] === "")),
         location: (raw.sealed ?? defaults.sealed) ? SEALED : "" }, true)), eng = res.engine || {};
@@ -270,6 +305,7 @@ export function addTab() {
     const n = spoolsOf(), block = items.length ? firstBlock() : null;
     let text, label = SW.t("common_preview"), off = false, plain = false;
     if (working === "read") { text = SW.t("add_wait_reader"); off = true; }
+    else if (open && !working) { text = SW.t(hubDown ? "add_bar_offline" : "add_open_save"); label = SW.t("common_try_again"); off = hubDown; }
     else if (!items.length) { text = SW.t("add_bar_empty"); off = true; }
     else if (block) {
       const num = items.indexOf(block.it) + 1;
@@ -315,22 +351,37 @@ export function addTab() {
   }
   async function submit(dry) {
     if (working || barBtn.getAttribute("aria-disabled") === "true") return;
+    open = open || cleanSent(draftStore.get(ADD_SENT));      // another tab's counts too: one Add at a time
+    const again = open; if (again) dry = false;
     working = dry ? "preview" : "add"; edited = null; previewed = false; paintBar();
     ans.code.replaceChildren(); itemsBox.replaceChildren(); extras.replaceChildren();
     const mine = addGroup(dry ? SW.t("add_preview_title") : SW.t("common_add"), dry ? h("p", { class: "add__sub muted", textContent: SW.t("add_preview_nothing_saved") }) : null, ans.el), sent = rev;
     previewBox.replaceChildren(mine);
-    for (const part of [inputs, foundBox, listGroup, draftBox]) part.inert = !dry;
-    const n = spoolsOf(), sentItems = items.slice();
+    for (const part of [inputs, foundBox, listGroup, draftBox, openBox]) part.inert = !dry;
+    const n = again ? again.count : spoolsOf(), sentItems = items.filter((it) => !again || it._save === again.id);
     try {
       await act(ans, dry ? SW.t("add_preview_checking") : SW.t("add_preview_adding"), async () => {
         let res;
-        try { res = await call("add", { body: { items: items.map(wire), dry_run: dry, link_tag: tag ? tag.nfc_id : null, read_id: readId } }); }
-        catch (e) {
+        const plain = { items: items.map(wire), dry_run: dry, link_tag: tag ? tag.nfc_id : null, read_id: readId };
+        if (!dry && !again && offered?.save_replay_v1 === true) openNew(plain);
+        const save = open, body = save ? save.body : plain, link = (save ? body.save_replay_v1 : plain).link_tag;
+        try {
+          res = await call("add", { body });
+          if (save && !res.spool_ids?.length) throw new SW.HubError({ message: SW.t("add_open_save") });
+        } catch (e) {
+          const state = save && e instanceof SW.HubError ? e.data?.save_state : null;      // none: nothing saved; over: not to be sent again
+          if (save && state !== "none" && state !== "over") throw e;      // no final answer: it stays as it is
+          if (save) { closeOpen(save.id); if (state === "over") throw e; }
+          if (link && e instanceof SW.HubError && e.status === 409) extras.append(SW.btn(SW.t("add_without_tag"), { run: () => {
+            if (working) return;
+            tag = null; if (found) found.tag = null; extras.replaceChildren(); drawFound(); changed(); submit(true);
+          } }));
           if (e instanceof SW.HubError && e.data && Array.isArray(e.data.problems)) { if (rev !== sent) { previewBox.replaceChildren(); memo = null; return null; } showProblems(e.data.problems); return shown({ kind: "bad", text: SW.t(dry ? "add_summary_error_preview" : "add_summary_error_change") }); }
           if (e instanceof SW.HubError && e.status === 409) e.message = `${e.text("")} ${SW.t("add_tag_conflict")}`; throw e;
         }
         if (res.exit_code) { previewed = false; problemsShown = true; return shown({ kind: "bad", text: SW.t(dry ? "add_summary_error_preview" : "add_summary_error_change"), code: res.output }); }
         if (dry) {
+          offered = res;
           if (rev !== sent) { previewBox.replaceChildren(); memo = null; return null; }
           previewed = true; problemsShown = false;
           for (const it of items) { const c = cards.get(it._id); c.problems([]); c.place(""); }
@@ -341,14 +392,19 @@ export function addTab() {
         const ids = res.spool_ids || [], made = new Set((res.items || []).filter((r) => r.filament === "new").map((r, i) => r.filament_id ?? "row" + i)).size;      // new products, not rows: rows of one new product share its id
         previewBox.replaceChildren(); addedBox.replaceChildren(mine);
         mine.querySelector(".group__title").textContent = SW.t("add_done_title"); mine.querySelector(".add__sub")?.remove();
-        everything(sentItems); refreshStorage(); SW.toast(SW.t("add_added_toast", { count: ids.length || n }));
+        if (save) dropSaved(save.id);
+        if (!save || sentItems.length) everything(sentItems);
+        if (save) closeOpen(save.id);
+        refreshStorage(); SW.toast(SW.t("add_added_toast", { count: ids.length || n }));
+        if (res.tag_text) extras.append(addLine("warn", res.tag_text));
+        if (res.finishing) extras.append(addLine("info", SW.t("save_finishing")));
         if (HISTORY && res.history_id) extras.append(SW.btn(SW.t("add_added_check_recent"), { run: () => { location.hash = "#recent/" + encodeURIComponent(res.history_id); } }));
         if (made || !res.items) extras.append(h("p", {}, made ? SW.t("add_added_new_filaments", { count: made }) : null), SW.btn(SW.t("add_added_set_up_presets"), { run: () => { location.hash = "#presets"; } }));
         mine.scrollIntoView({ behavior: "smooth", block: "start" });
         return shown({ text: ids.length ? SW.t("add_summary_added", { count: ids.length, ids: ids.join(", ") }) : SW.t("add_done_none"), code: res.output });
       }, { button: barBtn, busy: dry ? SW.t("common_checking") : SW.t("common_adding"), again: () => submit(true) });
     } finally {
-      working = null; paintBar(); for (const part of [inputs, foundBox, listGroup, draftBox]) part.inert = false;
+      working = null; paintBar(); for (const part of [inputs, foundBox, listGroup, draftBox, openBox]) part.inert = false;
       for (const d of deferred.splice(0)) offerUndo(d.it, d.at, d.c);
       if (previewBox.firstElementChild) previewBox.firstElementChild.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
@@ -358,10 +414,14 @@ export function addTab() {
   const inputs = h("div", { class: "add__inputs" }, ...(AI ? [photoGroup, handGroup] : [handGroup, photoGroup]));
   const listGroup = h("section", { class: "group add__group", "aria-labelledby": listHead.id }, h("header", { class: "group__head" }, listHead), h("div", { class: "group__body" }, empty, listBox));
   listHead.replaceChildren(SW.t("add_group_list"), " ", count);
-  const el = h("section", { class: "add hidden" }, intro, lines, draftBox, addedBox, inputs, foundBox, listGroup, previewBox, bar);
+  const el = h("section", { class: "add hidden" }, intro, lines, openBox, draftBox, addedBox, inputs, foundBox, listGroup, previewBox, bar);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") save(); });
   window.addEventListener("pagehide", save);
   window.addEventListener("storage", (e) => { if ((e.key !== ADD_DRAFT && e.key !== ADD_NEW) || e.storageArea !== localStorage || !keeping) return; keeping = false; lines.append(Object.assign(addLine("warn", SW.t("add_draft_other_tab")), { className: "add__line add__other" })); });
+  window.addEventListener("storage", (e) => {      // an Add of another tab; this tab's own one waits for its own answer
+    if (e.key !== ADD_SENT || e.storageArea !== localStorage || working || items.some((it) => it._save)) return;
+    open = cleanSent(draftStore.get(ADD_SENT)); drawOpen(); paintBar();
+  });
   window.addEventListener("online", () => { if (hubDown) { hubDown = false; paintBar(); } });
   hubBack.push(() => { if (pendingFind) { searchField._cancel(); find(searchField._control.value.trim()); } if (hubDown) { clearTimeout(hubTimer); hubDown = false; paintBar(); } });
   if (!draftStore.works()) noStorage(true);
@@ -372,7 +432,8 @@ export function addTab() {
     pending = pending ? { ...pending, items: [...pending.items, ...extra.items], note: [pending.note, extra.note].filter(Boolean).join("\n"), changed: extra.changed || pending.changed, found: extra.found || pending.found, readId: extra.readId || pending.readId, tag: extra.tag || pending.tag } : extra;
     if (draftStore.put(JSON.stringify(pending))) draftStore.drop(ADD_NEW);
   } else draftStore.drop(ADD_NEW);
-  drawDraft(); drawPhotos(); drawList(); paintBar(); setTimeout(paintBadge, 0);
+  open = cleanSent(draftStore.get(ADD_SENT));
+  drawDraft(); drawOpen(); drawPhotos(); drawList(); paintBar(); setTimeout(paintBadge, 0);
   return { el, duplicate(record) {
     const product = duplicateProduct(record);
     if (!product || working) return false;

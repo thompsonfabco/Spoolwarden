@@ -265,8 +265,8 @@ main.standalone { width: min(calc(var(--s7) * 10), calc(100vw - 2 * var(--s4)));
 .add > * { min-width: 0; }
 .add .group + .group { margin-top: 0; }
 .add .group__title { margin: 0; }
-.add__notes, .add__draft, .add__added { display: grid; gap: var(--s2); }
-.add__notes:empty, .add__draft:empty, .add__added:empty { display: none; }
+.add__notes, .add__draft, .add__open, .add__added { display: grid; gap: var(--s2); }
+.add__notes:empty, .add__draft:empty, .add__open:empty, .add__added:empty { display: none; }
 .add__inputs { display: grid; gap: var(--s4); }
 @media (min-width: 601px) { .add__inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; } }
 .add__line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); font-size: var(--fs-m); color: var(--text); }

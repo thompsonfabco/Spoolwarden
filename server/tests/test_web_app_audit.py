@@ -573,6 +573,10 @@ const ITEMS = [{ index: 0, vendor: 'Elegoo', name: 'PLA Red', filament: 'new', f
 const PREVIEWED = () => reply({ exit_code: 0, output: 'Would add 1 spool of Elegoo PLA Red', items: ITEMS, dry: true });
 const ADDED = () => reply({ exit_code: 0, output: 'Added 1 spool of Elegoo PLA Red', spool_ids: [7], items: ITEMS.map((i) => ({ ...i, spool_ids: [7] })) });
 const spyAdd = (answer) => { const real = window.fetch.bind(window); window.fetch = (u, i) => { if (String(u).includes('/api/add')) { sent.push(JSON.parse(i.body)); return answer ? answer(sent.length) : real(u, i); } return real(u, i); }; };
+const SENT = 'spoolwarden.draft.add-sent';                                // where the page keeps the Add without an answer
+// A Hub that knows save ids; `other` may answer the n-th call instead
+const SAVES = (other) => spyAdd((n) => other(n) || (sent[n - 1].dry_run === true ? reply({ exit_code: 0, output: '', items: ITEMS, dry: true, save_replay_v1: true, save_sender: 'me' }) : ADDED()));
+const press = async (n) => { const b = $('.add__bar-btn'); await until('ready for call ' + n, () => !busy() && b.getAttribute('aria-disabled') !== 'true'); b.click(); await until('call ' + n, () => sent.length === n && !busy()); };
 const busy = () => $('.add__bar-btn').getAttribute('aria-busy') === 'true';
 const reading = async (answer) => { stub('read', answer); await give(2); button('Read labels').click(); };
 """
@@ -994,6 +998,114 @@ READY = {
   $('.add__bar-btn').click(); await until('the add', () => text('.add__added').includes('Added 1 spool:'));
   need('the add sends the same items with dry_run false', sent.length === 2 && sent[1].dry_run === false && JSON.stringify(sent[1].items) === JSON.stringify(sent[0].items));
 """,
+    "save_lost": r"""
+  await waitPage(); SAVES((n) => n === 2 || n === 3 ? reply({ error: 'Lost reply' }, 500) : null);
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160');
+  await press(1); await press(2);
+  const first = JSON.stringify(sent[1]), id = sent[1].save_replay_v1.save_id;
+  need('a preview has no id and an Add has one, in its envelope only', sent[0].items && !sent[0].save_id && Object.keys(sent[1]).length === 1 && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id));
+  need('it says whose it is and what it adds', sent[1].save_replay_v1.save_sender === 'me' && JSON.stringify(sent[1].save_replay_v1.items) === JSON.stringify(sent[0].items));
+  need('the bar offers the same Add', $('.add__bar-btn').textContent.trim() === 'Try again' && text('.add__bar-text').startsWith('Your last Add has no answer yet.'));
+  need('its card cannot be changed', $('.add__card').inert);
+  typeIn(field('Net weight', $('.add__card')).querySelector('input'), '900');
+  await newFilament('Prusament', 'PETG Blue', 'PETG', '200');
+  await press(3); await press(4);
+  need('the same bytes every time', JSON.stringify(sent[2]) === first && JSON.stringify(sent[3]) === first);
+  await until('the result', () => text('.add__added').includes('Added 1 spool:'));
+  need('only its own card is gone and nothing waits', $$('.add__card').length === 1 && $('.add__card').textContent.includes('PETG Blue') && !$('.add__card').inert && !localStorage.getItem(SENT));
+  await press(5); await press(6);
+  need('the next Add has an id of its own', sent[4].dry_run && sent[5].save_replay_v1.save_id !== id);
+""",
+    "save_lost_reload": r"""
+  await waitPage(); const mark = 's62-reload';
+  if (!sessionStorage.getItem(mark)) {                         // the first pass loses the answer; the next ones load the page again
+    SAVES((n) => n === 2 ? reply({ error: 'Lost reply' }, 500) : null);
+    await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2);
+    sessionStorage.setItem(mark, JSON.stringify(sent[1])); return;
+  }
+  SAVES(() => null);
+  if (!localStorage.getItem(SENT)) { need('a finished Add is not offered again', !text('.add__bar-text').includes('no answer')); return; }
+  need('the Add waits after a reload', $('.add__bar-btn').textContent.trim() === 'Try again');
+  button('Restore them', $('.add__draft')).click(); await until('the card', () => $('.add__card'));
+  need('a restored card of it cannot be changed', $('.add__card').inert);
+  await press(1);
+  need('exactly the request of before the reload', JSON.stringify(sent[0]) === sessionStorage.getItem(mark));
+  await until('the result', () => text('.add__added').includes('Added 1 spool:'));
+  need('its card and its draft are gone', !$('.add__card') && !localStorage.getItem('spoolwarden.draft.add') && !localStorage.getItem(SENT));
+""",
+    "save_lost_unrestored": r"""
+  await waitPage(); const KEY = 'spoolwarden.draft.add', mark = 's62-unrestored';
+  if (!sessionStorage.getItem(mark)) {
+    sessionStorage.setItem(mark, '1'); SAVES((n) => n === 2 ? reply({ error: 'Lost reply' }, 500) : null);
+    await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2); return;
+  }
+  if (!localStorage.getItem(SENT)) return;
+  SAVES(() => null); await press(1); await until('the result', () => text('.add__added').includes('Added 1 spool:'));
+  need('the draft that was not restored does not offer the saved spools again', !localStorage.getItem(KEY) && !button('Restore them'));
+""",
+    "save_answers": r"""
+  await waitPage(); let state = 'none';
+  SAVES((n) => n === 2 || n === 4 ? reply({ error: 'Refused', save_state: state }, state === 'open' ? 503 : 409) : null);
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160');
+  const waits = () => !!localStorage.getItem(SENT);
+  await press(1); await press(2);
+  need('nothing was saved: the id is free and the card can be changed', !waits() && !$('.add__card').inert && text('.add').includes('Nothing was added.') && $('.add__bar-btn').textContent.trim() === 'Preview');
+  state = 'over'; await press(3); await press(4);
+  need('a save that is over is not sent again', !waits() && !text('.add').includes('Nothing was added.') && $('.add__bar-btn').textContent.trim() === 'Preview');
+  need('each has an id of its own', sent[1].save_replay_v1.save_id !== sent[3].save_replay_v1.save_id);
+""",
+    "save_open": r"""
+  await waitPage(); SAVES((n) => n >= 2 ? reply({ error: 'The inventory has not answered.', save_state: 'open' }, 503) : null);
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2); await press(3);
+  need('the same save', JSON.stringify(sent[1]) === JSON.stringify(sent[2]) && !!localStorage.getItem(SENT));
+  button('Discard').click(); await until('the sheet', () => $('dialog[open]'));
+  need('it warns', text('dialog[open] .dialog__text').startsWith('These spools may be in the list already.'));
+  button('Discard', $('dialog[open]')).click(); await until('it is gone', () => !localStorage.getItem(SENT));
+  need('the card is free again', !$('.add__card').inert && $('.add__bar-btn').textContent.trim() === 'Preview');
+""",
+    "save_older_hub": r"""
+  await waitPage(); spyAdd((n) => n % 2 ? PREVIEWED() : reply({ error: 'Lost reply' }, 500));
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2);
+  need('a Hub without ids gets the Add it knows', sent[1].items && sent[1].dry_run === false && !('save_replay_v1' in sent[1]) && !localStorage.getItem(SENT));
+  need('and the bar asks for a preview as before', $('.add__bar-btn').textContent.trim() === 'Preview');
+""",
+    "save_older_hub_later": r"""
+  await waitPage(); SAVES((n) => n === 2 ? reply({ error: 'Lost reply' }, 500) : n === 3 ? reply({ error: 'Nothing to add.' }, 400) : null);
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2); await press(3);
+  need('a refusal that does not name the save does not free it', !!localStorage.getItem(SENT) && JSON.stringify(sent[2]) === JSON.stringify(sent[1]) && $('.add__card').inert);
+  localStorage.removeItem(SENT);                               // the next pass of the run starts without it
+""",
+    "save_other_tab": r"""
+  await waitPage(); SAVES(() => null);
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1);
+  const theirs = { v: 1, id: 'theirs', count: 2, body: { save_replay_v1: { items: [], save_id: 'theirs' } } };
+  localStorage.setItem(SENT, JSON.stringify(theirs));
+  await press(2);
+  need('the Add of another tab goes first, as it was', JSON.stringify(sent[1]) === JSON.stringify(theirs.body));
+  await until('the result', () => text('.add__added').includes('Added 1 spool:'));
+  need('this tab keeps its card', $$('.add__card').length === 1 && !localStorage.getItem(SENT));
+""",
+    "save_no_storage": r"""
+  await waitPage(); Storage.prototype.setItem = function () { throw new DOMException('full', 'QuotaExceededError'); };
+  SAVES((n) => n === 2 ? reply({ error: 'Lost reply' }, 500) : null);
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2);
+  need('the page says that it cannot keep anything', text('.add__notes').includes('Finish before leaving the page.'));
+  await press(3);
+  need('within the page the same Add is sent again', JSON.stringify(sent[2]) === JSON.stringify(sent[1]));
+""",
+    "save_tag": r"""
+  await waitPage(); const READ = { items: [{ vendor: 'Elegoo', name: 'PLA Red', material: 'PLA', count: 1, net: 1000, tare: 160, sealed: true }], read_id: 'r1', tag: { nfc_id: '04:A2:2B:33:44:55:66' } };
+  stub('read', () => reply(READ)); await give(1); button('Read labels').click(); await until('the card', () => $('.add__card'));
+  SAVES((n) => n === 2 ? reply({ error: 'Another tag is on the reader now.', code: 'tap_changed', save_state: 'none' }, 409)
+    : n === 4 ? reply({ exit_code: 0, output: '', spool_ids: [7], items: ITEMS, tag_text: 'Spool 7 is saved, but its tag is not linked.', finishing: true }) : null);
+  await press(1); await press(2);
+  need('the tag was sent', sent[1].save_replay_v1.link_tag === READ.tag.nfc_id);
+  button('Add without the tag').click(); await until('the preview', () => sent.length === 3 && !busy());
+  need('without the tag it is previewed first', sent[2].dry_run === true && sent[2].link_tag === null);
+  await press(4);
+  need('and is a save of its own', sent[3].save_replay_v1.link_tag === null && sent[3].save_replay_v1.save_id !== sent[1].save_replay_v1.save_id);
+  await until('the notes', () => text('.add__added').includes('its tag is not linked') && text('.add__added').includes('The Hub is still writing the history.'));
+""",
     "edit_during_add": r"""
   await waitPage(); const g = gate(); let n = 0;
   stub('add', async () => { n++; if (n === 2) await g.wait; return n === 1 ? PREVIEWED() : ADDED(); });
@@ -1284,7 +1396,8 @@ def _states(url: str, name: str, *extra: str) -> dict:
     return out
 
 
-MULTI_PASS = ("draft", "draft_restored", "draft_discard", "draft_waiting", "draft_corrupt", "draft_partial", "restore_during_add", "draft_text_in_progress", "draft_number_text", "draft_no_counts")
+MULTI_PASS = ("draft", "draft_restored", "draft_discard", "draft_waiting", "draft_corrupt", "draft_partial", "restore_during_add", "draft_text_in_progress", "draft_number_text", "draft_no_counts",
+              "save_lost_reload", "save_lost_unrestored")
 
 
 @pytest.mark.parametrize("name", [n for n in READY if n not in MULTI_PASS])

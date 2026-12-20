@@ -4,6 +4,7 @@ import { sharing } from "./app-recent-helpers.js";
 
 export const ADD_MAX_PHOTOS = 8, ADD_PAGE = 50, ADD_FIND_LIMIT = 60;
 export const ADD_DRAFT = "spoolwarden.draft.add", ADD_NEW = "spoolwarden.draft.add-new";
+export const ADD_SENT = "spoolwarden.draft.add-sent"; // the Add that was sent and has no answer yet, exactly as it was sent
 export const ADD_RATED = "vendor name material color_hex net tare density nozzle bed price_per_kg".split(" ");
 export const COL = ADD_RATED[3];
 export const ADD_LABEL = {
@@ -155,6 +156,18 @@ export function cleanDraft(d) {
       note: typeof f.note === "string" ? f.note : "", questions: list(f.questions).filter((q) => typeof q === "string"), tag: isObj(f.tag) ? f.tag : null,
       scale: isObj(f.scale) ? f.scale : null, usage: isObj(f.usage) ? f.usage : null,
       summary: sum && ["low", "medium", "not_on_label"].every((k) => Array.isArray(sum[k])) ? sum : null } };
+}
+
+// The stored Add without an answer, or null
+export const cleanSent = (d) => (isObj(d) && typeof d.id === "string" && isObj(d.body) && isObj(d.body.save_replay_v1)
+  && d.body.save_replay_v1.save_id === d.id ? d : null);
+
+// A random UUID; `randomUUID` is missing on a page without TLS
+export function newSaveId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+  return [...b].map((x) => x.toString(16).padStart(2, "0")).join("").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
 }
 
 export function ageText(ms) {
