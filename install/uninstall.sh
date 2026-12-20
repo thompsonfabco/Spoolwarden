@@ -11,6 +11,7 @@ AVAHI_SERVICE=/etc/avahi/services/filament-kit.service
 TMPFILES_DIR=${TMPFILES_DIR:-/etc/tmpfiles.d}
 CREDSTORE_DIR=${CREDSTORE_DIR:-/etc/credstore.encrypted}
 RUN_DB_DIR=${RUN_DB_DIR:-/run/spoolwarden-db}
+SETUP_RUN_DIR=${SETUP_RUN_DIR:-/run/filament-kit-setup}  # the setup helper's socket and the log of its last job
 PG_ETC=${PG_ETC:-/etc/postgresql}
 PG_COMMON_DIR=${PG_COMMON_DIR:-/etc/postgresql-common}
 PG_VAR=${PG_VAR:-/var/lib/postgresql}                   # the clusters' data folders
@@ -69,6 +70,14 @@ for u in $UNITS; do
 done
 rm -rf "$SYSTEMD_DIR/filament-kit-station.service.d" "$SYSTEMD_DIR/filament-kit-moonraker-inventory.service.d"
 rm -f /etc/filament-kit-moonraker-inventory.json
+# BEGIN run-folder removal
+# systemd leaves the helper's socket file behind when its unit stops. Only the helper's own two files go, then the empty folder.
+if [ -d "$SETUP_RUN_DIR" ] && [ ! -L "$SETUP_RUN_DIR" ]; then
+    if [ -S "$SETUP_RUN_DIR/setup.sock" ] && [ ! -L "$SETUP_RUN_DIR/setup.sock" ]; then rm -f "$SETUP_RUN_DIR/setup.sock"; fi
+    if [ -f "$SETUP_RUN_DIR/job.log" ] && [ ! -L "$SETUP_RUN_DIR/job.log" ]; then rm -f "$SETUP_RUN_DIR/job.log"; fi
+    rmdir "$SETUP_RUN_DIR" 2>/dev/null || true
+fi
+# END run-folder removal
 
 # BEGIN enterprise-db check
 # Default uninstall stops and disables the local `spoolwarden` PostgreSQL cluster while keeping its data and config.
