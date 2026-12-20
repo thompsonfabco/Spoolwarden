@@ -724,6 +724,21 @@ def test_the_small_question_takes_the_proxy_rules_of_the_first_request(addressed
     assert addressed.paths == [expect, expect]
 
 
+def test_the_small_question_is_not_sent_when_its_time_ran_out_while_connecting(addressed, monkeypatch):
+    """The lookup and the connection take longer than the whole question may: nothing is sent, the time is not extended."""
+    connect = socket.create_connection
+
+    def slow(address, *args, **kwargs):
+        sock = connect(address, *args, **kwargs)
+        if addressed.calls:                                         # the connection of the small question
+            time.sleep(2.0)
+        return sock
+    monkeypatch.setattr(socket, "create_connection", slow)
+    began = time.monotonic()
+    assert _first_error(addressed, "drip") == "unreachable"
+    assert addressed.calls[1:] == [] and time.monotonic() - began < 4.0
+
+
 def test_a_redirect_of_the_small_question_never_carries_the_token(slow_reader):
     other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _EarlyReader)
     other.calls, other.deaf = [], False

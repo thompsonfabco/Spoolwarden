@@ -275,6 +275,9 @@ class _Watched:
     def connect(self):
         super().connect()
         self.watch.socks.append(self.sock)
+        if self.watch.late.is_set():          # the time ran out while the address was looked up or the connection made
+            self.close()
+            raise TimeoutError("the question took too long")
 
 
 class _WatchedConnection(_Watched, http.client.HTTPConnection):
