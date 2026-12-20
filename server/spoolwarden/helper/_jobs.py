@@ -15,6 +15,7 @@ import signal
 import ssl
 import subprocess
 import sys
+import threading
 import time
 
 try:
@@ -89,6 +90,11 @@ BUSY = {
     "port_change": "the Hub's port is being changed; wait until it has finished",
     "report": "a Hub report is being collected; wait until it has finished",
 }
+LOG_READ = 2 * JOURNAL_MAX      # how much of a job's log, from its end, is read and redacted for Service logs
+KEEP_SECONDS = 1.5              # the longest time a new job waits while the log before it is put aside
+# At the start of a cut and redacted text: what may stand between a word that marks a secret and the secret, over line ends too (redact.text),
+# and the rest of the line that has the secret.
+_AFTER_CUT = re.compile(r"""[=:\s"']*(?:bearer[=:\s"']+)?[^\n]*\n?""", re.I)
 HEADER_WORDS = ("spoolwarden", "filament-kit")
 
 
@@ -102,6 +108,89 @@ def job_log() -> Path:
 
 def job_unit(name: str) -> str:
     return f"{JOB_PREFIX}{name}.service"
+
+
+def job_of_unit(unit) -> str | None:
+    """The job whose unit this is; None for any other unit or value."""
+    return next((n for n in JOBS if unit == job_unit(n)), None)
+
+
+def kept_log(name: str) -> Path:
+    """What the job `name` logged before another job took its log's place: redacted, root only, gone with the next start of the Hub's computer."""
+    return run_dir() / f"kept-{name}.log"
+
+
+def whole_lines(text: str, most: int = JOURNAL_MAX) -> str:
+    """The end of `text`, which is redacted already: at most `most` bytes, from the start of a line. One line longer than that
+    is cut between two characters."""
+    data = text.encode("utf-8")
+    if len(data) <= most:
+        return text
+    tail = data[-most:]
+    return (tail.partition(b"\n")[2] or tail).decode("utf-8", "ignore")
+
+
+def redacted_log() -> tuple[str | None, str, bool]:
+    """(the job, its text, whether its start was left out) of the log that is there now, redacted as the page's job strip shows
+    it (setup_console/jobs.py), without the line that names its run and without a last line that is still being written.
+    Of a long log only the last LOG_READ bytes are read. The patterns need the start of what they hide, so what could belong
+    to a secret whose start was cut off goes too."""
+    from spoolwarden import redact
+    try:
+        with open(job_log(), "rb") as fh:
+            first = fh.readline(LOG_READ)
+            start = max(0, os.fstat(fh.fileno()).st_size - LOG_READ)
+            fh.seek(start)
+            data = fh.read(LOG_READ)
+    except OSError:
+        return None, "", False
+    if not first.endswith(b"\n"):
+        return None, "", False
+    text = data[:data.rfind(b"\n") + 1].decode("utf-8", "replace")
+    if start:
+        # The cut line goes before the redaction. What follows it goes after: that line can itself be the start of a secret.
+        text = redact.text(text.partition("\n")[2])
+        text = text[_AFTER_CUT.match(text).end():]
+    else:
+        text = redact.text(re.sub(r"\A([^\n]*\n)==> run [0-9a-f]{32}\r?\n", r"\1", text))
+    return job_name_of(first.decode("utf-8", "replace")), text, start > 0
+
+
+class _TookTooLong(BaseException):
+    """The time of `_at_most` is over. Not an Exception, so that no handler in between takes it for a failure of its own."""
+
+
+@contextmanager
+def _at_most(seconds: float):
+    """Stop the work inside after `seconds`, also within one regular expression, which looks for signals while it runs. Only
+    the main thread can be stopped like this; a job's runner runs there."""
+    if not hasattr(signal, "setitimer") or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(*_):
+        raise _TookTooLong
+    begun = time.monotonic()
+    before = signal.signal(signal.SIGALRM, stop)
+    left, every = signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before or signal.SIG_DFL)
+        if left:        # somebody else's timer goes on
+            signal.setitimer(signal.ITIMER_REAL, max(left - (time.monotonic() - begun), 0.001), every)
+
+
+def _keep_log() -> None:
+    """Put the log that is there aside under its job's name. A job never fails over it, and waits KEEP_SECONDS at most."""
+    try:
+        with _at_most(KEEP_SECONDS):
+            name, text, _ = redacted_log()
+            if name:
+                setup_code._write(kept_log(name), whole_lines(text).encode("utf-8"), 0o600, None)
+    except (Exception, _TookTooLong) as e:  # noqa: BLE001 - the new job matters more than the old log
+        log.warning("setup: the log of the job before was not kept (%s)", type(e).__name__)
 
 
 def header(name: str) -> str:
@@ -202,16 +291,19 @@ def _not_applying() -> None:
         raise Refused(409, _busy_text())
 
 
-def _not_applying_but(name: str) -> None:
-    """`_not_applying`, except that the job `name` itself running is no reason to refuse (it picks up what is queued)."""
+def _not_applying_but(name: str) -> bool:
+    """`_not_applying`, except that the job `name` itself running is no reason to refuse (it picks up what is queued).
+    Whether it runs, or waits to start."""
     if _no_systemd():
-        return
+        return False
     try:
-        busy = [n for n in _running_jobs() if n != name] or _other_units()
+        jobs = _running_jobs()
+        busy = [n for n in jobs if n != name] or _other_units()
     except CannotTell:
         raise Refused(503, "The Hub can't tell whether a job is running just now. Try again in a moment.") from None
     if busy:
         raise Refused(409, _busy_text())
+    return name in jobs
 
 
 KICK_AFTER_S = 8        # seconds until the second start of a queue-draining job
@@ -275,7 +367,9 @@ def _take_run(name: str) -> str:
 SAVED_NOT_APPLIED = "saved_not_applied"   # the error code of a change that was saved but whose job did not start
 
 
-def _start_job(name: str, why: str = "", checked: bool = False) -> None:
+def _start_job(name: str, why: str = "", checked: bool = False, running: bool = False) -> None:
+    """Start the job's unit. `running`: the job was seen running or starting, so systemd starts no new run. The id on disk
+    then belongs to the run before, whose runner may not have read it yet: it stays, and the reply names no run."""
     if name not in JOBS:
         raise Refused(400, "no such job")
     if _no_systemd():
@@ -283,7 +377,7 @@ def _start_job(name: str, why: str = "", checked: bool = False) -> None:
     if not checked:
         _not_applying()
     unit = job_unit(name)
-    started = _name_run(name)
+    started = None if running else _name_run(name)
     try:
         r = subprocess.run(["systemctl", "start", "--no-block", unit], capture_output=True, text=True,
                            timeout=60, check=False)
@@ -295,7 +389,8 @@ def _start_job(name: str, why: str = "", checked: bool = False) -> None:
         text = why or f"the job did not start; at the Hub: sudo spoolwarden {' '.join(JOBS[name])}"
         _incomplete(f"{name}: {text}")
         raise Refused(500, text, code=SAVED_NOT_APPLIED)   # the change is kept; only the job did not start
-    _STARTED[:] = [started]
+    if started:
+        _STARTED[:] = [started]
 
 
 def _start_apply(checked: bool = False) -> None:
@@ -455,6 +550,7 @@ def run_job(name: str, cmd: list[str] | None = None) -> int:
     root = hasattr(os, "geteuid") and os.geteuid() == 0
     if root:
         shutil.chown(d, user="root", group=setup_code.GROUP)
+    _keep_log()
     fd = os.open(job_log(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o640)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         if root:

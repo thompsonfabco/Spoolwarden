@@ -1023,10 +1023,12 @@
     <string name="job_log_label">Job log</string>
     <string name="job_log_show">Show the job log</string>
     <string name="job_lost_touch">Lost touch with the Hub; still trying…</string>
-    <!-- 1=title -->
-    <string name="job_no_result">%1$s: no result. The job did not start, or a newer job has replaced its log. Check the Logs section before you try again.</string>
+    <!-- 1=title 2=unit -->
+    <string name="job_no_result">%1$s: no result. The job did not start, or a newer job has replaced its log. Read its log before you try again: Logs, Service logs, %2$s.</string>
+    <string name="job_no_result_unnamed">No result. The job did not start, or a newer job has replaced its log. See in the logs which jobs ran before you try again: Logs, Service logs.</string>
     <!-- 1=title -->
     <string name="job_progress_label">%1$s progress</string>
+    <string name="job_open_log">Open the log</string>
     <string name="job_show_whole_log">Show the whole log</string>
     <!-- 1=title -->
     <string name="job_started">%1$s started.</string>
@@ -1575,6 +1577,8 @@
     <string name="logs_empty">Nothing logged.</string>
     <!-- 1=reason -->
     <string name="logs_error">Could not read the services. %1$s</string>
+    <!-- 1=unit -->
+    <string name="logs_journal_missing">The system journal of this job could not be read, so that part is missing here. At the Hub: sudo journalctl -u %1$s</string>
     <string name="logs_lines">Lines</string>
     <string name="logs_locked">Logs hold addresses and serial numbers, so reading them needs the setup code.</string>
     <string name="logs_none">No services are switched on.</string>

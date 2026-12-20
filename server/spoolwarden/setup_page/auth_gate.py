@@ -268,6 +268,7 @@ def run_under_setup_code_grant(grant_ref: str, fn, *, write: bool = True, client
 _ADMIN_ALLOWLIST_PREFIXES = (
     "/setup/api/enterprise/",
     "/setup/api/logs",
+    "/setup/api/job/unit",
     "/setup/api/report",
     "/setup/api/export/enterprise_activity.csv",
     "/setup/api/import",

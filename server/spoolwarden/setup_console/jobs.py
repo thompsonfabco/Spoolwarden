@@ -5,6 +5,9 @@
     POST job/log {code, from[, run]}   the log whole, from byte N; 409 `job_replaced` when the log is not that run's any more
                                 (`run` null: the log of a runner that names none, so a log with an id is another one)
     POST job {code, name}       start a job (the root helper checks the code and the guards)
+    GET  job/units              the job units whose log this caller may read in Service logs: those of the jobs they may start
+    POST job/unit {code, unit, lines}  what there is to read about one of them, redacted (helper/ops_system.py, `_job_text`);
+                                `journal_missing` when the system journal's part could not be read
 
 A reply to a request that started a job has `job_run` {name, run}: the run the helper chose for it (setup_page guard). Until a
 log with that `run` is there, the log on the Hub is an earlier job's, and the page says that it waits.
@@ -208,8 +211,58 @@ _JOB_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _startable(request) -> list[str]:
+    """The jobs this caller may start. Without multi-user login the setup code decides, as it does for every log."""
+    user = getattr(request.state, "enterprise_user", None)
+    if user is None:
+        return list(helper.JOBS)
+    from ..enterprise import rbac
+    held = rbac.effective_permissions(str(user.get("role") or ""))
+    return [n for n in helper.JOBS if helper.may_start(n, str(user.get("role") or ""), lambda _role, fn, level: held.get(fn, rbac.NA) >= level)]
+
+
+async def _step_up(request, name: str) -> dict | None:
+    """The stronger sign-in that the policy asks for before this caller may read the log of the job `name`, if it asks for one."""
+    principal = getattr(request.state, "principal", None)
+    if principal is None or getattr(principal, "type", None) not in ("user", "service", "service_account"):
+        return None
+    from ..enterprise import policy
+    from ..enterprise.auth import signin
+    from ..helper._access_floors import job_starters
+    pol = await anyio.to_thread.run_sync(policy.load_policy)
+    asked = None
+    for need in job_starters(name):
+        found = [signin.step_up_requirement(fn, level, principal, pol) for fn, level in need]
+        asked = next((s for s in found if s is not None), None)
+        if asked is None:
+            return None
+    return signin.step_up_body(asked)
+
+
 def routes(page) -> list[tuple]:
     from ..setup_page import Refused
+
+    async def units(request, body):
+        names = await anyio.to_thread.run_sync(_startable, request)
+        return {"units": [helper.job_unit(n) for n in names]}
+
+    async def read_unit(request, body):
+        name = helper._jobs.job_of_unit(body.get("unit"))
+        if name is None:
+            raise Refused(400, "unit must be a background job's")
+        if name not in await anyio.to_thread.run_sync(_startable, request):
+            # recorded as the refusal of the services' logs is (setup_page/app.py)
+            user = request.state.enterprise_user
+            who = user.get("username") or ""
+            actor = {"type": "user", "id": who, "name": user.get("display_name") or who}
+            await anyio.to_thread.run_sync(page._emit_auth_denied, request.scope["path"], request.method, actor)
+            raise Refused(403, "insufficient permission")
+        step_up = await _step_up(request, name)
+        if step_up is not None:
+            raise Refused(403, step_up.pop("error"), **step_up)
+        r = await page._helper({"op": "journal", "code": body.get("code", ""), "unit": body["unit"], "lines": body.get("lines", 100)})
+        page.audit(request, f"log of {r['unit']} read")
+        return {"unit": r["unit"], "text": r["text"], "truncated": r["truncated"], "journal_missing": r["journal_missing"]}
 
     async def read_whole(request, body):
         start, run = _from(body.get("from", 0)), body.get("run")
@@ -262,4 +315,6 @@ def routes(page) -> list[tuple]:
 
     return [("/job", page.guard(lambda request, body: read(page, request, body)), "GET"),
             ("/job", page.guard(start, write="helper"), "POST"),
-            ("/job/log", page.guard(read_whole, write=True), "POST")]
+            ("/job/log", page.guard(read_whole, write=True), "POST"),
+            ("/job/units", page.guard(units), "GET"),
+            ("/job/unit", page.guard(read_unit, write="helper"), "POST")]

@@ -9,6 +9,7 @@ import json
 from spoolwarden import config, modules, trusted
 
 from ._access_subset import _enterprise_subset_violation
+from ._jobs import job_of_unit
 from .protocol import Refused
 from .tx import (
     _AUTHZ_RECHECK,
@@ -85,6 +86,27 @@ _JOB_PERMISSIONS: dict[str, tuple[str, int]] = {
     "local_intake_install": ("devices.paired", _RW),
     "library_update": ("spools.inventory", _RW),
 }
+
+# The rights of which one set lets a caller start a job, where that is not the `job` request's right alone: a saved setting
+# applies itself or sets the label reader, and the port and the Tag Reader on the Hub's USB have their own requests (the page's
+# flash route adds one).
+_JOB_STARTERS: dict[str, tuple[tuple[tuple[str, int], ...], ...]] = {
+    "apply": ((_ENTERPRISE_OP_PERMS["apply"],), (_ENTERPRISE_OP_PERMS["setting"],)),
+    "local_intake_share": ((_ENTERPRISE_OP_PERMS["job"],), (_ENTERPRISE_OP_PERMS["general"],)),
+    "port_change": ((_ENTERPRISE_OP_PERMS["port_change"],),),
+    "reader_setup": ((_ENTERPRISE_OP_PERMS["reader_usb"], ("devices.flash", _RW)),),
+}
+
+
+def job_starters(name: str) -> tuple[tuple[tuple[str, int], ...], ...]:
+    """The sets of rights of which one lets a caller start the job `name`."""
+    return _JOB_STARTERS.get(name) or ((_JOB_PERMISSIONS.get(name, _ENTERPRISE_OP_PERMS["job"]),),)
+
+
+def job_read(op: str, req: dict) -> str | None:
+    """The job whose log this request reads: a job's log is for those who may start the job, not for `system.logs`."""
+    return job_of_unit(req.get("unit")) if op == "journal" else None
+
 
 _FRESH_PROOF_OPS = frozenset({
     "enterprise_policy_set", "enterprise_user_op", "enterprise_role_op", "enterprise_secret_set",
@@ -235,6 +257,8 @@ def _needs_admin_function_floor(op: str, req: dict) -> bool:
         return True
     if req.get("action") in _FRESH_PROOF_READ_ACTIONS.get(op, frozenset()):
         return False
+    if job := job_read(op, req):
+        return any(rbac.is_admin_permissions(dict(need)) for need in job_starters(job))
     if op == "job":
         perm = _JOB_PERMISSIONS.get(req.get("name"), _ENTERPRISE_OP_PERMS["job"])
     else:

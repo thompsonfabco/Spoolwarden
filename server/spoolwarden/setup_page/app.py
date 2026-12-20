@@ -627,8 +627,10 @@ class SetupPage:
                 if code == "mfa_enroll_required":
                     return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, 403)
                 return JSONResponse({"error": code, code: True}, 403)
-        # Job admission checks its operation-specific permission at the root helper.
-        if not is_auth_route and not is_state_read and not (request.method == "POST" and path == "/setup/api/job"):
+        # Job admission checks its operation-specific permission at the root helper. The logs of the jobs go with the same
+        # permission, which depends on the job, so their routes check it themselves (setup_console/jobs.py).
+        by_job = (request.method, path) in (("POST", "/setup/api/job"), ("GET", "/setup/api/job/units"), ("POST", "/setup/api/job/unit"))
+        if not is_auth_route and not is_state_read and not by_job:
             if not await anyio.to_thread.run_sync(self._rbac_allowed, user, request.method, path):
                 actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
                 await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
@@ -1093,6 +1095,7 @@ class SetupPage:
             "server_name": cfg["server_name"],
             "address": setup_code.page_url(cfg),
             "code_set": setup_code.is_set(),
+            "job_unit": helper.job_unit("*"),       # the unit of a background job; its name goes where the star is
             "enterprise": {
                 "enabled": ent_on,
                 "login_required": multiuser and pub_user is None,

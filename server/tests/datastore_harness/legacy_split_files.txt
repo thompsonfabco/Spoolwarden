@@ -75,6 +75,7 @@ test_enterprise_helper_pg.py
 test_enterprise_helper_seals.py
 test_enterprise_invariants.py
 test_enterprise_inventory_preferences.py
+test_enterprise_job_logs.py
 test_enterprise_ldap_live.py
 test_enterprise_ldap_sync_egress.py
 test_enterprise_ldap_sync_guard.py

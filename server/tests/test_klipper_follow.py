@@ -18,6 +18,7 @@ from spoolwarden.helper import access as helper_access, dispatch, ops_printers, 
 
 LAN_CFG = {"inventory_backend": "native", "web": {"lan": ["192.168.50.0/24"]}}    # a native Hub whose local network holds the test printers
 ON_CFG = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18"]}}    # the same Hub with the listener on for one printer
+START_JOB = ops_printers._jobs._start_job       # the real one: the fixture puts a stub in its place
 POSIX_QUEUE = pytest.mark.skipif(os.name != "posix", reason="the job reads a queue root wrote: root owner and mode checks are POSIX")    # the tests whose job reads the follow queue
 
 
@@ -41,7 +42,7 @@ def hub(monkeypatch, tmp_path):
     monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
     seen.started = []       # the job starts the op asked for (the job unit is not run here: `_job` runs its work)
     monkeypatch.setattr(ops_printers._jobs, "_no_systemd", lambda: True)
-    monkeypatch.setattr(ops_printers._jobs, "_start_job", lambda name, why="", checked=False: seen.started.append(name))
+    monkeypatch.setattr(ops_printers._jobs, "_start_job", lambda name, why="", checked=False, running=False: seen.started.append(name))
     monkeypatch.setattr(ops_printers._jobs, "_kick_later", lambda name, queue: None)
     monkeypatch.setattr(mig, "follow_queue_path", lambda: tmp_path / "queue")       # the helper's queue, as its own user here
     monkeypatch.setattr(mig, "ROOT_UID", os.getuid() if hasattr(os, "getuid") else 0)
@@ -661,3 +662,34 @@ def test_a_console_klipper_job_that_is_running_drains_a_change_queued_while_it_r
 def test_the_second_start_also_looks_for_the_batch_a_failed_job_left(monkeypatch, tmp_path):
     argv = _kick_argv(monkeypatch, tmp_path)
     assert '"$1.work"' in argv[argv.index("-c") + 1]
+
+
+@pytest.mark.parametrize("seen", ["list-units", "list-jobs"])
+def test_a_printer_change_while_the_job_starts_leaves_the_jobs_run_its_id(env, hub, monkeypatch, seen):  # noqa: F811
+    """The Inventory's Klipper job was started and its runner has not read its id yet: the start for the printer change is nothing
+    to systemd, so it must not take that id's place. Without a job the change names its own run."""
+    started = []      # the units systemd was asked to start
+    running = {"on": False}
+
+    def run(cmd, **kw):
+        if cmd[1] == "start":
+            started.append(cmd[-1])
+        out = f"{setup_helper.job_unit('klipper_compat')} loaded activating start x\n" if running["on"] and cmd[1] == seen else ""
+        return types.SimpleNamespace(returncode=0, stdout="inactive\n" if cmd[1] == "show" else out, stderr="")
+
+    _one_printer(hub)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)       # the helper's own files are written as its test user
+    monkeypatch.setattr(ops_printers._jobs, "_no_systemd", lambda: False)
+    monkeypatch.setattr(ops_printers._jobs, "_start_job", START_JOB)
+    monkeypatch.setattr(ops_printers._jobs.subprocess, "run", run)
+    first = _ask_only(code=CODE)
+    assert len(first["job_run"]["run"]) == 32
+    running["on"] = True
+    second = _ask_only(code=CODE)
+    assert second["ok"] and "job_run" not in second and len(started) == 2
+    assert ops_printers._jobs._take_run("klipper_compat") == first["job_run"]["run"]
+
+
+def _ask_only(**proof):
+    """A printer change sent to the helper, without the job's own work."""
+    return setup_helper.handle({"op": "klipper_listener", "id": "a", "change": "add", "client": "192.168.50.5", **proof})

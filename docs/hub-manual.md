@@ -228,7 +228,7 @@ The **Logs** page provides both workshop activity and Hub service diagnostics.
 - Activity tab:
   - Filters by **Who** (`Anyone`, specific paired devices, or `The Hub itself`) and **What kind** (`Everything` or specific event categories).
   - Displays a chronological table with `WHEN`, `WHO`, `WHAT`, and `WHERE` columns (for example, `Loaded into A1.`, `AMS_Bracket_v4.3mf: 42.5 g from spool 2.`, `Spool 3 was added.`, or `Saved spoolwarden-2026-12-02.tar.zst.`).
-- Service logs tab: Switches to raw Hub service log output for troubleshooting daemon, printer, or network errors.
+- Service logs tab: Switches to raw Hub service log output for troubleshooting daemon, printer, or network errors. The background jobs (backup, update and others) are in the same list, for the people who may start that job. Addresses, serial numbers and the usual forms of passwords and keys are hidden in their logs, but not every form is recognized: read a log before you pass it on.
 - **Collect a Hub report**: Click **Collect a Hub report** to generate a redacted diagnostic file containing versions, system checks, settings, and recent logs (with addresses, serial numbers, and names stripped) and download it via **Download the latest report**.
 
 ---

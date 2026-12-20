@@ -27,6 +27,10 @@ async function readLog(run, current) {
   }
 }
 
+// the unit of a job, under which Service logs list its log, and the address that opens it there
+export const jobUnit = (name) => (S?.job_unit || "*").replace("*", name);
+const jobLogPlace = (name) => "#logs/" + encodeURIComponent(jobUnit(name));
+
 let hubJobsMade = null; // the one job strip, made on first use
 export const hubJobs = () => hubJobsMade || (hubJobsMade = SW_JOBS.create({
   // a Hub that answers 502/503/504 to the poll (its proxy or database is not up yet after a restart) is not answering: the strip treats it as it does a refused connection
@@ -35,6 +39,8 @@ export const hubJobs = () => hubJobsMade || (hubJobsMade = SW_JOBS.create({
   version: () => (S ? S.version : null),
   knownRun: () => S?.apply?.run,
   banners: () => document.querySelector("main"),
+  logUnit: jobUnit,
+  logPlace: jobLogPlace,
   onEnd: () => refreshHook(),
   onBack: () => refreshHook(),
   wholeLog: async (box, run, current) => {

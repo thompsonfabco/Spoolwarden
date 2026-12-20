@@ -23,6 +23,7 @@ export const ALERTS_DEFAULT_LIMIT = 200;
 
 export const JOB_POLL_MS = 1000;
 export const JOB_START_WAIT_MS = 60000; // how long a started job may take to open its log before the page says there is no result
+export const JOB_LATE_POLL_MS = 10000; // how often the page still asks for that job after it has said so
 export const JOB_RESTART_SWITCH_MS = 200;
 export const JOB_RESTART_POLL_MS = 2000;
 export const JOB_RESTART_LATE_MS = 120000;

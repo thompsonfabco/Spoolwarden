@@ -717,7 +717,7 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("spools.inventory", RO)
     if clean_path == "/setup/api/mode":
         return ("system.features", RW)
-    if clean_path in ("/setup/api/apply", "/setup/api/job"):
+    if clean_path in ("/setup/api/apply", "/setup/api/job", "/setup/api/job/units", "/setup/api/job/unit"):
         return ("system.features", need)
     if clean_path in ("/setup/api/spools/advice/rank", "/setup/api/spools/advice/coverage",
                        "/setup/api/spools/advice/palette", "/setup/api/spools/advice/history",

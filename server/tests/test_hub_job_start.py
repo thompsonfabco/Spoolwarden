@@ -17,7 +17,7 @@ from spoolwarden import config, reader_flash, reader_setup
 from spoolwarden import helper as setup_helper
 from spoolwarden.helper import _jobs as helper_jobs
 from test_hub_page_audit import hub_app  # noqa: F401
-from test_hub_presets_ui import hub  # noqa: F401
+from test_hub_presets_ui import T, hub  # noqa: F401
 from w2c01_lib import drive
 
 pytestmark = pytest.mark.browser_audit  # every case drives a headless browser
@@ -221,7 +221,8 @@ await sent("settings/port"); await ends(); return report();
 
 # ----- a run that gives no result -----
 
-NO_RESULT = "{title}: no result. The job did not start, or a newer job has replaced its log. Check the Logs section before you try again."
+UNIT = setup_helper.job_unit("backup")      # the unit under which Service logs list the backup's log
+NO_RESULT = "{title}: no result. The job did not start, or a newer job has replaced its log. Read its log before you try again: Logs, Service logs, " + UNIT + "."
 
 
 @pytest.mark.parametrize("before", ["a run", "no job yet", "another run instead"])
@@ -259,6 +260,131 @@ const box = await until(() => { const r = $$("main .result").find((x) => x.inner
 return report({ box });
 """.replace("OTHER,", f'"{OTHER_RUN}",').replace("FIND", ACTION % "backup-now"))
     assert NO_RESULT.format(title="Backup") in page["box"], page
+
+
+@pytest.mark.parametrize("field, value", [("station.url", "https://station.example.net:5003"), ("web.public_url", "https://hub.example.net/kit")])
+def test_a_network_address_whose_apply_never_starts_names_that_apply(hub, units, tmp_path, field, value):
+    """The form hands over the run of its own save, so the message names the apply, and somebody else's later job is not taken for it."""
+    units.begins, units.delay, units.instead = False, 1.0, (9.0, _log("backup", OTHER_RUN, "OTHER-RUN", 0))
+    units.put(_log("apply", OLD_RUN, "OLD-RUN", 0))
+    page = drive(hub, tmp_path, "address", WATCH + r"""
+location.hash = "#settings/network";
+const field = await until(() => $('main input[name="FIELD"]'), "the field");
+typeInto(field, "VALUE"); $('[type="submit"]', field.closest("form")).click(); await sent("settings");
+await until(() => strip.dataset.state === "running", "the wait");
+later(61000);
+await ends(["unknown"]);
+const said = $(".job__step", strip).textContent, place = $("a[href^='#logs/']", strip);
+const link = place.getClientRects().length ? decodeURIComponent(place.getAttribute("href")) : "";
+await sleep(22000);
+return report({ said, link });
+""".replace("FIELD", field).replace("VALUE", value))
+    unit = setup_helper.job_unit("apply")
+    assert units.started == ["apply"] and page["said"] == NO_RESULT.replace(UNIT, unit).format(title="Applying the changes"), page
+    assert page["link"] == "#logs/" + unit and page["now"] == "unknown" and "done" not in [s[0] for s in page["seen"]], page
+
+
+# ----- after the message: the page goes on asking, slowly -----
+
+NEVER = WATCH + f"""
+await press("#settings/backups", {ACTION % "backup-now"}); await sent("job");
+await until(() => strip.dataset.state === "running", "the wait");
+later(61000);
+await ends(["unknown"]);
+const box = () => $$("main .result").map((x) => x.innerText.trim()).filter(Boolean).join(" / ");
+const place = $("a[href^='#logs/']", strip);
+const asked = () => window.__calls.filter((c) => c.key.startsWith("GET /setup/api/job") && !c.key.includes("job/")).length;
+"""
+
+
+def test_a_start_whose_reply_names_no_run_is_not_followed_later(hub, units, tmp_path):
+    """Nobody can tell its log from another job's then: no unit, no link, no later question, and another job's end is not its end."""
+    units.begins, units.delay, units.instead = False, 1.0, (9.0, _log("check", OTHER_RUN, "OTHER-RUN", 0))
+    units.put(_log("backup", OLD_RUN, "OLD-RUN", 0))
+    page = drive(hub, tmp_path, "unnamed-start", 'window.__patch["POST /setup/api/job"] = (j) => { const { job_run, ...rest } = j; return rest; };\n' + NEVER + r"""
+await until(() => box(), "the message");
+const said = box(), first = asked();
+await sleep(22000);
+return report({ said, after: asked() - first, link: !!(place && place.getClientRects().length) });
+""")
+    assert page["said"].startswith("No result. The job did not start") and "setup-job@" not in page["said"] and "undefined" not in page["said"], page
+    assert page["after"] == 0 and not page["link"] and page["now"] == "unknown", page
+    assert "done" not in [s[0] for s in page["seen"]] and not any("OTHER-RUN" in t for t in page["logs"]), page
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_job_that_starts_after_the_message_shows_its_real_end(hub, units, tmp_path, code):
+    units.delay, units.exit = 14.0, code
+    units.put(_log("backup", OLD_RUN, "OLD-RUN", 1 - code))
+    page = drive(hub, tmp_path, "late", NEVER + r"""
+await until(() => box().includes(": no result."), "the message");
+const told = box();
+await ends(["done", "failed"]);
+await until(() => !box().includes(": no result."), "the section's own words");
+return report({ told, box: box(), link: !!place.getClientRects().length });
+""")
+    end = ["done", "failed"][code]
+    states = [s[0] for s in page["seen"]]
+    assert page["now"] == end and "unknown" in states and ["failed", "done"][code] not in states, page
+    assert NO_RESULT.format(title="Backup") in page["told"] and not page["link"], page
+    # the page may draw the section anew at the end of the job: then the strip alone says it. A time follows the words
+    assert page["box"].partition("\n")[0] in ("", T(["settings_backups_done", "settings_backups_failed"][code])), page
+    assert any("NEW-RUN" in t for t in page["logs"]) and not any("OLD-RUN" in t for t in page["logs"]), page
+
+
+def test_the_page_asks_slowly_and_stops_when_another_job_has_started(hub, units, tmp_path):
+    units.begins, units.delay = False, 1.0
+    units.put(_log("backup", OLD_RUN, "OLD-RUN", 0))
+    units.instead = (22.0, _log("backup", OTHER_RUN, "OTHER-RUN", 0))
+    page = drive(hub, tmp_path, "stops", NEVER + r"""
+const first = asked();
+await sleep(21000); const slow = asked() - first;
+await sleep(14000); const stopped = asked();
+await sleep(21000);
+return report({ slow, after: asked() - stopped });
+""")
+    assert 1 <= page["slow"] <= 3 and page["after"] == 0 and page["now"] == "unknown", page
+    assert not any("OTHER-RUN" in t or "OLD-RUN" in t for t in page["logs"]), page
+
+
+def test_a_new_press_after_the_message_is_followed_at_once(hub, units, tmp_path):
+    units.begins, units.delay, units.exit = False, 0.5, 0
+    threading.Timer(9.0, lambda: setattr(units, "begins", True)).start()
+    page = drive(hub, tmp_path, "again", NEVER + f"""
+await sleep(9000);
+const n = window.__calls.length;
+await press("#settings/backups", {ACTION % "backup-now"});
+await until(() => strip.dataset.state === "running", "the second wait");
+await ends(["done", "failed"]); return report();
+""")
+    assert units.started == ["backup", "backup"] and page["now"] == "done", page
+
+
+def test_the_message_leads_to_the_log_of_that_job(hub, units, tmp_path):
+    """The link in the strip opens Service logs on the job's unit, where its log is read without its secrets."""
+    units.begins, units.delay = False, 0.5
+    units.put(_log("backup", OLD_RUN, "OLD-RUN\npassword=planted-secret", 1))
+    page = drive(hub, tmp_path, "leads", NEVER + r"""
+const shown = !!place.getClientRects().length, name = place.textContent;
+place.click();
+const out = await until(() => $(".logs__out .code"), "the log");
+return report({ shown, name, hash: location.hash, unit: $(".logs__controls select:has(option[value$='@backup.service'])").value, caption: $(".code__caption", out).textContent, text: $("pre", out).textContent });
+""")
+    assert page["shown"] and page["name"] == "Open the log" and page["hash"].startswith("#logs/"), page
+    assert page["unit"] == page["caption"] == UNIT, page
+    assert "OLD-RUN" in page["text"] and "planted-secret" not in page["text"], page
+
+
+def test_service_logs_without_the_services_right_show_the_jobs_alone(hub, tmp_path):
+    page = drive(hub, tmp_path, "alone", r"""
+await pageUp();
+window.__fake["GET /setup/api/logs/units"] = () => ({ status: 403, json: { error: "insufficient permission" } });
+window.__fake["GET /setup/api/job/units"] = () => ({ json: { units: ["__UNIT__"] } });
+location.hash = "#logs/" + encodeURIComponent("__UNIT__");
+const select = await until(() => $(".logs__controls select option[value$='@backup.service']"), "the list");
+return { units: [...select.parentElement.options].map((x) => x.value) };
+""".replace("__UNIT__", UNIT))
+    assert page["units"] == [UNIT], page
 
 
 # ----- a log of an older release's runner, which names no run -----
@@ -307,3 +433,13 @@ def test_every_place_that_starts_a_job_hands_over_the_run_it_started():
     assert found == {"setup_backup.js": 2, "setup_corrections.js": 2, "setup_features.js": 2, "setup_flash.js": 1, "setup_inventory_screens.js": 1,
                      "setup_logs.js": 1, "setup_settings_system.js": 1, "setup_settings_ui.js": 1, "setup_tabs.js": 1, "setup_voice.js": 1,
                      "components-forms.js": 1}, found
+
+
+def test_every_form_that_says_its_save_applies_hands_over_that_run():
+    """What `send` returns is all the form knows about the job its save started (components-forms.js waits for `reply.job_run`)."""
+    found = {}
+    for path in sorted((STATIC / "setup_static").glob("setup*.js")):
+        for reply in re.findall(r"\{[^{}]*\bapplies: true\b[^{}]*\}", path.read_text(encoding="utf-8")):
+            assert re.search(r"\bjob_run: (r|reply)\.job_run\b", reply), f"{path.name}: {reply}"
+            found[path.name] = found.get(path.name, 0) + 1
+    assert found == {"setup_corrections.js": 1, "setup_settings_system.js": 1}, found

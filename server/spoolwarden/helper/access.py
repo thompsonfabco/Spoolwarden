@@ -18,6 +18,8 @@ from ._access_floors import (
     _drops_enterprise,
     _enterprise_subset_violation,
     _floor_refusal,
+    job_read,
+    job_starters,
     _fresh_or_code,
     _manage_floor_violation,
     _needs_admin_function_floor,
@@ -385,7 +387,18 @@ def _access_enterprise_mapped(op: str, req: dict, ent_tok, code, toggles: dict) 
     return False
 
 
+def may_start(name: str, role_id: str, allows) -> bool:
+    """Whether this role may start the job `name`; `allows(role, right, level)` answers for one right. A restore counts as the
+    built-in administrator's: on an Enterprise Hub only a backup made without Enterprise would not be, and that one is refused
+    because it would switch Enterprise off."""
+    if name in (*_INVENTORY_JOBS, "restore", "restore_host_files") and not _is_builtin_administrator(role_id):
+        return False
+    return any(all(allows(role_id, fn, level) for fn, level in need) for need in job_starters(name))
+
+
 def _check_mapped_role(op: str, req: dict, row, toggles: dict | None = None) -> str | None:
+    if job := job_read(op, req):
+        return None if may_start(job, row.role_id, _pg_role_allows) else f"role {row.role_id!r} is not permitted to read this log"
     fn_key, need_level = (
         _JOB_PERMISSIONS.get(req.get("name"), _ENTERPRISE_OP_PERMS["job"])
         if op == "job" else _ENTERPRISE_OP_PERMS[op]

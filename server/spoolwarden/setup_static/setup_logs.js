@@ -74,6 +74,16 @@ const wantedUnit = () => {
   try { return decodeURIComponent(location.hash.slice(1).split("/")[1] || ""); } catch { return ""; }
 };
 
+// The services and the background jobs whose logs this person may read. A job's log goes with the right to start that job, not with
+// the right to the services' logs, so either list can be refused or empty by itself.
+let jobUnits = new Set();
+async function readUnits() {
+  const [services, jobs] = await Promise.allSettled([api("logs/units"), api("job/units")]);
+  jobUnits = new Set(jobs.status === "fulfilled" ? jobs.value.units : []);
+  if (services.status === "rejected" && !(services.reason.status === 403 && jobUnits.size)) throw services.reason;
+  return { units: [...(services.status === "fulfilled" ? services.value.units : []), ...jobUnits] };
+}
+
 function logsView(units) {
   const want = units.includes(wantedUnit()) ? wantedUnit() : "";
   const unit = SW.field({ label: SW.t("logs_service"), type: "select", mono: true, value: want || units[0],
@@ -102,10 +112,11 @@ function logsView(units) {
     SW.busy(show, SW.t("common_reading"));
     const sent = { unit: unit._control.value, lines: Number(lines.querySelector("input:checked").value) };
     try {
-      const r = await api("logs", { ...sent, code: theCode() });
+      const r = await api(jobUnits.has(sent.unit) ? "job/unit" : "logs", { ...sent, code: theCode() });
       if (SW.lock.state === "locked") return;      // locked while it was read: the reply is dropped, not written back
       seen = true;
       out.replaceChildren(block(sent.unit, r.text),
+        r.journal_missing ? h("p", { class: "muted", textContent: SW.t("logs_journal_missing", { unit: sent.unit }) }) : null,
         r.truncated ? h("p", { class: "muted", textContent: SW.t("logs_truncated") }) : null);
     } catch (e) {
       if (e.locked) { again = false; throw e; }
@@ -301,7 +312,7 @@ function reportBar() {
 export function logsTab() {
   if (!hubHasHistory("activity")) {
     const service = h("div");
-    later(readRegion(service, "logs", () => api("logs/units"), (r) => {
+    later(readRegion(service, "logs", readUnits, (r) => {
       fill(service, r.units.length ? logsView(r.units) : SW.empty({ icon: "logs", title: SW.t("logs_none"), level: 3 }));
     }));
     return [card(SW.t("nav_logs"), service), hubHasHistory("report") ? card(actT("report_collect"), reportBar()) : null];
@@ -337,7 +348,7 @@ export function logsTab() {
   const readService = () => {
     if (serviceRead) return;
     serviceRead = true;
-    later(readRegion(service, "logs", () => api("logs/units"), (r) => {
+    later(readRegion(service, "logs", readUnits, (r) => {
       if (!r.units.length) { fill(service, SW.empty({ icon: "logs", title: SW.t("logs_none"), level: 3 })); return; }
       fill(service, logsView(r.units));
     }));

@@ -2,7 +2,7 @@
 import { h, api, needCode, say, boxFor, hubText } from "./setup_core.js";
 import { later, fill, readRegion } from "./setup_regions.js";
 import { change } from "./setup_form_kit.js";
-import { followApply } from "./setup_tabs.js";
+import { followApply, jobUnit } from "./setup_tabs.js";
 import { FLASH_DEVICES, FlashStopped, webSerialOk, flashHere } from "./setup_flash_serial.js";
 
 const SW = globalThis.SW;
@@ -85,19 +85,27 @@ function hubJobEnds(run, r) {
 async function followHubJob() {
   if (flashWatching || (flashRun && flashRun.running && !flashRun.hub)) return;
   flashWatching = true;
+  let missed = null, stood = "";      // the run that the section said gave no result, and the log that was there then
   try {
     while (tabNowHook() === "flash") {
       let r;
       try { r = await api("job?from=999999999"); } catch { await nap(2000); continue; }
       if (flashRun && flashRun.running && !flashRun.hub) return;
+      if (missed && !flashRun) {
+        if (r.name === "reader_setup" && r.run === missed.job) { flashRun = missed; fill(boxFor("flash")); }      // it started after all
+        else if (r.running || `${r.name} ${r.run}` !== stood) return;                     // another job has started
+        else { for (let i = 0; i < 10 && !flashRun && tabNowHook() === "flash"; i++) await nap(1000); continue; }
+      }
       const run = flashRun && flashRun.hub ? flashRun : newRun("printer-station", { hub: true, seen: true, since: Date.now() });
       const mine = r.name === "reader_setup" && (run.job ? r.run === run.job : r.running || run.seen || hubSig(r) !== run.before);
       if (!mine) {
         // the job never ran, or a newer one has its log: the old log's end is not shown for it
         if (run.began || Date.now() - run.since > globalThis.SW_JOBS.START_WAIT_MS) {
           flashRun = null; fill(boxFor("flash")); drawRun("printer-station");
-          say(boxFor("flash"), SW.t("job_no_result", { title: SW.t("job_title_reader_setup") }), "warn"); flashSync();
-          return;
+          say(boxFor("flash"), run.job ? SW.t("job_no_result", { title: SW.t("job_title_reader_setup"), unit: jobUnit("reader_setup") }) : SW.t("job_no_result_unnamed"), "warn"); flashSync();
+          if (run.began || !run.job || r.running) return;
+          missed = run; stood = `${r.name} ${r.run}`;
+          continue;
         }
         await nap(1000); continue;
       }

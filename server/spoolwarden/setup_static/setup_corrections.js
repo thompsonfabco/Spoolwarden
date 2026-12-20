@@ -131,9 +131,12 @@ export function corrSwitch(g) {
         return;
       }
       const end = await SW.setting("waitJob")(r.job_run);
-      if (end && end.state === "unknown") { say(res, end.text, "warn"); return; }
-      if (end && end.state === "failed") { say(res, SW.t("settings_corr_set_failed"), false); return; }
-      callLoadGroup("label-reader", { quiet: true, fresh: true, result: ["ok", [SW.t("form_saved_fields", { fields: SW.t("settings_corr_heading") }), SW.t("settings_corr_restarted")].join(" ")] });
+      const tell = (e) => {
+        if (e && e.state === "unknown") { say(res, e.text, "warn"); if (e.later) e.later.then(tell); return; }
+        if (e && e.state === "failed") { say(res, SW.t("settings_corr_set_failed"), false); return; }
+        callLoadGroup("label-reader", { quiet: true, fresh: true, result: ["ok", [SW.t("form_saved_fields", { fields: SW.t("settings_corr_heading") }), SW.t("settings_corr_restarted")].join(" ")] });
+      };
+      tell(end);
     });
     return true;
   };
@@ -294,7 +297,11 @@ export function correctionsCard(on, reader = true) {   // `reader`: the reader m
     sending = false;
     if (wrap) wrap._hold = false;
     await load(false);
-    if (end && end.state === "unknown") { say(res, end.text, "warn"); return; }
+    if (end && end.state === "unknown") {
+      say(res, end.text, "warn");
+      if (end.later) end.later.then(() => { if (!sending) { SW.result(res, null); return load(false); } });       // the strip says how it ended; the counts are read again
+      return;
+    }
     if (end && end.state === "failed") {
       const at = lines.map((l) => /^Error:/.test(l)).lastIndexOf(true);      // the command's own sentence, as it wrote it (it may wrap)
       const why = at < 0 ? "" : corrReason(lines.slice(at).join(" ").replace(/^Error:\s*/, ""));

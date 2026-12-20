@@ -425,8 +425,12 @@ export function backupsGroup() {
         if (wrap) wrap._hold = true;
         const end = await SW.setting("waitJob")(r.job_run);
         if (wrap) wrap._hold = false;
-        if (end && end.state === "unknown") say(box, end.text, "warn");
-        else say(box, SW.t(end && end.state === "failed" ? "settings_backups_failed" : "settings_backups_done"), end && end.state === "failed" ? false : true);
+        const tell = (e) => {
+          if (e && e.state === "unknown") say(box, e.text, "warn");
+          else say(box, SW.t(e && e.state === "failed" ? "settings_backups_failed" : "settings_backups_done"), !(e && e.state === "failed"));
+        };
+        tell(end);
+        if (end && end.later) end.later.then((e) => { if (backingUp) return; tell(e); if (SW.lock.state !== "locked") return show(); });
         if (SW.lock.state !== "locked") await show();
       } finally {
         backingUp = false;

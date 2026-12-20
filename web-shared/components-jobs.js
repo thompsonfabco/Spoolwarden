@@ -5,6 +5,7 @@ import {
   ANNOUNCE_DELAY_MS,
   JOB_BACK_HIDE_MS,
   JOB_DOWN_PROBE_MS,
+  JOB_LATE_POLL_MS,
   JOB_POLL_MS,
   JOB_RESTART_LATE_MS,
   JOB_RESTART_POLL_MS,
@@ -47,10 +48,11 @@ const newest = (text) => text.trimEnd().split("\n").pop().replace(/^==> /, "");
 const parts = (s) => s.split("`").map((p, i) => (i % 2 ? E("code", "mono", p) : p));
 const UPDATED = "sw.updated";
 
-// create({job(from), state(), version(), knownRun(), banners(), wholeLog(box, run, current), onEnd(reply, title), onBack()}) -> {strip, chip, follow,
+// create({job(from), state(), version(), knownRun(), banners(), logUnit(name), logPlace(name), wholeLog(box, run, current), onEnd(reply, title), onBack()}) -> {strip, chip, follow,
 // restart, down, up}. job and state are the page's own requests (they throw an error with `unreachable` or `status`); version() is the
 // version the page was loaded with; knownRun() the run of the newest job log the page has heard of (null: none); banners() the
-// element the not-answering banner goes at the top of; wholeLog(box, run, current)
+// element the not-answering banner goes at the top of; logUnit(name) the unit under which Service logs list that job's log, and logPlace(name)
+// the address that opens it there; wholeLog(box, run, current)
 // passes the lock and resolves with the whole log's text of that run (null when cancelled; current() is false once the strip shows another run); onEnd runs once when a job has ended; onBack
 // when the Hub answers again after a restart or after not answering.
 export function create(o) {
@@ -65,8 +67,9 @@ export function create(o) {
   const whole = btn(t("job_show_whole_log"), { run: () => wholeLog() }), box = h("div", { class: "result result--block", role: "status" });
   const foot = E("div", "job__foot", whole, E("p", "job__note muted", t("job_hidden_note")), box);
   const lateFoot = h("div", { class: "job__foot", hidden: true }, btn(t("restart_reload"), { run: () => location.reload() }));
+  const place = h("a", { class: "btn btn--ghost", text: t("job_open_log") }), placeFoot = h("div", { class: "job__foot", hidden: true }, place);
   const strip = h("section", { class: "job", id: "job", "aria-label": t("job_label"), hidden: true }, E("div", "job__head", E("div", "job__text", say, badge, " ", title, line), toggle, hide, close),
-    lost, log, foot, lateFoot);
+    lost, log, foot, placeFoot, lateFoot);
   let bar = null, barKey = "";
   const chip = h("button", { class: "chip chip--job", type: "button", "aria-controls": "job", "aria-expanded": "false", hidden: true, on: { click: () => open(true) } });
   const collapsed = () => strip.hasAttribute("data-collapsed");
@@ -98,6 +101,8 @@ export function create(o) {
     if (!job) logShown(false);
     foot.hidden = !(job && (v.ended || !log.hidden)) || v.st === "unknown";
     lateFoot.hidden = v.st !== "late";
+    placeFoot.hidden = !v.place;
+    if (v.place) place.href = v.place;
     disable(whole, v.ended ? null : t("job_log_disabled"));
     // the top-bar indicator mirrors it (only a job's own states, 2.2)
     chip.hidden = !job;
@@ -116,10 +121,12 @@ export function create(o) {
   // id: the Hub's id of it (null: it gave none), before: the run known at the press, until: how long its log may take to appear,
   // seen: its log is on screen, end: the answer that had its end, done: is told the end once}
   let want = null;
-  const isWanted = (r) => (want.id ? r.run === want.id : !!r.name && !(r.run && r.run === want.before));
+  let missed = null, lateTimer = 0;       // the run that the page has said has no result, as `want` (done: is told its end if it comes), and the next slow question for it
+  const isWanted = (r) => (want.id ? r.run === want.id : !!r.name && (!want.name || r.name === want.name) && !(r.run && r.run === want.before));
   const told = (end) => { const f = want && want.done; want = null; if (f) f(end); };
   const endOf = (r) => ({ state: !r.lost && r.exit === 0 ? "done" : "failed" });
-  const noResult = (nm) => t("job_no_result", { title: titleOf(nm) });
+  // a start whose reply named no run is not known well enough to name its unit
+  const noResult = (w) => (w.id && w.name ? t("job_no_result", { title: titleOf(w.name), unit: o.logUnit ? o.logUnit(w.name) : "" }) : t("job_no_result_unnamed"));
   const waiting = () => paint(last = { st: "running", word: "running", title: titleOf(want.name), line: t("job_waiting"), job: true, ended: false, failed: false, lost: false, value: null, text: null });
   function view(r) {
     const ttl = titleOf(r.name), failed = !r.running && (r.lost || r.exit !== 0), st = r.running ? "running" : failed ? "failed" : "done";
@@ -158,14 +165,14 @@ export function create(o) {
     if (mine !== turn) return tick();       // the strip follows a newer job now: ask for that one
     if (o.version() && r.version !== o.version()) { remember(r.version); location.reload(); return; }   // the new release's own page
     if (want && !want.seen && !isWanted(r)) {
-      if (Date.now() < want.until) { waiting(); setTimeout(tick, JOB_POLL_MS); } else neverSeen();
+      if (Date.now() < want.until) { waiting(); setTimeout(tick, JOB_POLL_MS); } else neverSeen(r);
       return;
     }
     if (want && !otherLog(r)) { want.seen = true; if (!r.running) want.end = r; }
     if (r.name || !r.running) pendingName = null;
     if (otherLog(r)) {    // another job started over
       if (want && want.end) finish(want.end);
-      else if (want) { const end = noResult(want.name); toast(end, "warn"); told({ state: "unknown", text: end }); }      // its end was never read
+      else if (want) { const end = noResult(want); toast(end, "warn"); told({ state: "unknown", text: end }); }      // its end was never read
       startOver(); name = r.name; run = r.run || null;
       begin(r);
       setTimeout(tick, JOB_RESTART_SWITCH_MS);
@@ -188,15 +195,38 @@ export function create(o) {
     announceLive(t("job_started", { title: titleOf(r.name) }));
     ended = false;
   }
-  // no log of the started run came: it never ran, or a newer job's log took its place between two polls
-  function neverSeen() {
-    const end = noResult(want.name);
+  // No log of the started run came: it never ran, it starts late, or a newer job's log took its place between two polls. r is the log that is there.
+  // Whoever waits is told so, with a promise of the real end (`later`), which is kept only if that comes. Without the run's id nobody can
+  // tell its log from another job's later on, so then the page does not ask again and leads to no log.
+  function neverSeen(r) {
+    const end = noResult(want), w = want;
+    let found;
+    const later = w.id ? new Promise((res) => { found = res; }) : null;
     live = false; ended = true; pendingName = null; last = null;
-    paint({ st: "unknown", word: "needs_look", title: titleOf(want.name), line: end, job: true, ended: true, failed: false, lost: false, value: 0, text: null });
+    paint({ st: "unknown", word: "needs_look", title: titleOf(want.name), line: end, job: true, ended: true, failed: false, lost: false, value: 0, text: null, place: w.id && w.name && o.logPlace ? o.logPlace(w.name) : null });
     announceLive(end);
     toast(end, "warn").setAttribute("aria-hidden", "true");
     if (o.onEnd) o.onEnd(null, titleOf(want.name));
-    told({ state: "unknown", text: end });
+    told({ state: "unknown", text: end, later });
+    missed = w.id ? { ...w, done: found } : null;
+    if (missed && !r.running && !(w.before && r.run && r.run !== w.before)) askLate(logKey(r));
+  }
+  const logKey = (r) => [r.name, r.run, r.running].join(" ");
+  // Asks slowly for the missed run, until its log is there, another job has started (the log is not `stood` any more) or the strip follows something else.
+  function askLate(stood) {
+    const mine = turn;
+    lateTimer = setTimeout(async () => {
+      let r = null;
+      try { r = await o.job(Number.MAX_SAFE_INTEGER); } catch (e) { /* the Hub is away: asked again */ }      // which log it is, without its text
+      if (mine !== turn || live) return;
+      want = missed;
+      const came = r && isWanted(r);
+      if (!came) want = null;
+      if (came) {
+        startOver(); name = null; ended = false; live = true;
+        tick();
+      } else if (!r || logKey(r) === stood) askLate(stood);
+    }, JOB_LATE_POLL_MS);
   }
   function finish(r) {
     if (ended) return;
@@ -207,6 +237,7 @@ export function create(o) {
     const tt = toast(ok ? end : t("job_failed_toast", { title: ttl }), ok ? "ok" : "bad");
     tt.setAttribute("aria-hidden", "true");
     if (o.onEnd) o.onEnd(r, ttl);
+    if (missed && missed.id && missed.id === r.run) missed.done(endOf(r));       // a refresh of the page may have found it before the slow question did
     told(endOf(r));
   }
   // A fresh follow is a press that started a job: only that run's log is shown, from its top. expected is the job name when the caller knows it,
@@ -215,7 +246,8 @@ export function create(o) {
     expected = expected || (started && started.name);
     const idle = !live && !restartTimer;
     if (fresh) {
-      if (want) told(want.end ? endOf(want.end) : { state: "unknown", text: noResult(want.name) });       // a newer press takes the strip
+      missed = null;
+      if (want) told(want.end ? endOf(want.end) : { state: "unknown", text: noResult(want) });       // a newer press takes the strip
       want = { name: expected, id: (started && started.run) || null, before: run || (o.knownRun && o.knownRun()) || null, until: Date.now() + JOB_START_WAIT_MS, seen: false, done };
     }
     const newJob = fresh || (idle && expected && (ended || (name && expected !== name)));
@@ -226,6 +258,7 @@ export function create(o) {
     if (fresh) { strip.hidden = false; strip.removeAttribute("data-collapsed"); if (!restartTimer) waiting(); }
     if (fresh || idle) pendingName = expected || null;
     if (!idle) return;
+    clearTimeout(lateTimer);
     live = true;
     tick();
   }

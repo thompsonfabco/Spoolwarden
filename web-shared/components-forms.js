@@ -200,7 +200,7 @@ async function sendFormKeys(form, o, io, keys) {
   const { controls, read, snap, labelOf, effect, save, res, paint } = io;
   const order = ["", "applies", "restarts"].flatMap((fx) => keys.filter((k) => effect(k) === fx));
   const cur = read(), saved = [], names = (ks) => ks.map(labelOf).join(", ");
-  let failed = null, restarted = false, unknown = "";
+  let failed = null, restarted = false, unknown = "", later = null;
   const ro = (onRo) => {
     for (const e of controls()) {
       if (e.matches("select, [type=checkbox], [type=radio]")) attr(e, "aria-disabled", onRo ? "true" : null);
@@ -230,15 +230,25 @@ async function sendFormKeys(form, o, io, keys) {
         result(res, "run", t("common_saved_applying"));
         const end = conf.waitJob && await conf.waitJob(reply.job_run);
         if (end && end.state === "failed") { failed = {}; break; }
-        if (end && end.state === "unknown") { unknown = end.text; break; }
+        if (end && end.state === "unknown") { unknown = end.text; later = end.later; break; }
       }
     }
   } finally { idle(save); ro(false); paint(); }
   const rest = order.filter((k) => !saved.includes(k));
   if (unknown) result(res, "warn", rest.length ? `${unknown} ${t("form_saved_not_saved", { saved: names(saved), not_saved: names(rest) })}` : unknown);
   else if (!failed) result(res, "ok", restarted ? t("restart_saved") : t("form_saved_fields", { fields: names(saved) }));
-  else result(res, "bad", saved.length ? t("form_saved_not_saved", { saved: names(saved), not_saved: names(rest) })
-    : errText(failed, t("common_hub_no_answer")));
+  else tellFailed();
+  // the job that gave no result ended after all: its real end takes the place of that message, unless something newer is said there
+  const told = res.firstChild;
+  if (unknown && later) later.then((end) => {
+    if (res.firstChild !== told || end.state === "unknown") return;
+    if (end.state === "failed") { failed = {}; tellFailed(); } else if (!rest.length) result(res, "ok", t("form_saved_fields", { fields: names(saved) }));
+    else result(res, "warn", t("form_saved_not_saved", { saved: names(saved), not_saved: names(rest) }));
+  });
+  function tellFailed() {
+    result(res, "bad", saved.length ? t("form_saved_not_saved", { saved: names(saved), not_saved: names(rest) })
+      : errText(failed, t("common_hub_no_answer")));
+  }
   if (o.onSaved) o.onSaved(saved);
 }
 

@@ -215,12 +215,50 @@ def journal_units(cfg: dict) -> list[str]:
 
 def _journal(req: dict) -> dict:
     unit, lines = req.get("unit"), req.get("lines", 100)
-    if not isinstance(unit, str) or unit not in journal_units(config.load()):
+    job = _jobs.job_of_unit(unit)
+    if not job and (not isinstance(unit, str) or unit not in journal_units(config.load())):
         raise Refused(400, "unit must be a service of a Feature that is on")
     if not isinstance(lines, int) or isinstance(lines, bool) or not 1 <= lines <= JOURNAL_LINES:
         raise Refused(400, f"lines must be a whole number from 1 to {JOURNAL_LINES}")
+    if job:
+        return {"unit": unit, **_job_text(job, unit, lines)}
+    out, cut = _journalctl(unit, lines)
+    return {"unit": unit, "text": out.decode("utf-8", "replace"), "truncated": cut}
+
+
+def _job_text(job: str, unit: str, lines: int) -> dict:
+    """What there is to read about a job, oldest source first: what systemd and the runner said about its unit (why it did not
+    start), the log another job has replaced, and the log that is there now if it is this job's. All of it is redacted, and
+    before it is cut: the patterns need the start of what they hide. A journal that cannot be read hides neither log;
+    `journal_missing` says that this part is not there."""
+    from spoolwarden import redact
+    try:
+        kept = _jobs.kept_log(job).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        kept = ""
+    name, now, cut = _jobs.redacted_log()
+    cut, journal, journal_cut, missing = cut and name == job, b"", False, False
+    try:
+        journal, journal_cut = _journalctl(unit, JOURNAL_LINES)
+    except (Refused, OSError, subprocess.SubprocessError) as e:
+        log.warning("setup helper: the journal of %s is left out (%s)", unit, type(e).__name__)
+        missing = True
+    cut = cut or journal_cut
+    parts = []
+    for text in (redact.text(journal.decode("utf-8", "replace")), kept, now if name == job else ""):
+        rows = text.splitlines()
+        cut = cut or len(rows) > lines
+        if rows:
+            parts.append("\n".join(rows[-lines:]) + "\n")
+    text = "\n".join(parts)
+    shown = _jobs.whole_lines(text)
+    return {"text": shown, "truncated": cut or shown != text, "journal_missing": missing}
+
+
+def _journalctl(unit: str, lines: int) -> tuple[bytes, bool]:
+    """(the last lines of the unit's journal, whether their start was cut off)."""
     if _jobs._no_systemd():
-        return {"unit": unit, "text": "", "truncated": False}
+        return b"", False
     r = subprocess.run(["journalctl", "-u", unit, "-n", str(lines), "-o", "short-iso", "--no-pager"],
                        stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
     if r.returncode != 0:
@@ -231,7 +269,7 @@ def _journal(req: dict) -> dict:
     if cut:
         out = out[-JOURNAL_MAX:]
         out = out[out.find(b"\n") + 1:]
-    return {"unit": unit, "text": out.decode("utf-8", "replace"), "truncated": cut}
+    return out, cut
 
 
 def _report_open(req: dict) -> dict:

@@ -138,7 +138,7 @@ export function groupNetwork({ g }) {
     portBox, heading("settings_network_remote"), remoteBlock(g),
   ];
   const el = setGroup("network", { desc: SW.t("settings_network_desc"), save: SW.t("settings_network_save"), body: fields });
-  const one = (key) => async (value) => { try { await api("settings", { key, value: value.trim(), code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: key } })); } return { applies: true }; };
+  const one = (key) => async (value) => { let r; try { r = await api("settings", { key, value: value.trim(), code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: key } })); } return { applies: true, job_run: r.job_run }; };
   const o = { send: null };
   o.send = sender(() => el, () => o.group, { "web.public_url": one("web.public_url"), "station.url": one("station.url") });
   wireGroup(el, "network", o);
