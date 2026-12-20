@@ -3,6 +3,7 @@ reader's own word. The routes, the helper and the command against the fake reade
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 from test_reader_corrections import B, JPEG, add, env, hub, seen  # noqa: F401  (env and hub are fixtures)
@@ -275,7 +276,8 @@ def test_the_selection_left_for_the_job_is_private_taken_once_and_not_old(hub, c
     shown = seen(c)
     path = config.paths().etc / "corrections-send.xml"
     assert post(c, SEND, shown).status_code == 200
-    assert path.stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":      # Windows has no such modes: every file there reads as 0o666
+        assert path.stat().st_mode & 0o777 == 0o600
     assert reader_corrections.take_pending() == (shown["ids"], shown["review"]) and not path.exists()
     code, said = job(capsys)                                 # nothing left: the job on its own sends nothing
     assert code == output.FAILED and reader_corrections.NO_REVIEW in said
