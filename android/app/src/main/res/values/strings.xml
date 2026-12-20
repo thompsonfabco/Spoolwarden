@@ -8178,6 +8178,29 @@
     <string name="check_settlement_unsaved">%1$d ended prints cannot be saved; nothing is taken off a spool for them yet</string>
     <string name="check_settlement_unsaved_fix">free disk space or make the Hub\'s state folder writable; until then do not stop the Hub, which has them only in memory</string>
     <!-- 1=count -->
+    <string name="check_saves_damaged">%1$d damaged records of saved spools are set aside; the Hub does nothing for them</string>
+    <string name="check_saves_damaged_fix">check that the spools you added last are in the list once and have their tags, then remove the files</string>
+    <!-- 1=count -->
+    <string name="check_saves_newer">%1$d records of saved spools are from a newer release; the Hub does nothing for them</string>
+    <string name="check_saves_newer_fix">update the Hub to the release that wrote them</string>
+    <!-- 1=count -->
+    <string name="check_saves_unsaved">%1$d saves of new spools cannot be recorded; their spools are in the inventory</string>
+    <string name="check_saves_unsaved_fix">free disk space or make the Hub\'s state folder writable; the Hub then finishes them by itself</string>
+    <string name="save_unsupported">This inventory cannot recognise a repeated save. Nothing was saved.</string>
+    <!-- 1=reason -->
+    <string name="save_unavailable">The Hub cannot save right now: %1$s. Your entry is kept.</string>
+    <string name="save_no_space">The Hub has no free space. Nothing was saved; your entry is kept.</string>
+    <string name="save_conflict">This save was already sent with other values. Nothing new was saved.</string>
+    <string name="save_replaced">The inventory was replaced since this save. Check the list before you add these spools again.</string>
+    <string name="save_lost">This was saved before, but its spools are no longer in the inventory. Check the list, then add them as new.</string>
+    <!-- 1=made 2=total -->
+    <string name="save_pending">%1$s of %2$s spools are saved. The Hub is finishing the rest; do not add them again.</string>
+    <string name="save_unknown">The inventory has not answered. Try again: it will not add the spools twice.</string>
+    <!-- 1=made 2=total 3=reason -->
+    <string name="save_partly">%1$s of %2$s spools are saved. The rest was refused: %3$s.</string>
+    <string name="save_no_record">the record of this save is missing</string>
+    <string name="save_tag_reserved">Another save is using this tag. Nothing was saved; try again in a minute.</string>
+    <!-- 1=count -->
     <string name="check_old_data">%1$d old inventory data items are kept on this machine</string>
     <!-- 1=count -->
     <string name="check_failed_usage">%1$d usage reports could not be written to the inventory</string>

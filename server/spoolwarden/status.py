@@ -277,6 +277,33 @@ def settlement_rows() -> Iterator[Row]:
                   group="Printers", key="printers.settlement-unsaved")
 
 
+def save_rows() -> Iterator[Row]:
+    """The saves of new spools the Hub cannot judge or cannot store: damaged records, records of a newer release, and saves
+    that only the Hub process has in memory. Nothing when all is well."""
+    from .inventory import save_records
+    try:
+        damaged, newer, kept = save_records.problems()
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "hub.saves", "Hub")
+        return
+    except OSError as e:
+        yield Row(FAIL, f"records of saved spools could not be read ({type(e).__name__}: {e})", group="Hub", key="hub.saves")
+        return
+    if damaged:
+        yield Row(FAIL, catalogue_text("check_saves_damaged", "{count} damaged records of saved spools are set aside; the Hub does nothing for them", count=str(len(damaged))),
+                  catalogue_text("check_saves_damaged_fix", "check that the spools you added last are in the list once and have their tags, then remove the files"),
+                  group="Hub", key="hub.saves-damaged")
+    if newer:
+        yield Row(FAIL, catalogue_text("check_saves_newer", "{count} records of saved spools are from a newer release; the Hub does nothing for them", count=str(len(newer))),
+                  catalogue_text("check_saves_newer_fix", "update the Hub to the release that wrote them"), group="Hub", key="hub.saves-newer")
+    for i, path in enumerate([*damaged, *newer][:5]):
+        yield Row(DETAIL, str(path), group="Hub", key=f"hub.saves-file.{i}")
+    if kept:
+        yield Row(FAIL, catalogue_text("check_saves_unsaved", "{count} saves of new spools cannot be recorded; their spools are in the inventory", count=str(kept)),
+                  catalogue_text("check_saves_unsaved_fix", "free disk space or make the Hub's state folder writable; the Hub then finishes them by itself"),
+                  group="Hub", key="hub.saves-unsaved")
+
+
 def _klipper_hardware_rows(module) -> Iterator[Row]:
     try:
         hw = module.load()
@@ -582,6 +609,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         else:
             yield Row(INFO, f"reads used today: {reads} of {cfg['reads_per_day']}", group="Label Reader",
                       key="label-reader.reads-today")
+        yield from save_rows()
     if "printers" in on:
         yield from hardware_rows()
         yield from settlement_rows()
