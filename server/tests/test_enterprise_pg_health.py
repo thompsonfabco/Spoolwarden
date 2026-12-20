@@ -1,8 +1,11 @@
-"""Proving tests for Enterprise DB health checks (all 11 states), panel summary, status wiring,
+"""Proving tests for Enterprise DB health checks (all 12 states), panel summary, status wiring,
 effective §6.3 retention + SIEM lag guard, and scheduled maintenance (S11)."""
 from __future__ import annotations
 
 import hashlib
+import json
+import shutil
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -545,3 +548,22 @@ def test_pg_run_maintenance_retention_siem_guard_cleanup_analyze_and_drill(
     assert pruned_evs[0].values.get("partition") == "audit.event_y2023m01"
     assert pruned_evs[0].values.get("below_id") == "10"
     assert pruned_evs[0].values.get("removed") == "1"
+
+
+def test_the_setup_pages_database_card_names_missing_roles():
+    """The card's own code, run on what the overview route returns: a note with roles missing, none without."""
+    node = shutil.which("node")
+    if not node:
+        pytest.fail("this test needs Node")
+    js = (Path(health.__file__).parents[3] / "setup_static" / "setup_enterprise.js").read_text(encoding="utf-8")
+    card = js[js.index("function entDatabaseCard("):js.index("function buildMfaSection(")]
+    harness = """
+const h = (tag, props, ...kids) => ({ tag, ...props, kids: kids.flat() });
+const SW = { t: (k) => k, status: () => ({}) }, entFmtTime = String;
+%s
+const notes = (extra) => entDatabaseCard({ mode: "remote", connected: true, ...extra }).kids
+  .filter((k) => (k.class || "").includes("banner--info")).map((k) => k.kids[0].textContent);
+console.log(JSON.stringify([notes({ roles_missing: ["hub_inventory_r"] }), notes({ roles_missing: [] }), notes({})]));
+""" % card
+    done = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=60, check=True)
+    assert json.loads(done.stdout) == [["ent_db_check_roles_missing"], [], []]

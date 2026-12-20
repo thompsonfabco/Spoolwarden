@@ -298,7 +298,7 @@ def test_a_remote_database_set_up_by_the_role_script_serves_all_nine_logins(pg_c
 
 def test_a_remote_database_from_the_previous_script_works_and_gets_the_roles_later(
         pg_cluster, tmp_path, monkeypatch, capsys):
-    from spoolwarden import cli, config, status
+    from spoolwarden import cli, config, hub_view, status
 
     old = _OLD_SCRIPT.read_text(encoding="utf-8")
     assert "inventory" not in old
@@ -320,6 +320,9 @@ def test_a_remote_database_from_the_previous_script_works_and_gets_the_roles_lat
         settings = config.load()
         settings["modules"] = {**settings.get("modules", {}), "enterprise": True}
         assert [(r.state, r.text) for r in status.enterprise_db_rows(settings)] == [(status.INFO, row["text"])]
+        with monkeypatch.context() as patch:        # GET /api/hub, which the phone page and the Android app read
+            patch.setattr(status, "collect", lambda cfg, *_: status.enterprise_db_rows(cfg))
+            assert hub_view.checks(settings) == [{"group": "Hub", "state": "note", "text": row["text"], "fix": row["fix"]}]
         monkeypatch.setattr(cli.context, "_is_root", lambda: True)
         capsys.readouterr()
         assert cli.main(["enterprise", "db", "status"]) == 0
