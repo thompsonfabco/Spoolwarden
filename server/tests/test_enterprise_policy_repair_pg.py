@@ -184,6 +184,27 @@ def test_repair_is_for_root_on_the_hub_only(pg_cluster, pg_db, pg_store, monkeyp
     assert _rows(pg_cluster, pg_db) == before
 
 
+def test_a_restored_version_keeps_the_sign_in_toggles_in_force(pg_cluster, pg_db, pg_store, monkeypatch, capsys):
+    pol = policy.load_policy(apply_break_glass=False)       # version 2: local accounts on, LDAP off
+    pol["toggles"].update({"multiuser_login": True, "rbac": True, "local_accounts": True, "ldap_sso": False})
+    pol["network"]["admin_allowlist"] = [LAN]
+    policy.save_policy(pol)
+    pol["toggles"].update({"local_accounts": False, "ldap_sso": True})        # the newest: the reverse
+    pol["password"]["min_length"] = 15
+    policy.save_policy(pol)
+    rows = _rows(pg_cluster, pg_db)
+    _damage(pg_cluster, pg_db, rows[-1][0], CUT_DOC)
+
+    rc, out, err = _run(monkeypatch, capsys, "enterprise", "policy", "repair", "--yes", "--json")
+
+    assert rc == 0, err
+    doc = json.loads(out)
+    assert doc["source"] == "version" and doc["version"] == rows[-2][0]
+    now = policy.load_policy(apply_break_glass=False)
+    assert now["toggles"]["local_accounts"] is False and now["toggles"]["ldap_sso"] is True    # in force, not v2's
+    assert now["password"]["min_length"] != 15 and now["network"]["admin_allowlist"] == [LAN]  # v2's other settings
+
+
 def test_the_repair_itself_refuses_a_caller_that_is_not_root(pg_cluster, pg_db, pg_store, monkeypatch):
     from spoolwarden.enterprise.auth import helper_client
     from spoolwarden.enterprise.policy import repair

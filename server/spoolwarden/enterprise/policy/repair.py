@@ -1,11 +1,12 @@
 """Bring a damaged Enterprise policy back to a known state: `sudo spoolwarden enterprise policy repair`.
 
 The policy table is append-only, so a repair never edits a version: it writes a NEW whole document, as every save
-does. That document is the newest earlier version that still reads (restored as it was), or, when none does, the
+does. That document is the newest earlier version that still reads, or, when none does, the
 defaults with the admin IP allow-list on. The allow-list is never left off by the repair itself: the defaults take
 the list from `--allow-list`, else from the last known network policy (`network-lkg.xml`), and without either the
-repair stops with nothing changed. The sign-in toggles of the damaged row (typed columns, which a damaged document
-text does not touch) are kept, so a repair never turns sign-in off or on by itself.
+repair stops with nothing changed. The toggles of the damaged row (typed columns, which a damaged document text does
+not touch, and which the database enforces meanwhile) stay in force on both paths: a restored version keeps its
+settings except the toggles, so a repair never turns sign-in off or on by itself (ruling D430).
 """
 from __future__ import annotations
 
@@ -72,11 +73,21 @@ def parse_allowlist(text: str | None) -> list[str]:
     return out
 
 
-def _restored(rec: Any) -> dict:
-    """An earlier version as `save_policy` takes it (its typed `admins_local_only` wins, as at every read)."""
-    pol = _parse_xml(rec.document)
-    pol["toggles"]["admins_local_only"] = bool(rec.admins_local_only)
+def _in_force(pol: dict, damaged: Any) -> dict:
+    """`pol` with the toggles of the damaged row, the ones in force, in place of its own."""
+    if damaged is not None:
+        on = set(damaged.toggles_on)
+        pol["toggles"].update({key: key in on for key in TOGGLE_KEYS})
+        pol["toggles"]["admins_local_only"] = bool(damaged.admins_local_only)
     return pol
+
+
+def _restored(rec: Any, damaged: Any) -> dict:
+    """An earlier version as `save_policy` takes it: its settings, with the toggles in force kept (not its own)."""
+    pol = _parse_xml(rec.document)
+    if damaged is None:
+        pol["toggles"]["admins_local_only"] = bool(rec.admins_local_only)
+    return _in_force(pol, damaged)
 
 
 def _defaults(damaged: Any, allowlist: list[str], lkg: dict | None) -> Plan:
@@ -84,11 +95,7 @@ def _defaults(damaged: Any, allowlist: list[str], lkg: dict | None) -> Plan:
     listed = list(allowlist) or list((lkg or {}).get("admin_allowlist") or [])
     if not listed:
         raise NoAllowList("no admin IP allow-list is known to put in the defaults")
-    pol = copy.deepcopy(DEFAULTS)
-    if damaged is not None:
-        on = set(damaged.toggles_on)
-        pol["toggles"] = {key: key in on for key in TOGGLE_KEYS}
-        pol["toggles"]["admins_local_only"] = bool(damaged.admins_local_only)
+    pol = _in_force(copy.deepcopy(DEFAULTS), damaged)
     if lkg and lkg.get("mtls_enabled"):
         pol["toggles"]["mtls_enabled"] = True
     pol["network"]["admin_allowlist"] = listed
@@ -100,7 +107,7 @@ def _defaults(damaged: Any, allowlist: list[str], lkg: dict | None) -> Plan:
 def plans(current: Any, history: list[Any], allowlist: list[str], lkg: dict | None) -> list[Plan]:
     """The documents to try, best first: the newest earlier versions that read, then the defaults (left out, with
     `NoAllowList` raised after the versions, when no allow-list is known)."""
-    out = [Plan("version", rec.version, _restored(rec)) for rec in history
+    out = [Plan("version", rec.version, _restored(rec, current)) for rec in history
            if (current is None or rec.version != current.version) and readable(rec)][:MAX_VERSION_TRIES]
     try:
         out.append(_defaults(current, allowlist, lkg))
