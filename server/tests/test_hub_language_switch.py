@@ -354,3 +354,30 @@ def test_a_choice_in_another_tab_shows_its_message_with_the_first_refresh(hub, t
     assert out["start"] == "", out
     assert out["chosen"]["picker"] == "de" and "loaded again" in out["chosen"]["note"], out
     assert out["back"] == {"picker": "", "note": ""}, out
+
+
+# page script before the page's own scripts: this browser keeps no cookie that a script writes
+NO_COOKIES = """
+Object.defineProperty(document, "cookie", { get: () => "", set: () => {}, configurable: true });
+"""
+# page script: choose German in a browser that refuses cookies, refresh, then choose the browser's language again
+REFUSED = PICKER + """
+const out = { start: note() };
+choose("de");
+await sleep(900);
+out.chosen = { note: note(), want: T("settings_language_no_cookie"), reload: !!btnIn(pick().closest(".settings__choice"), T("settings_language_reload")) };
+await refresh();
+await sleep(1000);
+out.refreshed = note();
+choose("");
+await sleep(900);
+out.back = note();
+return out;
+"""
+
+
+def test_a_browser_that_keeps_no_cookies_is_told_that_the_choice_has_no_effect(hub, tmp_path):
+    out = driver.drive(hub, tmp_path, "refused", REFUSED, ARM + NO_COOKIES)
+    assert out["start"] == "" and "cookies" in out["chosen"]["want"], out
+    assert out["chosen"]["note"] == out["refreshed"] == out["chosen"]["want"] and not out["chosen"]["reload"], out      # Reload now would change nothing
+    assert out["back"] == "", out

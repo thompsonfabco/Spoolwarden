@@ -104,6 +104,7 @@ export function groupGeneral({ g }) {
 
 const SET_LANG_KEY = "spoolwarden.language";
 let setLangSeen = null;
+let setLangRefused = false;      // the browser did not keep the cookie of the last choice, so the Hub never gets it
 let setLangAsked = null;      // the stored choice the last question to the Hub was made with: another choice (a second tab) asks again
 let setLangAsking = null;      // the question that still waits for its answer
 let setLangRenote = () => {};      // draws the message of the present Appearance group again, after every answer of the Hub
@@ -112,6 +113,7 @@ const setLangKeep = (code) => {
   try { if (code) localStorage.setItem(SET_LANG_KEY, code); else localStorage.removeItem(SET_LANG_KEY); } catch { /* storage refused */ }
   const secure = location.protocol === "https:" ? "; Secure" : "";
   document.cookie = code ? "spoolwarden_lang=" + encodeURIComponent(code) + "; path=/; max-age=31536000; SameSite=Lax" + secure : "spoolwarden_lang=; path=/; max-age=0; SameSite=Lax" + secure;
+  setLangRefused = !!code && !document.cookie.includes("spoolwarden_lang=");
 };
 const setLangName = (l) => (l.reviewed === false ? setT("settings_language_machine", { name: l.name }) : l.name);
 const setLangHave = (d) => [{ code: "en", name: "English", reviewed: true, installed: true, complete: 100 }, ...d.languages.filter((l) => l.installed && l.code !== "en")];
@@ -120,6 +122,7 @@ const setLangPage = document.documentElement.lang || "en";      // the language 
 const setLangDue = () => (setLangSeen && setLangSeen.next || setLangPage) !== setLangPage;      // `next`: the language the Hub will make the page in, by its own rule
 // The lasting message under the picker: it is drawn again by every redraw of the group until the page is loaded or the old language is chosen.
 function setLangNote(box, name) {
+  if (setLangRefused) { say(box, setT("settings_language_no_cookie"), "warn"); return; }
   if (!setLangDue()) { SW.result(box, null); return; }
   const reload = SW.btn(setT("settings_language_reload"), { cls: "btn--ghost", action: "language-reload", run: () => location.reload() });
   say(box, [setT("settings_language_later"), " ", reload], "warn");

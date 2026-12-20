@@ -4976,6 +4976,7 @@ window.SW_TEXT = Object.freeze({
   "settings_language_saved": "Language choice saved: {name}.",
   "settings_language_later": "The new language appears when the page is loaded again. Anything not saved on this page is lost then.",
   "settings_language_reload": "Reload now",
+  "settings_language_no_cookie": "This choice has no effect: this browser does not keep cookies for this address. Allow cookies for it, then choose the language again.",
   "spool_weight_hint_empty": "Type the weight with the spool to update it.",
   "spool_weight_hint_invalid": "Type a weight in grams, more than 0.",
   "spool_tare_invalid": "Empty spool weight must be more than 0 g",
