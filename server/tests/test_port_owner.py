@@ -645,7 +645,7 @@ console.log(JSON.stringify([show(true, "other", "foreign"), show(true, "listener
 """)
     assert out[0].startswith("warn:inv_klipper_port_taken") and "inv_klipper_on" not in out[0]
     assert out[1].startswith("inv_klipper_on") and out[2].startswith("inv_klipper_off")
-    assert [o.split(":")[:2] for o in out[3:]] == [["warn", "inv_klipper_port_unconfirmed"]] * 3     # nothing seen: not "another program"
+    assert [o.split("|")[0].split(":") for o in out[3:]] == [["warn", "inv_klipper_port_unconfirmed"]] * 3     # nothing seen: not "another program"
 
 
 def test_the_console_screen_says_the_port_is_taken(tmp_path):
