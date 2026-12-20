@@ -1652,14 +1652,16 @@ class Tracker:
                     outcome = 'failed'
                 else:
                     outcome = 'unknown'
-            settled_job = {**job, 'outcome': outcome, 'again': w.last.ended(job['print'])}
+            again, earlier = w.last.ended(job['print'])
+            settled_job = {**job, 'outcome': outcome, 'again': again, 'earlier': earlier}
             log.info("usage: printer %s: %s %s at %s %%%s", serial, job['subtask'], gs, pct,
-                     f" (reported before: {settled_job['again']})" if settled_job['again'] else '')
+                     f" (reported before: {again})" if again else '')
             try:                        # on disk before it waits in the queue: a stop now must not lose the print
                 settled_job['settlement'] = settlement.begin(serial, settled_job, pct)
             except Exception:
                 log.exception("usage: printer %s: %s cannot be kept for settling", serial, job['subtask'])
-            w.last.settled(job['print'])    # after the plan: a stop between the two loses no print
+            # after the plan: a stop between the two loses no print
+            w.last.settled(job['print'], (settled_job.get('settlement') or {}).get('print_id', ''))
             if not self._submit(self._settle, serial, settled_job, pct) and settled_job.get('settlement'):
                 settlement.finished(settled_job['settlement'])
 
@@ -1881,6 +1883,15 @@ def settle_kept(serial: str, job: dict, sm, kept: dict) -> list[dict]:
         settlement.finished(kept)
 
 
+def _was_lost(serial: str, print_id: str | None) -> bool:
+    """The earlier report of a print left nothing that was or will be taken off: the Hub stopped before its amounts were
+    stored. Deductions are stored before they are sent, so a print without an entry had none."""
+    if not print_id:
+        return False
+    rows = [e for e in _read(serial)[0] if e.get('print_id') == print_id]
+    return all(e.get('error') == INTERRUPTED for e in rows)
+
+
 def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dict]:
     from .. import inventory
 
@@ -1895,6 +1906,8 @@ def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dic
                                    'material': None, 'vendor': None, 'name': None, 'color_hex': None,
                                    'printer_name': pname, 'outcome': outcome, 'error': error})
         return settlement.run_plan(serial, kept, sm)[0]
+    if job.get('again') and _was_lost(serial, job.get('earlier')):
+        job['again'] = None             # nothing was taken off for it yet
     if job.get('again') == last_print.SAME:
         return fail(settlement.REPEATED)
     if p is None or not name:

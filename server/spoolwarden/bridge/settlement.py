@@ -10,8 +10,9 @@ How to extend in 2 steps:
 
 A row's states: `planned` (never sent) -> `sending` (marked on disk before the request leaves) -> `confirmed` (the
 inventory answered with the spool), `refused` (it answered with a definite refusal) or `uncertain` (no answer that says
-which). A row that starts as `uncertain` was never sent; its `why` says what the Hub does not know. `noted` rows have nothing to send. A final row is written to the month file once (`logged`), and a confirmed one
-gets its `usage.recorded` event once (`published`); then the plan file goes. The rule for every doubt: nothing is sent.
+which). A row that starts as `uncertain` was never sent; its `why` says what the Hub does not know. `noted` rows have
+nothing to send. A final row is written to the month file once (`logged`), and a confirmed one gets its `usage.recorded`
+event once (`published`); then the plan file goes. The rule for every doubt: nothing is sent.
 All sends happen under `inventory._LOCK`, which other processes share.
 
 Nothing is sent before its plan is stored. A print whose plan cannot be stored is kept in memory (`keep`), shown as not
@@ -33,7 +34,7 @@ from .. import config, datastore_mode, demo, event_sink, inventory_database, ope
 from ..inventory_client import MAINTENANCE_CODE, InventoryError
 from ..inventory_identity import observation
 from ..inventory_port import inventory_provider
-from . import registry, usage
+from . import last_print, registry, usage
 
 log = logging.getLogger(__name__)  # this module's logger
 
@@ -335,6 +336,7 @@ def run_plan(serial: str, plan: dict, sm) -> tuple[list[dict], bool]:
 
 
 def _store(serial: str, plan: dict) -> None:
+    last_print.save(serial)  # first: without it on disk, the same print reported again after a stop would be new
     if plan['rows']:
         _save(serial, plan)
     else:

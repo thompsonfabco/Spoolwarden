@@ -366,7 +366,7 @@ def test_another_print_that_started_while_nobody_listened_is_settled(printer, sd
     assert sm.sent == ONCE * 2 and _found() == ["None"] * 4
 
 
-def test_a_note_of_the_last_print_that_could_not_be_written_is_written_later(printer, sm, monkeypatch):
+def test_nothing_is_sent_before_the_note_of_the_last_print_is_written(printer, sm, monkeypatch):
     real = last_print.operational_state.write
 
     def full(path, data):
@@ -376,8 +376,11 @@ def test_a_note_of_the_last_print_that_could_not_be_written_is_written_later(pri
     r = printer()
     monkeypatch.setattr(last_print.operational_state, "write", full)
     r.print_job(job=CLOUD)
+    assert sm.sent == [] and _found() == [usage.UNSAVED] * 2    # a stop now would make the print new again
     monkeypatch.setattr(last_print.operational_state, "write", real)
-    r.push({"mc_percent": 100})
+    r.tracker.recover()                           # the Hub's next try, without a report in between
+    r.settled()
+    assert sm.sent == ONCE
     r = _connect(r, printer, "restart", CLOUD)
     _end(r)
     assert sm.sent == ONCE and _found() == ["None", "None", "print_repeated"]
@@ -393,13 +396,35 @@ def test_a_damaged_note_of_the_last_print_asks_once_and_is_replaced(printer, sm,
     r = printer(CLOUD)
     _end(r)
     assert sm.sent == ONCE and _found() == ["None", "None", usage.UNCERTAIN, usage.UNCERTAIN]
-    assert json.loads(_last(tmp_path).read_text()) == {"job": "bracket_v3", "plate": "1", "task_id": "771234", "subtask_id": "991", "settled": True}
+    note = json.loads(_last(tmp_path).read_text())
+    assert usage.ENTRY_ID.fullmatch(note.pop("print_id"))
+    assert note == {"job": "bracket_v3", "plate": "1", "task_id": "771234", "subtask_id": "991", "settled": True}
     r.push({"gcode_state": "IDLE"})
     r.print_job(job=CLOUD)
     assert sm.sent == ONCE * 2
     r.close()
     printer(IDLE)
     assert [p.name for p in _last(tmp_path).parent.glob("last-print*")] == [last_print.FILE]
+
+
+@pytest.mark.parametrize("job", [NO_ID, CLOUD], ids=["no id", "id"])
+def test_a_print_the_hub_lost_before_its_amounts_were_stored_is_settled_when_it_is_reported_again(printer, sm, monkeypatch, job):
+    """The note says `settled`, but the Hub stopped before it knew the amounts: nothing was taken off, so this report counts."""
+    class Stop(BaseException):
+        pass
+
+    def stop(*args):
+        raise Stop
+    r = printer()
+    with monkeypatch.context() as cut:
+        cut.setattr(usage, "_settle_kept", stop)
+        r.print_job(job=job)
+    r = _connect(r, printer, "restart", job)
+    r.tracker.recover()                                         # the Hub does this at its start
+    r.settled()
+    assert _found() == ["settlement_interrupted"]
+    _end(r)
+    assert sm.sent == ONCE and _found() == ["None", "None", "settlement_interrupted"]
 
 
 def test_a_stop_before_the_plan_is_stored_leaves_the_print_to_be_settled(printer, sm, monkeypatch):
