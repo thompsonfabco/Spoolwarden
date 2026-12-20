@@ -36,8 +36,13 @@ _SECURITY_LOG.setLevel(logging.INFO)
 
 def _enterprise_enabled() -> bool:
     """Whether the Enterprise module is on. A settings file that cannot be read counts as on (fail closed): the
-    base install's rules would take the setup code alone where multi-user login refuses it."""
+    base install's rules would take the setup code alone where multi-user login refuses it. The database mode wins
+    over the settings: in ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED, and LEGACY_SPLIT with the settings
+    lost, this is on whatever the settings say."""
     try:
+        from spoolwarden import datastore_mode
+        if datastore_mode.enterprise_auth_forced():
+            return True
         return "enterprise" in modules.enabled(config.load())
     except Exception:  # noqa: BLE001
         log.warning("setup helper: the settings could not be read; treating Enterprise as on")
@@ -217,8 +222,7 @@ def _pg_setup_code_fallback_effective(toggles: dict | None = None) -> bool:
         admin_count = 1
     if admin_count == 0:
         return True
-    glass = policy.setup_code_fallback_break_glass()
-    return policy.SETUP_CODE_FALLBACK_AFTER_ADMIN if glass is None else glass
+    return policy.SETUP_CODE_FALLBACK_AFTER_ADMIN
 
 
 def _pg_get_user(user_id: str, tx=None):

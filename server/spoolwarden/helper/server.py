@@ -9,7 +9,7 @@ import socket
 import sys
 import time
 
-from spoolwarden import config, demo, hostlayout, logging_cfg
+from spoolwarden import config, datastore_mode, demo, hostlayout, logging_cfg
 from spoolwarden.core.plugins import bootstrap_core_providers
 
 from . import _jobs
@@ -154,6 +154,13 @@ def handle(req) -> dict:
 
 
 def _translate_store_error(exc: Exception) -> Refused | None:
+    from .. import datastore_mode
+    refused = datastore_mode.refusal_from(exc)     # a database mode refusal: 503 with its reason
+    if refused is not None:
+        log.warning("setup helper: datastore refusal: %s (%s)", refused.reason, refused.detail)
+        fields = datastore_mode.refusal_fields(refused)
+        return Refused(503, fields["message"], code=fields["code"], reason=fields["reason"], mode=fields["mode"],
+                       action=fields["action"])
     mod = sys.modules.get("spoolwarden.enterprise.store.errors")
     if mod is None:
         return None
@@ -210,7 +217,12 @@ def _handle(req) -> dict:
             if op not in NO_CODE_OPS:
                 _access(req, spec.access if spec is not None else None)
             elif op not in BASE_NO_CODE_OPS and not _is_enterprise_request():
-                raise Refused(409, "the Enterprise Feature is off")
+                # The Hub records the epoch even when the Enterprise module is disabled.
+                state = datastore_mode.read_mode() if op == "datastore_copy_epoch" else None
+                if state is not None and not state.ok:
+                    raise state.refusal()
+                if state is None or state.mode != datastore_mode.ENTERPRISE_PG:
+                    raise Refused(409, "the Enterprise Feature is off")
             if op in LOCKED_OPS:
                 with _jobs._job_lock():
                     reply = {"ok": True, "status": 200, **OPS[op](req)}

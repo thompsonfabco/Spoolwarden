@@ -71,7 +71,7 @@ class Manifest:
         return sorted(i.path for i in self.files if i.root == "etc/filament-kit")
 
     def host_files(self) -> list[str]:
-        """Every host-bound file under /etc/filament-kit in the archive that `--with-host-files` would write."""
+        """Every host-bound settings file in the archive that `--with-host-files` would write."""
         return sorted(self.host_etc_files)
 
     def summary(self) -> dict:
@@ -292,6 +292,25 @@ def _verify(path: Path, *, with_host_files: bool = False) -> Manifest:
             raise BackupError("the backup is larger than Spoolwarden restores")
         _verify_member_hashes(zf, m)
     return m
+
+
+def restore_database_xml(path: Path, m: Manifest) -> bytes | None:
+    """Only the verified host file selected for installation can change the destination. The dump sidecar
+    describes the source. Keep connection details out of the Manifest and its reports."""
+    for item in m.files:
+        if (item.root, item.path) != ("etc/filament-kit", "enterprise/database.xml"):
+            continue
+        if item.size > MAX_MANIFEST:
+            raise BackupError("the Enterprise database settings are too large to verify")
+        try:
+            with bio.open_zip(path) as zf, bio.member(zf, f"files/{item.root}/{item.path}") as src:
+                data = src.read(item.size + 1)
+        except DAMAGED:
+            raise BackupError("the Enterprise database settings could not be read") from None
+        if len(data) != item.size or hashlib.sha256(data).hexdigest() != item.sha256:
+            raise BackupError("the Enterprise database settings changed after verification")
+        return data
+    return None
 
 
 def refusal(m: Manifest) -> str | None:

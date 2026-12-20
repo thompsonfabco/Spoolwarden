@@ -1,0 +1,136 @@
+"""`spoolwarden datastore`: show and verify the database mode, and the boot check (root).
+
+No command here moves an installation to MIGRATING or ENTERPRISE_PG: `check-start` only writes what the root rules
+give (HOME, LEGACY_SPLIT, RECOVERY_REQUIRED) or restores the mode a dead migration left, and `clear` only removes a
+leftover record from an earlier installation. `revalidate` leaves RECOVERY_REQUIRED only for HOME or LEGACY_SPLIT,
+when the root rules give that again.
+"""
+from __future__ import annotations
+
+from .. import datastore_mode, demo, output
+from .common import _err_line
+from .registry import ArgSpec, CommandSpec
+
+
+def _require_root() -> bool:
+    from . import context
+    return context._require_root()
+
+
+def _handle_show(args, **_kw) -> int:
+    state = datastore_mode.read_mode()
+    print("\n".join(datastore_mode.show_lines(state)))
+    return 0 if state.ok else 1
+
+
+def _handle_verify(args, **_kw) -> int:
+    demo.stop()  # the record and the host's settings are never the demo's
+    if not _require_root():
+        return output.NEEDS_SUDO
+    ok, lines = datastore_mode.verify()
+    print("\n".join(lines))
+    return 0 if ok else 1
+
+
+def _handle_check_start(args, **_kw) -> int:
+    """The oneshot's command: always exits 0, so the boot is never blocked. With the demo on it
+    writes nothing: the demo does not change the installation's mode."""
+    if demo.is_on():
+        print("datastore check-start: the demo is on; the installation's mode was not checked or written", flush=True)
+        return 0
+    if not _require_root():
+        return 0
+    _status, line = datastore_mode.check_start()
+    print(f"datastore check-start: {line}", flush=True)
+    return 0
+
+
+def _refusal_error(exc: datastore_mode.DatastoreRefused, prefix: str = "") -> None:
+    """Keep local paths in the diagnostic detail out of the terminal and JSON error."""
+    fields = datastore_mode.refusal_fields(exc)
+    output.error(f"{prefix}{fields['message']} ({fields['reason']})", fields["action"])
+
+
+def establish_first(what: str) -> int:
+    """The shared root record function, run first by a root entry (install.sh, `update-migrate run`, the
+    restore entry): 0 when the record is in place; 1 after printing the refusal with its reason and action."""
+    try:
+        out = datastore_mode.establish()
+    except datastore_mode.DatastoreRefused as e:
+        _refusal_error(e, f"{what} was refused: ")
+        return 1
+    except datastore_mode.RecordWriteError as e:
+        _err_line(f"{what} was refused: the database mode record was not written: {e}")
+        return 1
+    if out.written:
+        print(f"Database mode: {out.message}", flush=True)
+    return 0
+
+
+def _handle_establish(args, **_kw) -> int:
+    """install.sh's first step after the program install: the record, before any guarded write."""
+    demo.stop()  # the record is the host's, never the demo's
+    if not _require_root():
+        return output.NEEDS_SUDO
+    return establish_first("the install")
+
+
+def _handle_revalidate(args, **_kw) -> int:
+    """Leave RECOVERY_REQUIRED once the facts allow it."""
+    demo.stop()  # the record is the host's, never the demo's
+    if not _require_root():
+        return output.NEEDS_SUDO
+    try:
+        out = datastore_mode.revalidate()
+    except datastore_mode.DatastoreRefused as e:
+        _refusal_error(e)
+        return 1
+    except datastore_mode.RecordWriteError as e:
+        _err_line(f"the record was not written: {e}")
+        return 1
+    print(f"Database mode: {out.message}")
+    return 0
+
+
+def _handle_clear(args, **_kw) -> int:
+    demo.stop()  # the record is the host's, never the demo's
+    if not _require_root():
+        return output.NEEDS_SUDO
+    state = datastore_mode.read_mode()
+    if not datastore_mode.is_leftover_record(state.record):    # the same test as the apply's refusal
+        _err_line(f"nothing to clear: the record says {state.mode}{' (' + state.reason + ')' if state.reason else ''}")
+        return 1
+    from . import context
+    stop = context._confirm(f"Remove the database mode record ({state.mode}, generation {state.record.generation}) "
+                            "left by an earlier installation?", "Removing the record", yes=args.yes)
+    if stop is not None:
+        return stop
+    try:
+        datastore_mode.clear_leftover()
+    except datastore_mode.DatastoreRefused as e:
+        _refusal_error(e)
+        return 1
+    except OSError as e:
+        _err_line(f"the record was not removed: {e}")
+        return 1
+    print("The record was removed; `sudo spoolwarden modules apply` writes a new one.")
+    return 0
+
+
+COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module registers
+    CommandSpec(path=("datastore",), help="the database mode: which store is the authority (root)"),
+    CommandSpec(path=("datastore", "show"), help="the database mode the record states", handler=_handle_show),
+    CommandSpec(path=("datastore", "verify"), help="check the record and whether the root rules agree with it",
+                requires_root=True, handler=_handle_verify),
+    CommandSpec(path=("datastore", "check-start"), help="the boot check: write a missing record, end a dead migration",
+                requires_root=True, handler=_handle_check_start),
+    CommandSpec(path=("datastore", "establish"),
+                help="write the database mode record when it is missing (install.sh runs it first)",
+                requires_root=True, handler=_handle_establish),
+    CommandSpec(path=("datastore", "revalidate"),
+                help="read the facts again and leave RECOVERY_REQUIRED when they give HOME or LEGACY_SPLIT",
+                requires_root=True, handler=_handle_revalidate),
+    CommandSpec(path=("datastore", "clear"), help="remove a record left by an earlier installation (asks)",
+                args=(ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"}),),
+                requires_root=True, handler=_handle_clear),
+)

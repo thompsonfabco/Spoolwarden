@@ -9,11 +9,11 @@ import re
 import secrets
 import stat
 import time
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Callable, NamedTuple
 
-from .. import backup_crypt, backup_io as bio, config, demo, events, modules, output, safe_fs
+from .. import backup_crypt, backup_io as bio, config, datastore_mode, demo, events, modules, output, safe_fs
 from ..core.hooks import get_providers
 from ..inventory_database import verify_snapshot
 from ..hub_ready import COMMAND as HUB_READY
@@ -70,7 +70,7 @@ from .policy import (
     NATIVE_MEMBER,
     write_password,
 )
-from .verifier import Item, Manifest, refusal, verify
+from .verifier import Item, Manifest, refusal, restore_database_xml, verify
 
 log = logging.getLogger(__name__)
 FAULT_POINT = "restore_after_swap"  # the one test-only fault point: fails the restore right after the folder swap
@@ -81,7 +81,16 @@ _copy_in = bio.copy_in
 _sha256 = bio.sha256_file
 
 
+def guard_native_stores(*, holder=None) -> None:
+    """The database mode allows the native store (I01) and its meta file (I02); DatastoreRefused otherwise. The restore
+    extension lane (W24, W42) passes the TransitionLock it holds as `holder` to restore under MIGRATING."""
+    datastore_mode.guard_store("I01", native_db(), holder=holder)
+    datastore_mode.guard_store("I02", meta_db(), holder=holder)
+
+
 def _put_spoolman_db(zf, db_target: Path, it: Item, *, native: bool = False) -> Path | None:
+    if native:
+        datastore_mode.guard_store("I01", db_target)  # again at the swap (the restore entry checked first)
     mode = 0o600 if native else it.mode & 0o664
     member = NATIVE_MEMBER if native else "spoolman/spoolman.db"
     if safe_fs.supported():
@@ -94,6 +103,7 @@ def _put_spoolman_db(zf, db_target: Path, it: Item, *, native: bool = False) -> 
 
 def _put_meta(zf, meta_target: Path, it: Item) -> Path | None:
     """The archive's meta file in place of this Hub's (None when there was none)."""
+    datastore_mode.guard_store("I02", meta_target)  # again at the swap
     if safe_fs.supported():
         return bio.put_spoolman_db(zf, meta_target, 0o600, new_suffix=NEW, old_suffix=OLD,
                                    token=secrets.token_hex(8), member=META_MEMBER)
@@ -152,6 +162,14 @@ def test_fault() -> str | None:
 def restore_steps() -> int:
     """How many steps `restore` tells `step` about on this machine."""
     return 6 if _has_data() else 5
+
+
+def _refusal_text(exc: datastore_mode.DatastoreRefused) -> str:
+    """Keep the operator's recovery action without exposing the guard's path detail."""
+    text = f"{datastore_mode.REASONS.get(exc.reason, exc.reason)} (reason {exc.reason}); {exc.action}"
+    if exc.reason in ("sealed_source", "cutover_row"):
+        text += ". To return to pre-cutover data, use the authorized reverse export"
+    return text
 
 
 def _last_event_id() -> int:
@@ -246,20 +264,12 @@ def _carry_master_key(m: Manifest, kept: bytes | None) -> None:
 
 
 def _enterprise_db_files() -> dict[str, bytes]:
-    try:
-        return bio.list_dir_files(config.paths().etc / ENTERPRISE_DB_DIR)
-    except OSError as e:
-        log.warning("restore: Enterprise database credentials could not be read (%s)", e)
-        return {}
+    return bio.read_dir_files(config.paths().etc / ENTERPRISE_DB_DIR)
 
 
-def _carry_enterprise_db(kept: dict[str, bytes]) -> None:
-    if not kept:
-        return
-    try:
-        bio.restore_dir_files(config.paths().etc / ENTERPRISE_DB_DIR, kept, dir_mode=0o700, file_mode=0o600)
-    except OSError as e:
-        log.error("restore: could not put the Enterprise database credentials back (%s)", e)
+def _carry_enterprise_db(kept: dict[str, bytes], etc: Path) -> None:
+    if kept:
+        bio.restore_dir_files(etc / ENTERPRISE_DB_DIR, kept, dir_mode=0o700, file_mode=0o600)
 
 
 class _HostFiles(NamedTuple):
@@ -467,6 +477,32 @@ def _finish_import(report, run, out) -> None:
     finish_archive_import(report, run, out)
 
 
+def _guard_import_report(m: Manifest) -> None:
+    if m.import_report is not None:
+        m.import_report.guard_destination()
+
+
+def _enterprise_refusal(work_zip: Path, m: Manifest, enterprise_on: bool) -> str:
+    try:
+        names = {i.root for i in m.items}
+        why = bio.enterprise_restore_unfinished(
+            enterprise_on, has_dump=m.enterprise_db is not None,
+            swapped_roots=tuple(path for name, path in roots() if name in names),
+            archive_database_xml=restore_database_xml(work_zip, m),
+        )
+        if not why and m.enterprise_db is not None and not enterprise_on:
+            # Provisioning during apply is too late for the pre-restore access checks.
+            return "set up Enterprise on this Hub before restoring a backup that contains an Enterprise database"
+        return why
+    except BackupError as e:
+        return str(e)
+    except datastore_mode.DatastoreRefused as e:
+        return _refusal_text(e)
+    except Exception as e:  # noqa: BLE001
+        log.warning("restore: Enterprise destination check failed (%s)", type(e).__name__)
+        return "the Enterprise database destination could not be verified; check the live database before restoring"
+
+
 def _prepare_and_verify_restore(
     zip_path: Path,
     dec_dir: Path,
@@ -521,10 +557,7 @@ def _prepare_and_verify_restore(
         m.import_report = report
     enterprise_on = "enterprise" in _modules_here()
     has_dump = m.enterprise_db is not None
-    why = refusal(m) or bio.enterprise_restore_unfinished(enterprise_on, has_dump=has_dump)
-    if not why and has_dump and not enterprise_on:
-        # An Enterprise database provisioned during apply is too late for the pre-restore access checks.
-        why = "set up Enterprise on this Hub before restoring a backup that contains an Enterprise database"
+    why = refusal(m) or _enterprise_refusal(work_zip, m, enterprise_on)
     if not why and m.native_inventory:
         image = dec_dir / "check-native.db"
         try:
@@ -606,16 +639,46 @@ def _confirm_restore_prompt(
     return True, other_host, base_kept
 
 
+def _restore_slots(here, manifest, locks):
+    # Admission is independent of which roots the archive contains.
+    spools = dict(HOST_SPOOLS)
+    names = set(spools) | {item.root for item in manifest.items}
+    if not names.issubset(here) or len({here[n] for n in names}) != len(names):
+        raise BackupError("ambiguous restore folders")
+    slots = {name: bio._RestoreSlot(here[name], OLD, NEW, spools.get(name)) for name in sorted(names)}
+    for slot in slots.values():
+        slot.pin(locks)
+    return slots
+
+
+def _verify_slots(slots):
+    for slot in slots.values():
+        slot.verify()
+
+
+def _recovery_locations(here):
+    return " ".join(str(path.with_name(path.name + OLD)) for path in here.values())
+
+
 def _swap_in_archive(
     work_zip: Path, m: Manifest, dec_dir: Path, here: dict[str, Path], folders: dict,
-    run: Callable[[list[str]], int], out, fault: str | None = None,
+    run: Callable[[list[str]], int], out, fault: str | None = None, *, slots,
 ) -> tuple[list[tuple[Path, Path | None]], Path, list[Path], Path | None] | None:
     swapped: list[tuple[Path, Path | None]] = []
     db_target, db_old = (native_db() if m.native_inventory else spoolman_db()), None
     meta_target, meta_old = meta_db(), None
     ent_dump: Path | None = None
     db_replaced = meta_replaced = False
+    started = []
     try:
+        _guard_import_report(m)    # the backup and service stop may have taken some time
+        guard_native_stores()
+        why = _enterprise_refusal(work_zip, m, "enterprise" in _modules_here())
+        if why:
+            raise BackupError(why)
+        # Both event operations belong inside the rollback boundary. A refusal must leave the old
+        # Hub's keys and sessions in place and restart it, even when the folders have been swapped.
+        last_event = _last_event_id()
         with bio.open_zip(work_zip) as zf:
             if m.enterprise_db is not None:
                 ent_dump = dec_dir / "spoolwarden.dump"
@@ -624,17 +687,19 @@ def _swap_in_archive(
                     bio.write_file(dec_dir / "spoolwarden.dump.manifest.xml", m.enterprise_db_xml, 0o600)
             for name in sorted({i.root for i in m.items}):
                 target = here[name]
-                new = target.with_name(target.name + NEW)
-                bio.rmtree(new)
+                _verify_slots(slots)
+                slot = slots[name]
+                slot.prepare()
+                started.append(slot)
+                new = slot.new
                 _extract(zf, [i for i in m.items if i.root == name], new, folders.get(name))
-                old = target.with_name(target.name + OLD)
-                bio.rmtree(old)
-                if bio.exists(target):
-                    bio.replace_folder(target, old)
-                    swapped.append((target, old))
-                else:
-                    swapped.append((target, None))
-                bio.replace_folder(new, target)
+                if name == "etc/filament-kit":
+                    # Carry only live credentials. A read or write failure must still roll back the swap.
+                    _carry_enterprise_db(_enterprise_db_files(), new)
+                guard_native_stores()    # extraction can outlast a change of mode
+                _verify_slots(slots)
+                slot.publish()
+                swapped.append((target, slot.old if slot.previous else None))
             if fault == FAULT_POINT:
                 raise BackupError(f"injected test fault: {FAULT_POINT}")
             try:
@@ -656,21 +721,27 @@ def _swap_in_archive(
                 elif selected_native:
                     # a native archive without a meta file (a 0.7.x Hub): this Hub's meta no longer belongs to the
                     # restored store, so it is set aside and the next start makes a fresh one
-                    meta_old = meta_target.with_name(meta_target.name + OLD)
-                    bio.unlink(meta_old)
+                    datastore_mode.guard_store("I02", meta_target)
+                    previous = meta_target.with_name(meta_target.name + OLD)
+                    bio.unlink(previous)
                     if bio.lstat(meta_target) is not None:
-                        bio.replace(meta_target, meta_old)
-                    else:
-                        meta_old = None
+                        bio.replace(meta_target, previous)
+                        meta_old = previous
                 try:
                     bio.rotate_restored_inventory()
                 except ValueError as exc:
                     raise BackupError("could not rotate the restored inventory generation") from exc
-    except (BackupError, *bio.RESTORE_ERRORS) as e:
-        for target, old in reversed(swapped):
-            bio.rmtree(target)
-            if old is not None:
-                bio.replace_folder(old, target)
+        _carry_event_ids(last_event)
+    except (BackupError, datastore_mode.DatastoreRefused, *bio.RESTORE_ERRORS) as e:     # a refusal at the swap rolls back too
+        try:
+            for slot in reversed(started):
+                slot.rollback()
+            _verify_slots(slots)
+        except OSError:
+            out("error: restore rollback is incomplete. Preserve both generations for recovery. "
+                "Check the live folders and the .fk-restore-new and .retiring siblings of these locations: "
+                + _recovery_locations(here))
+            return None
         if db_old is not None:
             bio.replace(db_old, db_target)
         elif db_replaced:
@@ -680,6 +751,8 @@ def _swap_in_archive(
         elif meta_replaced:
             bio.unlink(meta_target)
         why = f"{type(e).__name__}: {e.strerror if isinstance(e, OSError) else e}"
+        if isinstance(e, datastore_mode.DatastoreRefused):
+            why = _refusal_text(e)
         if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:
             out(f"error: the restore stopped ({why}); what was here is back in place and running again.")
         else:
@@ -730,7 +803,7 @@ def _finish_enterprise_and_services(
         try:
             bio.enterprise_restore(ent_dump)
         except Exception as e:  # noqa: BLE001
-            out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). " + bio.enterprise_restore_next_step())
+            out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). " + bio.enterprise_restore_next_step(e))
             return False
         _audit_restore(audit_before)
         if not _no_systemd() and hub_start_units:
@@ -779,34 +852,61 @@ def restore(
     if demo.is_on():
         out(f"Error: {demo.NOT_IN_DEMO}")
         return 1
+    try:  # the native store and its meta file, before anything is read, kept or swapped
+        guard_native_stores()
+    except datastore_mode.DatastoreRefused as e:
+        out(f"error: {_refusal_text(e)}. Nothing was changed.")
+        return 1
     run = run or default_run
     step = step or (lambda _text: None)
     zip_path = Path(zip_path)
     step("Checking the backup")
     job_password = _take_job_password(zip_path)
-    with bio.scratch_dir(_scratch_parent(), ".restore-dec-") as dec_dir:
-        prep = _prepare_and_verify_restore(
-            zip_path, dec_dir, password=password, password_file=password_file,
-            yes=yes, ask=ask, job_password=job_password, with_host_files=with_host_files, out=out,
-        )
-        if prep is None:
-            return 1
-        work_zip, m, opened_with = prep
-        if m.import_report is not None and not import_ok:
-            out("error: this is a backup of a Hub that used Spoolman. Run the restore again with --import to import "
-                "it. Nothing was changed.")
+    with ExitStack() as locks, bio.scratch_dir(_scratch_parent(), ".restore-dec-") as dec_dir:
+        try:
+            prep = _prepare_and_verify_restore(
+                zip_path, dec_dir, password=password, password_file=password_file,
+                yes=yes, ask=ask, job_password=job_password, with_host_files=with_host_files, out=out,
+            )
+            if prep is None:
+                return 1
+            work_zip, m, opened_with = prep
+            if m.import_report is not None and not import_ok:
+                out("error: this is a backup of a Hub that used Spoolman. Run the restore again with --import to import "
+                    "it. Nothing was changed.")
+                return 1
+            _guard_import_report(m)
+        except datastore_mode.DatastoreRefused as e:
+            out(f"error: {_refusal_text(e)}. Nothing was changed.")
             return 1
         ok, other_host, base_kept = _confirm_restore_prompt(
             m, opened_with, with_host_files=with_host_files, yes=yes, ask=ask, out=out,
         )
         if not ok:
             return output.CANCELLED
+        try:
+            # Pre-backup can start a service drain. Keep both spools stable until the restore unwinds.
+            locks.enter_context(bio.audit_restore_guard())
+        except OSError as exc:
+            out(f"error: cannot exclude an audit drain during restore ({type(exc).__name__}). Retry when idle.")
+            return 1
+        here = dict(roots())
+        try:
+            slots = _restore_slots(here, m, locks)
+        except (BackupError, OSError):
+            out("error: unresolved or unverified restore folders. Keep the current data and earlier folders "
+                "for recovery. Check these locations and their staging and retirement siblings: "
+                + _recovery_locations(here))
+            return 1
         if _has_data():
             step("Keeping what is here now as a backup")
             try:
                 kept_pw = opened_with if "enterprise" in _modules_here() and not password_set() else None
                 kept = create(prefix=PRE_RESTORE, actor=actor, password=kept_pw)
                 out(f"What was here is kept in {kept}.")
+            except datastore_mode.DatastoreRefused as e:
+                out(f"error: {_refusal_text(e)}. Nothing was changed.")
+                return 1
             except (OSError, bio.SqliteError, BackupError) as e:
                 out(f"error: could not keep a backup of what is here first ({type(e).__name__}). Nothing was changed.")
                 return 1
@@ -839,7 +939,6 @@ def restore(
         kept_master_key = _master_key_bytes()
         kept_key_mode = _key_mode_bytes()
         kept_root_mfa = _root_mfa_bytes()
-        kept_enterprise_db = _enterprise_db_files()
         try:
             kept_host = _host_files_bytes(_base_host_files_kept(m.modules))
         except OSError as e:
@@ -848,18 +947,21 @@ def restore(
             else:
                 out(f"error: this Hub's own files could not be read ({type(e).__name__}); nothing was changed. Start Spoolwarden again with: sudo spoolwarden features apply")
             return 1
-        last_event = _last_event_id()
-        here = dict(roots())
         folders = {}
         for name, target in here.items():
             try:
                 folders[name] = bio.folder_owner_mode(target)
             except OSError:
                 folders[name] = None
-        swapped_res = _swap_in_archive(work_zip, m, dec_dir, here, folders, run, out, fault)
+        swapped_res = _swap_in_archive(work_zip, m, dec_dir, here, folders, run, out, fault, slots=slots)
         if swapped_res is None:
             return 1
         swapped, db_target, db_olds, ent_dump = swapped_res
+        try:
+            _verify_slots(slots)
+        except OSError:
+            out('error: restore folders changed. Keep both generations for recovery: ' + _recovery_locations(here))
+            return 1
         if reset_admission:
             from ..plugins.print_management import admission_anchor
             try:
@@ -867,11 +969,9 @@ def restore(
             except OSError as exc:
                 out(f"Could not establish the restored admission fence ({type(exc).__name__}). Services remain stopped.")
                 return 1
-        _carry_event_ids(last_event)
         _carry_master_key(m, kept_master_key)
         _carry_key_mode(kept_key_mode)
         _carry_root_mfa(kept_root_mfa)
-        _carry_enterprise_db(kept_enterprise_db)
         host_carried = _carry_host_files(m, kept_host)
         _revoke_sessions()
         if ent_dump is None:
@@ -920,9 +1020,17 @@ def restore(
         if not host_carried:
             out("error: the data is back, but some of this Hub's own files or audit spools could not be put back" + "".join(f"\n  the earlier {t} is in {o}" for t, o in swapped if o is not None))
             return 1
-        for _target, old in swapped:
-            if old is not None:
-                bio.rmtree(old)
+        try:
+            # Prove both carries before retiring either predecessor. Repeat
+            # the check at each removal while the exclusive guard is held.
+            for name, slot in slots.items():
+                slot.accounted(kept_host.spools.get((name, slot.spool), {}))
+            for name, slot in slots.items():
+                slot.finish(kept_host.spools.get((name, slot.spool), {}))
+        except OSError:
+            out("error: restore cleanup is incomplete. Preserve the earlier folders and any .retiring "
+                "siblings for recovery: " + _recovery_locations(here))
+            return 1
         for db_old in db_olds:
             bio.unlink(db_old)
         if m.import_report is not None:
@@ -934,7 +1042,12 @@ def restore(
             "modules": list(m.modules),
             "actor": actor,
         })
-        _emit_event("hub.restored", actor, {"backup": zip_path.name, "made_at": m.created})
+        try:
+            _emit_event("hub.restored", actor, {"backup": zip_path.name, "made_at": m.created})
+        except datastore_mode.DatastoreRefused as e:
+            warning = f"The hub.restored event could not be recorded. {_refusal_text(e)}"
+            log.warning("restore: %s", warning)
+            out(f"warning: {warning}")
         step("Checking that everything answers")
         # the restarted units need a moment: wait (bounded) for the Hub's services, API and inventory, the rows a
         # restore brings back; the whole status is shown, but a row about anything else does not fail the restore

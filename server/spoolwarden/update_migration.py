@@ -15,7 +15,7 @@ import subprocess
 from contextlib import ExitStack
 from dataclasses import dataclass
 
-from . import config, modules, steps, work_admission
+from . import config, datastore_mode, modules, steps, work_admission
 
 REPAIR_LINE = "sudo spoolwarden modules apply"  # finishes a switch the settings already name (NI-4 holds the same text)
 FROM_VERSION = "0.7.7"  # the only version the update to 0.8.0 starts from, recorded as the updater's `migrated_from`
@@ -208,7 +208,7 @@ def run(flags: Flags, *, out=print) -> None:
         step = steps.Steps(STEP_COUNT).next
         answers = im.Answers(import_anyway=flags.import_anyway, trust_cert=flags.trust_cert,
                              repoint_printers=flags.repoint_printers)
-        with leases():
+        with im.capture_transition(), leases(), ExitStack() as cleanup:
             # Refuse before staging or retiring the rollback target of the unchanged inventory.
             im._require_no_slot_rename()
             step("Removing what an earlier run left behind")
@@ -216,6 +216,8 @@ def run(flags: Flags, *, out=print) -> None:
                 out(note)
             source = pick_source(raw)
             step("Reading the inventory")
+            if source.kind == "managed":
+                cleanup.callback(im.release_freeze)  # also release on failed staging, before either lease is dropped
             snapshot = im.capture(source, answers)
             step("Building and checking the new inventory")
             staged = im.stage(snapshot)
@@ -232,6 +234,8 @@ def run(flags: Flags, *, out=print) -> None:
                 pass  # `finish` writes it again; nothing here may fail a committed switch
         if flags.repoint_printers:
             repoint_printers(policy, out=out)
+    except datastore_mode.DatastoreRefused as exc:
+        raise UpdateMigrationError(im.refusal_text(exc)) from exc
     except UpdateMigrationError:
         raise
     except _errors() as exc:
@@ -298,9 +302,12 @@ def recover(*, out=print) -> None:
     cfg = config.load()
     if not names_spoolman(config.load_raw()):
         return
+    im = _migration()
     try:
         with leases(prepare=False):
-            for note in _migration().cleanup_at_start(cfg):
+            for note in im.cleanup_at_start(cfg):
                 out(note)
+    except datastore_mode.DatastoreRefused as exc:
+        raise UpdateMigrationError(im.refusal_text(exc)) from exc
     except _errors() as exc:
         raise UpdateMigrationError(str(exc) or type(exc).__name__) from exc

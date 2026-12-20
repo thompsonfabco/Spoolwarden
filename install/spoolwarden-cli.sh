@@ -142,9 +142,10 @@ if [ "${1:-}" = locations ]; then
         add | edit | move | remove | default-overflow | sealed) run_as_root "$@" ;;
     esac
 fi
-# `update-migrate` (run by install.sh) and `klipper-compat` (the console's pending request) are root's.
+# `update-migrate` (run by install.sh), `klipper-compat` (the console's pending request) and `datastore` (the database
+# mode record, which only root writes and checks) are root's.
 case "${1:-}" in
-    update-migrate | klipper-compat) run_as_root "$@" ;;
+    update-migrate | klipper-compat | datastore) run_as_root "$@" ;;
 esac
 # `inventory import` and `old-data remove` write the root-owned request and the old data's archive, and `api-clients
 # add`, `remove` and `role` write the root-owned client list; the other `inventory` commands read as the user below.

@@ -37,7 +37,8 @@ trap 'rm -f -- "$tmp" "$tmp.enc"; rm -rf -- "$work"' EXIT
 # half-written builds, the backup password, the session seals, the reader's Wi-Fi answers and the enterprise master
 # key, which is in no backup: `enterprise key-export` moves it, I14); ACLs and extended attributes kept as GNU
 # tar's --acls --xattrs keep them (the web unit's grants, spoolwarden/web_access.py).
-"$PYTHON" -I -m spoolwarden.backup nightly-tar "$tmp" "$work"
+# Epoch warnings apply only to Enterprise dumps, which always require encryption.
+"$PYTHON" -I -m spoolwarden.backup nightly-tar "$tmp" "$work" "$base.enc"
 
 rc=0
 "$PYTHON" -I -m spoolwarden.backup encrypt "$tmp" "$tmp.enc" || rc=$?

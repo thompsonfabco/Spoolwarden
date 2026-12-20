@@ -3,6 +3,9 @@ Description=Spoolwarden background job %i, started from the Hub page
 # One instance per job in helper.JOBS (apply, update, rollback, check). Its own unit, so a job goes on while it
 # restarts the kit server (and the page with it). It is no module's unit: an update stops the modules' units, never
 # this one. The output goes to /run/filament-kit-setup/job.log (root:filament-kit 640), which the page shows.
+# The database mode check runs first: it writes a missing mode record before this starts.
+Wants=spoolwarden-datastore-check.service
+After=spoolwarden-datastore-check.service
 
 [Service]
 Type=oneshot
@@ -19,7 +22,7 @@ ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.helper job-run %i
 # one is skipped). The state folders are protected by root working through descriptors there (F-062).
 # The home folders are read-only (pip's cache in /root is skipped, not needed). No ProtectKernelTunables/
 # ProtectKernelModules (/sys, /usr/lib/modules) and no RestrictSUIDSGID (packages hold setuid files); no PrivateTmp is
-# needed any more for the settings' save lock (it is in /etc/filament-kit: F-102), but apt and pip keep the host /tmp.
+# needed any more for the save lock in the settings directory, but apt and pip keep the host /tmp.
 ReadOnlyPaths=-/boot -/efi
 ProtectHome=read-only
 NoNewPrivileges=yes

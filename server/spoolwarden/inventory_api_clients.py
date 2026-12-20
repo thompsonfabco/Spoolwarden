@@ -22,6 +22,8 @@ from pathlib import Path
 import tempfile
 import xml.etree.ElementTree as ET
 
+from . import datastore_mode
+
 FILE_NAME = "inventory-api-clients.xml"    # the file's name in the Hub's settings folder
 ROLES = ("read", "read-write")             # what a client may do; the first is the default for a new entry (N3)
 READ, READ_WRITE = ROLES                   # the two roles by name
@@ -200,9 +202,7 @@ def dump(clients: ClientList) -> bytes:
     return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
 
 
-def load(file: Path | None = None) -> ClientList:
-    """The list in the file; EMPTY when there is no file. Raises ClientsError for a broken file, OSError when it
-    cannot be read."""
+def _load_raw(file: Path | None = None) -> ClientList:
     file = path() if file is None else file
     try:
         with file.open("rb") as f:
@@ -212,11 +212,38 @@ def load(file: Path | None = None) -> ClientList:
     return parse(raw)
 
 
+def load(file: Path | None = None) -> ClientList:
+    """The list in the file; EMPTY when there is no file. Raises ClientsError for a broken file, OSError when it
+    cannot be read."""
+    file = path() if file is None else file
+    datastore_mode.guard_store("I06", file, backend="file")
+    return _load_raw(file)
+
+
 UNREADABLE = "The client list could not be read"   # said by the console op and the apps' route when `load` fails
+BOOTSTRAP_READS = (
+    ("spoolwarden.apply.plan._api_clients", "pre-record install planning before datastore_record is written"),
+)   # bootstrap-only readers allowed when the mode record does not yet exist and the store is unsealed
+
+
+def read_for_install() -> ClientList:
+    """Only apply.plan._api_clients may plan a fresh installation before the first mode record exists."""
+    file = path()
+    try:
+        datastore_mode.record_path().lstat()
+    except FileNotFoundError:
+        if not datastore_mode.is_sealed(file):
+            try:
+                return _load_raw(file)
+            except (OSError, ClientsError):
+                return EMPTY
+    except OSError:
+        pass    # let the guard report an unreadable record
+    return read(file)
 
 
 def read(file: Path | None = None) -> ClientList:
-    """The listener's reader: like `load`, but a file that cannot be read or is broken admits nobody. Never raises."""
+    """Unreadable client lists admit nobody. Mode and seal refusals propagate to the listener."""
     try:
         return load(file)
     except (OSError, ClientsError):
@@ -226,6 +253,7 @@ def read(file: Path | None = None) -> ClientList:
 def save(clients: ClientList, file: Path | None = None) -> None:
     """Write the file atomically, mode 0644 (run as root, so it is root-owned); an empty list removes it."""
     file = path() if file is None else file
+    datastore_mode.guard_store("I06", file, backend="file")
     if not clients.clients:
         try:
             file.unlink()
@@ -284,7 +312,9 @@ def change(op: str, address: str, *, name: str = "", role: str | None = None, fi
     may not write the listener's unit files, so it starts the apply job, which brings the listener in line as root."""
     from . import config, moonraker_takeover as takeover
 
-    before = load(file)
+    file = path() if file is None else file
+    datastore_mode.guard_store("I06", file, backend="file")
+    before = _load_raw(file)
     cfg = config.load()
     if op == "add":
         if role is not None:

@@ -50,7 +50,7 @@ try:
 except ImportError:  # Windows dev PCs: tests only
     fcntl = None
 
-from . import __version__, config, demo, envnames, event_sink, modules, output, release, steps
+from . import __version__, config, demo, envnames, event_sink, hostlayout, modules, output, release, steps
 from .profiles import statexml
 from . import update_preflight
 from .release import ReleaseError
@@ -209,8 +209,39 @@ def _systemctl(run, verb: str, units: list[str]) -> None:
         run(["systemctl", verb, *units])
 
 
+class _InstallerCommand(list[str]):
+    """A forwarding runner can pass this exact list to default_run once."""
+
+    def __init__(self, script: Path, lock):
+        self.argv = ("bash", str(script))
+        super().__init__(self.argv)
+        # A shallow copy must neither receive nor consume the original's handoff.
+        self._pending = {id(self): lock}
+
+    def take_lock(self):
+        return self._pending.pop(id(self), None)
+
+
 def default_run(cmd: list[str]) -> int:
+    """Run `cmd`. While _install runs install.sh (a named root child) it gets the transition lock's
+    descriptor and its variable; every other command gets neither (subprocess closes the descriptor)."""
+    if isinstance(cmd, _InstallerCommand):
+        lock = cmd.take_lock()
+        if lock is not None:
+            if tuple(cmd) != cmd.argv:
+                raise OSError("installer command changed before handoff")
+            env, fds = lock.child_args()
+            return subprocess.run(cmd.argv, stdin=subprocess.DEVNULL, check=False, env=env, pass_fds=fds).returncode
     return subprocess.run(cmd, stdin=subprocess.DEVNULL, check=False).returncode
+
+
+def _take_transition_lock():
+    """The updater holds the transition lock while it installs: taken without waiting, refused while a
+    database migration has the installation (DatastoreRefused). None on the Windows Hub (no transitions there)."""
+    from . import datastore_mode
+    if datastore_mode.windows():
+        return None
+    return datastore_mode.apply_transition_lock()
 
 
 @contextmanager
@@ -265,6 +296,13 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int]) -> bool:
     ok = False
     services, timers = _units(cfg)
     stopped: tuple[list[str], list[str]] = ([], [])
+    from . import datastore_mode
+    try:
+        lock = _take_transition_lock()
+    except (datastore_mode.DatastoreRefused, datastore_mode.RecordWriteError) as e:
+        print(f"error: Spoolwarden {version} was not installed: {e}", file=sys.stderr)
+        shutil.rmtree(work, ignore_errors=True)
+        return False
     try:
         with _sigterm_exits():
             root = release.extract(tarball, version, work)
@@ -272,11 +310,14 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int]) -> bool:
             stopped = (services, timers)
             _systemctl(run, "stop", timers)
             _systemctl(run, "stop", services)
+            cmd = _InstallerCommand(root / "install.sh", lock)
             try:
-                rc = run(["bash", str(root / "install.sh")])
+                rc = run(cmd)
             except OSError as e:
                 print(f"error: cannot run install.sh of {version}: {e}", file=sys.stderr)
                 rc = -1
+            finally:
+                cmd.take_lock()  # Expire an unused handoff even if the runner retained the list.
             ok = rc == 0
             if not ok:
                 print(f"error: install.sh of {version} failed (exit {rc})", file=sys.stderr)
@@ -285,6 +326,8 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int]) -> bool:
         if not ok and (stopped[0] or stopped[1]):
             print("starting the kit's services again", file=sys.stderr)
             _start_again(run, *stopped)
+        if lock is not None:
+            lock.release()
         shutil.rmtree(work, ignore_errors=True)
 
 
@@ -307,7 +350,8 @@ def _remove_units_left_behind(before: set[str], version: str, run: Callable[[lis
     if envnames.env_for_old("FK_NO_SYSTEMD") == "1" or not after:     # no list: nothing says what `version` ships
         return
     removed = []
-    for unit in sorted(u for u in before - after if u.startswith("filament-kit")):
+    for unit in sorted(u for u in before - after
+                       if u.startswith("filament-kit") or u == hostlayout.DATASTORE_CHECK_UNIT):
         try:
             run(["systemctl", "disable", unit] if unit.endswith("@.service")
                 else ["systemctl", "disable", "--now", unit])
@@ -500,6 +544,14 @@ def job_refusal(name: str, *, verified: str | None = None) -> str | None:
     """Why the setup console's job `name` (update, rollback) would be refused now, or None; the job checks again, and
     the commands' own guards are the ones that hold. `verified`: the rollback target, already checked by `_kept` (the
     root helper has no use for the signature code, and the job checks it anyway)."""
+    from . import datastore_mode
+    try:
+        return _job_refusal(name, verified)
+    except datastore_mode.DatastoreRefused as exc:
+        return update_preflight.refusal_text(exc)
+
+
+def _job_refusal(name: str, verified: str | None) -> str | None:
     problem = idle_problem()
     if problem:
         return problem

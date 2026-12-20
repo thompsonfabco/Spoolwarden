@@ -23,6 +23,7 @@ from .. import (
     address_cli,
     alerts_cli,
     config,
+    datastore_mode,
     demo,
     event_sink,
     history_cli,
@@ -43,6 +44,7 @@ from . import (
     cmd_certs,
     cmd_config,
     cmd_core,
+    cmd_datastore,
     cmd_devices,
     cmd_enterprise,
     cmd_intake,
@@ -271,6 +273,7 @@ def _all_specs() -> tuple[CommandSpec, ...]:
         *cmd_inventory.COMMANDS,
         *cmd_inventory_api_clients.COMMANDS,
         *cmd_update_migrate.COMMANDS,
+        *cmd_datastore.COMMANDS,
         CommandSpec(
             path=("help",),
             help="help for a command; help aliases lists the old spellings; help --markdown the command table",
@@ -452,6 +455,15 @@ def _main(argv: list[str] | None = None, *, client_factory=None, manager_factory
         event_sink.set_sink(before)
 
 
+def _datastore_error(exc: datastore_mode.DatastoreRefused) -> int:
+    """Keep the recovery action in both CLI formats without exposing local paths."""
+    fields = datastore_mode.refusal_fields(exc)
+    message = f"{fields['message']} ({exc.reason})"
+    output.error(message, exc.action)
+    output.emit({"ok": False, "error": message, "fix": exc.action, **fields})
+    return output.FAILED
+
+
 def main(argv: list[str] | None = None, *, client_factory=None, manager_factory=None, sm_factory=None) -> int:
     """Spoolwarden CLI entry point."""
     import sys
@@ -470,6 +482,8 @@ def main(argv: list[str] | None = None, *, client_factory=None, manager_factory=
             return output.USAGE
         try:
             return _main(args, client_factory=client_factory, manager_factory=manager_factory, sm_factory=sm_factory)
+        except datastore_mode.DatastoreRefused as exc:
+            return _datastore_error(exc)
         except PermissionError as e:
             where = f"{e.filename}: " if e.filename else ""
             output.error(f"{where}permission denied.", "run it with sudo:", cmd=context._sudo_command("sudo spoolwarden"))

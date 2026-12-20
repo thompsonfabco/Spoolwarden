@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Remove Spoolwarden, its inventory and its station (and a Spoolman the kit installed before 0.8). Run as root: sudo ./uninstall.sh
-# Keeps settings (/etc/filament-kit), data (/var/lib/filament-kit, /var/lib/spoolman),
-# any local Enterprise PostgreSQL cluster (`spoolwarden`) and backups (/var/backups/filament-kit) unless --purge.
+# Unless --purge is set, keep settings, inventory data, the local Enterprise PostgreSQL cluster and backups.
 set -euo pipefail
 
 # ---- Configuration ----
@@ -14,6 +13,7 @@ CREDSTORE_DIR=${CREDSTORE_DIR:-/etc/credstore.encrypted}
 RUN_DB_DIR=${RUN_DB_DIR:-/run/spoolwarden-db}
 PG_ETC=${PG_ETC:-/etc/postgresql}
 PG_COMMON_DIR=${PG_COMMON_DIR:-/etc/postgresql-common}
+PG_VAR=${PG_VAR:-/var/lib/postgresql}                   # the clusters' data folders
 SPOOLMAN_OPT=${SPOOLMAN_OPT:-/opt/spoolman}
 SPOOLMAN_UNIT=${SPOOLMAN_UNIT:-$SYSTEMD_DIR/spoolman.service}
 DPKG_LOCK_TIMEOUT=300
@@ -58,7 +58,7 @@ if [ -x "$FK_VENV/bin/filament-kit" ]; then
 fi
 if [ -z "$UNITS" ]; then
     UNITS="filament-kit-setup.socket filament-kit-setup@.service filament-kit-setup-job@.service filament-kit-setup-apply.service filament-kit-web.service filament-kit-station.service filament-kit-station-pair.path filament-kit-station-pair.service filament-kit-station-ota.path filament-kit-station-ota.service filament-kit-build.path filament-kit-build.service filament-kit-library.timer filament-kit-library.service filament-kit-backup.timer filament-kit-backup.service filament-kit-update.timer filament-kit-update.service filament-kit-egress.timer filament-kit-egress.service filament-kit-db-maint.timer filament-kit-db-maint.service filament-kit-ldap-sync.timer filament-kit-ldap-sync.service filament-kit.service spoolman.service"
-    UNITS="$UNITS filament-kit-moonraker-inventory.service filament-kit-inventory.service"
+    UNITS="$UNITS filament-kit-moonraker-inventory.service filament-kit-inventory.service spoolwarden-datastore-check.service"
 fi
 for u in $UNITS; do
     if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then
@@ -118,6 +118,9 @@ PYEOF
     fi
 fi
 PG_MAJORS=""
+LEFT_PG=""                                              # Spoolwarden's clusters a purge could not remove, as MAJOR/NAME
+LEFT_PKGS=""                                            # recorded PostgreSQL packages that apt-get could not remove
+UNSEEN=""                                               # what a purge did not see go, as sentences; without one it may say "all data"
 for d in "${PG_ETC:-/etc/postgresql}"/*/spoolwarden; do
     [ -d "$d" ] || continue
     ver=$(basename "$(dirname "$d")")
@@ -242,38 +245,411 @@ fi
 
 if [ "$PURGE" -eq 1 ]; then
     rm -rf /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web /var/lib/filament-kit-station /var/backups/filament-kit
+    rm -rf "${AUTHORITY_DIR:-/etc/spoolwarden-authority}"   # the database mode record and its locks
     # BEGIN enterprise-db purge
     # Local Enterprise PostgreSQL cluster: drop ONLY clusters with the .fk-installed marker and remove ONLY the
     # packages recorded in that marker as installed by Spoolwarden (design §15.3).
+    # Order: the data, then the packages, then Spoolwarden's own two files. The marker is the only record of all of it, so
+    # it goes last: a purge that fails or is cut off anywhere can be run again and finishes.
+    # Dropping a cluster leaves the two files behind: PostgreSQL's command removes only the files it knows and empty folders.
+    # The folders belong to postgres, who may put a link in the place of any name there. So each folder is entered, then
+    # checked to be the expected one, and only plain names in it are removed: nothing leads outside, nothing is recursive.
+    pg_enter() { cd -P -- "$1" 2>/dev/null && [ "$(env pwd -P)" = "$1" ]; }     # env: the kernel's answer, not the shell's
+    pg_remove_own() { if [ -f "$1" ] && [ ! -L "$1" ]; then rm -f -- "$1"; fi; }
+    pg_etc_real() {
+        local etc=${PG_ETC:-/etc/postgresql}
+        echo "$(cd -P -- "$(dirname -- "$etc")" && env pwd -P)/$(basename -- "$etc")"
+    }
+    pg_own_files() (        # pg_own_files MAJOR, after that version's spoolwarden cluster and the packages are gone
+        trap '' HUP INT TERM            # no hang-up between the marker and its folder: the folder alone says nothing
+        etc=$(pg_etc_real)
+        conf="$etc/$1/spoolwarden"
+        if pg_enter "$conf/conf.d"; then pg_remove_own 50-spoolwarden.conf; fi
+        if pg_enter "$conf"; then
+            rmdir conf.d 2>/dev/null
+            pg_remove_own "$PG_MARKER.new"
+            pg_remove_own "$PG_MARKER"
+        fi
+        if pg_enter "$etc/$1"; then rmdir spoolwarden 2>/dev/null; fi
+        if pg_enter "$etc"; then rmdir -- "$1" 2>/dev/null; fi
+        if pg_enter "$conf"; then
+            echo "Left $conf: it holds files that are not Spoolwarden's:"
+            find . -mindepth 1 \( ! -type d -o -empty \) -print0 | while IFS= read -r -d '' f; do printf '  %q\n' "${f#./}"; done
+        elif [ -e "$conf" ] || [ -L "$conf" ]; then
+            echo "Left $conf: it is reached through a link."
+        fi
+    )
+    pg_left() {             # pg_left MAJOR REASON
+        LEFT_PG="$LEFT_PG $1/spoolwarden"
+        echo "Left PostgreSQL cluster $1/spoolwarden: $2"
+    }
+    pg_marker_value() { sed -n "s/^$2=//p" "${PG_ETC:-/etc/postgresql}/$1/spoolwarden/$PG_MARKER" | head -n 1; }
+    # pg_note MAJOR KEYS LINES: puts LINES into the marker, where lines with KEYS (a pattern) go. The first purge notes, before the
+    # drop, where it saw the data and what tells that folder from others; no later purge changes that. The keys:
+    #   data_folder, data_mount   the data folder and the mount it is on
+    #   data_id                   its marks (pg_marks); empty when they could not be had
+    #   data_system, data_changed the cluster's own identifier, and when the folder was last changed
+    #   data_gone                 a purge has itself deleted that data; a folder that is only not there is not noted
+    #   inside_mount              a mount inside the data folder, with files of its own
+    #   settings_gone             the cluster was dropped: settings that are there again belong to a new one, seen for the first time
+    # Only the marker's own lines are copied: postgres could put a link to a secret file in its place.
+    pg_note() (
+        if ! pg_enter "$(pg_etc_real)/$1/spoolwarden" || [ -L "$PG_MARKER" ]; then exit 1; fi
+        rm -f -- "$PG_MARKER.new" && umask 022 && set -C || exit 1      # -C: a new file, never one behind a link
+        { grep -E '^(cluster|major|installed_packages|preexisting_packages|data_[a-z]+|inside_mount|settings_gone)=' "$PG_MARKER" \
+              | grep -vE "^($2)="
+          printf '%s\n' "$3"; } > "$PG_MARKER.new" && sync -- "$PG_MARKER.new" || exit 1
+        mv -fT -- "$PG_MARKER.new" "$PG_MARKER"
+    )
+    # pg_marks FOLDER: what tells FOLDER from every other one, also after a restart. It fails when that cannot be had.
+    #   fs      the file system: its UUID, or the kernel's number made from it (ext4; btrfs and ZFS: of the subvolume or dataset)
+    #   disk    what it lies on: partition, LVM volume, image file, serial number. A copy of a whole disk has the same UUID.
+    #   folder  the number and the time of birth: a folder made later can get the same number, and a copy has another birth
+    # Device numbers and names are no marks, they change at a restart. A tmpfs is empty then, so its mark may end there too.
+    pg_marks() {
+        local folder id dev type source fs="" node="" name part="" disk f on=""
+        folder=$(TZ=UTC0 stat -c '%i %w' -- "$1" 2>/dev/null) || return 1
+        case "$folder" in *" -" | *" 0" | *" 1970-01-01 "*) return 1 ;; esac    # no time of birth
+        # the mount that the kernel itself goes to: a path in the mount table may be hidden under another mount
+        id=$(sed -n 's/^mnt_id:[[:space:]]*//p' /proc/self/fdinfo/9 9< "$1") || return 1
+        read -r dev type source <<< "$(awk -v id="$id" '$1 == id { for (i = 7; i <= NF; i++) if ($i == "-") print $3, $(i+1), $(i+2) }' /proc/self/mountinfo)"
+        case "$dev" in
+            "") return 1 ;;
+            0:*) case "$source" in /dev/*) node=/sys/class/block/$(basename -- "$(realpath -m -- "$source")") ;; esac ;;    # btrfs
+            *) node=/sys/dev/block/$dev ;;
+        esac
+        case "$type" in
+            ext[234] | btrfs | zfs | tmpfs | overlay) fs=$(stat -f -c %i -- "$1") ;;
+        esac
+        case "$fs" in *[!0]*) ;; *) fs="" ;; esac
+        case "$type:$fs" in tmpfs:?* | overlay:?*) fs="$fs.$dev.$(cat /proc/sys/kernel/random/boot_id)" ;; esac
+        if [ -n "$node" ] && [ -e "$node/uevent" ]; then
+            name=$(sed -n 's/^DEVNAME=//p' "$node/uevent")
+            [ -n "$fs" ] || fs=$(blkid -p -s UUID -o value "/dev/$name" 2>/dev/null) || fs=""
+            part=$(blkid -p -s PART_ENTRY_UUID -o value "/dev/$name" 2>/dev/null) || part=""
+            disk=$node
+            if [ -e "$node/partition" ]; then disk=$node/..; fi
+            for f in dm/uuid loop/backing_file wwid serial device/wwid device/serial device/cid; do
+                on="$on,$(cat "$disk/$f" 2>/dev/null)" || true
+            done
+        fi
+        [ -n "$fs" ] || return 1
+        printf '%s' "fs=$fs disk=$part$on folder=$folder" | tr -s '[:space:]' _
+    }
+    pg_system_id() {        # pg_system_id FOLDER: the identifier of the cluster in it; nothing when pg_control cannot be read
+        local id
+        [ "$(stat -L -c %s -- "$1/global/pg_control" 2>/dev/null || echo 0)" -ge 8 ] || return 0
+        id=$(od -An -N8 -tu8 "$1/global/pg_control" 2>/dev/null | tr -d '[:space:]') || return 0
+        [ "$id" = 0 ] || echo "$id"
+    }
+    pg_note_data() {        # pg_note_data MAJOR FOLDER MOUNT [KEYS]: the first sight of the data; KEYS go too
+        local lines
+        lines="data_folder=$2"$'\n'"data_mount=$3"$'\n'"data_id=$(pg_marks "$2" || true)"
+        lines="$lines"$'\n'"data_system=$(pg_system_id "$2")"$'\n'"data_changed=$(stat -c %Z -- "$2")"
+        pg_note "$1" "data_[a-z]+${4:+|$4}" "$lines"
+    }
+    # pg_same_folder MAJOR FOLDER: FOLDER is proven to be the one in the note, and no other cluster is in it. What is in it without
+    # pg_control may be anything: see pg_remove_known.
+    pg_same_folder() {
+        local noted system changed now
+        noted=$(pg_marker_value "$1" data_id)
+        [ -n "$noted" ] && now=$(pg_marks "$2") && [ "$now" = "$noted" ] || return 1
+        # a snapshot put back on the same disk: the folder was changed less lately than it was then
+        changed=$(pg_marker_value "$1" data_changed)
+        now=$(stat -c %Z -- "$2") && [ -n "$changed" ] && [ "$now" -ge "$changed" ] || return 1
+        system=$(pg_system_id "$2")
+        [ -z "$system" ] || [ "$system" = "$(pg_marker_value "$1" data_system)" ]
+    }
+    # pg_note_gone MAJOR FOLDER MOUNT, right after a purge deleted in FOLDER, which was on MOUNT: notes that the data is gone. It
+    # fails when files are left, when the disk went away instead, or when the note cannot be written.
+    pg_note_gone() {
+        { [ ! -e "$2" ] || pg_empty_folder "$2"; } && [ "$(pg_mount_of "$2")" = "$3" ] && pg_note "$1" "data_gone" "data_gone=1"
+    }
+    pg_cut_off() {          # pg_cut_off SIGNAL MAJOR FOLDER MOUNT: a hang-up during the drop; the next purge must know what went
+        pg_note_gone "$2" "$3" "$4" || true
+        trap - HUP INT TERM
+        kill -s "$1" $$
+    }
+    # What PostgreSQL itself puts into a data folder (initdb, the server, pg_basebackup), all versions. Not "log": others use it too.
+    PG_OWN_NAMES=" PG_VERSION backup_label backup_label.old backup_manifest base current_logfiles global pg_clog pg_commit_ts
+        pg_dynshmem pg_hba.conf pg_ident.conf pg_logical pg_multixact pg_notify pg_replslot pg_serial pg_snapshots pg_stat
+        pg_stat_tmp pg_subtrans pg_tblspc pg_twophase pg_wal pg_xact pg_xlog postgresql.auto.conf postgresql.auto.conf.tmp
+        postgresql.conf postmaster.opts postmaster.pid recovery.conf recovery.done recovery.signal standby.signal
+        tablespace_map tablespace_map.old "
+    pg_names() (            # pg_names own|other FOLDER: the names in FOLDER that are in that list, or those that are not; each ends with a 0
+        pg_enter "$2" || exit 1
+        find . -mindepth 1 -maxdepth 1 ! -name lost+found -print0 | while IFS= read -r -d '' f; do
+            f=${f#./} kind=other
+            case "$f" in *[[:space:]]*) ;; *) [[ ! $PG_OWN_NAMES =~ [[:space:]]"$f"[[:space:]] ]] || kind=own ;; esac
+            [ "$kind" != "$1" ] || printf '%s\0' "$f"
+        done
+    )
+    pg_remove_known() (     # pg_remove_known FOLDER: deletes PostgreSQL's own entries in it and nothing else
+        pg_enter "$1" || exit 1
+        pg_names own "$1" | while IFS= read -r -d '' f; do rm -r --one-file-system -- "./$f" || true; done
+    )
+    # pg_mount_of FOLDER: the mount that FOLDER is on or would be on. mountpoint also knows a bind mount, which stat does not.
+    pg_mount_of() {
+        local at=$1
+        while [ "$at" != / ] && ! mountpoint -q -- "$at"; do at=$(dirname -- "$at"); done
+        echo "$at"
+    }
+    pg_mount_inside() {     # pg_mount_inside FOLDER: a mount below FOLDER, or nothing
+        local at
+        while read -r at; do
+            printf -v at '%b' "${at//\\/\\0}"           # the mount table writes a space as \040
+            case "$at" in "$1"/*) echo "$at"; return ;; esac
+        done <<< "$(awk '{ print $5 }' /proc/self/mountinfo)"
+    }
+    pg_behind_links() {     # pg_behind_links FOLDER: every place outside that a link leads to, one per line
+        local real
+        real=$(realpath -m -- "$1")
+        [ "$real" = "$1" ] || echo "$real"
+        [ ! -d "$1" ] || find "$1/" -type l ! -xtype f -exec realpath -m -- {} +       # pg_wal, tablespaces
+    }
+    # pg_shared_data MAJOR FOLDER: why FOLDER, that version's spoolwarden data, may hold another cluster's data too; nothing
+    # when no other cluster, running or stopped, has its data folder there, above it or inside it.
+    pg_shared_data() {
+        local etc=${PG_ETC:-/etc/postgresql} real clusters conf folder name version other advice
+        real=$(realpath -m -- "$2")
+        if ! clusters=$(find -L "$etc/" -mindepth 3 -maxdepth 3 -name postgresql.conf); then
+            echo "its data folder is $2, and the other clusters in $etc could not be listed. Nothing was deleted there."
+            return
+        fi
+        while IFS= read -r conf; do
+            folder=${conf%/*}; name=${folder##*/}; version=${folder%/*}; version=${version##*/}
+            [ "$version/$name" != "$1/spoolwarden" ] && [ -n "$conf" ] || continue
+            other=$(pg_conftool -s "$version" "$name" show data_directory 2>/dev/null </dev/null) || other=""
+            case "$other" in
+                /*) other=$(realpath -m -- "$other") ;;
+                *) echo "its data folder is $2, and the one of PostgreSQL cluster $version/$name cannot be read from $conf. Nothing was deleted there."
+                   return ;;
+            esac
+            if [ "$real" -ef "$other" ] || [[ "${real%/}/" == "${other%/}/"* || "${other%/}/" == "${real%/}/"* ]]; then
+                advice="Correct data_directory in $etc/$1/spoolwarden/postgresql.conf."
+                case "$version/$name" in
+                    "$1"/spoolwarden*) advice="If $folder is only a copy of Spoolwarden's settings, remove that copy. If not: $advice" ;;
+                esac
+                echo "its data folder $2 is, contains or lies inside $other, the data folder of PostgreSQL cluster $version/$name. Nothing was deleted there. $advice"
+                return
+            fi
+        done <<< "$clusters"
+    }
+    # A disk mounted at the data folder itself: the folder cannot be deleted while it is mounted, and it is the administrator's.
+    pg_empty_mount() { [ -n "$1" ] && mountpoint -q -- "$1" && pg_empty_folder "$1"; }
+    pg_empty_folder() {     # nothing but the file system's own lost+found is in it
+        local found
+        found=$(find "$1/" -mindepth 1 -maxdepth 1 ! -name lost+found) && [ -z "$found" ]
+    }
+    pg_run_drop() {         # pg_run_drop MAJOR
+        if command -v pg_dropcluster >/dev/null 2>&1; then
+            pg_dropcluster --stop "$1" spoolwarden || true      # what is left says whether it worked, not its status
+        fi
+    }
+    # pg_drop MAJOR: drops that version's spoolwarden cluster. It fails, and says why, unless the data is proven gone: the
+    # command also ends with 0 when it could not delete the data, and the data folder may be anywhere.
+    pg_drop() {
+        local conf="${PG_ETC:-/etc/postgresql}/$1/spoolwarden" data mount links folder shared missing="" by_hand noted gone here empty="" advice inside="" again="" again_drop="" version signal own others
+        if ! command -v pg_dropcluster >/dev/null 2>&1 || ! command -v pg_conftool >/dev/null 2>&1; then
+            missing="PostgreSQL's commands are missing: install the package postgresql-common, then purge again"
+        fi
+        by_hand=${missing:-"When its data is deleted, run: pg_dropcluster $1 spoolwarden"}
+        # postgres can make such a link. Without a note of its own every purge would be a first one.
+        if ! (pg_enter "$(pg_etc_real)/$1/spoolwarden" && [ ! -L "$PG_MARKER" ] && [ -s "$PG_MARKER" ]); then
+            pg_left "$1" "its record $conf/$PG_MARKER is empty, is a link or is reached through one, and no data was deleted. Put the real folder and file back in their place, then purge again. If that cannot be done, check its data folder by hand. ${by_hand/When its data is deleted/When that folder is gone or empty}"
+            return 1
+        fi
+        noted=$(pg_marker_value "$1" data_folder)       # an earlier purge saw the data there
+        gone=$(pg_marker_value "$1" data_gone)
+        if [ -e "$conf/postgresql.conf" ] || [ -L "$conf/postgresql.conf" ]; then
+            data=$(pg_conftool -s "$1" spoolwarden show data_directory 2>/dev/null) || data=""
+            case "$data" in
+                /*) data=$(realpath -ms -- "$data") ;;
+                *) pg_left "$1" "its data folder cannot be read from $conf/postgresql.conf. $by_hand"; return 1 ;;
+            esac
+            shared=$(pg_shared_data "$1" "$data")
+            if [ -n "$shared" ]; then pg_left "$1" "$shared"; return 1; fi
+            links=$(pg_behind_links "$data")
+            if [ -n "$links" ]; then
+                if [ -e "$data" ] && [ ! -f "$data/PG_VERSION" ] && ! pg_empty_folder "$data"; then
+                    by_hand="The files there are not from this cluster: move them away, then purge again${missing:+. $missing}"
+                else                                    # files of others may lie beside the data
+                    by_hand=${by_hand/When its data is deleted/When that folder is gone or empty}
+                fi
+                pg_left "$1" "its data in $data is behind a link, and a purge deletes nothing there. $by_hand. The data is in:"
+                printf '%s\n' "$links" | sed 's/^/  /'
+                return 1
+            fi
+            here=$(pg_mount_of "$data")
+            if [ "$here" = "$data" ]; then by_hand=${by_hand/is deleted, run/is deleted, unmount $data and run}; fi     # a mount cannot be dropped
+            if [ -n "$(pg_marker_value "$1" settings_gone)" ]; then     # installed again after an earlier purge
+                noted="" gone="" again="settings_gone|inside_mount"
+            fi
+            mount=$(pg_marker_value "$1" data_mount)
+            if [ ! -e "$data" ] || pg_empty_folder "$data"; then empty=1; fi
+            if [ -n "$gone" ] && [ -n "$empty" ]; then
+                :
+            elif [ -n "$gone" ]; then
+                pg_left "$1" "its data was deleted by an earlier purge. The files that are in $data now came later, and nothing there was deleted. Move them away, and the next purge finishes.${missing:+ $missing.}"
+                return 1
+            elif [ -n "$noted" ] && [ -n "$empty" ]; then       # not there is not gone: nobody saw it being deleted
+                pg_left "$1" "its data is not found, and nothing was deleted. Is the disk mounted? An earlier purge saw it in $noted, on the disk mounted at $mount ($(pg_marker_value "$1" data_id)). Bring that disk or folder back, then purge again. $by_hand"
+                return 1
+            elif [ -n "$noted" ]; then                  # only the folder that the earlier purge saw may be deleted
+                if ! pg_same_folder "$1" "$data"; then
+                    if [ -z "$(pg_marker_value "$1" data_id)" ]; then
+                        advice="The note of that purge does not say enough about it."
+                    elif [ "$here" != "$mount" ] && [ "$mount" = / ]; then
+                        advice="Its data was there before a disk was mounted at $here: unmount that disk, then purge again."
+                    elif [ "$here" != "$mount" ]; then
+                        advice="Its data was on the disk at $mount: mount that disk, then purge again."
+                    else
+                        advice="Another disk may be mounted at $here, or the folder was copied, restored or replaced: bring the first one back, then purge again."
+                    fi
+                    pg_left "$1" "nothing proves that $data is still the folder with its data that an earlier purge saw, and nothing there was deleted. $advice If that cannot be done, check the files in that folder by hand and move away what you need. ${by_hand/When its data is deleted/When that folder is gone or empty}"
+                    return 1
+                fi
+            elif [ -n "$empty" ]; then
+                pg_left "$1" "its data is not in $data. Is the disk mounted? $by_hand"
+                return 1
+            elif [ ! -f "$data/PG_VERSION" ]; then
+                pg_left "$1" "its data is not in $data. The files in that folder are not from this cluster, and nothing there was deleted. Move them away, then purge again. If its data is on a disk that is not mounted, mount that disk first.${missing:+ $missing.}"
+                return 1
+            else                                        # the first purge: the folder must be this cluster's
+                read -r version < "$data/PG_VERSION" || true
+                advice=""
+                if [ "$version" != "$1" ]; then
+                    advice="its PG_VERSION does not say $1"
+                elif [ -z "$(pg_system_id "$data")" ]; then
+                    advice="its global/pg_control cannot be read"
+                fi
+                if [ -n "$advice" ]; then
+                    pg_left "$1" "nothing proves that $data is its data folder: $advice. Nothing there was deleted. Check data_directory in $conf/postgresql.conf and the files in that folder by hand. ${by_hand/When its data is deleted/When that folder is gone or empty}"
+                    return 1
+                fi
+                if ! pg_note_data "$1" "$data" "$here" "$again"; then
+                    pg_left "$1" "$conf/$PG_MARKER could not be written. Its data is in $data."
+                    return 1
+                fi
+            fi
+            [ -n "$empty" ] || inside=$(pg_mount_inside "$data")
+            if [ -n "$inside" ]; then                   # the drop would delete the files there too
+                pg_note "$1" "inside_mount" "inside_mount=$inside" || true
+                pg_left "$1" "a disk is mounted at $inside, inside its data folder, and nothing was deleted. Check what is on it and unmount it, then purge again."
+                return 1
+            fi
+        else
+            again_drop=1                                # other settings may be left
+            data=$noted                                 # the cluster was dropped before: no data is deleted without settings
+            here=$(pg_marker_value "$1" data_mount)
+            if [ -z "$gone" ]; then                     # nobody saw the data go: the closing words must not say so
+                UNSEEN="$UNSEEN The database was not found: it may still be ${noted:+in $noted on a disk that is not mounted, }in another folder or on another disk."
+            fi
+        fi
+        if [ -e "$conf/postgresql.conf" ] && [ -z "$gone" ]; then
+            # shellcheck disable=SC2064
+            for signal in HUP INT TERM; do trap "pg_cut_off $signal $1 $(printf '%q %q' "$data" "$here")" "$signal"; done
+            if [ -n "$(pg_system_id "$data")" ]; then
+                pg_run_drop "$1"
+            else                                        # half deleted, or emptied and used for something else
+                own=$(pg_names own "$data" | tr '\0' ' ')
+                others=$(pg_names other "$data" | while IFS= read -r -d '' folder; do printf '  %q\n' "$folder"; done)
+                pg_remove_known "$data" || true
+                if [ -n "$others" ]; then
+                    advice="its data is not in $data, and nothing there was deleted"
+                    if [ -n "$own" ]; then
+                        advice="what was left of its data in $data was deleted"
+                        if [ -n "$(pg_names own "$data" | tr '\0' ' ')" ]; then
+                            advice="what is left of its data in $data could not be removed completely"
+                        elif ! pg_note "$1" "data_gone" "data_gone=1"; then
+                            advice="$advice, but that could not be noted in $conf/$PG_MARKER"
+                        fi
+                    fi
+                    trap - HUP INT TERM
+                    pg_left "$1" "$advice. These files there are not PostgreSQL's and stay. Move them away, then purge again:"
+                    printf '%s\n' "$others"
+                    return 1
+                fi
+            fi
+            if pg_note_gone "$1" "$data" "$here"; then gone=1; fi
+            trap - HUP INT TERM
+            if [ -z "$gone" ] && { [ ! -e "$data" ] || pg_empty_folder "$data"; }; then
+                pg_left "$1" "its data is no longer in $data, but that could not be noted in $conf/$PG_MARKER, or its disk went away. Purge again when the cause is gone."
+                return 1
+            fi
+        fi
+        if pg_empty_mount "$data"; then
+            # The command keeps all settings when it cannot delete the data folder. Without postgresql.conf it removes the rest.
+            (if pg_enter "$(pg_etc_real)/$1/spoolwarden"; then pg_remove_own postgresql.conf; fi)
+            pg_run_drop "$1"
+            echo "Left $data: it is an empty mount and belongs to the administrator."
+        elif [ ! -e "$data" ] || pg_empty_folder "$data"; then
+            # the settings, and the empty folder; after an ordinary drop there is nothing left to do
+            if [ -n "$again_drop" ] || [ -e "$conf/postgresql.conf" ]; then pg_run_drop "$1"; fi
+        fi
+        for folder in "$data" "${PG_VAR:-/var/lib/postgresql}/$1/spoolwarden"; do
+            if [ -n "$folder" ] && [ -e "$folder" ] && ! pg_empty_mount "$folder"; then
+                pg_left "$1" "it could not be removed completely. Check its data first, in $folder.${missing:+ $missing.}"
+                return 1
+            fi
+        done
+        if [ -e "$conf/postgresql.conf" ] || [ -L "$conf/postgresql.conf" ]; then
+            pg_left "$1" "it could not be removed completely. Its data is gone, its settings are in $conf."
+            return 1
+        fi
+        pg_note "$1" "settings_gone" "settings_gone=1" || true
+        inside=$(pg_marker_value "$1" inside_mount)
+        [ -z "$inside" ] || UNSEEN="$UNSEEN Files on the disk that was mounted at $inside were not deleted."
+    }
+    pg_apt_remove() { DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout="${DPKG_LOCK_TIMEOUT:-300}" remove -y -q "$@" </dev/null; }
+    pg_still_installed() {  # pg_still_installed PACKAGE...: those that are there; all of them when nothing can tell
+        local p state
+        for p in "$@"; do
+            state=unknown
+            if command -v dpkg-query >/dev/null 2>&1; then
+                state=$(dpkg-query -W -f '${db:Status-Status}' "$p" 2>/dev/null) || state=""
+            fi
+            case "$state" in "" | not-installed | config-files) ;; *) printf ' %s' "$p" ;; esac
+        done
+    }
+    PG_MARKER=.fk-installed                             # the record of our cluster, its packages and its data folder
     KIT_PG_PKGS=""
+    GONE_PG=""                                          # the versions whose spoolwarden cluster is gone
     for v in $PG_MAJORS; do
-        MARKER="${PG_ETC:-/etc/postgresql}/$v/spoolwarden/.fk-installed"
-        if [ -f "$MARKER" ]; then
-            PKGS_LINE=$(sed -n 's/^installed_packages=//p' "$MARKER" | head -n 1)
-            for p in $PKGS_LINE; do
+        if [ -f "${PG_ETC:-/etc/postgresql}/$v/spoolwarden/$PG_MARKER" ]; then
+            for p in $(pg_marker_value "$v" installed_packages); do
                 case "$p" in
                     "" | *[!a-z0-9.+-]*) continue ;;
                 esac
+                case "$KIT_PG_PKGS " in *" $p "*) continue ;; esac
                 KIT_PG_PKGS="$KIT_PG_PKGS $p"
             done
-            if command -v pg_dropcluster >/dev/null 2>&1; then
-                pg_dropcluster --stop "$v" spoolwarden || true
-            fi
+            if pg_drop "$v"; then GONE_PG="$GONE_PG $v"; fi
             rm -f "${PG_COMMON_DIR:-/etc/postgresql-common}/createcluster.d/50-spoolwarden.conf"
         else
-            echo "Left PostgreSQL cluster $v/spoolwarden: not installed by Spoolwarden (no .fk-installed marker)."
+            echo "Left PostgreSQL cluster $v/spoolwarden: not installed by Spoolwarden (no $PG_MARKER marker)."
         fi
     done
-    if [ -n "$KIT_PG_PKGS" ] && command -v apt-get >/dev/null 2>&1; then
+    if [ -n "$LEFT_PG" ]; then                          # the cluster that is left needs them, the shared ones too
+        [ -z "$KIT_PG_PKGS" ] || echo "Left the PostgreSQL packages:$KIT_PG_PKGS"
+    elif [ -n "$KIT_PG_PKGS" ]; then
         # shellcheck disable=SC2086
-        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout="${DPKG_LOCK_TIMEOUT:-300}" remove -y -q $KIT_PG_PKGS </dev/null || true
+        if ! pg_apt_remove $KIT_PG_PKGS; then
+            # one that is gone and that apt-get no longer knows makes it refuse the others
+            LEFT_PKGS=$(pg_still_installed $KIT_PG_PKGS)
+            if [ -n "$LEFT_PKGS" ] && [ "$LEFT_PKGS" != "$KIT_PG_PKGS" ] && pg_apt_remove $LEFT_PKGS; then LEFT_PKGS=""; fi
+            [ -z "$LEFT_PKGS" ] || echo "Left the PostgreSQL packages:$LEFT_PKGS"
+        fi
+    fi
+    if [ -z "$LEFT_PG$LEFT_PKGS" ]; then
+        for v in $GONE_PG; do pg_own_files "$v" || true; done
     fi
     rm -f "${TMPFILES_DIR:-/etc/tmpfiles.d}/spoolwarden-db.conf"
     rm -rf "${RUN_DB_DIR:-/run/spoolwarden-db}"
     if getent group spoolwarden-db >/dev/null 2>&1; then
         groupdel spoolwarden-db || true
     fi
-    for d in "${SYSTEMD_DIR:-/etc/systemd/system}"/filament-kit*.service.d "${SYSTEMD_DIR:-/etc/systemd/system}"/postgresql@*-spoolwarden.service.d; do
+    for d in "${SYSTEMD_DIR:-/etc/systemd/system}"/filament-kit*.service.d "${SYSTEMD_DIR:-/etc/systemd/system}"/spoolwarden-datastore-check.service.d "${SYSTEMD_DIR:-/etc/systemd/system}"/postgresql@*-spoolwarden.service.d; do
         [ -e "$d" ] || continue
         rm -rf "$d"
     done
@@ -304,7 +680,15 @@ if [ "$PURGE" -eq 1 ]; then
             userdel "$u" || true
         fi
     done
-    echo "$REMOVED removed, including all data."
+    ALL_DATA=", including all data"                     # only where this purge or an earlier one saw the data go
+    [ -z "$UNSEEN" ] || ALL_DATA=""
+    if [ -n "$LEFT_PG" ]; then
+        echo "$REMOVED removed, but not all data: PostgreSQL cluster$LEFT_PG is left.$UNSEEN When it can be removed, run ./uninstall.sh --purge from the release file again."
+    elif [ -n "$LEFT_PKGS" ]; then
+        echo "$REMOVED removed$ALL_DATA, but not the PostgreSQL packages:$LEFT_PKGS.$UNSEEN When apt-get works again, run ./uninstall.sh --purge from the release file again."
+    else
+        echo "$REMOVED removed$ALL_DATA.$UNSEEN"
+    fi
 else
     echo "$REMOVED removed."
     KEPT_PG=""
@@ -320,3 +704,4 @@ fi
 if [ -n "$REMOTE_DBA_DROP" ]; then
     printf '\nRemote Enterprise PostgreSQL database was not modified. Ask your DBA to run:\n\n%s\n' "$REMOTE_DBA_DROP"
 fi
+[ -z "$LEFT_PG$LEFT_PKGS" ] || exit 1

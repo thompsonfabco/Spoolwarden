@@ -55,6 +55,7 @@ def _plan_error(cfg: dict) -> str | None:
     """cli._plan_error without name lookups (see _no_dns)."""
     from spoolwarden import apply
     try:
+        modules.check_enterprise_disable(cfg)
         apply.plan(cfg, resolve=_no_dns)
     except modules.ModuleError as e:
         return str(e)
@@ -413,7 +414,8 @@ def _inventory_file_upload(req: dict) -> dict:
     user (checked on the open descriptor), at most MAX_IMPORT_FILE_BYTES, copied through a temporary file and renamed."""
     import hashlib
     import stat
-    from spoolwarden import backup_io as bio, inventory_migration as mig, safe_fs
+    from spoolwarden import backup_io as bio, datastore_mode, inventory_migration as mig, safe_fs
+    datastore_mode.guard_store("I12", mig.inventory_file_path())  # before the sweep, the copy and the pin (503 with the reason)
     mig.sweep_import_scratch()      # what a killed earlier check left in the backups folder (only the import's own names)
     src = config.paths().state / "inventory-upload" / "import.bin"  # where the console stages the upload
     try:

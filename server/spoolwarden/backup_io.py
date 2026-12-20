@@ -460,10 +460,255 @@ def replace(src: Path, dst: Path) -> None:
         sync_folder_fd(dfd, dst.parent)
 
 
-def replace_folder(src: Path, dst: Path) -> None:
+def _guard_restore_folder(target: Path) -> None:
+    """Reject a sealed folder or a seal beside any store the directory swap would remove."""
+    from . import datastore_mode
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, target)
+    try:
+        if datastore_mode.find_seals([target]):
+            raise datastore_mode.DatastoreRefused("sealed_source")
+    except OSError:
+        raise datastore_mode.DatastoreRefused("record_unreadable") from None
+
+
+def _rename_restore(parent, src: str, dest: str) -> None:
+    """Rename siblings without replacing even an empty directory. No check-then-replace fallback."""
+    if isinstance(parent, Path):  # Windows rename fails if the destination exists.
+        os.rename(parent / src, parent / dest)
+        return
+    import ctypes
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise OSError(errno.ENOTSUP, "exclusive restore rename is unavailable")
+    if rename(parent, os.fsencode(src), parent, os.fsencode(dest), 1) != 0:  # RENAME_NOREPLACE
+        raise OSError(ctypes.get_errno(), "exclusive restore rename failed")
+
+
+def _remove_restore_tree(parent, name: str, verify) -> None:
+    """Only called after moving an owned tree to the reserved retirement slot."""
+    verify()
+    if isinstance(parent, Path):
+        shutil.rmtree(parent / name)
+    else:
+        _remove_pinned_tree(parent, name)
+
+
+def _remove_pinned_tree(parent: int, name: str) -> None:
+    """Postorder retirement with bounded descriptors even below the archive depth limit."""
+    def entries(fd):
+        scan = safe_fs.reopen_dir(fd, name)
+        try:
+            return iter(os.listdir(scan))
+        finally:
+            os.close(scan)
+
+    seen = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    current = safe_fs.open_dir_at(parent, name, seen, name)
+    try:
+        # Keep identities and unfinished listings rather than an open fd per level.
+        stack = [(name, seen, entries(current))]
+        while stack:
+            child = next(stack[-1][2], None)
+            if child is not None:
+                st = os.stat(child, dir_fd=current, follow_symlinks=False)
+                if not stat.S_ISDIR(st.st_mode):
+                    os.unlink(child, dir_fd=current)
+                    continue
+                sub = safe_fs.open_dir_at(current, child, st, child)
+                os.close(current)
+                current = sub
+                stack.append((child, st, entries(current)))
+                continue
+
+            leaf, st, _ = stack.pop()
+            if stack:
+                # Never work through ".." unless it is still the parent we left.
+                up = safe_fs.open_dir_at(current, "..", stack[-1][1], leaf)
+                os.close(current)
+                current = up
+            dest = current if stack else parent
+            if not os.path.samestat(st, os.stat(leaf, dir_fd=dest, follow_symlinks=False)):
+                raise OSError("retired directory changed")
+            os.rmdir(leaf, dir_fd=dest)
+    finally:
+        os.close(current)
+
+
+class _RestoreSlot:
+    """One restore attempt's sibling names under a pinned, trusted parent."""
+
+    def __init__(self, path: Path, old: str, new: str, spool: str | None):
+        self.path = path
+        self.old = path.with_name(path.name + old)
+        self.new = path.with_name(path.name + new)
+        self.retiring = self.old.with_name(self.old.name + ".retiring")
+        self.spool = spool
+        self.original = self.staged = self.previous = None
+        self.parent = path.parent
+        self.parent_id = None
+        self.published = False
+
+    def pin(self, stack) -> None:
+        if safe_fs.supported():
+            self.parent = safe_fs.open_dir(self.path.parent)
+            stack.callback(os.close, self.parent)
+            st = os.fstat(self.parent)
+            if st.st_uid not in (0, os.geteuid()) or st.st_mode & 0o022:
+                raise OSError("untrusted restore parent")
+        elif os.name == "nt":
+            st = os.lstat(self.parent)
+        else:
+            raise OSError("exclusive restore rename is unavailable")
+        self.parent_id = self._identity(st)
+        self.stack = stack
+        self.original = self._pin_source(self.path)
+        self.verify()
+
+    @staticmethod
+    def _identity(st):
+        if st is None:
+            return None
+        if not stat.S_ISDIR(st.st_mode) or not st.st_ino or getattr(st, "st_reparse_tag", 0):
+            raise OSError("unexpected restore object")
+        return st.st_dev, st.st_ino
+
+    def _at(self, path):
+        if self._identity(os.lstat(self.path.parent)) != self.parent_id:
+            raise OSError("restore parent changed")
+        st = lstat(path) if isinstance(self.parent, Path) else nofollow.lstat_at(path.name, self.parent)
+        return self._identity(st)
+
+    def _pin_source(self, path):
+        # An open descriptor prevents inode recycling while a swap is in flight.
+        if isinstance(self.parent, Path):
+            return self._at(path)
+        seen = nofollow.lstat_at(path.name, self.parent)
+        if seen is not None:
+            fd = safe_fs.open_dir_at(self.parent, path.name, seen, path)
+            self.stack.callback(os.close, fd)
+        return self._identity(seen)
+
+    def verify(self):
+        live = self.staged if self.published else (None if self.previous else self.original)
+        if (self._at(self.old) != self.previous or self._at(self.path) != live
+                or self._at(self.new) != (None if self.published else self.staged)
+                or self._at(self.retiring) is not None):
+            raise OSError("restore folders changed")
+
+    def prepare(self):
+        self.verify()
+        if isinstance(self.parent, Path):
+            os.mkdir(self.new, 0o700)
+        else:
+            os.mkdir(self.new.name, 0o700, dir_fd=self.parent)
+        self.staged = self._pin_source(self.new)
+        if self.staged is None:
+            raise OSError("missing restore staging folder")
+
+    def _move(self, src, dest, expected, *, guard=False):
+        if expected is None or self._at(src) != expected:
+            raise OSError("restore source changed")
+        replace_folder(src, dest, guard_source=guard, exclusive_parent=self.parent)
+        if self._at(dest) != expected:
+            raise OSError("unexpected displaced folder")
+
+    def publish(self):
+        self.verify()
+        if self.original is not None:
+            self._move(self.path, self.old, self.original, guard=True)
+            self.previous = self.original
+        self._move(self.new, self.path, self.staged)
+        self.published = True
+        self.verify()
+
+    def _evidence(self, root):
+        if not self.spool:
+            return {}
+        folder = root / self.spool
+        # Never accept an omitted link, subdirectory or unreadable spool as an empty queue.
+        files = read_dir_files(folder)
+        if lstat(folder) is not None:
+            if isinstance(self.parent, Path):
+                names = os.listdir(folder)
+            else:
+                fd = safe_fs.open_dir(root, *Path(self.spool).parts)
+                try:
+                    scan = safe_fs.reopen_dir(fd, folder)
+                    try:
+                        names = os.listdir(scan)
+                    finally:
+                        os.close(scan)
+                finally:
+                    os.close(fd)
+            if set(names) != set(files):
+                raise OSError("incomplete audit spool")
+        return files
+
+    def accounted(self, expected):
+        self.verify()
+        if self.previous and self.spool:
+            if self._evidence(self.old) != expected:
+                raise OSError("retained audit spool changed")
+            live = self._evidence(self.path)
+            if any(live.get(name) != data for name, data in expected.items()):
+                raise OSError("incomplete audit carry")
+
+    def _retire(self, path, identity, contents):
+        # The restore guard excludes other attempts. The trusted parent prevents
+        # a service writer from replacing the private retirement name.
+        self._move(path, self.retiring, identity)
+        try:
+            def verify():
+                if (self._at(self.retiring) != identity or self._evidence(self.retiring) != contents
+                        or self._at(self.retiring) != identity):
+                    raise OSError("retired audit spool changed")
+                if path == self.old:
+                    if self._at(self.path) != self.staged:
+                        raise OSError("restored folder changed")
+                    if contents:
+                        live = self._evidence(self.path)
+                        if any(live.get(name) != data for name, data in contents.items()):
+                            raise OSError("carried spool changed")
+
+            _remove_restore_tree(self.parent, self.retiring.name, verify)
+            if self._at(self.retiring) is not None:
+                raise OSError("restore cleanup incomplete")
+        except OSError:
+            if self._at(self.retiring) == identity:
+                self._move(self.retiring, path, identity)
+            raise
+
+    def finish(self, expected):
+        self.accounted(expected)
+        if self.previous:
+            self._retire(self.old, self.previous, expected)
+            self.previous = None
+
+    def rollback(self):
+        self.verify()
+        if self.published:
+            if self._evidence(self.path):
+                raise OSError("new audit evidence during rollback")
+            self._move(self.path, self.new, self.staged)
+            self.published = False
+        if self.previous:
+            self._move(self.old, self.path, self.previous)
+            self.previous = None
+        if self.staged:
+            self._retire(self.new, self.staged, {})
+            self.staged = None
+        self.verify()
+
+
+def replace_folder(src: Path, dst: Path, *, guard_source: bool = False, exclusive_parent=None) -> None:
     """A root folder's swap (`.fk-restore-new` / `.fk-restore-old` beside it, in root's /var/lib or /etc): renamed
-    within the parent's descriptor."""
+    within the parent's descriptor. Check the live root again at removal, never block rollback."""
     src, dst = Path(src), Path(dst)
+    if guard_source:
+        _guard_restore_folder(src)
+    if exclusive_parent is not None:
+        _rename_restore(exclusive_parent, src.name, dst.name)
+        return
     if not safe_fs.supported():
         os.replace(src, dst)
         return
@@ -647,12 +892,17 @@ def tar_writer(fh) -> tarfile.TarFile:
 
 def sqlite_ro(path: Path) -> sqlite3.Connection:
     """SQLite's read-only connection by name: the caller checks it holds the descriptor-pinned file open (fds_on)."""
+    from . import datastore_mode
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, path, backend="sqlite")
     with _marked():
         return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
 
 
 def sqlite_scratch(path: Path) -> sqlite3.Connection:
-    """A new database in root-only scratch (the online copy's target)."""
+    """A new database in root-only scratch (the online copy's target). DatastoreRefused, before the file is made, when
+    the database mode refuses SQLite writes."""
+    from . import datastore_mode
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, path)
     return sqlite3.connect(path)
 
 
@@ -775,7 +1025,28 @@ def plain_walk(base: Path, skip) -> Iterator[tuple[str, str, os.stat_result]]:
             yield "file", rel, os.lstat(full)
 
 
-def plain_open_file(path: Path):
+def plain_open_file(path: Path, *, no_reparse: bool = False):
+    if no_reparse and os.name == "nt":
+        # Open the entry itself. Never read through a swapped Windows reparse point.
+        import _winapi
+        import msvcrt
+
+        read, share_read_write = 0x80000000, 0x3
+        open_existing, open_reparse_point = 3, 0x00200000
+        handle = _winapi.CreateFile(str(path), read, share_read_write, 0,
+                                    open_existing, open_reparse_point, 0)
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | BINARY)
+        except BaseException:
+            _winapi.CloseHandle(handle)
+            raise
+        try:
+            if os.fstat(fd).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise OSError("storage.xml is a reparse point")
+            return os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
     return os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | BINARY), "rb")
 
 
@@ -917,8 +1188,9 @@ def carry_dir_files(folder: Path, files: dict[str, bytes]) -> None:
 
 
 def break_glass_dropped(why: str) -> None:
-    """A restore could not keep this Hub's break-glass override: a security event (to the root spool when the database
-    is down), never silent."""
+    """Record the loss of the Hub's ignored legacy break-glass file during a restore.
+
+    The security event goes to the root spool when the database is unavailable."""
     import logging
     from datetime import datetime, timezone
     try:
@@ -972,10 +1244,12 @@ def enterprise_restore(dump_path: Path, *, check_only: bool = False):
     return pg_restore.run(dump_path)
 
 
-def enterprise_restore_next_step() -> str:
+def enterprise_restore_next_step(error: Exception | None = None) -> str:
     """What to do after the zip restore's Enterprise database restore failed: finish or abandon it when it left a
     marker, else (it stopped before changing the database) restore the database again from a dump."""
     from .enterprise.store import conninfo, restore as pg_restore
+    if isinstance(error, pg_restore.DestinationRefused):
+        return "The backup files are in place. The Enterprise database was not changed."
     if conninfo.read_restore_pending_file() is not None or pg_restore.restore_pending_row() is True:
         return ("The Enterprise database stays closed until the restore is finished or abandoned, which only root can "
                 "do on the Hub itself (not from this page): sudo spoolwarden enterprise db restore --resume "
@@ -986,18 +1260,98 @@ def enterprise_restore_next_step() -> str:
             "leave no administrator who can sign in)")
 
 
-def enterprise_restore_unfinished(module_on: bool, has_dump: bool = False) -> str:
+def _restore_credentials_at_risk(roots: tuple[Path, ...]) -> bool:
+    """Only enterprise/db and its immediate regular files are excluded and carried by the swap.
+    Check both the configured name and its target: a link inside a swapped tree can itself be replaced."""
+    from .enterprise.store import conninfo
+    live = conninfo.load_config()
+    kept = conninfo.credentials_dir_path()
+    locations = [*roots, *(root.resolve() for root in roots)]
+
+    def replaced(path: Path) -> bool:
+        if not path.is_absolute() or ".." in path.parts:
+            return True
+        return any(name.is_relative_to(root) for name in (path, path.resolve()) for root in locations)
+
+    # Even a state-only restore can replace a credential reached through a link in enterprise/db.
+    # Never follow a linked directory to enumerate its contents.
+    carrying = replaced(kept)
+    kept_stat = lstat(kept)
+    if kept_stat is not None and stat.S_ISDIR(kept_stat.st_mode):
+        if safe_fs.supported():
+            dfd = safe_fs.open_dir(kept)
+            try:
+                rfd = safe_fs.reopen_dir(dfd, kept)
+                try:
+                    names = listdir_fd(rfd)
+                finally:
+                    os.close(rfd)
+            finally:
+                os.close(dfd)
+        else:
+            names = os.listdir(kept)
+        for name in names:
+            path = kept / name
+            entry = lstat(path)
+            if entry is None:
+                return True
+            if stat.S_ISLNK(entry.st_mode) and (carrying or replaced(path)):
+                return True
+            # The no-follow reader cannot carry a regular file with another name.
+            if carrying and stat.S_ISREG(entry.st_mode) and entry.st_nlink != 1:
+                return True
+    elif kept_stat is not None and carrying:
+        return True
+
+    systemd = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    for name in (live.credentials_dir or str(kept), live.raw.get("cred_dir"), systemd):
+        if not name:
+            continue
+        folder = Path(name.strip())
+        if folder == kept and not kept.is_symlink():
+            continue
+        if replaced(folder):
+            return True
+        prefixes = set(conninfo.LOGIN_ROLE_KEYS)
+        if name == systemd:
+            for aliases in conninfo._SYSTEMD_CRED_PREFIX.values():
+                prefixes.update(aliases)
+        for prefix in prefixes:
+            for ext in ("key", "crt", "pass"):
+                credential = folder / f"{prefix}.{ext}"
+                if credential.is_symlink() and replaced(credential):
+                    return True
+    if live.sslrootcert and live.sslrootcert != "system":
+        cert = Path(live.sslrootcert)
+        if replaced(cert) and (cert.parent != kept or not is_dir(kept) or not is_file(cert)):
+            return True
+    return False
+
+
+def enterprise_restore_unfinished(module_on: bool, has_dump: bool = False, *,
+                                  archive_database_xml: bytes | None = None,
+                                  swapped_roots: tuple[Path, ...] = ()) -> str:
     """Why a zip restore waits for an unfinished Enterprise database restore ('' when there is none): swapping etc/
     would drop its marker, and a new restore would then measure never-wider against half-restored data. The marker
-    file is read whatever the modules (an unreadable path counts as present); the database row only with the module
-    on and database.xml present (nothing else opens the store). A backup with a dump (`has_dump`) is refused when the
-    row cannot be read: its database step could not run either, after the files were swapped."""
+    file is read whatever the modules (an unreadable path counts as present). A live database.xml establishes
+    installation even when Enterprise is disabled. A backup with a dump (`has_dump`) is refused when the
+    row cannot be read: its database step could not run either, after the files were swapped. Check the destination
+    separately even without a dump: replacing Hub files must not separate a database from its cutover record."""
     from .enterprise.store import conninfo
     if conninfo.read_restore_pending_file() is not None:
         return ("an Enterprise database restore has not finished: sudo spoolwarden enterprise db restore --resume "
                 "(or --abandon)")
-    if not module_on or not is_file(conninfo.database_xml_path()):
-        return ""
+    for target in swapped_roots:
+        _guard_restore_folder(target)
+    live_xml = conninfo.database_xml_path()
+    if not is_file(live_xml):
+        if lstat(live_xml) is None and archive_database_xml is None and not (module_on and has_dump):
+            return ""
+        return ("the Enterprise database destination cannot be verified; set up the live Enterprise database "
+                "on this Hub before restoring")
+    if swapped_roots and _restore_credentials_at_risk(swapped_roots):
+        return ("the restore would replace live database credentials or TLS settings; move them outside the "
+                "restored folders or into this Hub's enterprise/db directory before restoring")
     from .enterprise.store import restore as pg_restore
     row = pg_restore.restore_pending_row()
     if row is True:
@@ -1006,13 +1360,21 @@ def enterprise_restore_unfinished(module_on: bool, has_dump: bool = False) -> st
     if row is None and has_dump:
         return ("the Enterprise database cannot be read, so this backup's database cannot be restored now; "
                 "restore when the database answers again")
-    return ""
+    return pg_restore.destination_refusal(archive_database_xml)
+
+def audit_restore_guard():
+    """Exclude root and service drains while the live spools and database are being restored."""
+    from .enterprise.store.audit_spool import restore_guard
+    return restore_guard()
+
 
 @contextlib.contextmanager
-def inventory_snapshot():
+def inventory_snapshot(archive_path: Path):
     """Hold the Hub's rotation lock from selected database capture through state capture."""
     from . import config, inventory_identity
-    with inventory_identity._LOCK:
+    from .enterprise.store import datastore_epoch
+    # Name the enclosing zip or tar in epoch warnings, never the temporary dump member.
+    with inventory_identity._LOCK, datastore_epoch.backup_name(archive_path):
         cfg = config.load()
         if cfg.get("inventory_backend", "spoolman") in ("spoolman", "native"):
             inventory_identity.dataset_id(cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"], False)
@@ -1091,7 +1453,9 @@ def enterprise_archive_status(sidecar, expected_digest):
         raise ValueError("invalid Enterprise dump manifest") from exc
     if metadata.sha256 != expected_digest:
         raise ValueError("the Enterprise dump and its manifest disagree")
-    prior = drill.last_result()
+    from . import datastore_mode
+    # The optional local drill summary is unavailable after the PostgreSQL cutover.
+    prior = None if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG else drill.last_result()
     return {"integrity": "verified", "restore": "unverified",
             "last_drill": {"ok": prior.ok, "at": prior.at.isoformat()} if prior else None}
 

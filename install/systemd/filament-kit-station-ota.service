@@ -2,6 +2,9 @@
 Description=Spoolwarden Weigh Station: do the update or restart the station asked for
 # Root: the station's user cannot restart its own unit or install a release. It reads the request file without
 # following links, does only an update or a restart (nothing else the file says), and writes the answer to result.xml.
+# The database mode check runs first: it writes a missing mode record before this starts.
+Wants=spoolwarden-datastore-check.service
+After=spoolwarden-datastore-check.service
 
 [Service]
 Type=oneshot

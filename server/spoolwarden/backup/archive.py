@@ -5,12 +5,12 @@ import hashlib
 import logging
 import stat
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, config, demo, modules, nofollow, safe_fs
+from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, config, datastore_mode, demo, modules, nofollow, safe_fs
 from ..inventory_database import verify_snapshot
 from .policy import (
     DAILY,
@@ -55,6 +55,7 @@ _fds_on = bio.fds_on
 
 class _Writer:
     def __init__(self, fh):
+        self.storage_capture: _StorageCapture | None = None
         self.zf = bio.zip_writer(fh)
         self.root = bio.Element("filament-kit-backup", format=FORMAT)
         self.files = bio.SubElement(self.root, "files")
@@ -164,6 +165,7 @@ class _TarWriter:
     """The nightly's tar.gz (install/backup.sh), written by the same walk as the zip (`_walk`)."""
 
     def __init__(self, fh, scratch: Path):
+        self.storage_capture: _StorageCapture | None = None
         self.tf = bio.tar_writer(fh)
         self.scratch = scratch
 
@@ -222,6 +224,97 @@ class _TarWriter:
         self.tf.close()
 
 
+@dataclass
+class _StorageCapture:
+    """Storage publishes by replacement. Pair its generation with the online native copy."""
+
+    inventory: Path
+    path: Path
+    expected: bio.StatResult | None
+    scratch: Path
+    included: bool = False
+
+    @staticmethod
+    def _generation(st):
+        if st is None:
+            return None
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise BackupError("storage.xml cannot be backed up safely")
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+    def _opened_generation(self, named):
+        # Windows lstat and fstat can expose different ctimes for the same file.
+        # Keep both clocks, comparing each only with its own original sample.
+        if named is None or not hasattr(self.expected, "st_file_attributes"):
+            return named
+        with bio.plain_open_file(self.path, no_reparse=True) as src:
+            opened = self._generation(bio.fstat(src.fileno()))
+        if opened[:4] != named[:4]:
+            raise BackupError("storage.xml changed during the native inventory backup")
+        return opened
+
+    def __post_init__(self):
+        self._opened = self._opened_generation(self._generation(self.expected))
+
+    def check(self, actual: bio.StatResult | None) -> None:
+        if self._generation(actual) != self._opened:
+            raise BackupError("storage.xml changed during the native inventory backup")
+
+    def admit_storage(self) -> None:
+        datastore_mode.guard_store("I08", self.path, backend="file")
+
+    def finish(self) -> None:
+        # A seal or mode transition need not change the sampled file.
+        datastore_mode.guard_store("I01", self.inventory)
+        self.admit_storage()
+        self.check_path()
+        if self.included != (self.expected is not None):
+            raise BackupError("storage.xml was not captured with the native inventory")
+
+    def check_path(self) -> None:
+        named = self._generation(bio.lstat(self.path))
+        if named != self._generation(self.expected) or self._opened_generation(named) != self._opened:
+            raise BackupError("storage.xml changed during the native inventory backup")
+
+
+def _admit_member(w, name, rel) -> _StorageCapture | None:
+    pair = w.storage_capture if name == "var/lib/filament-kit" and rel == "storage.xml" else None
+    if pair is not None:
+        pair.admit_storage()
+    return pair
+
+
+def _walk_windows_storage(w, pair, name, rel, st):
+    # Windows can deny replacement while the original file is open. Keep the
+    # checked bytes in private scratch and release that handle before writing.
+    pair.check_path()
+    with bio.spooled(pair.scratch) as captured:
+        with bio.plain_open_file(pair.path, no_reparse=True) as src:
+            pair.admit_storage()
+            actual = bio.fstat(src.fileno())
+            pair.check(actual)
+            size = bio.copy_stream(src, captured, limit=actual.st_size)
+            pair.check(bio.fstat(src.fileno()))
+            if size != actual.st_size:
+                raise BackupError("storage.xml changed during the native inventory backup")
+        pair.check_path()
+        captured.seek(0)
+        w.file(name, rel, captured, st.st_mtime, st.st_mode, *_names(st), like=actual)
+        pair.admit_storage()
+        pair.check_path()
+        pair.included = True
+
+
+def _walk_file(w, name, rel, src, st):
+    pair = _admit_member(w, name, rel)
+    if pair is not None:
+        pair.check(bio.fstat(src.fileno()))
+    w.file(name, rel, src, st.st_mtime, st.st_mode, *_names(st))
+    if pair is not None:
+        pair.check(bio.fstat(src.fileno()))
+        pair.included = True
+
+
 def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, bio.StatResult, str]]:
     try:
         rfd = safe_fs.reopen_dir(dfd, rel_dir or name)
@@ -260,6 +353,7 @@ def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, 
         if _bad_rel(rel):
             nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
             continue
+        _admit_member(w, name, rel)
         fd = nofollow.open_node(f, dfd, f"{name}/{rel}", dirs=False)
         if fd is None:
             continue
@@ -268,7 +362,7 @@ def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, 
             if (got.st_dev, got.st_ino) != (fst.st_dev, fst.st_ino):
                 nofollow.skipped(f"{name}/{rel}", "changed while it was being read")
                 continue
-            w.file(name, rel, src, fst.st_mtime, fst.st_mode, *_names(fst))
+            _walk_file(w, name, rel, src, fst)
     return keep
 
 
@@ -302,6 +396,8 @@ def _walk_fd(w: _Writer, name: str, top: int) -> None:
 
 
 def _walk(w: _Writer) -> None:
+    if w.storage_capture is not None:
+        w.storage_capture.admit_storage()  # also when there is no member to open
     with bio.telemetry_snapshot():
         _walk_roots(w)
 
@@ -325,8 +421,12 @@ def _walk_roots(w: _Writer) -> None:
             if name == "var/lib/filament-kit" and rel == WEBHOOK_DB:
                 continue
             if kind == "file":
-                with bio.plain_open_file(base / rel) as src:
-                    w.file(name, rel, src, st.st_mtime, st.st_mode, *_names(st))
+                pair = _admit_member(w, name, rel)
+                if pair is not None and hasattr(st, "st_file_attributes"):
+                    _walk_windows_storage(w, pair, name, rel, st)
+                else:
+                    with bio.plain_open_file(base / rel) as src:
+                        _walk_file(w, name, rel, src, st)
             else:
                 w.folder(name, rel, st.st_mode, *_names(st))
 
@@ -370,13 +470,14 @@ def _sqlite_pinned(db: Path, pinned: bio.StatResult | None):
     return src
 
 
-def _spoolman_copy(w: _Writer, scratch: Path) -> None:
+def _spoolman_copy(w: _Writer, scratch: Path) -> _StorageCapture | None:
     cfg = config.load()
     backend = cfg.get("inventory_backend", "spoolman")
     native = backend == "native"
     if not native and (backend != "spoolman" or not modules._not_a_remote_url(cfg.get("spoolman_url") or "")):
         return
     db = native_db() if native else spoolman_db()
+    datastore_mode.guard_store("I01" if native else "I09", db)     # before pinning the live source
     if safe_fs.supported():
         pinned = _spoolman_pin(db, "spoolwarden-inventory") if native else _spoolman_pin(db)
         if pinned is None:
@@ -390,10 +491,13 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
             if native:
                 raise BackupError("the configured native inventory database is unavailable")
             return
+    pair = None
+    if native:
+        path = config.paths().state / "storage.xml"
+        datastore_mode.guard_store("I08", path, backend="file")
+        pair = _StorageCapture(db, path, bio.lstat(path), scratch)
     copy = scratch / "spoolman.db"
-    src = _sqlite_pinned(db, pinned)
-    dst = bio.sqlite_scratch(copy)
-    try:
+    with closing(_sqlite_pinned(db, pinned)) as src, closing(bio.sqlite_scratch(copy)) as dst:
         with dst:
             src.backup(dst)
             if native:
@@ -401,19 +505,18 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
                     verify_snapshot(dst)
                 except ValueError as exc:
                     raise BackupError(str(exc)) from exc
-    finally:
-        dst.close()
-        src.close()
     with bio.open_scratch_read(copy) as fh:
         write = w.native_inventory if native else w.spoolman
         write(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
     if native:
         _meta_copy(w, scratch)
+    return pair
 
 
 def _meta_copy(w: _Writer, scratch: Path) -> None:
     """The meta file (field definitions and settings) as an online copy, when this Hub has one."""
     meta = meta_db()
+    datastore_mode.guard_store("I02", meta)
     if safe_fs.supported():
         pinned = _spoolman_pin(meta, "spoolwarden-inventory")
         if pinned is None:
@@ -424,20 +527,16 @@ def _meta_copy(w: _Writer, scratch: Path) -> None:
         if st is None or not stat.S_ISREG(st.st_mode):
             return
     copy = scratch / "meta.db"
-    src = _sqlite_pinned(meta, pinned)
-    dst = bio.sqlite_scratch(copy)
-    try:
+    with closing(_sqlite_pinned(meta, pinned)) as src, closing(bio.sqlite_scratch(copy)) as dst:
         with dst:
             src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
     with bio.open_scratch_read(copy) as fh:
         w.native_meta(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
 
 
 def _webhook_copy(w, scratch):
     path = config.paths().state / WEBHOOK_DB
+    datastore_mode.guard_store("O20", path)
     if not bio.is_file(path):
         return
     pinned = _spoolman_pin(path, "filament-kit") if safe_fs.supported() else None
@@ -445,7 +544,6 @@ def _webhook_copy(w, scratch):
     if st is None or (safe_fs.supported() and pinned is None):
         raise BackupError("the webhook database changed during backup")
     copy = scratch / WEBHOOK_DB
-    from contextlib import closing
     try:
         with closing(_sqlite_pinned(path, pinned)) as source, closing(bio.sqlite_scratch(copy)) as dest:
             source.backup(dest)
@@ -511,7 +609,7 @@ def create(
                 with fh, ExitStack() as stack:
                     w = _Writer(fh)
                     stack.callback(w.zf.close)
-                    _capture_inventory_and_state(w, scratch_dir, step)
+                    _capture_inventory_and_state(w, scratch_dir, step, out)
                     step("Writing the zip")
                     w.finish(
                         kit=__version__,
@@ -541,25 +639,36 @@ def create(
     return out
 
 
-def _capture_inventory_and_state(w, scratch, step):
-    with bio.inventory_snapshot(), bio.production_artifact_snapshot(config.paths().state):
+def _capture_inventory_and_state(w, scratch, step, archive_path):
+    with bio.inventory_snapshot(archive_path), bio.production_artifact_snapshot(config.paths().state):
         step("Copying the Spoolman database")
-        _spoolman_copy(w, scratch)
+        w.storage_capture = _spoolman_copy(w, scratch)
         _enterprise_dump(w, scratch)
         _webhook_copy(w, scratch)
         step("Collecting the settings and pairings")
         _walk(w)
+        if w.storage_capture is not None:
+            w.storage_capture.finish()
 
 
-def nightly_tar(dest: Path, scratch: Path) -> None:
-    """Write the nightly `<date>.tar.gz` to `dest` using `scratch`."""
+def nightly_tar(dest: Path, scratch: Path, archive_path: Path | None = None) -> None:
+    """Write to the reserved destination. The final archive path supplies only the name for epoch warnings."""
     with bio.open_trunc(dest) as fh:
         w = _TarWriter(fh, scratch)
-        capture = str(int(time.time())).encode("ascii")
-        stamp = bio.TarInfo("spoolwarden-capture-time")
-        stamp.size = len(capture)
-        w.tf.addfile(stamp, bio.BytesIO(capture))
-        _capture_inventory_and_state(w, scratch, lambda _step: None)
+        try:
+            capture = str(int(time.time())).encode("ascii")
+            stamp = bio.TarInfo("spoolwarden-capture-time")
+            stamp.size = len(capture)
+            w.tf.addfile(stamp, bio.BytesIO(capture))
+            _capture_inventory_and_state(w, scratch, lambda _step: None, archive_path or dest)
+        except BaseException:
+            # Close gzip while its sink is still open. A second failure must
+            # not replace the reason the caller must discard this temporary tar.
+            try:
+                w.finish()
+            except Exception:
+                log.warning("could not close the rejected nightly archive", exc_info=True)
+            raise
         w.finish()
         bio.write_all(fh, b"")
 

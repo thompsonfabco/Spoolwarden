@@ -103,8 +103,72 @@ add_set() {
 }set $1"
 }
 
+AUTHORITY_DIR=/etc/spoolwarden-authority
+pf_check() {               # the preflight of plan 2.7 step 1 (after the program install: without the version check)
+    python3 -I "$MIGRATE_PREFLIGHT" check --etc "$SAVED_ETC" --state "$STATE_DIR" --opt "$OPT_DIR" --lib "$LIB_DIR" "$@" ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"}
+}
+migrate_phase() { printf '%s\n' "$1" > "$SELF_DIR/.phase"; }   # the last step the run started; read by the failure rule
+# `--migrate-steps` after the program install (steps 5 to 7): checks again, capture, stage, cutover, apply, report.
+migrate_finish() {
+    migrate_phase 5
+    say "Checking again before the switch"
+    pf_check --after-install || die "the update was refused after the program install"
+    say "Reading the inventory and switching to the built-in one"
+    request_phase switch "${MIGRATE_FLAGS[@]}"
+    migrate_phase 6
+    say "Finishing the switch"
+    request_phase apply
+    "$HUB_CLI" update-migrate finish || echo "note: the updater's rollback state could not be cleared"
+    request_phase finished
+    exit 0
+}
+# Service accounts need to traverse the program and read its modules even when
+# root starts the installer with 0077. Read the mask without forking a shell
+# holding the transition lock. Keep the caller's mask for all other work.
+begin_program_files() {
+    local key value
+    while read -r key value; do
+        if [[ $key == Umask: && $value == 0[0-7][0-7][0-7] ]]; then
+            PROGRAM_UMASK=$value
+            trap 'umask "$PROGRAM_UMASK"' EXIT
+            umask 0022
+            return
+        fi
+    done < /proc/self/status
+    die "could not read the installer's file creation mask"
+}
+end_program_files() {
+    umask "$PROGRAM_UMASK"
+    trap - EXIT
+}
+
+# Only the clean side makes requests. The two pipes are opened by one builtin
+# at a time. No ordinary executable inherits a standing coordination endpoint.
+request_phase() {
+    local ack
+    printf '%s\0' "$@" '' > "$REQUEST_PIPE" || die "installer owner unavailable"
+    IFS= read -r -N 1 ack < "$REPLY_PIPE" || die "installer owner unavailable"
+    case $ack in
+        +) return 0 ;;
+        -) exit 1 ;;  # The named command has already reported its failure.
+        *) die "installer phase refused" ;;
+    esac
+}
+
+preparation_done() {
+    if [[ $INSTALL_ROLE == early ]]; then request_phase complete; fi
+}
+
+# Only these parsed values cross the late standalone handoff, as separate
+# arguments. The phase protocol never accepts a command or a shell expression.
+INSTALL_FIELDS=(SELF_DIR MIGRATE_PREFLIGHT SAVED_ETC STATE_DIR OPT_DIR LIB_DIR HUB_CLI MIGRATE
+                MODE CUSTOM SERVER_ADDR SETS RESTORE PASSWORD_FILE GUIDED GUIDED_DEFAULT ASKED
+                HUB_PORT STATION_PORT SAVED_DIR HERE RES WHEEL STUB_WHEEL FIRST_INSTALL
+                PYVER FK_MARKER OLD_NAME)
+
+prepare_install() {
 # ---- the update-time migration (plan 2.7): the refusal comes first, then the pieces of `--migrate` ----
-SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SELF_DIR=$(cd "$(dirname "$0")" && pwd)
 if [ -f "$SELF_DIR/install/migrate_preflight.py" ]; then MIGRATE_PREFLIGHT="$SELF_DIR/install/migrate_preflight.py"; else MIGRATE_PREFLIGHT="$SELF_DIR/migrate_preflight.py"; fi
 SAVED_ETC="${SPOOLWARDEN_ETC:-$ETC}"                        # the settings folder the migration reads
 STATE_DIR="${SPOOLWARDEN_STATE:-$STATE}"                    # the Hub's data folder
@@ -160,11 +224,6 @@ add_trust() {
     [ "${#v}" -eq 64 ] || die "--trust-cert takes the 64 hex digits of the certificate's SHA-256 fingerprint"
     MIGRATE_FLAGS+=(--trust-cert "$v")
 }
-pf_check() {               # the preflight of plan 2.7 step 1 (after the program install: without the version check)
-    python3 -I "$MIGRATE_PREFLIGHT" check --etc "$SAVED_ETC" --state "$STATE_DIR" --opt "$OPT_DIR" --lib "$LIB_DIR" "$@" ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"}
-}
-migrate_phase() { printf '%s\n' "$1" > "$SELF_DIR/.phase"; }   # the last step the run started; read by the failure rule
-
 # `--migrate` only, before phase 4 and before anything of the 0.7.x program is touched: download the program wheel and
 # everything `install_program` installs with it (the same extras, the same Enterprise-lock pins, the second wheel of a
 # two-wheel release) into a scratch folder, with a pip of a scratch venv. With the package index out of reach pip fails
@@ -229,7 +288,7 @@ migrate_start() {
         exit 1
     fi
     tell "$last"
-    case "$last" in "$MIGRATE_OK"*) exit 0 ;; esac
+    case "$last" in "$MIGRATE_OK"*) preparation_done; exit 0 ;; esac
     exit 1
 }
 
@@ -254,7 +313,7 @@ migrate_run() {
     trap '[ -z "$child" ] || migrate_kill_tree "$child"' TERM HUP INT
     tee -a "$MIGRATE_LOG" < "$fifo" &
     teepid=$!
-    bash "${BASH_SOURCE[0]}" --migrate-steps ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} > "$fifo" 2>&1 &
+    bash "$0" --migrate-steps ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} > "$fifo" 2>&1 &
     child=$!
     while :; do                                             # `wait` returns early when a trapped signal arrives
         wait "$child"
@@ -282,6 +341,7 @@ migrate_run() {
     printf '%s\n' "$final" | tee -a "$MIGRATE_LOG"    # the log's last line: the outcome and the next command, if any
     rm -rf "$SELF_DIR"
     rmdir "$MIGRATE_ROOT" 2>/dev/null || true
+    if (( finished == 0 )); then preparation_done; fi
     exit "$finished"
 }
 
@@ -323,19 +383,6 @@ for u in timers:
     # in the package install (dpkg lock, network) ends as "nothing was changed" and starts the stopped units again
 }
 
-# `--migrate-steps` after the program install (steps 5 to 7): checks again, capture, stage, cutover, apply, report.
-migrate_finish() {
-    migrate_phase 5
-    say "Checking again before the switch"
-    pf_check --after-install || die "the update was refused after the program install"
-    say "Reading the inventory and switching to the built-in one"
-    "$HUB_CLI" update-migrate run ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} || exit 1
-    migrate_phase 6
-    say "Finishing the switch"
-    "$HUB_CLI" modules apply || exit 1
-    "$HUB_CLI" update-migrate finish || echo "note: the updater's rollback state could not be cleared"
-    exit 0
-}
 
 MODE=""
 CUSTOM=""
@@ -453,7 +500,7 @@ fi
 
 # Files sit next to this script in the release tarball (install/...), or in the
 # same directory when run from a source checkout (install/install.sh).
-HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd)
 if [ -d "$HERE/install/systemd" ]; then
     RES="$HERE/install"
 else
@@ -592,8 +639,474 @@ FK_MARKER="$OPT/.fk-installed"
 OLD_NAME=0                 # asked before the new command is installed below
 if from_old_name /usr/local/bin; then OLD_NAME=1; fi
 say "Installing Spoolwarden ($(basename "$WHEEL"))"
+begin_program_files
 mkdir -p "$OPT"
+end_program_files
 [ "$MIGRATE" -ne 3 ] || migrate_pip_probe                  # before phase 4 and before the old venv or marker is touched
+}
+
+# BEGIN INSTALLER OWNER
+# The owner keeps this PID. Only the named bootstrap is born with an inherited
+# lock. Ordinary Bash starts after the owner has acknowledged complete closure.
+installer_owner() {
+    local owner
+    IFS= read -r -d '' owner <<'PY_OWNER' || :
+import ctypes
+import errno
+import fcntl
+import os
+import select
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+declaration = "SPOOLWARDEN_TRANSITION_LOCK_FD"
+script, snapshot, authority, etc, *arguments = sys.argv[1:]
+lock = authority + "/transition.lock"
+cli = "/usr/local/bin/spoolwarden"
+hub = os.environ.get("SPOOLWARDEN_CLI") or cli
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def require(ok, message="installer coordination failed"):
+    if not ok:
+        raise SystemExit("error: " + message)
+
+
+def prctl(option, value):
+    require(libc.prctl(option, value, 0, 0, 0) == 0, "cannot supervise installer processes")
+
+
+def aliases():
+    try:
+        target = os.lstat(lock)
+    except FileNotFoundError:
+        return set()
+    require(stat.S_ISREG(target.st_mode), "invalid inherited transition lock")
+    result = set()
+    for entry in os.listdir("/proc/self/fd"):
+        try:
+            if os.path.samestat(os.fstat(int(entry)), target):
+                result.add(int(entry))
+        except OSError as exc:
+            if exc.errno != errno.EBADF:  # directory descriptor closed by listdir
+                raise
+    require(not result.intersection({0, 1, 2}), "transition lock on standard input or output")
+    return result
+
+
+def validate(fd):
+    require(fd in aliases(), "invalid inherited transition lock")
+    with open(f"/proc/self/fdinfo/{fd}") as info:
+        require(any(line.startswith("lock:") and " FLOCK " in line and " WRITE " in line
+                    for line in info), "unlocked or shared inherited transition lock")
+
+
+def current_record(path):
+    # The new package is not installed yet. Match datastore_mode._record_bytes
+    # here, including one retry for atomic replacement and the oversize byte.
+    limit = 64 * 1024
+    for attempt in range(2):
+        try:
+            record_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            require(not attempt, "mode record disappeared during replacement")
+            return None
+        try:
+            before = os.fstat(record_fd)
+            require(stat.S_ISREG(before.st_mode), "invalid mode record")
+            data = bytearray()
+            while len(data) <= limit:
+                chunk = os.read(record_fd, limit + 1 - len(data))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            after = os.fstat(record_fd)
+            current = os.stat(path, follow_symlinks=False)
+            if not os.path.samestat(after, current):
+                continue
+            require(len(data) <= limit, "mode record exceeds 64 KiB")
+            stamp = (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            require(len(data) == before.st_size and all(
+                (s.st_size, s.st_mtime_ns, s.st_ctime_ns) == stamp for s in (after, current)
+            ), "mode record changed while reading")
+            return bytes(data)
+        finally:
+            os.close(record_fd)
+    raise SystemExit("error: mode record replaced twice while reading")
+
+
+def refuse_migration():
+    # Preserve first install and the separate leftover-record check. A failed
+    # lookup other than absence must not silently disable the precheck.
+    import xml.etree.ElementTree as ET
+    try:
+        try:
+            os.stat(etc + "/enterprise/database.xml")
+        except FileNotFoundError:
+            return
+        data = current_record(authority + "/datastore-mode.xml")
+        if data is None:
+            return
+        require(b"<!DOCTYPE" not in data and b"\0" not in data, "invalid mode record")
+        root = ET.fromstring(data)
+    except (OSError, ET.ParseError, LookupError, ValueError) as exc:
+        raise SystemExit("error: cannot read mode record; nothing was changed") from exc
+    # Full record and checksum validation belongs to datastore establish.
+    modes = root.findall("mode")
+    require(root.tag == "datastore-mode" and len(modes) == 1 and not len(modes[0]), "invalid mode record")
+    mode = (modes[0].text or "").strip()
+    require(mode != "MIGRATING" and b"<mode>MIGRATING</mode>" not in data,
+            "a database migration has this Hub (the mode record says MIGRATING); nothing was changed")
+    require(mode in ("HOME", "LEGACY_SPLIT", "ENTERPRISE_PG", "RECOVERY_REQUIRED"), "invalid mode record")
+
+
+def inherited_lock():
+    raw = os.environ.pop(declaration, None)
+    if raw is None:
+        require(not aliases(), "undeclared transition lock")
+        return None
+    require(raw.isascii() and raw.isdecimal() and not raw.startswith("0") and len(raw) <= 10,
+            "invalid inherited transition lock")
+    fd = int(raw)
+    validate(fd)
+    for alias in aliases() - {fd}:
+        os.close(alias)
+    refuse_migration()
+    return fd
+
+
+def gate(fd):
+    refuse_migration()
+    if fd is None:
+        old = os.umask(0o077)
+        try:
+            fd = os.open(lock, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        finally:
+            os.umask(old)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"error: a database migration holds the transition lock ({lock}); nothing was changed")
+    validate(fd)
+    require(aliases() == {fd})
+    return fd
+
+
+def bootstrap(fd, parent, source):
+    # No shell hooks, lookup, fork or ordinary work during this role.
+    if fd is not None:
+        validate(fd)
+        os.close(fd)
+    require(declaration not in os.environ and not aliases(), "installer bootstrap retained lock")
+    prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+    require(os.getppid() == parent)
+    os.close(request)
+    os.close(reply)
+    os.write(send, b"clean\0\0")
+    require(os.read(receive, 1) == b"+")
+    os.close(send)
+    os.close(receive)
+    for sig in watched:
+        signal.signal(sig, signal.SIG_DFL)
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_SETMASK, original)
+    # Reopen only for a single builtin read or printf. Ordinary programs and
+    # their descendants cannot keep the coordination pipes open across exec.
+    proc = f"/proc/{parent}/fd"
+    os.execv("/bin/bash", ["bash", "-c", source, script, f"{proc}/{send}",
+                           f"{proc}/{receive}", "early" if fd is not None else "late", *arguments])
+
+
+class WorkerExited(Exception):
+    """Collect the shell's actual status before deciding whether the exit is an error."""
+
+
+def monitor(request, reply, lifetime):
+    channel = select.poll()
+    channel.register(request, select.POLLIN)
+    channel.register(reply, 0)  # POLLERR, POLLHUP or POLLNVAL only
+    channel.register(lifetime, select.POLLIN)
+    return channel
+
+
+def check_cancelled():
+    if interrupted:
+        raise SystemExit(128 + interrupted)
+
+
+def check_peer(events):
+    # A buffered frame can outlive the shell that sent it. A successful write
+    # cannot prove receipt either, since the owner holds both pipe ends.
+    if events.get(lifetime) == select.POLLIN:
+        raise WorkerExited
+    check_cancelled()
+    require(all(number == request and flags == select.POLLIN for number, flags in events.items()),
+            "installer coordination transport failed")
+
+
+def before_action():
+    events = dict(channel.poll(0))
+    check_peer(events)
+    require(not events, "unexpected request before installer acknowledgement")
+    check_cancelled()
+
+
+def acknowledge(answer=b"+"):
+    before_action()
+    require(os.write(reply, answer) == 1, "installer acknowledgement failed")
+
+
+def next_frame(starting=False):
+    data = bytearray()
+    while True:
+        ready = dict(channel.poll(10000 if starting or data else None))
+        check_peer(ready)
+        require(ready, "installer bootstrap or frame timed out")
+        require(request in ready, "installer coordination transport failed")
+        chunk = os.read(request, 4096)
+        require(chunk, "truncated installer request")
+        data.extend(chunk)
+        require(len(data) <= 131072, "oversized installer request")
+        if data.endswith(b"\0\0"):
+            return [os.fsdecode(x) for x in bytes(data[:-2]).split(b"\0")]
+
+
+def migration_flags(flags):
+    rest = iter(flags)
+    for name in rest:
+        if name == "--trust-cert":
+            digest = next(rest, "")
+            require(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest))
+        else:
+            require(name in ("--import-anyway", "--repoint-printers"))
+    return flags
+
+
+def named(fd, args):
+    global running
+    validate(fd)
+    before_action()
+    child = subprocess.Popen([hub, *args], env=dict(os.environ, **{declaration: str(fd)}), pass_fds=(fd,))
+    child_handle = os.pidfd_open(child.pid)
+    running = child_handle
+    try:
+        if interrupted:
+            child.send_signal(interrupted)
+        while child.poll() is None:
+            events = dict(channel.poll(100))
+            check_peer(events)
+            require(not events, "unexpected request during named handoff")
+        # The forwarded signal may have ended the child before the first poll.
+        check_cancelled()
+        return child.returncode
+    finally:
+        running = lifetime
+        os.close(child_handle)
+        if child.poll() is None:
+            if not interrupted:
+                child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+
+def supervise(fd):
+    require(next_frame(True) == ["clean"], "installer bootstrap did not confirm closure")
+    acknowledge()
+    phase = "prepare"
+    while True:
+        fields = next_frame()
+        before_action()
+        if phase == "prepare" and fd is not None and fields == ["complete"]:
+            return fd, fields
+        if phase == "prepare" and fields == ["gate"]:
+            fd = gate(fd)
+            os.environ["DEBIAN_FRONTEND"] = "noninteractive"
+            phase = "install"
+        elif phase == "install" and fields[0] == "switch":
+            if named(fd, ["update-migrate", "run", *migration_flags(fields[1:])]):
+                return fd, ["failed"]
+            phase = "switched"
+        elif phase == "switched" and fields == ["apply"]:
+            if named(fd, ["modules", "apply"]):
+                return fd, ["failed"]
+            phase = "applied"
+        elif phase == "applied" and fields == ["finished"]:
+            return fd, fields
+        elif phase == "install" and (fields in (["modules"], ["guided"]) or
+                                    (fields[0] == "restore" and len(fields) in (2, 3)
+                                     and all(os.path.isabs(x) for x in fields[1:]))):
+            return fd, fields
+        else:
+            raise SystemExit("error: unexpected installer phase")
+        acknowledge()
+
+
+def forward(sig, frame):
+    global interrupted
+    interrupted = interrupted or sig
+    if running is None:
+        return
+    try:
+        signal.pidfd_send_signal(running, sig)
+    except ProcessLookupError:
+        pass
+
+
+def reap():
+    # Reap only this process's children. Never signal the caller's process
+    # group. Direct descendants of an interrupted command may be adopted
+    # later. They must also exit before we release the original description.
+    deadline = time.monotonic() + 5
+    signalled = set()
+    unexpected = False
+    while True:
+        try:
+            if os.waitpid(-1, os.WNOHANG)[0]:
+                unexpected = True
+                continue
+        except ChildProcessError:
+            return unexpected
+        sig = signal.SIGKILL if time.monotonic() >= deadline else signal.SIGTERM
+        with open(f"/proc/self/task/{parent}/children") as children:
+            for raw in children.read().split():
+                pid = int(raw)
+                if (pid, sig) not in signalled:
+                    try:
+                        os.kill(pid, sig)
+                    except ProcessLookupError:
+                        pass
+                    signalled.add((pid, sig))
+        time.sleep(0.05)
+
+
+fd = inherited_lock()
+with os.fdopen(int(snapshot), "rb") as install:
+    text = install.read()
+prefix, boundary, tail = text.partition(b"\n# BEGIN INSTALLER OWNER\n")
+_, end, ordinary = tail.partition(b"\n# END INSTALLER OWNER\n")
+require(boundary and end, "missing installer role boundaries")
+source = os.fsdecode(prefix + b"\n" + ordinary)
+prctl(36, 1)  # PR_SET_CHILD_SUBREAPER
+request, send = os.pipe()
+receive, reply = os.pipe()
+watched = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
+original = signal.pthread_sigmask(signal.SIG_BLOCK, watched)
+interrupted = 0
+parent = os.getpid()
+for pending in watched:
+    if pending in signal.sigpending():
+        raise SystemExit(128 + pending)
+worker = os.fork()
+if worker == 0:
+    try:
+        bootstrap(fd, parent, source)
+    finally:
+        os._exit(1)
+running = None
+try:
+    lifetime = os.pidfd_open(worker)
+    running = lifetime
+    channel = monitor(request, reply, lifetime)
+    for sig in watched:
+        signal.signal(sig, forward)
+    signal.pthread_sigmask(signal.SIG_SETMASK, original)
+    try:
+        result = supervise(fd)
+        acknowledge(b"-" if result[1] == ["failed"] else b"+")
+        events = dict(channel.poll(10000))
+        if lifetime not in events:
+            check_cancelled()
+            raise SystemExit("error: installer did not retire after its terminal phase")
+    except WorkerExited:
+        result = None
+    _, status = os.waitpid(worker, 0)
+    running = None
+    rc = os.waitstatus_to_exitcode(status)
+    if rc:
+        raise SystemExit(rc if rc > 0 else 128 - rc)
+    check_cancelled()
+    require(result is not None, "installer exited without a terminal phase")
+    require(events == {lifetime: select.POLLIN}, "unexpected terminal coordination event")
+    if result[1] == ["failed"]:
+        raise SystemExit(1)
+finally:
+    for number in (request, send, receive, reply):
+        os.close(number)
+    running = None
+    unexpected = reap()
+
+fd, terminal = result
+require(not unexpected, "installer left work running at handoff")
+check_cancelled()
+validate(fd)
+check_cancelled()
+if terminal[0] in ("finished", "complete"):
+    sys.exit(0)
+for sig in (*watched, signal.SIGPIPE):
+    signal.signal(sig, signal.SIG_DFL)
+check_cancelled()
+if terminal[0] == "restore":
+    # Release this owner's last reference before restore, even if exec fails.
+    # An upstream updater may independently still hold the original lock.
+    os.close(fd)
+    require(not aliases())
+    password = ["--password-file", terminal[2]] if len(terminal) == 3 else []
+    argv = [cli, "restore", "--yes", *password, terminal[1]]
+else:
+    if terminal[0] == "guided":
+        os.environ["FK_GUIDED"] = "1"
+    os.set_inheritable(fd, True)
+    os.environ[declaration] = str(fd)
+    argv = [cli, "modules", "apply"]
+try:
+    check_cancelled()
+    os.execv(cli, argv)
+except OSError as exc:
+    print(f"{cli}: {exc}", file=sys.stderr)
+    sys.exit(127 if isinstance(exc, FileNotFoundError) else 126)
+PY_OWNER
+    exec {snapshot}<<< "$INSTALL_CODE"
+    exec /usr/bin/python3 -I -S -c "$owner" "$0" "$snapshot" "$AUTHORITY_DIR" "$ETC" "$@"
+    exit 1
+}
+# Save the body before any preparation can replace a relative or absolute
+# launch path. Never reopen that path at the late standalone transition.
+unset INSTALL_CODE
+IFS= read -r -d '' INSTALL_CODE < "$0" && die "invalid installer source"
+[[ $INSTALL_CODE == *'# END INSTALLER OWNER'* ]] || die "cannot read installer source"
+if [[ -v SPOOLWARDEN_TRANSITION_LOCK_FD ]]; then
+    installer_owner "$@"
+fi
+# Direct installs without Python still run the shell refusal check and install
+# prerequisites first. The standalone owner takes the lock only at the gate.
+INSTALL_ROLE=standalone
+for entry in /proc/"$BASHPID"/fd/*; do
+    [[ ! $entry -ef $AUTHORITY_DIR/transition.lock ]] || die "undeclared transition lock"
+done
+prepare_install "$@"
+[ -d "$AUTHORITY_DIR" ] || install -d -o root -g root -m 755 "$AUTHORITY_DIR"
+values=()
+for field in "${INSTALL_FIELDS[@]}"; do values+=("${!field}"); done
+installer_owner "${values[@]}" "${MIGRATE_FLAGS[@]}"
+# END INSTALLER OWNER
+REQUEST_PIPE=$1 REPLY_PIPE=$2 INSTALL_ROLE=$3
+shift 3
+if [[ $INSTALL_ROLE == early ]]; then
+    prepare_install "$@"
+else
+    for field in "${INSTALL_FIELDS[@]}"; do
+        printf -v "$field" '%s' "$1"
+        shift
+    done
+    MIGRATE_FLAGS=("$@")
+fi
+request_phase gate
 # Earlier versions bundled the spec library inside the program. Keep a copy of it before the venv is replaced and
 # hand it to the new program below, so an upgrade keeps its library (and its profiles do not change).
 LEGACY_LIB=""
@@ -608,6 +1121,7 @@ if [ ! -f "$STATE/library/current.xml" ] && [ ! -f "$STATE/library/current.json"
     done
 fi
 [ "$MIGRATE" -ne 3 ] || migrate_phase 4                    # the program is replaced from here; the failure rule reads this
+begin_program_files
 if [ ! -f "$FK_MARKER" ] || ! grep -qxF "$PYVER" "$FK_MARKER"; then
     rm -rf "$VENV"
 fi
@@ -616,12 +1130,16 @@ rm -f "$FK_MARKER"
 "$VENV/bin/python" -m pip install -q --upgrade pip
 install_program
 "$VENV/bin/python" -m compileall -q "$VENV/lib" >/dev/null || true
+end_program_files
+# The database mode record first, before the first guarded write below (library adopt, firstrun,
+# the restore and the update's steps); a refusal stops the run with its reason.
+install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden     # first: a refusal below names its commands
+"$VENV/bin/spoolwarden" datastore establish || die "the database mode record is not in place (the reason and the command that clears it are above); the new program is installed, nothing else was changed"
 if [ -n "$LEGACY_LIB" ]; then
-    runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB"         || echo "warning: could not keep the earlier library; run: sudo spoolwarden library update"
+    runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB" || echo "warning: could not keep the earlier library (the reason is above); run: sudo spoolwarden library update"
     rm -rf "$LEGACY_LIB"
 fi
 install -m 755 "$RES/backup.sh" "$OPT/backup.sh"
-install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden
 # The old name: a small wrapper that prints one note on standard error and runs `spoolwarden`.
 install -m 755 "$RES/filament-kit-wrapper.sh" /usr/local/bin/filament-kit
 # Units and the avahi file: `modules apply` installs them from here.
@@ -682,9 +1200,11 @@ chmod -R go-w "$OPT"
 if [ -n "${RESTORE:-}" ]; then
     if [ "$OLD_NAME" -eq 1 ]; then renamed_note; fi
     if [ -n "${PASSWORD_FILE:-}" ]; then
-        exec /usr/local/bin/spoolwarden restore --yes --password-file "$PASSWORD_FILE" "$RESTORE"
+        request_phase restore "$RESTORE" "$PASSWORD_FILE"
+    else
+        request_phase restore "$RESTORE"
     fi
-    exec /usr/local/bin/spoolwarden restore --yes "$RESTORE"
+    exit 0
 fi
 
 # ---------- 4. install mode ----------
@@ -908,7 +1428,7 @@ fi
 # the first-run file: the Getting started panel shows on a new Hub, with the steps asked here marked
 if [ "$FIRST_INSTALL" -eq 1 ] && [ "$HUB_HERE" -eq 1 ]; then
     # shellcheck disable=SC2086
-    "$VENV/bin/python" -I -m spoolwarden.firstrun new $ASKED || echo "note: the Getting started list could not be prepared"
+    "$VENV/bin/python" -I -m spoolwarden.firstrun new $ASKED || echo "note: the Getting started list could not be prepared (the reason is above)"
 fi
 # Guided Setup: modules apply asks nothing and ends with the address and the setup code
 if [ "$GUIDED" -eq 1 ]; then export FK_GUIDED=1; fi
@@ -931,4 +1451,4 @@ esac
 # (with the station on, `modules apply` also installs Piper, the [station-tts] extra, and its voice;
 # with enterprise on, `modules apply` provisions PostgreSQL, migrates, imports events, and installs drop-ins)
 [ "$MIGRATE" -ne 3 ] || migrate_finish
-exec /usr/local/bin/spoolwarden modules apply
+if (( GUIDED )); then request_phase guided; else request_phase modules; fi

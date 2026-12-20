@@ -11,6 +11,7 @@ import ssl
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path, PurePosixPath
 from typing import Callable
@@ -18,7 +19,7 @@ from typing import Callable
 from .. import config, demo, envnames, firstrun, hostlayout, hubport, modules, pairing, remote, secret_input
 from ..core.constants import FileMode, Timeouts
 from .egress import _enterprise_deps, _enterprise_egress_dropin
-from .plan import Action
+from .plan import Action, bound_actions, log_retired_store
 from .station_sync import (
     _dropin_says,
     _remote_install,
@@ -93,6 +94,13 @@ def _http_ok(url: str) -> bool:
         return False
 
 
+class _DirectProbe(urllib.request.HTTPRedirectHandler):
+    """A redirect does not establish that the local server answered the probe."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _https_local_ok(url: str) -> bool:
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
@@ -107,12 +115,16 @@ def _https_local_ok(url: str) -> bool:
             )
         except (OSError, ssl.SSLError):
             pass
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _DirectProbe(),
+                                         urllib.request.HTTPSHandler(context=ctx))
     try:
-        with urllib.request.urlopen(url, timeout=3, context=ctx) as r:
-            return 200 <= r.status < 300
+        with opener.open(url, timeout=3) as response:
+            return response.status == 200 if url.endswith("/api/ready") else 200 <= response.status < 300
+    except urllib.error.HTTPError as error:
+        error.close()
+        return False
     except (OSError, ValueError, http.client.HTTPException):
         return False
-
 
 
 def _enable(ex: _Exec, unit: str) -> None:
@@ -186,15 +198,27 @@ def _native_init(ex: _Exec, db: str, *, meta: bool = False) -> None:
     Idempotent: an existing file is never opened or changed, and no inventory lease is taken (the 0.7.x updater holds
     it during the install, plan 2.3)."""
     folder = str(PurePosixPath(db).parent)  # the service's state folder (its unit's StateDirectory)
+    from .. import datastore_mode
+    store, meta_file = (f"{folder}/inventory.db", db) if meta else (db, f"{folder}/inventory-meta.db")
+
+    def guard_native() -> None:
+        if not ex.dry:  # the child receives both paths, whichever file is being initialized
+            datastore_mode.guard_store("I01", _under(ex.root, store), backend="sqlite")
+            datastore_mode.guard_store("I02", _under(ex.root, meta_file), backend="sqlite")
+
+    guard_native()
     if not meta:
         _repair_locks(ex, folder)
+        guard_native()
     if _under(ex.root, db).exists():
         return
     if not ex.dry:
         _under(ex.root, folder).mkdir(parents=True, exist_ok=True)
+    guard_native()
     ex.cmd(["chown", f"{NATIVE_USER}:{NATIVE_USER}", folder])
+    guard_native()
     ex.cmd(["chmod", "0700", folder])
-    store, meta_file = (f"{folder}/inventory.db", db) if meta else (db, f"{folder}/inventory-meta.db")  # both, always
+    guard_native()
     ex.cmd(["runuser", "-u", NATIVE_USER, "--", NATIVE_PYTHON, "-I", "-m", "spoolwarden.native_inventory_service",
             "--init-empty", "--db", store, "--meta", meta_file])
 
@@ -267,7 +291,7 @@ def _ask(prompt: str) -> str:
 
 def _server_setup(ex: _Exec, arg: str) -> None:
     """install.sh steps 5-6: first-run questions, key, certificate, avahi file."""
-    from .. import cli  # cli imports apply; import here, not at module load
+    from .. import cli, datastore_mode  # cli imports apply; import here, not at module load
     etc = config.paths().etc
     if "server_name" not in _raw_config() and (not _can_ask() or _guided()):
         # nobody to ask (or Guided Setup: the page asks): keep the default, so a later apply at a keyboard asks no first-run questions
@@ -291,19 +315,32 @@ def _server_setup(ex: _Exec, arg: str) -> None:
             cli._storage_menu(cfg)
         config.save(cfg)
 
+    # PostgreSQL installations have no local Label Reader key to provision or repair.
+    local_key = datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG
     key_file = etc / cli.KEY_FILE
-    # Asked whenever it is missing and someone is at the keyboard (also on upgrade).
-    if arg == "key" and (not key_file.exists() or key_file.stat().st_size == 0)             and _can_ask() and not _guided():
-        key = secret_input.ask("Anthropic API key (shown as *, Enter to skip): ").strip()
-        if key:
-            cli.write_key(key)
-            print("Key saved.")
-        else:
-            print("No key entered. Add it later with: sudo spoolwarden config  (Label Reader)")
-        del key
-    for f in (etc / "config.json", etc / "config.xml", key_file):
+    if local_key and arg == "key" and _can_ask() and not _guided():
+        datastore_mode.guard_store("S08", key_file)
+        try:
+            missing = key_file.stat().st_size == 0
+        except FileNotFoundError:
+            missing = True
+        if missing:
+            key = secret_input.ask("Anthropic API key (shown as *, Enter to skip): ").strip()
+            datastore_mode.guard_store("S08", key_file)
+            if key:
+                cli.write_key(key)
+                print("Key saved.")
+            else:
+                print("No key entered. Add it later with: sudo spoolwarden config  (Label Reader)")
+            del key
+    for f in (etc / "config.json", etc / "config.xml"):
         if f.exists():
             _own_by_table(ex, f)
+    if local_key:
+        datastore_mode.guard_store("S08", key_file)
+        if key_file.exists():
+            datastore_mode.guard_store("S08", key_file)
+            _own_by_table(ex, key_file)
     enterprise_dir = etc / "enterprise"
     if enterprise_dir.exists():
         _own_by_table(ex, enterprise_dir)
@@ -463,7 +500,7 @@ def _reader_fw_plain(ex: _Exec, src: Path, dest: Path, shipped: int) -> None:
 def _web_state(ex: _Exec) -> None:
     """The web unit as its own user: stop it, copy its files to its folder (once), the shared files, its kit
     token, its ACLs (web_access.py). Before the unit is (re)started with the new user."""
-    from .. import web_access
+    from .. import datastore_mode, web_access
     print("\n==> The web unit's own user and files")
     if ex.dry:
         print(f"would copy the web unit's files to {config.paths().web} and grant {config.WEB_USER} its files")
@@ -473,9 +510,11 @@ def _web_state(ex: _Exec) -> None:
         web = pwd.getpwnam(config.WEB_USER)
     except (ImportError, KeyError):
         raise ApplyError(f"the user {config.WEB_USER} does not exist (the user step makes it)") from None
+    web_access.guard_migration()
     state = config.paths().state
     state.mkdir(parents=True, exist_ok=True)
     kit = os.stat(state)
+    web_access.guard_migration()
     ex.ok(["systemctl", "stop", WEB_UNIT])          # it must not write the old place while its files are copied
     copied = web_access.migrate(web.pw_uid, web.pw_gid)
     if copied:
@@ -485,6 +524,9 @@ def _web_state(ex: _Exec) -> None:
         web_access.mark_web_device()              # a pairing from before roles: the web-only routes serve it
         web_access.pair(web.pw_uid, web.pw_gid)
     except Exception as e:  # noqa: BLE001 - the web unit says how to pair later; the rest of the apply goes on
+        refused = datastore_mode.refusal_from(e)
+        if refused is not None:
+            raise refused
         print(f"the web unit could not be paired with the kit server now ({type(e).__name__}); "
               "the next `sudo spoolwarden modules apply` tries again")
     web_access.grant(web.pw_uid, kit.st_uid)
@@ -528,7 +570,8 @@ def _regrant_web_access() -> None:
     web_access.grant(web.pw_uid, kit_uid)
 
 
-def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve) -> None:
+def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve,
+                   after_recompute: list[Callable[[], None]] | None = None) -> None:
     """Provision/migrate/import Enterprise PostgreSQL on enable, or carry events, stop cluster & clean drop-ins on disable."""
     from ..enterprise.store import cluster
 
@@ -539,7 +582,17 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
                    "DB/key drop-ins")
         return
 
+    from .. import datastore_mode
+
+    # A plan can outlive the mode it was prepared in. Recheck under the transition lock.
+    current = datastore_mode.read_mode(_under(ex.root, str(datastore_mode.record_path())))
     if not on:
+        if current.mode == datastore_mode.ENTERPRISE_PG:
+            print("Warning: PostgreSQL remains the active database. Use the uninstall flow to turn Enterprise off "
+                  "after the move to PostgreSQL.")
+            return
+        if modules.enterprise_disable_blocked(current):
+            raise current.refusal()
         # only the apply that turns Enterprise off carries the events: a later apply with the module still off
         # connects to nothing and leaves the file store's chain head as it is
         was_on = enterprise_was_on(ex.root)
@@ -563,9 +616,14 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         return
 
     print("\n==> Enterprise database")
+    _ensure_service_spool_parent()
     _ensure_root_audit_spool()
     # off to on: the drop-ins below are written only by this action and removed only by the off one
     was_off = _enterprise_db_was_off(ex)
+    migration = {}
+    if current.mode == datastore_mode.ENTERPRISE_PG:
+        log_retired_store("import_from_files")
+        migration["import_events"] = False
     try:
         db_cfg = cluster.read_database_config()
         if db_cfg is not None and db_cfg.get("mode") == "remote":
@@ -577,24 +635,70 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
                     raise ApplyError(f"cannot resolve remote PostgreSQL host {eff_cfg['host']!r}")
                 eff_cfg["hostaddr"] = addrs[0]
             remote_dropins = store_remote.render_remote_dropins(eff_cfg)
-            cluster.migrate_and_import_events(db_cfg=eff_cfg, end_sessions=was_off)
-            _write_enterprise_db_dropins(ex, on=True, local=False, remote_dropins=remote_dropins)
-            _regrant_web_access()
-            return
+            render_check = getattr(store_remote, "render_check_remote_dropin", None)    # absent in test doubles
+            if render_check is not None:
+                remote_dropins = {**remote_dropins, **render_check(eff_cfg)}
+            cluster.migrate_and_import_events(db_cfg=eff_cfg, end_sessions=was_off,
+                                              run_self_check=after_recompute is None, **migration)
+            dropins = dict(local=False, remote_dropins=remote_dropins)
+        else:
+            info, _changed = cluster.provision_local_cluster(
+                root=ex.root,
+                run=ex._run,
+                preexisting_packages=ex.pg_prep.get("preexisting_packages", ()),
+                preexisting_main_clusters=ex.pg_prep.get("preexisting_main_clusters"),   # None: prep did not run, no drop
+            )
+            cluster.migrate_and_import_events(end_sessions=was_off, run_self_check=after_recompute is None,
+                                              **migration)
+            dropins = dict(major=info.major, local=True)
 
-        info, _changed = cluster.provision_local_cluster(
-            root=ex.root,
-            run=ex._run,
-            preexisting_packages=ex.pg_prep.get("preexisting_packages", ()),
-            preexisting_main_clusters=ex.pg_prep.get("preexisting_main_clusters"),   # None: prep did not run, no drop
-        )
-        cluster.migrate_and_import_events(end_sessions=was_off)
-        _write_enterprise_db_dropins(ex, on=True, major=info.major, local=True)
-        _regrant_web_access()
+        deferred = after_recompute is not None
+
+        def finish_enable() -> None:
+            try:
+                if deferred:
+                    cluster.check_helper_health()
+                _write_enterprise_db_dropins(ex, on=True, **dropins)
+                _regrant_web_access()
+            except RuntimeError as e:
+                raise ApplyError(str(e)) from e
+
+        # The first enable still says HOME until the record follows database.xml. Keep the
+        # helper guarded and publish the drop-ins only after its connection has succeeded.
+        if after_recompute is None:
+            finish_enable()
+        else:
+            after_recompute.append(finish_enable)
     except ApplyError:
         raise
     except RuntimeError as e:
         raise ApplyError(str(e)) from e
+
+
+def _ensure_service_spool_parent() -> None:
+    """Provision the service-owned parent before either database setup can encounter an outage."""
+    from .. import perms, safe_fs
+    from ..enterprise.store import audit_spool
+
+    if os.name == "nt":  # The Windows Hub has no Enterprise service installation.
+        return
+    spool = audit_spool.spool_dir("service")
+    audit_spool.guard_spool_buffer("E10", spool)
+    key = "state/enterprise"
+    if not safe_fs.supported() or (safe_fs.really_root() and -1 in perms.ids(perms.get(key))):
+        raise ApplyError("Cannot safely provision the Enterprise service folder. Check the service account.")
+    try:
+        directory = safe_fs.open_dir_of(spool.parent, create=True)
+        try:
+            fd = safe_fs.reopen_dir(directory, spool.parent)
+            try:
+                perms.apply(key, fd)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(directory)
+    except (OSError, safe_fs.Refused) as exc:
+        raise ApplyError(f"Cannot provision the Enterprise service folder: {exc}") from exc
 
 
 def _ensure_root_audit_spool() -> None:
@@ -658,9 +762,34 @@ def refresh_enterprise_key_mode(*, run: Callable[[list[str]], None] = run_checke
     return changed
 
 
+def _datastore_record(ex: _Exec, recompute: bool) -> None:
+    """The shared root function of the database mode (datastore_mode.establish), as an executor Action: skipped in
+    a dry run and on Windows. A leftover ENTERPRISE_PG, MIGRATING or RECOVERY_REQUIRED record with Enterprise not
+    installed stops the apply, in the first Action only, before anything has run: the recompute
+    late in the plan never refuses. A failed record write stops it with its reason."""
+    from .. import datastore_mode
+    if ex.dry or datastore_mode.windows():
+        return
+    try:
+        out = datastore_mode.establish(recompute=recompute, path=_under(ex.root, str(datastore_mode.record_path())),
+                                       refuse_leftover=not recompute)
+    except datastore_mode.DatastoreRefused as e:
+        raise ApplyError(f"{e}; {e.action}" if e.action and e.action not in str(e) else str(e)) from e
+    except datastore_mode.RecordWriteError as e:
+        raise ApplyError(f"the database mode record: {e}") from e
+    if out.written or not out.state.ok:
+        print(f"Database mode: {out.message}" + (f" ({out.state.reason}: {out.state.detail})" if out.state.reason else ""))
+
+
 def _step(ex: _Exec, a: Action) -> None:
     k, arg = a.kind, a.arg
-    if k == "user":
+    if k in ("datastore_record", "datastore_recompute"):
+        _datastore_record(ex, recompute=k == "datastore_recompute")
+    elif k == "datastore_check_enable":
+        # enabled, not started here: the writer units restarted below want it and order after it
+        if not datastore_mode_windows():
+            ex.cmd(["systemctl", "enable", hostlayout.DATASTORE_CHECK_UNIT])
+    elif k == "user":
         _user(ex, arg)
     elif k == "native_init":
         _native_init(ex, arg)
@@ -819,6 +948,46 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
     if resources is None:
         resources = config.paths().opt / "resources"
     ex = _Exec(run, Path(resources), Path(root))
+    lock = _apply_lock(ex, actions)
+    try:
+        _execute(ex, actions, step)
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def datastore_mode_windows() -> bool:
+    from .. import datastore_mode
+    return datastore_mode.windows()
+
+
+def _apply_lock(ex: _Exec, actions: list[Action]):
+    """`modules apply` holds the transition lock for the whole run: handed down by a named root parent
+    (install.sh, the updater), or taken without waiting; refused while a migration has the installation. Only a
+    real run with the record Action or a standalone database shutdown takes it (not a dry run, not Windows)."""
+    from .. import datastore_mode
+    if ex.dry or datastore_mode.windows() or not any(
+            a.kind == "datastore_record" or (a.kind == "enterprise_db" and a.arg in ("off", False))
+            for a in actions):
+        return None
+    try:
+        return datastore_mode.apply_transition_lock(_under(ex.root, str(datastore_mode.record_path())))
+    except datastore_mode.DatastoreRefused as e:
+        _fail(Action("datastore_record", None), ApplyError(f"{e}; {e.action}" if e.action else str(e)))
+    except datastore_mode.RecordWriteError as e:
+        _fail(Action("datastore_record", None), ApplyError(f"the transition lock: {e}"))
+    return None
+
+
+def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | None) -> None:
+    from .. import datastore_mode
+
+    # Filter a stale full plan under the transition lock. Standalone operations keep their own guards.
+    if any(a.kind == "datastore_record" for a in actions):
+        current = datastore_mode.read_mode(_under(ex.root, str(datastore_mode.record_path())))
+        if current.mode == datastore_mode.ENTERPRISE_PG:
+            actions = bound_actions(actions)
+    after_recompute: list[Callable[[], None]] = []
     i = 0
     while i < len(actions):
         a = actions[i]
@@ -838,7 +1007,19 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
                 _fail(Action(a.kind, " ".join(pkgs)), e)
             continue
         try:
-            _step(ex, a)
+            if (a.kind == "enterprise_db" and a.arg in ("on", True)
+                    and any(next_action.kind == "datastore_recompute" for next_action in actions[i + 1:])):
+                _enterprise_db(ex, a.arg, after_recompute=after_recompute)
+            else:
+                _step(ex, a)
+            if a.kind == "datastore_recompute":
+                for finish_enable in after_recompute:
+                    a = Action("enterprise_db", "on")  # Report the database hint for a failed helper check.
+                    finish_enable()
+                after_recompute.clear()
+        except datastore_mode.DatastoreRefused as e:
+            fields = datastore_mode.refusal_fields(e)
+            _fail(a, ApplyError(f"{fields['message']} ({e.reason}). {e.action}"))
         except (subprocess.CalledProcessError, OSError, ApplyError) as e:
             _fail(a, e)
         i += 1
@@ -877,15 +1058,19 @@ def _show_app(cfg: dict, tty: bool) -> bool:
     return answer.strip()[:1] not in ("s", "S")
 
 
-def _wait_for_server(port: int) -> None:
+def _wait_for_server(port: int, root: Path = Path("/")) -> None:
     """Wait for the kit's own API. At a terminal a person reads what `status` says next, so a silent server only ends the
     wait. With none (the updater, the setup page's jobs, a provisioning script) nobody does: ApplyError, so an update
     whose server does not start fails and the updater puts the earlier version back."""
     tty = _is_tty()
     print("\n==> Waiting for Spoolwarden to start")
     seconds = SERVER_WAIT_TERMINAL if tty else SERVER_WAIT_NO_TERMINAL
+    from .. import datastore_mode
+
+    current = datastore_mode.read_mode(_under(root, str(datastore_mode.record_path())))
+    endpoint = "ready" if current.mode == datastore_mode.ENTERPRISE_PG else "info"
     for _ in range(seconds):
-        if _https_local_ok(f"https://127.0.0.1:{port}/api/info"):
+        if _https_local_ok(f"https://127.0.0.1:{port}/api/{endpoint}"):
             return
         time.sleep(1)
     if not tty:
@@ -893,20 +1078,24 @@ def _wait_for_server(port: int) -> None:
                          f"see: journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')}")
 
 
-def finish(cfg: dict, *, run: Callable[[list[str]], None] = run_checked, pairing: bool = True) -> None:
+def finish(cfg: dict, *, run: Callable[[list[str]], None] = run_checked, pairing: bool = True,
+           root: Path = Path("/")) -> None:
     """install.sh step 8, for the modules that are on: status, the app's download code, the pairing code, the
     closing line. Without a terminal both links are printed as text and nothing waits but the server's start, which
     raises ApplyError if it does not come.
 
     `pairing=False` (modules set/enable/disable, config menu) prints the status only, no QR code."""
     demo.stop()                  # no wait for the server, no unit started in the demo
-    ex = _Exec(run, Path("."), Path("/"))
+    ex = _Exec(run, Path("."), Path(root))
     on = modules.enabled(cfg)
     host = socket.gethostname()
     if "server" in on:
         port = int(cfg.get("port", 8710))
         if not ex.dry:
-            _wait_for_server(port)
+            if ex.root == Path("/"):
+                _wait_for_server(port)
+            else:
+                _wait_for_server(port, root=ex.root)
         print("\n==> Status")
         if not ex.ok([WRAPPER, "status"]):
             print("Some checks failed; follow the 'fix:' lines above.")
