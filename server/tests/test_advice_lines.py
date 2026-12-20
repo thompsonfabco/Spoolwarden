@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from spoolwarden import advice, redact
+from spoolwarden.hostlayout import INVENTORY_UNIT
 
 PACKAGE = Path(advice.__file__).parent      # the program whose texts are read
 CATALOGUE = json.loads((PACKAGE.parents[1] / "strings" / "en.json").read_text(encoding="utf-8"))      # the texts by their key
@@ -109,7 +110,7 @@ def printed() -> frozenset[str]:
 def test_the_reading_finds_every_form_of_advice():
     """One of each: an argument, a command alone, a catalogue text, a row, a constant in a text, a value called fix, a `Fix: ` line."""
     assert {"use one of them.", "sudo spoolwarden features apply", "give the id.", "sudo spoolwarden pair --slicer-sync",
-            "sudo systemctl start filament-kit-inventory.service", "enter it under Settings",
+            f"sudo systemctl start {INVENTORY_UNIT}", "enter it under Settings",
             "sudo spoolwarden klipper-compat --follow --yes"} <= printed()
     assert len(printed()) > 120
 

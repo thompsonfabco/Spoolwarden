@@ -3,6 +3,8 @@ when it runs. A line `Fix: <one of these>` below a secret's name stays in a clea
 there is hidden. `tests/test_advice_lines.py` reads the program and fails when this list and what it prints differ."""
 from __future__ import annotations
 
+from .hostlayout import BUILD_UNIT, HUB_USER, INVENTORY_UNIT, WEB_UNIT
+
 ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Add --out <file.svg>.',
     'Ask an administrator to compare the original inventory and spool records with the current locations before saving. Keep the unfinished rename for review.',
@@ -86,7 +88,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'run spoolwarden locations to review the current list, then retry the change.',
     'run sudo spoolwarden datastore verify and check the Hub log',
     'run sudo spoolwarden pair --weigh-station on the Hub, then sudo spoolwarden weigh-station pair here',
-    'run the install command again: curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh (they live in /opt/filament-kit/resources/remote)',
+    'run the install command again: curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh (they live in /opt/' + HUB_USER + '/resources/remote)',
     'run the same command again; it finishes where it stopped.',
     'run: sudo spoolwarden catalog add --ask',
     'run: sudo spoolwarden certificate',
@@ -113,7 +115,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'start it, then try again.',
     'stop the waiting: spoolwarden printer load <name> auto --stop',
     'sudo certbot renew; see the remote section of the guide',
-    'sudo journalctl -u filament-kit-build -n 50',
+    'sudo journalctl -u ' + BUILD_UNIT.removesuffix('.service') + ' -n 50',
     'sudo spoolwarden catalog update',
     'sudo spoolwarden config',
     'sudo spoolwarden datastore revalidate',
@@ -126,8 +128,8 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'sudo spoolwarden modules apply (or restart spoolwarden-datastore-check)',
     'sudo spoolwarden pair --slicer-sync',
     'sudo spoolwarden port 8710',
-    'sudo systemctl restart filament-kit-web; journalctl -u filament-kit-web',
-    'sudo systemctl start filament-kit-inventory.service',
+    'sudo systemctl restart ' + WEB_UNIT.removesuffix('.service') + '; journalctl -u ' + WEB_UNIT.removesuffix('.service'),
+    'sudo systemctl start ' + INVENTORY_UNIT,
     'take the rows that were added out of the file, and lower the count of a row that was added in part. Then run the same command again.',
     "the pack's hash comes only from the signed release of this exact version (a development build has none), so there is nothing to run.",
     'to bring in an old Spoolman inventory, run: sudo spoolwarden inventory import --from-url URL --yes (or --from-file PATH)',
