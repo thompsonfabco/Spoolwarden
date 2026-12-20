@@ -122,7 +122,7 @@ if AS_ROOT:
         db_xml = tmp_path / "database.xml"
 
         try:
-            for u in (config.KIT_USER, config.WEB_USER):
+            for u in (config.KIT_USER, config.WEB_USER, "spoolwarden-inventory"):
                 if _ensure_os_user(u):
                     created_users.append(u)
 
@@ -162,7 +162,8 @@ if AS_ROOT:
             for allowed_role in ("sw_service_r", "sw_service_w"):
                 r = _psql_as(config.KIT_USER, allowed_role, info.port, extra_groups=[cluster.DB_GROUP])
                 assert r.returncode == 0 and r.stdout.strip() == allowed_role, (allowed_role, r.stderr)
-            for denied_role in ("sw_web_r", "sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup", "postgres"):
+            for denied_role in ("sw_web_r", "sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup", "sw_inventory_r",
+                                "sw_inventory_w", "postgres"):
                 r = _psql_as(config.KIT_USER, denied_role, info.port, extra_groups=[cluster.DB_GROUP])
                 assert r.returncode != 0, f"{config.KIT_USER} must be refused as {denied_role}"
 
@@ -172,6 +173,14 @@ if AS_ROOT:
             for denied_role in ("sw_service_r", "sw_service_w", "sw_helper_w", "sw_owner", "postgres"):
                 r = _psql_as(config.WEB_USER, denied_role, info.port, extra_groups=[cluster.DB_GROUP])
                 assert r.returncode != 0, f"{config.WEB_USER} must be refused as {denied_role}"
+
+            # spoolwarden-inventory can connect ONLY as sw_inventory_r/w
+            for allowed_role in ("sw_inventory_r", "sw_inventory_w"):
+                r = _psql_as("spoolwarden-inventory", allowed_role, info.port, extra_groups=[cluster.DB_GROUP])
+                assert r.returncode == 0 and r.stdout.strip() == allowed_role, (allowed_role, r.stderr)
+            for denied_role in ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_w", "sw_owner", "postgres"):
+                r = _psql_as("spoolwarden-inventory", denied_role, info.port, extra_groups=[cluster.DB_GROUP])
+                assert r.returncode != 0, f"spoolwarden-inventory must be refused as {denied_role}"
 
             # root can connect as sw_helper_r, sw_helper_w, sw_owner, sw_backup
             for root_role in ("sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup"):

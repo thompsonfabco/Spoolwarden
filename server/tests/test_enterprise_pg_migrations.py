@@ -125,7 +125,7 @@ def _fresh_owner_db(pg_cluster):
         admin.execute(
             sql.SQL(
                 "GRANT CONNECT ON DATABASE {} TO sw_service_r, sw_service_w, sw_web_r, "
-                "sw_helper_r, sw_helper_w, sw_backup"
+                "sw_helper_r, sw_helper_w, sw_backup, sw_inventory_r, sw_inventory_w"
             ).format(sql.Identifier(db_name))
         )
     # the catalogue grants bootstrap.sql gives the spoolwarden database (the RLS gate refuses a database without them)
@@ -167,7 +167,7 @@ def _fresh_owner_db(pg_cluster):
 
 
 def test_schema_xml_requirement_and_parser():
-    assert migrate.schema_requirement() == (39, 4)
+    assert migrate.schema_requirement() == (40, 4)
     assert migrate.parse_schema_xml(b'<schema version="5" compatible_from="4"/>') == (5, 4)
 
     for bad in (

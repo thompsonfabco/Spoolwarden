@@ -308,9 +308,17 @@ def test_pg_ident_refuses_the_helper_roles_to_the_kit_user(pg_cluster, pg_ident_
         assert conn.execute("SELECT current_user").fetchone()[0] == "sw_service_r"
     with psycopg.connect(pg_cluster.conninfo(dbname=pg_ident_db, user="sw_service_w")) as conn:
         assert conn.execute("SELECT current_user").fetchone()[0] == "sw_service_w"
-    for role in ("sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup"):
+    for role in ("sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup", "sw_inventory_r", "sw_inventory_w"):
         with pytest.raises(psycopg.OperationalError):
             psycopg.connect(pg_cluster.conninfo(dbname=pg_ident_db, user=role)).close()
+
+
+def test_pg_ident_gives_the_inventory_account_its_two_roles_only():
+    from spoolwarden.enterprise.store import cluster
+
+    rows = [line.split() for line in cluster.render_pg_ident().splitlines() if line and not line.startswith("#")]
+    assert {role for _map, account, role in rows if account == "spoolwarden-inventory"} == {"sw_inventory_r", "sw_inventory_w"}
+    assert {account for _map, account, role in rows if role.startswith("sw_inventory_")} == {"spoolwarden-inventory"}
 
 
 def test_service_process_paths_never_reach_the_helper_role(pg_ident_db, monkeypatch):  # noqa: F811

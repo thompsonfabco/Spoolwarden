@@ -63,9 +63,9 @@ def _base_snapshot(**overrides: Any) -> dict[str, Any]:
     return snap
 
 
-# ---------------------------------------------------------------- all 11 Checks states (§10.4 & §8.3)
+# ---------------------------------------------------------------- all 12 Checks states (§10.4 & §8.3)
 
-def test_all_11_enterprise_db_check_states_match_contract_strings(
+def test_all_12_enterprise_db_check_states_match_contract_strings(
     env_paths: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -140,6 +140,17 @@ def test_all_11_enterprise_db_check_states_match_contract_strings(
         "fix": "Ensure the database is running and run: sudo spoolwarden enterprise db maintain",
         "key": "hub.enterprise-db",
     }
+
+    # 12. Optional roles missing on a remote database: a note, below an outage and above the drill, disk and bloat rows
+    missing = {"mode": "remote", "roles_missing": ["hub_inventory_r"]}
+    r_missing = health._row_from_snapshot(_base_snapshot(disk_percent=99.0, bloat_percent=99.0, **missing))
+    assert r_missing == {
+        "state": "info",
+        "text": "Remote database roles missing: ask your database administrator to rerun the role script",
+        "fix": "Print the role script: sudo spoolwarden enterprise db dba-script",
+        "key": "hub.enterprise-db",
+    }
+    assert health._row_from_snapshot(_base_snapshot(connected=False, unreachable_since="x", **missing))["state"] == "fail"
 
     # 8. Last drill result (1 failure -> warn; >= 2 failures -> fail; ok text via _drill_text)
     drill_at = datetime(2026, 11, 28, 3, 0, 0, tzinfo=timezone.utc)

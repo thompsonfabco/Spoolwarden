@@ -446,7 +446,8 @@ def test_conninfo_remote_delegates_all_refusals_to_remote_module(
         '          sslrootcert="/etc/filament-kit/enterprise/db/ca.pem" auth="cert" min_tls="TLSv1.3"/>'
         '  <roles service_r="hub_service_r" service_w="hub_service_w" web_r="hub_web_r" '
         '         helper_r="hub_helper_r" helper_w="hub_helper_w" owner="hub_owner" '
-        '         backup="hub_backup" views="hub_views" ctx="hub_ctx" mint="hub_mint" api="hub_api"/>'
+        '         backup="hub_backup" views="hub_views" ctx="hub_ctx" mint="hub_mint" api="hub_api" '
+        '         inventory_r="hub_inventory_r" inventory_w="hub_inventory_w"/>'
         "</enterprise-database>"
     )
     params = conninfo.build_conninfo_params(cfg, "service_r")
@@ -459,7 +460,7 @@ def test_conninfo_remote_delegates_all_refusals_to_remote_module(
     for role in conninfo.LOGIN_ROLE_KEYS:
         aliased = conninfo.build_conninfo_params(cfg, role)
         assert aliased["user"] == f"hub_{role}"
-        expected = "read-write" if role in ("service_w", "helper_w", "owner") else "primary"
+        expected = "read-write" if role in ("service_w", "helper_w", "owner", "inventory_w") else "primary"
         assert aliased["target_session_attrs"] == expected
     assert params["require_auth"] == "none"
     assert params["sslcert"] == str(cred_dir / "db_r.crt")

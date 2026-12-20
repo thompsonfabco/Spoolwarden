@@ -199,6 +199,10 @@ def test_execute_enterprise_db_on_local_provisions_migrates_imports_and_writes_d
     for unit in ("filament-kit.service", "filament-kit-web.service", "filament-kit-setup@.service"):
         p = root / f"etc/systemd/system/{unit}.d/40-enterprise-db.conf"
         assert p.is_file() and "LimitCORE=0" in p.read_text(encoding="utf-8")
+    for unit in ("filament-kit-inventory.service", "filament-kit-moonraker-inventory.service"):
+        text = (root / f"etc/systemd/system/{unit}.d/40-enterprise-db.conf").read_text(encoding="utf-8")
+        assert text.startswith("[Service]\nSupplementaryGroups=spoolwarden-db\nLimitCORE=0\n")
+        assert "Wants=" not in text and "After=" not in text      # the inventory starts without a database
     pg_drop = root / "etc/systemd/system/postgresql@16-spoolwarden.service.d/40-spoolwarden.conf"
     assert pg_drop.read_text(encoding="utf-8") == "[Service]\nLimitCORE=0\n"
 
@@ -250,6 +254,56 @@ def test_execute_enterprise_db_on_remote_writes_remote_dropins(tmp_path, monkeyp
     assert "LoadCredential=db_r.crt" in kit_remote.read_text(encoding="utf-8")
     kit_core = root / "etc/systemd/system/filament-kit.service.d/40-enterprise-db.conf"
     assert kit_core.read_text(encoding="utf-8") == "[Service]\nLimitCORE=0\n"
+
+
+def test_inventory_dropins_follow_the_layout_the_credentials_and_the_switch(tmp_path, monkeypatch):
+    """Remote: credentials whose source exists, the pinned address and no socket group. Local: the group and no remote
+    drop-in. Off: nothing left. The inventory units are never restarted: nothing uses the credentials yet."""
+    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    root = tmp_path / "root"
+    ent = config.paths().etc / "enterprise"
+    ent.mkdir(parents=True, exist_ok=True)
+    (ent / "database.xml").write_text(
+        '<enterprise-database version="1"><server mode="remote" host="pg1.corp.example" hostaddr="10.20.0.15" port="5432" '
+        'dbname="sw_hub" sslmode="verify-full" sslrootcert="/etc/filament-kit/enterprise/db/ca.pem" auth="cert"/>'
+        "</enterprise-database>\n", encoding="utf-8")
+    monkeypatch.setattr(cluster, "database_xml_path", lambda: Path("/etc/filament-kit/enterprise/database.xml"))
+    real_read = cluster.read_database_config
+    monkeypatch.setattr(cluster, "read_database_config", lambda *a: real_read(ent / "database.xml"))
+    monkeypatch.setattr(cluster, "migrate_and_import_events", lambda **kw: (40, 0))
+    source = root / "etc/filament-kit/enterprise"
+    (source / "db").mkdir(parents=True)
+    for name in ("database.xml", "db/inventory_r.crt", "db/inventory_r.key"):       # no certificate for the writer yet
+        (source / name).write_text("x", encoding="utf-8")
+    folders = [root / f"etc/systemd/system/{unit}.d"
+               for unit in ("filament-kit-inventory.service", "filament-kit-moonraker-inventory.service")]
+
+    runner = FakeRunner()
+    apply.execute([Action("enterprise_db", "on")], run=runner, resources=INSTALL, root=root)
+    for folder in folders:
+        core = (folder / "40-enterprise-db.conf").read_text(encoding="utf-8")
+        assert core == ("[Service]\nLimitCORE=0\n"
+                        "LoadCredential=database.xml:/etc/filament-kit/enterprise/database.xml\n"
+                        "SetCredential=database.xml:spoolwarden-missing\n")
+        wide = (folder / "41-enterprise-db-remote.conf").read_text(encoding="utf-8")
+        assert "IPAddressAllow=10.20.0.15/32\n" in wide and "inventory_w" not in wide
+        for suffix in ("crt", "key"):
+            assert (f"LoadCredential=inventory_r.{suffix}:/etc/filament-kit/enterprise/db/inventory_r.{suffix}\n"
+                    f"SetCredential=inventory_r.{suffix}:spoolwarden-missing\n") in wide
+    assert not any("inventory" in " ".join(map(str, call)) for call in runner.calls)
+
+    # the next apply without the source names it no more
+    (source / "database.xml").unlink()
+    apply.execute([Action("enterprise_db", "on")], run=runner, resources=INSTALL, root=root)
+    assert "Credential" not in (folders[0] / "40-enterprise-db.conf").read_text(encoding="utf-8")
+
+    ex = SimpleNamespace(root=root, dry=False, write=lambda dest, data, mode: (root / dest.lstrip("/")).write_bytes(data))
+    assert apply_systemd_units._write_enterprise_db_dropins(ex, on=True, local=True)
+    for folder in folders:
+        assert "SupplementaryGroups=spoolwarden-db\n" in (folder / "40-enterprise-db.conf").read_text(encoding="utf-8")
+        assert not (folder / "41-enterprise-db-remote.conf").exists()
+    assert apply_systemd_units._write_enterprise_db_dropins(ex, on=False)
+    assert not any(folder.joinpath("40-enterprise-db.conf").exists() for folder in folders)
 
 
 def test_execute_enterprise_db_off_carries_events_stops_cluster_and_removes_dropins(tmp_path, monkeypatch):
@@ -517,7 +571,8 @@ def test_cluster_conf_table_wal_level_replica_and_no_socket_group():
 
 def test_pg_hba_and_pg_ident_rules():
     hba = cluster.render_pg_hba()
-    for role in ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup"):
+    for role in ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup",
+                 "sw_inventory_r", "sw_inventory_w"):
         assert f"local   spoolwarden   {role}" in hba
         assert "peer map=spoolwarden" in hba
     assert "local   all           all                       reject" in hba
@@ -530,6 +585,8 @@ def test_pg_hba_and_pg_ident_rules():
     assert "spoolwarden    filament-kit-web    sw_web_r" in ident
     for root_role in ("sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup"):
         assert f"spoolwarden    root                {root_role}" in ident
+    for role in ("sw_inventory_r", "sw_inventory_w"):
+        assert [line.split()[1] for line in ident.splitlines() if line.endswith(role)] == ["spoolwarden-inventory"]
 
 
 def test_stray_main_warning_names_only_clusters_made_since_the_snapshot(capsys):
@@ -596,6 +653,28 @@ def test_cluster_info_start_stop_ensure_running_and_drift(tmp_path, monkeypatch)
     assert events_seen == [["pg_hba.conf"]]
     assert hba_path.read_text(encoding="utf-8") == cluster.render_pg_hba()
     assert ["systemctl", "restart", "postgresql@16-spoolwarden.service"] in runner.calls
+
+
+def test_the_previous_releases_access_files_are_an_upgrade_and_one_changed_byte_is_drift(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    cluster._apply_managed_config(16, root=root, initial=True, emit_drift=False)
+    folder = cluster.cluster_etc_dir(16, root=root)
+    current = {name: (folder / name).read_text(encoding="utf-8") for name in ("pg_hba.conf", "pg_ident.conf")}
+    earlier = {name: "".join(line for line in text.splitlines(keepends=True) if "sw_inventory_" not in line)
+               for name, text in current.items()}
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cluster, "_emit_drift_event", lambda drifted: seen.append(list(drifted)))
+
+    def reapply(texts):
+        for name, text in texts.items():
+            (folder / name).write_bytes(text.encode("utf-8"))
+        runner = FakeRunner()
+        cluster.reapply_config(major=16, root=root, run=runner)
+        assert {name: (folder / name).read_text(encoding="utf-8") for name in current} == current
+        return ["systemctl", "restart", "postgresql@16-spoolwarden.service"] in runner.calls
+
+    assert earlier != current and reapply(earlier) and seen == []       # the restart stays, the drift event does not
+    assert reapply({"pg_hba.conf": earlier["pg_hba.conf"] + "\n"}) and seen == [["pg_hba.conf"]]
 
 
 # ---------------------------------------------------------------- perms.py (Plan Review 2 change 9.4)

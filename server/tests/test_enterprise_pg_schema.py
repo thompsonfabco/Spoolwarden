@@ -29,6 +29,7 @@ EXPECTED_SCHEMAS = (
     "audit",
     "ctx",
     "api",
+    "sw_meta",
     "v_self",
     "v_manager",
     "v_auditor",
@@ -36,7 +37,7 @@ EXPECTED_SCHEMAS = (
 )
 
 # Schemas whose durable tables participate in logical backups.
-EXPECTED_DATA_SCHEMAS = frozenset({"production", "ops", "policy", "identity", "auth", "federation", "audit"})
+EXPECTED_DATA_SCHEMAS = frozenset({"production", "ops", "policy", "identity", "auth", "federation", "audit", "sw_meta"})
 EXPECTED_NONE_SCHEMAS = frozenset({"restore_state", "ctx", "api", "v_self", "v_manager", "v_auditor", "v_admin"})
 
 EXPECTED_ROLES: dict[str, bool] = {
@@ -51,10 +52,13 @@ EXPECTED_ROLES: dict[str, bool] = {
     "sw_helper_r": True,
     "sw_helper_w": True,
     "sw_backup": True,
+    "sw_inventory_r": True,
+    "sw_inventory_w": True,
 }
 
 LOGIN_ROLES = frozenset(name for name, can_login in EXPECTED_ROLES.items() if can_login)
-READ_ROLES = frozenset({"sw_service_r", "sw_web_r", "sw_helper_r", "sw_backup"})
+# the roles whose sessions are read-only
+READ_ROLES = frozenset({"sw_service_r", "sw_web_r", "sw_helper_r", "sw_backup", "sw_inventory_r"})
 
 EXPECTED_TABLES_0001: frozenset[tuple[str, str]] = frozenset({
     # restore_state (1)
@@ -129,6 +133,7 @@ WORKSHOP_WRITES = {
 
 # Baseline and subsequently migrated durable tables.
 EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
+    ("sw_meta", "datastore_singleton"),
     ("production", "control"), ("production", "printer_profile"), ("production", "endpoint_binding"),
     ("production", "work_guard"), ("production", "private_event"), ("production", "private_outbox"),
     ("production", "health_projection"), ("production", "job"), ("production", "artifact"),
@@ -425,7 +430,7 @@ def test_manifest_xml_completeness_and_security_invariants():
     assert LOGIN_ROLES <= set(schemas["restore_state"].attrib["usage"].split())
 
     tables = {(el.attrib["schema"], el.attrib["name"]): el for el in root.findall("table")}
-    assert len(tables) == 149
+    assert len(tables) == 150
     assert set(tables) == EXPECTED_TABLES_ALL
     for name in ("scope_deployment", "scope_domain", "scope_membership", "scope_project_map", "scope_pool_map"):
         table = tables[("production", name)]
@@ -445,7 +450,7 @@ def test_manifest_xml_completeness_and_security_invariants():
         assert {op for write in table.findall("write") for op in write.attrib["ops"].split()} == writes
         assert any(p.get("mode") == "restrictive" and p.get("command") == "select" for p in table.findall("policy"))
 
-    # Plan Review 2 change 4: restore_state.restore_pending SELECT + policy for all 7 login roles
+    # Plan Review 2 change 4: restore_state.restore_pending SELECT + policy for all 9 login roles
     rp = tables[("restore_state", "restore_pending")]
     assert rp.attrib["backup"] == "none"
     rp_policies = rp.findall("policy")

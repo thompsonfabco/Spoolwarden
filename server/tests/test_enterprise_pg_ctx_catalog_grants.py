@@ -21,7 +21,9 @@ from spoolwarden.enterprise.store import remote, render
 from spoolwarden.enterprise.store import repos
 
 _STORE_DIR = Path(__file__).resolve().parents[1] / "spoolwarden" / "enterprise" / "store"
-_LOGIN_ROLES = ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_backup", "sw_owner")
+# every role that logs in
+_LOGIN_ROLES = ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_backup", "sw_owner",
+                "sw_inventory_r", "sw_inventory_w")
 _DEVICE_KINDS = ("legacy_role", "web_role", "intake_role", "station_role", "cli_role", "ha_role", "reader_role")
 
 

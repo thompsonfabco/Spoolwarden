@@ -17,6 +17,8 @@ _LOGIN_ROLES = (
     "sw_helper_r",
     "sw_helper_w",
     "sw_backup",
+    "sw_inventory_r",
+    "sw_inventory_w",
 )
 _RUNTIME_ROLES = (
     "sw_service_r",
@@ -25,10 +27,13 @@ _RUNTIME_ROLES = (
     "sw_helper_r",
     "sw_helper_w",
     "sw_backup",
+    "sw_inventory_r",
+    "sw_inventory_w",
 )
-_READ_ROLES = ("sw_service_r", "sw_web_r", "sw_helper_r", "sw_backup")
+# the roles whose sessions are read-only
+_READ_ROLES = ("sw_service_r", "sw_web_r", "sw_helper_r", "sw_backup", "sw_inventory_r")
 _DEFINER_ROLES = ("sw_owner", "sw_views", "sw_ctx", "sw_mint", "sw_api")
-_ALL_11_ROLES = (*_DEFINER_ROLES, *_RUNTIME_ROLES)
+_ALL_13_ROLES = (*_DEFINER_ROLES, *_RUNTIME_ROLES)    # every role of the product
 
 
 # ---------------------------------------------------------------- function & definer invariants
@@ -56,7 +61,7 @@ def test_internal_ctx_functions_never_granted_and_no_public_execute(pg_role_conn
             assert [g for g in grantees if g != "sw_ctx"] == [], (
                 f"ctx.{fname} unexpectedly granted to {grantees}"
             )
-            for role in _ALL_11_ROLES:
+            for role in _ALL_13_ROLES:
                 if role == "sw_ctx":
                     continue
                 cur.execute("SELECT has_function_privilege(%s, %s::oid, 'EXECUTE')", (role, oid))
@@ -152,16 +157,16 @@ def test_runtime_roles_own_nothing_and_role_attributes_locked(pg_role_conn):
         cur.execute("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'public'")
         assert cur.fetchone() is None
 
-        # All 11 roles exist with strict attributes
+        # All 13 roles exist with strict attributes
         cur.execute(
             "SELECT rolname::text, rolsuper, rolcreaterole, rolcreatedb, "
             "       rolreplication, rolbypassrls, rolinherit "
             "  FROM pg_catalog.pg_roles "
             " WHERE rolname = ANY(%s)",
-            (list(_ALL_11_ROLES),),
+            (list(_ALL_13_ROLES),),
         )
         role_rows = cur.fetchall()
-        assert {r[0] for r in role_rows} == set(_ALL_11_ROLES)
+        assert {r[0] for r in role_rows} == set(_ALL_13_ROLES)
         for rname, r_sup, r_cr, r_cdb, r_rep, r_byp, r_inh in role_rows:
             assert (r_sup, r_cr, r_cdb, r_rep, r_byp, r_inh) == (
                 False, False, False, False, False, False
