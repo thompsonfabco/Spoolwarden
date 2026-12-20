@@ -167,7 +167,11 @@ function setLangBlock() {
     pick._control.addEventListener("change", async () => {
       const code = pick._control.value, name = have.find((l) => l.code === code).name;
       const sent = await setLangSend(box, "settings/language", { hub: code }, setT("settings_language_done", { name }));
-      if (sent) { now = code; d.hub = code; if (sent.next) d.next = sent.next; } else pick._control.value = now;
+      if (!sent) { pick._control.value = now; return; }
+      now = code;
+      setLangAsking = null;      // an answer still on its way was made before this change
+      setLangSeen = { ...(setLangSeen || d), hub: code, ...(sent.next ? { next: sent.next } : {}) };
+      setLangRenote();
     });
     holder.replaceChildren(pick, h("div", { class: "actions" }, SW.btn(setT("settings_language_more"), { cls: "btn--ghost", action: "language-more", run: (ev) => setLangMore(ev.currentTarget) })), box);
   };

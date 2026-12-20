@@ -403,3 +403,39 @@ return { english: await twice("de", "en"), german: await twice("en", "de"), pick
 def test_an_older_answer_that_arrives_last_does_not_change_the_message(hub, tmp_path):
     out = driver.drive(hub, tmp_path, "wrong_order", WRONG_ORDER, ARM)
     assert out["english"] == "" and "loaded again" in out["german"] and out["picker"] == "de", out
+
+
+# page script: nobody chose a language here; the Hub's own language changes to German, and back
+HUB_CHANGES = PICKER + """
+await until(() => $('[name="general.language"]')?.querySelector('option[value="de"]'), "the Hub's languages");
+const hubTo = async (code) => {
+  const p = $('[name="general.language"]');
+  p.value = code; p.dispatchEvent(new Event("change", { bubbles: true }));
+  await until(() => calls("settings/language").some((c) => c.body.includes('"' + code + '"')), "the change");
+  await sleep(700);      // no refresh and no redraw
+  return note();
+};
+return { start: note(), german: await hubTo("de"), english: await hubTo("en") };
+"""
+
+
+@pytest.fixture
+def unknown_hub(hub_app):
+    """A Hub asked by a browser that wants only a language the Hub does not have: the Hub's own language decides."""
+    app = AsHttps(hub_app[0])
+
+    async def asked(scope, receive, send):
+        if scope["type"] == "http":
+            scope = dict(scope, headers=[(k, v) for k, v in scope["headers"] if k != b"accept-language"] + [(b"accept-language", b"pl")])
+        await app(scope, receive, send)
+
+    running = _serve(asked, hub_app[1])
+    try:
+        yield running.url + "/setup"
+    finally:
+        running.stop()
+
+
+def test_the_message_follows_the_hubs_own_language_at_once(unknown_hub, tmp_path):
+    out = driver.drive(unknown_hub, tmp_path, "hub_changes", HUB_CHANGES, ARM)
+    assert out["start"] == "" and "loaded again" in out["german"] and out["english"] == "", out
