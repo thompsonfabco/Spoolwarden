@@ -118,12 +118,20 @@ def without_values(s: str) -> str:
         s = _KEYS.sub(HIDDEN, s)
     # The wide reading is a second one, so that it can only hide more: what it takes for the value of a name further up can hold
     # a name with a value of its own. Before it the user of each address goes as `without_user` takes it, so that a value it
-    # hides cannot end inside an address and leave its password behind.
-    s = _Values(s).hidden()
+    # hides cannot end inside an address and leave its password behind. It is left out when it can find nothing more: no odd
+    # blank, no address changed, and no value looked for further below than the first reading looks.
+    first = _Values(s)
+    s = read = first.hidden()
     if "@" in s:
         s = in_lines(s, _AT, lambda line: _AT_WORD.sub(lambda m: _without_scheme_user(m.group(0)), line))
-    s = _Values(s, wide=True).hidden()
+    if first.deeper or s != read or _has_odd_blank(s):
+        s = _Values(s, wide=True).hidden()
     return _without_a_cut_key(s) if "PRIVATE KEY" in s else s
+
+
+def _has_odd_blank(s: str) -> bool:
+    """Whether `s` holds a blank of `_ODD_BLANK`. In a text of plain letters looking for each of the few is much faster."""
+    return any(c in s for c in "\x0b\x0c\x1c\x1d\x1e\x1f") or (not s.isascii() and bool(_ODD_BLANK.search(s)))
 
 
 def in_lines(text: str, mark: re.Pattern, change) -> str:
@@ -266,6 +274,7 @@ class _Values:
         self.out: list[str] = []            # the result up to `done`
         self.done = 0                       # up to here the text is in `out`
         self.line = (0, -1)                 # (a place, the end of its line): the line last asked for
+        self.deeper = False                 # a value was looked for further below than `lines_below`
 
     def hidden(self) -> str:
         """The text without the values."""
@@ -449,4 +458,5 @@ class _Values:
             at = self._past_returns(at)
             if at < self._eol(at):
                 return at
+        self.deeper = True
         return -1

@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from spoolwarden import datastore_mode, redact
+from spoolwarden import datastore_mode, redact, secret_text
 from spoolwarden.inventory_client import InventoryError
 
 STAMP = "2026-12-20T08:00:00-0500 hub spoolwarden[123]: "     # what journalctl -o short-iso puts before a line
@@ -288,6 +288,22 @@ def test_the_hubs_own_advice_below_a_value_stays(text, out, place):
                                   "http://bob:HUSH=#HUSH HUSH?Studio-----END PRIVATE KEY-----[@x"])
 def test_a_wider_reading_never_shows_more(text):
     assert "HUSH" not in redact.secrets(text)
+
+
+@pytest.mark.parametrize("text,readings", [
+    ("token=HUSH next\npassword:\n  HUSH\n" * 200, [False]),
+    ("token=\u00a0HUSH", [False, True]),
+    ("password:\n\n\n\n\nHUSH", [False, True]),
+    ("seen at http://bob:x,\"HUSH@host", [False, True])])
+def test_the_wide_reading_comes_only_when_it_can_find_more(monkeypatch, text, readings):
+    made = []
+
+    class Counted(secret_text._Values):
+        def __init__(self, s, wide=False):
+            made.append(wide)
+            super().__init__(s, wide)
+    monkeypatch.setattr(secret_text, "_Values", Counted)
+    assert "HUSH" not in redact.secrets(text) and made == readings
 
 
 def test_a_carriage_return_inside_a_line_does_not_end_it():
