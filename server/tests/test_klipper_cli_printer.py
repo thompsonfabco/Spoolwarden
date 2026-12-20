@@ -185,7 +185,7 @@ def test_a_slot_label_with_a_slash_cannot_reach_another_route():
 
 # ---------- usage ----------
 
-ENTRIES = {"entries": [
+ENTRIES = {"entries": [  # the usage entries the fake Hub returns for the printer, newest first
     {"id": "u1", "at": "2026-11-17T14:05:09+01:00", "job": "Benchy", "grams": 12.4, "spool_id": 12, "slot": "A1",
      "observe": False, "undone": False,
      "spool": {"id": 12, "vendor": "Acme", "name": "PLA Red", "material": "PLA", "color_hex": "cc0000", "state": "opened"}},
