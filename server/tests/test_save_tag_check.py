@@ -243,7 +243,9 @@ def test_readers_that_do_not_answer_hold_the_lock_for_one_short_wait_in_all(hub,
     save = threading.Thread(target=timed, args=("save", add(tools)))
     save.start()
     time.sleep(0.5)                                  # the save holds the lock now
-    assert mutations._LOCK.acquire(blocking=False) is False
+    if free := mutations._LOCK.acquire(blocking=False):
+        mutations._LOCK.release()
+    assert not free
     others = [threading.Thread(target=timed, args=(name, action)) for name, action in (
         ("print", lambda: deduct(sm, used)),
         ("other save", lambda: inventory.add_spools(sm, [{**ITEM, "name": "PETG Blue"}], RULES, dry=False)))]
