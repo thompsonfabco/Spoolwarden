@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-ProcessName = Literal["service", "web", "helper", "owner", "backup"]
+ProcessName = Literal["service", "web", "helper", "owner", "backup", "inventory"]  # processes with database logins
 Consistency = Literal["fresh", "lagging"]
 DeviceKind = Literal[
     "legacy_role",

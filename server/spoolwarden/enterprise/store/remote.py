@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from .conninfo import MISSING_CREDENTIAL
 from .errors import RoleCheckError
 
 MIN_SERVER_VERSION_NUM = 160000
@@ -27,7 +28,7 @@ DEFAULT_SYSTEMD_DIR = "/etc/systemd/system"
 DROPIN_FILENAME = "41-enterprise-db-remote.conf"
 DEFAULT_DBNAME = "spoolwarden"
 
-LOGIN_ROLE_KEYS: tuple[str, ...] = (
+LOGIN_ROLE_KEYS: tuple[str, ...] = (    # roles a process logs in as
     "service_r",
     "service_w",
     "web_r",
@@ -35,17 +36,21 @@ LOGIN_ROLE_KEYS: tuple[str, ...] = (
     "helper_w",
     "owner",
     "backup",
+    "inventory_r",
+    "inventory_w",
 )
-RUNTIME_ROLE_KEYS: tuple[str, ...] = (
+RUNTIME_ROLE_KEYS: tuple[str, ...] = (    # login roles without the owner: each gets CONNECT
     "service_r",
     "service_w",
     "web_r",
     "helper_r",
     "helper_w",
     "backup",
+    "inventory_r",
+    "inventory_w",
 )
 DEFINER_ROLE_KEYS: tuple[str, ...] = ("views", "ctx", "mint", "api")
-ALL_ROLE_KEYS: tuple[str, ...] = (
+ALL_ROLE_KEYS: tuple[str, ...] = (    # every role, in the order the administrator script creates them
     "owner",
     "views",
     "ctx",
@@ -57,9 +62,11 @@ ALL_ROLE_KEYS: tuple[str, ...] = (
     "helper_r",
     "helper_w",
     "backup",
+    "inventory_r",
+    "inventory_w",
 )
 
-DEFAULT_ROLES: dict[str, str] = {
+DEFAULT_ROLES: dict[str, str] = {    # role key -> role name where database.xml names none
     "owner": "sw_owner",
     "views": "sw_views",
     "ctx": "sw_ctx",
@@ -71,9 +78,11 @@ DEFAULT_ROLES: dict[str, str] = {
     "helper_r": "sw_helper_r",
     "helper_w": "sw_helper_w",
     "backup": "sw_backup",
+    "inventory_r": "sw_inventory_r",
+    "inventory_w": "sw_inventory_w",
 }
 
-ROLE_LIMITS: dict[str, int] = {
+ROLE_LIMITS: dict[str, int] = {    # CONNECTION LIMIT per login role key
     "owner": 2,
     "service_r": 12,
     "service_w": 8,
@@ -81,6 +90,8 @@ ROLE_LIMITS: dict[str, int] = {
     "helper_r": 4,
     "helper_w": 8,
     "backup": 2,
+    "inventory_r": 4,
+    "inventory_w": 4,
 }
 
 # Per-role timeouts, read-only defaults, and search_path from storage spec §6.5 & §7.4.
@@ -124,6 +135,19 @@ ROLE_SETTINGS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "backup": (
         ("default_transaction_read_only", "on"),
+        ("search_path", "pg_catalog"),
+    ),
+    "inventory_r": (
+        ("statement_timeout", "'3s'"),
+        ("lock_timeout", "'1s'"),
+        ("idle_in_transaction_session_timeout", "'10s'"),
+        ("default_transaction_read_only", "on"),
+        ("search_path", "pg_catalog"),
+    ),
+    "inventory_w": (
+        ("statement_timeout", "'5s'"),
+        ("lock_timeout", "'2s'"),
+        ("idle_in_transaction_session_timeout", "'15s'"),
         ("search_path", "pg_catalog"),
     ),
 }
@@ -657,6 +681,37 @@ def render_remote_dropins(cfg: dict[str, Any]) -> dict[Path, str]:
     }
 
 
+def render_inventory_dropins(cfg: dict[str, Any], units: Iterable[str],
+                             source_exists: Callable[[str], bool]) -> dict[Path, str]:
+    """`41-enterprise-db-remote.conf` for each inventory unit: its two roles' credentials and the pinned address.
+
+    A `LoadCredential=` line is written only when its source exists, with a default beside it: a source that goes
+    missing later never stops the inventory, which uses its own file until the move to PostgreSQL."""
+    validate_remote_config(cfg)
+    server, _roles = _normalize_cfg(cfg)
+    suffixes = ("crt", "key") if _validate_auth(server) == "cert" else ("pass",)
+    pinned_ip = _parse_pinned_ip(server)
+    cred_dir = _cred_dir(server)
+    lines = [
+        "# Written by spoolwarden modules apply: remote enterprise database credentials and address",
+        "[Service]",
+    ]
+    for key in ("inventory_r", "inventory_w"):
+        for suffix in suffixes:
+            lines.extend(inventory_credential_lines(f"{key}.{suffix}", f"{cred_dir}/{key}.{suffix}", source_exists))
+    lines.append(f"IPAddressAllow={pinned_ip}/{pinned_ip.max_prefixlen}")
+    text = _check_unit_text("\n".join(lines) + "\n")
+    systemd_dir = Path(str(server.get("systemd_dir") or DEFAULT_SYSTEMD_DIR))
+    return {systemd_dir / f"{unit}.d" / DROPIN_FILENAME: text for unit in units}
+
+
+def inventory_credential_lines(name: str, source: str, source_exists: Callable[[str], bool]) -> list[str]:
+    """The unit lines that load one inventory credential with its "missing" default; none without a source file."""
+    if not source_exists(source):
+        return []
+    return [f"LoadCredential={name}:{source}", f"SetCredential={name}:{MISSING_CREDENTIAL}"]
+
+
 DATASTORE_CHECK_UNIT = "spoolwarden-datastore-check.service"   # the root mode check oneshot
 
 
@@ -722,9 +777,10 @@ def render_catalog_acl(roles: Mapping[str, str]) -> list[str]:
 def render_dba_script(cfg: dict[str, Any]) -> str:
     """Render the complete PostgreSQL 16+ DBA setup script for a remote Enterprise database (§7.5).
 
-    Creates all 11 roles (including `mint` and `pg_use_reserved_connections WITH INHERIT TRUE`),
+    Creates all 13 roles (including `mint` and `pg_use_reserved_connections WITH INHERIT TRUE`),
     the UTF-8 UTC database, per-role timeouts/read-only/search_path settings, and the exact
-    `hostssl` `pg_hba.conf` entry as a trailing comment block.
+    `hostssl` `pg_hba.conf` entry as a trailing comment block. Like bootstrap.sql it can be run again: it creates
+    only what is absent and then sets every attribute. It contains no secret.
     """
     validate_remote_config(cfg)
     server, roles = _normalize_cfg(cfg)
@@ -739,31 +795,31 @@ def render_dba_script(cfg: dict[str, Any]) -> str:
     ctx = roles["ctx"]
     mint = roles["mint"]
     api = roles["api"]
-    service_r = roles["service_r"]
-    service_w = roles["service_w"]
-    web_r = roles["web_r"]
-    helper_r = roles["helper_r"]
     helper_w = roles["helper_w"]
-    backup = roles["backup"]
+    connect_roles = ", ".join(roles[key] for key in RUNTIME_ROLE_KEYS)
 
     lines: list[str] = [
         "-- Spoolwarden Enterprise remote PostgreSQL 16+ DBA setup script (spec §7.5)",
         "-- Run with psql as a database superuser against the 'postgres' database (autocommit mode);",
-        "-- its last step connects to the Enterprise database.",
+        "-- its last step connects to the Enterprise database. It is safe to run again: after an update, run the new",
+        "-- script to add the roles that are missing. Existing roles keep their passwords.",
+        "\\set ON_ERROR_STOP on",
         "",
     ]
 
     for key in ALL_ROLE_KEYS:
         role = roles[key]
+        lines.append(f"SELECT 'CREATE ROLE {role}' WHERE NOT EXISTS "
+                     f"(SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{role}') \\gexec")
         if key in DEFINER_ROLE_KEYS:
             lines.append(
-                f"CREATE ROLE {role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                f"ALTER ROLE {role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
                 "NOREPLICATION NOBYPASSRLS NOINHERIT;"
             )
         else:
             limit = ROLE_LIMITS[key]
             lines.append(
-                f"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                f"ALTER ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
                 f"NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT {limit};"
             )
 
@@ -771,7 +827,7 @@ def render_dba_script(cfg: dict[str, Any]) -> str:
     if auth == "cert":
         lines.append("-- Certificate auth: issue one client certificate per login role with CN = role name.")
     else:
-        lines.append("-- SCRAM-SHA-256 auth: run \\password <role> for each of the 7 login roles.")
+        lines.append(f"-- SCRAM-SHA-256 auth: run \\password <role> for each of the {len(LOGIN_ROLE_KEYS)} login roles.")
 
     lines.extend([
         "",
@@ -781,14 +837,16 @@ def render_dba_script(cfg: dict[str, Any]) -> str:
         f"GRANT {api} TO {owner} WITH INHERIT FALSE, SET TRUE;",
         f"GRANT pg_use_reserved_connections TO {helper_w}, {owner} WITH INHERIT TRUE;",
         "",
-        f"CREATE DATABASE {dbname} OWNER {owner} ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0;",
+        f"SELECT 'CREATE DATABASE {dbname} OWNER {owner} ENCODING ''UTF8'' LC_COLLATE ''C'' LC_CTYPE ''C'' "
+        "TEMPLATE template0'",
+        f" WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = '{dbname}') \\gexec",
         f"ALTER DATABASE {dbname} SET timezone = 'UTC';",
         f"REVOKE ALL ON DATABASE {dbname} FROM PUBLIC;",
-        f"GRANT CONNECT ON DATABASE {dbname} TO {service_r}, {service_w}, {web_r}, {helper_r}, {helper_w}, {backup};",
+        f"GRANT CONNECT ON DATABASE {dbname} TO {connect_roles};",
         "",
     ])
 
-    for key in ("service_r", "service_w", "web_r", "helper_r", "helper_w", "owner", "backup"):
+    for key in LOGIN_ROLE_KEYS:
         role = roles[key]
         for setting, value in ROLE_SETTINGS[key]:
             lines.append(f"ALTER ROLE {role} SET {setting} = {value};")
@@ -800,9 +858,7 @@ def render_dba_script(cfg: dict[str, Any]) -> str:
         *render_catalog_acl(roles),
     ])
 
-    login_roles_csv = ",".join(
-        roles[k] for k in ("service_r", "service_w", "web_r", "helper_r", "helper_w", "owner", "backup")
-    )
+    login_roles_csv = ",".join(roles[k] for k in LOGIN_ROLE_KEYS)
     lines.extend([
         "",
         "-- Add this TLS-only entry to pg_hba.conf (one Hub source address) and reload PostgreSQL:",
@@ -813,7 +869,7 @@ def render_dba_script(cfg: dict[str, Any]) -> str:
 
 
 def render_dba_drop_script(cfg: dict[str, Any]) -> str:
-    """Render the PostgreSQL 16+ DBA uninstall script dropping the database and all 11 roles (§15.3)."""
+    """Render the PostgreSQL 16+ DBA uninstall script dropping the database and all 13 roles (§15.3)."""
     server, roles = _normalize_cfg(cfg)
 
     raw_dbname = server.get("dbname")
@@ -826,6 +882,8 @@ def render_dba_drop_script(cfg: dict[str, Any]) -> str:
         "helper_r",
         "helper_w",
         "backup",
+        "inventory_r",
+        "inventory_w",
         "owner",
         "views",
         "ctx",

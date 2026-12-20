@@ -32,7 +32,7 @@ STORE_DIR = Path(__file__).resolve().parent
 MIGRATIONS_DIR = STORE_DIR / "migrations"
 SCHEMA_XML = STORE_DIR / "schema.xml"
 
-DEFAULT_ROLES: dict[str, str] = {
+DEFAULT_ROLES: dict[str, str] = {    # role key -> role name where database.xml names none
     "owner": "sw_owner",
     "views": "sw_views",
     "ctx": "sw_ctx",
@@ -44,15 +44,19 @@ DEFAULT_ROLES: dict[str, str] = {
     "helper_r": "sw_helper_r",
     "helper_w": "sw_helper_w",
     "backup": "sw_backup",
+    "inventory_r": "sw_inventory_r",
+    "inventory_w": "sw_inventory_w",
 }
 
-PROCESS_ROLE_KEYS: tuple[str, ...] = (
+PROCESS_ROLE_KEYS: tuple[str, ...] = (    # the ops.process names of this release
     "service_r",
     "service_w",
     "web_r",
     "helper_r",
     "helper_w",
     "backup",
+    "inventory_r",
+    "inventory_w",
 )
 
 DEFINER_ROLE_KEYS: tuple[str, ...] = ("views", "ctx", "mint", "api")
@@ -350,12 +354,18 @@ def _ensure_ctx_key(cur: Any) -> None:
 
 
 def _sync_process_roles(cur: Any, roles: dict[str, str]) -> None:
-    """Synchronize `ops.process_role` from configured roles without deleting unknown newer processes."""
+    """Synchronize `ops.process_role` from configured roles without deleting unknown newer processes.
+
+    An older schema (a dump restored at its own version) does not know every process yet; those are skipped."""
     cur.execute("SELECT to_regclass('ops.process_role') IS NOT NULL")
     row = cur.fetchone()
     if not row or not row[0]:
         return
+    cur.execute("SELECT name FROM ops.process")
+    known = {str(name) for (name,) in cur.fetchall()}
     for proc in PROCESS_ROLE_KEYS:
+        if proc not in known:
+            continue
         cur.execute(
             "INSERT INTO ops.process_role (process, role) VALUES (%s, %s) "
             "ON CONFLICT (process) DO UPDATE SET role = EXCLUDED.role "

@@ -18,7 +18,7 @@ from .types import ProcessName
 
 log = logging.getLogger("spoolwarden.enterprise.store.conninfo")
 
-DEFAULT_ROLES: dict[str, str] = {
+DEFAULT_ROLES: dict[str, str] = {    # role key -> role name where database.xml names none
     "service_r": "sw_service_r",
     "service_w": "sw_service_w",
     "web_r": "sw_web_r",
@@ -26,13 +26,15 @@ DEFAULT_ROLES: dict[str, str] = {
     "helper_w": "sw_helper_w",
     "owner": "sw_owner",
     "backup": "sw_backup",
+    "inventory_r": "sw_inventory_r",
+    "inventory_w": "sw_inventory_w",
     "views": "sw_views",
     "ctx": "sw_ctx",
     "mint": "sw_mint",
     "api": "sw_api",
 }
 
-LOGIN_ROLE_KEYS: tuple[str, ...] = (
+LOGIN_ROLE_KEYS: tuple[str, ...] = (    # roles a process logs in as
     "service_r",
     "service_w",
     "web_r",
@@ -40,20 +42,24 @@ LOGIN_ROLE_KEYS: tuple[str, ...] = (
     "helper_w",
     "owner",
     "backup",
+    "inventory_r",
+    "inventory_w",
 )
 
+READ_ONLY_LOGIN_KEYS: tuple[str, ...] = ("service_r", "web_r", "helper_r", "backup", "inventory_r")  # read-only sessions
 DEFINER_ROLE_KEYS: tuple[str, ...] = ("views", "ctx", "mint", "api")
 ALL_ROLE_KEYS: tuple[str, ...] = LOGIN_ROLE_KEYS + DEFINER_ROLE_KEYS
 
-PROCESS_ROLE_MAP: dict[ProcessName, tuple[str, str | None]] = {
+PROCESS_ROLE_MAP: dict[ProcessName, tuple[str, str | None]] = {    # process -> (read role key, write role key)
     "service": ("service_r", "service_w"),
     "web": ("web_r", None),
     "helper": ("helper_r", "helper_w"),
     "owner": ("owner", "owner"),
     "backup": ("backup", None),
+    "inventory": ("inventory_r", "inventory_w"),
 }
 
-_SYSTEMD_CRED_PREFIX: dict[str, tuple[str, ...]] = {
+_SYSTEMD_CRED_PREFIX: dict[str, tuple[str, ...]] = {    # role key -> names its unit credentials may have
     "service_r": ("db_r", "service_r"),
     "service_w": ("db_w", "service_w"),
     "web_r": ("web_r", "db_r"),
@@ -61,7 +67,14 @@ _SYSTEMD_CRED_PREFIX: dict[str, tuple[str, ...]] = {
     "helper_w": ("helper_w",),
     "owner": ("owner",),
     "backup": ("backup",),
+    "inventory_r": ("inventory_r",),
+    "inventory_w": ("inventory_w",),
 }
+
+DATABASE_XML_CREDENTIAL = "database.xml"    # the unit credential that carries database.xml to the inventory account
+# The SetCredential= default of every inventory credential: systemd passes it when the source file is gone, so the
+# unit still starts. A credential with this content counts as missing.
+MISSING_CREDENTIAL = "spoolwarden-missing"
 
 DEFAULT_PREPARE_THRESHOLD: int = 5
 _UNSET = object()
@@ -340,11 +353,33 @@ def parse_database_xml(xml_text: str) -> DatabaseConfig:
     )
 
 
+def _database_xml_credential() -> Path | None:
+    """The unit credential that carries database.xml (the inventory units, whose account cannot read the file)."""
+    folder = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    credential = Path(folder) / DATABASE_XML_CREDENTIAL if folder else None
+    return credential if credential is not None and credential.is_file() else None
+
+
+def _is_missing_credential(path: Path) -> bool:
+    """The credential is absent, or systemd passed the default because its source file is gone."""
+    try:
+        with path.open("rb") as fh:
+            return fh.read(len(MISSING_CREDENTIAL) + 2).strip() == MISSING_CREDENTIAL.encode("ascii")
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False    # there, but unreadable: the connection reports it
+
+
 def load_config(path: Path | None = None) -> DatabaseConfig:
-    """Read and parse /etc/filament-kit/enterprise/database.xml."""
+    """Read and parse /etc/filament-kit/enterprise/database.xml, or the unit credential that carries it."""
     target = path if path is not None else database_xml_path()
+    if target == database_xml_path():
+        target = _database_xml_credential() or target
     try:
         xml_text = target.read_text(encoding="utf-8")
+        if xml_text.strip() == MISSING_CREDENTIAL:
+            raise FileNotFoundError(target)
     except FileNotFoundError as exc:
         raise StoreUnavailable(
             f"Enterprise database configuration not found: {target}",
@@ -429,7 +464,7 @@ def _resolve_credential_file(cfg: DatabaseConfig, role_key: str, suffix: str) ->
         cred_base = Path(cred_dir_env)
         for prefix in _SYSTEMD_CRED_PREFIX.get(role_key, (role_key,)):
             candidate = cred_base / f"{prefix}.{suffix}"
-            if candidate.exists():
+            if not _is_missing_credential(candidate):
                 return str(candidate)
     base_dir = Path(cfg.credentials_dir) if cfg.credentials_dir else credentials_dir_path()
     return str(base_dir / f"{role_key}.{suffix}")
@@ -488,7 +523,7 @@ def build_conninfo_params(cfg: DatabaseConfig, role_key: str) -> dict[str, str]:
         "ssl_min_protocol_version": cfg.min_tls or "TLSv1.2",
         "gssencmode": "disable",
         # A read-only login fails libpq's read-write check even on the primary.
-        "target_session_attrs": "primary" if role_key in ("service_r", "web_r", "helper_r", "backup") else "read-write",
+        "target_session_attrs": "primary" if role_key in READ_ONLY_LOGIN_KEYS else "read-write",
         "application_name": f"spoolwarden-{role_key}",
         "connect_timeout": "5",
     }

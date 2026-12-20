@@ -6,6 +6,7 @@ Configuration is rendered from one table (`CLUSTER_CONFIG_TABLE`, future tuning-
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import secrets
@@ -40,7 +41,7 @@ SUPPORTED_MAJORS: tuple[int, ...] = (16, 17, 18)
 DEFAULT_MAJOR = 16
 PG_APT_PACKAGES: tuple[str, ...] = ("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5")
 
-DEFAULT_ROLES: dict[str, str] = {
+DEFAULT_ROLES: dict[str, str] = {    # role key -> role name of the local cluster
     "service_r": "sw_service_r",
     "service_w": "sw_service_w",
     "web_r": "sw_web_r",
@@ -48,6 +49,8 @@ DEFAULT_ROLES: dict[str, str] = {
     "helper_w": "sw_helper_w",
     "owner": "sw_owner",
     "backup": "sw_backup",
+    "inventory_r": "sw_inventory_r",
+    "inventory_w": "sw_inventory_w",
     "views": "sw_views",
     "ctx": "sw_ctx",
     "mint": "sw_mint",
@@ -95,7 +98,7 @@ CLUSTER_CONFIG_SINCE: tuple[tuple[str, str, int], ...] = (
     ("max_notify_queue_pages", "1024", 17),
 )
 
-_PG_HBA_TEXT = (
+_PG_HBA_TEXT = (    # the whole managed pg_hba.conf
     "# Managed by Spoolwarden (modules apply); local edits are overwritten and audited.\n"
     "# TYPE  DATABASE      USER          ADDRESS     METHOD\n"
     "local   spoolwarden   sw_service_r              peer map=spoolwarden\n"
@@ -105,13 +108,15 @@ _PG_HBA_TEXT = (
     "local   spoolwarden   sw_helper_w               peer map=spoolwarden\n"
     "local   spoolwarden   sw_owner                  peer map=spoolwarden\n"
     "local   spoolwarden   sw_backup                 peer map=spoolwarden\n"
+    "local   spoolwarden   sw_inventory_r            peer map=spoolwarden\n"
+    "local   spoolwarden   sw_inventory_w            peer map=spoolwarden\n"
     "local   all           postgres                  peer\n"
     "local   all           all                       reject\n"
     "host    all           all           0.0.0.0/0   reject\n"
     "host    all           all           ::/0        reject\n"
 )
 
-_PG_IDENT_TEXT = (
+_PG_IDENT_TEXT = (    # the whole managed pg_ident.conf
     "# Managed by Spoolwarden (modules apply); local edits are overwritten and audited.\n"
     "# MAPNAME      SYSTEM-USERNAME     PG-USERNAME\n"
     "spoolwarden    filament-kit        sw_service_r\n"
@@ -121,7 +126,15 @@ _PG_IDENT_TEXT = (
     "spoolwarden    root                sw_helper_w\n"
     "spoolwarden    root                sw_owner\n"
     "spoolwarden    root                sw_backup\n"
+    "spoolwarden    spoolwarden-inventory sw_inventory_r\n"
+    "spoolwarden    spoolwarden-inventory sw_inventory_w\n"
 )
+
+# SHA-256 of each managed text an earlier release wrote. Such a file is an upgrade, not drift; any other difference is.
+_EARLIER_RELEASE_SHA256: dict[str, frozenset[str]] = {
+    "pg_hba.conf": frozenset({"84da5786245473e3cefe8f99c4917c441e0c4a0194f5433a4f17fcbf350b0cbd"}),
+    "pg_ident.conf": frozenset({"613bae3afb003a491417c4de54dbf59c92b46993406a6ffbb7a4e4bdd95e7b62"}),
+}
 
 
 class ClusterError(RuntimeError):
@@ -925,15 +938,16 @@ def _apply_managed_config(
         got = _read_managed_pg_file(path)
         existed = got is not None
         needs_write = (not existed) or (got[0] != expected)
+        upgrade = existed and hashlib.sha256(got[0]).hexdigest() in _EARLIER_RELEASE_SHA256.get(rel, frozenset())
         meta_drift = False
-        if existed and not needs_write and os.name != "nt":
+        if existed and (upgrade or not needs_write) and os.name != "nt":
             st = got[1]
             if stat.S_IMODE(st.st_mode) != 0o640 or (pg_gid is not None and (st.st_uid != 0 or st.st_gid != pg_gid)):
                 meta_drift = True
         if needs_write or meta_drift:
             _write_managed_pg_file(path, expected)
             changed = True
-            if not initial:
+            if not initial and (meta_drift or not upgrade):
                 drifted.append(rel)
     if drifted and emit_drift:
         _emit_drift_event(drifted)

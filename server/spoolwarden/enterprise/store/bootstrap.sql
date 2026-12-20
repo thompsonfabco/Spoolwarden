@@ -17,7 +17,9 @@ BEGIN
       ('sw_web_r',     true),
       ('sw_helper_r',  true),
       ('sw_helper_w',  true),
-      ('sw_backup',    true)
+      ('sw_backup',    true),
+      ('sw_inventory_r', true),
+      ('sw_inventory_w', true)
     ) AS t(name, login)
   LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = r.name) THEN
@@ -38,6 +40,8 @@ ALTER ROLE sw_helper_r  CONNECTION LIMIT 4;
 ALTER ROLE sw_helper_w  CONNECTION LIMIT 8;
 ALTER ROLE sw_owner     CONNECTION LIMIT 2;
 ALTER ROLE sw_backup    CONNECTION LIMIT 2;
+ALTER ROLE sw_inventory_r CONNECTION LIMIT 4;
+ALTER ROLE sw_inventory_w CONNECTION LIMIT 4;
 
 ALTER ROLE sw_service_r SET statement_timeout = '3s';
 ALTER ROLE sw_service_r SET lock_timeout = '1s';
@@ -67,12 +71,23 @@ ALTER ROLE sw_owner     SET idle_in_transaction_session_timeout = '60s';
 
 ALTER ROLE sw_backup    SET default_transaction_read_only = on;
 
+ALTER ROLE sw_inventory_r SET statement_timeout = '3s';
+ALTER ROLE sw_inventory_r SET lock_timeout = '1s';
+ALTER ROLE sw_inventory_r SET idle_in_transaction_session_timeout = '10s';
+ALTER ROLE sw_inventory_r SET default_transaction_read_only = on;
+
+ALTER ROLE sw_inventory_w SET statement_timeout = '5s';
+ALTER ROLE sw_inventory_w SET lock_timeout = '2s';
+ALTER ROLE sw_inventory_w SET idle_in_transaction_session_timeout = '15s';
+
 ALTER ROLE sw_service_r SET search_path = pg_catalog;
 ALTER ROLE sw_service_w SET search_path = pg_catalog;
 ALTER ROLE sw_web_r     SET search_path = pg_catalog;
 ALTER ROLE sw_helper_r  SET search_path = pg_catalog;
 ALTER ROLE sw_helper_w  SET search_path = pg_catalog;
 ALTER ROLE sw_backup    SET search_path = pg_catalog;
+ALTER ROLE sw_inventory_r SET search_path = pg_catalog;
+ALTER ROLE sw_inventory_w SET search_path = pg_catalog;
 
 GRANT pg_use_reserved_connections TO sw_helper_w, sw_owner WITH INHERIT TRUE;
 
@@ -86,7 +101,8 @@ SELECT 'CREATE DATABASE spoolwarden OWNER sw_owner ENCODING ''UTF8'' LC_COLLATE 
 
 ALTER DATABASE spoolwarden SET timezone = 'UTC';
 REVOKE ALL ON DATABASE spoolwarden FROM PUBLIC;
-GRANT CONNECT ON DATABASE spoolwarden TO sw_service_r, sw_service_w, sw_web_r, sw_helper_r, sw_helper_w, sw_backup;
+GRANT CONNECT ON DATABASE spoolwarden TO sw_service_r, sw_service_w, sw_web_r, sw_helper_r, sw_helper_w, sw_backup,
+  sw_inventory_r, sw_inventory_w;
 
 -- In the spoolwarden database itself: no login role may take advisory locks or write large objects
 -- (remote.render_catalog_acl, which renders these same lines into the DBA script).
