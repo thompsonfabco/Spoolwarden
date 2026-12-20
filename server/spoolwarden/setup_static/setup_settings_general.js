@@ -107,6 +107,7 @@ let setLangSeen = null;
 let setLangRefused = false;      // the browser did not keep the cookie of the last choice, so the Hub never gets it
 let setLangAsked = null;      // the stored choice the last question to the Hub was made with: another choice (a second tab) asks again
 let setLangAsking = null;      // the newest question that still waits for its answer; an older answer counts for nothing
+let setLangTold = false;      // the last message under the picker was the one about refused cookies
 let setLangRenote = () => {};      // brings the picker and the message of the present Appearance group up to date, after every answer of the Hub
 const setLangStored = () => { try { return localStorage.getItem(SET_LANG_KEY) || ""; } catch { return ""; } };
 const setLangKeep = (code) => {
@@ -126,6 +127,7 @@ function setLangNote(box, name) {
     setLangKeep(setLangStored());
     if (!setLangRefused) setLangApply(true).catch(() => {});
   }
+  setLangTold = setLangRefused;
   if (setLangRefused) { say(box, setT("settings_language_no_cookie"), "warn"); return; }
   if (!setLangDue()) { SW.result(box, null); return; }
   const reload = SW.btn(setT("settings_language_reload"), { cls: "btn--ghost", action: "language-reload", run: () => location.reload() });
@@ -280,7 +282,7 @@ function setLangChoice() {
   };
   const follow = () => {      // every read of the state: cookies may have been allowed again since the message was drawn
     if (!holder.isConnected) { document.removeEventListener("sw:state-ready", follow); return; }
-    if (setLangRefused) setLangNote(res);
+    if (setLangRefused || setLangTold) setLangNote(res);      // also when something else already wrote the cookie: the old message must go
   };
   document.addEventListener("sw:state-ready", follow);
   if (!setLangSeen || setLangStored() !== setLangAsked) later(setLangApply().then((d) => { if (d && holder.isConnected && !holder.contains(document.activeElement)) { paint(d); setLangNote(res); } },
