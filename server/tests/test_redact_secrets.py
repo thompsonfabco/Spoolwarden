@@ -153,6 +153,17 @@ def test_a_harmless_line_without_an_address_stays_in_the_job_log_too(text):
     assert redact.text(text, []) == text
 
 
+@pytest.mark.parametrize("place", [str, _in_the_journal], ids=["job", "journal"])
+@pytest.mark.parametrize("cut", range(1, 83))
+def test_a_key_whose_start_was_cut_goes_with_a_message_inside_it(cut, place):
+    """A long key, with a line of another thread in it, and the part of a log that is read begins somewhere in the key."""
+    message = "INFO spoolwarden.x: 3 spools read"
+    lines = ["-----BEGIN PRIVATE KEY-----", *(f"HUSH{n:04}abcd" for n in range(80)), "-----END PRIVATE KEY-----", "next line"]
+    lines.insert(41, message)
+    out = redact.secrets(place("\n".join(lines[cut:])))
+    assert "HUSH" not in out and out.endswith("next line") and (message in out) == (cut <= 41)
+
+
 def test_a_sentence_of_the_command_line_stays_when_it_is_wrapped():
     """Only a job's own log has it like this: there the lines have nothing before them."""
     line = "Note: the backup is encrypted with your backup password: keep the\n      password safe to restore it.\nDone."

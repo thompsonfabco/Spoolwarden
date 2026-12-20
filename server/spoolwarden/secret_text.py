@@ -171,10 +171,10 @@ def _message(line: str) -> int:
 
 def _without_private_keys(s: str) -> str:
     """`s` without the blocks of private keys. Other lines that were logged in between stay. Lines at the start of `s` that
-    end in the end of a key belong to it: its start was cut off."""
+    end in the end of a key belong to it, also with another message between them: its start was cut off."""
     out: list[str] = []
     left = 0                    # how many lines the key may still go on; 0 outside of a key
-    leading: list[int] | None = []      # the lines so far, while each of them can be the middle of a key
+    leading: list[int] | None = []      # the lines so far that can be the middle of a key whose start was cut off; None: no such key
     for line in s.split("\n"):
         at = _message(line)
         if left or leading is not None:
@@ -190,7 +190,7 @@ def _without_private_keys(s: str) -> str:
                     line = line[:at] + HIDDEN
                 elif leading is not None and line[at:].strip():
                     leading.append(len(out))
-            elif not line.startswith("-- "):        # journalctl's own line about the start of the log
+            elif len(out) >= KEY_LINES:     # up to there it can be another message inside a key that was cut
                 leading = None
             left = max(0, left - 1)
         if "PRIVATE KEY" in line:
