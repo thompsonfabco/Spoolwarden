@@ -7912,6 +7912,16 @@
     <string name="ent_db_check_bloat">Enterprise database has %1$s%% dead tuples</string>
     <string name="ent_db_check_bloat_fix">Run database maintenance: sudo spoolwarden enterprise db maintain</string>
     <string name="ent_db_unavailable_banner">Enterprise database is unavailable. Sign-in and changes are paused until it returns.</string>
+    <string name="ent_policy_unreadable_banner">The Enterprise policy is damaged. Sign-in and changes are paused until an administrator on the Hub runs: sudo spoolwarden enterprise policy repair</string>
+    <string name="cli_policy_repair_question">Write a new whole Enterprise policy in place of the damaged one?</string>
+    <string name="cli_policy_repair_readable">The Enterprise policy reads fine; nothing was changed.</string>
+    <!-- 1=version 2=allowlist -->
+    <string name="cli_policy_repair_version">Enterprise policy repaired: version %1$s was written again as the current policy. Admin IP allow-list: %2$s.</string>
+    <!-- 1=allowlist -->
+    <string name="cli_policy_repair_defaults">Enterprise policy repaired: no earlier version reads, so the defaults were written, with the admin IP allow-list on: %1$s.</string>
+    <string name="cli_policy_repair_allowlist_none">none (it was off in that version)</string>
+    <string name="cli_policy_repair_no_allowlist">The Enterprise policy is damaged, no earlier version reads and no admin IP allow-list is known; nothing was changed.</string>
+    <string name="cli_policy_repair_no_allowlist_fix">Name the ranges the admin allow-list should hold: sudo spoolwarden enterprise policy repair --allow-list 192.168.1.0/24. Or restore a backup: sudo spoolwarden enterprise db restore DUMP</string>
     <string name="ent_setup_code_grant_denied">This change is not allowed with the setup code. Sign in with an account that may make it.</string>
     <string name="ent_db_panel_title">Database</string>
     <string name="ent_db_panel_mode_local">Local PostgreSQL</string>
