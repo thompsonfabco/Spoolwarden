@@ -664,6 +664,7 @@ def test_the_second_start_also_looks_for_the_batch_a_failed_job_left(monkeypatch
     assert '"$1.work"' in argv[argv.index("-c") + 1]
 
 
+@POSIX_QUEUE
 @pytest.mark.parametrize("seen", ["list-units", "list-jobs"])
 def test_a_printer_change_while_the_job_starts_leaves_the_jobs_run_its_id(env, hub, monkeypatch, seen):  # noqa: F811
     """The Inventory's Klipper job was started and its runner has not read its id yet: the start for the printer change is nothing
