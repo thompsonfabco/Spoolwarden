@@ -7,7 +7,9 @@ How to extend in 2 steps:
 
 Every step reads a text from its start to its end, and what is hidden is never read again, so the time grows with
 the size of the text only. A value that may go on is hidden forward: the result for the start of a log does not change
-when the log grows, because a page reads a running job's log in pieces.
+when the log grows, because a page reads a running job's log in pieces. One thing is known only later: the rest of a
+private key whose start was cut off. Its lines show until the end of the key comes, within KEY_LINES lines, and are hidden
+from then on.
 """
 from __future__ import annotations
 

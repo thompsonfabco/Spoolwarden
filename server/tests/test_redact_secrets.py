@@ -290,6 +290,16 @@ def test_a_wider_reading_never_shows_more(text):
     assert "HUSH" not in redact.secrets(text)
 
 
+def test_the_start_of_a_log_changes_later_only_for_a_key_whose_start_was_cut():
+    """What the header of secret_text.py says: a longer log gives the same start, except for the rest of a cut key."""
+    lines = ["token=HUSH0 x", "MIIEHUSH1abcd", "INFO next", "-----END PRIVATE KEY-----", "password:", "  HUSH2", "later"]
+    whole = redact.secrets("\n".join(lines)).split("\n")
+    for n in range(1, len(lines) + 1):
+        start = redact.secrets("\n".join(lines[:n])).split("\n")
+        assert [i for i in range(n) if start[i] != whole[i]] == ([1] if 2 <= n <= 3 else []), n
+    assert "HUSH" not in "\n".join(whole)
+
+
 @pytest.mark.parametrize("text,readings", [
     ("token=HUSH next\npassword:\n  HUSH\n" * 200, [False]),
     ("token=\u00a0HUSH", [False, True]),
