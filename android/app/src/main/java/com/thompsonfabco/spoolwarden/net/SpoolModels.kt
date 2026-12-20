@@ -29,6 +29,9 @@ import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.util.UUID
 
 /** One of `GET /api/filaments`; the field names are an add item's, so a pick copies them into a new item. */
 @Serializable
@@ -79,6 +82,28 @@ data class ReadResult(
 )
 
 /**
+ * A real add as it is sent, kept until the Hub says how it ended: a repeat sends exactly [body] again. [saveId] is in the
+ * body too; the Hub answers the same id with the same spools.
+ */
+@Serializable
+data class IntakeSave(val saveId: String, val body: JsonObject) {
+    companion object {
+        /** [sender]: the `save_sender` of the preview, so a save from before a new pairing is never taken for a new one. */
+        fun of(items: JsonArray, tag: String?, readId: String?, sender: String?): IntakeSave {
+            val id = UUID.randomUUID().toString()
+            return IntakeSave(id, buildJsonObject {
+                put("items", items)
+                put("dry_run", false)
+                tag?.let { put("tag", it) }
+                readId?.let { put("read_id", it) }
+                put("save_id", id)
+                sender?.let { put("save_sender", it) }
+            })
+        }
+    }
+}
+
+/**
  * `POST /api/intake/add`. [dry] is true for a preview (nothing written). [historyId]: the intake record the save made
  * (null for a preview, with retention 0, or from an older server).
  */
@@ -90,6 +115,14 @@ data class AddResult(
     @SerialName("history_id") val historyId: String? = null,
     /** What the add does per item (index, new or existing filament, where the spools go, problems); older Hubs send none. */
     val items: JsonArray = JsonArray(emptyList()),
+    /** The Hub takes a save with an id ([IntakeSave]); in a preview only. An older Hub says nothing. */
+    @SerialName("save_replay_v1") val saveReplayV1: Boolean = false,
+    /** Goes back to the Hub in the save ([IntakeSave.of]). */
+    @SerialName("save_sender") val saveSender: String? = null,
+    /** The spools are saved; the Hub still writes their history. */
+    val finishing: Boolean = false,
+    /** The spool is saved without its tag: the Hub's sentence for it. */
+    @SerialName("tag_text") val tagText: String? = null,
 )
 
 /** One page of `GET /api/filaments`: the rows and how many filaments match in all. */

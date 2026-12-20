@@ -1,5 +1,6 @@
 package com.thompsonfabco.spoolwarden.drafts
 
+import com.thompsonfabco.spoolwarden.net.IntakeSave
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -25,9 +26,11 @@ data class Draft(
     val addedBefore: List<Long>? = null,
     /** An add by hand: no photos, the typed spools are the content. */
     val manual: Boolean = false,
+    /** The add that was sent and has no final answer yet; only [DraftStore.startSave] and [DraftStore.endSave] change it. */
+    val pendingSave: IntakeSave? = null,
 ) {
     /** Something worth keeping: photos, a tag that was tapped, or a hand add with spools typed in (Home lists these; start-up keeps them). */
-    val hasContent: Boolean get() = photos.isNotEmpty() || tag != null || (manual && editedItems?.isNotEmpty() == true)
+    val hasContent: Boolean get() = photos.isNotEmpty() || tag != null || pendingSave != null || (manual && editedItems?.isNotEmpty() == true)
 }
 
 @Serializable
@@ -41,6 +44,7 @@ private data class DraftJson(
     val created: Long = 0,
     val addedBefore: List<Long>? = null,
     val manual: Boolean = false,
+    val pendingSave: IntakeSave? = null,
 )
 
 /**
@@ -72,7 +76,19 @@ class DraftStore(private val dir: File) {
 
     fun update(draft: Draft) = synchronized(lock) {
         require(folder(draft.id).isDirectory) { "no such draft: ${draft.id}" }
-        write(draft)
+        write(draft.copy(pendingSave = get(draft.id)?.pendingSave)) // an edit queued before a save must not forget the save
+    }
+
+    /** Keeps [save] with its draft, on the disk, before it is sent. Throws when it cannot: then nothing may be sent. */
+    fun startSave(draft: Draft, save: IntakeSave): Draft = synchronized(lock) {
+        require(folder(draft.id).isDirectory) { "no such draft: ${draft.id}" }
+        draft.copy(pendingSave = save).also { write(it, sync = true) }
+    }
+
+    /** The Hub said how the save [saveId] ended; a newer one stays. */
+    fun endSave(id: String, saveId: String): Unit = synchronized(lock) {
+        val d = get(id) ?: return
+        if (d.pendingSave?.saveId == saveId) write(d.copy(pendingSave = null))
     }
 
     fun list(): List<Draft> = synchronized(lock) {
@@ -88,7 +104,7 @@ class DraftStore(private val dir: File) {
         if (!file.isFile) return null
         try {
             val d = json.decodeFromString<DraftJson>(file.readText())
-            Draft(id, photoFiles(folder), d.hint, d.tag, d.weightGrams, d.sealed, d.readResult, d.editedItems, d.created, d.addedBefore, d.manual)
+            Draft(id, photoFiles(folder), d.hint, d.tag, d.weightGrams, d.sealed, d.readResult, d.editedItems, d.created, d.addedBefore, d.manual, d.pendingSave)
         } catch (e: Exception) {
             null
         }
@@ -98,8 +114,8 @@ class DraftStore(private val dir: File) {
      * Housekeeping, run once when the app starts: deletes the draft folders whose `draft.json` cannot be read (skipping
      * folders younger than 60 seconds so a concurrent [create] that has not yet written `draft.json` is not removed),
      * drafts older than [maxAgeMs] (30 days by default via [MAX_AGE_MS]), and drafts with no photos (Home hides those,
-     * so nobody could discard them). A draft that holds [Draft.addedBefore] is kept: it carries the "may already be
-     * added" warning. Returns how many were deleted.
+     * so nobody could discard them). A draft that holds [Draft.addedBefore] or [Draft.pendingSave] is kept: its spools may
+     * be in the inventory. Returns how many were deleted.
      */
     fun purge(maxAgeMs: Long, now: Long = System.currentTimeMillis(), open: Set<String> = emptySet()): Int = synchronized(lock) {
         var n = 0
@@ -108,7 +124,7 @@ class DraftStore(private val dir: File) {
             val drop = when {
                 folder.name in open -> false // an add that is open right now is never taken from under its screen
                 d == null -> kotlin.math.abs(now - folder.lastModified()) >= UNREADABLE_GRACE_MS
-                d.addedBefore != null -> false
+                d.addedBefore != null || d.pendingSave != null -> false
                 // a draft with nothing in it goes after a day; one just created or restored is never touched
                 else -> now - d.created > maxAgeMs || (!d.hasContent && now - d.created > EMPTY_GRACE_MS)
             }
@@ -126,17 +142,20 @@ class DraftStore(private val dir: File) {
         return File(dir, id)
     }
 
-    private fun write(draft: Draft) {
+    private fun write(draft: Draft, sync: Boolean = false) {
         val folder = folder(draft.id)
         val body = json.encodeToString(
             // JSON has no NaN/Infinity: such a weight would make every later write of this draft fail.
             DraftJson(
                 draft.hint, draft.tag, draft.weightGrams?.takeIf { it.isFinite() }, draft.sealed, draft.readResult,
-                draft.editedItems, draft.created, draft.addedBefore, draft.manual,
+                draft.editedItems, draft.created, draft.addedBefore, draft.manual, draft.pendingSave,
             ),
         )
         val tmp = File(folder, "$DRAFT_FILE.tmp")
-        tmp.writeText(body)
+        tmp.outputStream().use {
+            it.write(body.toByteArray())
+            if (sync) it.fd.sync()
+        }
         move(tmp, File(folder, DRAFT_FILE))
     }
 

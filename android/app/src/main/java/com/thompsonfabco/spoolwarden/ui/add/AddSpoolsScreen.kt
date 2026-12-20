@@ -63,7 +63,7 @@ fun AddSpoolsScreen(
         AddStep.Photos -> BackHandler(onBack = onClose)
         AddStep.Check -> BackHandler(onBack = if (state.manual) onClose else ({ vm.backToPhotos(); onPop(AddStep.Photos) }))
         // an add that is under way goes on when the person leaves; its result arrives as a snackbar
-        AddStep.Preview -> BackHandler(onBack = if (state.stage == Stage.Adding) onClose else ({ vm.backToCheck(); onPop(AddStep.Check) }))
+        AddStep.Preview -> BackHandler(onBack = if (state.stage == Stage.Adding || state.waiting) onClose else ({ vm.backToCheck(); onPop(AddStep.Check) }))
         AddStep.Done -> BackHandler(onBack = onDone)
     }
     when (step) {

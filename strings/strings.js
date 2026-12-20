@@ -2066,6 +2066,7 @@ window.SW_TEXT = Object.freeze({
   "add_without_tag": "Add without the tag",
   "add_open_save": "Your last Add has no answer yet. Try again: the Hub will not add these spools twice.",
   "add_open_discard_body": "These spools may be in the list already. Check the list before you add them again.",
+  "add_save_not_kept": "This phone cannot store the Add, so nothing was sent. Free some space and try again.",
   "save_finishing": "Saved. The Hub is still writing the history.",
   "add_wait_reader": "Wait for the Label Reader.",
   "add_added_check_recent": "Check them in Recently added",

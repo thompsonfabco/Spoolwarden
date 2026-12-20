@@ -58,6 +58,11 @@ internal suspend fun add(api: Api, items: JsonArray, dryRun: Boolean, tag: Strin
     decode(call(request(ApiEndpoints.INTAKE_ADD).post(body.toBody())))
 }
 
+/** The whole request goes inside `save_replay_v1`: an older Hub finds nothing to add there and refuses it. */
+internal suspend fun save(api: Api, request: IntakeSave): AddResult = with(api) {
+    decode(call(request(ApiEndpoints.INTAKE_ADD).post(buildJsonObject { put("save_replay_v1", request.body) }.toBody())))
+}
+
 /** The spool linked to tag [uid] (format `4:77:90:e`), or null. */
 internal suspend fun tag(api: Api, uid: String): JsonObject? = with(api) {
     val spool = call(request(ApiEndpoints.tag(uid)).get()).jsonObject["spool"]

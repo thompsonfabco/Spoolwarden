@@ -77,12 +77,19 @@ data class AddUiState(
     val openPanels: Set<Int>? = null,
     /** The Hub's check came back with problems or failed: the preview is not usable and Add stays off. */
     val previewFailed: Boolean = false,
+    /** The last preview's offer: the Hub takes a save with an id, and this `save_sender` goes with it. */
+    val saveReplayV1: Boolean = false,
+    val saveSender: String? = null,
+    /** An add was sent and has no final answer: it stays on the Preview step, unchanged, until it is sent again and answered. */
+    val waiting: Boolean = false,
     /** What the Hub refused, one entry each (the Hub's words); each has a "Fix" back to the field. */
     val problems: List<PreviewProblem> = emptyList(),
     /** The Hub's record of the add (`history_id`), for "Open in Recently added". */
     val historyId: String? = null,
     /** The tag that was sent with the add that finished (the Done step says it is linked). */
     val doneTag: String? = null,
+    /** The Hub still writes the history of the spools just added (the Done step says so). */
+    val finishing: Boolean = false,
     /** The field a "Fix" or "Show" asks the Check step to open and focus (item index, item key); cleared once done. */
     val focus: Pair<Int, String>? = null,
     /** A spool just added or put back: the Check step opens its panel (item index); cleared once done. */

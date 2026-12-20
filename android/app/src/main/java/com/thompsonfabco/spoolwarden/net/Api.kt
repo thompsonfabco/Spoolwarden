@@ -100,6 +100,7 @@ class Api(
     suspend fun retry(readId: String): ReadResult = retry(this, readId)
     suspend fun add(items: JsonArray, dryRun: Boolean, tag: String?, readId: String? = null): AddResult =
         add(this, items, dryRun, tag, readId)
+    suspend fun save(request: IntakeSave): AddResult = save(this, request)
     suspend fun tag(uid: String): JsonObject? = tag(this, uid)
     suspend fun link(spoolId: Int, tag: String, force: Boolean, dryRun: Boolean, gross: Double?, location: String?): JsonObject =
         link(this, spoolId, tag, force, dryRun, gross, location)

@@ -2194,6 +2194,7 @@
   "add_without_tag": "Ohne den Tag hinzufügen",
   "add_open_save": "Dein letztes Hinzufügen hat noch keine Antwort. Versuche es erneut: Der Hub fügt diese Spulen nicht doppelt hinzu.",
   "add_open_discard_body": "Diese Spulen stehen vielleicht schon in der Liste. Prüfe die Liste, bevor du sie erneut hinzufügst.",
+  "add_save_not_kept": "Dieses Telefon kann das Hinzufügen nicht speichern, daher wurde nichts gesendet. Gib Speicherplatz frei und versuche es erneut.",
   "save_finishing": "Gespeichert. Der Hub schreibt noch den Verlauf.",
   "add_wait_reader": "Auf den Etikettenleser warten.",
   "add_added_check_recent": "In „Zuletzt hinzugefügt“ prüfen",

@@ -52,18 +52,21 @@ fun PreviewScreen(
         AddStep.Preview, state, modifier,
         bar = {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(space.s2)) {
-                SwButton(stringResource(R.string.add_back_to_check), vm::backToCheck, Modifier.weight(1f), enabled = !adding)
+                SwButton(stringResource(R.string.add_back_to_check), vm::backToCheck, Modifier.weight(1f), enabled = !adding && !state.waiting)
                 SwButton(
-                    pluralStringResource(R.plurals.add_preview_add, total, total), vm::confirm, Modifier.weight(1f),
+                    if (state.waiting) stringResource(R.string.common_try_again) else pluralStringResource(R.plurals.add_preview_add, total, total),
+                    vm::confirm, Modifier.weight(1f),
                     kind = SwButtonKind.Main, enabled = state.stage == Stage.Preview && !state.previewFailed, busy = adding,
                 )
             }
         },
     ) {
-        Text(
-            stringResource(R.string.add_preview_nothing_saved), style = MaterialTheme.typography.bodyMedium,
-            color = SpoolwardenTheme.colors.muted,
-        )
+        if (!state.waiting) {
+            Text(
+                stringResource(R.string.add_preview_nothing_saved), style = MaterialTheme.typography.bodyMedium,
+                color = SpoolwardenTheme.colors.muted,
+            )
+        }
         state.addedBefore?.let { NoticeCard(NoticeKind.Warn, addedBeforeText(it)) }
         state.problems.forEach { p ->
             NoticeCard(
@@ -194,6 +197,7 @@ fun DoneScreen(
             else stringResource(R.string.add_done_new, spoolList(state.spoolIds)),
             style = if (state.spoolIds.isEmpty()) MaterialTheme.typography.bodyMedium else SpoolwardenTheme.type.data,
         )
+        if (state.finishing) Text(stringResource(R.string.save_finishing), style = MaterialTheme.typography.bodyMedium)
         val tag = state.doneTag
         if (tag != null && state.spoolIds.size == 1) {
             Text(

@@ -440,7 +440,7 @@ private fun DraftRow(draft: Draft, now: Long, startOfToday: Long, onClick: () ->
         ) {
             Text(
                 stringResource(
-                    if (draft.addedBefore != null) R.string.home_draft_discard_body_added_before
+                    if (draft.addedBefore != null || draft.pendingSave != null) R.string.home_draft_discard_body_added_before
                     else R.string.home_draft_discard_body,
                 ),
             )

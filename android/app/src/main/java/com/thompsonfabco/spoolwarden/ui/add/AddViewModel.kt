@@ -9,6 +9,7 @@ import com.thompsonfabco.spoolwarden.imaging.prepareJpeg
 import com.thompsonfabco.spoolwarden.net.AddResult
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.FilamentChoice
+import com.thompsonfabco.spoolwarden.net.IntakeSave
 import com.thompsonfabco.spoolwarden.net.ReadResult
 import com.thompsonfabco.spoolwarden.net.VendorChoice
 import com.thompsonfabco.spoolwarden.tags.TagEvents
@@ -76,6 +77,8 @@ class AddViewModel(
     private var draft: Draft? = null
     private var readResult: JsonObject? = null
     private var retryAction: (() -> Unit)? = null
+    /** Nothing may change now: a call is running, or an add waits for its answer. */
+    private val locked: Boolean get() = _state.value.let { it.stage in BUSY || it.waiting }
     private val saves = MutableStateFlow<Draft?>(null)
     private val photoLock = Mutex()
     private var addJob: Job? = null
@@ -142,13 +145,13 @@ class AddViewModel(
 
     /** Adds a spool of a filament Spoolman already has (same vendor + name: the server reuses that filament). */
     fun pickFilament(f: FilamentChoice) {
-        if (_state.value.stage in BUSY) return
+        if (locked) return
         addItem(lookup.buildPickedFilamentItem(f))
     }
 
     /** Adds an empty item for a filament Spoolman does not have yet. */
     fun newFilament() {
-        if (_state.value.stage in BUSY) return
+        if (locked) return
         addItem(lookup.buildBlankFilamentItem())
     }
 
@@ -162,7 +165,7 @@ class AddViewModel(
 
     /** A vendor picked from the suggestions; its empty spool weight fills a blank `tare`. */
     fun pickVendor(index: Int, v: VendorChoice) {
-        if (_state.value.stage in BUSY) return
+        if (locked) return
         lookup.applyVendorPick(index, v)
     }
 
@@ -259,13 +262,13 @@ class AddViewModel(
 
     /** Taps while a call is running are ignored, so the tag sent is the tag the user saw. */
     private fun setTag(uid: String) {
-        if (_state.value.stage in BUSY) return
+        if (locked) return
         changeTag(uid)
     }
 
     /** A different tag changes what Read and Add do: a pending retry and any preview are no longer valid. */
     private fun changeTag(uid: String?) {
-        if (uid == _state.value.tag) return
+        if (uid == _state.value.tag || _state.value.waiting) return
         lookup.forgetFailedRead()
         _state.update { it.copy(tag = uid).invalidated() }
         save()
@@ -348,7 +351,7 @@ class AddViewModel(
     /** Removes a spool; [AddEvent.SpoolRemoved] offers "Undo" ([undoRemoveItem]) for the latest one. */
     fun removeItem(index: Int) {
         val gone = _state.value.items.getOrNull(index) ?: return
-        if (_state.value.stage in BUSY) return
+        if (locked) return
         lookup.cancelProposals()
         removedItem = index to gone
         _state.update { s ->
@@ -363,7 +366,7 @@ class AddViewModel(
     fun undoRemoveItem() {
         val (index, item) = removedItem ?: return
         removedItem = null
-        if (_state.value.stage in BUSY) return
+        if (locked) return
         lookup.cancelProposals()
         _state.update { s ->
             val at = index.coerceIn(0, s.items.size)
@@ -374,7 +377,7 @@ class AddViewModel(
     }
 
     private fun editItem(index: Int, touch: String? = null, change: (JsonObject) -> JsonObject) {
-        if (index !in _state.value.items.indices || _state.value.stage in BUSY) return
+        if (index !in _state.value.items.indices || locked) return
         _state.update { s ->
             s.copy(items = s.items.mapIndexed { i, o -> if (i == index) change(o).touched(touch) else o }).invalidated()
         }
@@ -395,7 +398,7 @@ class AddViewModel(
 
     /** "Back to the check": from the Preview step to Check the spools. Not while the Hub is writing. */
     fun backToCheck() {
-        if (_state.value.stage !in setOf(Stage.Preview, Stage.Previewing)) return
+        if (_state.value.stage !in setOf(Stage.Preview, Stage.Previewing) || _state.value.waiting) return
         addJob?.cancel()
         retryAction = null
         _state.update {
@@ -449,7 +452,7 @@ class AddViewModel(
     fun confirm() {
         val s = _state.value
         if (s.stage != Stage.Preview || s.previewFailed) return
-        if (s.addedBefore != null) {
+        if (s.addedBefore != null && !s.waiting) {
             _state.update { it.copy(askAddAgain = true) }
             return
         }
@@ -477,7 +480,8 @@ class AddViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                handleAddFailure(e, s, dryRun)
+                val sent = draft?.pendingSave
+                if (!dryRun && sent != null) handleSaveFailure(e, s, sent) else handleAddFailure(e, s, dryRun)
             }
         }
     }
@@ -493,7 +497,58 @@ class AddViewModel(
 
     private suspend fun executeAddCall(s: AddUiState, dryRun: Boolean): AddResult {
         val readId = if (s.manual) null else (readResult?.get(AddKeys.READ_ID) as? JsonPrimitive)?.contentOrNull
-        return api.add(JsonArray(s.items.map(::forAdd)), dryRun, s.tag, readId)
+        val items = JsonArray(s.items.map(::forAdd))
+        if (dryRun || (draft?.pendingSave == null && !s.saveReplayV1)) return api.add(items, dryRun, s.tag, readId)
+        val request = draft?.pendingSave ?: keepSave(IntakeSave.of(items, s.tag, readId, s.saveSender))
+        val res = api.save(request)
+        if (res.spoolIds.isEmpty()) throw ApiError(200, ApiError.BAD_RESPONSE, "no spools in the answer")
+        return res
+    }
+
+    /** The save goes to the disk with its draft before it goes to the Hub. */
+    private suspend fun keepSave(save: IntakeSave): IntakeSave {
+        try {
+            draft = withContext(io) { store.startSave(snapshot(draft ?: store.create(manual)), save) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onDraftSaveError(e)
+            throw SaveNotKept()
+        }
+        _state.update { it.copy(draftId = draft?.id) }
+        return save
+    }
+
+    /**
+     * A save with an id did not end in spools. Only the Hub ends it: `save_state` "none" (nothing was saved) or "over" (it
+     * must not be sent again). Any other answer, also an older Hub's, leaves it as it is for the next try.
+     */
+    private suspend fun handleSaveFailure(e: Exception, s: AddUiState, sent: IntakeSave) {
+        val failure = e as? ApiError
+        val said = (failure?.extra?.get("save_state") as? JsonPrimitive)?.contentOrNull
+        if (failure == null || (said != "none" && said != "over")) {
+            val err = describe(e).takeIf { it.pairAgain }
+                ?: AddError(if (said == "open") AddText.hub(failure?.message.orEmpty()) else AddText.of(R.string.add_open_save), canRetry = true)
+            _state.update { it.copy(stage = Stage.Preview, previewFailed = false, waiting = true) }
+            retryAction = ::confirm
+            showError(err)
+            _finished.tryEmit(false)
+            return
+        }
+        draft = draft?.copy(pendingSave = null)
+        draft?.let { d -> withContext(io) { runCatching { store.endSave(d.id, sent.saveId) } } }
+        _state.update { it.copy(waiting = false) }
+        if (said == "none") {
+            handleAddFailure(e, s, dryRun = false, nothingSaved = true)
+            return
+        }
+        _state.update {
+            val known = it.addedBefore?.spoolIds.orEmpty() + partialIds(failure)
+            it.copy(stage = Stage.Review, previewLines = emptyList(), addedBefore = AddedBefore(known.distinct(), hubMessage = failure.message))
+        }
+        save()
+        retryAction = ::preview
+        _finished.tryEmit(false)
     }
 
     private suspend fun handleAddSuccess(res: AddResult, dryRun: Boolean) {
@@ -502,6 +557,7 @@ class AddViewModel(
             _state.update {
                 it.copy(
                     stage = Stage.Preview, previewLines = res.lines, previewItems = hubItems,
+                    saveReplayV1 = res.saveReplayV1, saveSender = res.saveSender,
                     autoPlaces = autoPlacesOf(it.items, hubItems),
                 )
             }
@@ -512,23 +568,26 @@ class AddViewModel(
         if (id != null) withContext(io) { store.delete(id) }
         _state.update {
             it.copy(
-                stage = Stage.Done, spoolIds = res.spoolIds, resultLines = res.lines, draftId = null,
-                historyId = res.historyId, doneTag = it.tag, addedBefore = null,
+                stage = Stage.Done, spoolIds = res.spoolIds, resultLines = res.lines + listOfNotNull(res.tagText), draftId = null,
+                historyId = res.historyId, doneTag = it.tag.takeIf { res.tagText == null }, addedBefore = null,
+                waiting = false, finishing = res.finishing,
             )
         }
         _finished.tryEmit(true)
     }
 
-    private fun handleAddFailure(e: Exception, s: AddUiState, dryRun: Boolean) {
+    private fun handleAddFailure(e: Exception, s: AddUiState, dryRun: Boolean, nothingSaved: Boolean = false) {
         val failure = e as? ApiError
         val code = failure?.code
         var err = describe(e)
-        val mayHaveWritten = !dryRun && (code == AddErrorCodes.SPOOLMAN_ERROR || code == AddErrorCodes.OFFLINE)
+        if (e is SaveNotKept) err = AddError(AddText.of(R.string.add_save_not_kept), canRetry = true)
+        if (nothingSaved && failure?.status == 409 && s.tag != null) err = err.copy(canDropTag = true)
+        val mayHaveWritten = !dryRun && !nothingSaved && (code == AddErrorCodes.SPOOLMAN_ERROR || code == AddErrorCodes.OFFLINE)
         if (!dryRun && code == AddErrorCodes.OFFLINE) err = err.copy(message = AddText.of(R.string.add_preview_reply_lost))
         val badParent = code == AddErrorCodes.UNKNOWN_PARENT
         val stage = if (mayHaveWritten || badParent) Stage.Review else Stage.Preview
         val created = failure?.let(::partialIds).orEmpty()
-        val warn = !dryRun && (code == AddErrorCodes.OFFLINE || (code == AddErrorCodes.SPOOLMAN_ERROR && created.isNotEmpty()))
+        val warn = !dryRun && !nothingSaved && (code == AddErrorCodes.OFFLINE || (code == AddErrorCodes.SPOOLMAN_ERROR && created.isNotEmpty()))
         val field = if (code == AddErrorCodes.BAD_REQUEST) fieldError(e.message.orEmpty(), s.items) else null
         val problem = if (dryRun && code == AddErrorCodes.BAD_REQUEST) {
             listOf(PreviewProblem(e.message.orEmpty(), field?.index, field?.key))
@@ -608,14 +667,17 @@ class AddViewModel(
         save()
     }
 
-    private fun save() {
-        val d = draft ?: return
+    private fun snapshot(d: Draft): Draft {
         val s = _state.value
-        val next = d.copy(
+        return d.copy(
             hint = s.hint, tag = s.tag, weightGrams = s.weight, sealed = s.sealed, readResult = readResult,
             editedItems = if (s.items.isEmpty() && readResult == null) null else JsonArray(s.items),
             addedBefore = s.addedBefore?.spoolIds,
         )
+    }
+
+    private fun save() {
+        val next = snapshot(draft ?: return)
         draft = next
         saves.value = next
     }
@@ -634,15 +696,22 @@ class AddViewModel(
         val items = (d.editedItems ?: res?.items)?.mapNotNull { it as? JsonObject }
         _state.update {
             it.copy(
-                stage = if (manual || items != null) Stage.Review else Stage.Capture,
+                stage = if (d.pendingSave != null) Stage.Preview else if (manual || items != null) Stage.Review else Stage.Capture,
                 draftId = d.id, photos = d.photos, hint = d.hint, tag = d.tag ?: it.tag, weight = d.weightGrams,
                 sealed = d.sealed, questions = res?.questions.orEmpty(), items = items.orEmpty(),
                 addedBefore = d.addedBefore?.let { ids -> AddedBefore(ids) },
-                generation = it.generation + 1,
+                generation = it.generation + 1, waiting = d.pendingSave != null,
             )
+        }
+        if (d.pendingSave != null) {
+            retryAction = ::confirm
+            showError(AddError(AddText.of(R.string.add_open_save), canRetry = true))
         }
         lookup.loadParentsForItems()
     }
+
+    /** The phone could not store the save, so it was not sent. */
+    private class SaveNotKept : Exception()
 
     companion object {
         const val MAX_PHOTOS = 8
