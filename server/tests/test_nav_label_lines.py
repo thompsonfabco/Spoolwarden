@@ -1,8 +1,8 @@
 """Every navigation label, measured line by line in a browser: each language, look and width, with the text at 100 and 200 percent.
 
 A label that fits on one line stays on one line. A longer one breaks at a space or a hyphen first, and inside a word only where
-the word is wider than its place, with a hyphen shown. No label is cut off. With the text at 200 percent a part of a word that has
-no further break point can be wider than the whole rail: only there is a break without a hyphen accepted."""
+the word is wider than its place, with a hyphen shown. No label is cut off. The rail has its token width at 100 percent and grows with
+the text, so this holds at 200 percent too."""
 import io
 import json
 import subprocess
@@ -21,6 +21,7 @@ LANGUAGES = ["en", "de", "ru"]  # the languages the product ships
 LOOKS = ["console", "workbench", "palette", "panes"]  # every look of the pages
 WIDTHS = [601, 700, 1024, 1280]  # both sides of each layout change above the phone width
 SIZES = [100, 200]  # text size in percent of the browser's default
+RAIL = {"console": 76, "workbench": 88}  # the rail's token width in px, of the looks that have a rail
 
 # Browser driver steps: load the page in one language, then log one row per label for every look, width and text size
 STEPS = r"""
@@ -121,14 +122,14 @@ def web(monkeypatch, request):
     return request.getfixturevalue("served_printers")
 
 
-def problems(row, size):
+def problems(row):
     """What is wrong with one measured label, in words."""
     out = []
     if row["width"] <= row["room"] and row["lines"] > 1:
         out.append("fits on one line but has more")
     if any(w["width"] <= row["room"] and w["breaks"] for w in row["words"]):
         out.append("a word that fits is broken")
-    if any(w["bare"] and (size == 100 or w["part"] <= row["room"]) for w in row["words"]):
+    if any(w["bare"] for w in row["words"]):
         out.append("a word is broken without a hyphen")
     if row["over"] > 1:
         out.append("cut off")
@@ -156,7 +157,11 @@ def check_labels(app, url, lang, tmp_path):
     for view in views:
         print("LABELS", app, lang, json.dumps(view, ensure_ascii=False), flush=True)
         assert view["settings"] == texts["nav_settings"] and len(view["labels"]) > 3, view      # the page speaks this language
-        wrong += [(view["look"], view["width"], view["size"], row["text"], why) for row in view["labels"] for why in problems(row, view["size"])]
+        wrong += [(view["look"], view["width"], view["size"], row["text"], why) for row in view["labels"] for why in problems(row)]
+        if view["look"] in RAIL and (view["look"] == "console" or view["width"] < 1025 or app == "Web"):
+            rail, token = view["labels"][0]["rail"], RAIL[view["look"]]
+            want = token if view["size"] == 100 else min(token + 76, view["width"] / 4)      # the rail grows with the text, up to a quarter of the window
+            assert abs(rail - want) <= 1, (view["look"], view["width"], view["size"], rail, want)
     assert not wrong, f"{len(wrong)} of {sum(len(v['labels']) for v in views)} labels: {wrong}"
 
 

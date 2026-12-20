@@ -1,3 +1,6 @@
 web-shared/components.css | 14rem | 1 | the tile minimum width of the Palette tiles, in rem so tiles grow with the text size
 web-shared/components.css | 18rem | 1 | the card minimum width of the Workbench cards, in rem so cards grow with the text size
 web-shared/components.css | 22rem | 2 | the least width of the Panes detail pane, in rem so the pane grows with the text size
+web-shared/components.css | 25vw | 1 | the rail never takes more than a quarter of the window
+web-shared/components.css | 4.75rem | 1 | the Console rail's 76px in text size units: the part of the rail that grows with the text size
+web-shared/components.css | 76px | 1 | the same width in pixels, taken off again so the rail is its token at the normal text size

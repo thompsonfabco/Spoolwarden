@@ -403,13 +403,13 @@ dialog .detail__close{display:inline-flex;margin-left:auto}
   .topbar{position:static}
 }
 /* profile: nav=rail */
-.shell{grid-template-columns:var(--rail) minmax(0,1fr);grid-template-areas:"top top" "nav main"}
+.shell{--rail-w:clamp(var(--rail),var(--rail) + 4.75rem - 76px,25vw);grid-template-columns:var(--rail-w) minmax(0,1fr);grid-template-areas:"top top" "nav main"}
 .shell__main{grid-area:main}
 .shell>.nav{position:sticky;top:calc(var(--top) + env(safe-area-inset-top));grid-area:nav;display:flex;flex-direction:column;height:calc(100vh - var(--top) - env(safe-area-inset-top));overflow-y:auto;scrollbar-width:thin;padding:var(--s2) 0;border-right:var(--hairline) solid var(--border);background:var(--surface)}
 .nav__group+.nav__heading+.nav__group{margin-top:var(--s2);padding-top:var(--s2)}
 :where(.shell) .nav__item{flex-direction:column;justify-content:center;gap:var(--s1);min-height:calc(var(--s7) + var(--s2));padding:var(--s1) 0;color:var(--muted);text-align:center}
 .shell .nav__item .nav__label{font-size:var(--fs-xs)}
-/* a word breaks only when it alone is wider than its item */
+/* a word breaks only where it alone is too wide */
 @media (min-width:601px){.shell .nav__label{overflow-wrap:anywhere}.nav__label>.sr{margin-left:calc(var(--hairline)*-1)}.nav__word{display:inline-block;max-width:100%}.nav__break::before{content:"\AD"/""}}
 .shell .nav__item[aria-current=page]::before{content:"";position:absolute;top:var(--s3);bottom:var(--s3);left:0;width:var(--nav-mark);border-radius:0 var(--nav-mark) var(--nav-mark) 0;background:var(--accent-text)}
 @media (max-width:600px){
