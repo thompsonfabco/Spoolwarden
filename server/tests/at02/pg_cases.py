@@ -311,6 +311,10 @@ def test_at02_4c_one_archive(tmp_path, monkeypatch):
                 conn.rollback()
         return user
 
+    def write_through(process):
+        with closing(pool.open_store(process)) as opened, opened._write_connector.connection():
+            pass
+
     rig = load_rig()
     bins = rig._pg_bins()
     stage, owner = tmp_path / "archive", uuid4().hex
@@ -371,7 +375,7 @@ def test_at02_4c_one_archive(tmp_path, monkeypatch):
             record_bytes = dm.record_path().read_bytes()
             store.reset_for_tests()
             attempts = {key: lambda key=key: log_in(key) for key in _WRITERS}
-            attempts.update({f"store:{name}": lambda name=name: pool.open_store(name) for name in ("service", "helper")})
+            attempts.update({f"store:{name}": lambda name=name: write_through(name) for name in ("service", "helper")})
             attempts["epoch"] = lambda: datastore_epoch._raise_epoch(None)
             for name, attempt in attempts.items():
                 with pytest.raises(dm.DatastoreRefused) as refused:
