@@ -1021,6 +1021,7 @@ READY = {
   if (!sessionStorage.getItem(mark)) {                         // the first pass loses the answer; the next ones load the page again
     SAVES((n) => n === 2 ? reply({ error: 'Lost reply' }, 500) : null);
     await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2);
+    need('the Add without an answer is kept', !!localStorage.getItem(SENT));
     sessionStorage.setItem(mark, JSON.stringify(sent[1])); return;
   }
   SAVES(() => null);
@@ -1037,7 +1038,8 @@ READY = {
   await waitPage(); const KEY = 'spoolwarden.draft.add', mark = 's62-unrestored';
   if (!sessionStorage.getItem(mark)) {
     sessionStorage.setItem(mark, '1'); SAVES((n) => n === 2 ? reply({ error: 'Lost reply' }, 500) : null);
-    await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2); return;
+    await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2);
+    need('the Add without an answer is kept', !!localStorage.getItem(SENT)); return;
   }
   if (!localStorage.getItem(SENT)) return;
   SAVES(() => null); await press(1); await until('the result', () => text('.add__added').includes('Added 1 spool:'));
