@@ -2012,6 +2012,7 @@ def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dic
             else:
                 log.warning("usage: printer %s: cannot list spools: %s", serial, e)
                 spool_error = 'spoolman_unreachable'
+            job.setdefault('loaded', None)      # `_remember_first` must not ask for the same list once more
         out, deducted = _apply_settlement_plan(
             serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe, kept, job, bool(again),
         )
