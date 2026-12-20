@@ -163,6 +163,8 @@ def import_inventory(db: sqlite3.Connection, *, vendors, filaments, spools):
             if not initialized_empty:
                 raise ValueError("inventory import requires an empty database")
         else:
+            if db.execute("PRAGMA user_version").fetchone()[0] not in (0, 1):     # a newer store: its version is kept
+                raise ValueError("inventory import requires an empty database")
             for statement in _SCHEMA:
                 db.execute(statement)
         db.executemany("INSERT INTO vendor VALUES (?, ?)", (_record(row) for row in vendors))
@@ -372,10 +374,11 @@ class NativeInventory:
     """Semantic inventory operations on a dedicated, caller-owned connection."""
 
     def __init__(self, db, *, compat=False):
-        if db.in_transaction or db.execute("PRAGMA user_version").fetchone()[0] != 1:
+        if db.in_transaction:
             raise ValueError("expected a migrated inventory database")
-        db.execute("PRAGMA foreign_keys=ON")
         self.db = db
+        self._check_version()
+        db.execute("PRAGMA foreign_keys=ON")
         self.compat = compat    # True for the compatible API: new records carry what its clients expect of them
 
     def _get(self, kind, key):
@@ -481,10 +484,17 @@ class NativeInventory:
     def get_vendor(self, vendor_id):
         return names_as_text(self._get("vendor", vendor_id))
 
+    def _check_version(self):
+        # 503, not 422: the store is unavailable to this program and the caller's record is not at fault.
+        if self.db.execute("PRAGMA user_version").fetchone()[0] != 1:
+            raise InventoryError("expected a migrated inventory database", status=503)
+
     @contextmanager
     def _write(self):
         self.db.execute("BEGIN IMMEDIATE")
         try:
+            # Another process may have changed the format since __init__; under the write lock it no longer can.
+            self._check_version()
             yield
             self.db.commit()
         except BaseException:

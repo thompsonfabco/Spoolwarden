@@ -34,8 +34,18 @@ def restore(source, destination):
         # Hold the verified source snapshot until SQLite commits the restore.
         src.execute("BEGIN")
         verify(src)
+        # The target is checked under its write lock, so its format cannot change before the copy is committed. SQLite's
+        # backup operation cannot run inside a transaction of the target, so the rows are copied.
+        dst.execute("BEGIN IMMEDIATE")
         verify(dst)
-        src.backup(dst)
+        for table in ("spool", "filament", "vendor"):
+            dst.execute(f"DELETE FROM {table}")
+        for table in ("vendor", "filament", "spool", "sqlite_sequence"):
+            if table == "sqlite_sequence":      # the highest ids ever given out; the inserts above wrote their own rows
+                dst.execute("DELETE FROM sqlite_sequence")
+            rows = src.execute(f"SELECT * FROM {table}")
+            dst.executemany(f"INSERT INTO {table} VALUES ({','.join('?' for _ in rows.description)})", rows)
+        dst.commit()
 
 
 def main():
