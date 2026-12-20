@@ -462,7 +462,7 @@ def test_a_secret_is_made_for_each_start_for_the_units_user_alone(tmp_path, monk
 
 
 def test_the_unit_makes_the_secret_before_it_starts_and_owns_the_folder():
-    unit = (Path(takeover.__file__).parents[2] / "install" / "systemd" / "filament-kit-moonraker-inventory.service").read_text(encoding="utf-8")
+    unit = (Path(takeover.__file__).parents[2] / "install" / "systemd" / takeover.UNIT).read_text(encoding="utf-8")
     pre = [row for row in unit.splitlines() if row.startswith("ExecStartPre=+") and "prepare_ready_key" in row]
     assert len(pre) == 1 and unit.index(pre[0]) < unit.index("ExecStart=/")
     assert "RuntimeDirectory=" + takeover.READY_KEY.parent.name in unit and "RuntimeDirectoryMode=0700" in unit

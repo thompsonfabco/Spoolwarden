@@ -16,11 +16,10 @@ StateDirectoryMode=0700
 UMask=0077
 # The secret of each start, made by the root pre-start step below: the root check of the port asks the unit to prove with it
 # that an answer comes from the unit, not from a program that only redirects the port.
-RuntimeDirectory=filament-kit-moonraker-inventory
+RuntimeDirectory=spoolwarden-listener
 RuntimeDirectoryMode=0700
-# Only this pre-start check runs as root to inspect the seal beside the credential source.
-ExecStartPre=+/opt/filament-kit/venv/bin/python -I -c 'from spoolwarden.moonraker_takeover import check_listener_credential; check_listener_credential()'
-ExecStartPre=+/opt/filament-kit/venv/bin/python -I -c 'from spoolwarden.moonraker_takeover import prepare_ready_key; prepare_ready_key()'
+# Only this pre-start step runs as root: it makes the secret of this start and inspects the seal beside the credential source.
+ExecStartPre=+/opt/filament-kit/venv/bin/python -I -c 'from spoolwarden.moonraker_takeover import check_listener_credential, prepare_ready_key; prepare_ready_key(); check_listener_credential()'
 ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.native_inventory_service /var/lib/spoolwarden-inventory/inventory.db --legacy-policy /etc/filament-kit-moonraker-inventory.json
 Restart=on-failure
 RestartSec=5
