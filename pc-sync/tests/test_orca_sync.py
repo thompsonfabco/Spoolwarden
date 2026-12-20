@@ -420,7 +420,7 @@ def test_owed_report_keeps_its_trees(env):
     c.fail_kind = {}
     real = c.installed
 
-    def failing(stamp, trees=None, written=None):
+    def failing(stamp, trees=None, written=None, install_id=None):
         raise client.ApiError(503, "unavailable", "down")
 
     c.installed = failing

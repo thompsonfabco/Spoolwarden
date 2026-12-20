@@ -95,7 +95,8 @@ def test_state_before_any_sync(c):
     assert r.json() == {"owner": None, "you": device_of(tok), "user_id": None, "live_hash": None,
                         "system_hash": None, "orca_live_hash": None, "orca_system_hash": None, "orca_target": False,
                         "build": None, "accepted_updates": None,
-                        "last_attempt": None, "installed": None, "rebuild_requested": None}
+                        "last_attempt": None, "installed": None,
+                        "installed_trees": {"base": None, "orca": None}, "rebuild_requested": None}
 
 
 def test_live_upload_state_and_rebuild(c):

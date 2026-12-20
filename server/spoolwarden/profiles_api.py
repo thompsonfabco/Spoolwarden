@@ -11,7 +11,7 @@ in the threadpool through a small blocking reader, which stops at the cap (never
 
 `GET /api/profiles/updates` lists the presets already in the slicers whose generated values differ (never written
 over until the owner accepts them; builds.updates_view); the install report (`POST /api/sync/installed`) may name what
-the PC wrote (`written`). `POST /api/profiles/updates/accept {stamp, names}` accepts exactly what that list showed
+the PC wrote (`written`); a repeated delivery (the same `install_id`) changes nothing. `POST /api/profiles/updates/accept {stamp, names}` accepts exactly what that list showed
 (the same checks as the setup page's accept: 409 `updates_changed` once a newer build has come, so nothing unseen ever
 replaces a preset); `POST /api/profiles/restore-deleted {}` has the next build bring back presets deleted in Bambu
 Studio. Both are for any paired device (the Android app); the web unit's phone page sends the same through
@@ -32,21 +32,26 @@ import functools
 import json
 import logging
 import re
+import threading
 
+import anyio
 import anyio.from_thread
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import demo, library as library_mod
-from .profiles import builds, lines as lines_mod
+from . import demo, http_body, library as library_mod
+from .profiles import builds, generate, lines as lines_mod
 from .profiles.errors import ProfileError
 from .web.errors import Problem as PresetProblem
 
 log = logging.getLogger(__name__)
 
-MAX_JSON = 64 << 10                     # a small JSON body (rebuild, installed, PATCH, propose)
+MAX_JSON = 64 << 10                     # a small JSON body (rebuild, PATCH, propose)
+# an install report: every preset of the largest library in both slicers, each with the longest name a build gives
+INSTALLED_BODY_MAX = MAX_JSON + len(builds.TREES) * builds.MAX_WRITTEN * generate.MAX_FILE_NAME
+LARGE_REPORT_S = 120                    # seconds one install report over MAX_JSON may take to arrive
 HEARTBEAT_MAX = 1024                    # the PC sync's heartbeat
 _OUTCOME = re.compile(r"[a-z_]{1,32}")
 MAX_TEXT = lines_mod.MAX_TEXT           # vendor, line, material, bambu_parent
@@ -113,6 +118,16 @@ async def _read_capped(request: Request, cap: int, too_big: ProfileError) -> byt
     except ClientDisconnect:
         raise _bad("the request body was cut off") from None
     return bytes(buf)
+
+
+async def _discard(request: Request, cap: int, seconds: float) -> None:
+    """Read the rest of a refused body (at most `cap`) and keep none of it, so that the sender gets the answer."""
+    with anyio.move_on_after(seconds):
+        try:
+            async for _chunk in http_body.iter_bytes(request, cap):
+                pass
+        except (http_body.BodyTooLarge, ClientDisconnect):
+            return
 
 
 async def _json(request: Request, cap: int = MAX_JSON) -> dict:
@@ -184,6 +199,7 @@ def _state_view(device: str) -> dict:
     v["build"] = _iso_at(v.get("build"), "created")
     v["last_attempt"] = _iso_at(v.get("last_attempt"))
     v["installed"] = _iso_at(v.get("installed"))
+    v["installed_trees"] = {tree: _iso_at(row) for tree, row in v["installed_trees"].items()}
     v["rebuild_requested"] = _iso_at(v.get("rebuild_requested"))
     return v
 
@@ -263,6 +279,26 @@ def routes(authed, sm) -> list[Route]:
 
     def authed(fn):                             # noqa: F811 - the Hub's check first, then the demo's stop
         return authed_by_the_hub(_no_writes_in_demo(fn))
+
+    large_report = threading.Lock()             # one install report over MAX_JSON at a time is in memory
+
+    async def installed_body(request: Request) -> dict:
+        """An install report. One that may be over MAX_JSON (also one without a declared size) waits for nobody: while
+        another is read, the answer is 503, and the PC sync sends it again at its next run."""
+        declared = request.headers.get("content-length", "").strip()
+        if declared.isdigit() and int(declared) <= MAX_JSON:
+            return await _json(request)
+        if not large_report.acquire(blocking=False):
+            if not declared.isdigit() or int(declared) <= INSTALLED_BODY_MAX:
+                await _discard(request, INSTALLED_BODY_MAX, LARGE_REPORT_S)
+            raise ProfileError(503, "busy", "the Hub is reading another install report; send this one again later")
+        try:
+            with anyio.fail_after(LARGE_REPORT_S):
+                return await _json(request, INSTALLED_BODY_MAX)
+        except TimeoutError:
+            raise ProfileError(408, "timeout", "the install report took too long to arrive") from None
+        finally:
+            large_report.release()
 
     async def upload(request: Request, kind: str, user_id: str | None, partial: str | None = None,
                      fresh: bool = False):
@@ -351,14 +387,18 @@ def routes(authed, sm) -> list[Route]:
     @authed
     async def sync_installed(request: Request):
         device = request.state.device
-        body = await _json(request)
+        # before the body is read: only the sync PC may send a report
+        await run_in_threadpool(_audit, "sync installed", device, lambda: builds.check_owner(device), stage="check")
+        body = await installed_body(request)
         stamp = body.get("stamp")
         if not isinstance(stamp, str):
             raise _bad("stamp is required")
-        trees = body.get("trees")               # ["base"] | ["base", "orca"]; absent = ["base"]
+        trees = body.get("trees")               # ["base"] | ["orca"] | ["base", "orca"]; absent = ["base"]
         written = body.get("written")           # {"base"|"orca": [names]}: what the PC wrote (absent: an older PC)
+        install_id = body.get("install_id")     # one installation's ID, the same in every retry (absent: an older PC)
         inst = await run_in_threadpool(_audit, "sync installed", device,
-                                       lambda: builds.record_installed(stamp, device, trees, written), stamp=stamp)
+                                       lambda: builds.record_installed(stamp, device, trees, written, install_id),
+                                       stamp=stamp)
         return JSONResponse({"installed": _iso_at(inst)})
 
     @authed

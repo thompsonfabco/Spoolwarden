@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import inapp, store, sync_io, sync_slicers
+from . import inapp, installer, statexml, store, sync_io, sync_slicers
 from .studio import OrcaFolders, StudioFolders
 
 
@@ -115,6 +115,59 @@ def accepted_updates_for_stamp(
             continue
         if isinstance(names, list) and any(isinstance(n, str) for n in names):
             out[tree] = sorted(n for n in names if isinstance(n, str))
+    return out
+
+
+def without_held(state: dict, stamp: str, accept: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Filter `accept` down to updates not written yet: the Hub still lists those of a report it refused."""
+    done = {tree: {n for row in sync_io.unknown_installs(state) if row["stamp"] == stamp
+                   for n in (row.get("written") or {}).get(tree) or []} for tree in accept}
+    left = {tree: [n for n in names if n not in done[tree]] for tree, names in accept.items()}
+    return {tree: names for tree, names in left.items() if names}
+
+
+def without_unproven(dirs: store.AppDirs, stamp: str, accept: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Filter `accept` down to updates that are not known to wait: the install of `stamp` left these presets as they
+    are, because the acceptance is older than the edits it found there (installer._settle_unproven)."""
+    record = installer.read_record(dirs) or {"stamps": {}, "edits": {}}
+    wait = {tree: {n for n, row in (record["edits"].get(tree, {}).get("unproven") or {}).items() if row["accepted"]
+                   and row["accepted"] != installer.UNSEEN and record["stamps"].get(tree) == stamp} for tree in accept}
+    left = {tree: [n for n in names if n not in wait[tree]] for tree, names in accept.items()}
+    return {tree: names for tree, names in left.items() if names}
+
+
+stamp_key = sync_io.stamp_key       # order of build stamps
+
+
+def installed_here(state: dict, server: dict, dirs: store.AppDirs, stamp: str, tree: str) -> bool:
+    """Return True if build `stamp` is installed in `tree` ("base" or "orca"): the Hub has its report, or refused
+    it (this PC knows that the build is in). An older Hub has one stamp for both slicers; then this PC's own record
+    says whether Orca Slicer has it."""
+    if any(row["stamp"] == stamp and tree in row["trees"] for row in sync_io.unknown_installs(state)):
+        return True
+    rows = server.get("installed_trees")
+    if isinstance(rows, dict):
+        return (rows.get(tree) or {}).get("stamp") == stamp
+    return (server.get("installed") or {}).get("stamp") == stamp and (
+        tree == "base" or orca_went_in(state, dirs, stamp))
+
+
+def installs_unknown_to_hub(state: dict, server: dict, dirs: store.AppDirs) -> set[str]:
+    """The trees whose last install the Hub does not know: its report was refused, or the Hub names no build there or
+    an older one than this PC's record (the PC stopped, or lost its state, before the report)."""
+    out = set(sync_io.unknown_stamps(state))
+    record = installer.read_record(dirs)
+    stamps = record["stamps"] if record is not None else {}
+    if record is None and not state.get("installed"):           # an older Sync's install, and its state is gone
+        meta = statexml.read(dirs.installed / "BUILD.json")
+        stamp = meta.get("stamp") if isinstance(meta, dict) else None
+        stamps = {t: stamp for t in sync_io.TREES if isinstance(stamp, str) and (dirs.installed / t).is_dir()}
+    rows = server.get("installed_trees")
+    for tree, stamp in stamps.items():
+        row = rows.get(tree) if isinstance(rows, dict) else server.get("installed")
+        known = row.get("stamp") if isinstance(row, dict) else None
+        if not isinstance(known, str) or stamp_key(known) < stamp_key(stamp):
+            out.add(tree)
     return out
 
 

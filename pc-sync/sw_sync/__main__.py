@@ -374,15 +374,19 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
         if echo:
             echo("Another sync run is in progress.")
         return 0
-    return _exit_code(dirs, outcome)
+    return _exit_code(dirs, outcome, role)
 
 
-def _exit_code(dirs: store.AppDirs, outcome: str) -> int:
+def _exit_code(dirs: store.AppDirs, outcome: str, role: str = "auto") -> int:
     """0 for an outcome that heals itself (`refused` includes a stale build); 1 when someone has to act:
-    another sync PC (`other_pc`), or a build with no presets for this PC (RTA-X0158)."""
+    another sync PC (`other_pc`), a build with no presets for this PC (RTA-X0158), or an install report the Hub
+    refuses (a secondary sends none)."""
     if outcome not in sync.OUTCOMES or outcome == "other_pc":
         return 1
-    last = sync_io.load_state(dirs).get("last") or {}
+    st = sync_io.load_state(dirs)
+    if role != "secondary" and sync_io.held_reports(st):
+        return 1
+    last = st.get("last") or {}
     return 1 if outcome == "refused" and last.get("code") == "empty_build" else 0
 
 
@@ -596,6 +600,20 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
     for kind, rec in (st.get("rejected") or {}).items():
         if isinstance(rec, dict):
             _out(f"Upload refused:  the Hub refused the {kind} upload: {rec.get('error')}. It is tried again later.")
+    for row in sync_io.held_reports(st):
+        _out(f"Report refused:  build {row['stamp']} is installed here, but the Hub refused its install report: "
+             f"{row.get('error')}. It is sent again for {sync.HELD_REPORT_DAYS} days; update Spoolwarden on the Hub if it is older than this PC's.")
+    for tree, rec in (installer.read_record(dirs) or {"edits": {}})["edits"].items():
+        doubt = rec.get("unproven") or {}
+        if doubt:
+            _out(f"Not sure:        {len(doubt)} presets in {sync.ORCA if tree == 'orca' else sync.BAMBU} may hold your changes or "
+                 f"older generated values; they stay as they are until you accept their updates on the Hub: {', '.join(sorted(doubt))}")
+        names = sorted({n for n, keys in rec["edited"].items() if set(keys) - set((doubt.get(n) or {}).get("keys", []))}
+                       | set(rec["deleted"]))
+        if not names:
+            continue
+        _out(f"Your changes:    the installed build lacks {len(names)} of your changes in "
+             f"{sync.ORCA if tree == 'orca' else sync.BAMBU}; they stay as you have them: {', '.join(names)}")
     partial = st.get("partial") if isinstance(st.get("partial"), dict) else None
     if partial:
         _out(f"Install stopped: build {partial.get('stamp')} was not fully installed; the next run finishes it.")

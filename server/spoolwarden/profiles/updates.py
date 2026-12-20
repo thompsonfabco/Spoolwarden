@@ -19,7 +19,7 @@ The PC reports the presets it wrote (`installed.json` `written` for the base tre
 tree's build; summed over installs of the same build). The in-app edit snapshot of the next build (`view`) is what
 the slicer holds: the build's copy of a preset the PC wrote, the held copy of one it kept, none of one that lives
 under another file name. An install report without `written` (an older PC sync, which wrote every preset) leaves
-the snapshot the build as it is.
+the snapshot the build as it is; names reported later for that build (`also_written`) only end their updates.
 
 The owner's accepted updates (`profiles/updates.json` {"accepted": {"base"|"orca": {name: hash}}}, written by
 `sudo spoolwarden presets accept-updates`) hold the hash of the generated preset the owner approved

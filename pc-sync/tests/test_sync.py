@@ -74,10 +74,11 @@ class FakeClient:
         self._maybe_fail("build")
         return self.zip
 
-    def installed(self, stamp, trees=None, written=None):
+    def installed(self, stamp, trees=None, written=None, install_id=None):
         self.calls.append(("installed", stamp))
         self.trees = getattr(self, "trees", []) + [trees]
         self.written = getattr(self, "written", []) + [written]
+        self.install_ids = getattr(self, "install_ids", []) + [install_id]
         acc = self.st.get("accepted_updates")
         if isinstance(acc, dict) and acc.get("stamp") == stamp and written:     # as the server: written = done
             for tree, names in written.items():

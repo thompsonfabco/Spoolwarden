@@ -390,12 +390,17 @@ class Client:
         return read_archive(data, target=target, format=format, schema_version=schema_version,
                             manifest_sha256=manifest_sha256, expected_build=stamp)
 
-    def installed(self, stamp: str, trees: list[str] | None = None, written: dict | None = None) -> dict:
-        """Report an install; `trees` = what went in: ["base"] or ["base", "orca"]; `written` = the
-        presets written per tree ({"base"|"orca": [names]}: new ones and accepted updates; the rest were kept)."""
+    def installed(self, stamp: str, trees: list[str] | None = None, written: dict | None = None,
+                  install_id: str | None = None) -> dict:
+        """Report an install; `trees` = what went in: "base" (Bambu Studio), "orca" or both; `written` = the
+        presets written per tree ({"base"|"orca": [names]}: new ones and accepted updates; the rest were kept);
+        `install_id` = this installation's ID, the same in every retry (a Hub that knows it changes nothing;
+        an older Hub ignores it)."""
         body = {"stamp": stamp} if trees is None else {"stamp": stamp, "trees": list(trees)}
         if written is not None:
             body["written"] = {t: list(v) for t, v in written.items()}
+        if install_id is not None:
+            body["install_id"] = install_id
         return self._request("POST", "/api/sync/installed", json.dumps(body).encode(), "application/json")
 
 

@@ -3,6 +3,7 @@
 import shutil
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -28,6 +29,11 @@ OUTCOMES = (
 # RTA-X0236: why a preset stops being generated, so the user knows deleting it is safe.
 STALE_WHY = (" (the Hub no longer builds them: their product line or printer was removed, or the presets now go to "
              "the other slicer only)")  # appended to the stale-preset log lines
+REPORT_REFUSED = (400, 413, 422)     # the Hub answered but does not take this install report: hold it, go on
+MAX_HELD_REPORTS = 10                # refused install reports kept for later runs, the newest ones
+HELD_RETRY_MAX = 24 * 3600           # longest wait before a refused report is sent again (the wait doubles up to it)
+HELD_REPORT_DAYS = 30                # a report still refused after this many days is dropped
+REPORT_KEYS = ("report", "report_trees", "report_written", "report_id")     # state: the report not delivered yet
 REPORTED_FAILURES = {"no_studio": "error_no_studio", "server": "error_server", "crash": "error_crash"}
 
 
@@ -91,6 +97,8 @@ class Run:
         self.change_reason = change_reason
         self.fresh_sent = False
         self.orca_on = False
+        self.server: dict = {}              # the Hub's last answer to a state request
+        self.old_hub = False                # the Hub keeps no install record per slicer (an older release)
         self._tree_cache: dict[Path, str] = {}
         self._orca_system_fp: str | None = None
 
@@ -129,6 +137,8 @@ class Run:
             told = hb.get("outcome")
             if outcome == "refused" and code == "empty_build":
                 self._heartbeat(code, None, None)
+            elif sync_io.held_reports(self.st):         # the Hub refuses an install report: not over yet
+                self._heartbeat(REPORTED_FAILURES["server"], None, None)
             elif told == "empty_build" or hb.get("empty_build_pending"):
                 installed = hb.get("empty_build_pending") == "installed" and outcome in ("installed", "uploaded", "up_to_date")
                 if (outcome == "no_build" or installed) and self.now >= (hb.get("recovery_retry_at") or 0):
@@ -155,7 +165,7 @@ class Run:
             return
         hb = self.st.get("heartbeat") or {}
         if (
-            outcome in ("studio_running", "empty_build")
+            outcome in ("studio_running", "empty_build", REPORTED_FAILURES["server"])
             and hb.get("outcome") == outcome
             and self.now - float(hb.get("at") or 0) < HEARTBEAT_EVERY
         ):
@@ -194,14 +204,17 @@ class Run:
         self.st.setdefault("rejected", {})[kind] = {"kind": kind, "hash": here, "at": self.now, "error": err}
         self.save()
 
-    def _partial(self) -> str | None:
-        p = self.st.get("partial") or {}
-        return p.get("stamp") if isinstance(p.get("stamp"), str) else None
+    def _partial(self, tree: str) -> str | None:
+        """The build the Hub has no install report of although its presets are (partly) in this slicer: an
+        interrupted install, or one whose report the Hub refused. Named in the live upload, so that the Hub does
+        not take that build's values for in-app edits."""
+        stamps = [sync_io.unknown_stamps(self.st).get(tree), sync_io.partial_stamps(self.st).get(tree)]
+        return max((s for s in stamps if s), key=sync_diff.stamp_key, default=None)
 
     def _send(self, kind: str, data: bytes, here: str) -> None:
         label = LABELS[kind]
         try:
-            partial = self._partial()
+            partial = self._partial("orca" if kind.startswith("orca_") else "base")
             if kind == "orca_live" and partial:
                 res = self.c.upload(kind, data, partial=partial)
             elif kind != "live":
@@ -368,11 +381,24 @@ class Run:
             return None
         return sync_diff.accepted_hashes(self.st, self._tree_hash(self.o.user_filament), "orca_live")
 
+    def _asked(self, here: str | None) -> bool:
+        """A rebuild was requested for exactly these presets, and no build was installed since."""
+        req = self.st.get("requested") or {}
+        orca = self._tree_hash(self.o.user_filament) if self.orca_on and self.o is not None else None
+        return bool(req) and req.get("live_hash") == here and req.get("orca_live_hash") == orca
+
+    def _hub_lacks_edits(self) -> bool:
+        """Every in-app change since the last install is in a slicer whose install report the Hub refused: no
+        rebuild can contain it before the Hub takes one."""
+        unknown = sync_io.unknown_stamps(self.st)
+        return not (("base" not in unknown and sync_diff.changed_since_install(self.d, self.f, None, orca_on=False))
+                    or ("orca" not in unknown and sync_diff.changed_since_install(self.d, None, self.o, orca_on=self.orca_on)))
+
     def request(self, here: str | None) -> bool:
         """Ask for a rebuild unless one was requested less than REQUEST_RETRY ago for the same presets."""
         req = self.st.get("requested") or {}
         orca = self._tree_hash(self.o.user_filament) if self.orca_on and self.o is not None else None
-        if req.get("live_hash") == here and req.get("orca_live_hash") == orca and self.now - float(req.get("at") or 0) < REQUEST_RETRY:
+        if self._asked(here) and self.now - float(req.get("at") or 0) < REQUEST_RETRY:
             return False
         if here is None or orca is not None:
             self.c.rebuild(here, orca)
@@ -386,20 +412,88 @@ class Run:
         self.save()
         return True
 
-    def report(self, stamp: str, trees: list[str] | None = None, written: dict | None = None) -> None:
+    def _deliver(self, stamp: str, trees: list[str], written: dict | None, install_id: str | None) -> None:
+        """Send one install report; a retry sends the same ID and body."""
+        kw = {"install_id": install_id} if install_id else {}
+        self.c.installed(stamp, trees, written=written, **kw)
+        sync_io.install_known(self.st, stamp, trees)
+
+    def report(self, stamp: str, trees: list[str] | None = None, written: dict | None = None,
+               install_id: str | None = None) -> None:
+        """Report one installation. It stays first in line until the Hub answers; one the Hub refuses is held for
+        later runs, so it stops neither the uploads nor newer builds."""
         trees = list(trees) if trees else (["base"] if self.f is not None else ["orca"])
         written = written if isinstance(written, dict) else None
-        self.st["report"], self.st["report_trees"], self.st["report_written"] = stamp, trees, written
+        self.st.update(zip(REPORT_KEYS, (stamp, trees, written, install_id)))
         self.save()
         try:
-            self.c.installed(stamp, trees, written=written)
+            self._deliver(stamp, trees, written, install_id)
         except ApiError as e:
-            if e.status != 404:
+            if e.status in REPORT_REFUSED:
+                row = {"stamp": stamp, "trees": trees, "written": written, "install_id": install_id, "error": str(e),
+                       "since": self.now, "tried": self.now, "old_hub": self.old_hub}
+                rows = [*sync_io.held_reports(self.st), row]
+                for old in rows[:-MAX_HELD_REPORTS]:
+                    sync_io.forget_report(self.st, old)
+                sync_io.set_held_reports(self.st, rows[-MAX_HELD_REPORTS:])
+                self.log(f"the Hub refused the install report of build {stamp} ({e}); it is sent again later, for "
+                         f"{HELD_REPORT_DAYS} days (update Spoolwarden on the Hub if it is older than this Slicer Sync)")
+            elif e.status == 404:
+                sync_io.forget_report(self.st, {"stamp": stamp, "trees": trees, "written": written})
+                self.log(f"build {stamp} is no longer on the server; its install was not recorded there")
+            else:
                 raise
-            self.log(f"build {stamp} is no longer on the server; its install was not recorded there")
-        for key in ("report", "report_trees", "report_written"):
+        for key in REPORT_KEYS:
             self.st.pop(key, None)
         self.save()
+
+    def _retry_held(self) -> bool:
+        """Send the refused install reports that are due again, oldest first; True when the Hub took one. Its presets
+        are then newer than the Hub's copy of the folder as far as the Hub knows, so that upload is owed again. The
+        wait doubles up to HELD_RETRY_MAX; an updated Hub gets them at once. After HELD_REPORT_DAYS a report is
+        dropped: this PC knows what is installed, and the next report the Hub takes stands on its own."""
+        taken = False
+        for row in sync_io.held_reports(self.st):
+            if row not in sync_io.held_reports(self.st):    # a newer one was taken
+                continue
+            since = min(float(row.get("since") or self.now), self.now)      # the PC's clock may have been ahead
+            tried = float(row.get("tried") or since)
+            updated = bool(row.get("old_hub")) and not self.old_hub
+            if not updated and 0 <= self.now - tried < min(tried - since, HELD_RETRY_MAX):
+                continue
+            error = None
+            try:
+                self._deliver(row["stamp"], row["trees"], row.get("written"), row.get("install_id"))
+            except ApiError as e:
+                if e.status not in (*REPORT_REFUSED, 404):
+                    raise
+                error = e
+            left = sync_io.held_reports(self.st)
+            if error is None:
+                taken = True
+                left.remove(row)
+                if "base" in row["trees"] and self.f is not None:
+                    self.st["live_owed"] = True
+                if "orca" in row["trees"] and self.o is not None:
+                    self.st["orca_live_owed"] = True
+                self.log(f"the Hub took the install report of build {row['stamp']}")
+            elif error.status == 404:
+                left.remove(row)
+                sync_io.forget_report(self.st, row)
+                self.log(f"build {row['stamp']} is no longer on the server; its install was not recorded there")
+            elif self.now - since >= HELD_REPORT_DAYS * 24 * 3600:
+                left.remove(row)
+                sync_io.forget_report(self.st, row)
+                self.log(f"the Hub refused the install report of build {row['stamp']} for {HELD_REPORT_DAYS} days "
+                         f"({error}); it is not sent any more. The presets stay installed, and nothing waits for this "
+                         "report: the next one the Hub takes replaces it")
+            else:
+                left[left.index(row)] = {**row, "error": str(error), "since": since, "tried": self.now, "old_hub": self.old_hub}
+                if str(error) != row.get("error"):
+                    self.log(f"the Hub refused the install report of build {row['stamp']} again ({error})")
+            sync_io.set_held_reports(self.st, left)
+            self.save()
+        return taken
 
     def _download(self, stamp: str, work: Path):
         data = self.c.build(stamp)
@@ -416,6 +510,10 @@ class Run:
             kw["accept"] = accept
         if self.role == "secondary":
             kw["secondary"] = True
+        elif unknown := tuple(sorted(sync_diff.installs_unknown_to_hub(self.st, self.server, self.d))):
+            kw["keep"] = unknown
+            if with_orca and "orca" in unknown and self.st.get("orca_folder") not in (None, str(self.o.user_filament)):
+                sync_io.forget_orca_proof(self.d, self.st)
         try:
             res = self.install_fn(
                 build_dir, self.f, self.d, running=self.running,
@@ -446,22 +544,32 @@ class Run:
         if self.o is not None:
             self._tree_cache.pop(self.o.user_filament, None)
         sync_io.clear_marker(self.d)
-        sync_io.clear_partial(self.d, self.st)
+        trees = (["base"] if self.f is not None else []) + (["orca"] if with_orca and (build_dir / "orca").is_dir() else [])
+        sync_io.clear_partial(self.d, self.st, trees)
 
         self.st["stale"] = list(res.stale)
         installed_orca = list(getattr(res, "installed_orca", []) or [])
         stale_orca = list(getattr(res, "stale_orca", []) or [])
         if self.o is not None:
             self.st["stale_orca"] = stale_orca
+        if "orca" in trees:
+            self.st["orca_folder"] = str(self.o.user_filament)      # the folder that the snapshot's Orca part is about
         self.st.pop("requested", None)
-        trees = (["base"] if self.f is not None else []) + (["orca"] if with_orca and (build_dir / "orca").is_dir() else [])
+        install_id = uuid.uuid4().hex               # this installation, in every delivery of its report
         written = {}
         if "base" in trees:
             written["base"] = list(res.installed)
         if "orca" in trees:
             written["orca"] = installed_orca
+        for tree, names in (getattr(res, "holding", None) or {}).items():   # the build's copy, apart from the edits
+            written[tree] = sorted({*written.get(tree, []), *names})
+        edits = getattr(res, "edits", None) or {}
         kept = list(getattr(res, "kept", []) or []) + list(getattr(res, "kept_orca", []) or [])
-        self.st["installed"] = {"stamp": stamp, "at": self.now, "trees": trees, "orca_synced": bool(with_orca)}
+        before = self.st.get("installed") if isinstance(self.st.get("installed"), dict) else {}
+        same = before if before.get("stamp") == stamp else {}       # the same build went into the other slicer before
+        self.st["installed"] = {
+            "stamp": stamp, "at": self.now, "trees": [t for t in sync_io.TREES if t in trees or t in (same.get("trees") or [])],
+            "orca_synced": bool(with_orca or same.get("orca_synced"))}
 
         if self.role == "secondary":
             prev_acc = self.st.get("local_accepted") or {}
@@ -482,7 +590,7 @@ class Run:
             hb = self.st.get("heartbeat") or {}
             if hb.get("outcome") == "empty_build" or hb.get("empty_build_pending"):
                 hb["empty_build_pending"] = "installed"
-            self.st["report"], self.st["report_trees"], self.st["report_written"] = stamp, trees, written
+            self.st.update(zip(REPORT_KEYS, (stamp, trees, written, install_id)))
             if self.f is not None:
                 self.st["live_owed"] = True
             if installed_orca:
@@ -496,10 +604,21 @@ class Run:
             self.log(f"{len(stale_orca)} Orca Slicer presets are no longer generated{STALE_WHY}; delete them in Orca Slicer: {', '.join(stale_orca)}")
         if kept:
             self.log(f"{len(kept)} presets are already in the slicer and were left as they are (their updates, if any, are listed on the Hub: spoolwarden profiles status)")
+        for tree, app in (("base", BAMBU), ("orca", ORCA)):
+            doubt = (edits.get(tree) or {}).get("unproven") or {}
+            own = {n for n, keys in (edits.get(tree) or {}).get("edited", {}).items()
+                   if set(keys) - set((doubt.get(n) or {}).get("keys", []))} | set((edits.get(tree) or {}).get("deleted", []))
+            if own and tree in trees:
+                self.log(f"{len(own)} presets you changed or deleted in {app} are not so in build {stamp}, because the "
+                         f"Hub had no report of the install before; they stay as you have them: {', '.join(sorted(own))}")
+            if doubt and tree in trees:
+                self.log(f"{len(doubt)} presets in {app} differ from build {stamp}, and this PC has no record that tells "
+                         f"your changes from older generated values; they stay as they are. To take the generated values, "
+                         f"accept the updates on the Hub: {', '.join(sorted(doubt))}")
         if self.f is not None:
             self._log_differing(self.f, stamp, self.st["differing"])
         if self.role != "secondary":
-            self.report(stamp, trees, written)
+            self.report(stamp, trees, written, install_id)
             self.upload_live()
         self.secondaries(stamp, build_dir, (accept or {}).get("base"))
         backup_name = res.backup.name if res.backup is not None else (res.backup_orca.name if res.backup_orca is not None else "none")
@@ -550,6 +669,12 @@ class Run:
                 sync_io.clear_marker(self.d)
                 self.log(f"interrupted install not resumed: {meta}")
                 return None
+            if marker.get("trees") == ["orca"]:     # Bambu Studio's folder changed since: only a proof for Orca Slicer
+                if (build_dir / "orca").is_dir():
+                    sync_io.keep_partial(self.d, self.st, stamp, build_dir, self.now, ("orca",))
+                sync_io.clear_marker(self.d)
+                self.log(f"interrupted install of build {stamp} not resumed: the Bambu Studio folder changed")
+                return None
             backup_name = str(marker.get("backup") or "\0missing")
             edited = (
                 sync_diff.find_edited_presets(build_dir / "base", self.f.user_filament / "base", self.d.backups / backup_name / "base")
@@ -562,7 +687,9 @@ class Run:
                 else []
             )
             if edited or edited_orca:
-                sync_io.keep_partial(self.d, self.st, stamp, build_dir, self.now)
+                went = [("base", self.f is not None), ("orca", self.o is not None and marker.get("orca", True) is not False)]
+                sync_io.keep_partial(self.d, self.st, stamp, build_dir, self.now,
+                                     tuple(t for t, on in went if on and (build_dir / t).is_dir()))
                 sync_io.clear_marker(self.d)
                 where = ([f"edited in Bambu Studio since: {', '.join(edited[:20])}"] if edited else []) + (
                     [f"edited in Orca Slicer since: {', '.join(edited_orca[:20])}"] if edited_orca else []
@@ -584,7 +711,7 @@ class Run:
             return self.finish("studio_running", "Bambu Studio is open; trying again next run")
         if self.f is not None:
             self.check_folder()
-        server = self.c.state()
+        server = self.server = self.c.state()
         if self.role == "secondary":
             return self._run_secondary(server)
         owner, you = server.get("owner"), server.get("you")
@@ -598,16 +725,19 @@ class Run:
             done = self.resume(marker)
             if done is not None:
                 return done
-            server = self.c.state()
+            server = self.server = self.c.state()
 
+        self.old_hub = "installed_trees" not in server
+        taken = self._retry_held()
         pending = self.st.get("report")
         if pending:
-            self.report(pending, self.st.get("report_trees"), self.st.get("report_written"))
-            server = self.c.state()
+            self.report(*(self.st.get(key) for key in REPORT_KEYS))
+        if taken or pending:
+            server = self.server = self.c.state()
 
         here = self.uploads(server)
         if self.fresh_sent:
-            server = self.c.state()
+            server = self.server = self.c.state()
 
         build = server.get("build")
         if not build:
@@ -615,18 +745,22 @@ class Run:
             return self.finish("uploaded" if self.uploaded else "no_build", "no build on the server yet" + ("; asked for one" if sent else ""))
 
         stamp = build.get("stamp")
-        installed = (server.get("installed") or {}).get("stamp")
-        if installed == stamp:
+        if sync_diff.installed_here(self.st, server, self.d, stamp, "base" if self.f is not None else "orca"):
             done = self._orca_catch_up(stamp, build, here, server) if self.f is not None else None
             if done is not None:
                 return done
-            if sync_diff.changed_since_install(self.d, self.f, self.o, orca_on=self.orca_on):
+            changed = sync_diff.changed_since_install(self.d, self.f, self.o, orca_on=self.orca_on)
+            asked_at = float((self.st.get("requested") or {}).get("at") or 0)
+            if changed and self._asked(here) and self.now - asked_at >= REQUEST_RETRY and self._hub_lacks_edits():
+                changed = False                 # asked once; the edits stay here, and nothing waits for them
+            if changed:
                 if self.request(here):
                     apps = sync_slicers.format_apps(self.f is not None, self.orca_on)
                     return self.finish("rebuild_requested", f"build {stamp} is installed; your {apps} changes since then were sent and a rebuild asked for")
                 return self._waiting_outcome()
             accept = sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=self.f is not None, orca_on=self.orca_on)
-            if accept:
+            accept = sync_diff.without_held(self.st, stamp, accept)
+            if sync_diff.without_unproven(self.d, stamp, accept):
                 self.log(f"writing {sum(len(v) for v in accept.values())} updates you accepted for build {stamp}")
                 accepted_set = (sync_diff.accepted_hashes(self.st, here) | {build.get("live_hash")}) if here is not None else set()
                 return self.install(stamp, accepted_set, accept, orca_extra={build.get("orca_live_hash")}, updates_only=True)
@@ -886,6 +1020,7 @@ def run_once(
     if role not in store.VALID_ROLES:
         raise ValueError(f"invalid sync role {role!r}; expected one of {', '.join(store.VALID_ROLES)}")
     dirs.ensure()
+    installer.recover_snapshot(dirs)
     r = Run(
         client, folders, dirs, running, install, now, echo,
         orca, orca_running, others, secondaries, change_reason, role=role,

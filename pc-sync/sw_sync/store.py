@@ -54,6 +54,7 @@ class AppDirs:
         self.installed = self.base / "installed"
         self.partial = self.base / "partial"      # a build whose install stopped part-way
         self.state = self.base / "state.json"
+        self.edits = self.base / "edits.json"     # the owner's edits that the installed build lacks (installer.read_record)
         self.lock = self.base / "sync.lock"
         self.pair_aside = self.base / "pair-aside.json"  # the pairing in place while a new one is being proven
         # folders/<variant>-<user id>/: one AppDirs per secondary Bambu Studio folder (installed, backups, its

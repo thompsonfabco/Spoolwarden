@@ -95,23 +95,126 @@ def read_bytes(path: Path) -> bytes | None:
         return None
 
 
-def keep_partial(dirs: store.AppDirs, st: dict, stamp: str, build_dir: Path, now: float) -> None:
-    """Atomically store a half-installed build in `dirs.partial` and record it in state."""
+TREES = ("base", "orca")        # a build's folders: Bambu Studio's presets and Orca Slicer's
+
+
+def partial_stamps(st: dict) -> dict[str, str]:
+    """Per tree the build whose install stopped part-way; a record without `trees` (an older Sync's) means both."""
+    rec = st.get("partial") if isinstance(st.get("partial"), dict) else {}
+    trees = rec.get("trees") if isinstance(rec.get("trees"), dict) else {t: rec.get("stamp") for t in TREES}
+    return {t: trees[t] for t in TREES if isinstance(trees.get(t), str)}
+
+
+def held_reports(st: dict) -> list[dict]:
+    """The install reports the Hub refused, oldest first: {stamp, trees, written, install_id, error,
+    since (first refused), tried (last sent), old_hub (refused by a Hub without a record per slicer)}."""
+    rows = st.get("held_reports")
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("stamp"), str)
+            and isinstance(r.get("trees"), list)] if isinstance(rows, list) else []
+
+
+def set_held_reports(st: dict, rows: list[dict]) -> None:
+    """Keep the refused install reports in `st`; no entry when there are none."""
+    if rows:
+        st["held_reports"] = rows
+    else:
+        st.pop("held_reports", None)
+
+
+def unknown_installs(st: dict) -> list[dict]:
+    """Installs on this PC that the Hub does not know: the refused reports, and those no longer sent (one row per
+    tree, the newest build: {stamp, trees, written})."""
+    return held_reports(st) + _unsent_installs(st)
+
+
+def _unsent_installs(st: dict) -> list[dict]:
+    rows = st.get("unknown_installs")
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("stamp"), str)
+            and isinstance(r.get("trees"), list) and r["trees"]] if isinstance(rows, list) else []
+
+
+def unknown_stamps(st: dict) -> dict[str, str]:
+    """Per tree the newest build whose install the Hub does not know."""
+    out: dict[str, str] = {}
+    for row in unknown_installs(st):
+        for tree in row["trees"]:
+            out[tree] = max(out.get(tree, row["stamp"]), row["stamp"], key=stamp_key)
+    return out
+
+
+def forget_report(st: dict, report: dict) -> None:
+    """A refused report is not sent any more: keep only which build is in which slicer, and what was written."""
+    rows = {row["trees"][0]: row for row in _unsent_installs(st)}
+    for tree in report["trees"]:
+        old, names = rows.get(tree), set((report.get("written") or {}).get(tree) or [])
+        if old and stamp_key(old["stamp"]) > stamp_key(report["stamp"]):
+            continue
+        if old and old["stamp"] == report["stamp"]:
+            names |= set((old.get("written") or {}).get(tree) or [])
+        rows[tree] = {"stamp": report["stamp"], "trees": [tree], "written": {tree: sorted(names)}}
+    if rows:
+        st["unknown_installs"] = [rows[tree] for tree in sorted(rows)]
+
+
+def install_known(st: dict, stamp: str, trees: list[str]) -> None:
+    """The Hub took the report of build `stamp`: older installs in the same slicers no longer matter. Another
+    refused report of the same build stays, because its names count too."""
+    set_held_reports(st, [row for row in held_reports(st) if not (
+        set(row["trees"]) <= set(trees) and stamp_key(row["stamp"]) < stamp_key(stamp))])
+    left = [row for row in _unsent_installs(st)
+            if not (row["trees"][0] in trees and stamp_key(row["stamp"]) <= stamp_key(stamp))]
+    if left:
+        st["unknown_installs"] = left
+    else:
+        st.pop("unknown_installs", None)
+
+
+def stamp_key(stamp: str) -> tuple[str, int]:
+    """Order of build stamps `YYYYMMDD-HHMMSS[-n]` (as the Hub's)."""
+    number = stamp[16:]
+    return stamp[:15], int(number) if number.isdigit() else 1
+
+
+def forget_orca_proof(dirs: store.AppDirs, st: dict) -> None:
+    """Orca Slicer uses another preset folder than at the last install: what was written there proves nothing here."""
+    clear_partial(dirs, st, ("orca",))
+    record = installer.read_record(dirs)
+    if record is not None:
+        record["edits"].pop("orca", None)
+        installer.save_record(dirs, record, snapshot=True)
+    installer.drop_snapshot_tree(dirs, "orca")
+
+
+def keep_partial(dirs: store.AppDirs, st: dict, stamp: str, build_dir: Path, now: float,
+                 trees: tuple[str, ...] = TREES) -> None:
+    """Atomically store a half-installed build in `dirs.partial` and record it in state. `trees`: the ones its
+    install wrote; an earlier half-installed build of the other one stays."""
+    earlier = {t: s for t, s in partial_stamps(st).items() if t not in trees and (dirs.partial / t).is_dir()}
     tmp = Path(tempfile.mkdtemp(prefix=".partial.", suffix=".tmp", dir=dirs.base))
     try:
-        shutil.copytree(build_dir, tmp / "partial")
+        shutil.copytree(build_dir, tmp / "partial", ignore=lambda d, names: [
+            n for n in names if Path(d) == Path(build_dir) and n in TREES and n not in trees])
+        for tree in earlier:
+            shutil.copytree(dirs.partial / tree, tmp / "partial" / tree)
         shutil.rmtree(dirs.partial, ignore_errors=True)
         (tmp / "partial").rename(dirs.partial)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    st["partial"] = {"stamp": stamp, "at": now}
+    st["partial"] = {"stamp": stamp, "at": now, "trees": {**earlier, **{t: stamp for t in trees}}}
     save_state(dirs, st)
 
 
-def clear_partial(dirs: store.AppDirs, st: dict) -> None:
-    """Remove `dirs.partial` and clear its state entry."""
-    shutil.rmtree(dirs.partial, ignore_errors=True)
-    st.pop("partial", None)
+def clear_partial(dirs: store.AppDirs, st: dict, trees: tuple[str, ...] | list[str] = TREES) -> None:
+    """Forget the half-installed build of `trees` (those a finished install wrote); the other tree's stays in
+    `dirs.partial` and in the state."""
+    left = {t: s for t, s in partial_stamps(st).items() if t not in trees and (dirs.partial / t).is_dir()}
+    if not left:
+        shutil.rmtree(dirs.partial, ignore_errors=True)
+        st.pop("partial", None)
+        return
+    for tree in trees:
+        shutil.rmtree(dirs.partial / tree, ignore_errors=True)
+    st["partial"] = {"stamp": next(iter(left.values())), "at": st["partial"].get("at"), "trees": left}
 
 
 def held_dir(sd: store.AppDirs) -> Path:
@@ -226,6 +329,18 @@ def apply_folder_updates(
     return 0
 
 
+def _move_snapshot(dirs: store.AppDirs, dest: store.AppDirs) -> None:
+    """Give the old Bambu Studio folder's record its snapshot. The Orca Slicer part stays: it is the proof of what was
+    written there, and Orca Slicer did not change."""
+    if not (dirs.installed / "orca").is_dir():
+        if dirs.installed.exists():
+            os.replace(dirs.installed, dest.installed)
+        return
+    shutil.copytree(dirs.installed, dest.installed, dirs_exist_ok=True,
+                    ignore=lambda d, names: ["orca"] if Path(d) == dirs.installed else [])
+    installer.drop_snapshot_tree(dirs, "base")
+
+
 def migrate_primary_records(
     dirs: store.AppDirs,
     st: dict,
@@ -235,15 +350,18 @@ def migrate_primary_records(
     new_folder_rec: dict,
     now: float,
 ) -> None:
-    """Move top-level install records to `old_key`'s secondary dir and prepare `new_folder` as primary."""
+    """Move top-level install records to `old_key`'s secondary dir and prepare `new_folder` as primary. Only Bambu
+    Studio's: what proves the content of Orca Slicer's folder stays."""
     folders = dirs.base / "folders"
+    record = installer.read_record(dirs)        # its copy in the snapshot moves away
+    marker = read_marker(dirs)                  # an interrupted install: it may have written to Orca Slicer too
     if old_key:
         dest = store.AppDirs(folders / old_key)
         shutil.rmtree(dest.base, ignore_errors=True)
         dest.ensure()
-        for src, dst in ((dirs.installed, dest.installed), (dirs.backups, dest.backups)):
-            if src.exists():
-                os.replace(src, dst)
+        _move_snapshot(dirs, dest)
+        if dirs.backups.exists():
+            os.replace(dirs.backups, dest.backups)
         move_marker(dirs, dest)
         rec = {
             "variant": old_folder.variant if old_folder else None,
@@ -258,8 +376,7 @@ def migrate_primary_records(
     else:
         dest = store.AppDirs(folders / f"unknown-{format_backup_stamp(now)}")
         dest.ensure()
-        if dirs.installed.exists():
-            os.replace(dirs.installed, dest.installed)
+        _move_snapshot(dirs, dest)
         move_marker(dirs, dest)
         inst = st.get("installed")
         save_state(dest, {"installed": inst} if isinstance(inst, dict) else {})
@@ -273,7 +390,23 @@ def migrate_primary_records(
                     os.replace(b, dirs.backups / b.name)
         shutil.rmtree(new_dir.base, ignore_errors=True)
 
-    clear_partial(dirs, st)
+    if marker is not None and marker.get("orca", True) is not False:
+        statexml.write(marker_path(dirs), {**marker, "trees": ["orca"]}, old_format={})
+    clear_partial(dirs, st, ("base",))
+    held = []                                   # a refused report of the old folder says nothing about the new one
+    for row in held_reports(st):
+        trees = [t for t in row["trees"] if t != "base"]
+        written = row.get("written")
+        if trees:
+            held.append({**row, "trees": trees, "written": {t: v for t, v in written.items() if t in trees}
+                         if isinstance(written, dict) else None})
+    set_held_reports(st, held)
+    st["unknown_installs"] = [row for row in _unsent_installs(st) if row["trees"] != ["base"]]
+    if not st["unknown_installs"]:
+        st.pop("unknown_installs")
+    if record is not None:
+        installer.save_record(dirs, {key: {t: v for t, v in trees.items() if t != "base"} for key, trees in record.items()},
+                              snapshot=True)
     for key in ("installed", "stale", "live_owed", "requested", "differing"):
         st.pop(key, None)
     st["fresh_owed"] = True
