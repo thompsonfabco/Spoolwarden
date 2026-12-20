@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import apply, config, modules, perms
+from spoolwarden import apply, config, hostlayout, modules, perms
 from spoolwarden.apply import Action
 from spoolwarden.enterprise.store import cluster
 from spoolwarden.apply import systemd_units as apply_systemd_units
@@ -199,7 +199,7 @@ def test_execute_enterprise_db_on_local_provisions_migrates_imports_and_writes_d
     for unit in ("filament-kit.service", "filament-kit-web.service", "filament-kit-setup@.service"):
         p = root / f"etc/systemd/system/{unit}.d/40-enterprise-db.conf"
         assert p.is_file() and "LimitCORE=0" in p.read_text(encoding="utf-8")
-    for unit in ("filament-kit-inventory.service", "filament-kit-moonraker-inventory.service"):
+    for unit in apply_systemd_units.INVENTORY_DB_UNITS:
         text = (root / f"etc/systemd/system/{unit}.d/40-enterprise-db.conf").read_text(encoding="utf-8")
         assert text.startswith("[Service]\nSupplementaryGroups=spoolwarden-db\nLimitCORE=0\n")
         assert "Wants=" not in text and "After=" not in text      # the inventory starts without a database
@@ -214,8 +214,12 @@ def test_execute_enterprise_db_on_local_provisions_migrates_imports_and_writes_d
     assert not any(c[:2] == ["systemctl", "restart"] for c in second_calls)
 
 
-def test_execute_enterprise_db_on_remote_writes_remote_dropins(tmp_path, monkeypatch):
+@pytest.fixture
+def systemd_on(monkeypatch):
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+
+
+def test_execute_enterprise_db_on_remote_writes_remote_dropins(tmp_path, monkeypatch, systemd_on):
     root = tmp_path / "root"
     ent = config.paths().etc / "enterprise"
     ent.mkdir(parents=True, exist_ok=True)
@@ -256,54 +260,52 @@ def test_execute_enterprise_db_on_remote_writes_remote_dropins(tmp_path, monkeyp
     assert kit_core.read_text(encoding="utf-8") == "[Service]\nLimitCORE=0\n"
 
 
-def test_inventory_dropins_follow_the_layout_the_credentials_and_the_switch(tmp_path, monkeypatch):
+def test_inventory_dropins_follow_the_layout_the_credentials_and_the_switch(tmp_path, monkeypatch, systemd_on):
     """Remote: credentials whose source exists, the pinned address and no socket group. Local: the group and no remote
     drop-in. Off: nothing left. The inventory units are never restarted: nothing uses the credentials yet."""
-    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    root = tmp_path / "root"
+    root, folder = tmp_path / "root", f"{hostlayout.ETC_DIR}/enterprise"
     ent = config.paths().etc / "enterprise"
     ent.mkdir(parents=True, exist_ok=True)
     (ent / "database.xml").write_text(
         '<enterprise-database version="1"><server mode="remote" host="pg1.corp.example" hostaddr="10.20.0.15" port="5432" '
-        'dbname="sw_hub" sslmode="verify-full" sslrootcert="/etc/filament-kit/enterprise/db/ca.pem" auth="cert"/>'
+        f'dbname="sw_hub" sslmode="verify-full" sslrootcert="{folder}/db/ca.pem" auth="cert"/>'
         "</enterprise-database>\n", encoding="utf-8")
-    monkeypatch.setattr(cluster, "database_xml_path", lambda: Path("/etc/filament-kit/enterprise/database.xml"))
+    monkeypatch.setattr(cluster, "database_xml_path", lambda: Path(f"{folder}/database.xml"))
     real_read = cluster.read_database_config
     monkeypatch.setattr(cluster, "read_database_config", lambda *a: real_read(ent / "database.xml"))
     monkeypatch.setattr(cluster, "migrate_and_import_events", lambda **kw: (40, 0))
-    source = root / "etc/filament-kit/enterprise"
+    source = root / folder.lstrip("/")
     (source / "db").mkdir(parents=True)
     for name in ("database.xml", "db/inventory_r.crt", "db/inventory_r.key"):       # no certificate for the writer yet
         (source / name).write_text("x", encoding="utf-8")
-    folders = [root / f"etc/systemd/system/{unit}.d"
-               for unit in ("filament-kit-inventory.service", "filament-kit-moonraker-inventory.service")]
+    units = [root / f"etc/systemd/system/{unit}.d" for unit in apply_systemd_units.INVENTORY_DB_UNITS]
 
     runner = FakeRunner()
     apply.execute([Action("enterprise_db", "on")], run=runner, resources=INSTALL, root=root)
-    for folder in folders:
-        core = (folder / "40-enterprise-db.conf").read_text(encoding="utf-8")
+    for unit in units:
+        core = (unit / "40-enterprise-db.conf").read_text(encoding="utf-8")
         assert core == ("[Service]\nLimitCORE=0\n"
-                        "LoadCredential=database.xml:/etc/filament-kit/enterprise/database.xml\n"
+                        f"LoadCredential=database.xml:{folder}/database.xml\n"
                         "SetCredential=database.xml:spoolwarden-missing\n")
-        wide = (folder / "41-enterprise-db-remote.conf").read_text(encoding="utf-8")
+        wide = (unit / "41-enterprise-db-remote.conf").read_text(encoding="utf-8")
         assert "IPAddressAllow=10.20.0.15/32\n" in wide and "inventory_w" not in wide
         for suffix in ("crt", "key"):
-            assert (f"LoadCredential=inventory_r.{suffix}:/etc/filament-kit/enterprise/db/inventory_r.{suffix}\n"
+            assert (f"LoadCredential=inventory_r.{suffix}:{folder}/db/inventory_r.{suffix}\n"
                     f"SetCredential=inventory_r.{suffix}:spoolwarden-missing\n") in wide
     assert not any("inventory" in " ".join(map(str, call)) for call in runner.calls)
 
     # the next apply without the source names it no more
     (source / "database.xml").unlink()
     apply.execute([Action("enterprise_db", "on")], run=runner, resources=INSTALL, root=root)
-    assert "Credential" not in (folders[0] / "40-enterprise-db.conf").read_text(encoding="utf-8")
+    assert "Credential" not in (units[0] / "40-enterprise-db.conf").read_text(encoding="utf-8")
 
     ex = SimpleNamespace(root=root, dry=False, write=lambda dest, data, mode: (root / dest.lstrip("/")).write_bytes(data))
     assert apply_systemd_units._write_enterprise_db_dropins(ex, on=True, local=True)
-    for folder in folders:
-        assert "SupplementaryGroups=spoolwarden-db\n" in (folder / "40-enterprise-db.conf").read_text(encoding="utf-8")
-        assert not (folder / "41-enterprise-db-remote.conf").exists()
+    for unit in units:
+        assert "SupplementaryGroups=spoolwarden-db\n" in (unit / "40-enterprise-db.conf").read_text(encoding="utf-8")
+        assert not (unit / "41-enterprise-db-remote.conf").exists()
     assert apply_systemd_units._write_enterprise_db_dropins(ex, on=False)
-    assert not any(folder.joinpath("40-enterprise-db.conf").exists() for folder in folders)
+    assert not any(unit.joinpath("40-enterprise-db.conf").exists() for unit in units)
 
 
 def test_execute_enterprise_db_off_carries_events_stops_cluster_and_removes_dropins(tmp_path, monkeypatch):

@@ -16,10 +16,12 @@ from uuid import uuid4
 import pytest
 
 import sw_pg
-from spoolwarden import datastore_mode as dm
+from spoolwarden import datastore_mode as dm, hostlayout
+from spoolwarden.apply.systemd_units import INVENTORY_DB_UNITS
 from spoolwarden.enterprise import store as hub_store
 from spoolwarden.enterprise.store import cluster, conninfo, health, migrate, pool, remote, render, restore
 from spoolwarden.enterprise.store.errors import StoreError, StoreUnavailable
+from at02.pg_fixture import pin_etc
 from test_enterprise_pg_migrations import _fresh_owner_db
 from test_enterprise_pg_remote import _CUSTOM_ROLES, _extract_hostssl_line, _generate_tls_pki, _free_tcp_port, _valid_cfg
 from test_enterprise_pg_restore_scope import _ci, _dump, _release, _seed_policy, _seed_user
@@ -34,6 +36,7 @@ _OLD_SCRIPT = Path(__file__).parent / "data/enterprise/dba_script_schema39.sql"
 _CONTRACT_ROLES = ("sw_owner", "sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_backup")
 _INVENTORY = ("sw_inventory_r", "sw_inventory_w")               # the roles the contract does not know yet
 _EPOCH_ROLES = {"sw_owner", "sw_service_w", "sw_helper_w"}      # the roles that may raise the epoch
+_DB_CREDS = f"{hostlayout.ETC_DIR}/enterprise/db"                # the default folder of the role credentials
 _BIND = ("INSERT INTO sw_meta.datastore_singleton(cutover_id, generation, epoch) VALUES ('c-1', 1, 7)")  # the only row
 
 
@@ -197,7 +200,7 @@ def _remote_layout(pg_cluster, tmp_path, monkeypatch, script):
     bins = Path(pg_cluster.bin_dir)
     root = sw_pg.pg_data_root("inv", tmp_path)
     data = root / "pgdata"
-    sock = Path(tempfile.mkdtemp(prefix="fkinv-"))          # short: a socket path has 108 bytes at most
+    sock = Path(tempfile.mkdtemp(prefix="swinv-"))          # short: a socket path has 108 bytes at most
     port, host = _free_tcp_port(), "pg.remote.test"
     pki = _generate_tls_pki(tmp_path / "pki", host, [_CUSTOM_ROLES[key] for key in remote.LOGIN_ROLE_KEYS])
     creds = tmp_path / "creds"
@@ -229,8 +232,7 @@ def _remote_layout(pg_cluster, tmp_path, monkeypatch, script):
         done = run_script(script(new_script))
         assert done.returncode == 0, done.stderr
         etc = tmp_path / "remote-etc"
-        for prefix in ("SPOOLWARDEN_", "FK_"):
-            monkeypatch.setenv(prefix + "ETC", str(etc))
+        pin_etc(tmp_path, monkeypatch, etc.name)
         monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
         xml = conninfo.database_xml_path()
         xml.parent.mkdir(parents=True)
@@ -444,19 +446,18 @@ def test_a_lost_role_credential_is_not_used_as_a_certificate(tmp_path, monkeypat
     creds = tmp_path / "creds"
     creds.mkdir()
     monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(creds))
-    cfg = SimpleNamespace(credentials_dir="/etc/filament-kit/enterprise/db")
+    cfg = SimpleNamespace(credentials_dir=_DB_CREDS)
     (creds / "inventory_w.key").write_text("key", encoding="utf-8")
     (creds / "inventory_w.crt").write_text(conninfo.MISSING_CREDENTIAL, encoding="utf-8")
     assert conninfo._resolve_credential_file(cfg, "inventory_w", "key") == str(creds / "inventory_w.key")
-    assert conninfo._resolve_credential_file(cfg, "inventory_w", "crt") == "/etc/filament-kit/enterprise/db/inventory_w.crt"
+    assert conninfo._resolve_credential_file(cfg, "inventory_w", "crt") == f"{_DB_CREDS}/inventory_w.crt"
 
 
 @pytest.mark.parametrize("auth,suffixes", [("cert", ("crt", "key")), ("scram-sha-256", ("pass",))])
 def test_the_inventory_dropins_name_only_the_credentials_that_exist(auth, suffixes):
-    units = ("filament-kit-inventory.service", "filament-kit-moonraker-inventory.service")
-    present = {f"/etc/filament-kit/enterprise/db/inventory_r.{suffix}" for suffix in suffixes}
-    dropins = remote.render_inventory_dropins(_valid_cfg(auth=auth), units, present.__contains__)
-    assert {path.parent.name for path in dropins} == {f"{unit}.d" for unit in units}
+    present = {f"{_DB_CREDS}/inventory_r.{suffix}" for suffix in suffixes}
+    dropins = remote.render_inventory_dropins(_valid_cfg(auth=auth), INVENTORY_DB_UNITS, present.__contains__)
+    assert {path.parent.name for path in dropins} == {f"{unit}.d" for unit in INVENTORY_DB_UNITS}
     for text in dropins.values():
         assert "IPAddressAllow=10.20.0.15/32\n" in text
         loaded = re.findall(r"^LoadCredential=(\S+?):(\S+)$", text, re.MULTILINE)
