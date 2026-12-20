@@ -5,11 +5,12 @@ from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
+from fakes.local_inventory import Local, make_inventory
 from starlette.testclient import TestClient
 
 from spoolwarden import inventory_database as database
 from spoolwarden import save_identity
-from spoolwarden.inventory_client import InventoryClient, InventoryError
+from spoolwarden.inventory_client import InventoryError
 from spoolwarden.inventory_port import inventory_provider
 from spoolwarden.native_inventory_service import create_app
 
@@ -18,27 +19,9 @@ BODY = {"filament_id": 1, "initial_weight": 1000, "spool_weight": 200, "remainin
 SAVE_ID = "8efe3008-fde2-4e3b-b9a0-e8e7305f35db"  # one client's save
 
 
-class Local(InventoryClient):
-    """The real client's methods over a service in this process."""
-
-    def __init__(self, service):
-        super().__init__("http://localhost")
-        self.service = service  # the test client of the service
-
-    def _request(self, method, path, body=None):
-        reply = self.service.request(method, "/api/v1/" + path, json=body)
-        if reply.status_code >= 400:
-            raise InventoryError(reply.text, status=reply.status_code, body=reply.json())
-        return reply.json()
-
-
 @pytest.fixture
 def path(tmp_path):
-    db = tmp_path / "native.db"
-    with closing(sqlite3.connect(db)) as conn:
-        database.import_inventory(conn, vendors=[], filaments=[{"id": 1, "name": "Synthetic", "material": "PLA", "density": 1.24,
-                                                                "diameter": 1.75, "weight": 1000}], spools=[])
-    return db
+    return make_inventory(tmp_path / "native.db")
 
 
 @pytest.fixture

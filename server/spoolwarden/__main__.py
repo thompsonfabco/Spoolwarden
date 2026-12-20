@@ -16,6 +16,7 @@ from .bridge.connection import Manager
 from .bridge.klipper import discovery as klipper_discovery
 from .bridge.klipper.manager import KlipperFamily
 from .demo import printers as demo_printers
+from .inventory import save_replay
 from .inventory_client import InventoryClient
 from .inventory_backends import configured_client
 
@@ -62,7 +63,7 @@ def discovery_callback(manager):
 
 def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=None, tracker=None, mapper=None,
                      klipper=None, watcher=None, loop=None, enterprise_scheduler=None, extra_providers=(),
-                     gateway_camera=None):
+                     gateway_camera=None, saves=None):
     """Starlette lifespan: the printer connection manager and the SSDP listener live as long as the app.
     A listener that cannot bind (port in use) is logged and skipped; printers already set up still work.
     The slot mapper (if given) restores, once its printer is connected and idle, any slot snapshot a killed job
@@ -70,7 +71,8 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
     close (a restore needs them). Then the usage tracker (if given) stops taking new jobs, and the camera hub (if
     given) stops every camera source, so no ffmpeg outlives the app. The event watcher and the 5-minute loop (if
     given) start with the printers and stop first. The gateway camera source (if given) is registered on the app
-    once every printer provider has started, and withdrawn before they stop."""
+    once every printer provider has started, and withdrawn before they stop. The keeper of unfinished saves (if given)
+    starts before the printers and stops after them."""
     @asynccontextmanager
     async def lifespan(app):
         from . import webhooks
@@ -81,6 +83,8 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
         started = []
         try:
             epoch_worker.start()
+            if saves is not None:
+                saves.start()
             if tracker is not None:
                 tracker.recover()             # what a stop left open, before this start sees a print end
             if manager is not None:
@@ -132,6 +136,8 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
                     await anyio.to_thread.run_sync(listener.stop)
                 if tracker is not None:
                     tracker.stop()
+                if saves is not None:
+                    saves.stop()
             finally:
                 if camera_hub is not None:
                     await anyio.to_thread.run_sync(camera_hub.shutdown)
@@ -256,6 +262,7 @@ def main() -> None:
         klipper = demo_printers.Switch(klipper, demo_printers.Family("klipper", sm))
     providers = extra_printer_providers(sm, cfg)
     ent_kw: dict = {"extra_providers": tuple(providers.values())} if providers else {}
+    ent_kw["saves"] = save_replay.Keeper(sm)
     if "enterprise" in on:
         from . import enterprise
         ent_sched = getattr(enterprise, "scheduler", None)

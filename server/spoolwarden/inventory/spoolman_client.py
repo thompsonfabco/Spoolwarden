@@ -39,6 +39,9 @@ class AddResult:
     added: list[dict] = field(default_factory=list, repr=False)   # items that got at least one spool
     saved: list[dict] = field(default_factory=list, repr=False)   # [{values, spool_ids, filament_id}] (intake history)
     items: list[dict] = field(default_factory=list)               # one result per item given, in order (_item_result)
+    finishing: bool = False         # the spools are there; the Hub still writes the history or the events (save_replay)
+    tag_refused: str = ""           # why the tag of a save that is there was not linked (save_replay)
+    history_id: str | None = None   # the intake history record of a save with an id (save_replay)
 
 
 @dataclass
@@ -102,6 +105,15 @@ class TagConflict(Exception):
         self.other = other
         self.reason = reason
         super().__init__(message)
+
+
+class TagReserved(TagConflict):
+    """reason "tag_save_pending": an unfinished save (`save_replay`) still has to link the tag; `other` is None."""
+
+    def __init__(self, uid: str):
+        from ..station.page import say
+        self.uid = uid  # the tag
+        super().__init__(None, say("save_tag_reserved"), reason="tag_save_pending")
 
 
 class FilterError(ValueError):
