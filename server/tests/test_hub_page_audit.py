@@ -520,6 +520,29 @@ def test_overview_passes_the_audit_locked_with_a_failing_check(hub, monkeypatch)
     assert run.returncode == 0, run.stdout + run.stderr
 
 
+# an unfinished save that goes on failing: its row has Give up, which asks the Hub to end that save
+OVERVIEW_GIVE_UP = "(async () => {" + OVERVIEW_PRELUDE + """
+  SW.setLock("unlocked", { code: %r });
+  const row = () => [...document.querySelectorAll(".coll--checks .coll__item")].find((r) => r.textContent.includes("are not finished: 1 of 3"));
+  await until("the save is not shown", () => row() && !document.querySelector("main .banner--info"));
+  const give = [...row().querySelectorAll(".btn")].find((b) => b.textContent.trim() === "Give up");
+  if (!give) throw new Error("Overview: no Give up: " + row().textContent);
+  give.click();
+  await until("it does not say that the save is given up", () => document.querySelector("main").innerText.includes("Given up. Check the list"));
+})()""" % CODE
+
+
+def test_overview_gives_up_an_unfinished_save(hub_change, monkeypatch):
+    from spoolwarden.inventory import save_records, save_replay
+    number, asked = "0123456789ab", []  # the save's number in Checks, and what the Hub was asked to end
+    waiting = {"key": number * 5, "rows": [{}], "total": 3, "at": "2026-12-20 10:00", "why": "A filament is gone.", "tag": "", "uid": None}
+    monkeypatch.setattr(save_records, "problems", lambda: ([], [], [], [waiting]))
+    monkeypatch.setattr(save_replay, "give_up", lambda key: asked.append(key) or True)
+    run = _run("--url", hub_change, "--views", "#overview", "--ready", OVERVIEW_GIVE_UP)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert asked and set(asked) == {number}
+
+
 API_TIMEOUT_CHECK = """(async () => {
   const realST = window.setTimeout;
   const realFetch = window.fetch;

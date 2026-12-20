@@ -1106,6 +1106,15 @@ READY = {
   need('and is a save of its own', sent[3].save_replay_v1.link_tag === null && sent[3].save_replay_v1.save_id !== sent[1].save_replay_v1.save_id);
   await until('the notes', () => text('.add__added').includes('its tag is not linked') && text('.add__added').includes('The Hub is still writing the history.'));
 """,
+    "save_tag_preview": r"""
+  await waitPage(); const READ = { items: [{ vendor: 'Elegoo', name: 'PLA Red', material: 'PLA', count: 1, net: 1000, tare: 160, sealed: true }], read_id: 'r1', tag: { nfc_id: '04:A2:2B:33:44:55:66' } };
+  stub('read', () => reply(READ)); await give(1); button('Read labels').click(); await until('the card', () => $('.add__card'));
+  SAVES((n) => n === 1 ? reply({ exit_code: 0, output: '', items: ITEMS, dry: true, save_replay_v1: true, save_sender: 'me', tag_text: 'This tag is on spool 3.' }) : null);
+  await press(1);
+  need('the preview is shown and says what the tag would do', text('.add').includes('This tag is on spool 3.') && !text('.add').includes('could not'));
+  button('Add without the tag').click(); await until('the preview without it', () => sent.length === 2 && !busy());
+  need('it is previewed again without the tag', sent[1].dry_run === true && sent[1].link_tag === null && !text('.add').includes('This tag is on spool 3.'));
+""",
     "edit_during_add": r"""
   await waitPage(); const g = gate(); let n = 0;
   stub('add', async () => { n++; if (n === 2) await g.wait; return n === 1 ? PREVIEWED() : ADDED(); });
