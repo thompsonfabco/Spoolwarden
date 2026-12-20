@@ -35,6 +35,8 @@ _CONTRACT = Path(__file__).resolve().parents[2] / "docs/architecture/datastore_s
 _OLD_SCRIPT = Path(__file__).parent / "data/enterprise/dba_script_schema39.sql"
 # A remote database with its own login names. The renderer knows the four definer roles by their default names only.
 _REMOTE_ROLES = {key: f"sw_{key}" if key in remote.DEFINER_ROLE_KEYS else name for key, name in _CUSTOM_ROLES.items()}
+# A Hub set up by the previous release: its database.xml names no inventory role, so the defaults apply.
+_PREVIOUS_ROLES = {**_REMOTE_ROLES, **{key: conninfo.DEFAULT_ROLES[key] for key in conninfo.OPTIONAL_ROLE_KEYS}}
 # the roles the reference schema names
 _CONTRACT_ROLES = ("sw_owner", "sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_backup")
 _INVENTORY = ("sw_inventory_r", "sw_inventory_w")               # the roles the contract does not know yet
@@ -238,22 +240,23 @@ def test_an_update_that_fails_in_the_gate_leaves_schema_39_and_the_next_one_fini
 
 
 @contextmanager
-def _remote_layout(pg_cluster, tmp_path, monkeypatch, script):
-    """A TLS cluster set up by `script` alone, reached as a remote database with a certificate for every login."""
+def _remote_layout(pg_cluster, tmp_path, monkeypatch, script, roles=_REMOTE_ROLES, named=tuple(_REMOTE_ROLES)):
+    """A TLS cluster set up by `script` alone, reached as a remote database with a certificate for every login.
+    `roles`: the role names; `named`: the role keys that database.xml names (the others take their defaults)."""
     bins = Path(pg_cluster.bin_dir)
     root = sw_pg.pg_data_root("inv", tmp_path)
     data = root / "pgdata"
     sock = Path(tempfile.mkdtemp(prefix="swinv-"))          # short: a socket path has 108 bytes at most
     host = "pg.remote.test"
-    pki = _generate_tls_pki(tmp_path / "pki", host, [_REMOTE_ROLES[key] for key in remote.LOGIN_ROLE_KEYS])
+    pki = _generate_tls_pki(tmp_path / "pki", host, [roles[key] for key in remote.LOGIN_ROLE_KEYS])
     creds = tmp_path / "creds"
     creds.mkdir(mode=0o700)
     for key in remote.LOGIN_ROLE_KEYS:
         for suffix in ("crt", "key"):
-            shutil.copy(pki[f"{_REMOTE_ROLES[key]}_{suffix}"], creds / f"{key}.{suffix}")
+            shutil.copy(pki[f"{roles[key]}_{suffix}"], creds / f"{key}.{suffix}")
     port = _free_tcp_port()         # after the slow key generation, so that it stays free until the server takes it
     cfg = _valid_cfg(host=host, hostaddr="127.0.0.1", port=port, sslrootcert=str(pki["ca"]), client_cidr="127.0.0.1/32",
-                     roles=dict(_REMOTE_ROLES))
+                     roles=dict(roles))
     new_script = remote.render_dba_script(cfg)
     server = sw_pg.PgCluster(socket_dir=sock, port=port, bin_dir=bins, major=pg_cluster.major,
                              log_path=root / "pg.log", data_dir=data)
@@ -285,7 +288,7 @@ def _remote_layout(pg_cluster, tmp_path, monkeypatch, script):
             f'<enterprise-database version="1"><server mode="remote" host="{host}" hostaddr="127.0.0.1" port="{port}" '
             f'dbname="spoolwarden_hub" sslmode="verify-full" sslrootcert="{pki["ca"]}" auth="cert" min_tls="TLSv1.3" '
             f'client_cidr="127.0.0.1/32" credentials_dir="{creds}"/><roles '
-            + " ".join(f'{key}="{name}"' for key, name in _REMOTE_ROLES.items()) + "/></enterprise-database>\n",
+            + " ".join(f'{key}="{roles[key]}"' for key in named) + "/></enterprise-database>\n",
             encoding="utf-8")
         hub_store.reset_for_tests()
         health._reset_health_state_for_tests()
@@ -337,7 +340,9 @@ def test_a_remote_database_from_the_previous_script_works_and_gets_the_roles_lat
 
     old = _OLD_SCRIPT.read_text(encoding="utf-8")
     assert "inventory" not in old
-    with _remote_layout(pg_cluster, tmp_path, monkeypatch, lambda _new: old) as hub:
+    named = tuple(key for key in _REMOTE_ROLES if key not in conninfo.OPTIONAL_ROLE_KEYS)
+    with _remote_layout(pg_cluster, tmp_path, monkeypatch, lambda _new: old, _PREVIOUS_ROLES, named) as hub:
+        assert "inventory" not in conninfo.database_xml_path().read_text(encoding="utf-8")
         version = migrate.schema_requirement()[0]
         assert hub.apply() == version       # the update: migration, render and gate in one transaction
         assert hub.apply() == version       # a later apply
@@ -353,7 +358,7 @@ def test_a_remote_database_from_the_previous_script_works_and_gets_the_roles_lat
                                   "text": "Remote database roles missing: ask your database administrator to rerun the role script",
                                   "fix": "Print the role script: sudo spoolwarden enterprise db dba-script"}]
         panel = health.db_panel_summary()
-        assert panel["connected"] and panel["roles_missing"] == ["hub_inventory_r", "hub_inventory_w"]
+        assert panel["connected"] and panel["roles_missing"] == ["sw_inventory_r", "sw_inventory_w"]
         settings = config.load()
         settings["modules"] = {**settings.get("modules", {}), "enterprise": True}
         assert [(r.state, r.text) for r in status.enterprise_db_rows(settings)] == [
@@ -372,9 +377,9 @@ def test_a_remote_database_from_the_previous_script_works_and_gets_the_roles_lat
         assert printed == hub.new_script
         done = hub.run_script(printed)
         assert done.returncode == 0, done.stderr
-        assert hub.query(_GRANTS_OF.format("hub_inventory_r")) == []
+        assert hub.query(_GRANTS_OF.format("sw_inventory_r")) == []
         assert hub.apply() == version
-        for role in ("hub_inventory_r", "hub_inventory_w"):
+        for role in ("sw_inventory_r", "sw_inventory_w"):
             assert ("sw_meta", "datastore_singleton", "SELECT") in hub.query(_GRANTS_OF.format(role))
         assert "notes" not in health.status_row() and health.db_panel_summary()["roles_missing"] == []
         _every_login_passes_its_start_up_check()
