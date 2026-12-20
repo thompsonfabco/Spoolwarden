@@ -672,7 +672,7 @@ if [ "$PURGE" -eq 1 ]; then
     if [ "$KIT_SPOOLMAN" -eq 1 ]; then
         rm -rf /var/lib/spoolman
     fi
-    rm -f "$TMPFILES_DIR/filament-kit-setup.conf"
+    rm -f "$TMPFILES_DIR/${SETUP_RUN_DIR##*/}.conf"         # the rule that makes the helper's run folder at boot
     # the certbot timer pin (remote.acme_window) is a setting of the kit's
     if [ -f "$SYSTEMD_DIR/certbot.timer.d/acme-window.conf" ]; then
         rm -f "$SYSTEMD_DIR/certbot.timer.d/acme-window.conf"

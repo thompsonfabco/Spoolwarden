@@ -41,6 +41,8 @@ def remove(folder: Path) -> None:
 def test_the_block_names_the_installed_folder_and_runs_after_the_units_stopped():
     text = UNINSTALL.read_text(encoding="utf-8")
     assert f"SETUP_RUN_DIR=${{SETUP_RUN_DIR:-{hostlayout.SETUP_RUN_DIR}}}" in text and f'"$SETUP_RUN_DIR/{SOCKET}"' in block()
+    assert hostlayout.SETUP_TMPFILES == f"/etc/tmpfiles.d/{Path(hostlayout.SETUP_RUN_DIR).name}.conf"    # its rule has its name
+    assert 'rm -f "$TMPFILES_DIR/${SETUP_RUN_DIR##*/}.conf"' in text
     assert text.index('systemctl disable --now "$u"') < text.index(block()) < text.index('if [ "$PURGE" -eq 1 ]; then\n    rm -rf')
 
 
