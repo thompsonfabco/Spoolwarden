@@ -59,6 +59,7 @@ def _event(phase, **data):
 
 def _fresh(root, record, action, **options):
     env = {"HOME": str(root), "TMPDIR": str(root), "SPOOLWARDEN_TEST_DATASTORE_RECORD": str(dm.record_path())}
+    env["LD_LIBRARY_PATH"] = os.path.join(sys.base_prefix, "lib")  # a Python outside the system folders needs it to start
     for key in ROOTS:
         for prefix in ("FK_", "SPOOLWARDEN_"):
             env[prefix + key] = str(root / key.lower())
