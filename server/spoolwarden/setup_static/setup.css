@@ -5,7 +5,7 @@
 /* the navigation rail's background runs the full page height: the rail itself is sticky and as tall as the window, so on a taller page the
    shell paints the same surface and edge line behind it (the rail's own border is the last hairline of the column) */
 @media (min-width: 601px) {
-  .shell { background: linear-gradient(to right, var(--surface) calc(var(--rail-w) - var(--hairline)), var(--border) calc(var(--rail-w) - var(--hairline)) var(--rail-w), transparent var(--rail-w)); }
+  .shell { background: linear-gradient(to left, var(--border) var(--hairline), var(--surface) 0) 0 / clamp(var(--rail), var(--rail) + 4.75rem - 76px, 25vw) 100% no-repeat; }
 }
 /* the top bar on phones: the product name above the Hub name, without the slash */
 .topbar__hub .skeleton__line { width: calc(var(--s7) * 2); height: var(--s3); }

@@ -246,6 +246,7 @@ function setDemoRow() {
 
 function setLangChoice() {
   const holder = h("div", { class: "settings__choice" }), res = sbox();
+  let shown = null;      // the picker on the page now: every paint makes a new one
   const paint = (d) => {
     const have = d ? setLangHave(d) : [{ code: "en", name: "English", reviewed: true }];
     const pick = SW.field({ type: "select", name: "appearance.language", label: setT("settings_language_device"), hint: setT("settings_language_device_hint"),
@@ -258,13 +259,14 @@ function setLangChoice() {
       if (code !== setLangStored() && code !== pick._control.value) return;      // another choice followed: its own answer speaks
       setLangNote(res, one ? one.name : setT("settings_language_auto"));
     });
+    shown = pick._control;
     holder.replaceChildren(pick, res);
   };
   paint(setLangSeen);
   setLangNote(res);
   setLangRenote = () => {
-    const pick = holder.querySelector("select"), own = setLangStored();
-    if (pick) pick.value = [...pick.options].some((o) => o.value === own) ? own : "";
+    const own = setLangStored();
+    shown.value = [...shown.options].some((o) => o.value === own) ? own : "";
     setLangNote(res);
   };
   if (!setLangSeen || setLangStored() !== setLangAsked) later(setLangApply().then((d) => { if (d && holder.isConnected && !holder.contains(document.activeElement)) { paint(d); setLangNote(res); } },

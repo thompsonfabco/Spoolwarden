@@ -403,7 +403,7 @@ dialog .detail__close{display:inline-flex;margin-left:auto}
   .topbar{position:static}
 }
 /* profile: nav=rail */
-.shell{--rail-w:clamp(var(--rail),var(--rail) + 4.75rem - 76px,25vw);grid-template-columns:var(--rail-w) minmax(0,1fr);grid-template-areas:"top top" "nav main"}
+.shell{grid-template-columns:clamp(var(--rail),var(--rail) + 4.75rem - 76px,25vw) minmax(0,1fr);grid-template-areas:"top top" "nav main"}
 .shell__main{grid-area:main}
 .shell>.nav{position:sticky;top:calc(var(--top) + env(safe-area-inset-top));grid-area:nav;display:flex;flex-direction:column;height:calc(100vh - var(--top) - env(safe-area-inset-top));overflow-y:auto;scrollbar-width:thin;padding:var(--s2) 0;border-right:var(--hairline) solid var(--border);background:var(--surface)}
 .nav__group+.nav__heading+.nav__group{margin-top:var(--s2);padding-top:var(--s2)}

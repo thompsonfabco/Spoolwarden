@@ -74,7 +74,7 @@ function markWordBreaks(nav) {
       const turn = E("span");      // holds the new line before a part that breaks inside
       turn.style.setProperty("--b", '"\\a"');
       turn.style.whiteSpace = "pre";
-      box.append(turn, fill(E("span", "nav__part"), part));
+      box.append(turn, fill(h("span", { data: { part: "" } }), part));
     }
     return box;
   };
@@ -87,7 +87,7 @@ function markWordBreaks(nav) {
 
 // A part of a hyphenated word that fits its place stays whole. A wider one starts on its own line and breaks inside.
 function fitParts(nav) {
-  for (const part of $$(".nav__part", nav)) {
+  for (const part of $$("[data-part]", nav)) {
     const turn = part.previousElementSibling, item = part.closest(".nav__item");
     const set = (space, cls) => { part.style.whiteSpace = space; turn.className = cls; };
     set("nowrap", "");

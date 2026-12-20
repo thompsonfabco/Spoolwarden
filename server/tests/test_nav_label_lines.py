@@ -72,7 +72,7 @@ const measure = () => {
     }
     for (const m of text.matchAll(/[^\s-]+-?/g)) {
       const inside = breaks.filter((b) => b.at > m.index && b.at < m.index + m[0].length);
-      const box = chars[m.index].node.parentElement.closest(".nav__part, .nav__word");
+      const box = chars[m.index].node.parentElement.closest("[data-part], .nav__word");
       const parts = box ? [...box.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data) : [m[0]];
       const part = Math.max(...parts.map((text, i) => natural(text + (i < parts.length - 1 ? "-" : ""))));
       words.push({ word: m[0], width: round(natural(m[0])), part: round(part), breaks: inside.length, bare: inside.filter((b) => !b.hyphen).length });
@@ -96,7 +96,18 @@ export default async function run(page) {
   for (const look of looks) for (const width of widths) for (const size of sizes) {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
     await page.eval(`SW.setLook("${look}"); document.documentElement.style.fontSize = "${size}%"; new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok(true))))`);
-    page.log({ look, width, size, settings: await page.eval("SW.t('nav_settings')"), labels: await page.eval(`(${measure})()`) });
+    // the width of the rail's colour behind a page taller than the window (only the Hub paints it)
+    const painted = await page.eval(`(() => {
+      const shell = document.querySelector(".shell"), { backgroundImage, backgroundSize } = getComputedStyle(shell);
+      if (backgroundImage === "none") return null;
+      const probe = document.createElement("div");
+      probe.style.cssText = "position:fixed;width:" + backgroundSize.slice(0, backgroundSize.lastIndexOf(" "));
+      shell.append(probe);
+      const width = probe.getBoundingClientRect().width;
+      probe.remove();
+      return width;
+    })()`);
+    page.log({ look, width, size, painted, settings: await page.eval("SW.t('nav_settings')"), labels: await page.eval(`(${measure})()`) });
   }
 }
 """
@@ -166,6 +177,7 @@ def check_labels(app, url, lang, tmp_path):
             rail, token = view["labels"][0]["rail"], RAIL[view["look"]]
             want = token if view["size"] == 100 else min(token + 76, view["width"] / 4)      # the rail grows with the text, up to a quarter of the window
             assert abs(rail - want) <= 1, (view["look"], view["width"], view["size"], rail, want)
+            assert app == "Web" or abs(view["painted"] - want) <= 1, (view["look"], view["width"], view["size"], view["painted"], want)
     assert not wrong, f"{len(wrong)} of {sum(len(v['labels']) for v in views)} labels: {wrong}"
 
 
