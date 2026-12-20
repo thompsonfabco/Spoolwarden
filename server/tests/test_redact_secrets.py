@@ -261,6 +261,21 @@ def test_the_parts_of_a_secret_can_stand_on_lines_of_their_own(text, out):
     assert redact.secrets(text) == out
 
 
+@pytest.mark.parametrize("place", [str, _in_the_journal], ids=["job", "journal"])
+@pytest.mark.parametrize("text,out", [
+    ("restore: wrong password: HUSH\n  Fix: run sudo spoolwarden restore", "restore: wrong password: <hidden>\n  Fix: run sudo spoolwarden restore"),
+    ("password: HUSH\n  Fix: run x --password HUSH\n  HUSH HUSH", "password: <hidden>\n  Fix: run x --password <hidden>\n  <hidden>"),
+    ("password: HUSH\n  HUSH\n  Fix: sudo spoolwarden restore\nnext", "password: <hidden>\n  <hidden>\n  Fix: sudo spoolwarden restore\nnext"),
+    ("password: HUSH\n  Fix: HUSH HUSH", "password: <hidden>\n  <hidden>"),
+    ("password: HUSH\n  Note: HUSH HUSH", "password: <hidden>\n  <hidden>"),
+    ("password: HUSH \\\n  Fix: run HUSH", "password: <hidden>\n  <hidden>"),
+    ('password: "HUSH\n  Fix: run HUSH"', 'password: "<hidden>\n  <hidden>"'),
+    ("password:\n  Fix: run HUSH", "password:\n  <hidden>")])
+def test_the_hubs_own_advice_below_a_value_stays(text, out, place):
+    assert redact.secrets(place(text)) == place(out)
+    assert redact.secrets(place(out)) == place(out)
+
+
 def test_a_carriage_return_inside_a_line_does_not_end_it():
     assert redact.secrets("password: \rHUSH\nnext") == "password: \r<hidden>\nnext"
 
