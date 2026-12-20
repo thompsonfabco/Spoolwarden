@@ -6,6 +6,7 @@ import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.UndoAnswer
 import com.thompsonfabco.spoolwarden.net.UndoState
 import com.thompsonfabco.spoolwarden.ui.printers.Say
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -142,6 +143,65 @@ class SpoolCheckedOutTest {
         assertEquals(HubFailure.Message("This spool is not checked out."), vm.state.value.failure)
         assertNull(vm.state.value.returnToast)
         assertFalse(vm.state.value.returning)
+    }
+
+    @Test fun uncertainWeightReadKeepsReturnRefusalUntilExplicitRefresh() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val held = object : SpoolBackend by backend {
+            override suspend fun update(spoolId: Int, gross: Double?, location: String?, empty: Boolean, dryRun: Boolean): JsonObject {
+                val answer = base.update(spoolId, gross, location, empty, dryRun)
+                if (dryRun && "spool:214" in base.calls) gate.await()
+                return answer
+            }
+        }
+        val message = "This spool is not checked out."
+        refusal = ApiError(409, "not_checked_out", message)
+        base.spools = listOf(withFields(spoolJson(214, remaining = 375.0), out = false, home = null))
+        base.updateAnswer = { _, _, _, _ -> spoolJson(214, remaining = 110.0) }
+        val vm = SpoolViewModel(214, held, out)
+        vm.returnToHome()
+        advanceUntilIdle()
+        assertEquals(HubFailure.Message(message), vm.state.value.failure)
+        assertEquals(Retry.Refresh, vm.state.value.retry)
+        vm.openWeight()
+        vm.setWeight("250")
+        advanceUntilIdle()
+        assertEquals(WeightPreview(110.0, 620.0), vm.state.value.weight!!.preview)
+        base.failure = "update" to ApiError(503, "unavailable", "No reply")
+        vm.saveWeight()
+        advanceUntilIdle()
+        assertEquals(HubFailure.Message(message), vm.state.value.failure)
+        assertFalse(vm.state.value.weight!!.canSave)
+
+        vm.retryWeight()
+        advanceUntilIdle()
+        val reading = vm.state.value
+        gate.complete(Unit)
+        advanceUntilIdle()
+        val ready = vm.state.value
+        val dry = "update:214:gross=250.0:location=null:empty=false:dry=true"
+        val write = dry.replace("dry=true", "dry=false")
+        assertEquals(listOf(dry, write, "spool:214", dry), base.calls)
+        assertEquals(375.0, reading.spool!!.remaining!!, 0.0)
+        assertTrue(reading.weight!!.previewing)
+        assertFalse(reading.weight!!.canSave)
+        assertEquals(WeightPreview(110.0, 375.0), ready.weight!!.preview)
+        assertTrue(ready.weight!!.canSave)
+        assertNull(ready.result)
+        val refusalAndRetry = HubFailure.Message(message) to Retry.Refresh
+        assertEquals(listOf(refusalAndRetry, refusalAndRetry), listOf(reading, ready).map { it.failure to it.retry })
+
+        vm.saveWeight()
+        advanceUntilIdle()
+        assertEquals(SpoolResult.WeightUpdated(110.0), vm.state.value.result)
+        assertEquals(HubFailure.Message(message), vm.state.value.failure)
+        assertEquals(Retry.Refresh, vm.state.value.retry)
+        vm.retry()
+        advanceUntilIdle()
+        assertEquals(listOf(dry, write, "spool:214", dry, write, "spool:214"), base.calls)
+        assertEquals(listOf("return:214"), calls)
+        assertNull(vm.state.value.failure)
+        assertNull(vm.state.value.retry)
     }
 
     @Test fun aSpoolThatIsNotCheckedOutHasNoReturn() = runTest(dispatcher) {

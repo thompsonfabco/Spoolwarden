@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.thompsonfabco.spoolwarden.net.ActivityEvent
+import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.StorageAnswer
 import com.thompsonfabco.spoolwarden.ui.history.UndoFlow
 import com.thompsonfabco.spoolwarden.ui.history.UndoOffer
@@ -14,19 +15,26 @@ import com.thompsonfabco.spoolwarden.ui.printers.Say
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+// The weight sheet and save handler recognize only the Hub's full below-tare sentence.
+internal val belowTareMessage = Regex(
+    """gross ([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?) g is below the spool tare ([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?) g - check the weight""",
+)
 
 /** What the Hub says the spool's remaining weight becomes, from a dry run of the typed weight. */
 data class WeightPreview(val becomes: Double?, val now: Double?)
 
 /**
  * The Update weight sheet. [text] is what was typed; [preview] belongs to [previewOf] and is dropped when the
- * text changes. [failure] is a dry run or a save the Hub refused ([failedSave] says which, for Try again). [leaving] is
+ * text changes. [failedSave] allows a direct retry only for a definite refusal with a valid preview. [leaving] is
  * the "Leave without saving?" question being asked.
  */
 data class WeightUi(
@@ -135,6 +143,9 @@ class SpoolViewModel(
     val state: StateFlow<SpoolUi> = _state.asStateFlow()
     private var previewJob: Job? = null
     private var refreshing: Job? = null
+    private var refreshGeneration = 0L // counts screen reads; only the newest one may change the screen
+    // Return failures also offer Refresh. Track which operation set the screen retry.
+    private var failedScreenRead = false
     private val undoFlow = UndoFlow(backend, now)
     private var offers = 0L
     private var activityJob: Job? = null
@@ -149,6 +160,8 @@ class SpoolViewModel(
                 _state.update {
                     it.copy(result = result, spool = SpoolCache.get(id) ?: it.spool, loadedAt = now(), failure = it.failure.afterSuccess())
                 }
+                // a read from before that change may not answer for it
+                if (endOlderRead()) refresh()
                 offerUndo(result)
             }
         }
@@ -162,14 +175,34 @@ class SpoolViewModel(
     /** Asks the Hub for this spool again, by its number (`GET api/spools/{id}`): never another spool. */
     fun refresh() {
         if (refreshing?.isActive == true) return
+        val generation = ++refreshGeneration
         _state.update { it.copy(loading = true) }
-        refreshing = run(onFailure = { f -> _state.update { it.copy(loading = false, failure = f, retry = Retry.Refresh) } }) {
+        refreshing = run(onFailure = { f ->
+            if (generation == refreshGeneration) {
+                failedScreenRead = true
+                _state.update { it.copy(loading = false, failure = f, retry = Retry.Refresh) }
+            }
+        }) {
             val found = backend.spool(id).toSpoolSummary()
+            if (generation != refreshGeneration) return@run
+            failedScreenRead = false
             _state.update { s ->
                 s.copy(loading = false, spool = shown(found), loadedAt = now(), failure = null, retry = null)
             }
             loadActivity()
         }
+    }
+
+    /**
+     * A write was confirmed. A screen read still on its way began before it and may carry the old values, so neither its
+     * answer nor its failure may reach the screen or the cache. True when there was such a read.
+     */
+    private fun endOlderRead(): Boolean {
+        if (refreshing?.isActive != true) return false
+        refreshGeneration++
+        refreshing?.cancel()
+        _state.update { it.copy(loading = false) }
+        return true
     }
 
     /** Try again: repeats what failed. */
@@ -187,6 +220,7 @@ class SpoolViewModel(
         if (_state.value.weight?.saving == true) return
         previewJob?.cancel()
         handle.remove<Boolean>(LEAVING_KEY)
+        handle.remove<Boolean>(READ_WEIGHT_KEY)
         handle[WEIGHT_KEY] = ""
         _state.update { it.copy(weight = WeightUi()) }
     }
@@ -203,25 +237,64 @@ class SpoolViewModel(
         if (parseWeight(text) != null) startPreview(text)
     }
 
+    // A restored draft may read this spool while the initial screen request is still pending.
+    // Only a successful read supersedes that request. A later explicit refresh keeps its turn.
+    private fun acceptWeightRead(read: SpoolSummary, generation: Long) {
+        check(generation == refreshGeneration)
+        refreshGeneration++
+        refreshing?.cancel()
+        val needsActivity = _state.value.spool == null
+        val obsolete = failedScreenRead
+        failedScreenRead = false
+        _state.update { s ->
+            s.copy(
+                spool = shown(read), loadedAt = now(), loading = false,
+                failure = if (obsolete) null else s.failure,
+                retry = if (obsolete) null else s.retry,
+            )
+        }
+        if (needsActivity) loadActivity()
+    }
+
     private fun startPreview(text: String) {
         val grams = parseWeight(text) ?: return
         _state.update { it.copy(weight = it.weight?.copy(previewing = true)) }
         previewJob = viewModelScope.launch {
             delay(previewPauseMs)
             try {
+                // A lost reply may hide a committed change. Keep reading first across corrections
+                // and failed attempts until both the current weight and the proposal are known.
+                val readBack = handle.get<Boolean>(READ_WEIGHT_KEY) == true
+                if (readBack) {
+                    val generation = refreshGeneration
+                    val read = backend.spool(id).toSpoolSummary()
+                    ensureActive()
+                    // the Hub may not know this spool's weight; the preview then says so
+                    check(read.id == id && read.remaining?.isFinite() != false)
+                    acceptWeightRead(read, generation)
+                }
                 val updated = backend.update(id, grams, null, empty = false, dryRun = true).toSpoolSummary()
+                ensureActive()
+                if (readBack) {
+                    check(updated.id == id && updated.remaining?.isFinite() == true)
+                    handle.remove<Boolean>(READ_WEIGHT_KEY)
+                }
                 _state.update { s ->
+                    // A cancelled request can still return after the same weight is typed again.
+                    ensureActive()
                     s.copy(
                         weight = s.weight?.takeIf { it.text == text }?.copy(
-                            previewing = false, preview = WeightPreview(updated.remaining, s.spool?.remaining), previewOf = text,
+                            previewing = false, preview = WeightPreview(updated.remaining, s.spool?.remaining),
+                            previewOf = text,
                         ) ?: s.weight,
-                        failure = s.failure.afterSuccess(),
+                        failure = if (readBack) s.failure else s.failure.afterSuccess(),
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _state.update { s ->
+                    ensureActive()
                     s.copy(weight = s.weight?.takeIf { it.text == text }?.copy(previewing = false, failure = hubFailure(e)) ?: s.weight)
                 }
             }
@@ -233,9 +306,33 @@ class SpoolViewModel(
         val grams = w.grams ?: return
         previewJob?.cancel()
         _state.update { it.copy(weight = w.copy(saving = true, failure = null, failedSave = false)) }
-        run(onFailure = { f -> _state.update { it.copy(weight = it.weight?.copy(saving = false, failure = f, failedSave = true)) } }) {
-            val updated = backend.update(id, grams, null, empty = false, dryRun = false).toSpoolSummary()
+        // Persist the uncertainty with the draft if the process stops during the write.
+        handle[READ_WEIGHT_KEY] = true
+        run(onFailure = { failure ->
+            val uncertain = handle.get<Boolean>(READ_WEIGHT_KEY) == true
+            _state.update {
+                val failed = w.copy(saving = false, failure = failure, failedSave = !uncertain)
+                it.copy(weight = if (uncertain) failed.copy(preview = null, previewOf = null) else failed)
+            }
+        }) {
+            val updated = try {
+                backend.update(id, grams, null, empty = false, dryRun = false).toSpoolSummary()
+            } catch (e: ApiError) {
+                if (e.status !in 400..499 || e.notFromHub) throw e
+                handle.remove<Boolean>(READ_WEIGHT_KEY)
+                if (e.status != 400 || e.code != "bad_request" || e.extra["field"] != JsonPrimitive("gross") ||
+                    !belowTareMessage.matches(e.message)
+                ) throw e
+                // The tare invalidated this preview. Try again must preview the same input before another save.
+                _state.update {
+                    it.copy(weight = it.weight?.copy(
+                        saving = false, preview = null, previewOf = null, failure = hubFailure(e), failedSave = false,
+                    ))
+                }
+                return@run
+            }
             clearWeightKeys()
+            endOlderRead()
             _state.update {
                 it.copy(
                     spool = shown(updated), weight = null, loadedAt = now(), result = SpoolResult.WeightUpdated(updated.remaining),
@@ -246,9 +343,10 @@ class SpoolViewModel(
         }
     }
 
-    /** Try again in the sheet: the save that failed (its preview is still the one the person saw), else the preview. */
+    /** Only a definite refusal can retry the write. An uncertain outcome needs a new comparison and explicit Save. */
     fun retryWeight() {
         val w = _state.value.weight ?: return
+        if (w.failure == null || w.previewing || w.saving) return
         if (w.failedSave) saveWeight() else setWeight(w.text)
     }
 
@@ -279,6 +377,7 @@ class SpoolViewModel(
     }
 
     private fun clearWeightKeys() {
+        handle.remove<Boolean>(READ_WEIGHT_KEY)
         handle.remove<String>(WEIGHT_KEY)
         handle.remove<Boolean>(LEAVING_KEY)
     }
@@ -331,6 +430,7 @@ class SpoolViewModel(
     private fun moveTo(location: String, previous: String?, fromSheet: Boolean) {
         run(
             onFailure = { f ->
+                if (!fromSheet) failedScreenRead = false
                 _state.update {
                     it.copy(
                         move = it.move?.copy(movingTo = null, failure = f, lastTry = location),
@@ -341,13 +441,15 @@ class SpoolViewModel(
             },
         ) {
             val updated = backend.update(id, null, location, empty = false, dryRun = false).toSpoolSummary()
+            val ended = endOlderRead()
             _state.update {
                 it.copy(
                     spool = shown(updated), move = null, loadedAt = now(), result = SpoolResult.Moved(location),
                     moveToast = if (fromSheet) MoveToast(location, previous) else null, failure = it.failure.afterSuccess(),
                 )
             }
-            if (fromSheet) offerUndo(SpoolResult.Moved(location))
+            // the read that was ended would have loaded the activity
+            if (fromSheet) offerUndo(SpoolResult.Moved(location)) else if (ended) loadActivity()
         }
     }
 
@@ -370,9 +472,13 @@ class SpoolViewModel(
         val spool = s.spool?.takeIf { CheckedOutRules.canReturn(it) } ?: return
         if (s.writing) return
         _state.update { it.copy(returning = true, failure = null) }
-        run(onFailure = { f -> _state.update { it.copy(returning = false, failure = f, retry = Retry.Refresh) } }) {
+        run(onFailure = { f ->
+            failedScreenRead = false
+            _state.update { it.copy(returning = false, failure = f, retry = Retry.Refresh) }
+        }) {
             val raw = backend.returnSpool(id)
             val updated = raw.toSpoolSummary()
+            endOlderRead()
             val event = undoFlow.find(UndoOffer(listOf("spool:$id"), setOf(CheckedOutRules.RETURNED_KIND)))
             _state.update {
                 it.copy(
@@ -424,6 +530,7 @@ class SpoolViewModel(
         _state.update { it.copy(home = h.copy(savingTo = location, failure = null)) }
         run(onFailure = { f -> _state.update { it.copy(home = it.home?.copy(savingTo = null, failure = f, lastTry = location)) } }) {
             val updated = backend.setHome(id, location).toSpoolSummary()
+            endOlderRead()
             _state.update {
                 it.copy(
                     spool = shown(updated), home = null, loadedAt = now(), failure = it.failure.afterSuccess(),
@@ -453,8 +560,12 @@ class SpoolViewModel(
     fun confirmEmpty() {
         if (_state.value.emptying) return
         _state.update { it.copy(emptying = true, failure = null) }
-        run(onFailure = { f -> _state.update { it.copy(emptying = false, confirmEmpty = false, failure = f, retry = Retry.MarkEmpty) } }) {
+        run(onFailure = { f ->
+            failedScreenRead = false
+            _state.update { it.copy(emptying = false, confirmEmpty = false, failure = f, retry = Retry.MarkEmpty) }
+        }) {
             val updated = backend.update(id, null, null, empty = true, dryRun = false).toSpoolSummary()
+            endOlderRead()
             _state.update {
                 it.copy(
                     spool = shown(updated), emptying = false, confirmEmpty = false, loadedAt = now(),
@@ -512,6 +623,7 @@ class SpoolViewModel(
         val outcome = undoFlow.undo(event)
         if (outcome is UndoOutcome.Done) {
             _state.update { it.copy(result = null) }
+            endOlderRead()
             refresh()
         }
         return outcome
@@ -538,6 +650,7 @@ class SpoolViewModel(
 
         /** The saved-state key a finished load puts its [SpoolResult.encode]d result under. */
         const val RESULT_KEY = "result"
+        private const val READ_WEIGHT_KEY = "readWeightBeforePreview" // saved state: the draft needs a fresh read first
         private const val WEIGHT_KEY = "weight"
         private const val LEAVING_KEY = "leaving"
     }

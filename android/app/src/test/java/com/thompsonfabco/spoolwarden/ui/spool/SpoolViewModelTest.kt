@@ -377,7 +377,270 @@ class SpoolViewModelTest {
         advanceUntilIdle()
     }
 
-    @Test fun tryAgainInTheWeightSheetRepeatsThePreviewOrTheSave() = runTest(dispatcher) {
+    private fun uncertain(vm: SpoolViewModel) {
+        vm.openWeight()
+        vm.setWeight("622")
+        dispatcher.scheduler.advanceUntilIdle()
+        backend.failure = "update" to ApiError(0, "offline", "Reply lost")
+        vm.saveWeight()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertFalse(vm.state.value.weight!!.canSave)
+        assertNull(vm.state.value.weight!!.preview)
+        backend.calls.clear()
+    }
+
+    private fun coldDraft(source: SpoolBackend): SpoolViewModel {
+        val handle = SavedStateHandle(mapOf("weight" to "250", "readWeightBeforePreview" to true))
+        return SpoolViewModel(214, source, handle = handle)
+    }
+
+    @Test fun refusedReadAndDiscardKeepTheInitialRequest() = runTest(dispatcher) {
+        for (discard in listOf(false, true)) {
+            val cold = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val read = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var gets = 0
+            val source = object : SpoolBackend by backend {
+                override suspend fun spool(id: Int): kotlinx.serialization.json.JsonObject {
+                    if (++gets == 1) {
+                        cold.await()
+                        return spoolJson(id, remaining = 512.0)
+                    }
+                    if (!discard) throw ApiError(0, "offline", "Lost")
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { read.await() }
+                    return spoolJson(id, remaining = 375.0)
+                }
+            }
+            val vm = coldDraft(source)
+            advanceUntilIdle()
+            assertEquals(2, gets)
+            assertTrue(vm.state.value.loading)
+            if (discard) {
+                vm.askLeaveWeight()
+                vm.closeWeight()
+                read.complete(Unit)
+                advanceUntilIdle()
+                assertNull(vm.state.value.weight)
+            } else {
+                assertEquals(HubFailure.Unreachable, vm.state.value.weight!!.failure)
+                assertFalse(vm.state.value.weight!!.canSave)
+            }
+            assertTrue(vm.state.value.loading)
+            cold.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(vm.state.value.loading)
+            assertEquals(512.0, vm.state.value.spool!!.remaining!!, 0.0)
+            assertEquals(512.0, SpoolCache.get(214)!!.remaining!!, 0.0)
+            assertTrue(backend.calls.isEmpty())
+        }
+    }
+
+    @Test fun aLaterRefreshOwnsTheScreenDespiteLateColdCompletion() = runTest(dispatcher) {
+        for (failed in listOf(false, true)) {
+            val cold = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val latest = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var gets = 0
+            val source = object : SpoolBackend by backend {
+                override suspend fun spool(id: Int): kotlinx.serialization.json.JsonObject = when (++gets) {
+                    1 -> {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { cold.await() }
+                        if (failed) throw ApiError(503, "earlier", "Earlier error")
+                        spoolJson(id, remaining = 510.0)
+                    }
+                    2 -> spoolJson(id, remaining = 375.0)
+                    else -> {
+                        latest.await()
+                        if (failed) throw ApiError(503, "current", "Current error")
+                        spoolJson(id, remaining = 295.0)
+                    }
+                }
+            }
+            val vm = coldDraft(source)
+            advanceUntilIdle()
+            assertFalse(vm.state.value.loading)
+            assertTrue(vm.state.value.weight!!.canSave)
+            vm.askLeaveWeight()
+            vm.closeWeight()
+            vm.refresh()
+            advanceUntilIdle()
+            assertTrue(vm.state.value.loading)
+            latest.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(3, gets)
+            assertFalse(vm.state.value.loading)
+            val current = vm.state.value
+            assertEquals(if (failed) 375.0 else 295.0, current.spool!!.remaining!!, 0.0)
+            assertEquals(if (failed) HubFailure.Message("Current error") else null, current.failure)
+            assertEquals(if (failed) Retry.Refresh else null, current.retry)
+            cold.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(current, vm.state.value)
+            assertEquals(current.spool, SpoolCache.get(214))
+            assertTrue(backend.calls.single().endsWith("dry=true"))
+            backend.calls.clear()
+        }
+    }
+
+    @Test fun identicalMarkEmptyFailureReplacesTheScreenReadFailure() = runTest(dispatcher) {
+        val vm = vm()
+        val refusal = ApiError(409, "refused", "Unavailable")
+        backend.failure = "spool" to refusal
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals(Retry.Refresh, vm.state.value.retry)
+        backend.failure = "update" to refusal
+        vm.askMarkEmpty()
+        vm.confirmEmpty()
+        advanceUntilIdle()
+        assertEquals(Retry.MarkEmpty, vm.state.value.retry)
+        uncertain(vm)
+        backend.spools = listOf(spoolJson(214, remaining = 375.0))
+        vm.retryWeight()
+        advanceUntilIdle()
+        val state = vm.state.value
+        assertEquals(WeightPreview(620.0, 375.0), state.weight!!.preview)
+        assertEquals(HubFailure.Message("Unavailable"), state.failure)
+        assertEquals(Retry.MarkEmpty, state.retry)
+        assertEquals(listOf("spool:214", "update:214:gross=622.0:location=null:empty=false:dry=true"), backend.calls)
+    }
+
+    @Test fun readbackClearsOnlyTheEarlierRefreshFailure() = runTest(dispatcher) {
+        for (otherAction in listOf(false, true)) {
+            backend.failure = "spool" to ApiError(503, "earlier", "Earlier error")
+            backend.spools = listOf(spoolJson(214, remaining = 375.0))
+            val vm = coldDraft(backend)
+            runCurrent()
+            assertEquals(Retry.Refresh, vm.state.value.retry)
+            if (otherAction) {
+                backend.failure = "update" to ApiError(400, "refused", "Move rejected")
+                vm.undoMove("Shelf B")
+                runCurrent()
+            }
+            advanceUntilIdle()
+            val state = vm.state.value
+            assertEquals(WeightPreview(620.0, 375.0), state.weight!!.preview)
+            assertEquals(if (otherAction) Retry.UndoMove("Shelf B") else null, state.retry)
+            assertEquals(if (otherAction) HubFailure.Message("Move rejected") else null, state.failure)
+            assertFalse(state.loading)
+            assertNull(state.result)
+            assertTrue(backend.calls.last().endsWith("dry=true"))
+        }
+    }
+
+    @Test fun aFailedReadOrPreviewRequiresAnotherReadBeforeSave() = runTest(dispatcher) {
+        val vm = vm()
+        uncertain(vm)
+        backend.spools = listOf(spoolJson(214, remaining = 375.0))
+        val dry = "update:214:gross=622.0:location=null:empty=false:dry=true"
+        for (stage in listOf("spool", "update")) {
+            backend.failure = stage to ApiError(503, "spoolman_unreachable", "Offline")
+            vm.retryWeight()
+            vm.saveWeight()
+            advanceUntilIdle()
+            val draft = vm.state.value.weight!!
+            assertEquals("622", draft.text)
+            assertEquals(HubFailure.SpoolmanDown, draft.failure)
+            assertFalse(draft.canSave)
+            assertNull(draft.preview)
+            vm.saveWeight()
+            advanceUntilIdle()
+            assertEquals(if (stage == "spool") listOf("spool:214") else listOf("spool:214", dry), backend.calls)
+            backend.calls.clear()
+        }
+        backend.spools = listOf(spoolJson(214, remaining = 311.0))
+        vm.retryWeight()
+        advanceUntilIdle()
+        assertEquals(listOf("spool:214", dry), backend.calls)
+        assertEquals(WeightPreview(620.0, 311.0), vm.state.value.weight!!.preview)
+        assertNull(vm.state.value.result)
+    }
+
+    /** The Hub may not know a spool's weight: a fresh reading that says so is enough to compare with and to save again. */
+    @Test fun tryAgainWithAnUnknownWeightMakesSavePossible() = runTest(dispatcher) {
+        for (known in listOf(null, 620.0)) {
+            val vm = vm(spoolJson(214, remaining = known).toSpoolSummary())
+            uncertain(vm)
+            backend.spools = listOf(spoolJson(214, remaining = null))
+            vm.retryWeight()
+            advanceUntilIdle()
+            val draft = vm.state.value.weight!!
+            assertNull(draft.failure)
+            assertEquals("the old weight is not used again", WeightPreview(620.0, null), draft.preview)
+            assertNull(vm.state.value.spool!!.remaining)
+            assertTrue(draft.canSave)
+            val dry = "update:214:gross=622.0:location=null:empty=false:dry=true"
+            assertEquals("nothing is written without Save", listOf("spool:214", dry), backend.calls)
+            vm.saveWeight()
+            advanceUntilIdle()
+            assertEquals(dry.replace("dry=true", "dry=false"), backend.calls.last())
+            assertEquals(SpoolResult.WeightUpdated(620.0), vm.state.value.result)
+        }
+    }
+
+    @Test fun missingWeightsAndWrongSpoolCannotReuseTheOldBalance() = runTest(dispatcher) {
+        val vm = vm()
+        uncertain(vm)
+        backend.spools = listOf(spoolJson(214, remaining = 340.0))
+        for (reply in listOf(spoolJson(214, remaining = null), spoolJson(222))) {
+            backend.updateAnswer = { _, _, _, _ -> reply }
+            vm.retryWeight()
+            advanceUntilIdle()
+            assertEquals(HubFailure.Unexpected, vm.state.value.weight!!.failure)
+            assertNull(vm.state.value.weight!!.preview)
+            assertFalse(vm.state.value.weight!!.canSave)
+        }
+        assertEquals(2, backend.calls.count { it == "spool:214" })
+        assertTrue(backend.calls.none { it.endsWith("dry=false") })
+    }
+
+    @Test fun restoredUncertainDraftReadsBeforePreviewAndDiscardClearsIt() = runTest(dispatcher) {
+        val handle = SavedStateHandle()
+        uncertain(SpoolViewModel(214, backend, first, handle = handle))
+        backend.spools = listOf(spoolJson(214, remaining = 371.0))
+        val restored = SpoolViewModel(214, backend, first, handle = handle)
+        advanceUntilIdle()
+        assertEquals(WeightPreview(620.0, 371.0), restored.state.value.weight!!.preview)
+        assertEquals("spool:214", backend.calls.first())
+        assertTrue(backend.calls.last().endsWith("dry=true"))
+        restored.askLeaveWeight()
+        restored.closeWeight()
+        assertNull(SpoolViewModel(214, backend, first, handle = handle).state.value.weight)
+    }
+
+    @Test fun lateReadCannotOverwriteCorrectionOrReopenedDraft() = runTest(dispatcher) {
+        for (discard in listOf(false, true)) {
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var reads = 0
+            val held = object : SpoolBackend by backend {
+                override suspend fun spool(id: Int): kotlinx.serialization.json.JsonObject {
+                    if (++reads > 1) return spoolJson(id, remaining = 345.0)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { gate.await() }
+                    return spoolJson(id, remaining = 45.0)
+                }
+            }
+            val vm = SpoolViewModel(214, held, first)
+            uncertain(vm)
+            vm.retryWeight()
+            advanceUntilIdle()
+            assertEquals(1, reads)
+            if (discard) {
+                vm.askLeaveWeight()
+                vm.closeWeight()
+                vm.openWeight()
+            }
+            vm.setWeight(if (discard) "622" else "711")
+            advanceUntilIdle()
+            val current = vm.state.value
+            assertTrue(current.weight!!.canSave)
+            assertEquals(if (discard) 620.0 else 345.0, current.weight!!.preview!!.now!!, 0.0)
+            gate.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(current, vm.state.value)
+            assertEquals(1, backend.calls.size)
+            assertTrue(backend.calls.single().endsWith("dry=true"))
+        }
+    }
+
+    @Test fun tryAgainInTheWeightSheetRepeatsThePreviewAfterAnUncertainSave() = runTest(dispatcher) {
         val vm = vm()
         vm.openWeight()
         backend.failure = "update" to ApiError(0, "offline", "gone")
@@ -393,8 +656,13 @@ class SpoolViewModelTest {
         backend.failure = "update" to ApiError(503, "spoolman_unreachable", "The inventory is not reachable")
         vm.saveWeight()
         advanceUntilIdle()
-        assertTrue(vm.state.value.weight!!.failedSave)
+        assertFalse(vm.state.value.weight!!.canSave)
+        backend.spools = listOf(spoolJson(214, remaining = 399.0))
         vm.retryWeight()
+        advanceUntilIdle()
+        assertEquals(WeightPreview(620.0, 399.0), vm.state.value.weight!!.preview)
+        assertNull(vm.state.value.result)
+        vm.saveWeight()
         advanceUntilIdle()
         assertEquals(SpoolResult.WeightUpdated(620.0), vm.state.value.result)
         assertNull(vm.state.value.weight)

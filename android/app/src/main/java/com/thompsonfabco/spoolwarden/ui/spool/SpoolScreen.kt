@@ -380,11 +380,6 @@ private fun Details(spool: SpoolSummary) {
     }
 }
 
-// The Hub uses bad_request for several weight errors. Translate only its full below-tare sentence.
-private val belowTareMessage = Regex(
-    """gross ([0-9]+(?:\.[0-9]+)?) g is below the spool tare ([0-9]+(?:\.[0-9]+)?) g - check the weight""",
-)
-
 /** Update weight: type what the scale shows, see what the Hub makes of it, then save. */
 @Composable
 private fun WeightSheet(vm: SpoolViewModel, w: WeightUi, now: Double?, onPairAgain: () -> Unit) {
