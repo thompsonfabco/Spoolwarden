@@ -84,9 +84,8 @@ def test_at02_7b_and_16(evidence):
     assert evidence["toggle"]["network_login"] is False
     row = evidence["bound-off"]
     assert row["disable_refused"] is True and row["settings_unchanged"] is True
-    assert row["apply_rc"] == 1
-    assert row["apply_stop"] == "RLS gate failed: unmanifested table sw_meta.datastore_singleton"
-    assert row["full_apply"] == "NOT_RUN" and row["full_apply_reason"] == "NOT_SUPPORTED_YET"
+    # the product schema holds the identity table, so a full apply on a bound Hub ends normally and keeps the binding
+    assert row["apply_rc"] == 0 and row["full_apply"] == "PASSED" and row["binding_unchanged"] is True
 
 
 @pytest.mark.parametrize("case", ["boot-missing", "boot-unreadable", "boot-failed"])

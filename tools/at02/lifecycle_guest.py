@@ -245,15 +245,12 @@ def toggles(case):
     rc, output = command(CLI, "modules", "disable", "enterprise", "--yes", success=False)
     require(rc == 1 and "uninstall flow" in " ".join(output.split()), "Enterprise disable did not report its refusal")
     require(before == [(ETC / f).read_bytes() for f in ("config.xml", "config.json")], "settings changed")
-    rc, output = command(CLI, "modules", "apply", "--no-pair", timeout=1200, success=False)
-    stop = "RLS gate failed: unmanifested table sw_meta.datastore_singleton"
-    # The CLI wraps Error lines with a seven-space hanging indent when piped.
-    errors = re.findall(r"^Error: (.*(?:\n       .*)*)", output, re.MULTILINE)
-    require(rc == 1 and [" ".join(error.split()) for error in errors] == ["enterprise_db on: " + stop],
-            "unexpected bound apply failure")
+    record = RECORD.read_bytes()
+    rc, _output = command(CLI, "modules", "apply", "--no-pair", timeout=1200)
+    require(record == RECORD.read_bytes(), "the apply changed the mode record")
     require(before == [(ETC / f).read_bytes() for f in ("config.xml", "config.json")], "settings changed")
     return {"mode": mode("ENTERPRISE_PG"), "disable_refused": True, "settings_unchanged": True,
-            "apply_rc": rc, "apply_stop": stop, "full_apply": "NOT_RUN", "full_apply_reason": "NOT_SUPPORTED_YET"}
+            "apply_rc": rc, "full_apply": "PASSED", "binding_unchanged": True}
 
 
 def boot(case, firewall, phase):
