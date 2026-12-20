@@ -34,6 +34,58 @@ def test_a_long_test_is_named_and_the_process_survives(tmp_path):
     assert done.stderr.count("has run for over 0.2 s") == 12 and "Thread busy" in done.stderr and "in deep" in done.stderr
 
 
+SLEEP = '''
+import time
+import pytest
+@pytest.mark.parametrize("n", range(2))
+def test_sleeps(n):
+    time.sleep(1.5)
+'''
+# A call that keeps the interpreter lock for 3 s: no Python thread can report it
+HOLD = '''
+import ctypes, sys
+def hold():
+    (ctypes.PyDLL("kernel32").Sleep(3000) if sys.platform == "win32" else ctypes.PyDLL(None).usleep(3_000_000))
+def test_holds_the_lock():
+    hold()
+'''
+CRASH = '''
+import faulthandler
+def test_crash():
+    faulthandler._sigsegv()
+'''
+
+
+def _run(tmp_path, source, *args, limit="0.2", grace="1.0"):
+    """pytest in a folder of its own with `source` as its one test file: the finished process."""
+    (tmp_path / "test_case.py").write_text(source)
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    (tmp_path / "conftest.py").write_text(
+        f"import late_report\nfrom late_report import *\nlate_report.LIMIT = {limit}\nlate_report.GRACE = {grace}\n")
+    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "faulthandler_timeout=0", *args],
+                          cwd=tmp_path, capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "PYTHONPATH": str(HERE), "PYTEST_ADDOPTS": ""})
+
+
+def test_workers_of_xdist_report_to_the_real_stderr(tmp_path):
+    """execnet's Windows worker points fd 2 at NUL: the report must go where the run's stderr really is."""
+    done = _run(tmp_path, SLEEP, "-n", "2")
+    assert done.returncode == 0, done.stdout[-500:] + done.stderr[-500:]
+    assert done.stderr.count("has run for over 0.2 s") == 2
+
+
+def test_a_test_that_holds_the_lock_is_still_named(tmp_path):
+    done = _run(tmp_path, HOLD)
+    assert done.returncode == 0, done.stdout[-500:] + done.stderr[-500:]
+    assert "Timeout (" in done.stderr and "in hold" in done.stderr
+
+
+def test_a_crash_keeps_its_stack(tmp_path):
+    done = _run(tmp_path, CRASH)
+    assert done.returncode != 0
+    assert "fatal" in done.stderr.lower() and "in test_crash" in done.stderr
+
+
 def test_the_server_tests_use_it_and_not_the_option_that_crashes(request):
     options = tomllib.loads((HERE.parent / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["pytest"]["ini_options"]
     assert "faulthandler_timeout" not in options
