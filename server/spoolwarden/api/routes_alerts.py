@@ -16,6 +16,7 @@ from .middleware import (
     BadRequest,
     _err,
     _feed_caller,
+    _is_cli_device,
     _is_intake_device,
     _json,
     _security_alerts_denied,
@@ -119,6 +120,34 @@ async def events_web(request: Request):
     return JSONResponse({"ok": True, "ids": written})
 
 
+_CLI_ACTOR_NAMES = {"cli": "command line", "page": "command line (Hub page job)", "hub": "command line (scheduled)"}    # what the log shows as the origin
+
+
+async def events_cli(request: Request):
+    """The command line, run as the service user, hands over the events of its changes; the Hub records them under its
+    own paired device and names the command line as the origin. Only the command line's own pairing may call it, and only
+    the kinds of `event_kinds.CLI_HANDOVER_KINDS` pass (all or none, like the web unit's hand-over)."""
+    body = await _json(request)
+    items = body.get("events")
+    if not isinstance(items, list) or len(items) > 500:
+        raise BadRequest("events must be a list of at most 500 events", "events")
+    device = request.state.device
+    if not await run_in_threadpool(_is_cli_device, device):
+        return _err(403, "forbidden", "this route is for the command line only")
+    batch = []
+    for it in items:
+        if not isinstance(it, dict) or str(it.get("kind", "")) not in event_kinds.CLI_HANDOVER_KINDS:
+            raise BadRequest("the command line may hand over printer, device, record and catalog events only", "events")
+        at = it.get("at")
+        when = datetime.fromisoformat(alerts_api.parse_time(at).replace("Z", "+00:00")) if at else None
+        origin = it.get("actor") if isinstance(it.get("actor"), dict) else {}
+        batch.append({"kind": it["kind"], "subject": it.get("subject") or {"type": "hub"},
+                      "actor": {"type": "device", "id": str(device), "name": _CLI_ACTOR_NAMES.get(origin.get("type"), "command line")},
+                      "data": it.get("data") or {}, "now": when})
+    written = await run_in_threadpool(events.write_many, batch)
+    return JSONResponse({"ok": True, "ids": written})
+
+
 async def event_undo(request: Request):
     ctx = get_ctx(request)
     try:
@@ -164,6 +193,7 @@ async def spools_low(request: Request):
 ROUTES = (
     route("GET", "/api/events", events_get),
     route("POST", "/api/events/web", events_web),
+    route("POST", "/api/events/cli", events_cli),
     route("POST", "/api/events/{id}/undo", event_undo),
     route("GET", "/api/alerts", alerts_get),
     route("PATCH", "/api/alerts", alerts_patch),

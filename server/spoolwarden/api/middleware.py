@@ -529,6 +529,16 @@ def _device_name(device: str | None) -> str:
 _ORIG_DEVICE_NAME = _device_name
 
 
+def _is_cli_device(device: str) -> bool:
+    """Whether `device` is the Hub's own command-line pairing (the only caller that may hand over command-line events)."""
+    try:
+        return any(d["id"] == device and d["name"] == CLI_DEVICE for d in pairing.devices())
+    except Exception as exc:  # noqa: BLE001
+        if datastore_mode.refusal_from(exc) is not None:
+            raise
+        return False
+
+
 def _is_intake_device(device: str) -> bool:
     try:
         return any(d["id"] == device and d["name"] == INTAKE_DEVICE for d in pairing.devices())

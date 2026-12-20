@@ -737,6 +737,8 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("analytics.view", RO)
     if clean_path in ("/api/events/batch", "/api/events/web"):
         return ("recent.intake", RW)
+    if clean_path == "/api/events/cli":
+        return ("printers.manage", RW)      # a right the command line's device role has already; the route checks the device
     parts = clean_path.strip("/").split("/")
     if (
         (clean_path.startswith("/api/events/") and clean_path.endswith("/undo") and len(clean_path) > len("/api/events//undo"))

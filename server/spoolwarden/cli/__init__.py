@@ -56,6 +56,7 @@ from . import (
     cmd_station,
     cmd_update_migrate,
     context,
+    event_handover,
     help_text,
     registry,
 )
@@ -440,8 +441,13 @@ def _main(argv: list[str] | None = None, *, client_factory=None, manager_factory
         if refused is not None:
             return refused
     before = event_sink.sink()
+    handover = None
     if context._is_root() or context._no_systemd():
         event_sink.set_sink(event_sink.StoreSink())
+    elif hasattr(os, "geteuid"):
+        # as the service user (the wrapper's usual way): the store is not this process's to write; the Hub takes the events
+        handover = event_handover.HandoverSink()
+        event_sink.set_sink(handover)
     try:
         with event_sink.acting(context._cli_actor(args)), output.muted() if _reports_results(args) else contextlib.nullcontext():
             rc = registry.dispatch_spec(args, client_factory=client_factory, manager_factory=manager_factory, sm_factory=sm_factory)
@@ -453,6 +459,8 @@ def _main(argv: list[str] | None = None, *, client_factory=None, manager_factory
             ap.error("a subcommand is required")
     finally:
         event_sink.set_sink(before)
+        if handover is not None:
+            event_handover.finish(handover, context._server_api)
 
 
 def _datastore_error(exc: datastore_mode.DatastoreRefused) -> int:

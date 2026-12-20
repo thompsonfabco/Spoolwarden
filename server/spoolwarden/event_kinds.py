@@ -212,6 +212,14 @@ SECURITY_MATCH: tuple[str, ...] = SECURITY_PREFIXES + tuple(sorted(n for n in SE
 # spool events (web/event_outbox.py, POST api/events/web); the Hub sets their actor to the unit (F-093)
 WEB_HANDOVER_SECURITY_KINDS: frozenset[str] = frozenset({"auth.denied"})
 
+# The kinds the command line hands to the running Hub when it runs as the service user (cli/event_handover.py, POST
+# api/events/cli): the changes the commands make to printers, devices, records and the catalog. No security kind: the
+# Hub records them under its own paired device, never as the command line's actor (which only the root helper may write).
+CLI_HANDOVER_KINDS: frozenset[str] = frozenset({
+    "printer.added", "printer.changed", "printer.removed", "device.removed", "record.changed", "catalog.changed",
+    "extension.presets.export_failed",
+})
+
 
 def is_security(name: str) -> bool:
     """A kind of SECURITY_KINDS; a name the catalogue does not hold counts by its prefix (fails closed for auth.* ...)."""

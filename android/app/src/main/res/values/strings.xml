@@ -4010,6 +4010,14 @@
     <string name="tag_unlinked_title">This tag is not linked to a spool yet</string>
     <!-- 1=name -->
     <string name="cli_access_code_saved">Saved the Access Code of %1$s.</string>
+    <!-- 1=count 2=reason -->
+    <string name="cli_events_not_recorded">the change was made, but %1$d event log entries were not recorded: %2$s</string>
+    <string name="cli_events_not_recorded_fix">check that the Hub is running (sudo spoolwarden status); the command is not repeated, so the entries stay missing</string>
+    <string name="cli_events_reason_down">the Hub is not running or does not answer</string>
+    <!-- 1=detail -->
+    <string name="cli_events_reason_refused">the Hub refused them (%1$s)</string>
+    <!-- 1=kinds -->
+    <string name="cli_events_reason_unlisted">the command line may not record %1$s events</string>
     <string name="cli_action_access_code">replace Access Code</string>
     <string name="cli_action_address">change address</string>
     <string name="cli_action_api_key">set or replace Moonraker API key</string>

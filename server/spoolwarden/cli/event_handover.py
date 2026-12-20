@@ -1,0 +1,93 @@
+"""The command line's hand-over of its events to the running Hub.
+
+`sudo spoolwarden ...` runs most commands as the service user (install/spoolwarden-cli.sh). That user may not write
+the event store as the command line: the database lets only the root helper write the actor `cli`, and the file store
+belongs to the Hub. So the sink of such a run (`HandoverSink`) keeps each event the command reports and, when the command
+ends, posts them to the Hub's `POST api/events/cli` through the command line's own pairing (`context._server_api`). The
+Hub records them under that paired device and shows "command line" as the origin.
+
+Nothing is silent: when the Hub does not answer, refuses, or an event is of a kind the command line may not hand over, the
+command prints what is missing (the change itself has been made or refused as before, and is not repeated). The rest of
+the run is not changed: the exit code stays the command's own."""
+from __future__ import annotations
+
+import logging
+
+from .. import event_kinds, event_sink, events, output
+from ..station.page import catalogue_text
+
+log = logging.getLogger(__name__)
+
+PATH = "/api/events/cli"       # the Hub's route for it
+BATCH = 100                    # events per call (the Hub takes 500)
+
+
+class HandoverSink(event_sink.NullSink):
+    """The sink of a command line run as the service user: keeps what the command reports until `send`."""
+
+    def __init__(self):
+        self.items: list[dict] = []        # the events to hand over, in order
+        self.unlisted: list[str] = []      # kinds the command line may not hand over (named in the notice, never dropped silently)
+
+    def write(self, kind, subject, actor=None, data=None, **kw):
+        if kind not in event_kinds.CLI_HANDOVER_KINDS:
+            self.unlisted.append(str(kind))
+            return None
+        if isinstance(subject, str):
+            subject = {"type": subject}
+        at = events._utc(kw.get("now")).strftime("%Y-%m-%dT%H:%M:%SZ")      # made when the change is made
+        origin = actor if isinstance(actor, dict) else {}
+        self.items.append({"kind": kind, "at": at, "subject": subject or {"type": "hub"}, "data": data or {},
+                           "actor": {"type": str(origin.get("type") or "cli")}})
+        return None
+
+    def send(self, api) -> str:
+        """Post everything kept to the Hub through `api` (a KitApi, or None when the Hub does not answer). The reason it
+        did not all arrive, or "" when it did (or there was nothing)."""
+        if not self.items and not self.unlisted:
+            return ""
+        reasons = []
+        if self.unlisted:
+            reasons.append(catalogue_text("cli_events_reason_unlisted", "the command line may not record {kinds} events",
+                                          kinds=", ".join(sorted(set(self.unlisted)))))
+        if self.items:
+            reasons.append(self._post(api))
+        return "; ".join(r for r in reasons if r)
+
+    def _post(self, api) -> str:
+        from ..web.slots import SlotError      # only when the Hub answered: the command line runs without the web extra
+
+        if api is None:
+            return catalogue_text("cli_events_reason_down", "the Hub is not running or does not answer")
+        for start in range(0, len(self.items), BATCH):
+            chunk = self.items[start:start + BATCH]
+            try:
+                reply = api.post(PATH, {"events": chunk})
+            except SlotError as e:
+                if e.http is None or e.code in ("unreachable", "unpaired"):
+                    return catalogue_text("cli_events_reason_down", "the Hub is not running or does not answer")
+                return catalogue_text("cli_events_reason_refused", "the Hub refused them ({detail})", detail=str(e)[:200])
+            ids = reply.get("ids") if isinstance(reply, dict) else None
+            if not isinstance(reply, dict) or reply.get("ok") is not True or not isinstance(ids, list) or len(ids) != len(chunk):
+                return catalogue_text("cli_events_reason_refused", "the Hub refused them ({detail})",
+                                      detail="no confirmation")
+        return ""
+
+
+def finish(sink: HandoverSink, api_factory) -> None:
+    """End of a run: hand over, and say so when it did not all arrive. Never raises (the command has done its work)."""
+    try:
+        if not sink.items and not sink.unlisted:
+            return
+        reason = sink.send(api_factory() if sink.items else None)
+    except Exception as e:  # noqa: BLE001 - the notice is the point; a failure here must not hide the command's own result
+        log.warning("command line events not handed over: %s", type(e).__name__)
+        reason = catalogue_text("cli_events_reason_down", "the Hub is not running or does not answer")
+    if reason:
+        count = len(sink.items) + len(sink.unlisted)
+        # a warning on standard error that `--quiet` does not drop and that is not the command's error (its exit code stays)
+        output.err("Warning: " + catalogue_text("cli_events_not_recorded",
+                                                "the change was made, but {count} event log entries were not recorded: {reason}",
+                                                count=str(count), reason=reason))
+        output.err("Fix: " + catalogue_text("cli_events_not_recorded_fix",
+                                            "check that the Hub is running (sudo {command} status); the command is not repeated, so the entries stay missing"))
