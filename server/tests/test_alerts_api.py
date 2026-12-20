@@ -111,6 +111,15 @@ def test_every_server_text_is_built_somewhere_and_every_say_names_a_text():
         assert m.group(1) in alerts_api.MESSAGES, m.group(1)
 
 
+def test_an_alert_shows_no_secret_that_an_error_quotes():
+    said = "Inventory: cannot reach http://bob:HUSH@hub.lan:8765"
+    ev = {"id": 1, "at": "2026-11-17T04:12:09Z", "kind": "check.failed", "severity": "warn", "subject": {"type": "hub"},
+          "actor": {"type": "hub"}, "data": {"text": said}, "condition": None}
+    view = alerts_api.event_view(ev)
+    assert view["text"] == view["data"]["text"] == "Inventory: cannot reach http://hub.lan:8765"
+    assert ev["data"]["text"] == said and alerts_api.words(ev)[1] == said      # what is stored and audited is not changed
+
+
 def test_the_titles_and_sentences_of_the_design_table():
     """The alert table, row by row."""
     def view(kind, data, **kw):

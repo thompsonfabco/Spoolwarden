@@ -222,8 +222,9 @@ def _journal(req: dict) -> dict:
         raise Refused(400, f"lines must be a whole number from 1 to {JOURNAL_LINES}")
     if job:
         return {"unit": unit, **_job_text(job, unit, lines)}
-    out, cut = _journalctl(unit, lines)
-    return {"unit": unit, "text": out.decode("utf-8", "replace"), "truncated": cut}
+    from spoolwarden import redact
+    text, cut = _journalctl(unit, lines, redact.secrets)
+    return {"unit": unit, "text": text, "truncated": cut}
 
 
 def _job_text(job: str, unit: str, lines: int) -> dict:
@@ -237,15 +238,15 @@ def _job_text(job: str, unit: str, lines: int) -> dict:
     except OSError:
         kept = ""
     name, now, cut = _jobs.redacted_log()
-    cut, journal, journal_cut, missing = cut and name == job, b"", False, False
+    cut, journal, journal_cut, missing = cut and name == job, "", False, False
     try:
-        journal, journal_cut = _journalctl(unit, JOURNAL_LINES)
+        journal, journal_cut = _journalctl(unit, JOURNAL_LINES, redact.text)
     except (Refused, OSError, subprocess.SubprocessError) as e:
         log.warning("setup helper: the journal of %s is left out (%s)", unit, type(e).__name__)
         missing = True
     cut = cut or journal_cut
     parts = []
-    for text in (redact.text(journal.decode("utf-8", "replace")), kept, now if name == job else ""):
+    for text in (journal, kept, now if name == job else ""):
         rows = text.splitlines()
         cut = cut or len(rows) > lines
         if rows:
@@ -255,21 +256,26 @@ def _job_text(job: str, unit: str, lines: int) -> dict:
     return {"text": shown, "truncated": cut or shown != text, "journal_missing": missing}
 
 
-def _journalctl(unit: str, lines: int) -> tuple[bytes, bool]:
-    """(the last lines of the unit's journal, whether their start was cut off)."""
+def _journalctl(unit: str, lines: int, clean) -> tuple[str, bool]:
+    """(the last lines of the unit's journal after `clean`, whether their start was cut off)."""
+    from spoolwarden import redact
     if _jobs._no_systemd():
-        return b"", False
-    r = subprocess.run(["journalctl", "-u", unit, "-n", str(lines), "-o", "short-iso", "--no-pager"],
+        return "", False
+    # some lines more than asked for: a secret in the first of them is known by what stands before it
+    r = subprocess.run(["journalctl", "-u", unit, "-n", str(lines + redact.SPAN), "-o", "short-iso", "--no-pager"],
                        stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
     if r.returncode != 0:
         log.error("setup helper: journalctl for %s exited %s", unit, r.returncode)
         raise Refused(500, f"could not read the log; at the Hub: sudo journalctl -u {unit}")
-    out = r.stdout
+    text = clean(r.stdout.decode("utf-8", "replace"))      # before it is cut, for the same reason
+    rows = text.split("\n")
+    more = len(rows) - text.endswith("\n") - lines                  # how many lines came in addition to those asked for
+    out = "\n".join(rows[max(0, min(more, redact.SPAN)):]).encode("utf-8")
     cut = len(out) > JOURNAL_MAX
     if cut:
         out = out[-JOURNAL_MAX:]
         out = out[out.find(b"\n") + 1:]
-    return out, cut
+    return out.decode("utf-8", "replace"), cut
 
 
 def _report_open(req: dict) -> dict:

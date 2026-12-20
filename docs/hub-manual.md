@@ -228,7 +228,20 @@ The **Logs** page provides both workshop activity and Hub service diagnostics.
 - Activity tab:
   - Filters by **Who** (`Anyone`, specific paired devices, or `The Hub itself`) and **What kind** (`Everything` or specific event categories).
   - Displays a chronological table with `WHEN`, `WHO`, `WHAT`, and `WHERE` columns (for example, `Loaded into A1.`, `AMS_Bracket_v4.3mf: 42.5 g from spool 2.`, `Spool 3 was added.`, or `Saved spoolwarden-2026-12-02.tar.zst.`).
-- Service logs tab: Switches to raw Hub service log output for troubleshooting daemon, printer, or network errors. The background jobs (backup, update and others) are in the same list, for the people who may start that job. Addresses, serial numbers and the usual forms of passwords and keys are hidden in their logs, but not every form is recognized: read a log before you pass it on.
+- Service logs tab: Switches to Hub service log output for troubleshooting daemon, printer, or network errors. The background jobs (backup, update and others) are in the same list, for the people who may start that job.
+- What is taken out of a log when it is shown (the log files themselves are not changed):
+
+  | Where | Secrets | Addresses, host names, serial numbers, e-mail addresses | Names of printers, devices and locations |
+  | --- | --- | --- | --- |
+  | Service logs, and `sudo spoolwarden logs` | Removed | Shown | Shown |
+  | Service logs of a background job | Removed | Removed | Shown |
+  | The log of a running or finished job, page locked | Removed | Removed | Shown |
+  | The whole log of a job, with the setup code | Removed | Shown | Shown |
+  | Hub report | Removed | Removed | Replaced (`printer-1`, `device-2`) |
+
+  - **Secrets** are passwords, passphrases, tokens, API keys, setup, pairing and access codes, sign-in headers, cookies, private keys, and the user and password inside an address. `<hidden>` stands in their place. They are recognized by the name before them (`password=`, `"token": "..."`, `DB_PASSWORD=`, `--api-key ...`) or by their own form. In an address without an `@`, such as one that was cut (`http://hub:pass...`), what stands in the place of a password goes too, unless it is a port.
+  - A secret that stands in a sentence without such a name and sign (`the password is ...`), or under a name of its own, is **not** recognized, nor is the second line of a password without quotes. A file name or a job name is not changed either. Read a log before you give it to somebody else.
+  - In a terminal at the Hub, `journalctl` shows the log as it was written, with nothing taken out.
 - **Collect a Hub report**: Click **Collect a Hub report** to generate a redacted diagnostic file containing versions, system checks, settings, and recent logs (with addresses, serial numbers, and names stripped) and download it via **Download the latest report**.
 
 ---

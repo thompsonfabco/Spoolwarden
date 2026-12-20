@@ -6,23 +6,18 @@ from __future__ import annotations
 import http.client
 import json
 import logging
-import re
 import time
 import urllib.error
 import urllib.request
 from typing import Any
+
+from .secret_text import secrets
 
 log = logging.getLogger(__name__)      # this module's logger
 SAID_CHARS = 512        # the longest sentence of the service that may reach a caller (as a refusal's action)
 CHANGE_REFUSED = (400, 405, 409, 422, 503)      # statuses with which the service refuses a change (503: maintenance)
 
 MAINTENANCE_CODE = "inventory_maintenance"     # `code` of the built-in service's 503 that is raised before the request is looked at
-# the user and password of an address with a scheme: up to the last `@` of the word, because a password may hold `@`, `:` or
-# `/`. A second address in the same word starts anew.
-ADDRESS_USER = re.compile(r"""://(?:(?![,;|"'<>()]+[A-Za-z][\w+.-]*://)\S)*@""")
-# the same without a scheme: `user:password@host`. A plain `mailto:name@host` holds no password. Any other word of that form is
-# cut, also a name in quotes such as 'Box:2@home': nothing tells it from 'user:password@host'.
-WORD_USER = re.compile(r"""(?<!\S)(?!["'(<\[{]*(?i:mailto):[^\s:@/]+@[^\s:@/]+(?!\S))(["'(<\[{]*)\S*?:\S*@""")
 
 EXTRA_FIELDS: list[tuple[str, str, str]] = [      # (entity, key, type) of the extra fields the Hub keeps on its records
     ("spool", "nfc_id", "text"),
@@ -60,11 +55,6 @@ def _object(text: str) -> dict:
     except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
-
-
-def without_user(text: str) -> str:
-    """`text` with the user and password taken out of every address in it; the host and the rest stay."""
-    return WORD_USER.sub(r"\1", ADDRESS_USER.sub("://", text))
 
 
 def refusal_text(method: str, path: str, status: int | None) -> str:
@@ -111,7 +101,7 @@ class InventoryError(Exception):
     @property
     def said(self) -> str:
         """The service's own sentence for a refused change (`message`, or the one `detail` entry of a 422) when it is one
-        printable line of a fair length, else "". No user or password of an address in it is kept. A 503 with a `code`
+        printable line of a fair length, else "". No password, token or user of an address in it is kept. A 503 with a `code`
         other than the maintenance one speaks of the database mode, which has its own path."""
         body = self.body if isinstance(self.body, dict) else {}
         if not self.change or self.status not in CHANGE_REFUSED or (
@@ -121,7 +111,7 @@ class InventoryError(Exception):
         if text is None and isinstance(detail, list) and len(detail) == 1 and isinstance(detail[0], dict):
             text = detail[0].get("msg")
         fair = isinstance(text, str) and len(text) <= SAID_CHARS and text.isprintable()
-        return without_user(text.strip()) if fair else ""
+        return secrets(text.strip()) if fair else ""
 
     @property
     def shown(self) -> str:

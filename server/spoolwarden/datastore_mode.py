@@ -670,9 +670,9 @@ def refusal_from(exc: BaseException) -> DatastoreRefused | None:
                 value = body[field_name]
                 if not isinstance(value, str) or len(value) > 512 or not value.isprintable():
                     return None
-        from .inventory_client import without_user      # here: that module imports this one
+        from .secret_text import secrets
         action = body.get("action")
-        return DatastoreRefused(reason, detail, mode=mode, action=action if action is None else without_user(action))
+        return DatastoreRefused(reason, detail, mode=mode, action=action if action is None else secrets(action))
     return None
 
 

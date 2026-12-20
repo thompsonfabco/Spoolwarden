@@ -550,10 +550,9 @@
  "redact.py::<module>": {
   "reason": "regular expression",
   "values": [
-   "\\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+(?:local|local\u0064omain|lan|home|internal|arpa|example)\\b(?::\\d{1,5})?",
-   "\\b(?:user[_-]?id|uid)\\b[=:\\s\\\"']+[^\\s&\\\"']+|\\b\\d{9,}\\b",
-   "\\b(?:authorization[=:\\s\\\"']+(?:bearer\\s+)?|bearer[=:\\s\\\"']+|(?:token|password|passwd|secret|access_code|api_?key|backup_?password|passphrase|pairing_?code|setup_?code|x-setup-code)\\s*[=:]\\s*)[^\\s&\\\"']+",
-   "\\b(?:sk-ant-[\\w-]+|gh[pousr]_\\w+|github_pat_\\w+)"
+   ":(?::|(?:[0-9a-f]{1,4}:){4})",
+   "\\.(?:local|lan|home|internal|arpa|example)",
+   "(?<![a-z0-9._-])[._-]*[a-z0-9][a-z0-9._-]*?\\.(?:local|local\u0064omain|lan|home|internal|arpa|example)\\b(?::\\d{1,5})?"
   ]
  },
  "release.py::<module>": {
@@ -670,6 +669,25 @@
    "(?:[a-zA-Z0-9-]+\\.)+[a-zA-Z0-9-]+:\\d{1,5}|\\[[0-9a-fA-F:]+\\]:\\d{1,5}",
    "\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+",
    "(?i)\\b(secret|token|password|passwd|access_code|authorization|cookie|private_key|api_key|client_secret)\\s*([:=])\\s*([^\\s,;\\\"']+)"
+  ]
+ },
+ "secret_text.py::<module>": {
+  "reason": "regular expressions: the shapes of secrets that are taken out of shown text",
+  "values": [
+   "(?<![A-Za-z0-9])(?:sk-ant-[\\w-]+|gh[pousr]_\\w+|github_pat_\\w+|glpat-[\\w-]+|xox[a-z]-[\\w-]+|AKIA[0-9A-Z]{16}|AIza[\\w-]{30,}|fk[as]_[\\w-]{16,})|(?<![\\w-])eyJ[\\w-]{8,}\\.[\\w-]+(?:\\.[\\w-]*)*|\\bfkit://(?:(?!fk\\w\\w://)[^\\s\\\"'<>)?])*\\?[^\\s\\\"'<>)]+",
+   "(?:(?P<words>passwords?|passwd|pass[_ -]?phrase|passcode|(?<=_)pass|(?<![a-z])(?:pwd|psk)|(?<=[a-z]_)(?:pw|key_?pass)|secret)|(?P<word>token|(?:api|access|secret|private|master|encryption|signing|session|shared|auth)[_ -]?key)|(?P<code>(?:setup|pairing|access|enrol(?:l?ment)?|recovery|mfa|verification|one[_ -]?time|otp|totp)[_ -]?code)|(?P<auth>(?<![a-z])(?:proxy-)?authorization)|(?P<cookie>(?<![a-z])(?:set-)?cookie)|(?P<bearer>(?<![a-z])bearer)|(?P<query>(?<=[?&#])(?:code|ticket|sig|signature|auth|session|key)(?==)))(?:_?(?:hash|digest|value))?(?P<whom> for [^\\s:=]{1,64}(?=:))?(?:(?P<quote>\\\\*[\\\"'])?(?:[ \\t]*(?P<sign>[:=]{1,2}>?)[ \\t]*|(?P<list>,[ \\t]*)(?=b?\\\\*[\\\"']))|(?P<tag>>)|(?P<gap>[ \\t]+)(?=\\S))",
+   "[bruf]{0,2}(\\\"\\\"\\\"|'''|\\\\*[\\\"'])",
+   "(?:bearer|basic|token|apikey|negotiate|ntlm)[ \\t]+(?=\\S)",
+   "(?:none|null|nil|true|false|yes|no|on|off|ok|(?:is |was |not |already |now )*(?:set|unset|given|asked|needed|found|stored|saved|known|changed|unchanged|removed|empty|missing|required|optional|wrong|invalid|incorrect|rejected|refused|accepted|expired|unknown|present|absent|configured|encrypted|hidden|redacted|read|spent)|n/a|-+|\\*+|\\.\\.\\.|\\((?:none|not set|unset|empty)\\)|keep\\s+the\\s+password\\s+safe\\s+to\\s+restore\\s+it|delete\\s+it\\s+once\\s+the\\s+reader\\s+is\\s+flashed|wrong\\s+password,\\s+or\\s+the\\s+file\\s+is\\s+damaged\\.\\s+nothing\\s+was\\s+changed)[.!)]*(?=[ \\t\\r]*(?:\\n|\\Z|[,;]|[)}\\]]|[ \\t][\\w.-]+=))",
+   "(?:\\d{4}-\\d\\d-\\d\\dT[\\d:.,]+(?:[+-]\\d\\d:?\\d\\d|Z)? \\S+ [^\\s:\\[]+(?:\\[\\d+\\])?: ?)?",
+   "(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\\b|==> |Traceback ",
+   "[\\s\\\"'|>#*]*(?:[A-Za-z0-9+/=]*|(?:Proc-Type|DEK-Info|Version|Comment|Hash): ?[^\\n]*)(?:\\\\[nr])*[\\s\\\"',\\\\]*",
+   "://[^\\s/?#\\\"'<>,;|()]*@",
+   "(?<=[,;|\\\"'<>()])[A-Za-z][\\w+.-]*://",
+   "&(?:#0*64|#x0*40|commat);|[\\uff20\\ufe6b]",
+   "(://[^\\s/:@?#\\\"'<>\\[\\]]*:)(?![:/]|\\{[\\w.]*\\}|\\$\\{?\\w*port\\b|%[sd]\\b|port\\b|\\d{1,5}(?:$|[\\s/?#,;)\\]}\\\"'<>|&\\\\`*]|->?|[.:!\\u2026]+(?:$|[\\s\\\"')])))[^\\s\\\"'<>]+(?:(?: [^\\s\\\"'<>@:/]*){1,3}@)?",
+   "(?:/|%(?:25)*2F)",
+   "|port\\b|\\d{1,5}(?!\\w))[^\\s&\\\"'<>]+"
   ]
  }
 }

@@ -612,6 +612,22 @@ def test_the_log_hides_addresses_and_comes_whole_with_the_code(app, owned):
     assert whole["redacted"] is False and SERIAL in whole["text"] and SPOOLMAN in whole["text"]
 
 
+def test_the_whole_log_keeps_addresses_but_no_secret(app, owned, monkeypatch):
+    """With the code as well: this log is copied to ask for help."""
+    monkeypatch.setattr(jobs, "MAX_LOG", 50)
+    write_log(setup_helper.header("apply") + f"\n{SERIAL} at {PRINTER_IP}\nhttp://me:HUSH1@kit.mylan.net:8765/x\npassword: HUSH2 \u00e9 HUSH3\n"
+              "\u20ac\u20ac done\n\n==> finished (exit 0)\n")
+    c, at, pages = client(app), 0, []
+    while (r := post(c, "job/log", {"from": at}).json())["text"]:
+        pages.append(r["text"])
+        at = r["next"]
+    text = "".join(pages)
+    assert "HUSH" not in text and f"{SERIAL} at {PRINTER_IP}\nhttp://kit.mylan.net:8765/x\npassword: {redact.HIDDEN}\n" in text
+    assert text.endswith("\u20ac\u20ac done\n\n==> finished (exit 0)\n")
+    free = c.get("/setup/api/job?from=0").json()["text"]        # the other reading of the same log is not mixed up with it
+    assert SERIAL not in free and "HUSH" not in free
+
+
 # ---------- what the new routes show without the code ----------
 
 def test_no_new_route_shows_an_owners_address_or_serial_without_the_code(app, owned):

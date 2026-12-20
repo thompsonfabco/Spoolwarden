@@ -40,6 +40,7 @@ from .bridge import registry, usage as bambu_usage
 from .bridge.klipper import usage as klipper_usage
 from .profiles import lines as lines_mod
 from .profiles.errors import ProfileError
+from .secret_text import secrets
 from .inventory_client import log_refusal, refusal_body, refusal_text
 from .spoolman import Spoolman, SpoolmanError
 from .station.page import say as catalogue_say
@@ -310,7 +311,7 @@ def _subject_label(subject: Any) -> str:
 def _event_text(ev: dict) -> str:
     """The sentence the Hub page and the command line show for the event."""
     title, text = alerts_api.words(ev)
-    return text or title
+    return secrets(text or title)
 
 
 def _export_activity(*, days: float = 30, exclude_prefixes: tuple[str, ...] = (), audit=None) -> str:

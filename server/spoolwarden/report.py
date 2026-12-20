@@ -269,7 +269,8 @@ def _last_update_section() -> list[str]:
         if jobs_dir.is_dir():
             logs = sorted(jobs_dir.glob("*update*.log"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
             if logs:
-                tail = logs[0].read_text("utf-8", errors="replace").splitlines()[-50:]
+                # cleaned before it is cut: a secret is known by what stands before it
+                tail = redact.secrets(logs[0].read_text("utf-8", errors="replace")).splitlines()[-50:]
                 lines.extend(tail)
     except Exception:  # noqa: BLE001
         pass
@@ -348,7 +349,8 @@ def _service_logs_section(cfg: dict, journal_fn=None) -> list[str]:
     for unit in units:
         lines.append(f"--- {unit} (last {LOG_LINES} lines) ---")
         try:
-            unit_lines = reader(unit, LOG_LINES)
+            # some lines more than are shown, and cleaned before the cut: a secret is known by what stands before it
+            unit_lines = redact.secrets("\n".join(reader(unit, LOG_LINES + redact.SPAN))).splitlines()
             lines.extend(unit_lines[-LOG_LINES:] if unit_lines else ["(empty)"])
         except Exception as e:  # noqa: BLE001
             lines.append(f"(unavailable: {type(e).__name__})")
@@ -435,8 +437,8 @@ def build(cfg: dict | None = None, *, journal_fn=None, contributors=None) -> str
     ]
     for title, body_lines in sections:
         out.append(f"## {_scrub(title, known, names)}")
-        for line in body_lines:
-            out.append(_scrub(str(line), known, names))
+        if body_lines:      # as one text: a secret can go on over some lines
+            out.append(_scrub("\n".join(str(line) for line in body_lines), known, names))
         out.append("")
 
     return "\n".join(out)

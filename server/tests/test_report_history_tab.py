@@ -81,6 +81,23 @@ def test_report_build_redacts_secrets_and_anonymizes_names(monkeypatch, env):
     assert "## Service logs" in text
 
 
+def test_the_report_hides_a_secret_that_goes_on_over_some_lines(monkeypatch, env):
+    asked = []
+
+    def journal(unit, n):
+        asked.append(n)
+        rows = ["password:", "HUSH1 HUSH2"] + [f"line {i}" for i in range(report.LOG_LINES - 5)]
+        return rows + ["-----BEGIN PRIVATE KEY-----", "MIIEHUSH3", "-----END PRIVATE KEY-----", "ready"]
+    monkeypatch.setattr("spoolwarden.helper.journal_units", lambda cfg: ["hub.service"])
+    logs = config.paths().state / "jobs"
+    logs.mkdir(parents=True)
+    (logs / "update.log").write_text("password:\nHUSH4 HUSH5\n" + "step\n" * 49, encoding="utf-8")
+    text = report.build({"modules": {}}, journal_fn=journal)
+    assert "HUSH" not in text and "\nready\n" in text and text.count("\nstep") == 49
+    shown = text.split("--- hub.service (last 500 lines) ---\n")[1].split("\n\n")[0].strip().splitlines()
+    assert asked == [report.LOG_LINES + redact.SPAN] and len(shown) == report.LOG_LINES and shown[0] == redact.HIDDEN
+
+
 def test_report_collect_keeps_newest_three_and_copies_out(monkeypatch, tmp_path, env):
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     out_file = tmp_path / "exports" / "my-report.txt"

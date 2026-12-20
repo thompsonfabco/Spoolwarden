@@ -2,8 +2,9 @@
 
     GET  job?from=N             the log with addresses and serials taken out, from character N of that redacted text, and
                                 whether it finished
-    POST job/log {code, from[, run]}   the log whole, from byte N; 409 `job_replaced` when the log is not that run's any more
-                                (`run` null: the log of a runner that names none, so a log with an id is another one)
+    POST job/log {code, from[, run]}   the same with its addresses and serials left in, from character N of that text; 409
+                                `job_replaced` when the log is not that run's any more (`run` null: the log of a runner that
+                                names none, so a log with an id is another one)
     POST job {code, name}       start a job (the root helper checks the code and the guards)
     GET  job/units              the job units whose log this caller may read in Service logs: those of the jobs they may start
     POST job/unit {code, unit, lines}  what there is to read about one of them, redacted (helper/ops_system.py, `_job_text`);
@@ -12,9 +13,10 @@
 A reply to a request that started a job has `job_run` {name, run}: the run the helper chose for it (setup_page guard). Until a
 log with that `run` is there, the log on the Hub is an earlier job's, and the page says that it waits.
 
-The redaction runs on whole lines of the whole log, and `from` indexes its result. It must never run on a slice: its patterns
-need the start of what they hide, so a caller choosing where a slice begins could read past them. A running job's unfinished last
-line waits until it has ended.
+With the setup code the page shows addresses and serials (`redact.secrets` in place of `redact.text`), but no password, token, code or
+private key: a person copies this log to ask for help. The redaction runs on whole lines of the whole log, and `from` indexes
+its result. It must never run on a slice: its patterns need the start of what they hide, so a caller choosing where a slice
+begins could read past them. A running job's unfinished last line waits until it has ended.
 
 `run` names the run that wrote the log (the same program run twice gives two): the second line the job runner writes, which
 is never part of the text or of an offset. A port change is named by its own job id. It is null for a log without one (an
@@ -48,7 +50,7 @@ _FINISHED = re.compile(rb"^==> finished \(exit (-?[0-9]+)\)\s*$", re.M)
 _RUN = re.compile(rb"\A([^\n]*\n)==> run ([0-9a-f]{32})\r?\n")     # the runner's first two lines: the job, then its run
 _STEP = re.compile(rb"^==> step ([0-9]{1,6}) of ([0-9]{1,6})\b *([^\n]*)\n", re.M)
 _memo_lock = threading.Lock()
-_memo: tuple | None = None  # (the bytes it was made from, the redacted text): a page polls once a second
+_memo: dict[bool, tuple] = {}  # by `whole`: (the bytes it was made from, the redacted text), since a page polls once a second
 _gone_memo: tuple | None = None  # (when it was asked, the answer)
 
 
@@ -60,15 +62,16 @@ def stamp():
         return None
 
 
-def _redacted(data: bytes) -> str:
-    """The whole of `data`, whole lines only, redacted."""
-    global _memo
+def _redacted(data: bytes, whole: bool = False) -> str:
+    """The whole of `data`, whole lines only, redacted; `whole` leaves addresses and serials in."""
     with _memo_lock:
-        if _memo is not None and _memo[0] == data:
-            return _memo[1]
-        text = redact.text(data.decode("utf-8", "replace"))
-        if _memo is None or not (data and _memo[0].startswith(data)):
-            _memo = (data, text)
+        kept = _memo.get(whole)
+        if kept is not None and kept[0] == data:
+            return kept[1]
+        log = data.decode("utf-8", "replace")
+        text = redact.secrets(log) if whole else redact.text(log)
+        if kept is None or not (data and kept[0].startswith(data)):
+            _memo[whole] = (data, text)
         return text
 
 
@@ -108,17 +111,6 @@ def _progress(data: bytes, done: bool, exit_code: int | None) -> tuple[float | N
     return round(min(max((k - 1) / n, 0.0), 1.0), 3), step
 
 
-def _char_end(data: bytes, start: int, end: int) -> int:
-    """`end`, moved back to the first byte of a UTF-8 character it would cut (at most 3 bytes back), so each piece of
-    the whole log decodes on its own. A piece is never left empty: one that would be stays cut where it was."""
-    if end >= len(data):
-        return len(data)
-    back = end
-    while back > start and end - back < 3 and (data[back] & 0xC0) == 0x80:     # 10xxxxxx: inside a character
-        back -= 1
-    return back if back > start else end
-
-
 def view(start: int, *, with_text: bool = True, whole: bool = False) -> dict:
     empty = {"seen": False, "name": None, "run": None, "running": False, "exit": None, "lost": False, "text": "", "next": 0,
              "version": __version__, "redacted": not whole, "progress": None,
@@ -154,13 +146,9 @@ def view(start: int, *, with_text: bool = True, whole: bool = False) -> dict:
     out["progress"], out["step"] = _progress(data, done, exit_code)
     if not with_text:
         return out
-    if whole:
-        start = max(0, min(start, len(data)))
-        chunk = data[start:_char_end(data, start, start + MAX_LOG)]
-        return {**out, "text": chunk.decode("utf-8", "replace"), "next": start + len(chunk)}
     # an unfinished last line stays back until it has its end; a job that has ended has no more coming
     complete = data if done or lost else data[:data.rfind(b"\n") + 1]
-    text = _redacted(complete)
+    text = _redacted(complete, whole)
     start = max(0, min(start, len(text)))
     chunk = text[start:start + MAX_LOG]
     return {**out, "text": chunk, "next": start + len(chunk)}
