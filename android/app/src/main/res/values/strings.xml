@@ -4840,6 +4840,9 @@
     <string name="storage_reason_overflow_none">no place takes %1$s automatically</string>
     <!-- 1=location 2=why -->
     <string name="storage_reason_frame">%1$s (%2$s, since no location was given)</string>
+    <string name="storage_error_inventory_identity">The Hub could not verify the inventory or the affected spools.</string>
+    <string name="storage_error_inventory_mismatch">The inventory or a spool no longer matches the recorded rename.</string>
+    <string name="storage_fix_review_inventory">Ask an administrator to compare the original inventory and spool records with the current locations before saving. Keep the unfinished rename for review.</string>
     <string name="storage_error_rename_unfinished">A rename of storage locations is not finished.</string>
     <string name="storage_fix_rename_unfinished">Save the storage locations again; the Hub finishes the rename first.</string>
     <!-- 1=reason -->
@@ -7776,8 +7779,8 @@
     <!-- 1=check -->
     <string name="ent_db_check_role_failed">Enterprise database role check failed (%1$s)</string>
     <string name="ent_db_check_role_failed_fix">Re-apply database roles and permissions: sudo spoolwarden modules apply</string>
-    <string name="ent_db_check_break_glass">Enterprise break-glass override is active (login enforcement paused)</string>
-    <string name="ent_db_check_break_glass_fix">Clear break-glass once access is restored: sudo spoolwarden enterprise break-glass clear</string>
+    <string name="ent_db_check_break_glass">The legacy break-glass file is ignored. Sign-in is unchanged.</string>
+    <string name="ent_db_check_break_glass_fix">Remove the ignored file: sudo spoolwarden enterprise break-glass clear</string>
     <!-- 1=step -->
     <string name="ent_db_check_restore_incomplete">An Enterprise database restore did not finish (step: %1$s)</string>
     <string name="ent_db_check_restore_incomplete_fix">Finish or abandon the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)</string>

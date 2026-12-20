@@ -10,8 +10,9 @@ step-up verification, a PostgreSQL-backed tamper-evident audit trail with SIEM f
 and optional mutual TLS on the Hub port) and an outbound firewall for the Hub service.
 
 Turn it on with `sudo spoolwarden features on enterprise` followed by `sudo spoolwarden features apply` (or
-`--modules ...,enterprise` at install time). With the module off, sign-in, permissions, paired devices and the file-based
-event store behave exactly as in the base install, and PostgreSQL is never connected to or started. Demo mode refuses to
+`--modules ...,enterprise` at install time). In `HOME` with Enterprise off, sign-in, permissions, paired devices and
+the file-based event store behave as in the base install. The Hub neither starts nor connects to PostgreSQL.
+In `LEGACY_SPLIT`, the Hub may still contact PostgreSQL even with Enterprise off. Demo mode refuses to
 start while the Enterprise module is on.
 
 ---
@@ -20,6 +21,84 @@ start while the Enterprise module is on.
 
 When Enterprise is on, its accounts, credentials, sessions, seals, federation state, policy history, roles, configuration
 secrets and audit trail live in PostgreSQL (a dedicated local cluster by default, or an organisation-hosted server).
+
+### Which database holds the current data?
+
+**Current Enterprise installations use split storage.** Enabling Enterprise adds PostgreSQL for the domains below. Inventory
+and other Hub data still use SQLite and files. Back up the whole Hub and keep the keys separately. A PostgreSQL
+dump alone cannot recover the whole installation.
+
+Run `sudo spoolwarden status` on the Hub. The database mode row in Checks shows the mode and, when
+available, the record generation. It appears even with Enterprise turned off. Recording the current
+layout leaves your data in place. Moving it requires a separate migration.
+
+| Mode in Checks | What the Hub allows |
+|---|---|
+| `HOME` | Read and write local files and SQLite databases. Windows Hubs stay in this mode. |
+| `LEGACY_SPLIT` | Use local stores alongside PostgreSQL for Enterprise features. Keep both parts of the backup even if you turn Enterprise off. |
+| `MIGRATING` | Only the migration may open protected stores. Wait for maintenance to finish before retrying ordinary requests. |
+| `ENTERPRISE_PG` | Use the verified PostgreSQL destination. Services without a PostgreSQL store return HTTP 503. The old local stores stay closed even if a feature is disabled. |
+| `RECOVERY_REQUIRED` | Check the installation with `sudo spoolwarden datastore verify`. Protected reads and writes are blocked until recovery. |
+
+### How do I check database readiness?
+
+On the Hub, read the reason and suggested fix in Checks. On a remote station, use the authenticated
+`/api/health` endpoint. Its `datastore` object includes `mode`, `state` and, when available, `generation`.
+For `maintenance` or `refused`, the Hub returns HTTP 503 with `reason`, `message` and `action`.
+If the Hub cannot read its sign-in policy, it can return 503 before the health check runs.
+
+Public `GET /api/ready` returns HTTP 200 with `ready` and `mode` or HTTP 503 with `reason` and `action` added. In `ENTERPRISE_PG` it verifies the database binding.
+
+The web service always answers `/health` with HTTP 200 and the body `ok`. This confirms the web service
+is running. For storage readiness, read `X-Spoolwarden-Datastore-Mode` and
+`X-Spoolwarden-Datastore-State` (`ok`, `maintenance` or `refused`). When a reason is available,
+`X-Spoolwarden-Datastore-Reason` gives the code below.
+
+| Reason | Meaning |
+|---|---|
+| `record_missing` | The Hub cannot find its database mode record. |
+| `record_unreadable` | The Hub cannot read or validate its database mode record. |
+| `identity_mismatch` | The database does not match this Hub's recorded identity or generation. |
+| `stale_dataset` | The database is an older copy than the one the Hub last used. |
+| `sealed_source` | This store has moved to PostgreSQL and its old copy is sealed. |
+| `cutover_row` | PostgreSQL records a completed switch that the Hub's mode record does not reflect. |
+| `cutover_unreadable` | The Hub could not check whether PostgreSQL contains a cutover row. |
+| `migrating` | The Hub is in maintenance while data moves. |
+| `recovery_required` | The owner must check the database mode before work can resume. |
+| `migration_interrupted` | A migration stopped after changing data beyond the point of safe rollback. |
+
+See the [datastore mode contract](architecture/datastore-mode.md#availability-and-errors) for the action
+associated with each code.
+
+**Check the installation first.** On the Hub, `sudo spoolwarden datastore verify` reads the record without
+changing it. Except in `MIGRATING` and `ENTERPRISE_PG`, it also checks the current installation and reports
+the mode those checks indicate. During a demo, `datastore check-start` exits successfully without checking
+or writing the host record.
+
+- If the record is missing, resolve any settings or permissions error first, then restart the Hub or run
+  `sudo spoolwarden modules apply`.
+- For `migration_interrupted`, stop and follow the migration recovery instructions. Revalidation cannot
+  clear an interrupted migration.
+- If the installation reports `sealed_source`, use `verify` to list the seals. Revalidation refuses while
+  any seal remains. If an individual store reports `sealed_source`, use its verified PostgreSQL destination.
+- Run `sudo spoolwarden datastore revalidate` only when `verify` recommends it after the cause is fixed.
+  It can write only `HOME` or `LEGACY_SPLIT`. With Enterprise installed, the database must answer and
+  confirm that there is no cutover row. An unreachable database cannot clear recovery.
+
+Never edit `/etc/spoolwarden-authority/datastore-mode.xml` or remove a `.moved-to-postgresql` marker to
+force a different mode.
+
+**If settings are lost**, a split installation with `database.xml` still uses the database sign-in policy.
+If the policy cannot be read, protected requests fail with 503. This also affects a Hub where Enterprise was
+tried and later disabled. A readable setting that explicitly turns Enterprise off keeps its existing behaviour
+in `LEGACY_SPLIT`. After migration, emergency access is limited to the local root CLI or console on the Hub.
+Neither emergency login nor network recovery grants unauthenticated remote access in `ENTERPRISE_PG`.
+
+**Before restoring after migration**, check the database destination, especially when restoring host files.
+The Hub will refuse an archive from before migration or one without a mode, and it must be able to read the
+destination before swapping files. Use the supported reverse export when returning to the old layout. A manual
+snapshot made since the Hub last advanced its hourly database counter (epoch) can escape stale-copy detection. If Checks
+reports `epoch not recorded`, verify the affected backups before relying on them.
 
 ### Database schemas by domain
 
@@ -63,7 +142,7 @@ roles are `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHER
 
 ### Files that stay outside the database
 
-PostgreSQL does not hold host keys, TLS private keys, root break-glass switches or the base install's own files:
+PostgreSQL does not hold host keys, TLS private keys, legacy override files or the base install's own files:
 
 - **Keys:** `/etc/filament-kit/enterprise/master.key` (or its encrypted systemd credential) and `/etc/filament-kit/root-mfa/mfa.key` (root `0600`).
 - **Root switches and config:** `key_mode`, `setup_code_fallback`, `break-glass.xml`, `database.xml`, `restore-pending.xml`, and remote credentials under `/etc/filament-kit/enterprise/db/` (root `0700`, files `0600`).
@@ -123,7 +202,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 - Configure trusted proxies only for reverse proxies actually in front of the Hub, and **include `127.0.0.1/32` (and `::1/128`) if a reverse proxy runs on the Hub host itself** (see "Network").
 - Prefer SAML or OIDC with IdP-enforced MFA over LDAP. Leave `verify_tls` on for LDAP (plain `ldap://` outside loopback and AES-CBC SAML assertions are always refused). Leave `allow_private_ip` off unless the endpoint is genuinely on your private network.
 - Enable SIEM forwarding and retain `siem.anchor` events in your SIEM. Without forwarding, the audit trail has no tamper evidence.
-- After `disable-login` or `emergency-unlock`, clear break-glass and restore multi-user login as soon as possible.
+- Use the root terminal to recover access. Emergency recovery leaves sign-in enforcement unchanged.
 
 ---
 
@@ -184,7 +263,7 @@ administrator-class roles. Change it on the Hub page (Enterprise > Overview & To
 - **`admins_local_only = false` (default):**
   - Neither group mapping nor SCIM can assign an administrator-class role; an existing Hub administrator must grant it explicitly through the root helper.
   - Federated sessions are minted by the Hub service with `aal = 1` and `phishing_resistant = false`, and are **never sealed**.
-  - A federated administrator can act at administrator level on kit-API routes and `v_admin` views, but cannot perform root-sealed Hub-page operations without the setup code (and only while `setup_code_fallback_effective` is on) or the root command line.
+  - A federated administrator can act at administrator level on kit-API routes and `v_admin` views, but cannot perform root-sealed Hub-page operations. Use the root terminal for recovery.
 - **`admins_local_only = true` (hardened option):**
   - Database trigger `admins_local_only_guard` and `auth.session_mint` refuse administrator-class roles and sign-ins for any non-local account. `ctx.public_policy().active_admin_exists` counts local administrators only.
   - Policy validation refuses enabling it while any active non-local account holds an administrator-class role (demote them first) or when no active local administrator exists or `local_accounts` is off. While `admins_local_only` and `multiuser_login` are both on, `local_accounts` cannot be switched off, and the root helper refuses any user or role edit that would place an administrator-class role on a non-local account.
@@ -196,9 +275,7 @@ require a **sealed** browser session (`auth.session_seal` + `auth.seal_credentia
 
 - Only the root helper (`sw_helper_w`) creates seals, atomically during local session minting or step-up, and **only for `kind = 'browser'` sessions at `aal >= 2`** (`SEAL_MIN_AAL = 2`). Client sessions (Android, desktop sync, API clients) and federated sessions are never sealed.
 - A seal stays valid only while its session is live, within its idle and absolute timers, and while every credential recorded in `auth.seal_credential` remains `active`. Changing the password (the old password becomes `previous`), removing a factor or ending the session immediately voids the seal.
-- **Sites with MFA switched off:** local password-only sign-ins succeed and receive an `aal = 1` session, which is **never sealed**. Those administrators can use all kit-API routes and views, but **cannot** execute root-sealed operations from the Hub page. To run root-level operations with MFA off, use either:
-  - the setup code (when no active administrator exists yet, or after `sudo spoolwarden enterprise setup-code-fallback on`; every use is audited as `auth.setup_code_used`), or
-  - the root command line (`sudo spoolwarden ...`).
+- **Sites with MFA switched off:** local password-only sign-ins succeed and receive an `aal = 1` session, which is **never sealed**. Those administrators can use all kit-API routes and views, but **cannot** execute root-sealed operations from the Hub page. Use the root command line for administration. The setup code is available for initial setup only when policy permits and no active administrator exists.
   To obtain sealed browser sessions, issue an enrolment code (`sudo spoolwarden enterprise mfa-enrol-code <user>`) and enrol a second factor.
 
 ### What a compromised Hub service can and cannot do
@@ -255,7 +332,8 @@ hostssl  spoolwarden_hub  hub_service_r,hub_service_w,hub_web_r,hub_helper_r,hub
 ### TLS, credentials and start-up refusals
 
 - `hostaddr` is pinned so Hub processes never rely on runtime DNS while libpq still validates the server certificate hostname against `host`.
-- Always enforced on TCP connections: `sslmode=verify-full`, explicit `sslrootcert` (private CA PEM), `ssl_min_protocol_version=TLSv1.2` (`TLSv1.3` recommended), `gssencmode=disable`, `target_session_attrs=read-write`, `connect_timeout=5`, and either client certificates (`cert`) or `require_auth=scram-sha-256 channel_binding=require`.
+- Always enforced on TCP connections: `sslmode=verify-full`, explicit `sslrootcert` (private CA PEM), `ssl_min_protocol_version=TLSv1.2` (`TLSv1.3` recommended), `gssencmode=disable`, `connect_timeout=5`, and either client certificates (`cert`) or `require_auth=scram-sha-256 channel_binding=require`.
+- Remote connections require a primary server. The read-only roles `service_r`, `web_r`, `helper_r` and `backup` use `target_session_attrs=primary` so their sessions can remain read-only. The writer roles `service_w`, `helper_w` and `owner` use `target_session_attrs=read-write`.
 - Per-role credentials live in `/etc/filament-kit/enterprise/db/` (`root` `0700`, files `0600`) as `<process>.crt`/`.key` or `<process>.pass`. `apply` writes `41-enterprise-db-remote.conf` using systemd `LoadCredential=` so `filament-kit.service` receives only `service_r`/`service_w` and `filament-kit-web.service` receives only `web_r`. Root reads `helper_*`, `owner` and `backup` directly.
 - **The Hub refuses to open the store** (and reports the exact reason in the Checks row) if:
   - TCP is configured without `sslmode=verify-full`, or `sslrootcert` is missing or set to `system`;
@@ -289,7 +367,7 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 | Schema too old (`fail`) | Database schema is behind what this Hub requires | `sudo spoolwarden enterprise db migrate` |
 | Schema too new (`fail`) | Database schema `compatible_from` is newer than this Hub supports | Update the Hub (or restore pre-migrate dump) |
 | Role check failed (`fail`) | Start-up self-check failed a role, ownership, encoding or TLS rule | `sudo spoolwarden modules apply` |
-| Break-glass active (`warn`) | `/etc/filament-kit/enterprise/break-glass.xml` is pausing login enforcement | `sudo spoolwarden enterprise break-glass clear` |
+| Ignored recovery files (warn) | Legacy files cannot disable sign-in or network policy | See the break-glass runbook below |
 | Restore incomplete (`fail`) | A restore stopped mid-way; store stays closed | `sudo spoolwarden enterprise db restore --resume` (or `--abandon`) |
 | Audit spool backlog (`warn`) | Spooled events are waiting to drain into PostgreSQL | `sudo spoolwarden enterprise db maintain` |
 | Restore drill passed / failed (`ok` / `warn` / `fail`) | Latest monthly drill result; two failures in a row escalate | `sudo spoolwarden enterprise db drill` |
@@ -385,8 +463,8 @@ Once an active administrator exists, the setup code is no longer an administrato
 remains a required confirmation for removing the backup password, opening a backup, and backup/restore jobs. Trusted
 computers do not stand in for an enterprise sign-in under multi-user login.
 
-To temporarily allow the setup code as a login fallback, run `sudo spoolwarden enterprise setup-code-fallback on` on the
-Hub (`off` to end it). The policy UI can only switch fallback off; the root-only switch file controls enabling it. Every
+The setup code can bootstrap the first administrator when policy allows. A legacy fallback file cannot
+restore that access after an administrator exists. Every
 use of the setup code under multi-user login records `auth.setup_code_used` and raises the default Hub alert. On each
 unlocked request (whether via explicit `X-Setup-Code` or a trusted-computer token), the helper issues a 60-second
 per-request `auth.code_grant` held strictly in that single request's memory and dropped on response.
@@ -514,18 +592,23 @@ If PostgreSQL is stopped or unreachable, Enterprise **fails closed**:
 - `ctx.public_policy()` fails closed (login assumed required, administrator assumed to exist, legacy device tokens refused).
 - Base Hub functions that need no Enterprise user (inventory sync, printer bridges, TLS listener, `/api/hub`) keep running, and the Hub page shows a read-only status banner and the `enterprise_db` Checks row.
 
-### Using `/etc/filament-kit/enterprise/break-glass.xml`
+### Recover access at the root terminal
 
-Run `sudo spoolwarden enterprise emergency-unlock` (or `disable-login`) on the Hub. This writes
-`/etc/filament-kit/enterprise/break-glass.xml` (`root:filament-kit` `0640`, `login="off"`), which overlays
-`multiuser_login = false` and `rbac = false` even while PostgreSQL is down. The Hub then falls back to the base install's
-setup code for non-Enterprise administration until you run `sudo spoolwarden enterprise break-glass clear` once the
-database is back.
+Use SSH or the Hub keyboard. The setup page has no emergency exception, even over loopback.
 
-- **Works without the database:** `emergency-unlock`, `disable-login`, `break-glass clear`, `setup-code [--new] [--revoke-trusted]`, `enterprise setup-code-fallback on|off`, `enterprise key-mode`, `enterprise key-export`, and `enterprise db status|start|restore|upgrade`.
-- **Refused while the database is unreachable:** `reset-password`, `reset-mfa`, `create-admin`, `mfa-enrol-code`, `rotate-master-key`, `key-import`, and `enable-local-accounts`.
-- **Per-host scope:** `break-glass.xml` lives on the local filesystem. If you later run multiple Hub instances against one database, break-glass must be enabled and cleared on each Hub host individually.
-- **Network controls stay on:** every policy save also writes `/etc/filament-kit/enterprise/network-lkg.xml` (`root:filament-kit` `0640`, never in a backup) with `mtls_enabled`, the admin allow-list and the trusted proxies. While PostgreSQL is unreachable the Hub uses that last known network policy, not the built-in defaults; with no such file and `mtls_ca.pem` present, client certificates are required. To drop them for the outage, run `sudo spoolwarden enterprise break-glass --network-open` (root only, audited); `break-glass clear` ends it.
+1. If PostgreSQL is down, check `sudo spoolwarden enterprise db status` and restore service first.
+2. Run `sudo spoolwarden enterprise reset-password <username>` for a local account. If there is no administrator,
+   run `sudo spoolwarden enterprise create-admin <username>` instead.
+3. To revoke all sessions and clear lockouts, run `sudo spoolwarden enterprise emergency-unlock`. This requires
+   the database and leaves the sign-in policy unchanged. For a specific problem, use `enable-local-accounts`,
+   `reset-mfa`, `clear-allowlist` or `revoke-all-sessions` under `sudo spoolwarden enterprise`.
+
+Checks reports ignored legacy files. On each affected host, use `sudo spoolwarden enterprise break-glass clear`
+to remove `break-glass.xml` and `sudo spoolwarden enterprise setup-code-fallback off` to turn off the old
+fallback. Both commands work without PostgreSQL. During an outage the Hub keeps the last known network
+policy in `network-lkg.xml`. Without that file, the presence of `mtls_ca.pem` requires client certificates.
+
+- **Works without the database:** `break-glass clear`, `setup-code [--new] [--revoke-trusted]`, `enterprise setup-code-fallback off`, `enterprise key-mode`, `enterprise key-export`, and `enterprise db status|start|restore|upgrade`.
 
 ### Audit spools during outages
 
@@ -590,12 +673,12 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 | `enterprise mfa-enrol-code <user>` | Issues a single-use 15-minute enrolment code |
 | `enterprise passkey list <user>` | Lists active passkeys for a local user |
 | `enterprise passkey remove <user> <id>` | Revokes a local user's passkey, clears seals/sessions, and emits `auth.factor_revoked` |
-| `enterprise disable-login` | Writes `break-glass.xml` (`login="off"`) to pause multi-user login |
-| `enterprise emergency-unlock` | Writes `break-glass.xml`, and if DB is reachable revokes all sessions/seals and clears lockouts |
-| `enterprise break-glass clear` | Removes `break-glass.xml` to resume normal login enforcement |
-| `enterprise break-glass --network-open` | Writes `break-glass.xml` (`login="off"`, `network="open"`): while the database is unreachable, no client certificates, admin allow-list or trusted proxies |
+| `enterprise disable-login` | Refused. Use `reset-password` or `create-admin` at the root terminal |
+| `enterprise emergency-unlock` | Revokes sessions and seals and clears lockouts without changing sign-in |
+| `enterprise break-glass clear` | Removes the ignored `break-glass.xml` file |
+| `enterprise break-glass --network-open` | Refused. Network policy stays in force |
 | `enterprise enable-local-accounts` | Turns local sign-in back on |
-| `enterprise setup-code-fallback on\|off` | Allows or stops the setup code from standing in for an admin login |
+| `enterprise setup-code-fallback on\|off` | `off` disables the legacy fallback file. `on` is refused |
 | `enterprise revoke-all-sessions` | Ends every session and every root seal |
 | `enterprise rotate-master-key` | Generates a new master key and re-encrypts `policy.config_secret` and `ops.acme_account` in one transaction |
 | `enterprise key-mode [auto\|credential\|file]` | Shows or changes where the master key is stored |
@@ -607,7 +690,7 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 ## Uninstall behaviour
 
 - **Default (`uninstall.sh`):** stops and disables `postgresql@<major>-spoolwarden`, keeping the cluster, its data directory and its configuration intact.
-- **`--purge`:** runs `pg_dropcluster --stop <major> spoolwarden` only if `.fk-installed` is present, removes only PostgreSQL packages installed by Spoolwarden, removes `/etc/tmpfiles.d/spoolwarden-db.conf`, the `spoolwarden-db` group, all `filament-kit*.service.d` drop-ins and `/etc/credstore.encrypted/spoolwarden-enterprise-master-key`.
+- **`--purge`:** runs `pg_dropcluster --stop <major> spoolwarden` only if `.fk-installed` is present, then removes its own `.fk-installed` and `conf.d/50-spoolwarden.conf` and the folders that are then empty (other files stay and are listed), removes only PostgreSQL packages installed by Spoolwarden, removes `/etc/tmpfiles.d/spoolwarden-db.conf`, the `spoolwarden-db` group, all `filament-kit*.service.d` drop-ins and `/etc/credstore.encrypted/spoolwarden-enterprise-master-key`. Before the drop it reads the cluster's data folder from its settings, and after it checks that the data is gone. If it is not, the two files and the PostgreSQL packages stay, the output names the folder, the closing message names the cluster, and the command ends with status 1. Data behind a link (the data folder, a folder above it, `pg_wal` or a tablespace) is not deleted: the cluster stays and the output names the real place. The same holds when the data folder is, contains or lies inside the data folder of another cluster, or when the other clusters cannot be read: nothing is dropped, and the output names both clusters and the folder. The first purge deletes only when the folder is proven to be this cluster's: `PG_VERSION` holds the version of the settings, and `global/pg_control` can be read. It then notes in `.fk-installed` what tells that folder from others (file system, disk, the folder's number and time of birth, the cluster's own identifier). A later purge deletes only in that folder: if another disk, a copy, a restored snapshot or a new folder is in its place, or if the note says too little (file systems without an identifier or a time of birth, such as NFS), it deletes nothing there, keeps the note and says what to check by hand. If `global/pg_control` is gone by then, only PostgreSQL's own files and folders are deleted; anything else stays and is named. Data counts as deleted, and "including all data" is said, only after a purge deleted it itself and noted that. A data folder or disk that is not there, or is empty, is "not found": the purge stops with status 1, keeps the note and the settings, and names the folder and the disk it looks for. Nothing is deleted while another disk is mounted inside the data folder, or when `.fk-installed` is empty, is a link or is reached through one. If a disk is mounted at the data folder itself, the empty mount stays after the drop, and the output says so. Two things cannot be noticed: a block copy on a disk that reports no number of its own, and a disk that is mounted over the folder while the purge runs. If the packages could not be removed, they are named, with status 1. `.fk-installed` goes last, so after a failure or an interruption run `sudo ./uninstall.sh --purge` from the unpacked release file again when the cause is gone.
 - **Remote database:** never modified by uninstall; `uninstall.sh` prints the DBA drop script instead.
 
 ## Data handling

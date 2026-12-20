@@ -1868,6 +1868,10 @@ order list through the Hub: phones, Slicer Sync and the Weigh Station are refuse
 
 - Run `sudo spoolwarden status` on the Ubuntu computer. No line should start with `FAIL`; a failing line
   shows a `fix:` line.
+- **Database mode record missing** (`record_missing`). Run `sudo spoolwarden datastore verify` on the Hub.
+  Fix any reported settings or permissions problem, then restart the Hub or run `sudo spoolwarden modules apply`.
+  Run `sudo spoolwarden status` again. If the database mode still fails, follow the
+  [database recovery instructions](enterprise.md#how-do-i-check-database-readiness). Never create the record by hand.
 - Slicer presets don't appear in Bambu Studio: close Bambu Studio (Slicer Sync waits while it is open), then wait up to
   10 minutes. On the PC, run `spoolwarden-sync status` to see the Hub, the Bambu Studio folder in use and
   the last run. If it shows `Waiting: for Bambu Studio to close`, that is why. Also check you are looking at the right
