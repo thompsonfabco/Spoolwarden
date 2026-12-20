@@ -107,7 +107,7 @@ let setLangSeen = null;
 let setLangRefused = false;      // the browser did not keep the cookie of the last choice, so the Hub never gets it
 let setLangAsked = null;      // the stored choice the last question to the Hub was made with: another choice (a second tab) asks again
 let setLangAsking = null;      // the newest question that still waits for its answer; an older answer counts for nothing
-let setLangRenote = () => {};      // draws the message of the present Appearance group again, after every answer of the Hub
+let setLangRenote = () => {};      // brings the picker and the message of the present Appearance group up to date, after every answer of the Hub
 const setLangStored = () => { try { return localStorage.getItem(SET_LANG_KEY) || ""; } catch { return ""; } };
 const setLangKeep = (code) => {
   try { if (code) localStorage.setItem(SET_LANG_KEY, code); else localStorage.removeItem(SET_LANG_KEY); } catch { /* storage refused */ }
@@ -262,7 +262,11 @@ function setLangChoice() {
   };
   paint(setLangSeen);
   setLangNote(res);
-  setLangRenote = () => setLangNote(res);
+  setLangRenote = () => {
+    const pick = holder.querySelector("select"), own = setLangStored();
+    if (pick) pick.value = [...pick.options].some((o) => o.value === own) ? own : "";
+    setLangNote(res);
+  };
   if (!setLangSeen || setLangStored() !== setLangAsked) later(setLangApply().then((d) => { if (d && holder.isConnected && !holder.contains(document.activeElement)) { paint(d); setLangNote(res); } },
     (e) => { if (holder.isConnected) langUnread(holder, e); }));
   return holder;
