@@ -151,6 +151,17 @@ internal fun AppPollingEffects(
     }
 }
 
+/**
+ * Reads the paired answer of the Hub ([reread]) whenever the phone reaches it, also again after a break, whatever screen is
+ * open: the demo notice follows that answer, and only Home and the Hub screen read it themselves.
+ */
+@Composable
+internal fun PairedAnswerEffect(api: Api?, online: Boolean, inPairing: Boolean, reread: () -> Unit) {
+    LaunchedEffect(api, online, inPairing) {
+        if (!inPairing && api != null && online) reread()
+    }
+}
+
 @Composable
 internal fun AppPairingSyncEffects(
     app: AppViewModel,

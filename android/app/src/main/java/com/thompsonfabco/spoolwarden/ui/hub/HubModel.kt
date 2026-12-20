@@ -193,12 +193,21 @@ class HubViewModel(
     private val _state = MutableStateFlow(HubUi())
     val state: StateFlow<HubUi> = _state.asStateFlow()
 
+    private var request = 0L // counts the reads started; only the answer to the newest one may change the state
+
+    /** Reads the Hub, unless a read is already on its way. */
     fun refresh() {
-        if (_state.value.loading) return
+        if (!_state.value.loading) reread()
+    }
+
+    /** Reads the Hub now; a read still on its way (from before a reconnect) no longer counts. */
+    fun reread() {
+        val mine = ++request
         _state.update { it.copy(loading = true) }
         viewModelScope.launch {
             try {
                 val answer = load()
+                if (mine != request) return@launch
                 _state.value = if (answer == null) {
                     HubUi(loaded = true, unavailable = true)
                 } else {
@@ -207,6 +216,7 @@ class HubViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (mine != request) return@launch
                 val failure = printersFailure(e)
                 _state.update { it.copy(loading = false, loaded = true, failed = true, message = failure.message) }
             }

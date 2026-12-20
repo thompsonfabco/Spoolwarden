@@ -144,6 +144,7 @@ internal fun SpoolwardenApp(
     val hubKey = "${config?.fingerprint.orEmpty()}:${System.identityHashCode(api)}"
     val hubVm: HubViewModel = viewModel(key = hubVmKey(hubKey), factory = viewModelFactory { initializer { HubViewModel(load = { currentApi().hub() }) } })
     val healthVm: HealthViewModel = viewModel(key = healthVmKey(hubKey), factory = viewModelFactory { initializer { HealthViewModel { days -> currentApi().health(days) } } })
+    PairedAnswerEffect(api, online, inPairing, hubVm::reread)
     val hubUi by hubVm.state.collectAsStateWithLifecycle()
     val healthUi by healthVm.state.collectAsStateWithLifecycle()
     val pairScope = rememberCoroutineScope()

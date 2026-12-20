@@ -2,6 +2,7 @@ package com.thompsonfabco.spoolwarden.alerts
 
 import com.thompsonfabco.spoolwarden.BuildConfig
 import com.thompsonfabco.spoolwarden.net.Api
+import java.util.concurrent.CopyOnWriteArrayList
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -11,8 +12,8 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 
 /** A Hub that answers from [handler] without a network: what was asked, and with which read timeout, is recorded. */
 internal class FakeHub(var handler: (Request) -> Pair<Int, String> = { 200 to "{}" }) {
-    val requests = mutableListOf<Request>()
-    val readTimeoutsMs = mutableListOf<Int>()
+    val requests: MutableList<Request> = CopyOnWriteArrayList() // calls come from several network threads at once
+    val readTimeoutsMs: MutableList<Int> = CopyOnWriteArrayList() // the read timeout of each call
 
     private val client = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()

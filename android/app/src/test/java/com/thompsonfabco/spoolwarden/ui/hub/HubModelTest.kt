@@ -14,6 +14,7 @@ import com.thompsonfabco.spoolwarden.net.HubDevice
 import com.thompsonfabco.spoolwarden.net.HubFeature
 import com.thompsonfabco.spoolwarden.net.HubNewest
 import com.thompsonfabco.spoolwarden.net.HubReaderFacts
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -328,6 +329,31 @@ class HubViewModelTest {
         vm.refresh()
         dispatcher.scheduler.runCurrent()
         assertEquals(1, calls)
+    }
+
+    @Test fun aRereadOvertakesTheReadBeforeItWhateverThatEndsWith() {
+        for (fails in listOf(false, true)) {
+            val before = CompletableDeferred<Unit>()
+            var calls = 0
+            val vm = HubViewModel({
+                if (++calls == 1) {
+                    before.await()
+                    if (fails) throw ApiError(503, "unavailable", "Earlier read failed")
+                    answer().copy(name = "Before")
+                } else answer()
+            })
+            vm.refresh()
+            dispatcher.scheduler.runCurrent()
+            vm.reread()
+            dispatcher.scheduler.runCurrent()
+            val newest = vm.state.value
+            assertEquals("Workshop Hub", newest.hub!!.name)
+            assertFalse(newest.loading)
+            before.complete(Unit)
+            dispatcher.scheduler.runCurrent()
+            assertEquals(newest, vm.state.value)
+            assertEquals(2, calls)
+        }
     }
 
     @Test fun homesLineFollowsTheAnswer() {
