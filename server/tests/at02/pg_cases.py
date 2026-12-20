@@ -1,14 +1,18 @@
 """Linux PostgreSQL acceptance cases. Run explicitly in a single worker with the PostgreSQL rig."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
+import subprocess
 from contextlib import closing
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
 
-from .pg_fixture import (authority, bind, isolated_pg_paths, load_rig, point_at, second_cluster,  # noqa: F401
+from .pg_fixture import (_product_cluster, authority, bind, isolated_pg_paths, load_rig, point_at, second_cluster,  # noqa: F401
                          tls_service_hub, unavailable_pg)
 from spoolwarden import datastore_mode as dm
 from spoolwarden.enterprise.store import conninfo, datastore_epoch, datastore_identity
@@ -93,6 +97,12 @@ def test_wrong_database_before_write(copies, case, reason, tmp_path, monkeypatch
             # The rig lacks the restore table that pool.run_self_check reads before checking
             # identity. Verify each role here and exercise live readiness on the full schema below.
             cfg = conninfo.load_config()
+            # the rig applies the contract file, written before the inventory roles: give them the product's reads
+            rig._psql_query(psql, target["port"], "spoolwarden",
+                            "GRANT USAGE ON SCHEMA sw_meta TO sw_inventory_r, sw_inventory_w; "
+                            "GRANT SELECT ON sw_meta.datastore_singleton TO sw_inventory_r, sw_inventory_w; "
+                            "CREATE POLICY inventory_read ON sw_meta.datastore_singleton FOR SELECT "
+                            "TO sw_inventory_r, sw_inventory_w USING (singleton_id = 1)")
             roles = {role for pair in conninfo.PROCESS_ROLE_MAP.values() for role in pair if role}
             for role in sorted(roles):
                 params = conninfo.build_conninfo_params(cfg, role)
@@ -139,7 +149,6 @@ def test_at02_4f_stale_store_readiness(pg_db, pg_role_conn, tmp_path, monkeypatc
     with authority(tmp_path, monkeypatch):
         with pg_role_conn("postgres") as admin:
             system = admin.execute("SELECT system_identifier::text FROM pg_control_system()").fetchone()[0]
-            admin.execute(rig.SINGLETON_DDL_PATH.read_text(encoding="utf-8"))
             admin.execute("INSERT INTO sw_meta.datastore_singleton(cutover_id, generation, epoch) "
                           "VALUES ('cutover-rig-001', 1, 3)")
         bind({"database": pg_db, "system_identifier": system,
@@ -219,7 +228,6 @@ def test_at02_4c_product_dump(pg_db, pg_role_conn, tmp_path, monkeypatch):
     with authority(tmp_path, monkeypatch):
         with pg_role_conn("postgres") as admin:
             system = admin.execute("SELECT system_identifier::text FROM pg_control_system()").fetchone()[0]
-            admin.execute(rig.SINGLETON_DDL_PATH.read_text(encoding="utf-8"))
             admin.execute("INSERT INTO sw_meta.datastore_singleton(cutover_id, generation, epoch) "
                           "VALUES ('cutover-rig-001', 1, 1)")
         bound = bind({"database": pg_db, "system_identifier": system,
@@ -230,6 +238,151 @@ def test_at02_4c_product_dump(pg_db, pg_role_conn, tmp_path, monkeypatch):
         with pg_role_conn("sw_service_r") as reader:
             epoch = reader.execute("SELECT epoch FROM sw_meta.datastore_singleton").fetchone()[0]
         assert epoch == dm.read_mode().record.epoch == bound.epoch + 1
+
+
+_WRITERS = ("service_w", "helper_w", "owner", "inventory_w")     # every login that can write to the database
+
+
+def _add_witness(port, name):
+    import psycopg
+
+    with psycopg.connect(host="127.0.0.1", port=port, dbname="spoolwarden", user="sw_owner") as conn:
+        conn.execute("INSERT INTO identity.app_user (id, username, display_name, email, source, role_id, active) "
+                     "VALUES (%s, %s, %s, '', 'local', 'viewer', true)", (f"usr_{name:0<16}", name, name))
+
+
+def _observe(port):
+    """The identity row, the witnesses with their row versions, and the next transaction id: any write moves the last
+    one, a rolled-back write included (autovacuum is off on both clusters)."""
+    import psycopg
+
+    with psycopg.connect(host="127.0.0.1", port=port, dbname="spoolwarden", user="postgres") as conn:
+        return {
+            "system": conn.execute("SELECT system_identifier::text FROM pg_control_system()").fetchone()[0],
+            "row": conn.execute("SELECT cutover_id, generation, epoch, xmin::text FROM sw_meta.datastore_singleton").fetchall(),
+            "witnesses": conn.execute("SELECT username, xmin::text FROM identity.app_user WHERE username LIKE 'witness%' "
+                                      "ORDER BY 1").fetchall(),
+            "next_xid": conn.execute("SELECT pg_snapshot_xmax(pg_current_snapshot())::text").fetchone()[0],
+        }
+
+
+def _restore_by_hand(bins, archive, port):
+    """Load the whole archive, the identity row included, as an administrator with the plain tools would. Returns the
+    digest of the bytes given to pg_restore."""
+    import psycopg
+    from psycopg import sql
+
+    payload = archive.read_bytes()
+    toc = subprocess.run([str(bins["psql"].with_name("pg_restore")), "--list"], input=payload, capture_output=True, check=True)
+    tables = re.findall(r"^\d+; \d+ \d+ TABLE DATA (\S+) (\S+) ", toc.stdout.decode(), re.MULTILINE)
+    assert ("sw_meta", "datastore_singleton") in tables
+    with psycopg.connect(host="127.0.0.1", port=port, dbname="spoolwarden", user="postgres") as conn:
+        assert conn.execute("SELECT count(*) FROM sw_meta.datastore_singleton").fetchone() == (0,)
+        conn.execute("SET LOCAL session_replication_role = replica")
+        conn.execute(sql.SQL("TRUNCATE {} CASCADE").format(sql.SQL(", ").join(     # the rows the migrations seeded
+            sql.Identifier(*name) for name in tables if name != ("sw_meta", "datastore_singleton"))))
+    done = subprocess.run(
+        [str(bins["psql"].with_name("pg_restore")), "--data-only", "--exit-on-error", "--single-transaction",
+         "-h", "127.0.0.1", "-p", str(port), "-U", "postgres", "-d", "spoolwarden"],
+        input=payload, capture_output=True, env={**os.environ, "PGOPTIONS": "-c session_replication_role=replica"})
+    assert (done.returncode, done.stderr.decode()) == (0, "")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def test_at02_4c_one_archive(tmp_path, monkeypatch):
+    """One product archive from the dump to the refusal: written by the product, restored by hand into a copy with the
+    same system identifier and database name, and refused there to every writer."""
+    import psycopg
+    from spoolwarden.enterprise import store
+    from spoolwarden.enterprise.store import pool
+
+    def check_writers():
+        cfg = conninfo.load_config()
+        for key in _WRITERS:
+            with closing(pool._OnDemandConnector(cfg, key, pool.PoolSpec(pooled=False, max_size=1, timeout=2.0))) as login:
+                with login.connection() as conn:
+                    assert conn.execute("SELECT current_user::text").fetchone() == (f"sw_{key}",)
+                    conn.rollback()
+            yield key
+
+    rig = load_rig()
+    bins = rig._pg_bins()
+    stage, owner = tmp_path / "archive", uuid4().hex
+    rig._init_stage_marker(stage, owner)
+    try:
+        with authority(tmp_path, monkeypatch):
+            # 1. a source migrated by the product's runner, cloned while it is unbound, then bound at epoch E
+            _, _, source = _product_cluster(rig, bins, stage / "source")
+            with psycopg.connect(host="127.0.0.1", port=source, dbname="postgres", user="postgres", autocommit=True) as conn:
+                conn.execute("ALTER SYSTEM SET autovacuum = off")
+                conn.execute("SELECT pg_reload_conf()")
+            target = rig._clone_same_sysid(bins, source, stage / "target" / "pgdata", stage / "target" / "sock")
+            epoch = 5
+            with psycopg.connect(host="127.0.0.1", port=source, dbname="spoolwarden", user="sw_owner") as conn:
+                conn.execute("INSERT INTO sw_meta.datastore_singleton(cutover_id, generation, epoch) "
+                             "VALUES ('cutover-archive-1', 1, %s)", (epoch,))
+            point_at(tmp_path, source)
+            first = bind({"database": "spoolwarden", "system_identifier": _observe(source)["system"],
+                          "cutover_id": "cutover-archive-1", "generation": 1}, epoch)
+            _add_witness(source, "witness_a")
+
+            # 2. one product dump; witness B is committed while it runs, after its snapshot
+            archive = tmp_path / "product.dump"
+            metadata = pg_dump_restore._query_dump_metadata
+
+            def after_the_snapshot(*args):
+                found = metadata(*args)
+                _add_witness(source, "witness_b")
+                return found
+
+            with monkeypatch.context() as patch:
+                patch.setattr(pg_dump_restore, "_query_dump_metadata", after_the_snapshot)
+                pg_dump_restore.dump_to_file(archive)
+            receipt = pg_dump_restore.read_dump_manifest(pg_dump_restore.manifest_sidecar_path(archive))
+
+            # 3. row and record at E+1, every other field as before
+            record = dm.read_mode().record
+            assert record == replace(first, epoch=epoch + 1)
+            at_source = _observe(source)
+            assert [row[:3] for row in at_source["row"]] == [("cutover-archive-1", 1, epoch + 1)]
+            assert [name for name, _xmin in at_source["witnesses"]] == ["witness_a", "witness_b"]
+            assert list(check_writers()) == list(_WRITERS)      # the control: the source lets every writer in
+
+            # 4. the same bytes, loaded by hand into the empty target
+            assert _restore_by_hand(bins, archive, target) == receipt.sha256
+            at_target = _observe(target)
+            assert at_target["system"] == at_source["system"] == record.system_identifier
+            assert [row[:3] for row in at_target["row"]] == [("cutover-archive-1", 1, epoch)]
+            assert [name for name, _xmin in at_target["witnesses"]] == ["witness_a"]
+            with psycopg.connect(host="127.0.0.1", port=target, dbname="spoolwarden", user="postgres") as conn:
+                counts = {name: conn.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in receipt.row_counts}
+            assert counts == receipt.row_counts and counts["sw_meta.datastore_singleton"] == 1
+
+            # 5. every writer meets the older copy with the record at E+1
+            point_at(tmp_path, target)
+            record_bytes = dm.record_path().read_bytes()
+            store.reset_for_tests()
+            attempts = {key: lambda key=key: pool._OnDemandConnector(
+                conninfo.load_config(), key, pool.PoolSpec(pooled=False, max_size=1, timeout=2.0))._ensure_connected_locked()
+                for key in _WRITERS}
+            attempts.update({f"store:{name}": lambda name=name: pool.open_store(name) for name in ("service", "helper", "owner")})
+            attempts["epoch"] = lambda: datastore_epoch._raise_epoch(None)
+            for name, attempt in attempts.items():
+                with pytest.raises(dm.DatastoreRefused) as refused:
+                    attempt()
+                fields = dm.refusal_fields(refused.value)
+                assert (fields["mode"], fields["reason"], fields["action"]) == (
+                    dm.ENTERPRISE_PG, "stale_dataset", dm.ACTIONS["stale_dataset"]), name
+                assert _observe(target) == at_target, name
+            assert _observe(source) == at_source
+            assert dm.record_path().read_bytes() == record_bytes
+            dm.forget_cache()
+            assert dm.read_mode().record == record
+            print(json.dumps({"archive_sha256": receipt.sha256, "tables_counted": len(counts), "source": at_source,
+                              "target": at_target, "record_epoch": record.epoch, "refused": sorted(attempts)}))
+    finally:
+        store.reset_for_tests()
+        rig.teardown_stage(stage, owner=owner)
 
 
 def test_nv16(copies):
