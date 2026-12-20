@@ -64,6 +64,8 @@ SIZE_ORDER = ["ctl", "top", "rail", "tab", "row", "gap", "drawer", "hairline", "
               "slot-label", "port-field", "column-max", "preview-max", "list-pane"]
 # Groups that hold values for one platform only: type.android and elevation.android (version 2) are Android's, not CSS.
 PLATFORM_ONLY = ("android",)
+# Catalogue keys that only the web pages read: strings.xml leaves them out.
+WEB_ONLY_KEYS = ("nav_hyphenation",)
 MOTION_ORDER = ["t-fast", "t", "t-slow", "ease"]
 
 
@@ -491,6 +493,8 @@ def xml_lead(text):
 def generate_strings_xml(strings):
     lines = ['<?xml version="1.0" encoding="utf-8"?>', f"<!-- {STRINGS_HEADER} -->", "<resources>"]
     for key, value in strings.items():
+        if key in WEB_ONLY_KEYS:
+            continue
         order = placeholder_order(value)
         if order:
             lines.append("    <!-- " + " ".join(f"{i}={n}" for i, n in enumerate(order, 1)) + " -->")

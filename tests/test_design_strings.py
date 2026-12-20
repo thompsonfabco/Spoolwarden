@@ -22,6 +22,7 @@ STRINGS_XML = ROOT / "android" / "app" / "src" / "main" / "res" / "values" / "st
 ALLOWLIST = TESTS / "allowlists" / "strings"
 
 RESERVED = {"product": "app_name", "command": "command_name"}
+WEB_ONLY_KEYS = {"nav_hyphenation"}  # catalogue keys that strings.xml leaves out, because only the web pages read them
 PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 LETTER = re.compile(r"[A-Za-z]")
 PRINTF = re.compile(r"%(?:(\d+)\$([sd])|%)")
@@ -83,9 +84,10 @@ def placeholders(value):
 
 def catalogue_problems(raw, js, xml):
     """Differences between the source and the generated files (test 7, first half)."""
-    want = source_texts(raw)
+    texts = source_texts(raw)
     out = []
-    for label, got in (("strings.js", js_texts(js)), ("strings.xml", xml_texts(xml))):
+    for label, got, left_out in (("strings.js", js_texts(js), set()), ("strings.xml", xml_texts(xml), WEB_ONLY_KEYS)):
+        want = {key: text for key, text in texts.items() if key not in left_out}
         if list(got) != list(want) and set(got) == set(want):
             out.append(f"{label}: keys are in another order than en.json")
         for key in sorted(set(want) ^ set(got)):
@@ -194,6 +196,12 @@ def test_generated_strings_equal_the_catalogue():
     raw = json.loads(SOURCE.read_text(encoding="utf-8"))
     problems = catalogue_problems(raw, STRINGS_JS.read_text(encoding="utf-8"), STRINGS_XML.read_text(encoding="utf-8"))
     assert not problems, "\n".join(problems)
+
+
+def test_the_app_gets_no_key_that_only_the_web_pages_read():
+    _, js, xml = _generated()
+    assert WEB_ONLY_KEYS <= set(js_texts(js))
+    assert not WEB_ONLY_KEYS & set(xml_texts(xml))
 
 
 EXPECTED_PLURAL_FORMS = {
