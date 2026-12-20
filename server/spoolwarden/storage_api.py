@@ -31,12 +31,21 @@ JOB_ID = re.compile(r"[0-9a-f]{32}")           # the form of a job's id: 128 ran
 
 
 class StorageRefused(ValueError):
-    """The list was not saved. `status` is 400 (the list or change is wrong), 409 (a rename is running) or 502."""
+    """The list was not saved. `status` is 400 (the list or change is wrong), 409 (a rename is running) or 502.
+    `told` is the message for a person when it holds the inventory service's own sentence, which `str()` must not: the
+    rename job logs its failure."""
 
-    def __init__(self, message: str, errors: list[dict], status: int = 400, *, inventory_reason: str | None = None):
+    def __init__(self, message: str, errors: list[dict], status: int = 400, *, inventory_reason: str | None = None,
+                 told: str | None = None):
         super().__init__(message)
         self.errors, self.status = errors, status
         self.inventory_reason = inventory_reason
+        self.told = told              # the message with the service's sentence, None when there is none
+
+    @property
+    def shown(self) -> str:
+        """The text for a person."""
+        return self.told or str(self)
 
 
 # ---------------------------------------------------------------- the messages the server sends
@@ -78,6 +87,7 @@ MESSAGES = {
     "storage_fix_rename_unfinished": "Save the storage locations again; the Hub finishes the rename first.",
     "storage_error_resume_failed": "The unfinished rename of storage locations could not be finished ({reason}).",
     "storage_fix_resume_failed": "Check that the inventory is running, then save again. Nothing else was saved.",
+    "storage_fix_refused": "Save again when that is settled. Nothing else was saved.",
     "storage_error_busy": "Another change to the storage locations is still running. Try again when it is done.",
     "storage_nothing_saved": "Nothing was saved.",
     "storage_nothing_more_saved": "Nothing more was saved.",
@@ -475,9 +485,12 @@ def _finish_recorded(sm, step, before: Storage, made: Storage) -> dict:
         refused = datastore_mode.refusal_from(e)
         if refused is not None:
             raise refused from None
-        why = str(e) if e.status is not None else say("storage_error_spoolman_unreachable")
-        raise StorageRefused(f"Error: {say('storage_error_resume_failed', reason=why)}\n"
-                             f"Fix: {say('storage_fix_resume_failed')}", [], 502) from None
+        def text(why: str, fix: str = "storage_fix_resume_failed") -> str:
+            return f"Error: {say('storage_error_resume_failed', reason=why)}\nFix: {say(fix)}"
+
+        if e.status is None:
+            raise StorageRefused(text(say("storage_error_spoolman_unreachable")), [], 502) from None
+        raise StorageRefused(text(str(e)), [], 502, told=text(e.shown, "storage_fix_refused") if e.said else None) from None
     log.info("storage locations: unfinished rename finished; %s", done["text"])
     return done
 
@@ -663,6 +676,11 @@ def save(sm, body) -> dict:
                         error = UNFINISHED
                         if isinstance(e, SpoolmanError) or (isinstance(e, StorageRefused) and e.status == 502):
                             error = f"Error: The inventory service may be down.\nFix: {say('storage_fix_resume_failed')}"
+                            # the service said why: no guess that it is down
+                            if isinstance(e, SpoolmanError) and e.said:
+                                error = f"Error: {e.said}\nFix: {say('storage_fix_refused')}"
+                            elif isinstance(e, StorageRefused) and e.told:
+                                error = e.told
                         _job.update(state="failed", error=error)
                 finally:
                     _lock.release()

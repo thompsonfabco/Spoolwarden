@@ -6,6 +6,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.request
@@ -16,6 +17,12 @@ SAID_CHARS = 512        # the longest sentence of the service that may reach a c
 CHANGE_REFUSED = (400, 405, 409, 422, 503)      # statuses with which the service refuses a change (503: maintenance)
 
 MAINTENANCE_CODE = "inventory_maintenance"     # `code` of the built-in service's 503 that is raised before the request is looked at
+# the user and password of an address with a scheme: up to the last `@` of the word, because a password may hold `@`, `:` or
+# `/`. A second address in the same word starts anew.
+ADDRESS_USER = re.compile(r"""://(?:(?![,;|"'<>()]+[A-Za-z][\w+.-]*://)\S)*@""")
+# the same without a scheme: `user:password@host`. A plain `mailto:name@host` holds no password. Any other word of that form is
+# cut, also a name in quotes such as 'Box:2@home': nothing tells it from 'user:password@host'.
+WORD_USER = re.compile(r"""(?<!\S)(?!["'(<\[{]*(?i:mailto):[^\s:@/]+@[^\s:@/]+(?!\S))(["'(<\[{]*)\S*?:\S*@""")
 
 EXTRA_FIELDS: list[tuple[str, str, str]] = [      # (entity, key, type) of the extra fields the Hub keeps on its records
     ("spool", "nfc_id", "text"),
@@ -55,6 +62,11 @@ def _object(text: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def without_user(text: str) -> str:
+    """`text` with the user and password taken out of every address in it; the host and the rest stay."""
+    return WORD_USER.sub(r"\1", ADDRESS_USER.sub("://", text))
+
+
 def refusal_text(method: str, path: str, status: int | None) -> str:
     """The text of an HTTP refusal: the request and the status only. The service's own body never joins it, because the
     callers show this text to a phone, a page or the command line."""
@@ -68,6 +80,14 @@ def refusal_body(answer: urllib.error.HTTPError, limit: int | None = None) -> by
         return answer.read(limit)
     except (http.client.HTTPException, OSError):
         return b""
+
+
+def no_answer(cause: BaseException, *, unsure: bool = False) -> "InventoryError":
+    """The error for a service that did not answer because of `cause`. Its text never repeats the cause."""
+    error = InventoryError("spoolman_unreachable", status=None, unsure=unsure)
+    late = isinstance(cause, TimeoutError) or isinstance(getattr(cause, "reason", None), TimeoutError)
+    error.timed_out = late or getattr(cause, "timed_out", False) is True
+    return error
 
 
 def log_refusal(error: "InventoryError", size: int) -> None:
@@ -85,12 +105,13 @@ class InventoryError(Exception):
         self.unsure = unsure          # a write was sent and its result is not known: it may have been stored
         self.status = status          # the HTTP status of the refusal, None when the service did not answer
         self.body = body or {}        # the refusal's JSON object (e.g. `used_by` of a 409), empty when it had none
+        self.timed_out = False        # True when the client itself gave up waiting for the answer
         self.change = True            # the client sets False for a read: only a refused change has a sentence to show
 
     @property
     def said(self) -> str:
         """The service's own sentence for a refused change (`message`, or the one `detail` entry of a 422) when it is one
-        printable line of a fair length, else "". A 503 with a `code`
+        printable line of a fair length, else "". No user or password of an address in it is kept. A 503 with a `code`
         other than the maintenance one speaks of the database mode, which has its own path."""
         body = self.body if isinstance(self.body, dict) else {}
         if not self.change or self.status not in CHANGE_REFUSED or (
@@ -100,7 +121,7 @@ class InventoryError(Exception):
         if text is None and isinstance(detail, list) and len(detail) == 1 and isinstance(detail[0], dict):
             text = detail[0].get("msg")
         fair = isinstance(text, str) and len(text) <= SAID_CHARS and text.isprintable()
-        return text.strip() if fair else ""
+        return without_user(text.strip()) if fair else ""
 
     @property
     def shown(self) -> str:
@@ -140,8 +161,7 @@ class InventoryClient:
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             log.debug("spoolman %s %s -> error=%s (%.1fms)", method, path, type(e).__name__, (time.monotonic() - t0) * 1000)
             # urllib wraps a failed connect or send in URLError; anything else came after the whole request was sent
-            unsure = method != "GET" and not isinstance(e, urllib.error.URLError)
-            raise InventoryError("spoolman_unreachable", status=None, unsure=unsure) from e
+            raise no_answer(e, unsure=method != "GET" and not isinstance(e, urllib.error.URLError)) from e
         log.debug("spoolman %s %s -> %d (%.1fms)", method, path, status, (time.monotonic() - t0) * 1000)
         if not raw:
             return None

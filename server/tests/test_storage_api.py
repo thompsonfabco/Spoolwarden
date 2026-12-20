@@ -891,3 +891,18 @@ def test_the_list_says_that_a_rename_is_not_finished(hub, monkeypatch):
         assert "rename_unfinished" not in listed()
     assert post(hub, "settings/storage", current_body(hub)).json()["saved"] is True
     assert "rename_unfinished" not in listed()
+
+
+def test_an_unfinished_rename_shows_the_services_reason(hub, monkeypatch):
+    from spoolwarden.inventory_client import InventoryError
+
+    def refuse(path, body):
+        raise InventoryError("refused", status=503, body={"message": "Inventory maintenance is in progress"})
+    sm = FakeSm(spools("Rack 1", "Rack 2"))
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.configured_client", lambda *_, **__: sm)
+    sm.patch = refuse
+    body = current_body(hub, lambda rows: rows[1].update(name="PLA rack 1"))
+    r = post(hub, "settings/storage", body)                             # the rename is recorded, not finished
+    assert r.status_code == 502 and r.json()["error"] == "Inventory maintenance is in progress", r.text
+    r = post(hub, "settings/storage", body)
+    assert r.status_code == 502 and "Inventory maintenance is in progress" in r.json()["error"], r.text

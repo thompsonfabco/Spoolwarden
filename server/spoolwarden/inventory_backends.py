@@ -19,7 +19,7 @@ import subprocess
 from typing import Any, Callable
 
 from .core.registry import ContributionRegistry
-from .inventory_client import names_as_text, refusal_text
+from .inventory_client import names_as_text, no_answer, refusal_text
 from .release import REPO
 from .spoolman import Spoolman, SpoolmanError
 
@@ -180,16 +180,16 @@ class CompatibleClient(Spoolman):
             return names_as_text(self._transport(method, path, body))     # a number name reads as text, as the Hub's own client does
         except SpoolmanError as exc:
             if exc.status is None:
-                raise SpoolmanError("spoolman_unreachable", status=None, unsure=exc.unsure) from None
+                raise no_answer(exc, unsure=exc.unsure) from None
             # Its text is the transport's own and may repeat the upstream body.
             refused = SpoolmanError(refusal_text(method, path, exc.status), status=exc.status, body=exc.body,
                                     unsure=exc.unsure)
             refused.change = method != "GET"
             raise refused from None
-        except Exception:
+        except Exception as exc:
             # A transport exception may carry credentials; expose only the stable error. A write that raised may have been
             # stored: its result is not known.
-            raise SpoolmanError("spoolman_unreachable", status=None, unsure=method != "GET") from None
+            raise no_answer(exc, unsure=method != "GET") from None
 
 
 def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolman, hub_owned=True):

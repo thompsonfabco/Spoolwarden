@@ -4906,6 +4906,7 @@
     <!-- 1=reason -->
     <string name="storage_error_resume_failed">The unfinished rename of storage locations could not be finished (%1$s).</string>
     <string name="storage_fix_resume_failed">Check that the inventory is running, then save again. Nothing else was saved.</string>
+    <string name="storage_fix_refused">Save again when that is settled. Nothing else was saved.</string>
     <string name="storage_error_busy">Another change to the storage locations is still running. Try again when it is done.</string>
     <string name="storage_nothing_more_saved">Nothing more was saved.</string>
     <string name="storage_error_list_shape">Send the whole list as locations.</string>
@@ -5920,6 +5921,11 @@
     <string name="hub_unknown_export">unknown export set: %1$s</string>
     <string name="hub_csv_too_large">the CSV file is larger than the page takes</string>
     <string name="hub_csv_not_utf8">the CSV file must be UTF-8 text</string>
+    <string name="hub_inventory_unreachable">the inventory is not reachable</string>
+    <string name="hub_inventory_no_answer">the inventory gave no answer in time</string>
+    <string name="hub_inventory_change_refused">the inventory did not accept that change</string>
+    <string name="hub_inventory_change_failed">the inventory could not do that</string>
+    <string name="hub_inventory_read_failed">the inventory could not answer this request</string>
     <string name="hub_library_check_fields">check the highlighted fields</string>
     <string name="hub_library_missing_id">missing entry id</string>
     <string name="hub_library_no_such_entry">no such custom catalog entry</string>
@@ -6201,6 +6207,19 @@
     <string name="cli_import_nothing">Nothing to add.</string>
     <!-- 1=total 2=ok 3=bad -->
     <string name="cli_import_summary">Checked %1$s rows: %2$s can be added, %3$s has problems.</string>
+    <!-- 1=reason 2=rows -->
+    <string name="cli_import_stopped">%1$s. Added before the import stopped: %2$s.</string>
+    <!-- 1=n 2=ids -->
+    <string name="cli_import_stopped_row">row %1$s (spools %2$s)</string>
+    <!-- 1=n 2=made 3=count 4=ids -->
+    <string name="cli_import_stopped_part">row %1$s (%2$s of %3$d, spools %4$s)</string>
+    <string name="cli_import_stopped_fix">take the rows that were added out of the file, and lower the count of a row that was added in part. Then run the same command again.</string>
+    <!-- 1=reason -->
+    <string name="cli_import_no_spool">%1$s. No spool was added.</string>
+    <!-- 1=reason -->
+    <string name="cli_import_no_location">%1$s. No location was changed.</string>
+    <string name="cli_import_again">run the same command again when that is settled.</string>
+    <string name="cli_import_unsure">look at the newest spools first, because the last request may have added one.</string>
     <!-- 1=value -->
     <string name="cli_number_bad">%1$s is not a number.</string>
     <!-- 1=days -->

@@ -439,7 +439,7 @@ def error_text(e: BaseException) -> str | None:
     if isinstance(e, TagConflict):
         return f"{e} (force moves it; ask the user first)" if e.reason == "tag_on_other_spool" else str(e)
     if isinstance(e, AddFailed):
-        return f"{e} (spools already added: {e.partial.spool_ids})"
+        return f"{e.shown} (spools already added: {e.partial.spool_ids})"
     if isinstance(e, SpoolmanError):
         return "The inventory is not reachable" if e.status is None else e.shown
     if isinstance(e, ProfileError):

@@ -63,6 +63,13 @@ class AddFailed(Exception):
         super().__init__(message)
         self.partial = partial
 
+    @property
+    def shown(self) -> str:
+        """The text for a person: the message, and the sentence of the service's refusal that caused it when it has one.
+        `str()` has no such sentence, so a log line cannot hold it."""
+        said = getattr(self.__cause__, "said", "")
+        return f"{self}: {said}" if said else str(self)
+
 
 class ItemsInvalid(ValueError):
     """The items are refused. `field` is the body key ("items"); `problems` lists every refusal as

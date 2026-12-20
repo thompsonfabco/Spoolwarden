@@ -31,7 +31,7 @@ from .. import config, demo, inventory_migration, redact, safe_fs
 from ..backup import restore_flow
 from ..inventory import admin
 from . import inventory_state as state
-from .texts import say  # noqa: F401 - the page's own sentences, as the other tabs
+from .texts import say
 
 MAX_UPLOAD = inventory_migration.MAX_IMPORT_FILE_BYTES    # largest file the page takes
 UPLOAD_DIR = "inventory-upload"     # folder in the state folder where the upload waits for the helper (as restore-upload)
@@ -69,23 +69,28 @@ def routes(page) -> list[tuple]:
     from .spools_tab import inventory_refusal
 
     def run(fn, *a):
-        """Run a call to the inventory service; its refusals become the page's."""
+        """Run a call to the inventory service; its refusals become the page's. Only a refused change is called one."""
         try:
             return fn(*a)
         except SpoolmanError as e:
-            if e.status == 409:
+            if e.status == 409 and e.change:
                 used = e.body.get("used_by") if isinstance(e.body, dict) else None
                 used = used if isinstance(used, int) and not isinstance(used, bool) else None
                 raise Refused(409, "a record still uses it", code="in_use", used_by=used) from None
             if e.status == 404:
                 raise Refused(404, "no such record", code="not_found") from None
-            if e.status in REFUSED:
-                raise Refused(400, e.said or "the inventory did not accept that change", code="bad_field") from None
+            if e.status in REFUSED and e.change:
+                raise Refused(400, e.said or say("hub_inventory_change_refused"), code="bad_field") from None
             refused = inventory_refusal(e)      # a database mode refusal keeps its reason and action
             if refused is not None:
                 raise refused from None
-            raise Refused(502, "the inventory is not reachable" if e.status is None
-                          else e.said or "the inventory could not do that") from None
+            if e.timed_out or e.status == 504:
+                text = say("hub_inventory_no_answer")
+            elif e.status in (None, 502):
+                text = say("hub_inventory_unreachable")
+            else:
+                text = e.said or say("hub_inventory_change_failed" if e.change else "hub_inventory_read_failed")
+            raise Refused(502, text) from None
 
     def entity(request) -> str:
         e = request.path_params["entity"]

@@ -46,6 +46,17 @@ CLI_IMPORT_NOTHING = "Nothing to add."
 CLI_IMPORT_BAD_CSV = "this is not a CSV file that Spoolwarden can read."
 CLI_IMPORT_DONE_SPOOLS = "Added {n} spools: {ids}."
 CLI_IMPORT_DONE_LOCATIONS = "Added {add}, changed {change} locations."
+CLI_IMPORT_STOPPED = "{reason}. Added before the import stopped: {rows}."      # an import that stopped part-way
+CLI_IMPORT_STOPPED_ROW = "row {n} (spools {ids})"      # a row whose spools were all added
+CLI_IMPORT_STOPPED_PART = "row {n} ({made} of {count}, spools {ids})"      # a row with only some of them
+# so that no spool is added twice
+CLI_IMPORT_STOPPED_FIX = ("take the rows that were added out of the file, and lower the count of a row that was added in "
+                          "part. Then run the same command again.")
+CLI_IMPORT_NO_SPOOL = "{reason}. No spool was added."      # stopped before the first spool
+CLI_IMPORT_NO_LOCATION = "{reason}. No location was changed."      # the same for locations
+CLI_IMPORT_AGAIN = "run the same command again when that is settled."      # the fix when nothing was added
+# the fix when no answer came: the spool may exist
+CLI_IMPORT_UNSURE = "look at the newest spools first, because the last request may have added one."
 CLI_REPORT_DONE = "Hub report written: {file}"
 CLI_BACKUP_PW_UNSET = "Backup password is not set."
 CLI_BACKUP_PW_NEW = "New backup password, at least 10 characters: "
@@ -364,12 +375,54 @@ def _import_call(sm_factory, kind: str, csv_text: str, dry_run: bool) -> dict:
         return csv_io.import_locations(csv_text, dry_run=dry_run, sm=sm_factory())
 
 
+def _import_failed(kind: str, csv_text: str, e: Exception) -> int:
+    """Why the inventory or the database mode stopped an import, what was already made, and what to do next."""
+    from . import csv_io, datastore_mode, inventory, locations_cli, storage_api
+    from .inventory_client import InventoryError
+    denial = datastore_mode.refusal_from(e)
+    cause = e.__cause__ if isinstance(e, inventory.AddFailed) else e
+    if denial is not None:
+        why = f"{datastore_mode.refusal_fields(denial)['message'].rstrip('.')} ({denial.reason})"
+    else:
+        why = (locations_cli.reason(cause) if isinstance(cause, InventoryError) else str(e)).rstrip(".")
+    steps = [denial.action.rstrip(".") + "."] if denial is not None and denial.action else []
+    doc: dict = {"ok": False}
+    if kind == "spools":
+        partial = e.partial if isinstance(e, inventory.AddFailed) else inventory.AddResult(dry=True)
+        ids = partial.spool_ids
+        rows = csv_io.rows_of_spools(csv_text, ids)
+        if not partial.dry and isinstance(cause, InventoryError) and cause.status is None:     # the request may have arrived
+            steps.append(CLI_IMPORT_UNSURE)
+        if rows:
+            made = ", ".join((CLI_IMPORT_STOPPED_ROW if len(r["spool_ids"]) == r["count"] else CLI_IMPORT_STOPPED_PART).format(
+                n=r["n"], made=len(r["spool_ids"]), count=r["count"], ids=", ".join(map(str, r["spool_ids"]))) for r in rows)
+            what = CLI_IMPORT_STOPPED.format(reason=why, rows=made)
+            steps.append(CLI_IMPORT_STOPPED_FIX)
+        else:
+            what = CLI_IMPORT_NO_SPOOL.format(reason=why)
+            steps.append(CLI_IMPORT_AGAIN)
+        doc.update(spool_ids=list(ids), rows_added=rows)
+    elif inventory.pending_rename() is not None:        # some spools may have their new place already
+        what = f"{why}. {storage_api.say('storage_error_rename_unfinished')}"
+        steps.append(storage_api.say("storage_fix_rename_unfinished"))
+    else:
+        what = CLI_IMPORT_NO_LOCATION.format(reason=why)
+        steps.append(CLI_IMPORT_AGAIN)
+    fix = " ".join(s[:1].upper() + s[1:] if i else s for i, s in enumerate(steps))
+    output.error(what, fix)
+    output.emit({**doc, "error": what, "fix": fix})
+    return output.FAILED
+
+
 def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False) -> int:
     rc = _need_root(f"sudo spoolwarden import {kind} {file}")
     if rc is not None:
         return rc
-    from . import csv_io
+    from . import csv_io, datastore_mode
+    from .inventory import AddFailed
     from .inventory_client import InventoryError
+    from .profiles.errors import ProfileError
+    stopped = (InventoryError, AddFailed, datastore_mode.DatastoreRefused)      # what the inventory or the mode refuses
     try:
         raw_bytes = pathlib.Path(file).read_bytes()
     except OSError as e:
@@ -382,7 +435,9 @@ def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False) -> int:
         return output.FAILED
     try:
         dry = _import_call(sm_factory, kind, csv_text, True)
-    except (csv_io.CsvError, ValueError, InventoryError) as e:
+    except stopped as e:
+        return _import_failed(kind, csv_text, e)
+    except (ValueError, ProfileError) as e:
         output.error(getattr(e, "message", None) or str(e))
         return output.FAILED
     rows = dry.get("rows") or []
@@ -405,7 +460,9 @@ def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False) -> int:
         return rc
     try:
         res = _import_call(sm_factory, kind, csv_text, False)
-    except (csv_io.CsvError, ValueError, InventoryError) as e:
+    except stopped as e:
+        return _import_failed(kind, csv_text, e)
+    except (ValueError, ProfileError) as e:
         output.error(getattr(e, "message", None) or str(e))
         return output.FAILED
     output.emit(res)

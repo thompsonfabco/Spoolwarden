@@ -703,6 +703,22 @@ def _spool_row_to_item(row: dict[str, str]) -> tuple[dict[str, Any] | None, list
     return item, []
 
 
+def rows_of_spools(data: bytes | str, spool_ids: list[int]) -> list[dict[str, Any]]:
+    """The rows of a spools CSV that `spool_ids` came from: [{n, count, spool_ids}]. An import that stopped made the spools
+    in the order of its rows, so the last row may have fewer than its `count`."""
+    left = list(spool_ids)
+    out: list[dict[str, Any]] = []
+    for n, raw_row in enumerate(_decode_csv(data), start=1):
+        item, problems = _spool_row_to_item(raw_row)
+        if not left:
+            break
+        if item is None or problems:
+            continue
+        out.append({"n": n, "count": item["count"], "spool_ids": left[:item["count"]]})
+        left = left[item["count"]:]
+    return out
+
+
 def import_spools(
     sm: Spoolman,
     data: bytes | str,

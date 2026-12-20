@@ -350,11 +350,11 @@ def routes(page) -> list[tuple]:
         except ValueError as e:
             raise Refused(400, str(e)) from None
         except AddFailed as e:                  # some spools exist already: say which, so nobody imports them twice
-            raise Refused(502, str(e), code="inventory_error", partial_spool_ids=e.partial.spool_ids) from None
+            raise Refused(502, e.shown, code="inventory_error", partial_spool_ids=e.partial.spool_ids) from None
         except ProfileError as e:
             raise Refused(e.status, e.message, code=e.code, **e.extra) from None
         except InventoryError as e:             # the inventory's own refusal or silence (Spoolman or the built-in one)
-            raise Refused(503 if e.status is None else 404 if e.status == 404 else 502, str(e),
+            raise Refused(503 if e.status is None else 404 if e.status == 404 else 502, e.said or str(e),
                           code="inventory_unreachable" if e.status is None else "inventory_error") from None
         if not dry_run:
             page.audit(request, f"{kind} CSV imported")

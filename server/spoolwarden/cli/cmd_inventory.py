@@ -262,7 +262,7 @@ def cmd_delete(kind: str, record_id: int, yes: bool) -> int:
         elif e.unsure:
             _lost("delete", f"the {kind} list in the console")
         else:
-            output.error(f"{kind} {record_id} was not deleted: {e}")
+            output.error(f"{kind} {record_id} was not deleted: {e.said or e}")
         return output.FAILED
     context._hub_audit(f"{kind} {record_id} deleted")
     output.emit({"ok": True})

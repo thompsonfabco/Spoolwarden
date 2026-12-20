@@ -339,9 +339,9 @@ def save(sm, rules: dict, body: dict, returner=None, *, keyed: tuple[str, str] |
             raise
         if e.partial.spool_ids:
             sid = e.partial.spool_ids[0]
-            raise FlowError(502, "tag_not_linked", str(e), lines(f"Saved #{sid}", "tag not linked:",
+            raise FlowError(502, "tag_not_linked", e.shown, lines(f"Saved #{sid}", "tag not linked:",
                                                                  "link it on the phone"), spool_id=sid) from e
-        raise FlowError(502, "spoolman_error", str(e), lines("Save failed", "Spoolman error, try again")) from e
+        raise FlowError(502, "spoolman_error", e.shown, lines("Save failed", "Spoolman error, try again")) from e
     except ValueError as e:
         raise FlowError(422, "invalid", str(e), lines("Can't save:", str(e))) from e
     if dry:

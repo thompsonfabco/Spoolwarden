@@ -283,7 +283,7 @@ def _to_response(e: Exception) -> JSONResponse:
     if isinstance(e, NotCheckedOut):
         return _err(409, "not_checked_out", str(e))
     if isinstance(e, AddFailed):
-        return _err(502, "spoolman_error", str(e), partial_spool_ids=e.partial.spool_ids)
+        return _err(502, "spoolman_error", e.shown, partial_spool_ids=e.partial.spool_ids)
     if isinstance(e, SpoolmanError):
         if e.status is None:
             return _err(503, "spoolman_unreachable",

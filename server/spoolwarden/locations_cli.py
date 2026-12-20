@@ -116,8 +116,10 @@ def reason(e: Exception) -> str:
         if e.errors[0].get("field") == "base_locations":
             return "Storage locations changed. Reload the list before editing again."
         return e.errors[0]["error"]
+    if isinstance(e, storage_api.StorageRefused):
+        return error_text(e.shown)[0]
     if isinstance(e, InventoryError):
-        return f"The inventory did not answer: {e}"
+        return e.said or f"The inventory did not answer: {e}"
     return error_text(str(e))[0]
 
 
@@ -131,7 +133,7 @@ def refused(e: "storage_api.StorageRefused") -> int:
         else:
             output.error(first["error"], first.get("fix") or None)
     else:
-        output.error(*error_text(str(e)))
+        output.error(*error_text(e.shown))
     return output.FAILED
 
 
@@ -288,7 +290,7 @@ def _save(plan: _Plan, rows: list[dict], result: str, *, json_extra: dict | None
         denial = datastore_mode.refusal_from(e)
         if denial is not None:
             return _save_refused(denial)
-        output.error(f"The inventory did not answer: {e}. Nothing more was changed.",
+        output.error(f"{reason(e).rstrip('.')}. Nothing more was changed.",
                      "run the same command again; it finishes where it stopped.")
         return output.FAILED
     from . import cli
