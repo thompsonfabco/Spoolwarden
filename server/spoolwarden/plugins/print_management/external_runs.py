@@ -114,11 +114,15 @@ class ExternalRuns:
                         if datastore_mode.refusal_from(exc) is not None:
                             raise
                         log.warning("print management usage reader unavailable")
-                with writer.task(_TASK) as tx:
-                    production_runs.record(tx, pid, epoch, self.session, sample, references, enrollment,
-                                           **({"station":stations[pid]} if pid in stations else {}))
+                # A clock set forward moves a report's time past an enrollment that came after the report.
+                first = getattr(sample, "reported_first", None)
+                before = first is not None and first < changed_at
+                if not before:
+                    with writer.task(_TASK) as tx:
+                        production_runs.record(tx, pid, epoch, self.session, sample, references, enrollment,
+                                               **({"station":stations[pid]} if pid in stations else {}))
                 evidence = getattr(sample, "managed_evidence", None)
-                if (evidence is not None and sample.connectivity=="online" and sample.reported_at is not None
+                if (evidence is not None and not before and sample.connectivity=="online" and sample.reported_at is not None
                         and sample.reported_at>=changed_at
                         and service.capability_enabled("manual_execution", cfg, during_drain=True)):
                     with writer.task("production_run_observe") as tx:
@@ -127,7 +131,7 @@ class ExternalRuns:
                             artifact_digest=evidence.artifact_digest,plate_id=evidence.plate_id,operation_id=evidence.operation_id,
                             occurred_at=datetime.fromtimestamp(sample.reported_at,timezone.utc),proof=evidence.proof,
                             epoch=epoch,enrollment=enrollment)
-                if gateway is not None and sample.sampled_at >= changed_at and (
+                if gateway is not None and not before and sample.sampled_at >= changed_at and (
                         sample.reported_at is None or sample.reported_at >= changed_at):
                     gateway.publish(pid, str(epoch), self.session, enrollment, sample)
                 if following:

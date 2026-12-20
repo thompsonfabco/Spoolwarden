@@ -1,11 +1,14 @@
 """Run the released watcher entry with isolated observation and usage sources."""
 from contextlib import nullcontext
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from spoolwarden import watch
 from spoolwarden.plugins.print_management import external_runs as ingest
+from test_print_management_fleet import enabled  # noqa: F401
+from test_x0296_live_targets import CASES, Feed
 
 
 def test_watch_poll_observes_only_when_enabled(monkeypatch):
@@ -88,3 +91,44 @@ def test_disabled_or_demo_never_opens_store(monkeypatch, demo, enabled):
     monkeypatch.setattr(ingest.demo, "is_on", lambda: demo)
     monkeypatch.setattr(ingest.store, "get", lambda: pytest.fail("collector opened the store"))
     ingest.ExternalRuns(None).tick()
+
+
+@pytest.mark.parametrize("source", sorted(CASES))
+@pytest.mark.parametrize("enrolled,shift,counts", [
+    (95, 0, True), (105, 0, False),
+    (105, 3600, False),         # the clock was set forward after the enrollment: the report is still from before it
+    (95, 3600, True),
+    (3705, 3600, False), (95, -2, True), (105, -2, False),
+])
+def test_a_report_from_before_the_enrollment_never_counts(monkeypatch, enabled, source, enrolled, shift, counts):  # noqa: F811
+    feed = Feed(monkeypatch, source)
+    feed.send(CASES[source][0])         # reported at 100
+    feed.reader.observe("fixture", generation=1)
+    feed.now, feed.shift = 106.0, float(shift)
+    recorded, published, managed = [], [], []
+    evidence = SimpleNamespace(**dict.fromkeys(
+        ("observation_id", "attempt_id", "run", "state", "artifact_digest", "plate_id", "operation_id", "proof")))
+    observe = feed.reader.observe
+    monkeypatch.setattr(feed.reader, "observe", lambda pid, **kw: replace(observe(pid, generation=1), managed_evidence=evidence))
+    monkeypatch.setattr(feed.reader.gateway, "publish", lambda *args: published.append(args))
+    cfg = {"modules": {"print_management": True}}
+    monkeypatch.setattr(ingest.config, "load", lambda: cfg)
+    monkeypatch.setattr(ingest.demo, "is_on", lambda: False)
+    monkeypatch.setattr(ingest.service, "require_capability", lambda *a, **k: {"modules": {
+        "print_management": True, "printers": True, "klipper": True}})
+    monkeypatch.setattr(ingest.service, "capability_enabled", lambda *a, **k: True)
+    monkeypatch.setattr(ingest.store, "get", lambda: SimpleNamespace(write=SimpleNamespace(task=lambda task: nullcontext(task))))
+    runs = ingest.production_runs
+    monkeypatch.setattr(runs, "targets", lambda tx, after: [("fixture", 1, "epoch")])
+    monkeypatch.setattr(runs, "publish_health", lambda tx, draining: None)
+    monkeypatch.setattr(runs, "reviewed_stations", lambda tx, ids: {})
+
+    def record(tx, pid, epoch, collector, sample, *rest, **kw):     # the database refuses a report from before the enrollment
+        if sample.reported_at >= enrolled:
+            recorded.append(sample)
+    monkeypatch.setattr(runs, "record", record)
+    monkeypatch.setattr(ingest.production_gateway_status, "enrollments", lambda tx, ids: {"fixture": (3, float(enrolled))})
+    monkeypatch.setattr(ingest.production_jobs, "observe_attempt", lambda tx, **kw: managed.append(kw))
+    monkeypatch.setattr(ingest, "_references", lambda *args: ([], 0))
+    ingest.ExternalRuns(feed.reader).tick()
+    assert (len(recorded), len(published), len(managed)) == (counts,) * 3

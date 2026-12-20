@@ -76,7 +76,7 @@ class Observation:
     targets_at: float | None = None   # Last status of any kind: the age of temperatures and targets, never of the job state.
     reported_mark: float | None = None  # `reported_at` on the clock that no setting moves.
     targets_mark: float | None = None  # `targets_at` on the clock that no setting moves.
-
+    reported_first: float | None = None  # Never later than the time the report came with, also after the Hub's clock was set forward.
 
 
 def _enabled_provider(cfg, family):
@@ -231,7 +231,8 @@ class FleetObservations:
                                   total_layers=common["total_layers"],
                                   temperatures=tuple(s["current"] if s else None for s in sensors),
                                   temperature_targets=targets, targets_at=targets_at,
-                                  reported_mark=reported_mark, targets_mark=targets_mark)
+                                  reported_mark=reported_mark, targets_mark=targets_mark,
+                                  reported_first=min(raw["updated"], reported) if reported is not None else None)
         if registry.load().get(pid) != record:
             raise SupersededObservation("printer registration changed during observation")
         with self._lock:
