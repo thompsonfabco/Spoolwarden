@@ -11,6 +11,8 @@ How to extend in 2 steps:
 Only for the Hub's own process: the records of saves are the Hub's (`save_records`)."""
 from __future__ import annotations
 
+import json
+
 from .. import datastore_mode, intake_history, inventory, save_identity
 from ..inventory_client import InventoryError
 from . import save_replay
@@ -128,6 +130,12 @@ def state_after(e: Exception) -> str | None:
     if isinstance(e, InventoryError) or datastore_mode.refusal_from(e) is not None:
         return OPEN
     return NONE if isinstance(e, ValueError) else None
+
+
+def with_fields(reply, **fields):
+    """A JSON reply with more fields."""
+    from starlette.responses import JSONResponse
+    return JSONResponse({**json.loads(reply.body), **fields}, reply.status_code, headers={"Cache-Control": "no-store"})
 
 
 def refusal(e: save_replay.SaveError) -> tuple[int, dict]:

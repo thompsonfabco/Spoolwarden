@@ -216,7 +216,7 @@ def test_a_phone_cannot_use_a_stations_door_for_an_id(hub, rig):  # noqa: F811
     assert station.post(body).status_code == 409 and rig.spools() == []
 
 
-def test_the_web_unit_offers_no_ids(hub, rig, monkeypatch):  # noqa: F811
+def test_the_web_unit_with_a_sign_in_offers_no_ids(hub, rig, monkeypatch):  # noqa: F811
     from spoolwarden.web.intake import IntakeApp
     from spoolwarden.web.mcp_tools import Tools
     from starlette.applications import Starlette

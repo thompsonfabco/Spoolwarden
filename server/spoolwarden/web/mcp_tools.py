@@ -19,13 +19,13 @@ from typing import Annotated, Callable
 import anyio
 from pydantic import BaseModel, Field
 
-from .. import config, demo, inventory, modules, placement, storage, storage_api, tags, tagsources
-from ..inventory import AddFailed, TagConflict
+from .. import config, demo, event_sink, inventory, modules, placement, storage, storage_api, tags, tagsources
+from ..inventory import AddFailed, TagConflict, save_request
 from ..profiles.errors import ProfileError
 from ..spoolman import Spoolman, SpoolmanError
 from ..station.page import say
 from . import presets, slots
-from .errors import Problem, TapChanged
+from .errors import HubRefusal, Problem, TapChanged
 
 log = logging.getLogger(__name__)
 
@@ -80,11 +80,12 @@ def item_dict(it: SpoolItem) -> dict:
 
 class Tools:
     def __init__(self, sm: Spoolman, *, kit_api=None, load_config: Callable[[], dict] = config.load,
-                 kit_writes: bool = False):
+                 kit_writes: bool = False, hub_saves: bool = False):
         self.sm = sm
         self._kit = kit_api
         # the web unit (build_app): preset/line writes go to the kit API, which owns profiles/ (the web unit's user may not write it)
         self.kit_writes = kit_writes
+        self._hub_saves = hub_saves  # the web unit: the Hub adds and opens spools for it (`asks_hub`)
         self._load = load_config
 
     def cfg(self) -> dict:
@@ -152,6 +153,8 @@ class Tools:
         notes: list[str] = []
         if new_filaments_only_lines and isinstance(items, list):
             items = self._drop_lines_of_existing(items)
+        if self.asks_hub():
+            return self.add_by_hub({"items": items, "dry_run": bool(dry_run), "link_tag": link_tag}, ai_note=ai_note)
         if via_hub and self._through_hub():
             res = self.kit().post("/api/intake/add", {"items": items, "dry_run": bool(dry_run)})
             if res.get("dry") and ai_note:
@@ -172,6 +175,58 @@ class Tools:
             notes.append("dry run: nothing written. Show the user, then call again with dry_run=false.")
         return {"output": "\n".join(r.lines + notes), "exit_code": 0, "spool_ids": r.spool_ids, "dry": r.dry,
                 "items": r.items, **({"tag_text": r.tag_refused} if r.dry and r.tag_refused else {})}
+
+    def add_once(self, items, dry_run: bool, link_tag: str | None, *, body: dict, scope: str, history: dict) -> dict:
+        """The Hub's own Add for a page: with the save's record, the history and what the page may do with its id. `body`:
+        the request as `save_identity.unpack` gives it; `scope`: its sender; `history`: who is named in the history."""
+        if dry_run:
+            return {**self.add_spools(items, True, link_tag), **save_request.offer(self.sm, scope)}
+        asked, told = save_request.asked(body, scope), {}
+
+        def save(sm, items, rules, uid, tag_check):
+            r = save_request.save(sm, items, rules, uid, save=asked, tag_check=tag_check, history={**history, "tag": uid})
+            told.update(save_request.notes(r), **({"history_id": r.history_id} if r.history_id else {}))
+            return r
+        return {**self.add_spools(items, False, link_tag, save=save), **told}
+
+    def asks_hub(self) -> bool:
+        """Adding and opening spools is the Hub's work: for the web unit on a Hub without a sign-in, which is where the Hub
+        takes the two from it (`api.middleware._web_save_may`). Then this unit never writes them itself."""
+        from .. import datastore_mode, enterprise
+        return (self._hub_saves and datastore_mode.read_mode().mode == datastore_mode.HOME
+                and not enterprise.auth_enabled(self.cfg()))
+
+    def add_by_hub(self, fields: dict, *, save: dict | None = None, ai_note: bool = False) -> dict:
+        """The Hub's answer to an add. `save`: the page's `save_id` and `save_sender`."""
+        body = {**fields, "by": self._who()}
+        out = self._ask_hub("/api/web/add", {"save_replay_v1": {**body, **save}} if save else body, keyed=save is not None)
+        return self._with_note(out, ai_note, "dry run: nothing written. Show the user, then call again with dry_run=false.")
+
+    @staticmethod
+    def _who() -> str:
+        from . import event_outbox
+        return "page" if event_sink.current_actor().get("id") == event_outbox.ACTOR_PHONE["id"] else "connector"
+
+    @staticmethod
+    def _with_note(out: dict, ai_note: bool, note: str) -> dict:
+        return {**out, "output": f"{out.get('output') or ''}\n{note}".strip()} if ai_note and out.get("dry") else out
+
+    def _ask_hub(self, path: str, body: dict, *, keyed: bool = False) -> dict:
+        """HubRefusal when the Hub refuses, is older, or does not answer in time. A save with an id then says `save_state`:
+        what the Hub said, else "open", so that the page keeps it."""
+        try:
+            return self.kit().post(path, body)
+        except slots.SlotError as e:
+            dry = body.get("dry_run", False) is True
+            fields = {k: v for k, v in e.reply.items() if k != "by_hub"} or (dict(e.body) if isinstance(e.body, dict) else {})
+            if keyed:
+                fields.setdefault("save_state", save_request.OPEN)
+            if e.http is None and e.code == "unreachable":
+                say_ = "save_hub_silent" if keyed or dry else "save_hub_silent_plain"
+                raise HubRefusal(say(say_), 503, {"error": "hub_unreachable", **fields}) from e
+            if e.http in (403, 404, 405) and not e.reply.get("by_hub"):
+                raise HubRefusal(say("save_hub_old"), 503, {**fields, "error": "hub_too_old"}) from e
+            raise HubRefusal(str(e), e.http if e.http and e.http != 401 else 502, {"error": e.code or "refused", **fields}) from e
 
     def _still_on_reader(self, uid: str):
         """The check that a spool's tag is still the readers' last tap: TapChanged with what the person sees."""
@@ -233,6 +288,12 @@ class Tools:
         two are compared even when they are None (the caller saw no tag: a tap that has appeared since is refused)."""
         if (spool is None) == (filament is None):
             raise Problem("give exactly one of spool or filament")
+        if self.asks_hub():
+            out = self._ask_hub("/api/web/open", {
+                "spool": spool, "filament": filament, "location": location or None, "gross": _num(gross), "remaining": _num(remaining),
+                "humidity": _num(humidity), "force": bool(force), "dry_run": bool(dry_run), "nfc_id": nfc_id, "read_at": read_at,
+                "check_tap": bool(check_tap), "by": self._who()})
+            return self._with_note(out, ai_note, "dry run: nothing changed. Show the user, then call again with dry_run=false.")
         t = tagsources.latest(self.cfg())
         if not t:
             raise Problem("No tag read on any reader yet: tap the tag on a reader first.")

@@ -145,7 +145,7 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
     sm = sm if sm is not None else _inventory_client(cfg, lambda: tools.kit(), Spoolman)
     store = store if store is not None else auth.Store(oauth_file())
     lockout = lockout if lockout is not None else auth.Lockout()
-    tools = tools if tools is not None else mcp_tools.Tools(sm, kit_api=kit_api, kit_writes=True)
+    tools = tools if tools is not None else mcp_tools.Tools(sm, kit_api=kit_api, kit_writes=True, hub_saves=True)
 
     mcp = MCPServer("spoolwarden", title="Filament inventory", instructions=mcp_tools.instructions(cfg, tools.storage_list() if live else None),
                     version=__version__, auth_server_provider=auth.Provider(

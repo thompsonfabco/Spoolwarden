@@ -16,7 +16,7 @@ from ...intake import CapReached, ReadError
 from ...inventory import save_request
 from ...inventory.save_replay import SaveError
 from .. import mcp_tools, pages, printers_app
-from ..errors import TapChanged
+from ..errors import HubRefusal, TapChanged
 from ..mcp_tools import Tools
 from ..slots import SlotError
 from .routes import IntakeRoutesMixin
@@ -229,6 +229,9 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
             from ...setup_page.refusal_log import log_datastore_refusal
             log_datastore_refusal("intake: ", refused)
             return self._datastore_refusal_json(refused, exc)
+        if isinstance(exc, HubRefusal):
+            fields = {**exc.fields, "error": exc.fields["message"], "code": exc.fields["error"]}    # as this unit's own refusals
+            return JSONResponse(fields, exc.status, headers={"Cache-Control": "no-store"})
         if isinstance(exc, SaveError):
             status, fields = save_request.refusal(exc)
             return JSONResponse({**fields, "error": fields["message"], "code": fields["error"]}, status)

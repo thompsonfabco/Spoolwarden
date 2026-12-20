@@ -13,6 +13,13 @@ class Problem(ValueError):
         self.param = param
 
 
+class HubRefusal(Problem):
+    """The Hub did not do what the web unit asked for. The page gives its `fields` on as they are, with its `status`."""
+    def __init__(self, message: str, status: int, fields: dict):
+        super().__init__(message)
+        self.status, self.fields = status, {**fields, "message": message}  # the HTTP status, and the Hub's answer
+
+
 class TapChanged(Problem):
     """The readers' last tap is no longer the one the caller looked at (a spool opened with `nfc_id` / `read_at`): the web app
     answers 409 with `code` "tap_changed" and shows the text at the tag line."""

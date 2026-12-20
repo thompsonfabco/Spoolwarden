@@ -243,9 +243,7 @@ def keyed_response(e: Exception) -> JSONResponse | None:
     state = save_request.state_after(e)
     if state is None:
         return None
-    reply = _to_response(e)
-    return JSONResponse({**json.loads(reply.body), "save_state": state}, status_code=reply.status_code,
-                        headers={"Cache-Control": "no-store"})
+    return save_request.with_fields(_to_response(e), save_state=state)
 
 
 def _to_response(e: Exception) -> JSONResponse:
@@ -454,10 +452,11 @@ ENTERPRISE_WEB_ROUTES = (
     ("POST", "/api/spools/{id:int}/link"),
 )
 _ENTERPRISE_WEB_MATCH = _compile_route_index(ENTERPRISE_WEB_ROUTES)
+WEB_SAVE_ROUTES = (("POST", "/api/web/add"), ("POST", "/api/web/open"))  # the web unit's on a Hub without a sign-in (`_web_save_may`)
 HOME_WEB_ROUTES = (("PATCH", "/api/voice"), ("POST", "/api/voice/test"), ("PATCH", "/api/alerts"))
 _HOME_WEB_ROUTE_SET = frozenset(HOME_WEB_ROUTES)
 WEB_ONLY_PREFIX = "/api/profiles/web/"
-WEB_ONLY_PATHS = ("/api/events/web", "/api/auth/approver")  # kit routes callable only by the web unit
+WEB_ONLY_PATHS = ("/api/events/web", "/api/auth/approver", *(path for _, path in WEB_SAVE_ROUTES))  # kit routes callable only by the web unit
 _WEB_ONLY_PATH_SET = frozenset(WEB_ONLY_PATHS)
 
 VIEWER_ROUTES = (
@@ -580,6 +579,17 @@ def _enterprise_web_may(method: str, path: str) -> bool:
 
 def _home_web_may(method: str, path: str) -> bool:
     return (method, path) in _HOME_WEB_ROUTE_SET
+
+
+def _web_save_may(request: Request, device: str) -> bool:
+    """The separate web page service, asking from this computer with its own pairing, may have the Hub add and open spools
+    while that service is switched on and the Hub has no sign-in. With a sign-in the person's right decides, and that
+    service then writes as it always did."""
+    if (request.method, request.scope["path"]) not in WEB_SAVE_ROUTES:
+        return False
+    return (datastore_mode.read_mode().mode == datastore_mode.HOME and not _auth_on() and _own_address(request) is not None
+            and not request.headers.get(READER_HEADER) and _device_kind(device, "web") == "web"
+            and "web" in modules.enabled(config.load()))
 
 
 def _viewer_may(method: str, path: str) -> bool:
@@ -897,6 +907,18 @@ APPROVAL_CLIENT = "mcp-approval"
 _WEB_UNIT_HOP_PATHS = frozenset({"/api/auth/login", "/api/auth/mfa/verify", "/api/auth/me", "/api/auth/logout"})
 
 
+def _own_address(request: Request):
+    """The caller's address when the request comes from this computer, else None."""
+    from ..setup_page import SetupPage
+
+    try:
+        peer = ipaddress.ip_address(SetupPage._ip(request))
+    except ValueError:
+        return None
+    peer = getattr(peer, "ipv4_mapped", None) or peer
+    return peer if peer.is_loopback else None
+
+
 def _web_unit_hop_address(request: Request, *, client_type: str = "") -> str | None:
     tok = request.headers.get(WEB_UNIT_HOP, "").strip()
     if not tok:
@@ -906,15 +928,7 @@ def _web_unit_hop_address(request: Request, *, client_type: str = "") -> str | N
         return None
     if path == "/api/auth/login" and client_type != APPROVAL_CLIENT:
         return None
-    from ..setup_page import SetupPage
-
-    try:
-        peer = ipaddress.ip_address(SetupPage._ip(request))
-    except ValueError:
-        return None
-    if getattr(peer, "ipv4_mapped", None):
-        peer = peer.ipv4_mapped
-    if not peer.is_loopback:
+    if _own_address(request) is None:
         return None
     got = pairing.authorize(tok)
     if got is None or got[1] != "web" or _device_kind(got[0], got[1]) != "web":
@@ -1173,6 +1187,7 @@ async def _check_device_scope(request: Request, device: str, scope: str, path: s
         and not _web_may(request.method, path)
         and not (_home_web_may(request.method, path) and await run_in_threadpool(_is_intake_device, device))
         and not await run_in_threadpool(_enterprise_web_may, request.method, path)
+        and not await run_in_threadpool(_web_save_may, request, device)
     ):
         return _err(403, "forbidden", "the web unit's token is for the web unit's routes only")
     if scope == pairing.VIEWER_ROLE and not _viewer_may(request.method, path):

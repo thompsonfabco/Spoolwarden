@@ -55,6 +55,7 @@ class SlotError(Problem):
                  body: dict | None = None):
         super().__init__(message, field)
         self.code, self.http = code, http
+        self.reply: dict = {}             # the Hub's whole answer, for the web unit's saves (`mcp_tools.Tools._ask_hub`)
         self.body = body                  # a 400 `invalid_entry` keeps the kit's whole answer, `problems` with it
         self.problems = body.get("problems") if isinstance(body, dict) else None
 
@@ -226,9 +227,11 @@ class KitApi:
             message = err.get("message")
             if code not in AUTO_UNDO_REFUSALS and err.get("code") in AUTO_UNDO_REFUSALS:
                 message, code = message or code, err["code"]
-            raise SlotError(message or f"the kit server answered {e.code}", code=code,
-                            http=e.code, field=err.get("field") if isinstance(err.get("field"), str) else None,
-                            body=err if (e.code == 400 and err.get("error") == "invalid_entry") or (e.code == 409 and "used_by" in err) else None) from None
+            refusal = SlotError(message or f"the kit server answered {e.code}", code=code,
+                                http=e.code, field=err.get("field") if isinstance(err.get("field"), str) else None,
+                                body=err if (e.code == 400 and err.get("error") == "invalid_entry") or (e.code == 409 and "used_by" in err) else None)
+            refusal.reply = err
+            raise refusal from None
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
             raise SlotError(f"the kit server ({self.base}) is not reachable: {e}", code="unreachable") from None
 

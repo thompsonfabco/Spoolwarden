@@ -101,7 +101,25 @@ def fake():
 
 
 class CapKit:
-    """The kit API's label-read cap and order routes, served from the kit's own ReadCap as api.py does."""
+    """The kit API's label-read cap and order routes, served from the kit's own ReadCap as api.py does. With `sm`, adding
+    and opening spools goes to a real Hub on that inventory, as the web unit asks it on this computer."""
+
+    def __init__(self, sm=None):
+        self._sm, self._hub = sm, None    # the Hub's inventory, and the Hub once it was asked
+
+    def _ask_hub(self, path, body):
+        from spoolwarden import api, pairing, web_access
+        from spoolwarden.web import slots
+        if self._hub is None:
+            pairing.make_cert("fkhost", [], config.paths().etc)
+            token = slots.pair_token(config.paths().state / "kit_token", web_access.WEB_ROLE, slots.DEVICE_NAME)
+            self._hub = TestClient(api.create_app(sm=self._sm), client=("127.0.0.1", 50000), headers={"Authorization": f"Bearer {token}"})
+        r = self._hub.post(path, json=body)
+        if r.status_code >= 400:
+            refusal = slots.SlotError(r.json().get("message") or "refused", code=r.json().get("error"), http=r.status_code)
+            refusal.reply = r.json()
+            raise refusal
+        return r.json()
 
     def _cap(self):
         from spoolwarden import intake
@@ -123,6 +141,8 @@ class CapKit:
             except intake.RefundRefused as e:
                 raise SlotError(str(e), code="refund_refused", http=409) from None
             return {"ok": True}
+        if self._sm is not None and path in ("/api/web/add", "/api/web/open"):
+            return self._ask_hub(path, body)
         raise SlotError("the kit server answered 404", http=404)
 
     refund_down = orders_down = False
@@ -138,7 +158,7 @@ class CapKit:
 
 @pytest.fixture
 def app(sm, store, lockout, fake):
-    return web_app.build_app(sm=sm, store=store, lockout=lockout, claude=fake, kit_api=CapKit())
+    return web_app.build_app(sm=sm, store=store, lockout=lockout, claude=fake, kit_api=CapKit(sm))
 
 
 def _token(store) -> str:
@@ -1427,6 +1447,7 @@ def test_standalone_intake_uses_paired_draft_evidence_and_keeps_ordinary_add_ava
                     "authority": generation[0]}
 
     web = web_app.build_app(cfg, store=store, lockout=lockout, claude=fake, kit_api=PairedKit())
+    monkeypatch.setattr(web_app.mcp_tools.Tools, "asks_hub", lambda self: False)      # as with a sign-in: the web unit adds itself
     monkeypatch.setattr(inventory_identity, "_epoch", lambda *_: pytest.fail("web opened private Hub epoch"))
     headers = {"Origin": ORIGIN}
     with _client(web) as client:

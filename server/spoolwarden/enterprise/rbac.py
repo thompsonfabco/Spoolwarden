@@ -602,6 +602,8 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (    # path prefix -> the
     ("/intake/api/voice", "devices.stations"),
     ("/intake/api/read", "recent.intake"),   # a label photo read is intake, as at /api/intake/read
     ("/intake/api/add", "recent.intake"),
+    ("/api/web/add", "recent.intake"),       # the web unit's two, on a Hub without a sign-in (middleware._web_save_may)
+    ("/api/web/open", "spools.inventory"),
     ("/intake/api/tag", "spools.inventory"),
     ("/intake/api/find", "spools.inventory"),
     ("/intake/api/filaments", "spools.inventory"),

@@ -13,6 +13,7 @@ import hashlib
 from uuid import UUID, uuid4
 
 PAGE_SCOPE = "page"  # the Hub's own page without a sign-in: it knows no sender, and the id itself cannot be guessed
+WEB_UNIT_SCOPE = "web-unit"  # the separate web page service without a sign-in: as PAGE_SCOPE, and it outlives a new pairing
 HUB_SCOPE = "hub"  # the sender of the ids the Hub makes itself, for a client that sends none
 
 

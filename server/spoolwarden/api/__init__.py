@@ -8,7 +8,7 @@ What lives here & how to add a route:
     - ``router.py``: Declarative ``RouteSpec`` mounter (``route()``, ``mount_routes()``).
     - ``routes_*.py``: Pure top-level route handlers grouped by domain (``routes_core``,
       ``routes_spools``, ``routes_printers``, ``routes_bridge``, ``routes_alerts``,
-      ``routes_intake``, ``routes_enterprise``, ``routes_inventory``).
+      ``routes_intake``, ``routes_enterprise``, ``routes_inventory``, ``routes_web_unit``).
 
     To add a route:
     1. Write a top-level ``async def`` handler (<= 60 LOC) in the appropriate ``routes_*.py``
@@ -39,6 +39,7 @@ from . import (
     routes_inventory,
     routes_printers,
     routes_spools,
+    routes_web_unit,
 )
 from .context import build_context
 from .middleware import (
@@ -46,6 +47,7 @@ from .middleware import (
     HOME_WEB_ROUTES,
     VIEWER_ROUTES,
     WEB_ROUTES,
+    WEB_SAVE_ROUTES,
     _actor_name,
     _authed,
     _device_name,
@@ -58,6 +60,7 @@ __all__ = [
     "HOME_WEB_ROUTES",
     "VIEWER_ROUTES",
     "WEB_ROUTES",
+    "WEB_SAVE_ROUTES",
     "_actor_name",
     "_device_name",
     "create_app",
@@ -130,6 +133,7 @@ def create_app(
         *mount_routes(routes_spools.ROUTES),
         *mount_routes(routes_inventory.ROUTES),
         *mount_routes(routes_alerts.ROUTES),
+        *mount_routes(routes_web_unit.ROUTES),
         *routes_intake.intake_routes(ctx),
         *voice_tab.kit_routes(_authed),
         *languages_tab.kit_routes(_authed),

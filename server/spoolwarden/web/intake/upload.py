@@ -1,7 +1,6 @@
 """Photo upload, label reading, spool write/open/edit, and intake history handlers."""
 from __future__ import annotations
 
-import json
 import logging
 
 import anyio
@@ -17,7 +16,7 @@ from ...inventory_identity import ObservedSpool, observation
 from ...spoolman import SpoolmanError
 from ...station_client import StationClient
 from .. import mcp_tools
-from ..errors import Problem
+from ..errors import HubRefusal, Problem
 from ..mcp_tools import SpoolItem
 from ..slots import SlotError
 from .state import KitCap, MAX_HINT, _num
@@ -155,31 +154,23 @@ class IntakeUploadMixin:
             read_id = None
 
         def run() -> dict:
-            if not self.history:        # the web unit: it cannot write the Hub's records of saves
+            if self.tools.asks_hub():
+                save = {k: body[k] for k in ("save_id", "save_sender") if k in body} if "save_id" in body else None
+                return self.tools.add_by_hub({"items": items, "dry_run": dry, "link_tag": link}, save=save)
+            if not self.history:        # the web unit with a sign-in: it cannot write the Hub's records of saves
                 if "save_id" in body:
                     raise save_replay.SaveUnsupported()
                 return {**self.tools.add_spools(items, dry, link), **({"save_replay_v1": False} if dry else {})}
-            scope = getattr(request.state, "save_scope", save_identity.PAGE_SCOPE)
-            if dry:
-                return {**self.tools.add_spools(items, True, link), **save_request.offer(self.tools.sm, scope)}
-            asked, told = save_request.asked(body, scope), {}
-
-            def save(sm, items, rules, uid, tag_check):
-                r = save_request.save(sm, items, rules, uid, save=asked, tag_check=tag_check, history={
-                    "source": "web", "device": "phone web app", "read_id": read_id, "tag": uid})
-                told.update(save_request.notes(r), **({"history_id": r.history_id} if r.history_id else {}))
-                return r
-            return {**self.tools.add_spools(items, False, link, save=save), **told}
+            return self.tools.add_once(items, dry, link, body=body, scope=getattr(request.state, "save_scope", save_identity.PAGE_SCOPE),
+                                       history={"source": "web", "device": "phone web app", "read_id": read_id})
 
         try:
             return await anyio.to_thread.run_sync(run)
         except Exception as exc:  # noqa: BLE001 - the page must know whether to keep a save with an id
-            state = save_request.state_after(exc) if "save_id" in body else None
+            state = save_request.state_after(exc) if "save_id" in body and not isinstance(exc, HubRefusal) else None
             if state is None:
                 raise
-            reply = self._handle_api_exception(request, exc)
-            return JSONResponse({**json.loads(reply.body), "save_state": state}, reply.status_code,
-                                headers={"Cache-Control": "no-store"})
+            return save_request.with_fields(self._handle_api_exception(request, exc), save_state=state)
 
     async def tag(self, request: Request):
         def run() -> dict:
