@@ -29,8 +29,8 @@ MAX_TICKET_TTL_S = 900  # Maximum allowed media ticket TTL (15 minutes).
 REVOCATION_POLL_S = 2.0  # Re-verify ticket/session every <=2s (under 5s revocation SLA).
 FORBIDDEN_QUERY_KEYS = frozenset({"ticket", "token", "access_code", "key"})  # Query keys rejected to prevent log leaks.
 
-_ticket_lock = Lock()  # Guards _ticket_bindings.
-_ticket_bindings: dict[bytes, tuple[float, production_gateway_status.Binding]] = {}  # Ticket hash -> (monotonic expiry, confirmed binding at issue).
+_ticket_lock = Lock()  # Guards _issued_tickets.
+_issued_tickets: dict[bytes, tuple[float, companion_auth.PrincipalProof, production_gateway_status.Binding]] = {}  # Ticket hash -> (monotonic expiry, who asked for it, confirmed binding at issue).
 
 
 def _confirmed_binding(tx, endpoint_id: str) -> production_gateway_status.Binding | None:
@@ -42,20 +42,47 @@ def _confirmed_binding(tx, endpoint_id: str) -> production_gateway_status.Bindin
     return binding if binding.reason is None else None
 
 
-def _remember_ticket(ticket_hash: bytes, ttl_seconds: int, binding: production_gateway_status.Binding) -> None:
-    """Keep the binding a ticket was issued for. The ticket itself stays valid only at that endpoint revision."""
+def _viewer_grant(principal: companion_auth.PrincipalProof, endpoint_id: str, bound: bool):
+    """What this principal may see now: the confirmed binding for the Hub's own cameras, True for another source,
+    or False or None when the camera is refused."""
+    def _verify_camera(tx, actor):
+        if actor is None:
+            return False
+        if not production_gateway_clients.has_camera_permission(tx, endpoint_id):
+            return False
+        ep_info = production_gateway_clients.resolve_endpoint_target(tx, endpoint_id)
+        if ep_info is None or not ep_info.get("enabled"):
+            return False
+        return _confirmed_binding(tx, endpoint_id) if bound else True
+
+    try:
+        return companion_auth.scoped_tx(
+            principal,
+            action="production.gateway.camera",
+            min_level=1,
+            op="camera",
+            endpoint_id=endpoint_id,
+            callback=_verify_camera,
+        )
+    except (store.PermissionDenied, store.StoreError, modules.ModuleError):
+        return False
+
+
+def _remember_ticket(ticket_hash: bytes, ttl_seconds: int, principal: companion_auth.PrincipalProof,
+                     binding: production_gateway_status.Binding) -> None:
+    """Keep who a ticket was issued to and for which binding, so that both can be checked again while it is used."""
     now = time.monotonic()
     with _ticket_lock:
-        for key in [key for key, (expires, _) in _ticket_bindings.items() if expires <= now]:
-            del _ticket_bindings[key]
-        _ticket_bindings[ticket_hash] = (now + ttl_seconds, binding)
+        for key in [key for key, entry in _issued_tickets.items() if entry[0] <= now]:
+            del _issued_tickets[key]
+        _issued_tickets[ticket_hash] = (now + ttl_seconds, principal, binding)
 
 
-def _ticket_binding(raw_ticket: str) -> production_gateway_status.Binding | None:
-    """The confirmed binding a ticket was issued for, or None (also after a Hub restart)."""
+def _issued_ticket(raw_ticket: str) -> tuple[companion_auth.PrincipalProof, production_gateway_status.Binding] | None:
+    """Who a ticket was issued to and its confirmed binding, or None (no binding at issue, or the Hub restarted)."""
     with _ticket_lock:
-        entry = _ticket_bindings.get(hashlib.sha256(raw_ticket.encode("utf-8")).digest())
-    return entry[1] if entry is not None else None
+        entry = _issued_tickets.get(hashlib.sha256(raw_ticket.encode("utf-8")).digest())
+    return entry[1:] if entry is not None else None
 
 
 class GatewayCameraSource:
@@ -130,7 +157,7 @@ def issue_ticket_for_endpoint(
     outcome = res.get("outcome")
     if outcome == "ok":
         if binding is not None and binding.revision == res["endpoint_revision"]:
-            _remember_ticket(ticket_hash, int(ttl_seconds), binding)
+            _remember_ticket(ticket_hash, int(ttl_seconds), principal, binding)
         return 201, {
             "ticket": raw_ticket,
             "endpoint_id": endpoint_id,
@@ -293,8 +320,15 @@ async def handle(request) -> JSONResponse | StreamingResponse:
         verified = await run_in_threadpool(verify_ticket, ticket_hdr, endpoint_id)
         if verified is None:
             return _reply({"error": "unauthorized"}, 401)
-        binding = _ticket_binding(ticket_hdr) if bound else None
-        verify_fn = lambda: verify_ticket(ticket_hdr, endpoint_id) is not None
+        ticket_ok = lambda: verify_ticket(ticket_hdr, endpoint_id) is not None
+        verify_fn = ticket_ok
+        issued = _issued_ticket(ticket_hdr) if bound else None
+        if issued is not None:
+            # the ticket SQL knows the endpoint revision only: a recovery hold shows in the binding, read again here
+            principal, binding = issued
+            verify_fn = lambda: ticket_ok() and _viewer_grant(principal, endpoint_id, bound) == binding
+            if not await run_in_threadpool(verify_fn):
+                return _reply({"error": "forbidden"}, 403)
     else:
         principal = companion_auth.proof(request)
         if principal is None:
@@ -305,35 +339,13 @@ async def handle(request) -> JSONResponse | StreamingResponse:
         if denied is not None:
             return denied
 
-        def _check_principal():
-            def _verify_camera(tx, actor):
-                if actor is None:
-                    return False
-                if not production_gateway_clients.has_camera_permission(tx, endpoint_id):
-                    return False
-                ep_info = production_gateway_clients.resolve_endpoint_target(tx, endpoint_id)
-                if ep_info is None or not ep_info.get("enabled"):
-                    return False
-                return _confirmed_binding(tx, endpoint_id) if bound else True
-
-            try:
-                return companion_auth.scoped_tx(
-                    principal,
-                    action="production.gateway.camera",
-                    min_level=1,
-                    op="camera",
-                    endpoint_id=endpoint_id,
-                    callback=_verify_camera,
-                )
-            except (store.PermissionDenied, store.StoreError, modules.ModuleError):
-                return False
-
-        granted = await run_in_threadpool(_check_principal)
+        check = functools.partial(_viewer_grant, principal, endpoint_id, bound)
+        granted = await run_in_threadpool(check)
         if not granted:
             return _reply({"error": "forbidden"}, 403)
         binding = granted if bound else None
         # a stream stays tied to the binding it was opened for, not to whatever the endpoint points at later
-        verify_fn = lambda: _check_principal() == granted
+        verify_fn = lambda: check() == granted
 
     if camera_source is None:
         return _reply({"error": "camera_unavailable"}, 503)

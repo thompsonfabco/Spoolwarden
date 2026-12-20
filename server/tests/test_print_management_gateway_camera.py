@@ -9,13 +9,18 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from starlette.applications import Starlette
+from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from spoolwarden import __main__ as boot, config, webhooks
 from spoolwarden.api import create_app
-from spoolwarden.bridge import camera
+from spoolwarden.bridge import camera, registry
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.bridge.klipper.moonraker import MoonrakerError
 from spoolwarden.bridge.registry import Printer
 from spoolwarden.plugins.print_management.gateway import media_relay as relay
+from test_camera_klipper import stream_server  # noqa: F401 - a fixture: a finite webcam stream that stays open
 
 ROOT = "/api/production/v1/gateway/endpoints"  # endpoint registry path
 EP = "00000000-0000-4000-8000-000000000088"  # endpoint id of the tests without a database
@@ -240,8 +245,8 @@ def _refusal(env, eid, headers):
 class Viewer:
     """One open camera viewer, read in a thread until the Hub closes it."""
 
-    def __init__(self, env, eid, headers):
-        self.env, self.path, self.headers = env, f"{ROOT}/{eid}/camera", headers
+    def __init__(self, env, eid, headers, path=None):
+        self.env, self.path, self.headers = env, path or f"{ROOT}/{eid}/camera", headers
         self.status, self.data, self.opened, self.closed = None, b"", Event(), Event()
         Thread(target=self._read, daemon=True).start()
 
@@ -336,6 +341,27 @@ def test_a_revoked_right_closes_the_viewer(hub_app, how):
     assert _released(hub_app, PRINTERS[0])
 
 
+def _hold(env):
+    env.owner.execute("UPDATE production.control SET recovery_hold = true WHERE singleton")
+
+
+@pytest.mark.parametrize("how", ["bearer", "ticket"])
+def test_a_hold_set_after_the_credential_refuses_a_new_viewer(hub_app, how):
+    eid = hub_app.endpoints[0]
+    credential = _credential(hub_app, eid, how)
+    _hold(hub_app)
+    assert _refusal(hub_app, eid, credential) == (403, {"error": "forbidden"})
+    assert FakeCamera.started == []  # refused before any printer connection
+
+
+@pytest.mark.parametrize("how", ["bearer", "ticket"])
+def test_a_hold_closes_an_open_viewer(hub_app, how):
+    viewer = _open(hub_app, hub_app.endpoints[0], how)
+    _hold(hub_app)
+    assert viewer.closed.wait(CLOSE_WITHIN)
+    assert _released(hub_app, PRINTERS[0])
+
+
 @pytest.mark.parametrize("change", ["re-keyed", "removed", "restarted"])
 def test_a_replaced_source_closes_only_its_own_viewer(hub_app, change):
     first, other = (_open(hub_app, eid, "bearer") for eid in hub_app.endpoints)
@@ -364,3 +390,58 @@ def test_a_printer_without_a_usable_camera_is_unavailable_without_details(hub_ap
     hub_app.printers[PRINTERS[0]] = Printer(PRINTERS[0], PRINTERS[0], "ZZZ", "127.0.0.1", "code1234", True)
     eid = hub_app.endpoints[0]
     assert _refusal(hub_app, eid, _credential(hub_app, eid, "bearer")) == (503, {"error": "camera_unavailable"})
+
+
+# ---------------------------------------------------------------- a Klipper printer's webcam list
+
+def test_a_failed_webcam_read_keeps_gateway_and_ordinary_viewers(tmp_path, monkeypatch, moonraker, stream_server):  # noqa: F811
+    from fakes import serving
+
+    monkeypatch.setenv("FK_STATE", str(tmp_path))
+    moonraker.webcams = [{"name": "Front", "enabled": True, "service": "mjpegstreamer", "stream_url": stream_server}]
+    pid = registry.add_klipper("Voron", moonraker.host, moonraker.port).serial
+    family = KlipperFamily(SimpleNamespace(get=lambda path: []), backoff=(0.1, 0.4))
+    hub = camera.Hub(runtime_dir=tmp_path / "run", klipper_url=family.camera_url, idle_stop=0.1)
+    source = relay.GatewayCameraSource(hub)
+
+    async def gateway(request):
+        return await source(SimpleNamespace(source=pid), lambda: True)
+
+    running = serving.start(Starlette(routes=[Route("/gateway", gateway), *camera.routes(hub, lambda fn: fn)]))
+    try:
+        family.start()
+        assert family.wait_settled(pid, 8) == "unknown_model"
+        conn = family._conn(pid)
+        viewers = [Viewer(running, None, {}, path) for path in ("/gateway", f"/api/printers/{pid}/camera.mjpeg")]
+        assert all(viewer.opened.wait(15) and viewer.status == 200 for viewer in viewers)
+
+        def set_up_again(read):
+            """Let the connection read its settings once more, as after a reconnect, with this webcam answer."""
+            reads, done = [], Event()
+
+            def webcams():
+                reads.append(1)
+                return read()
+
+            def spool_id():
+                if reads:
+                    done.set()  # set-up asks for this right after the webcams
+                return None
+            monkeypatch.setattr(conn.client, "webcams", webcams)
+            monkeypatch.setattr(conn.client, "spool_id", spool_id)
+            conn._again.set()
+            assert done.wait(10)
+
+        def failed():
+            raise MoonrakerError("webcams: timed out")
+
+        set_up_again(failed)
+        time.sleep(relay.REVOCATION_POLL_S + 1)  # past one check
+        assert [viewer.closed.is_set() for viewer in viewers] == [False, False]
+        set_up_again(list)  # a read that worked and shows no webcam: it was removed
+        assert viewers[0].closed.wait(CLOSE_WITHIN)
+    finally:
+        hub.begin_stop()
+        running.stop()
+        hub.shutdown()
+        family.stop()

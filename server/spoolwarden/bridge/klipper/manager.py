@@ -154,7 +154,7 @@ class _Conn:
         try:
             cams = c.webcams()
         except MoonrakerError:
-            cams = []
+            cams = self.webcams   # a failed read is no change: the last list stays, and an open camera view with it
         changes = self.spool_changes
         spool = c.spool_id() if "spoolman" in (c.server_info().get("components") or []) else None
         model, system = hw.model(d.model_key), hw.systems.get(d.system_key)
