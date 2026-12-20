@@ -256,6 +256,30 @@ def test_the_connectors_writes_carry_the_web_units_role(sm):
     assert e.value.http == 403 and "presets.manage" in str(e.value)
 
 
+@pytest.mark.parametrize("path,body", [("/api/web/add", {"items": [], "by": "page"}), ("/api/web/open", {"spool": 1, "by": "page"})])
+def test_with_a_sign_in_the_hub_neither_adds_nor_opens_for_the_web_unit(sm, monkeypatch, path, body):
+    """Through the whole Hub. The gate is told that the mode is HOME, so that the sign-in alone has to refuse."""
+    import sys
+    from spoolwarden import datastore_mode
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    web = _device("web (MCP)", role=pairing.WEB_ROLE)
+    _toggles(multiuser_login=True)
+    real, asked = datastore_mode.read_mode, []  # the mode record, and the gate's questions for it
+
+    def read_mode():
+        if sys._getframe(1).f_code.co_name != "_web_save_may":
+            return real()
+        asked.append(path)
+        return datastore_mode.Record(mode=datastore_mode.HOME)
+    monkeypatch.setattr(datastore_mode, "read_mode", read_mode)
+    cfg = config.load_raw()
+    config.save({**cfg, "modules": {**cfg["modules"], "web": True}, "web": {"public_url": "https://filament.example.test"}})
+    c = TestClient(create_app(sm=sm), client=("127.0.0.1", 50000), raise_server_exceptions=False)
+    r = c.post(path, headers=_h(web), json=body)
+    assert asked and r.status_code == 403, r.text
+    assert r.json()["message"] == "the web unit's token is for the web unit's routes only"
+
+
 def test_station_cli_and_intake_tokens_get_roles_not_exemptions(sm):
     """With legacy tokens off they were exempt and unchecked: a station or the command line could write spools."""
     users.create_user("boss", "administrator", password=ADMIN_PW)

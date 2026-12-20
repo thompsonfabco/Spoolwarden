@@ -11,10 +11,11 @@ pytest.importorskip("mcp")
 
 from fakes import readers_fake  # noqa: E402
 from starlette.applications import Starlette  # noqa: E402
+from starlette.requests import Request  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 from test_save_replay import UID, UID2, rig  # noqa: E402,F401
 
-from spoolwarden import api, config, inventory, modules, pairing, save_identity, tags, tagsources, web_access  # noqa: E402
+from spoolwarden import api, config, datastore_mode, inventory, modules, pairing, save_identity, tags, tagsources, web_access  # noqa: E402
 from spoolwarden.api import middleware  # noqa: E402
 from spoolwarden.inventory import mutations, save_records  # noqa: E402
 from spoolwarden.web import event_outbox, mcp_tools, slots  # noqa: E402
@@ -214,8 +215,35 @@ def test_with_a_sign_in_the_unit_writes_as_before_and_the_hub_takes_nothing_from
     monkeypatch.setattr("spoolwarden.enterprise.auth_enabled", lambda *a, **kw: True)
     tools = mcp_tools.Tools(rig.client, kit_api=object(), kit_writes=True, hub_saves=True)
     assert tools.asks_hub() is False and not mcp_tools.Tools(rig.client, kit_writes=True).asks_hub()
-    request = type("R", (), {"method": "POST", "scope": {"path": "/api/web/add"}, "headers": {}, "client": None})()
-    assert middleware._web_save_may(request, "any") is False
+
+
+def _asked(device, path):
+    """The gate's answer to a request of `device` from this computer."""
+    return middleware._web_save_may(Request({"type": "http", "method": "POST", "path": path, "headers": [], "client": ("127.0.0.1", 50000)}), device)
+
+
+@pytest.mark.parametrize("path", [path for _, path in api.WEB_SAVE_ROUTES])
+def test_the_gate_is_closed_by_a_sign_in_alone_and_by_another_mode_alone(hub, rig, monkeypatch, path):  # noqa: F811
+    device, _scope = pairing.authorize(_web_token(rig))
+    assert _asked(device, path) is True
+    with monkeypatch.context() as patch:
+        patch.setattr("spoolwarden.enterprise.auth_enabled", lambda *a, **kw: True)
+        assert datastore_mode.read_mode().mode == datastore_mode.HOME and _asked(device, path) is False
+    monkeypatch.setattr("spoolwarden.enterprise.auth_enabled", lambda *a, **kw: False)
+    assert _asked(device, path) is True
+    monkeypatch.setattr(datastore_mode, "read_mode", lambda: datastore_mode.Record(mode=datastore_mode.LEGACY_SPLIT))
+    assert _asked(device, path) is False            # in the other modes the Hub may not even read its devices
+
+
+@pytest.mark.parametrize("path", [path for _, path in api.WEB_SAVE_ROUTES])
+def test_a_hub_with_split_stores_and_no_sign_in_refuses_the_two_routes(hub, rig, monkeypatch, path):  # noqa: F811
+    """As after the user sign-in was switched off again: the database settings stay, and so does the mode."""
+    token = _web_token(rig)
+    datastore_mode.record_path().write_bytes(datastore_mode.render(datastore_mode.Record(mode=datastore_mode.LEGACY_SPLIT)))
+    datastore_mode.forget_cache()
+    monkeypatch.setattr(datastore_mode, "enterprise_auth_forced", lambda: False)
+    refused = _save(_door(hub), path, token)
+    assert refused.status_code == 403 and REFUSED in refused.json()["message"] and rig.spools() == []
 
 
 # ---------------------------------------------------------------- who may use the two routes
