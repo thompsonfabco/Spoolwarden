@@ -14,7 +14,8 @@ import pytest
 
 from .pg_fixture import (_product_cluster, authority, bind, isolated_pg_paths, load_rig, point_at, second_cluster,  # noqa: F401
                          tls_service_hub, unavailable_pg)
-from spoolwarden import datastore_mode as dm, helper_client
+from spoolwarden import datastore_mode as dm
+from spoolwarden.enterprise.auth import helper_client
 from spoolwarden.enterprise.store import conninfo, datastore_epoch, datastore_identity
 from spoolwarden.enterprise.store.restore import pg_dump_restore
 
