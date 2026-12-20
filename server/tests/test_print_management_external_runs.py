@@ -57,6 +57,15 @@ def test_usage_reader_batches_and_filters_invalid_evidence(monkeypatch):
     assert ingest._references("prusa", "pid", 0) == ([], 0)
 
 
+def test_a_report_that_may_be_a_repeat_is_no_run_of_its_own(monkeypatch):
+    at = "2026-01-01T00:00:00Z"
+    rows = [{"id": "repeat", "at": at, "error": "print_repeated"},
+            {"id": "in trouble", "at": at, "error": "printer_unreachable", "why": "print_repeated"},
+            {"id": "first", "at": at, "error": "printer_unreachable"}]
+    monkeypatch.setattr(ingest.usage, "entries", lambda pid, days, evidence: rows)
+    assert [ref["id"] for ref in ingest._references("bambu", "printer", 0)[0]] == ["first"]
+
+
 @pytest.mark.parametrize("demo,enabled", [(True, True), (False, False)])
 def test_disabled_or_demo_never_opens_store(monkeypatch, demo, enabled):
     monkeypatch.setattr(ingest.config, "load", lambda: {"modules": {"print_management": enabled}})
