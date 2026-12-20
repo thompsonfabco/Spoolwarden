@@ -384,10 +384,12 @@ def _refuses_token(url: str, headers: dict, timeout: float) -> bool:
 
 
 def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False, method: str | None = None,
-             errors: dict | None = None, raw_cap: int | None = None) -> dict | bytes:
+             errors: dict | None = None, raw_cap: int | None = None, ask_again: bool = True) -> dict | bytes:
     """One call. `method` defaults to GET without a body, POST with one. `errors`: {reader error code or HTTP status:
     (kind, text)} tried before the generic mapping (the feedback calls' own words). `raw_cap`: the answer is bytes
-    (a download) of at most that many, else `too_large`; without it the answer is a JSON object."""
+    (a download) of at most that many, else `too_large`; without it the answer is a JSON object. `ask_again`: a call
+    with a token and a body that the reader cut off is followed by the small question whether the token is refused; a
+    send that may have been taken whole must not take that answer for its own."""
     demo.stop()                  # the demo never calls a reader (the feedback calls too); health() and test() answer first
     # Health probes do not send a token but still report whether this reader can be used.
     datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
@@ -454,7 +456,7 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
                 raise LocalReaderError("cert_changed", f"{TEXT_CERT_CHANGED.format(address=urlparse(url).netloc)} "
                                                        f"{TEXT_CERT_FIX}") from None
             log.warning("local reader %s %s failed: %s", actual_method, url, reason)
-            if auth and data and isinstance(reason, _CUT_OFF):
+            if auth and data and ask_again and isinstance(reason, _CUT_OFF):
                 datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
                 left = min(ASK_AGAIN_TIMEOUT, deadline - time.monotonic())
                 if left > 0 and _refuses_token(url, headers, left):
@@ -939,7 +941,8 @@ def feedback_submit(cfg: dict, selection: list[dict], *, poll_interval: float = 
     heard = time.monotonic()
     st: dict | None = None
     try:
-        st = _request(f"{base}/reviewed", body=body, timeout=SUBMIT_TIMEOUT, auth=True, errors=_SUBMIT_ERRORS)
+        st = _request(f"{base}/reviewed", body=body, timeout=SUBMIT_TIMEOUT, auth=True, errors=_SUBMIT_ERRORS,
+                      ask_again=False)
     except LocalReaderError as e:
         # An answer that got lost: never asked again, the state below says whether this send runs
         if e.code != "unreachable" and not (e.code == "bad_answer" and "HTTP" not in str(e)):

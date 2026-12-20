@@ -754,6 +754,33 @@ def test_a_redirect_of_the_small_question_never_carries_the_token(slow_reader):
         other.server_close()
 
 
+class _TakesTheSend(http.server.BaseHTTPRequestHandler):
+    """A reader that takes the send whole, loses the answer, and refuses the token of the small question."""
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.paths.append(self.path)
+        if self.path.endswith("/v1/read"):
+            self.wfile.write(b"HTTP/1.0 401 x\r\nContent-Length: 2\r\n\r\nno")
+
+    def do_GET(self):
+        self.send_error(404)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_send_that_may_have_arrived_is_unknown_not_unauthorized(slow_reader, monkeypatch):
+    slow_reader.RequestHandlerClass = _TakesTheSend
+    monkeypatch.setattr(local_reader, "SUBMIT_LOST", 0.5)
+    (config.paths().etc / local_reader.TOKEN_FILE).write_text("wrong\n")
+    setup(slow_reader.url, {"server": True, "local_intake": True})
+    with pytest.raises(local_reader.LocalReaderError) as e:
+        local_reader.feedback_submit(config.load(), [{"id": "a", "revision": 1, "digest": "d"}], poll_interval=0.05)
+    assert e.value.code == "unknown"
+    assert slow_reader.paths == ["/v1/feedback/submit/reviewed"]        # the small question was not asked
+
+
 def test_a_claude_call_that_never_reached_it_gives_its_read_back(sm, fake_reader):
     """Note 3: local unsure, Claude unreachable: the unsure local answer is returned and the cap ticket refunded."""
     url, data = fake_reader
