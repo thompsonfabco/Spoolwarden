@@ -242,6 +242,10 @@ export default async function run(page) {
   await settle(); await settle(); await log("scrolled away");
   await grow(true); await log("away, grown group");
   await resize(340); await log("away, smaller window");
+  await grow(false);
+  // the window grows until the item shows again, without a scroll: the next smaller window keeps it in view
+  await resize(1000); await log("shown again");
+  await resize(360); await log("shown again, smaller window");
   await tab(true); await log("next focus");
   await resize(300); await log("next focus, smaller window");
 }
@@ -266,7 +270,7 @@ def test_the_focused_item_stays_in_view_in_every_look(hub, tmp_path, look, width
     assert run.returncode == 0, run.stdout[-1500:] + run.stderr[-600:]
     rows = json.loads(run.stdout)["log"]
     print("FOLLOW", look, width, json.dumps(rows))
-    assert len(rows) == 8 and all(row["keyboard"] for row in rows), rows
-    assert {row["id"] for row in rows[:6]} == {"#enterprise"} and rows[6]["id"] == rows[7]["id"] == "#logs", rows
+    assert len(rows) == 10 and all(row["keyboard"] for row in rows), rows
+    assert {row["id"] for row in rows[:8]} == {"#enterprise"} and rows[8]["id"] == rows[9]["id"] == "#logs", rows
     wrong = [row["step"] for row in rows if (max(row["above"], row["below"]) > 1) != ("away" in row["step"])]
     assert not wrong, rows

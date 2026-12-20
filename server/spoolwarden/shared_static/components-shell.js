@@ -89,8 +89,9 @@ function keepNavFocusVisible(nav, topbar) {
     return nav.contains(item) && item.matches(".nav__item:focus-visible") && !phone() ? item : null;
   };
   const reveal = () => {
-    const item = focused(), delta = item && !left ? hiddenBy(item) : 0;
-    if (delta) (profile().nav === "pills" ? window : nav).scrollBy({ top: delta, behavior: "instant" });
+    const item = focused(), delta = item ? hiddenBy(item) : 0;
+    if (Math.abs(delta) <= 1) left = false;      // it shows again, so the next reflow keeps it in view
+    if (delta && !left) (profile().nav === "pills" ? window : nav).scrollBy({ top: delta, behavior: "instant" });
   };
   // Reflow reveals the item before the next scroll event, so an item hidden at a scroll event was scrolled away.
   const noteScroll = () => { const item = focused(); left = !!item && Math.abs(hiddenBy(item)) > 1; };
