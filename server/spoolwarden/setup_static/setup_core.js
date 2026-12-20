@@ -4,7 +4,23 @@ const SW_LOCK = globalThis.SW_LOCK;
 
 export let S = null;
 export const getState = () => S;
-export const setState = (next) => { S = next; return S; };
+// An unlocked follow-up can complete the same refresh with a second state object.
+const supplementalStates = new WeakSet();
+export let stateRevision = 0; // counts page refreshes: a refresh with its follow-up is one
+// A hidden address and a local station both have a blank Network field.
+export function stationAddress() {
+  const enterprise = S?.enterprise;
+  if (!S?.station || enterprise?.restricted || enterprise?.login_required ||
+      (enterprise?.permissions && !(enterprise.permissions["system.settings"] >= 1))) return null;
+  return S.station.url || "";
+}
+export const setState = (next) => {
+  const previous = stationAddress();
+  if (!supplementalStates.has(next)) stateRevision++;
+  S = next;
+  if (stationAddress() !== previous) document.dispatchEvent(new Event("sw:station-changed"));
+  return S;
+};
 Object.defineProperty(globalThis, "S", { get: () => S, set: (v) => { setState(v); }, configurable: true });
 
 const hooks = {
@@ -33,8 +49,10 @@ export function h(tag, props, ...kids) {
   return el;
 }
 
-function _hubErrorImpl(status, data) {
-  if (data.trust_gone) hooks.trustGone();
+// `sent` is the grant the request was sent under: a trust loss closes only that one. Without it the loss counts for the current one.
+function _hubErrorImpl(status, data, sent) {
+  const trustLost = !!data.trust_gone && SW.isHeldGrant(sent);
+  if (trustLost) hooks.trustGone();
   const msg = data.error === "bad origin" ? SW.t("hub_bad_origin")
     : data.code === "own_account_self_service" ? SW.t("ent_own_account_self_service")
     : data.code === "ent_db_unavailable" && data.message ? data.message
@@ -43,12 +61,13 @@ function _hubErrorImpl(status, data) {
   Object.assign(e, {
     data,
     status,
-    locked: !!data.trust_gone || ((status === 401 || status === 403 || status === 429) && data.field === "code"),
+    locked: trustLost || ((status === 401 || status === 403 || status === 429) && data.field === "code"),
   });
   return e;
 }
 
 async function _apiImpl(path, body, steppedUp = false) {
+  const sent = SW.heldGrant();
   const init = { method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: {} };
   if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
   const protectedRead = body === undefined && (path === "webhooks" || path === "operations/assurance" || path === "operations/enterprise-capacity" || path.startsWith("workbench/search?"));
@@ -85,7 +104,8 @@ async function _apiImpl(path, body, steppedUp = false) {
       && typeof hooks.entStepUpDialog === "function" && await hooks.entStepUpDialog(data)) {
     return api(path, body, true);
   }
-  if (!r.ok || data.error) throw Object.assign(hubError(r.status, data), { path });
+  if (!r.ok || data.error) throw Object.assign(hubError(r.status, data, sent), { path });
+  if (path === "state" && body !== undefined && hubAnswered) supplementalStates.add(data);
   return data;
 }
 

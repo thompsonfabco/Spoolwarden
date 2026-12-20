@@ -103,7 +103,8 @@ function render() {
   }
   pageTitle.textContent = SW.t(TABS[now][0]);
   const regions = TABS[now][2]().filter(Boolean).map((m, i) => draw(m, m.name || "#" + i)).filter(Boolean);
-  sections.replaceChildren(...regions);
+  // A section that keeps its element stays in the page: taking it out ends the edit in a focused field and the browser reports a change.
+  if (regions.length !== sections.children.length || regions.some((r, i) => r !== sections.children[i])) sections.replaceChildren(...regions);
   for (const r of regions) { r._keep = keep.get(r._key); carry(r); }
   summaries();
 }

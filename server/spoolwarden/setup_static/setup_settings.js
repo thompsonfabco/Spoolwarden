@@ -175,6 +175,8 @@ function loadGroup(id, o = {}) {
       const unchanged = id === "storage" && o.result && wrap.querySelector('#set-storage > .group__foot .result[data-state="neutral"]');
       wrap._readAt = Date.now();
       const had = wrap.contains(document.activeElement), keep = o.quiet && !o.result ? capture(wrap) : null, el = def[3](data, o);
+      // A group that kept its element holds an edit or a save without an answer: it stays in the page, with its focus.
+      if (o.quiet && el.parentElement === wrap) { stamp(wrap); markDirty(); paintList(); return; }
       if (L) L.done(el); else wrap.replaceChildren(el);
       if (el._after) wrap.append(el._after);
       stamp(wrap);

@@ -106,10 +106,17 @@ async function main() {
       ws.send(JSON.stringify({ id: n, method, params }));
     });
     // the script may ask for what only the browser can do: a real pointer click at viewport x, y, or a change of the colour
-    // scheme (the phone's light/dark switch); it calls __drive(JSON.stringify({click: [x, y]})) or ({scheme: "light"}) and
+    // scheme (the phone's light/dark switch), or real key presses in the focused field; it calls
+    // __drive(JSON.stringify({click: [x, y]})), ({keys: ["4", "Enter"]}) or ({scheme: "light"}) and
     // waits for the effect it expects
     const drive = async (o) => {
       if (o.click) for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x: o.click[0], y: o.click[1], button: "left", clickCount: 1 });
+      for (const key of o.keys || []) {
+        const text = key === "Enter" ? "\r" : key.length === 1 ? key : undefined;
+        const windowsVirtualKeyCode = { Enter: 13, Tab: 9 }[key] || key.charCodeAt(0);
+        await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, text, windowsVirtualKeyCode });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key, windowsVirtualKeyCode });
+      }
       if (o.scheme || o.reducedMotion) {
         const features = [];
         if (o.scheme) features.push({ name: "prefers-color-scheme", value: o.scheme });

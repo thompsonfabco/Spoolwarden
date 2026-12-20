@@ -7,7 +7,9 @@ import {
   errText,
   guard,
   h,
+  heldGrant,
   icon,
+  isHeldGrant,
   lock,
   phone,
   profile,
@@ -51,14 +53,14 @@ import { shell } from "./components-shell.js";
 
 export * from "./constants.js";
 export {
-  t, h, icon, shape, uid, profile, announce, configure, setting, api, HubError, errText, guard, lock, setLock,
+  t, h, icon, shape, uid, profile, announce, configure, setting, api, HubError, errText, guard, lock, setLock, heldGrant, isHeldGrant,
   status, spinner, tooltip, btn, iconBtn, busy, idle, disable, result, toast, ask, sheet, openModal, modal,
   leaveAsk, setAppearance, setLook, setLangCookie, themePicker, appearanceMenu, menu, field, fieldError, check, toggle, segmented, formGroup,
   collection, pager, openDetail, closeDetail, copy, swatch, paint, progress, setProgress, banner, empty, errorState, loading, shell, phone,
 };
 
 export const SW = Object.freeze({
-  t, h, icon, shape, uid, profile, announce, configure, setting, api, HubError, errText, guard, lock, setLock,
+  t, h, icon, shape, uid, profile, announce, configure, setting, api, HubError, errText, guard, lock, setLock, heldGrant, isHeldGrant,
   status, spinner, tooltip, btn, iconBtn, busy, idle, disable, result, toast, ask, sheet, openModal, modal,
   leaveAsk, setAppearance, setLook, setLangCookie, themePicker, appearanceMenu, menu, field, fieldError, check, toggle, segmented, formGroup,
   collection, pager, openDetail, closeDetail, copy, swatch, paint, progress, setProgress, banner, empty, errorState, loading, shell, phone,

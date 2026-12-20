@@ -81,7 +81,7 @@ export const regionOf = (el) => { while (el && !el._make) el = el.parentElement;
 export function redraw(r, sent) {
   const keep = capture(r, sent), fresh = draw(r._make, r._key);
   if (!fresh) { r.remove(); return Promise.resolve(); }
-  r.replaceWith(fresh);
+  if (fresh !== r) r.replaceWith(fresh);      // a kept element is not taken out: that would end the edit in a focused field
   fresh._keep = keep;
   carry(fresh);
   return Promise.race([fresh._reads, new Promise((done) => setTimeout(done, 5000))]);

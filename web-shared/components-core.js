@@ -96,16 +96,25 @@ export function announce(text) {
 }
 
 // ----- the lock (1.4) and guard(); its chip and the unlock dialog (3.1, 3.2) are components-lock.js (globalThis.SW_LOCK) -----
-export const lock = { state: "locked", code: null, trustId: null, until: "", trustOffered: true };
+export const lock = { state: "locked", generation: 0, code: null, trustId: null, until: "", trustOffered: true };
 
 export function setLock(state, o = {}) {
   const was = lock.state;
-  Object.assign(lock, o, { state });
+  // `generation` names one unlock: a trust refresh keeps it, every new unlock changes it, also with the same code. The code is never compared.
+  const replaced = was !== state || (state === "unlocked" && Object.hasOwn(o, "code")) ||
+    (state === "trusted" && Object.hasOwn(o, "trustId") && o.trustId !== lock.trustId);
+  Object.assign(lock, o, { state, generation: lock.generation + (replaced ? 1 : 0) });
   if (state !== "unlocked") lock.code = null;
   for (const chip of $$(".chip--lock")) chip._paint();
   if (was !== state && !o.quiet) announce(t(state === "locked" ? "lock_announce_locked" : "lock_announce_unlocked"));
   doc.dispatchEvent(new CustomEvent("sw:lock", { detail: state }));
 }
+
+// the unlock or trust a request is sent under, taken before it is sent
+export const heldGrant = () => ({ generation: lock.generation, trustId: lock.state === "trusted" ? lock.trustId : null });
+// Whether a late trust loss is about what the page holds now. A newer unlock or trust is not; the same trust read again is.
+export const isHeldGrant = (sent) => !sent || lock.state === "locked" || sent.generation === lock.generation ||
+  (lock.state === "trusted" && sent.trustId != null && sent.trustId === lock.trustId);
 
 const unlock = (...a) => globalThis.SW_LOCK.unlock(...a);
 const restarting = () => !!$('.shell[data-state="restarting"]');
@@ -130,7 +139,7 @@ export class HubError extends Error {
 export const errText = (err, fallback) => (err && err.text ? err.text(fallback) : err && err.status && err.message ? err.message : fallback);
 
 export async function api(path, o = {}) {
-  const method = o.method || (o.body !== undefined || o.form ? "POST" : "GET");
+  const method = o.method || (o.body !== undefined || o.form ? "POST" : "GET"), sent = heldGrant();
   const headers = {};
   let reqBody;
   const code = method !== "GET" && o.code !== false ? lock.code : null;
@@ -172,10 +181,11 @@ export async function api(path, o = {}) {
     clearTimeout(timer);
     if (onAbort) o.signal.removeEventListener("abort", onAbort);
   }
-  if (data && data.trust_gone && lock.state === "trusted") setLock("locked");
+  const lost = !!(data && data.trust_gone), held = !lost || isHeldGrant(sent);
+  if (lost && held && lock.state === "trusted") setLock("locked");
   if (!r.ok || !data || data.error) {
     throw new HubError({ status: r.status, error: data && data.error, message: data && data.message,
-      field: data && data.field, data, locked: r.status === 401 });
+      field: data && data.field, data, locked: r.status === 401 && held });
   }
   return data;
 }
