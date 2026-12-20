@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import ipaddress
 import contextvars
+import http.client
 import hashlib
 import hmac
 import json
@@ -35,6 +36,9 @@ PORT_LOOKS = 10                         # how often the root check looks again w
 READY_KEY = Path("/run/spoolwarden-listener/ready-key")  # the unit's secret of this start, made by root before it starts
 READY_KEY_HEX = re.compile(r"[0-9a-f]{64}")     # what the secret looks like: 32 random bytes in hex
 READY_NONCE_HEX = re.compile(r"[0-9a-f]{1,64}")  # what a challenge looks like: up to 32 random bytes in hex
+NAT_TOOLS = (("nft", "list", "ruleset"), ("iptables", "-t", "nat", "-S"), ("ip6tables", "-t", "nat", "-S"))   # the programs that list the NAT rules
+NAT_TIMEOUT_S = 5                       # how long each of them may take, in seconds
+NAT_VERBS = ("dnat", "redirect", "tproxy")  # what a NAT rule that sends traffic elsewhere is called (any case)
 READY_PROOF_TIMEOUT_S = 2               # how long the root check waits for the proving answer, in seconds
 _proving = contextvars.ContextVar("port_proving", default=False)    # set while a check before the arming runs: `_look` then proves the answer too
 PORT_LOOK_WAIT_S = 0.3                  # the pause between two of those looks, in seconds
@@ -172,20 +176,73 @@ def ready_proof(key: str, nonce: str) -> str:
     return hmac.new(key.encode("ascii"), nonce.encode("ascii"), hashlib.sha256).hexdigest()
 
 
+def _challenge(host: str, key: str) -> bool:
+    """Whether the program that answers at `host`:PORT proves with `key` that it is the unit. The request comes from
+    127.0.0.1, which the unit's readiness answer accepts, also when `host` is one of this computer's own addresses."""
+    nonce = secrets.token_hex(16)
+    conn = http.client.HTTPConnection(host, PORT, timeout=READY_PROOF_TIMEOUT_S, source_address=(str(LOCAL), 0))     # no proxy of the environment is used
+    try:
+        conn.request("GET", f"{READY}?nonce={nonce}")
+        reply = conn.getresponse()
+        body = json.loads(reply.read(512)) if reply.status == 200 else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+    proof = body.get("proof") if isinstance(body, dict) else None
+    return isinstance(proof, str) and hmac.compare_digest(proof, ready_proof(key, nonce))
+
+
+def _lan_hosts() -> list[str]:
+    """The addresses of this computer that printers come in by, when the listener binds all of them; else none (it is then
+    reached on 127.0.0.1 only)."""
+    from . import pairing
+
+    try:
+        policy, _ = read_admission(POLICY)
+    except (OSError, ValueError):
+        return []
+    if policy is not None and policy.bind != "0.0.0.0":
+        return []
+    return pairing.local_ips()[:8]
+
+
+def _redirects_port(listing: str) -> bool:
+    """Whether a listing of NAT rules (nft or iptables) holds a rule that sends traffic for PORT elsewhere: a redirecting
+    verb and the port, or a range of ports that holds it, on one line."""
+    for line in listing.lower().splitlines():
+        if not any(verb in line for verb in NAT_VERBS) or "dport" not in line:
+            continue
+        if re.search(rf"(?<![0-9]){PORT}(?![0-9])", line):
+            return True
+        if any(int(low) <= PORT <= int(high) for low, high in re.findall(r"([0-9]+)[-:]([0-9]+)", line)):
+            return True
+    return False
+
+
+def _nat_redirects() -> bool:
+    """Whether the NAT rules of this computer send traffic for PORT elsewhere. A rule on traffic that comes in from the
+    network cannot be met by a request from this computer, so the rules are read too. A tool that is not there, or does not
+    answer, shows nothing."""
+    for command in NAT_TOOLS:
+        try:
+            listing = subprocess.run(command, capture_output=True, text=True, timeout=NAT_TIMEOUT_S, check=False).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if _redirects_port(listing):
+            return True
+    return False
+
+
 def _answer_is_ours() -> bool:
-    """Whether what answers on PORT proves, with the unit's secret, that it is the unit (root reads the secret)."""
+    """Whether what answers on PORT proves, with the unit's secret, that it is the unit, on 127.0.0.1 and on this computer's
+    own network addresses (root reads the secret), and no NAT rule sends the port's traffic elsewhere."""
     key = read_ready_key()
     if key is None:
         return False
-    nonce = secrets.token_hex(16)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))     # never through a proxy of the environment
-    try:
-        with opener.open(f"{URL}{READY}?nonce={nonce}", timeout=READY_PROOF_TIMEOUT_S) as reply:
-            body = json.loads(reply.read(512))
-    except (OSError, ValueError):
+    if not all(_challenge(host, key) for host in (str(LOCAL), *_lan_hosts())):
         return False
-    proof = body.get("proof") if isinstance(body, dict) else None
-    return isinstance(proof, str) and hmac.compare_digest(proof, ready_proof(key, nonce))
+    return not _nat_redirects()
 
 
 def dropin_text(policy: Policy | None, api_clients=None) -> str:

@@ -400,6 +400,8 @@ def _unit_answering(tmp_path, monkeypatch, *, key, proving=True, replay=None):
     if key is not None:
         secret.write_text(key, encoding="ascii")
     monkeypatch.setattr(takeover, "READY_KEY", secret)
+    monkeypatch.setattr(takeover, "_lan_hosts", lambda: [])         # the network side has its own tests below
+    monkeypatch.setattr(takeover, "_nat_redirects", lambda: False)  # and so have the NAT rules
     _serve_on(monkeypatch, server.server_address[1])
     try:
         yield
@@ -446,6 +448,116 @@ def test_an_answer_that_is_not_json_or_does_not_come_is_not_ours(tmp_path, monke
         assert takeover._answer_is_ours() is False
     _serve_on(monkeypatch, 1)       # nothing listens there
     assert takeover._answer_is_ours() is False
+
+
+def _on(address: str, port: int, body_of):
+    """A program that answers on `address`:`port` with `body_of(nonce)`; yields the server (shut down by the caller)."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            raw = json.dumps(body_of(self.path.partition("nonce=")[2])).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer((address, port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+@POSIX
+@pytest.mark.parametrize("lan_is_ours", [True, False])
+def test_the_answer_on_this_computers_own_network_address_is_proved_too(tmp_path, monkeypatch, lan_is_ours):
+    """A redirect of the traffic to this computer's network address (not to 127.0.0.1) leaves the loopback proof intact: the
+    network address is challenged as well. 127.0.0.2 stands for it: the same computer, another address."""
+    unit = lambda nonce: {"name": takeover.NAME, "proof": takeover.ready_proof(KEY, nonce)}     # noqa: E731
+    foreign = lambda nonce: {"name": takeover.NAME}                                              # noqa: E731
+    first = _on("127.0.0.1", 0, unit)
+    port = first.server_address[1]
+    try:
+        second = _on("127.0.0.2", port, unit if lan_is_ours else foreign)
+    except OSError:
+        first.shutdown()
+        pytest.skip("this computer has no 127.0.0.2")
+    (tmp_path / "ready-key").write_text(KEY, encoding="ascii")
+    monkeypatch.setattr(takeover, "READY_KEY", tmp_path / "ready-key")
+    monkeypatch.setattr(takeover, "_lan_hosts", lambda: ["127.0.0.2"])
+    monkeypatch.setattr(takeover, "_nat_redirects", lambda: False)
+    _serve_on(monkeypatch, port)
+    try:
+        assert takeover._answer_is_ours() is lan_is_ours
+    finally:
+        for server in (first, second):
+            server.shutdown()
+            server.server_close()
+
+
+NFT = """table ip nat {
+\tchain prerouting {
+\t\ttype nat hook prerouting priority dstnat; policy accept;
+\t\tiifname "br-lan" tcp dport %s dnat to 192.0.2.9:80
+\t}
+}"""     # a redirect that only traffic from the network meets, as nft lists it
+IPT = "-A PREROUTING -i eth0 -p tcp -m tcp --dport %s -j DNAT --to-destination 192.0.2.9:80"     # the same, as iptables lists it
+
+
+@pytest.mark.parametrize("listing, redirected", [
+    (NFT % takeover.PORT, True), (IPT % takeover.PORT, True), (IPT % (takeover.PORT + 1), False), (IPT % (takeover.PORT * 10 + 1), False),
+    (IPT % f"{takeover.PORT - 5}:{takeover.PORT + 5}", True), (IPT % f"{takeover.PORT + 1}:{takeover.PORT + 9}", False),
+    ("-A POSTROUTING -s 192.0.2.0/24 -j MASQUERADE", False), ("-A PREROUTING -p tcp -m tcp --dport 80 -j REDIRECT --to-ports 8080", False),
+    (f"-A INPUT -p tcp --dport {takeover.PORT} -j ACCEPT", False), ("", False)],
+    ids=["nft", "iptables", "other-port", "longer-number", "range-with-it", "range-without", "masquerade", "other-redirect", "accept", "empty"])
+def test_a_nat_rule_for_the_port_is_seen_in_a_listing(listing, redirected):
+    assert takeover._redirects_port(listing) is redirected
+
+
+def test_the_nat_rules_of_the_computer_are_read_with_every_tool_there_is(monkeypatch):
+    ran = []        # the commands asked
+
+    def run(command, **kw):
+        ran.append(tuple(command))
+        if command[0] == "nft":
+            raise FileNotFoundError(command[0])           # not installed: shows nothing
+        return types.SimpleNamespace(stdout=IPT % takeover.PORT if command[0] == "ip6tables" else "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert takeover._nat_redirects() is True and [c[0] for c in ran] == ["nft", "iptables", "ip6tables"]
+    monkeypatch.setattr(subprocess, "run", lambda command, **kw: types.SimpleNamespace(stdout=""))
+    assert takeover._nat_redirects() is False
+
+
+def test_a_tool_that_times_out_shows_nothing(monkeypatch):
+    def run(command, **kw):
+        raise subprocess.TimeoutExpired(command, 5)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert takeover._nat_redirects() is False
+
+
+def test_a_nat_rule_for_the_port_means_the_answer_is_not_ours(tmp_path, monkeypatch):
+    with _unit_answering(tmp_path, monkeypatch, key=KEY):
+        assert takeover._answer_is_ours() is True
+        monkeypatch.setattr(takeover, "_nat_redirects", lambda: True)
+        assert takeover._answer_is_ours() is False
+
+
+@pytest.mark.parametrize("bind, hosts", [("0.0.0.0", ["192.0.2.5"]), ("127.0.0.1", []), (None, ["192.0.2.5"])])
+def test_the_network_addresses_are_challenged_only_when_the_listener_binds_them(monkeypatch, bind, hosts):
+    from spoolwarden import pairing
+    monkeypatch.setattr(pairing, "local_ips", lambda: ["192.0.2.5"])
+    monkeypatch.setattr(takeover, "read_admission", lambda path=None: (None if bind is None else takeover.Policy(bind, ("127.0.0.1",)), True))
+    assert takeover._lan_hosts() == hosts
+
+
+def test_an_unreadable_policy_leaves_the_loopback_proof_alone(monkeypatch):
+    def broken(path=None):
+        raise OSError("gone")
+
+    monkeypatch.setattr(takeover, "read_admission", broken)
+    assert takeover._lan_hosts() == []
 
 
 @POSIX
