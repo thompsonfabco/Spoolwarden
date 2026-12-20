@@ -22,6 +22,7 @@ export function addTab() {
   let rev = 0, started = 0, changedAt = 0, pending = null, keeping = true, wrote = false, saveTimer = 0, nextId = 1, memo = null;
   let vendorTare = new Map(), rows = [], more = false, page = 1, findStamp = 0, foundAt = 0, pendingFind = false;
   const cards = new Map(), deferred = [];
+  let shared = "";      // the note as a restored draft brought it: it goes when all the cards it came with were added elsewhere
   let slot = ADD_DRAFT;      // where this tab keeps its cards: ADD_NEW from the time a draft was on offer until it is restored or discarded
   let offered = null, open = null;      // the last preview's word on save ids; the Add that was sent and has no answer yet
 
@@ -72,9 +73,10 @@ export function addTab() {
   function save() {
     clearTimeout(saveTimer); if (!keeping) return;
     const done = addedKeys(), kept = items.filter((it) => !done.has(it._key));      // a card that another tab has added may still be shown here
-    if (!kept.length && !noteField._control.value.trim()) { if (wrote) draftStore.drop(slot); paintBadge(); return; }
+    const note = noteField._control.value;
+    if (!kept.length && (!note.trim() || (items.length && note === shared))) { if (wrote) draftStore.drop(slot); paintBadge(); return; }
     started = started || Date.now(); changedAt = Date.now();
-    const ok = draftStore.put(JSON.stringify({ v: 1, tab: tabId, started, changed: changedAt, items: kept, note: noteField._control.value, readId, tag, found }), slot);
+    const ok = draftStore.put(JSON.stringify({ v: 1, tab: tabId, started, changed: changedAt, items: kept, note, readId, tag, found }), slot);
     if (ok && slot === ADD_DRAFT) draftStore.drop(ADD_NEW);
     wrote = wrote || ok; noStorage(!ok); paintBadge();
   }
@@ -95,6 +97,7 @@ export function addTab() {
     items.push(...mine);
     listBox.replaceChildren(...items.map((it) => (cards.get(it._id) || addCard(it)).el));
     if (d.note && !noteField._control.value.includes(d.note)) noteField._control.value = [d.note, noteField._control.value].filter(Boolean).join("\n");
+    if (d.note) shared = noteField._control.value;
     if (!found && !readId && !tag) { found = d.found || null; readId = d.readId || null; tag = d.tag || null; }
     started = d.started || Date.now();
     if (d.readId || d.found) draftBox.append(addLine("info", SW.t("add_draft_photos_not_kept")));

@@ -151,6 +151,12 @@ COURSES = {      # the course, and how many spools it adds
   need('both typed cards stay on the screen', b.names() === 'Blue,Green');
   await b.close(); await a.close(); return offered();
 """, 1, ""),
+    "a_note_with_the_added_card": (r"""
+  const a = await tab(); await a.make('Red'); a.type(a.w.document, 'Note for the Label Reader', 'Shelf two'); await kept('Red');
+  await wait('the note is kept', () => JSON.parse(localStorage.getItem(DRAFT)).note === 'Shelf two');
+  const b = await tab(); await b.restore(); await a.reload(); await a.restore(); await kept('Red'); await b.told();
+  await b.add(); await a.close(); await b.close(); return offered();
+""", 1, ""),
     "the_second_tab_adds_only_its_own": (r"""
   const a = await tab(); await a.make('Red'); await kept('Red');
   const b = await tab(); await b.make('Blue'); await kept('Blue,Red'); await b.add(); await kept('Red');
