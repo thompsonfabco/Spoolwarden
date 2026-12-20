@@ -71,6 +71,8 @@ def test_new_enterprise_subcommands_parse_and_cover_command_table():
         ["enterprise", "audit", "export", "--out", "/tmp/a.jsonl", "--format", "jsonl", "--since", "10", "--until", "50", "--kind", "auth.", "--security-only", "--limit", "25"],
         ["enterprise", "policy", "set", "admins_local_only", "on", "-y"],
         ["enterprise", "policy", "set", "admins_local_only", "off", "-y"],
+        ["enterprise", "policy", "repair"],
+        ["enterprise", "policy", "repair", "-y", "--allow-list", "192.168.1.0/24,10.0.0.0/8"],
     ]
     for argv in cases:
         ns = ap.parse_args(argv)
@@ -98,6 +100,7 @@ def test_new_enterprise_subcommands_parse_and_cover_command_table():
         "enterprise break-glass clear",
         "enterprise audit export",
         "enterprise policy set",
+        "enterprise policy repair",
     ]
     for leaf in expected_leaves:
         words = leaf.split()
@@ -126,6 +129,7 @@ def test_new_enterprise_subcommands_parse_and_cover_command_table():
         ["enterprise", "break-glass", "clear", "-y"],
         ["enterprise", "audit", "export"],
         ["enterprise", "policy", "set", "admins_local_only", "on", "-y"],
+        ["enterprise", "policy", "repair", "-y"],
     ],
 )
 def test_new_enterprise_commands_require_root(monkeypatch, capsys, argv):

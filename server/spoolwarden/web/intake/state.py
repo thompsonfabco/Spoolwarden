@@ -27,6 +27,8 @@ from ..errors import Problem
 log = logging.getLogger(__name__)
 
 MAX_HINT = 2000
+POLICY_UNREADABLE = "policy_unreadable"  # StoreUnavailable.reason of a stored policy that cannot be read (F31)
+POLICY_REPAIRABLE = (POLICY_UNREADABLE, "policy_missing")  # the reasons `enterprise policy repair` clears: damaged, blank or none
 EXPORT_MAX = 20 * 1024 * 1024  # a CSV passed on to a phone: larger is refused, not cut
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
@@ -187,6 +189,11 @@ def _colours(shared: dict) -> dict:
     return out
 
 
+def _policy_unreadable(exc: BaseException | None) -> bool:
+    """Is `exc` the refusal of a stored policy that is damaged, blank or missing (`enterprise policy repair` clears it)?"""
+    return getattr(exc, "reason", None) in POLICY_REPAIRABLE
+
+
 class IntakeStateMixin:
     """Enterprise auth, RBAC, step-up, LAN/host gating, language, and cache helpers."""
 
@@ -278,7 +285,8 @@ class IntakeStateMixin:
         from ... import datastore_mode
         refused = datastore_mode.refusal_from(exc) if exc is not None else None
         fields = datastore_mode.refusal_fields(refused) if refused is not None else None
-        return HTMLResponse(pages.db_unavailable(self.shared, self.base, fields), 503, headers=HEADERS)
+        return HTMLResponse(pages.db_unavailable(self.shared, self.base, fields, damaged_policy=_policy_unreadable(exc)),
+                            503, headers=HEADERS)
 
     @staticmethod
     def _datastore_refusal_json(refused, source: BaseException | None = None) -> JSONResponse:
@@ -299,13 +307,18 @@ class IntakeStateMixin:
         if refused is not None:
             return IntakeStateMixin._datastore_refusal_json(refused, exc)
 
-        msg = catalogue_text(
+        damaged = _policy_unreadable(exc)
+        msg = (catalogue_text(
+            "ent_policy_unreadable_banner",
+            "The Enterprise policy is damaged. Sign-in and changes are paused until an administrator on the Hub runs: "
+            "sudo {command} enterprise policy repair",
+        ) if damaged else catalogue_text(
             "ent_db_unavailable_banner",
             "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
-        )
+        ))
         return JSONResponse(
             {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": msg,
-             **datastore_mode.db_unavailable_fields()},
+             **({"reason": exc.reason} if damaged else {}), **datastore_mode.db_unavailable_fields()},
             status_code=503,
             headers={"Cache-Control": "no-store"},
         )
@@ -441,7 +454,7 @@ class IntakeStateMixin:
                 return policy.load_policy(tx=tx, apply_break_glass=False)     # the web unit does not read that switch
         except policy.PolicyError as exc:       # a damaged document is refused like one that is missing
             log.error("the stored Enterprise policy cannot be read: %s", exc)
-            raise StoreUnavailable("policy document unreadable", reason="policy_unreadable") from exc
+            raise StoreUnavailable("policy document unreadable", reason=POLICY_UNREADABLE) from exc
 
     @classmethod
     def _rbac_denied(cls, user: dict, method: str, path: str, session_tx=contextlib.nullcontext) -> bool:

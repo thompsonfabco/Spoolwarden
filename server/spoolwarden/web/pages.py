@@ -112,10 +112,11 @@ def refusal(files: dict[str, bytes], prefix: str, client: str, *, reason: str | 
             "</main></body></html>")
 
 
-def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = None) -> str:
+def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = None, *, damaged_policy: bool = False) -> str:
     """Standalone HTTP 503 page shown while the Enterprise database is unavailable, with the reason and the action when the
     Hub settings are lost too; with `refused` (a database mode refusal's refusal_fields) the page names that reason and
-    the command that clears it instead."""
+    the command that clears it instead. `damaged_policy`: the stored policy cannot be read, so the page names the
+    command that repairs it."""
     from .. import datastore_mode
     from ..station.page import catalogue_text
 
@@ -125,7 +126,14 @@ def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = 
         "ent_db_unavailable_banner",
         "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
     )
-    if refused:
+    if damaged_policy:
+        msg = cat.get("ent_policy_unreadable_banner") or catalogue_text(
+            "ent_policy_unreadable_banner",
+            "The Enterprise policy is damaged. Sign-in and changes are paused until an administrator on the Hub runs: "
+            "sudo {command} enterprise policy repair",
+        )
+        msg = msg.replace("{command}", cat.get("command_name") or "spoolwarden")
+    elif refused:
         msg = " ".join(x for x in (refused.get("message"), refused.get("action")) if x) or msg
     else:
         msg = datastore_mode.db_unavailable_text(msg)

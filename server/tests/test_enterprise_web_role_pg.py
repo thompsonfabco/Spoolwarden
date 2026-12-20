@@ -321,6 +321,8 @@ def test_a_damaged_policy_stays_closed_and_says_so(web, caplog, document):
         for token, method, path in ((admin, "GET", READ), (admin, "POST", WRITE), (operator, "POST", WRITE)):
             reply = _ask(unit, method, path, token)
             assert (reply.status_code, reply.json()["error"]) == (503, "ent_db_unavailable")
+            assert "enterprise policy repair" in reply.json()["message"]    # the 503 names the command that clears it
+        assert "enterprise policy repair" in page.text
         assert _ask(unit, "GET", READ, operator).status_code == 200     # needs nothing from the document
     assert web.hub.writes == []
     assert "the stored Enterprise policy cannot be read" in caplog.text
@@ -338,6 +340,7 @@ def test_a_blank_policy_does_not_turn_the_allow_list_off(web, document):
         web.damage_policy(document)
         reply = _ask(unit, "GET", READ, admin)
         assert (reply.status_code, reply.json()["error"]) == (503, "ent_db_unavailable")
+        assert "enterprise policy repair" in reply.json()["message"]
 
 
 def test_an_audit_right_that_cannot_be_read_hides_the_security_events(web, monkeypatch):

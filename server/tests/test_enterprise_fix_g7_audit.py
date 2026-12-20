@@ -359,6 +359,9 @@ CLUSTER = "db "
 CHANGING_FORM = {"devices": ["--legacy", "block"]}
 # positional values where the first choice is not one this test's Hub can take (no local administrator here)
 POSITIONAL = {"policy set": ["admins_local_only", "off"]}
+# commands that write nothing while the policy reads (this test's policy does): test_enterprise_policy_repair_pg.py
+# drives the one that repairs a damaged policy and checks its event
+NOTHING_TO_DO = {"policy repair"}
 
 
 def _enterprise_subcommands():
@@ -413,10 +416,10 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
     pol["ldap"]["url"] = "ldaps://dir.example.test"
     policy.save_policy(pol)
     commands = _enterprise_subcommands()
-    assert READ_ONLY <= set(commands)
+    assert READ_ONLY | NOTHING_TO_DO <= set(commands)
     missing = {}
     for name, parser in commands.items():
-        if name in READ_ONLY or name.startswith(CLUSTER):
+        if name in READ_ONLY or name in NOTHING_TO_DO or name.startswith(CLUSTER):
             continue
         positional = [a for a in parser._actions if not a.option_strings and a.dest != "help"]
         flags = ["--yes"] if any("--yes" in a.option_strings for a in parser._actions) else []
