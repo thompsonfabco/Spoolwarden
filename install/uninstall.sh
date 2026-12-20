@@ -297,6 +297,15 @@ if [ "$PURGE" -eq 1 ]; then
     pg_marker_value() { sed -n "s/^$2=//p" "${PG_ETC:-/etc/postgresql}/$1/spoolwarden/$PG_MARKER" | head -n 1; }
     # pg_record_ok MAJOR: the marker can be used. postgres can make a link there, and without a note every purge would be a first one.
     pg_record_ok() ( pg_enter "$(pg_etc_real)/$1/spoolwarden" && [ ! -L "$PG_MARKER" ] && [ -s "$PG_MARKER" ]; )
+    pg_record_fault() {     # pg_record_fault MAJOR: why pg_record_ok says no
+        if [ -L "${PG_ETC:-/etc/postgresql}/$1/spoolwarden/$PG_MARKER" ]; then
+            echo "is a link, and what is behind it is not trusted"
+        elif ! (pg_enter "$(pg_etc_real)/$1/spoolwarden"); then
+            echo "is reached through a link, and what is behind it is not trusted"
+        else
+            echo "is empty and does not name them"
+        fi
+    }
     # pg_note MAJOR KEYS LINES: puts LINES into the marker, where lines with KEYS (a pattern) go. The first purge notes, before the
     # drop, where it saw the data and what tells that folder from others; no later purge changes that. The keys:
     #   data_folder, data_mount   the data folder and the mount it is on
@@ -682,7 +691,7 @@ if [ "$PURGE" -eq 1 ]; then
     fi
     for v in $UNNAMED_PG; do                            # another cluster's record may have named them
         if [ -n "$LEFT_PG" ] || [ -z "$KIT_PG_PKGS" ] || [ -n "$(pg_still_installed "postgresql-$v")" ]; then
-            echo "The PostgreSQL packages of cluster $v/spoolwarden stay: its record ${PG_ETC:-/etc/postgresql}/$v/spoolwarden/$PG_MARKER does not name them."
+            echo "The PostgreSQL packages of cluster $v/spoolwarden stay: its record ${PG_ETC:-/etc/postgresql}/$v/spoolwarden/$PG_MARKER $(pg_record_fault "$v")."
         fi
     done
     if [ -z "$LEFT_PG$LEFT_PKGS" ]; then

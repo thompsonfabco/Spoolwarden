@@ -533,7 +533,10 @@ def test_the_words_about_an_unusable_record_lead_to_the_end(machine, record):
         assert out.endswith(NOT_FOUND) and "including all data" not in out
         if record == "empty":
             break
-    assert ("The PostgreSQL packages of cluster 16/spoolwarden stay" in out) and machine.calls() == calls
+    why = {"empty": "is empty and does not name them", "link": "is a link, and what is behind it is not trusted",
+           "linked folder": "is reached through a link, and what is behind it is not trusted"}[record]
+    assert f"The PostgreSQL packages of cluster 16/spoolwarden stay: its record {folder / MARKER} {why}.\n" in out
+    assert machine.calls() == calls
     assert tree(machine.etc) == {} if record == "empty" else os.path.lexists(at) and outside.exists()
 
 
