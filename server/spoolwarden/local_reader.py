@@ -19,7 +19,9 @@ two write a field differently, both forms are accepted):
     API 1.1 (opt-in correction queue, the "Share corrections" feature; bearer token like /v1/read):
     GET  <url>/v1/feedback               -> {"opt_in", "endpoint_configured", "count", "bundle_mb", "entries": [...]}
     POST <url>/v1/feedback               <- {"images_b64", "predicted", "corrected", "note"} (+ "source", "record")
-    DELETE <url>/v1/feedback/<id>        GET <url>/v1/feedback/bundle.zip     POST <url>/v1/feedback/submit
+    DELETE <url>/v1/feedback/<id>        GET <url>/v1/feedback/bundle.zip
+    POST <url>/v1/feedback/submit/reviewed <- {"send_id", "selection": [{"id", "revision", "digest"}]}, the entries
+                                            exactly as GET /v1/feedback gave them; GET <url>/v1/feedback/submit -> the state
     The upload address is the reader's own and never the kit's business: no call here sends one (`endpoint`,
     `feedback_endpoint` or any URL).
 
@@ -46,6 +48,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
@@ -67,6 +70,7 @@ FEEDBACK_TIMEOUT = 30            # list, add, delete: the reader strips and shri
 BUNDLE_TIMEOUT = 120
 BUNDLE_CAP = 40 * 1048576        # the reader's own bundle limit is 25 MB; more than this is not a bundle of ours
 SUBMIT_TIMEOUT = 600             # the upload plus the reader's proof of work (a few seconds of CPU, more on a slow box)
+SUBMIT_LOST = 60                 # seconds without an answer during a send until its result counts as unknown
 ENFORCE_HTTPS = False            # True once the reader serves HTTPS: an http:// address on another machine is then refused
 TEXT_NEEDS_HTTPS = "A Label Reader on another machine needs an https address."
 TEXT_NOT_HTTPS_NOTE = "The Label Reader at {address} is not using HTTPS. A later Label Reader version adds it."
@@ -730,11 +734,17 @@ _FEEDBACK_ERRORS = {
     "empty_feedback_queue": ("empty", "there are no corrections waiting"),
     "feedback_upload_failed": ("upload_failed", "the local reader could not send the corrections; they are still "
                                                 "waiting, try again later"),
+    "send_running": ("send_running", "the local reader is already sending corrections"),
     409: ("conflict", "the local reader already has this correction"),
     "too_large": _TOO_BIG,
     413: _TOO_BIG,
     404: ("not_found", "the local reader has no such correction (or is too old to keep them: update it)"),
 }
+
+# A send has a path of its own: a reader from before reviewed sends answers 404 there and sends nothing
+_SUBMIT_ERRORS = {**_FEEDBACK_ERRORS,
+                  404: ("too_old", "the local reader is too old to send only the reviewed corrections: update it"),
+                  "selection_changed": ("selection_changed", "the corrections waiting are not the reviewed ones any more")}
 
 
 def _feedback_base(cfg: dict) -> str:
@@ -768,10 +778,12 @@ def feedback_list(cfg: dict) -> dict:
 
 
 def feedback_add(cfg: dict, images: list[bytes], predicted: dict, corrected: dict, note: str = "", *,
-                 source: str | None = None, record: str | None = None, caps: dict | None = None) -> dict:
+                 source: str | None = None, record: str | None = None, replaces: str | None = None,
+                 caps: dict | None = None) -> dict:
     """Queue one correction: the reader strips the photos' metadata and shrinks them. `source` ("local" | "cloud")
     and `record` (the Hub's record id) go along only when the reader advertises them (`caps`, else read from its
-    health); a reader that does not know them is sent neither. Returns the reader's answer (the entry's id ...)."""
+    health); a reader that does not know them is sent neither. `replaces`: the waiting entry this one takes the
+    place of, keeping its id (only for a reader whose entries have a `revision`). Returns the reader's answer (the entry's id ...)."""
     body = {"api_version": API_SENT, "images_b64": [base64.standard_b64encode(b).decode("ascii") for b in images],
             "predicted": predicted or {}, "corrected": corrected or {}, "note": note or ""}
     if source is not None or record is not None:
@@ -782,6 +794,8 @@ def feedback_add(cfg: dict, images: list[bytes], predicted: dict, corrected: dic
                 body["source"] = str(source)
             if record is not None:
                 body["record"] = str(record)
+    if replaces is not None:
+        body["replaces"] = str(replaces)
     return _request(_feedback_base(cfg), body=_check_body(body), timeout=FEEDBACK_TIMEOUT, auth=True,
                     errors=_FEEDBACK_ERRORS)
 
@@ -810,26 +824,47 @@ def feedback_image(cfg: dict, entry_id: str, index: int = 0, cap: int = BUNDLE_C
                     timeout=FEEDBACK_TIMEOUT, auth=True, errors=_FEEDBACK_ERRORS, raw_cap=cap)
 
 
-def feedback_submit(cfg: dict, *, poll_interval: float = 1.0) -> dict:
-    """Ask the reader to send what is waiting to where the reader itself sends it; handles both synchronous 200 and
-    v0.2.1+ asynchronous 202 + GET /v1/feedback/submit polling. No address of ours goes along, ever."""
-    out = _request(f"{_feedback_base(cfg)}/submit", body=_check_body({"api_version": API_SENT}),
-                   timeout=SUBMIT_TIMEOUT, auth=True, errors=_FEEDBACK_ERRORS)
-    if out.get("ok") is True and out.get("status") != "running":
-        return out
-    if out.get("accepted") is True or out.get("status") == "running":
-        deadline = time.monotonic() + SUBMIT_TIMEOUT
-        while True:
-            if time.monotonic() >= deadline:
-                raise LocalReaderError("upload_failed", "the local reader's feedback upload timed out")
-            time.sleep(poll_interval)
-            st = _request(f"{_feedback_base(cfg)}/submit", body=None, method="GET", timeout=FEEDBACK_TIMEOUT,
-                          auth=True, errors=_FEEDBACK_ERRORS)
-            status = str(st.get("status") or "").lower()
-            if status in ("running", "pending"):
-                continue
-            if status in ("error", "failed") or st.get("ok") is False:
-                msg = str(st.get("error") or st.get("message") or "upload failed")
-                raise LocalReaderError("upload_failed", f"the local reader could not send the corrections: {msg}")
-            return st
-    return out
+def feedback_submit(cfg: dict, selection: list[dict], *, poll_interval: float = 1.0) -> dict:
+    """Ask the reader to send exactly `selection` ([{id, revision, digest}] as `feedback_list` gave them) to where the
+    reader itself sends it, and wait until it has finished: its final state, with the real `submitted_count`. No address
+    of ours goes along, ever. LocalReaderError `selection_changed`, `too_old`, `send_running` or `upload_failed`: nothing
+    was taken; `unknown`: the corrections may have arrived (a lost answer, a reader that restarted)."""
+    base, send_id = f"{_feedback_base(cfg)}/submit", uuid.uuid4().hex
+    _reachable(base)                     # a reader that is down is told apart from an answer that was lost
+    body = _check_body({"api_version": API_SENT, "send_id": send_id, "selection": [
+        {k: e[k] for k in ("id", "revision", "digest")} for e in selection]})
+    deadline = time.monotonic() + SUBMIT_TIMEOUT
+    heard = time.monotonic()
+    st: dict | None = None
+    try:
+        st = _request(f"{base}/reviewed", body=body, timeout=SUBMIT_TIMEOUT, auth=True, errors=_SUBMIT_ERRORS)
+    except LocalReaderError as e:
+        # An answer that got lost: never asked again, the state below says whether this send runs
+        if e.code != "unreachable" and not (e.code == "bad_answer" and "HTTP" not in str(e)):
+            raise
+    while True:
+        if st is not None:
+            heard = time.monotonic()
+            state, sent = st.get("state"), _count(st.get("submitted_count"))
+            if st.get("send_id") != send_id:
+                raise _unknown("the reader has no record of this send")
+            if state == "completed" and sent is not None:
+                return st
+            if state == "failed" and st.get("error_code") == "upload_failed":
+                raise LocalReaderError("upload_failed", "the local reader could not send the corrections: "
+                                                        f"{st.get('error') or 'upload failed'}")
+            if state != "running":
+                raise _unknown(str(st.get("error") or f"the reader answered {state!r}"))
+        now = time.monotonic()
+        if now >= deadline or now - heard >= SUBMIT_LOST:
+            raise _unknown("the reader gave no result")
+        time.sleep(poll_interval)
+        try:
+            st = _request(base, body=None, timeout=FEEDBACK_TIMEOUT, auth=True, errors=_FEEDBACK_ERRORS)
+        except LocalReaderError as e:
+            log.warning("local reader: the state of the send could not be read: %s", e)
+            st = None
+
+
+def _unknown(why: str) -> LocalReaderError:
+    return LocalReaderError("unknown", f"it is not known whether the corrections arrived: {why}")

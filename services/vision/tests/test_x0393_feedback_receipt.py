@@ -73,11 +73,11 @@ def _send(tmp_path, mode, reply):
     try:
         if mode == "sync":
             try:
-                result = {"state": "completed", "error": "", **queue.submit(url, pow_difficulty=1)}
+                result = {"state": "completed", "error": "", **queue.submit(url, queue.selection(), pow_difficulty=1)}
             except RuntimeError as exc:
                 result = {"state": "failed", "error": str(exc)}
         else:
-            queue.submit_async(url, pow_difficulty=1)
+            queue.submit_async(url, queue.selection(), pow_difficulty=1)
             deadline = time.monotonic() + 20
             while queue.submit_status()["state"] == "running" and time.monotonic() < deadline:
                 time.sleep(0.02)

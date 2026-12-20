@@ -5152,7 +5152,7 @@
   "settings_corr_read_error": "Wartende Korrekturen konnten nicht gelesen werden. {reason}",
   "settings_corr_read_by": "Gelesen von {engine}",
   "settings_corr_record_gone": "Dieser Eintrag wird nicht mehr aufbewahrt.",
-  "settings_corr_photos_gone": "Die Fotos dieser Korrektur sind nicht mehr auf dem Hub vorhanden.",
+  "settings_corr_photo_failed": "Ein wartendes Foto kann nicht angezeigt werden, daher kann nichts gesendet werden. Entferne diese Korrektur oder lade diese Seite neu.",
   "settings_corr_not_waiting": "Wartet nicht: Der Leser hat diese Korrektur nicht übernommen. {reason}",
   "settings_corr_not_waiting_plain": "Wartet nicht: Der Leser hat diese Korrektur nicht übernommen.",
   "settings_corr_remove_named": "Korrektur für {name} entfernen",
@@ -5176,7 +5176,7 @@
     "one": "{count} Korrektur senden?",
     "other": "{count} Korrekturen senden?"
   },
-  "settings_corr_send_body": "Die Fotos und Werte in dieser Liste gehen zur Prüfung an den Projektbetreuer, um den Etikettenleser zu verbessern. Dies kann nicht rückgängig gemacht werden.",
+  "settings_corr_send_body": "Die Fotos, Werte und Notizen in dieser Liste gehen zur Prüfung an den Projektbetreuer, um den Etikettenleser zu verbessern. Jede Korrektur enthält auch ihre Nummer und Zeit, und das Paket den öffentlichen Schlüssel des Etikettenlesers, der bei jedem Senden gleich ist. Dies kann nicht rückgängig gemacht werden.",
   "settings_corr_send_confirm": "Senden",
   "settings_corr_sending": {
     "one": "{count} Korrektur wird gesendet…",
@@ -5188,6 +5188,10 @@
   },
   "settings_corr_not_sent": "Senden fehlgeschlagen. {reason} Die Korrekturen warten weiterhin.",
   "settings_corr_not_sent_plain": "Senden fehlgeschlagen. Die Korrekturen warten weiterhin.",
+  "settings_corr_send_off": "Korrekturen teilen ist ausgeschaltet, daher kann nichts gesendet werden.",
+  "settings_corr_kept": "Wird auch gesendet, unverändert: {values}",
+  "settings_corr_too_many": "Mehr als {limit} Korrekturen warten, und diese Seite sendet höchstens {limit} auf einmal. Entferne einige, oder sende alle mit dem Befehl: sudo {command} label-reader corrections send",
+  "settings_corr_send_unknown": "Das Ergebnis ist unbekannt: Der Empfänger hat diese Korrekturen vielleicht schon. Erneutes Senden kann sie doppelt zustellen.",
   "settings_corr_set_failed": "Der Leser konnte nicht eingerichtet werden. Siehe Protokoll.",
   "settings_state_reader_waiting": {
     "one": "{order} · {count} Korrektur wartend",

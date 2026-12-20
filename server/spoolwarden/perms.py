@@ -70,6 +70,7 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/job_run", _ROOT_ONLY),                          # the id of the job run about to start (helper/_jobs.py)
     ("etc/demo.lock", _HUB_READS),                        # the demo's lock: root makes it, the Hub flocks it read-only
     ("etc/pending_port", _ROOT_ONLY),
+    ("etc/corrections-send.xml", _ROOT_ONLY),             # the reviewed corrections a send job takes (reader_corrections.py)
     ("etc/backup_password", _ROOT_ONLY),                  # the backups' password (backup.py)
     ("etc/reader-setup.xml", _ROOT_ONLY),                 # a pending reader flash (reader_flash.py), and its old forms
     ("etc/reader-setup.json", _ROOT_ONLY),

@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import datetime
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -28,6 +29,7 @@ from ..xml_io import (
     FilamentItem,
     get_state_dir,
     parse_xml_file,
+    to_xml_string,
     write_xml_atomic,
 )
 
@@ -250,6 +252,72 @@ def _configured_pow_difficulty(override: int | None = None) -> int:
     return DEFAULT_POW_DIFFICULTY
 
 
+class SelectionChanged(ValueError):
+    """The queue no longer holds exactly what was reviewed: a named entry is gone, or its values or photos differ."""
+
+
+class SendBusy(Exception):
+    """Another send is running; this one was not started."""
+
+
+class UploadRefused(RuntimeError):
+    """The recipient certainly kept nothing: no connection was made, or it answered `"ok": false` without `"uncertain"`.
+    Any other failure once the upload began leaves the result unknown."""
+
+
+def _upload_opener(connected: list[bool]) -> urllib.request.OpenerDirector:
+    """Opens like `urlopen`, and adds to `connected` once a connection stands: from then on the package may have arrived."""
+
+    class Plain(http.client.HTTPConnection):
+        def connect(self) -> None:
+            super().connect()
+            connected.append(True)
+
+    class Tls(http.client.HTTPSConnection):
+        def connect(self) -> None:
+            super().connect()
+            connected.append(True)
+
+    class PlainHandler(urllib.request.HTTPHandler):
+        def http_open(self, req: urllib.request.Request) -> Any:
+            return self.do_open(Plain, req)
+
+    class TlsHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            return self.do_open(Tls, req)
+
+    return urllib.request.build_opener(PlainHandler, TlsHandler)
+
+
+def _revision(entry_el: StdET.Element) -> int:
+    """How often the entry of one record was replaced, from 1 (entries queued before revisions existed are 1)."""
+    txt = entry_el.attrib.get("revision", "1")
+    return int(txt) if txt.isdigit() else 1
+
+
+def _image_names(entry_el: StdET.Element) -> list[str]:
+    return [(im.text or "").strip() for im in entry_el.findall("./images/image") if (im.text or "").strip()]
+
+
+def clean_selection(raw: Any) -> list[dict[str, Any]]:
+    """The reviewed entries a send names, `[{id, revision, digest}]`; ValueError when it names none or is malformed."""
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("selection must name at least one reviewed correction")
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        eid, rev, digest = (item.get(k) for k in ("id", "revision", "digest")) if isinstance(item, dict) else (None,) * 3
+        if (
+            not isinstance(eid, str) or not eid
+            or not isinstance(rev, int) or isinstance(rev, bool)
+            or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        ):
+            raise ValueError("each selection item needs an id, a revision and a digest")
+        out.append({"id": eid, "revision": rev, "digest": digest})
+    if len({item["id"] for item in out}) != len(out):
+        raise ValueError("selection names a correction twice")
+    return out
+
+
 class FeedbackQueue:
     """Manages locally queued user corrections in state_dir/feedback_queue/pending_feedback.xml."""
 
@@ -263,14 +331,17 @@ class FeedbackQueue:
         self.xml_path = self.queue_dir / "pending_feedback.xml"
         self._lock = threading.RLock()
         self._submit_lock = threading.Lock()
+        self._sending: set[str] = set()  # the ids in the package of the latest send
         self._submit_state: dict[str, Any] = {
             "state": "idle",
             "phase": "idle",
+            "send_id": "",
             "started_at": None,
             "finished_at": None,
             "submitted_count": 0,
             "bundle_bytes": 0,
             "error": "",
+            "error_code": "",
         }
 
     def _load_root(self) -> StdET.Element:
@@ -288,6 +359,27 @@ class FeedbackQueue:
             if fname:
                 (self.queue_dir / fname).unlink(missing_ok=True)
 
+    def _read_photos(self, entry_el: StdET.Element) -> dict[str, bytes | None]:
+        """The entry's photos by file name, None for one whose file is gone."""
+        photos: dict[str, bytes | None] = {}
+        for fname in _image_names(entry_el):
+            try:
+                photos[fname] = (self.queue_dir / fname).read_bytes()
+            except FileNotFoundError:
+                photos[fname] = None
+        return photos
+
+    def _digest(self, entry_el: StdET.Element, photos: dict[str, bytes | None]) -> str:
+        """SHA-256 over everything a send carries for the entry: its XML and the bytes of each photo."""
+        parts = [StdET.canonicalize(StdET.tostring(entry_el, encoding="unicode"), strip_text=True)]
+        for fname, data in photos.items():
+            parts.append(f"{fname}:{'missing' if data is None else hashlib.sha256(data).hexdigest()}")
+        return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+    def selection(self) -> list[dict[str, Any]]:
+        """Every queued entry as a send names it: `[{id, revision, digest}]`."""
+        return [{k: e[k] for k in ("id", "revision", "digest")} for e in self.status(digests=True)["entries"]]
+
     def enqueue(
         self,
         images_b64: list[str],
@@ -296,7 +388,10 @@ class FeedbackQueue:
         note: str = "",
         source: str = "local",
         record_id: str = "",
+        replaces: str = "",
     ) -> dict[str, Any]:
+        """Queue one correction. It takes the place of the queued entry `replaces`, or of the one with the same
+        `record_id`, and keeps its id with the next revision: the recipient may already have the older one."""
         if not images_b64:
             raise ValueError("At least one image is required in images_b64")
         if len(images_b64) > MAX_FEEDBACK_PHOTOS:
@@ -311,14 +406,23 @@ class FeedbackQueue:
 
         with self._lock:
             self.queue_dir.mkdir(parents=True, exist_ok=True)
-            entry_id = f"fb_{uuid.uuid4().hex[:12]}"
+            root = self._load_root()
+            replaced = [
+                old_el
+                for old_el in root.findall("entry")
+                if (replaces and old_el.attrib.get("id", "") == replaces)
+                or (clean_record_id and old_el.attrib.get("record-id", "") == clean_record_id)
+            ]
+            entry_id = replaced[0].attrib["id"] if replaced else f"fb_{uuid.uuid4().hex[:12]}"
+            revision = max((_revision(old_el) + 1 for old_el in replaced), default=1)
+            file_stem = entry_id if revision == 1 else f"{entry_id}_r{revision}"
             created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
             saved_files: list[str] = []
             try:
                 for idx, b64 in enumerate(images_b64):
                     jpg_bytes = sanitize_image_b64(b64)
-                    fname = f"{entry_id}_{idx}.jpg"
+                    fname = f"{file_stem}_{idx}.jpg"
                     (self.queue_dir / fname).write_bytes(jpg_bytes)
                     saved_files.append(fname)
             except Exception:
@@ -326,17 +430,15 @@ class FeedbackQueue:
                     (self.queue_dir / fname).unlink(missing_ok=True)
                 raise
 
-            root = self._load_root()
-            if clean_record_id:
-                for old_el in list(root.findall("entry")):
-                    if old_el.attrib.get("record-id", "") == clean_record_id:
-                        self._remove_entry_files(old_el)
-                        root.remove(old_el)
+            for old_el in replaced:
+                self._remove_entry_files(old_el)
+                root.remove(old_el)
 
             attrs = {
                 "id": entry_id,
                 "created-at": created_at,
                 "source": clean_source,
+                "revision": str(revision),
             }
             if clean_record_id:
                 attrs["record-id"] = clean_record_id
@@ -363,7 +465,9 @@ class FeedbackQueue:
                 "bundle_mb": st["bundle_mb"],
             }
 
-    def status(self) -> dict[str, Any]:
+    def status(self, digests: bool = False) -> dict[str, Any]:
+        """The queue's entries and size. `digests` also reads every photo: each entry then has the `digest` that a send
+        must name, and `photo_digests` (SHA-256 of each photo behind it, None for one that is gone)."""
         with self._lock:
             root = self._load_root()
             entries: list[dict[str, Any]] = []
@@ -371,11 +475,7 @@ class FeedbackQueue:
 
             for entry_el in root.findall("entry"):
                 eid = entry_el.attrib.get("id", "")
-                imgs = [
-                    (im.text or "").strip()
-                    for im in entry_el.findall("./images/image")
-                    if (im.text or "").strip()
-                ]
+                imgs = _image_names(entry_el)
                 for fname in imgs:
                     fpath = self.queue_dir / fname
                     if fpath.is_file():
@@ -384,6 +484,7 @@ class FeedbackQueue:
                 entries.append(
                     {
                         "id": eid,
+                        "revision": _revision(entry_el),
                         "created_at": entry_el.attrib.get("created-at", ""),
                         "source": entry_el.attrib.get("source", "local"),
                         "record_id": entry_el.attrib.get("record-id", ""),
@@ -394,6 +495,12 @@ class FeedbackQueue:
                         "corrected": _el_to_item_dict(entry_el.find("corrected")),
                     }
                 )
+                if digests:
+                    photos = self._read_photos(entry_el)
+                    entries[-1]["digest"] = self._digest(entry_el, photos)
+                    entries[-1]["photo_digests"] = [
+                        None if photos[fname] is None else hashlib.sha256(photos[fname]).hexdigest() for fname in imgs
+                    ]
 
             return {
                 "count": len(entries),
@@ -422,7 +529,10 @@ class FeedbackQueue:
             return None
 
     def delete(self, entry_id: str) -> bool:
-        with self._lock:
+        """Remove a queued entry; SendBusy while a running send has it in its package, for it may arrive all the same."""
+        with self._submit_lock, self._lock:
+            if self._submit_state["state"] == "running" and entry_id in self._sending:
+                raise SendBusy("This correction is being sent. It was not removed. Wait until the send has finished.")
             if not self.xml_path.is_file():
                 return False
             root = self._load_root()
@@ -436,16 +546,18 @@ class FeedbackQueue:
                 self._save_root(root)
             return removed
 
-    def acknowledge(self, entry_ids: set[str]) -> int:
-        """Remove only the entries the server accepted (the ones packaged into the sent bundle); an entry queued while
-        the upload was in flight stays queued for the next send. Returns how many were removed."""
+    def acknowledge(self, sent: list[dict[str, Any]]) -> int:
+        """Remove only what the server accepted: the entries of the sent package that are still exactly as they were
+        packaged. An entry queued or changed while the upload was in flight stays queued. Returns how many were removed."""
+        digests = {item["id"]: item["digest"] for item in sent}
         removed = 0
         with self._lock:
-            if not entry_ids or not self.xml_path.is_file():
+            if not digests or not self.xml_path.is_file():
                 return 0
             root = self._load_root()
             for entry_el in list(root.findall("entry")):
-                if entry_el.attrib.get("id", "") in entry_ids:
+                want = digests.get(entry_el.attrib.get("id", ""))
+                if want is not None and self._digest(entry_el, self._read_photos(entry_el)) == want:
                     self._remove_entry_files(entry_el)
                     root.remove(entry_el)
                     removed += 1
@@ -463,20 +575,35 @@ class FeedbackQueue:
                     self._remove_entry_files(entry_el)
                 self.xml_path.unlink(missing_ok=True)
 
-    def build_bundle_zip(self) -> bytes:
+    def build_bundle_zip(self, selection: list[dict[str, Any]] | None = None) -> bytes:
+        """The package of exactly the reviewed entries in `selection` (SelectionChanged when one is gone or differs), or
+        of the whole queue for a local download."""
         with self._lock:
-            st = self.status()
-            if st["count"] == 0:
+            root = self._load_root()
+            queued = {el.attrib.get("id", ""): el for el in root.findall("entry")}
+            if not queued and selection is None:
                 raise ValueError("Feedback queue is empty")
+            package = StdET.Element(root.tag, attrib=dict(root.attrib))
+            photos: dict[str, bytes | None] = {}
+            for item in selection if selection is not None else [{"id": eid} for eid in queued]:
+                entry_el = queued.get(item["id"])
+                if entry_el is None:
+                    raise SelectionChanged("A reviewed correction is no longer queued. Nothing was sent.")
+                # The bytes checked here are the bytes packed below: a file replaced afterwards cannot get in.
+                entry_photos = self._read_photos(entry_el)
+                if selection is not None and (
+                    item["revision"] != _revision(entry_el) or item["digest"] != self._digest(entry_el, entry_photos)
+                ):
+                    raise SelectionChanged("A reviewed correction or one of its photos has changed. Nothing was sent.")
+                photos.update(entry_photos)
+                package.append(entry_el)
 
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                zf.write(self.xml_path, arcname="pending_feedback.xml")
-                for entry in st["entries"]:
-                    for fname in entry["images"]:
-                        fpath = self.queue_dir / fname
-                        if fpath.is_file():
-                            zf.write(fpath, arcname=fname)
+                zf.writestr("pending_feedback.xml", to_xml_string(package))
+                for fname, data in photos.items():
+                    if data is not None:
+                        zf.writestr(fname, data)
 
             raw = buf.getvalue()
             if len(raw) > MAX_FEEDBACK_ZIP_BYTES:
@@ -497,13 +624,11 @@ class FeedbackQueue:
 
     def _build_signed_payload(
         self,
+        zip_bytes: bytes,
+        entry_count: int,
         pow_difficulty: int | None = None,
         phase_cb: Any = None,
-    ) -> tuple[bytes, int, int, str, str, set[str]]:
-        with self._lock:
-            st = self.status()
-            zip_bytes = self.build_bundle_zip()
-            sent_ids = {e["id"] for e in st["entries"]}      # what this bundle carries: the only entries a success may remove
+    ) -> tuple[bytes, str, str]:
         pkg_sha256 = hashlib.sha256(zip_bytes).hexdigest()
         sig_b64, pub_b64 = sign_package_sha256(pkg_sha256, self.state_dir)
         difficulty = _configured_pow_difficulty(pow_difficulty)
@@ -515,7 +640,7 @@ class FeedbackQueue:
             {
                 "filename": f"filament-feedback-{stamp}.zip",
                 "mime_type": "application/zip",
-                "entry_count": st["count"],
+                "entry_count": entry_count,
                 "zip_b64": base64.b64encode(zip_bytes).decode("ascii"),
                 "package_sha256": pkg_sha256,
                 "public_key_b64": pub_b64,
@@ -524,7 +649,7 @@ class FeedbackQueue:
                 "pow_difficulty": difficulty,
             }
         ).encode("utf-8")
-        return payload, st["count"], len(zip_bytes), pkg_sha256, pub_b64, sent_ids
+        return payload, pkg_sha256, pub_b64
 
     def _post_payload(self, url: str, payload: bytes, timeout: float) -> dict[str, Any]:
         req = urllib.request.Request(
@@ -533,28 +658,31 @@ class FeedbackQueue:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
+        connected: list[bool] = []
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _upload_opener(connected).open(req, timeout=timeout) as resp:
                 resp_body = resp.read().decode("utf-8", errors="replace")
-                status_code = resp.status
         except urllib.error.HTTPError as exc:
+            # A server error, or one behind a redirect, says nothing about the package that went out before it.
             raise RuntimeError(
-                f"Upload failed with HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')}"
+                f"Upload result unknown: HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')}"
             ) from exc
         except urllib.error.URLError as exc:
-            raise RuntimeError(f"Upload failed: {exc.reason}") from exc
-
-        if status_code >= 400:
-            raise RuntimeError(f"Upload failed with HTTP {status_code}: {resp_body}")
+            if connected:
+                raise RuntimeError(f"Upload result unknown: {exc.reason}") from exc
+            raise UploadRefused(f"Upload failed: {exc.reason}") from exc
 
         try:
             parsed = json.loads(resp_body)
         except json.JSONDecodeError:
             parsed = None
 
+        # The recipient failed after it began to write. It says `ok: false` as well, for readers that know only that.
+        if isinstance(parsed, dict) and parsed.get("uncertain"):
+            raise RuntimeError(f"Upload result unknown: the recipient may have kept it: {parsed.get('error', resp_body)}")
         receipt = parsed.get("ok") if isinstance(parsed, dict) else None
         if receipt is False:
-            raise RuntimeError(f"Upload rejected by server: {parsed.get('error', resp_body)}")
+            raise UploadRefused(f"Upload rejected by server: {parsed.get('error', resp_body)}")
         # Only an explicit true is a receipt: both send paths delete the sent corrections after this returns.
         if receipt is not True:
             raise RuntimeError("Upload result unknown: the server did not confirm receipt. The corrections stay queued.")
@@ -563,19 +691,21 @@ class FeedbackQueue:
     def submit(
         self,
         endpoint_url: str,
+        selection: list[dict[str, Any]],
         timeout: float = 45.0,
         pow_difficulty: int | None = None,
     ) -> dict[str, Any]:
+        """Send exactly the reviewed entries in `selection` and wait for the result."""
         url = self._validate_endpoint(endpoint_url)
-        payload, submitted_count, bundle_bytes, pkg_sha256, pub_b64, sent_ids = self._build_signed_payload(
-            pow_difficulty=pow_difficulty
-        )
+        sent = clean_selection(selection)
+        zip_bytes = self.build_bundle_zip(sent)
+        payload, pkg_sha256, pub_b64 = self._build_signed_payload(zip_bytes, len(sent), pow_difficulty=pow_difficulty)
         parsed = self._post_payload(url, payload, timeout=timeout)
-        self.acknowledge(sent_ids)
+        self.acknowledge(sent)
         return {
             "ok": True,
-            "submitted_count": submitted_count,
-            "bundle_bytes": bundle_bytes,
+            "submitted_count": len(sent),
+            "bundle_bytes": len(zip_bytes),
             "package_sha256": pkg_sha256,
             "public_key_b64": pub_b64,
             "server_response": parsed,
@@ -588,26 +718,35 @@ class FeedbackQueue:
     def submit_async(
         self,
         endpoint_url: str,
+        selection: list[dict[str, Any]],
+        send_id: str = "",
         timeout: float = 45.0,
         pow_difficulty: int | None = None,
     ) -> dict[str, Any]:
-        url = self._validate_endpoint(endpoint_url)
-        with self._lock:
-            st = self.status()
-            if st["count"] == 0:
-                raise ValueError("Feedback queue is empty")
+        """Send exactly the reviewed entries in `selection` in the background; returns the state of this send.
 
+        The package is fixed before this returns, so nothing queued or changed later can get in. Asking again with the
+        same `send_id` (its first answer was lost) starts nothing and returns that send's state."""
+        url = self._validate_endpoint(endpoint_url)
+        sent = clean_selection(selection)
+        send_id = send_id or uuid.uuid4().hex
         with self._submit_lock:
-            if self._submit_state["state"] == "running":
+            if self._submit_state["send_id"] == send_id:
                 return dict(self._submit_state)
+            if self._submit_state["state"] == "running":
+                raise SendBusy("Another send is running. Nothing was sent by this one.")
+            zip_bytes = self.build_bundle_zip(sent)
+            self._sending = {item["id"] for item in sent}
             self._submit_state = {
                 "state": "running",
                 "phase": "packaging",
+                "send_id": send_id,
                 "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "finished_at": None,
-                "submitted_count": st["count"],
-                "bundle_bytes": 0,
+                "submitted_count": len(sent),
+                "bundle_bytes": len(zip_bytes),
                 "error": "",
+                "error_code": "",
             }
 
         def _set_phase(phase: str) -> None:
@@ -615,22 +754,24 @@ class FeedbackQueue:
                 self._submit_state["phase"] = phase
 
         def _worker() -> None:
+            uploading = False
             try:
-                payload, submitted_count, bundle_bytes, pkg_sha256, pub_b64, sent_ids = self._build_signed_payload(
+                payload, pkg_sha256, pub_b64 = self._build_signed_payload(
+                    zip_bytes,
+                    len(sent),
                     pow_difficulty=pow_difficulty,
                     phase_cb=_set_phase,
                 )
                 _set_phase("uploading")
+                uploading = True
                 parsed = self._post_payload(url, payload, timeout=timeout)
-                self.acknowledge(sent_ids)
+                self.acknowledge(sent)
                 with self._submit_lock:
                     self._submit_state.update(
                         {
                             "state": "completed",
                             "phase": "done",
                             "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                            "submitted_count": submitted_count,
-                            "bundle_bytes": bundle_bytes,
                             "package_sha256": pkg_sha256,
                             "public_key_b64": pub_b64,
                             "server_response": parsed,
@@ -645,6 +786,9 @@ class FeedbackQueue:
                             "phase": "failed",
                             "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                             "error": str(exc),
+                            "error_code": "upload_unknown"
+                            if uploading and not isinstance(exc, UploadRefused)
+                            else "upload_failed",
                         }
                     )
 
@@ -692,6 +836,13 @@ def ingest_feedback_bundles(
                 dropped_samples += 1
 
     existing_ids = {s.attrib.get("id", "") for s in out_root.findall("sample")}
+
+    def older_samples(eid: str, revision: int, key: str) -> list[StdET.Element]:
+        """The imported samples of an older revision of entry `eid` from the same sender; none when there is none."""
+        mine = [s for s in out_root.findall("sample") if re.fullmatch(re.escape(eid) + r"(_\d+)?", s.attrib.get("id", ""))]
+        older = all(_revision(s) < revision and s.attrib.get("public-key", "") == key for s in mine)
+        return mine if older else []
+
     imported_entries = 0
     imported_images = 0
     by_key: dict[str, int] = {}
@@ -754,7 +905,11 @@ def ingest_feedback_bundles(
 
             for entry_el in fb_root.findall("entry"):
                 eid = entry_el.attrib.get("id", "") or uuid.uuid4().hex[:12]
-                if not re.fullmatch(r"[A-Za-z0-9_-]+", eid) or eid in existing_ids:
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", eid):
+                    continue
+                # Corrected again after it was sent once: the newer revision takes the place of the older one.
+                outdated = older_samples(eid, _revision(entry_el), pub_key) if eid in existing_ids else []
+                if eid in existing_ids and not outdated:
                     continue
 
                 corr = _el_to_item_dict(entry_el.find("corrected"))
@@ -791,6 +946,9 @@ def ingest_feedback_bundles(
 
                 if not saved_paths:
                     continue
+                for sample_el in outdated:
+                    out_root.remove(sample_el)
+                    existing_ids.discard(sample_el.attrib.get("id", ""))
 
                 item = FilamentItem(
                     vendor=str(corr.get("vendor", "Unknown")),
@@ -827,6 +985,7 @@ def ingest_feedback_bundles(
                     sample_el = sample.to_element()
                     sample_el.attrib["source"] = "user_feedback"
                     sample_el.attrib["weight"] = "2.0"
+                    sample_el.attrib["revision"] = str(_revision(entry_el))
                     if pub_key:
                         sample_el.attrib["public-key"] = pub_key
                     out_root.append(sample_el)

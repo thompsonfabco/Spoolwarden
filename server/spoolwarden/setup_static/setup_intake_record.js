@@ -103,7 +103,8 @@ function recMark(reading, field, changed) {
 }
 const recChanged = (rec) => new Set((rec.revisions || []).filter((v) => !v.undone).flatMap((v) => v.changes.map((c) => c.field)));
 
-export function recViewer(id, n, start, name, opener) {
+// `url(number)`: where photo `number` (from 1) is, when it is not a photo of the record `id`
+export function recViewer(id, n, start, name, opener, url = (number) => recPhoto(id, number)) {
   let i = start, dlg = null;
   const img = h("img", { class: "recent__viewer-img" }), again = SW.btn(SW.t("common_try_again"), { run: () => show(i) });
   const area = h("div", { class: "recent__viewer" }, img, h("p", { class: "recent__viewer-error" }, SW.icon("warning", "icon--s"), SW.t("photo_load_failed"), " ", again));
@@ -111,7 +112,7 @@ export function recViewer(id, n, start, name, opener) {
   const prev = SW.btn(SW.t("common_previous"), { run: () => show(i - 1) }), next = SW.btn(SW.t("common_next"), { run: () => show(i + 1) });
   const show = (to) => {
     if (to < 0 || to >= n) return;
-    i = to; img.src = down.href = recPhoto(id, i + 1); img.alt = SW.t("photo_viewer_alt", { number: i + 1, total: n, name });
+    i = to; img.src = down.href = url(i + 1); img.alt = SW.t("photo_viewer_alt", { number: i + 1, total: n, name });
     delete area.dataset.state; prev.disabled = i === 0; next.disabled = i === n - 1;
     if (dlg) { dlg.querySelector(".dialog__title").textContent = SW.t("photo_position", { number: i + 1, total: n }); SW.announce(SW.t("photo_position", { number: i + 1, total: n })); }
   };
@@ -230,6 +231,7 @@ const recEngine = (p) => {
 };
 const recReread = (p) => h("p", { class: "muted" }, SW.t(typeof p.confidence === "number" ? "recent_reread_sure" : "recent_reread", { engine: recEngine(p), percent: Math.round((p.confidence || 0) * 100) }));
 
+export const recValue = (k, v) => `${recLabel(k)}: ${recShow(REC_FIELD[k] ? REC_FIELD[k][4] : "line", v) ?? SW.t("common_field_empty_value")}`;
 export function recChange(k, before, after) {
   const f = REC_FIELD[k], kind = f ? f[4] : "line", old = recShow(kind, before), now = recShow(kind, after);
   return h("li", { class: "changes__item" }, h("span", { class: "changes__key" }, recLabel(k)),

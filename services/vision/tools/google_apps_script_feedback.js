@@ -16,6 +16,10 @@
  *   - Verifies SHA-256 package digest and 20-bit Proof-of-Work over package_sha256:public_key_b64:nonce.
  *   - Enforces a public-key blocklist and daily upload count/byte caps in ScriptProperties.
  *   - Writes both the .zip and a .meta.json sidecar into the quarantine folder for offline verification.
+ *
+ * Answers: {"ok": true} means kept, {"ok": false} alone means that nothing was kept. An error once writing has begun
+ * adds "uncertain": true, because the package may be in the folder: the sender then shows the result as unknown. It keeps
+ * "ok": false, because readers up to v0.8.2 delete the corrections after any answer without it.
  */
 
 const QUARANTINE_FOLDER_ID = "REPLACE_WITH_PRIVATE_DRIVE_FOLDER_ID";
@@ -123,6 +127,7 @@ function validateZipShape(blob) {
 }
 
 function doPost(e) {
+  let writing = false;
   try {
     if (!e || !e.postData || !e.postData.contents) {
       return jsonResp({ ok: false, error: "Missing POST body" });
@@ -174,6 +179,7 @@ function doPost(e) {
 
     const folderId = QUARANTINE_FOLDER_ID.replace(/.*\/folders\//, "").split(/[?#/]/)[0];
     const folder = DriveApp.getFolderById(folderId);
+    writing = true;
     const file = folder.createFile(blob);
 
     const meta = {
@@ -199,7 +205,7 @@ function doPost(e) {
       package_sha256: pkgSha256,
     });
   } catch (err) {
-    return jsonResp({ ok: false, error: String(err) });
+    return jsonResp(writing ? { ok: false, uncertain: true, error: String(err) } : { ok: false, error: String(err) });
   }
 }
 

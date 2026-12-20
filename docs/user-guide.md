@@ -484,7 +484,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `label-reader corrections remove <id>...` | Take corrections out of the list; nothing is sent (root) | (none) |
 | `label-reader corrections retry <record>...` | Queue the corrections of records again that `list` shows as not waiting (root) | (none) |
 | `label-reader corrections package <file>` | Save the exact zip that `send` would send, to look at it first | (none) |
-| `label-reader corrections send` | Ask the Label Reader to send the corrections waiting (it does the upload) (root) | (none) |
+| `label-reader corrections send [--reviewed CODE]` | Show the corrections waiting, then have the Label Reader send exactly those; `--reviewed` sends the list that `list` showed with that code, without asking (root) | (none) |
 
 ### Notes on some commands
 
@@ -1837,7 +1837,7 @@ is on; a record with no photo goes to Claude only. Only a Claude revision counts
 **Order history.** The `orders` Feature works with either Label Reader Feature on. The order history is used only in Claude's
 reads; the local reader never gets it.
 
-**Share corrections.** When switched on under **Settings**, **Label Reader** on the Hub page (or `sudo spoolwarden local-intake share-corrections on`), each manual change you save to a reading waits on this Hub with its downsized photos (camera metadata removed) until you press **Send now** in **Settings**, **Label Reader** or run `sudo spoolwarden label-reader corrections send`. You can inspect or remove waiting items before sending (`Remove`, `sudo spoolwarden label-reader corrections list`, `sudo spoolwarden label-reader corrections remove <id>...`).
+**Share corrections.** When switched on under **Settings**, **Label Reader** on the Hub page (or `sudo spoolwarden local-intake share-corrections on`), each manual change you save to a reading waits on this Hub with its downsized photos (camera metadata removed) until you press **Send now** in **Settings**, **Label Reader** or run `sudo spoolwarden label-reader corrections send`. You can inspect or remove waiting items before sending (`Remove`, `sudo spoolwarden label-reader corrections list`, `sudo spoolwarden label-reader corrections remove <id>...`). The list shows all that is sent: the values, your note, and the photos as they wait (the command gives their number). The page sends at most 500 corrections at once; the command has no such limit. While one of them cannot be shown, nothing can be sent. Only the corrections and photos in the list you looked at are sent. If one of them changed in the meantime, nothing is sent and you look again; corrections added later stay waiting. While **Share corrections** is off, nothing can be sent. The Hub and the Label Reader must both be up to date for sending: with an older one, sending is refused.
 
 A backup holds the reader's settings and token with the rest of `/etc/filament-kit`.
 

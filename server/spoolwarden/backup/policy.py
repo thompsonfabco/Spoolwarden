@@ -39,7 +39,7 @@ EXCLUDE = {
     # restore-pending marker, local audit spools, or the enterprise master key, which moves to another host only by
     # `enterprise key-export` (I14)
     "etc/filament-kit": (
-        "backup_password", "reader-setup.json", "reader-setup.xml", "enterprise/session_seals.xml",
+        "backup_password", "reader-setup.json", "reader-setup.xml", "corrections-send.xml", "enterprise/session_seals.xml",
         "enterprise/session_seals.lock", "enterprise/master.key", "enterprise/master.key.new",
         "enterprise/key_mode", "enterprise/db", "enterprise/restore-pending.xml",
         "enterprise/break-glass.xml", "enterprise/network-lkg.xml", "enterprise/setup_code_fallback",

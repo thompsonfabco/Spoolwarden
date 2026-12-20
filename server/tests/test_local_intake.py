@@ -726,11 +726,11 @@ def test_feedback_image_and_async_submit_poll(fake_reader):
     added = local_reader.feedback_add(cfg, [b"JPEGDATA"], {"vendor": "X"}, {"vendor": "SUNLU"}, "fix")
     eid = added["id"]
     assert local_reader.feedback_image(cfg, eid, 0) == b"JPEGDATA"
-    res = local_reader.feedback_submit(cfg, poll_interval=0.05)
-    assert res["ok"] is True and res["sent"] == 1 and data["queue"] == []
+    res = local_reader.feedback_submit(cfg, local_reader.feedback_list(cfg)["entries"], poll_interval=0.05)
+    assert res["state"] == "completed" and res["submitted_count"] == 1 and data["queue"] == []
     # Polling error state surfaces upload_failed
     local_reader.feedback_add(cfg, [b"JPEG2"], {"vendor": "X"}, {"vendor": "eSUN"}, "fix2")
     data["submit"] = (502, "feedback_upload_failed")
     with pytest.raises(local_reader.LocalReaderError) as ei:
-        local_reader.feedback_submit(cfg, poll_interval=0.05)
+        local_reader.feedback_submit(cfg, local_reader.feedback_list(cfg)["entries"], poll_interval=0.05)
     assert ei.value.code == "upload_failed"

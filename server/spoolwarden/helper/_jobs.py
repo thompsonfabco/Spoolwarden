@@ -54,7 +54,7 @@ JOBS = {
     "local_intake_install": ("local-intake", "install", "--yes", "--planned"),
     "local_intake_remove": ("local-intake", "remove", "--yes"),
     "local_intake_share": ("local-intake", "share-corrections"),
-    "corrections_send": ("label-reader", "corrections", "send"),
+    "corrections_send": ("label-reader", "corrections", "send", "--pending"),
     "reader_setup": ("reader", "setup", "--pending"),
     "port_change": ("port", "--yes"),
     "report": ("report",),

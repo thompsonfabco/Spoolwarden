@@ -3,7 +3,7 @@ local reader (fakes/local_reader_fake.py, which has the abilities of a 1.1 reade
 in Settings > Label Reader with each of its states, Corrections waiting (the list, Remove, Remove all, Download the package,
 Send now, a correction the reader did not take, a refusal that shows its code), the question when switching off while
 corrections wait, the notes on Recently added and the line of the Features drawer. Jobs are started by the Hub's helper; here
-they run in a thread of the test: the one that sends runs the command line's own `label-reader corrections send`. The same skip
+they run in a thread of the test: the one that sends runs the command line's own `label-reader corrections send --pending`. The same skip
 rules as the page audit: no Node 22 or no browser is a skip (a failure with AUT5_REQUIRED=1)."""
 from __future__ import annotations
 
@@ -24,10 +24,10 @@ from spoolwarden.inventory_client import InventoryClient
 
 from test_hub_page_audit import ALLOW, _run, hub_app, hub_change, ITEM  # noqa: F401
 from test_hub_presets_ui import _drive, T, hub  # noqa: F401
-from test_hub_recent import _seed
+from test_hub_recent import PHOTO, _seed
 from test_hub_settings import PRELUDE
 
-JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
+JPEG = PHOTO      # a photo the browser can show: Send now waits until every queued photo is shown
 SOURCE = {"vendor": "Polymaker", "name": "PolyTerra PLA Charcoal Black"}
 
 
@@ -93,7 +93,7 @@ def _jobs(monkeypatch, data):
                 lrf.feedback_health(data)            # the restarted reader tells its new state
             elif name == "corrections_send":
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-                    code = intake_corrections.cmd_local_intake_corrections_send()
+                    code = intake_corrections.cmd_local_intake_corrections_send(pending=True)
             with log.open("a") as f:
                 f.write(out.getvalue() + f"==> finished (exit {code})\n")
         threading.Thread(target=job, daemon=True).start()
@@ -113,9 +113,12 @@ const cardResult = () => $("#set-corrections .result .result__text");
 const groupResult = () => $("#set-label-reader .group__foot .result .result__text");
 const foot = () => $("#set-corrections .corr__body > .actions");
 const footButton = (action) => $(`#set-corrections [data-action="${action}"]`);
+// Send now is off while the queued photos load
+const photosShown = () => until(() => { const send = footButton("send-corrections"); return !send || !send._reason || send._reason.textContent !== SW.t("common_loading", { title: SW.t("settings_corr_title") }); }, "the queued photos");
 const settle = async () => {
   await until(() => sw() && (!sw().disabled || line().children.length), "the switch");
   await until(() => card() && (card().hidden || $(".revisions__list, .empty, .error-state", card())), "the card");
+  await photosShown();
 };
 const ready = async () => { await loaded(); location.hash = "#settings/label-reader"; await unlock(); await settle(); };
 const dialog = () => $("dialog[open]");
@@ -335,10 +338,10 @@ out.viewer = text($(".dialog__title", dlg));
     assert "Polymaker" in first["text"] and "Polymakr" in first["text"] and T("settings_corr_read_by", engine=T("settings_reader_group_local")) in first["text"]
     assert T("recent_revision_note", note="brand is Polymaker") in first["text"] and page["at"] in first["text"]
     assert first["link"] == f"#recent/{rid}" and T("settings_corr_remove_named", name="Polymaker") in first["actions"]
-    assert T("settings_corr_record_gone") in gone["text"] and T("settings_corr_photos_gone") in gone["text"] and gone["link"] is None
+    assert T("settings_corr_record_gone") in gone["text"] and gone["link"] is None
     assert T("settings_corr_read_by", engine=T("settings_reader_group_cloud")) in gone["text"] and T("settings_corr_remove_named", name="Bambu Lab") in gone["actions"]
     assert page["foot"] == [T("settings_corr_remove_all"), T("settings_corr_package"), T("settings_corr_send")] and page["footDisabled"] == [None, None, None]
-    assert page["thumb"] == T("photo_enlarge", number=1, total=1) and page["goneThumb"] is False
+    assert page["thumb"] == T("photo_enlarge", number=1, total=1) and page["goneThumb"] is True
     assert page["viewer"] == T("photo_position", number=1, total=1)
 
 
@@ -786,7 +789,8 @@ def test_the_audit_passes_on_the_label_reader_group_with_the_card_at_both_widths
 def test_the_audit_passes_with_each_question_of_the_card_open(hub, fake_reader, monkeypatch, action):
     data = _reader(fake_reader, monkeypatch, saved=True)
     _add(data, _rid())
-    _audit(hub, f'document.querySelector(\'#set-corrections [data-action="{action}"]\').click(); await until("the question", () => document.querySelector("dialog[open]"));')
+    button = f"""document.querySelector('#set-corrections [data-action="{action}"]')"""
+    _audit(hub, f'await until("the button", () => !{button}.hasAttribute("aria-disabled")); {button}.click(); await until("the question", () => document.querySelector("dialog[open]"));')
 
 
 def test_the_audit_passes_with_the_question_about_switching_off_open(hub, fake_reader, monkeypatch):

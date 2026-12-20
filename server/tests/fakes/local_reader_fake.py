@@ -10,12 +10,19 @@ One Starlette app, state in a dict the test changes:
 API 1.1, the opt-in correction queue (in memory; the fake never contacts any real upload address):
   GET  /v1/feedback               {opt_in, endpoint_configured, count, bundle_mb, entries}
   POST /v1/feedback               queue {images_b64, predicted, corrected, note[, source, record]}: 403 feedback_disabled
-                                  while `data["opt_in"]` is false; a `record` already queued replaces its entry
+                                  while `data["opt_in"]` is false; a `record` already queued replaces its entry;
+                                  `replaces` (a queued id) takes that entry's place: the same id, the next revision
   DELETE /v1/feedback/<id>        404 not_found for an unknown id
   GET  /v1/feedback/bundle.zip    a real zip (pending_feedback.xml + the photos); 404 empty_feedback_queue when empty
-  POST /v1/feedback/submit        403 while opt-in is off; clears the queue, answers {ok, sent}; the body is recorded
+  POST /v1/feedback/submit/reviewed  403 while opt-in is off; sends exactly the named entries (409 selection_changed,
+                                  nothing sent, when one is gone or differs) into `data["sent"]` and answers 202 with the
+                                  running state; GET /v1/feedback/submit gives `data["submit_state"]`; the body is recorded
                                   in `data["submits"]` (a test checks it holds no address); `data["submit"]` may be a
                                   (status, code) pair to fail with
+  POST /v1/feedback/submit        400 selection_required: nothing is sent without a selection
+  `data["old_reader"]`            true: a reader from before reviewed sends (no digests, 404 for the reviewed send)
+  `data["after_submit"]`          a callable(data, state) run once a send was accepted; what it returns is the POST's
+                                  raw answer (None: the state as JSON)
   `data["token"]`                 when set, the feedback routes need `Authorization: Bearer <token>` (401 otherwise)
   `data["bodies"]`                every JSON body any feedback call received (the no-address test reads it)
   `capabilities(data)`            a section-14 health `capabilities` object from the live state;
@@ -24,7 +31,9 @@ API 1.1, the opt-in correction queue (in memory; the fake never contacts any rea
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
+import json
 import zipfile
 
 from starlette.applications import Starlette
@@ -57,8 +66,20 @@ def new_data() -> dict:
             "health_status": 200, "read": reply(), "revise": reply(vendor="Polymaker", name="PolyLite PLA Grey"),
             "errors": [], "reads": [], "revises": [],
             "opt_in": True, "endpoint_configured": True, "queue": [], "next_id": 1, "token": None, "bodies": [],
-            "feedback_auth": [], "submits": [], "submit": None, "submit_state": {"api_version": "1.1", "status": "idle"},
+            "feedback_auth": [], "submits": [], "submit": None, "submit_state": {"api_version": "1.1", "send_id": "", "state": "idle"},
+            "sent": [], "old_reader": False, "after_submit": None,
             "source_record": True, "accelerator": "cpu (fake)"}
+
+
+def digest(entry: dict) -> str:
+    """What the reader says an entry holds: its values, its note and the bytes of its photos."""
+    told = json.dumps([entry.get(k) for k in ("id", "predicted", "corrected", "note")], sort_keys=True)
+    return hashlib.sha256(told.encode("utf-8") + b"".join(j or b"missing" for j in entry.get("jpegs", ()))).hexdigest()
+
+
+def photo_digests(entry: dict) -> list:
+    """SHA-256 of each photo of the entry; None for one whose file is gone (`None` in `jpegs`)."""
+    return [None if j is None else hashlib.sha256(j).hexdigest() for j in entry.get("jpegs", ())]
 
 
 def capabilities(data: dict) -> dict:
@@ -112,10 +133,12 @@ def app(data: dict) -> Starlette:
 
     def _summary(e: dict) -> dict:
         keys = ("id", "created_at", "predicted", "corrected", "note", "photos", "thumbnail_b64")
-        return {**{k: e[k] for k in keys}, **{k: e[k] for k in ("source", "record") if k in e}}
+        reviewed = {} if data["old_reader"] else {"revision": e.get("revision", 1), "digest": digest(e),
+                                                       "photo_digests": photo_digests(e)}
+        return {**{k: e[k] for k in keys}, **{k: e[k] for k in ("source", "record") if k in e}, **reviewed}
 
     def _mb() -> float:
-        return round(sum(len(j) for e in data["queue"] for j in e["jpegs"]) / 1048576, 6)
+        return round(sum(len(j or b"") for e in data["queue"] for j in e["jpegs"]) / 1048576, 6)
 
     async def feedback_list(request: Request):
         if (r := _gate(request)):
@@ -147,6 +170,10 @@ def app(data: dict) -> Starlette:
                     e[k] = str(body[k])
         if e.get("record"):                  # a spool revised twice replaces its entry
             data["queue"] = [q for q in data["queue"] if q.get("record") != e["record"]]
+        old = next((q for q in data["queue"] if q["id"] == body.get("replaces")), None)
+        if old is not None and not data["old_reader"]:      # takes its place: the same id, the next revision
+            e.update(id=old["id"], revision=old.get("revision", 1) + 1)
+            data["queue"].remove(old)
         data["queue"].append(e)
         return JSONResponse({"api_version": "1.1", "ok": True, "id": e["id"], "queued_count": len(data["queue"]),
                              "bundle_mb": _mb()})
@@ -185,24 +212,37 @@ def app(data: dict) -> Starlette:
         except ValueError:
             return _err(400, "bad_request")
         entry = next((e for e in data["queue"] if e["id"] == eid), None)
-        if entry is None or idx < 0 or idx >= len(entry["jpegs"]):
+        if entry is None or idx < 0 or idx >= len(entry["jpegs"]) or entry["jpegs"][idx] is None:
             return _err(404, "not_found")
         return Response(entry["jpegs"][idx], media_type="image/jpeg")
 
     async def feedback_submit(request: Request):
+        data["bodies"].append(await request.json())
+        return _err(400, "selection_required")
+
+    async def feedback_submit_reviewed(request: Request):
         body = await request.json()
         data["submits"].append(body)
         if (r := _gate(request, body)):
             return r
+        if data["old_reader"]:
+            return _err(404, "not_found")
         if not data["opt_in"]:
             return _err(403, "feedback_disabled")
-        if not data["queue"]:
-            return _err(400, "bad_request")
         if data["submit"]:
             return _err(*data["submit"])
-        sent, data["queue"] = len(data["queue"]), []
-        data["submit_state"] = {"api_version": "1.1", "ok": True, "status": "ok", "sent": sent}
-        return JSONResponse({"api_version": "1.1", "accepted": True, "status": "running"}, status_code=202)
+        queued = {e["id"]: e for e in data["queue"]}
+        named = {i["id"]: i for i in body["selection"]}
+        if not named or any(eid not in queued or (i["revision"], i["digest"]) != (queued[eid].get("revision", 1), digest(queued[eid]))
+                            for eid, i in named.items()):
+            return _err(409, "selection_changed")
+        data["sent"] += [queued[eid] for eid in named]
+        data["queue"] = [e for e in data["queue"] if e["id"] not in named]
+        running = {"api_version": "1.1", "send_id": body["send_id"], "state": "running", "submitted_count": len(named),
+                   "error": "", "error_code": ""}
+        data["submit_state"] = {**running, "state": "completed"}
+        answer = data["after_submit"](data, running) if data["after_submit"] else None
+        return JSONResponse(running, status_code=202) if answer is None else Response(answer)
 
     async def feedback_submit_status(request: Request):
         if (r := _gate(request)):
@@ -215,6 +255,7 @@ def app(data: dict) -> Starlette:
         Route("/v1/feedback", feedback_list, methods=["GET"]),
         Route("/v1/feedback", feedback_add, methods=["POST"]),
         Route("/v1/feedback/bundle.zip", feedback_bundle, methods=["GET"]),
+        Route("/v1/feedback/submit/reviewed", feedback_submit_reviewed, methods=["POST"]),
         Route("/v1/feedback/submit", feedback_submit, methods=["POST"]),
         Route("/v1/feedback/submit", feedback_submit_status, methods=["GET"]),
         Route("/v1/feedback/{entry_id}/image", feedback_image, methods=["GET"]),

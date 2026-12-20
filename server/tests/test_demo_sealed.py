@@ -724,6 +724,7 @@ def test_the_local_reader_is_never_probed_in_the_demo(hub, tmp_path):
             ("POST", "/setup/api/settings/local-intake/test", j(url="https://192.0.2.77:8765", tier="auto", trust=True)),
             ("GET", "/setup/api/label-reader/corrections", {}),
             ("GET", "/setup/api/label-reader/corrections/package", {}),
+            ("GET", "/setup/api/label-reader/corrections/7/photos/1?digest=0", {}),
             ("POST", "/setup/api/label-reader/corrections/remove-all", j()),
             ("POST", "/setup/api/label-reader/corrections/send", j()),
             ("POST", "/setup/api/label-reader/corrections/7/remove", j()),

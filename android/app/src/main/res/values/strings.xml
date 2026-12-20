@@ -6512,7 +6512,7 @@
     <!-- 1=engine -->
     <string name="settings_corr_read_by">Read by %1$s</string>
     <string name="settings_corr_record_gone">This record is no longer kept.</string>
-    <string name="settings_corr_photos_gone">The photos of this correction are no longer on the Hub.</string>
+    <string name="settings_corr_photo_failed">A photo waiting to be sent cannot be shown, so nothing can be sent. Remove that correction, or reload this page.</string>
     <!-- 1=reason -->
     <string name="settings_corr_not_waiting">Not waiting: the reader did not take this correction. %1$s</string>
     <string name="settings_corr_not_waiting_plain">Not waiting: the reader did not take this correction.</string>
@@ -6542,7 +6542,7 @@
         <item quantity="one">Send %1$d correction?</item>
         <item quantity="other">Send %1$d corrections?</item>
     </plurals>
-    <string name="settings_corr_send_body">The photos and values in this list go to the project maintainer for review, to improve the Label Reader. This cannot be taken back.</string>
+    <string name="settings_corr_send_body">The photos, values and notes in this list go to the project maintainer for review, to improve the Label Reader. Each correction also carries its number and time, and the package the Label Reader\'s public key, the same in every send. This cannot be taken back.</string>
     <string name="settings_corr_send_confirm">Send</string>
     <!-- 1=count -->
     <plurals name="settings_corr_sending">
@@ -6557,6 +6557,12 @@
     <!-- 1=reason -->
     <string name="settings_corr_not_sent">Could not send. %1$s The corrections are still waiting.</string>
     <string name="settings_corr_not_sent_plain">Could not send. The corrections are still waiting.</string>
+    <string name="settings_corr_send_off">Share corrections is off, so nothing can be sent.</string>
+    <!-- 1=values -->
+    <string name="settings_corr_kept">Also sent, unchanged: %1$s</string>
+    <!-- 1=limit -->
+    <string name="settings_corr_too_many">More than %1$s corrections are waiting, and this page sends at most %1$s at once. Remove some, or send them all with the command: sudo spoolwarden label-reader corrections send</string>
+    <string name="settings_corr_send_unknown">The result is unknown: the recipient may already have these corrections. Sending them again can deliver them twice.</string>
     <string name="settings_corr_set_failed">The reader could not be set. See the log.</string>
     <!-- 1=order 2=count -->
     <plurals name="settings_state_reader_waiting">

@@ -32,9 +32,11 @@ from .profiles import statexml
 log = logging.getLogger(__name__)
 
 FILE = "share.json"                 # the name statexml goes by: the state is share.xml, an old file share.json
+SENDING_RECHECK = 15.0              # seconds until a record is looked at again when its entry was being sent
 INLINE = False                      # tests: run the queueing in the caller's thread
 _LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_LOCK = threading.Lock()
+_RECHECKS: set[str] = set()         # the records with such a look ahead of them
 
 
 def _lock(rid: str) -> threading.Lock:
@@ -163,6 +165,11 @@ def _find(cfg: dict, key: str) -> str | None:
     return None
 
 
+def _has_revisions(cfg: dict, eid: str) -> bool:
+    """The reader still has the entry and can put a newer revision in its place."""
+    return any(str(e.get("id")) == eid and "revision" in e for e in local_reader.feedback_list(cfg)["entries"])
+
+
 def _forget(cfg: dict, key: str, eid, rid: str) -> None:
     """Delete the reader's entry for `key`; an entry that is gone already is fine."""
     eid = eid or _find(cfg, key)
@@ -236,14 +243,20 @@ def _sync(rid: str, cfg: dict) -> dict:
                 images.append(photo.read_bytes())
             for key, (pred, cur, source) in wanted.items():
                 _guard_path(rid)
+                old = {}
                 if st["entries"].get(key) and not caps.get("source_record"):
-                    _forget(cfg, key, st["entries"][key], rid)       # a reader that cannot replace by record
+                    if _has_revisions(cfg, st["entries"][key]):
+                        old = {"replaces": st["entries"][key]}      # keeps its id: the recipient may have the older one
+                    else:
+                        _forget(cfg, key, st["entries"][key], rid)  # a reader that cannot replace an entry
                 _guard_path(rid)
                 out = local_reader.feedback_add(cfg, images, pred, cur, _note(rec), source=source, record=key,
-                                                caps=caps)
+                                                caps=caps, **old)
                 eid = out.get("id") if isinstance(out, dict) else None
                 st["entries"][key] = str(eid) if eid not in (None, "") else None
     except local_reader.LocalReaderError as e:
+        if e.code == "send_running":        # its entry is in the package on its way: it cannot be taken out until that ends
+            _recheck(rid)
         return _fail(rid, st, str(e))
     st["failed"] = None
     _write(rid, st)
@@ -269,6 +282,21 @@ def _background_sync(rid: str) -> None:
         sync(rid)
     except datastore_mode.DatastoreRefused as exc:
         log.warning("share corrections: background sync refused (%s). %s", exc.reason, exc.action)
+
+
+def _recheck(rid: str) -> None:
+    """Run `sync` again a little later, once for a record however often it is asked."""
+    def again() -> None:
+        with _LOCKS_LOCK:
+            _RECHECKS.discard(rid)
+        _background_sync(rid)
+    with _LOCKS_LOCK:
+        if rid in _RECHECKS:
+            return
+        _RECHECKS.add(rid)
+    timer = threading.Timer(SENDING_RECHECK, again)
+    timer.daemon = True
+    timer.start()
 
 
 def schedule(rid) -> None:

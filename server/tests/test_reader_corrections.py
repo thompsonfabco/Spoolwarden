@@ -30,6 +30,7 @@ def hub(env, fake_reader, monkeypatch):  # noqa: F811
     cfg = config.load()
     cfg["modules"]["local_intake"] = True
     cfg["local_intake"] = {"url": url}
+    cfg["label_reader"] = {**(cfg.get("label_reader") or {}), "share_corrections": True}
     config.save(cfg)
     monkeypatch.setattr(local_reader, "CONNECT_TIMEOUT", 0.5)
     lrf.feedback_health(data)
@@ -48,6 +49,24 @@ def add(data, record, brand="Polymaker"):
                           "corrected": {"vendor": brand}, "note": "", "photos": 1, "jpegs": [JPEG],
                           "thumbnail_b64": base64.b64encode(JPEG[:16]).decode(), "record": record})
     return f"fb-{n}"
+
+
+def seen(c) -> dict:
+    """What the page sends back after showing the list: the ids and the code of exactly that list."""
+    out = c.get(B).json()
+    return {"ids": [e["id"] for e in out["entries"]], "review": out["review"]}
+
+
+def send_job(c) -> int:
+    """The job of a send from the page: what the page showed, left for the command and taken by it."""
+    got = seen(c)
+    reader_corrections.leave_pending(got["ids"], got["review"])
+    return intake_corrections.cmd_local_intake_corrections_send(pending=True)
+
+
+def send_now() -> dict:
+    cfg = config.load()
+    return reader_corrections.send(cfg, reader_corrections.waiting(cfg)["entries"])
 
 
 # ---------- the list ----------
@@ -186,11 +205,11 @@ def test_the_package_of_nothing_is_refused_and_a_big_one_is_too_large(hub, monke
 def test_send_starts_the_job_and_needs_the_code(hub):
     c, data, started = hub
     add(data, "r1"), add(data, "r2")
-    r = post(c, "label-reader/corrections/send", {}, code=None)
+    r = post(c, "label-reader/corrections/send", seen(c), code=None)
     assert r.status_code == 403 and started == []
-    r = post(c, "label-reader/corrections/send", {}, code="00000000")
+    r = post(c, "label-reader/corrections/send", seen(c), code="00000000")
     assert r.status_code == 403 and started == []
-    r = post(c, "label-reader/corrections/send")
+    r = post(c, "label-reader/corrections/send", seen(c))
     assert r.status_code == 200 and r.json() == {"ok": True, "name": "corrections_send", "count": 2}
     assert started == ["corrections_send"] and len(data["queue"]) == 2          # the route sends nothing itself
     assert data["submits"] == []
@@ -212,14 +231,14 @@ def test_send_with_the_reader_absent_or_old_starts_no_job(hub):
 
 
 def test_the_job_is_on_the_closed_list_with_its_command_and_busy_text():
-    assert setup_helper.JOBS["corrections_send"] == ("label-reader", "corrections", "send")
+    assert setup_helper.JOBS["corrections_send"] == ("label-reader", "corrections", "send", "--pending")
     assert "corrections_send" in setup_helper.BUSY
 
 
 def test_the_job_command_sends_through_the_reader_with_steps_and_a_result(hub, capsys):
-    _, data, _ = hub
+    c, data, _ = hub
     add(data, "r1"), add(data, "r2")
-    assert intake_corrections.cmd_local_intake_corrections_send() == 0
+    assert send_job(c) == 0
     out = capsys.readouterr().out
     assert "==> step 1 of 2 " in out and "==> step 2 of 2 Sending 2 corrections." in out
     assert "Sent 2 corrections. Thank you." in out
@@ -227,10 +246,10 @@ def test_the_job_command_sends_through_the_reader_with_steps_and_a_result(hub, c
 
 
 def test_the_job_command_keeps_the_corrections_when_the_upload_fails(hub, capsys):
-    _, data, _ = hub
+    c, data, _ = hub
     add(data, "r1")
     data["submit"] = (502, "feedback_upload_failed")
-    assert intake_corrections.cmd_local_intake_corrections_send() == output.FAILED
+    assert send_job(c) == output.FAILED
     err = capsys.readouterr().err
     assert "still waiting" in err and err.startswith("Error: ")
     assert len(data["queue"]) == 1
@@ -249,16 +268,20 @@ def test_the_job_command_with_nothing_waiting_or_no_reader(hub, capsys):
 
 def test_the_command_is_wired_in_the_parser(hub, monkeypatch):
     seen = []
-    monkeypatch.setattr(cmd_intake, "cmd_local_intake_corrections_send", lambda: seen.append(1) or 0)
-    assert cli.main(["label-reader", "corrections", "send"]) == 0 and seen == [1]
+    monkeypatch.setattr(cmd_intake, "cmd_local_intake_corrections_send", lambda *a: seen.append(a) or 0)
+    assert cli.main(["label-reader", "corrections", "send"]) == 0
+    assert cli.main(["label-reader", "corrections", "send", "--reviewed", "abc"]) == 0
+    assert cli.main(list(setup_helper.JOBS["corrections_send"])) == 0
+    assert seen == [(None, False), ("abc", False), (None, True)]
 
 
-def test_reader_corrections_send_asks_the_reader_with_only_the_api_version(hub):
+def test_reader_corrections_send_names_the_corrections_and_nothing_else(hub):
     _, data, _ = hub
-    add(data, "r1")
-    out = reader_corrections.send(config.load())
-    assert out == {"ok": True, "sent": 1}
-    assert data["submits"] == [{"api_version": "1.0"}]
+    a = add(data, "r1")
+    digest = lrf.digest(data["queue"][0])
+    assert send_now() == {"ok": True, "sent": 1}
+    (body,) = data["submits"]
+    assert body == {"api_version": "1.0", "send_id": body["send_id"], "selection": [{"id": a, "revision": 1, "digest": digest}]}
 
 
 # ---------- no address anywhere ----------
@@ -271,7 +294,7 @@ def test_nothing_the_hub_sends_to_the_reader_carries_an_address(hub, monkeypatch
     post(c, "label-reader/corrections/fb-1/remove")
     post(c, "label-reader/corrections/remove-all")
     add(data, "r3")
-    reader_corrections.send(config.load())
+    send_now()
     seen = json.dumps([b for b in data["bodies"] if b is not None]).lower()
     for word in ("endpoint", "http://", "https://", "address", "url"):
         assert word not in seen
@@ -372,7 +395,7 @@ def test_the_list_and_package_work_while_the_page_is_locked_out_and_writes_do_no
     for _ in range(setup_code.LOCK_MAX):
         assert post(c, "label-reader/corrections/fb-1/remove", {}, code="00000000").status_code == 403
     assert post(c, "label-reader/corrections/fb-1/remove").status_code == 429       # even the right code now
-    assert post(c, "label-reader/corrections/send").status_code == 429
+    assert post(c, "label-reader/corrections/send", seen(c)).status_code == 429
     assert c.get(B).status_code == 200 and c.get(B + "/package").status_code == 200
     assert len(data["queue"]) == 1
 
@@ -390,7 +413,7 @@ def test_a_missing_count_falls_back_to_the_entries(hub):
     local_reader._request = no_count
     try:
         assert c.get(B).json()["count"] == 2
-        assert post(c, "label-reader/corrections/send").status_code == 200 and started == ["corrections_send"]
+        assert post(c, "label-reader/corrections/send", seen(c)).status_code == 200 and started == ["corrections_send"]
     finally:
         local_reader._request = real
 
@@ -463,7 +486,9 @@ def test_the_global_json_switch_gives_each_commands_document(hub, capsys, tmp_pa
     doc = json.loads(capsys.readouterr().out)
     assert doc["ok"] is False and doc["reason"] == "empty" and "error" in doc
     add(data, "r2")
-    assert cli.main(["--json", "label-reader", "corrections", "send"]) == 0
+    assert cli.main(["--json", "label-reader", "corrections", "list"]) == 0
+    review = json.loads(capsys.readouterr().out)["review"]
+    assert cli.main(["--json", "label-reader", "corrections", "send", "--reviewed", review]) == 0
     assert json.loads(capsys.readouterr().out) == {"ok": True, "sent": 1}
 
 

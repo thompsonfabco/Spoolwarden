@@ -5152,7 +5152,7 @@
   "settings_corr_read_error": "Could not read the corrections waiting. {reason}",
   "settings_corr_read_by": "Read by {engine}",
   "settings_corr_record_gone": "This record is no longer kept.",
-  "settings_corr_photos_gone": "The photos of this correction are no longer on the Hub.",
+  "settings_corr_photo_failed": "A photo waiting to be sent cannot be shown, so nothing can be sent. Remove that correction, or reload this page.",
   "settings_corr_not_waiting": "Not waiting: the reader did not take this correction. {reason}",
   "settings_corr_not_waiting_plain": "Not waiting: the reader did not take this correction.",
   "settings_corr_remove_named": "Remove the correction for {name}",
@@ -5176,7 +5176,7 @@
     "one": "Send {count} correction?",
     "other": "Send {count} corrections?"
   },
-  "settings_corr_send_body": "The photos and values in this list go to the project maintainer for review, to improve the Label Reader. This cannot be taken back.",
+  "settings_corr_send_body": "The photos, values and notes in this list go to the project maintainer for review, to improve the Label Reader. Each correction also carries its number and time, and the package the Label Reader's public key, the same in every send. This cannot be taken back.",
   "settings_corr_send_confirm": "Send",
   "settings_corr_sending": {
     "one": "Sending {count} correction…",
@@ -5188,6 +5188,10 @@
   },
   "settings_corr_not_sent": "Could not send. {reason} The corrections are still waiting.",
   "settings_corr_not_sent_plain": "Could not send. The corrections are still waiting.",
+  "settings_corr_send_off": "Share corrections is off, so nothing can be sent.",
+  "settings_corr_kept": "Also sent, unchanged: {values}",
+  "settings_corr_too_many": "More than {limit} corrections are waiting, and this page sends at most {limit} at once. Remove some, or send them all with the command: sudo {command} label-reader corrections send",
+  "settings_corr_send_unknown": "The result is unknown: the recipient may already have these corrections. Sending them again can deliver them twice.",
   "settings_corr_set_failed": "The reader could not be set. See the log.",
   "settings_state_reader_waiting": {
     "one": "{order} · {count} correction waiting",

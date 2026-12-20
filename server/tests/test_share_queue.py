@@ -160,8 +160,21 @@ def test_undo_requeues_the_records_values_as_they_are_now(sm, reader):
     assert e["corrected"]["bed"] == 55 and e["corrected"]["nozzle"] == 230 and rec["share"]["state"] == "waiting"
 
 
+def test_a_record_corrected_again_keeps_its_entry_id_with_a_new_revision(sm, reader):
+    """The recipient may have the first one already (an unknown result): the id says that both are one correction."""
+    reader["source_record"] = False                         # as the real reader says
+    lrf.feedback_health(reader)
+    hid = saved(sm, {"nozzle": 225})
+    first = queue(reader)[0]["id"]
+    intake_history.apply(sm, hid, item=0, values={"nozzle": 230})
+    (e,) = queue(reader)
+    assert (e["id"], e["revision"], e["corrected"]["nozzle"]) == (first, 2, 230)
+    assert share_queue.entry_records() == {first: hid}
+
+
 def test_a_reader_that_cannot_replace_by_record_gets_the_old_entry_deleted(sm, reader):
     reader["source_record"] = False
+    reader["old_reader"] = True
     lrf.feedback_health(reader)
     hid = saved(sm)
     intake_history.apply(sm, hid, item=0, values={"nozzle": 230})
@@ -191,6 +204,21 @@ def test_a_reader_failure_never_fails_the_save_and_retry_queues_it(sm, reader):
     assert rec["share"]["state"] == "not_queued" and rec["share"]["reason"] and queue(reader) == []
     assert share_queue.retry(hid) == {"state": "waiting", "reason": None, "entries": 1}
     assert len(queue(reader)) == 1 and intake_history.get(hid)["share"]["state"] == "waiting"
+
+
+def test_undo_while_the_entry_is_being_sent_takes_it_out_once_the_send_has_ended(sm, reader, monkeypatch):
+    """The reader refuses it meanwhile; left alone, the undone correction would wait to be sent again."""
+    monkeypatch.setattr(share_queue, "SENDING_RECHECK", 0.3, raising=False)
+    hid = saved(sm)
+    intake_history.apply(sm, hid, item=0, values={"nozzle": 230})
+    reader["errors"] = [(409, "send_running", None)] * 3
+    rec = intake_history.undo(sm, hid, None)
+    assert rec["share"]["state"] == "not_queued" and "already sending" in rec["share"]["reason"] and len(queue(reader)) == 1
+    share_queue.retry(hid)                                  # asked twice: still one look ahead
+    deadline = time.monotonic() + 10
+    while intake_history.get(hid)["share"]["state"] != "none" and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert intake_history.get(hid)["share"]["state"] == "none" and queue(reader) == [] and reader["errors"] == []
 
 
 def test_an_add_with_a_reader_that_is_down_is_recorded_and_not_queued(sm, fake_reader):

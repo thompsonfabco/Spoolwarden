@@ -460,6 +460,24 @@ def _inventory_file_upload(req: dict) -> dict:
     return {"sha256": h.hexdigest(), "size": size}
 
 
+def _start_corrections_send(req: dict) -> None:
+    """Start the send of exactly the corrections the page reviewed (`ids` with their `review` code); the job takes them."""
+    from spoolwarden import reader_corrections
+    ids, review = req.get("ids"), req.get("review")
+    if not ids or not review:
+        raise Refused(409, reader_corrections.NO_REVIEW, code="no_review")
+    try:
+        reader_corrections.sharing_on()
+    except reader_corrections.CorrectionsError as e:
+        raise Refused(e.status, str(e), code=e.code) from None
+    reader_corrections.leave_pending(ids, review)
+    try:
+        _jobs._start_job("corrections_send", checked=True)
+    except Exception:
+        reader_corrections.drop_pending()
+        raise
+
+
 def _job(req: dict) -> dict:
     name = req.get("name")
     if not isinstance(name, str) or name not in JOBS:
@@ -490,6 +508,8 @@ def _job(req: dict) -> dict:
         name = "restore_host_files"
     if name == "apply":
         _jobs._start_apply(checked=True)
+    elif name == "corrections_send":
+        _start_corrections_send(req)
     else:
         _jobs._start_job(name, checked=True)
     return {"name": name}
@@ -637,7 +657,8 @@ OP_SPECS: tuple[OpSpec, ...] = (
     OpSpec("apply", {}, _FEAT_RULE, _apply),
     OpSpec("job", {"name": _n_text(64), "confirm": _n_text(32), "sha256": _n_text(128), "with_host_files": _n_flag,
                    "url": _n_text(2048), "trust_cert": _n_text(64), "import_anyway": _n_flag, "action": _n_text(16),
-                   "printers": _n_list(_n_text(64), 128), "write_printer_config": _n_flag}, _FEAT_RULE, _job),
+                   "printers": _n_list(_n_text(64), 128), "write_printer_config": _n_flag,
+                   "ids": _n_list(_n_text(64), 500), "review": _n_text(64)}, _FEAT_RULE, _job),
     OpSpec("inventory_file_upload", {}, _ADMIN_RULE, _inventory_file_upload),
     OpSpec("inventory_source_probe", {"url": _n_text(2048)}, _ADMIN_RULE, _inventory_source_probe),
     OpSpec("inventory_api_clients", {"change": _n_text(16), "address": _n_text(64), "name": _n_raw(200), "role": _n_text(16)},

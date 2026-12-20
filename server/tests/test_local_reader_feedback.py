@@ -37,6 +37,11 @@ def code_of(fn, *args, **kw) -> tuple[str, str]:
     return e.value.code, str(e.value)
 
 
+def submit(cfg: dict) -> dict:
+    """Send exactly what waits now."""
+    return local_reader.feedback_submit(cfg, local_reader.feedback_list(cfg)["entries"], poll_interval=0.02)
+
+
 # ---------- capabilities ----------
 
 def test_capabilities_from_a_section_14_health(fake_reader):
@@ -194,19 +199,20 @@ def test_bundle_over_the_cap_is_refused(rd):
 def test_submit_clears_the_queue_and_sends_no_address(rd):
     cfg, data = rd
     local_reader.feedback_add(cfg, [JPEG], PRED, CORR)
-    out = local_reader.feedback_submit(cfg)
-    assert out["ok"] and out["sent"] == 1 and data["queue"] == []
-    assert data["submits"] == [{"api_version": "1.0"}]
+    out = submit(cfg)
+    assert out["state"] == "completed" and out["submitted_count"] == 1 and data["queue"] == []
+    (body,) = data["submits"]
+    assert sorted(body) == ["api_version", "selection", "send_id"] and [sorted(i) for i in body["selection"]] == [["digest", "id", "revision"]]
 
 
 def test_submit_errors(rd):
     cfg, data = rd
     local_reader.feedback_add(cfg, [JPEG], PRED, CORR)
     data["submit"] = (502, "feedback_upload_failed")
-    code, text = code_of(local_reader.feedback_submit, cfg)
+    code, text = code_of(submit, cfg)
     assert code == "upload_failed" and "still waiting" in text and len(data["queue"]) == 1
     data["opt_in"] = False
-    assert code_of(local_reader.feedback_submit, cfg)[0] == "feedback_disabled"
+    assert code_of(submit, cfg)[0] == "feedback_disabled"
 
 
 def test_submit_has_the_long_timeout(rd, monkeypatch):
@@ -216,7 +222,7 @@ def test_submit_has_the_long_timeout(rd, monkeypatch):
     monkeypatch.setattr(local_reader, "_request", lambda *a, **k: seen.append(k["timeout"]) or real(*a, **k))
     local_reader.feedback_list(cfg)
     with pytest.raises(local_reader.LocalReaderError):
-        local_reader.feedback_submit(cfg)             # nothing queued: the fake says 400, the timeout was set
+        local_reader.feedback_submit(cfg, [{"id": "fb-9", "revision": 1, "digest": "0" * 64}])    # not queued: refused
     assert seen == [local_reader.FEEDBACK_TIMEOUT, local_reader.SUBMIT_TIMEOUT] and local_reader.SUBMIT_TIMEOUT >= 300
 
 
@@ -256,7 +262,7 @@ def test_the_token_goes_along_and_a_wrong_one_is_unauthorized(rd, tmp_path):
 
 def test_a_reader_that_is_down_is_unreachable(dead_url):
     cfg = cfg_of(dead_url)
-    for fn, args in ((local_reader.feedback_list, ()), (local_reader.feedback_submit, ()),
+    for fn, args in ((local_reader.feedback_list, ()), (local_reader.feedback_submit, ([],)),
                      (local_reader.feedback_bundle, ()), (local_reader.feedback_delete, ("fb-1",))):
         assert code_of(fn, cfg, *args)[0] == "unreachable"
 
@@ -272,7 +278,7 @@ def test_the_kit_never_sends_an_address(rd):
     local_reader.feedback_add(cfg, [JPEG], PRED, CORR, "note", source="local", record="r1")
     local_reader.feedback_list(cfg)
     local_reader.feedback_bundle(cfg)
-    local_reader.feedback_submit(cfg)
+    submit(cfg)
     local_reader.feedback_add(cfg, [JPEG], PRED, CORR)
     local_reader.feedback_delete(cfg, "fb-2")
     sent = [b for b in data["bodies"] if b is not None]
