@@ -7,7 +7,7 @@ from spoolwarden.setup_console import jobs
 
 def test_x0252_the_whole_log_is_cut_between_characters(monkeypatch, tmp_path):
     log = tmp_path / "job.log"
-    body = "==> running a backup\n" + "€" * (jobs.MAX_LOG // 2) + "\n==> finished (exit 0)\n"
+    body = "==> running a backup\n" + "€" * (jobs.MAX_LOG + 10) + "\n==> finished (exit 0)\n"
     log.write_bytes(body.encode("utf-8"))
     monkeypatch.setattr(jobs.helper, "job_log", lambda: log)
     got, start, parts = "", 0, 0

@@ -21,7 +21,7 @@ def run_line(run: str) -> str:
 
 
 def _log(run: str | None, tag: str, end: str = END, size: int = jobs.MAX_LOG) -> str:
-    """A backup's log with a character across the first piece's end, and `tag` at its start and end."""
+    """A backup's log with a character of three bytes at the end of the first piece, and `tag` at its start and end."""
     head = setup_helper.header("backup") + "\n"
     body = (head + tag + "-HEAD\n").ljust(size - 1, ".") + "界\n" + tag + "-TAIL\n" + end
     return body if run is None else body.replace(head, head + run_line(run), 1)
@@ -44,7 +44,7 @@ def test_a_log_of_the_same_length_by_a_newer_run_is_refused(app, when):  # noqa:
     if when == "between two pieces":
         first = post(c, "job/log", {"from": 0, "run": RUN_A}).json()
         at = first["next"]
-        assert first["run"] == RUN_A and at == jobs.MAX_LOG - 1 and first["text"] == _shown(a, RUN_A)[:at]
+        assert first["run"] == RUN_A and at == jobs.MAX_LOG and first["text"] == _shown(a, RUN_A)[:at]
     write_log(b)
     r = post(c, "job/log", {"from": at, "run": RUN_A})
     assert r.status_code == 409 and r.json()["code"] == "job_replaced" and "B-" not in r.text and "text" not in r.json()
@@ -67,7 +67,7 @@ def test_a_log_without_a_run_is_still_read_and_never_continues_past_a_shorter_on
     c = client(app)
     write_log(_log(None, "A"))
     first = post(c, "job/log", {"from": 0}).json()
-    assert first["run"] is None and first["next"] == jobs.MAX_LOG - 1
+    assert first["run"] is None and first["next"] == jobs.MAX_LOG
     write_log(setup_helper.header("backup") + "\nB\n" + END)
     assert post(c, "job/log", {"from": first["next"]}).status_code == 409
     assert post(c, "job/log", {"from": 0, "run": RUN_A}).status_code == 409
