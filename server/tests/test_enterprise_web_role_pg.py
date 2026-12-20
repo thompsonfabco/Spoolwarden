@@ -12,6 +12,7 @@ import secrets
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +28,8 @@ HOME = "192.168.1.20"  # a browser on the home network
 READ = "/intake/api/activity"  # a read: analytics.view RO
 WRITE = "/intake/api/library/local/x/remove"  # a write: its function is WRITE_FN
 WRITE_FN = rbac.route_permission("POST", WRITE)[0]  # the function a write to WRITE needs at RW
+ROUTER_CONF = Path(__file__).resolve().parents[2] / "install/remote/mcp-proxy.conf"  # the headers the router sets
+PROXY = "192.168.1.30"  # a reverse proxy in front of the router
 EVENTS = [{"id": 1, "kind": "spool.added"}, {"id": 2, "kind": "auth.login"}]  # what the paired Hub answers
 LAN_CIDR = "192.168.1.0/24"  # the home network of the settings
 PASSWORD_HASH = "$scrypt$ln=14,r=8,p=1$" + "A" * 22 + "$" + "A" * 43  # well formed, of no password: no test signs in by it
@@ -138,9 +141,21 @@ def web(pg_cluster, pg_web_db, refusals, tmp_path, monkeypatch):
     return _installation(pg_cluster, pg_web_db, tmp_path, monkeypatch)
 
 
+def _behind_the_router(app):
+    """The app as its process serves it: uvicorn takes the caller's address from X-Forwarded-For when the router asks."""
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    from spoolwarden.web.__main__ import uvicorn_options
+
+    options = uvicorn_options({"web": {"port": 8712}})
+    assert options["proxy_headers"] is True
+    return ProxyHeadersMiddleware(app, trusted_hosts=options["forwarded_allow_ips"])
+
+
 @contextmanager
-def _unit(site, peer=HOME):
-    """The web unit as its factory and lifespan start it. `grant` is a connector's token from before sign-in was on."""
+def _unit(site, peer=HOME, *, routed=False):
+    """The web unit as its factory and lifespan start it. `grant` is a connector's token from before sign-in was on.
+    `routed`: the installation's router is between `peer` and the unit and writes X-Forwarded-For (ROUTER_CONF)."""
     pytest.importorskip("mcp")
     from spoolwarden.web import app as web_app, auth
 
@@ -151,8 +166,10 @@ def _unit(site, peer=HOME):
         tokens.save()
     sm = SimpleNamespace(get=lambda *a, **k: [], base_url="http://127.0.0.1:9")
     app = web_app.build_app(site.cfg, sm=sm, store=tokens, kit_api=site.hub)
-    with TestClient(app, base_url=ORIGIN, client=(peer, 50000), raise_server_exceptions=False,
-                    follow_redirects=False) as client:
+    if routed:
+        app = _behind_the_router(app)
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1" if routed else peer, 50000), raise_server_exceptions=False,
+                    follow_redirects=False, headers={"X-Forwarded-For": peer} if routed else None) as client:
         yield client
 
 
@@ -248,20 +265,26 @@ def test_step_up_is_asked_for_a_write_and_met_by_a_second_factor(web, role):
         assert _ask(unit, "POST", WRITE, factor).status_code == 200
 
 
-@pytest.mark.parametrize("peer, forwarded, proxies, status", [
-    (HOME, None, [], 200), (HOME, HOME, [], 200), ("192.168.1.30", "192.168.1.30", [], 403),
-    # a trusted proxy on the home network: the address it forwards counts, not its own
-    ("192.168.1.30", HOME, ["192.168.1.30/32"], 200), (HOME, "203.0.113.9", [HOME + "/32"], 403)])
-def test_administrator_allow_list(web, peer, forwarded, proxies, status):
-    web.set_policy(network={"admin_allowlist": [HOME + "/32"], "trusted_proxies": proxies})
+def test_the_router_replaces_the_forwarded_address():
+    """What `routed` stands for: the unit sees who connected to the router. What a browser or another proxy wrote is gone."""
+    lines = [ln.split(";")[0].split() for ln in ROUTER_CONF.read_text(encoding="utf-8").splitlines() if "X-Forwarded-For" in ln]
+    assert lines == [["proxy_set_header", "X-Forwarded-For", "$remote_addr"]]
+
+
+@pytest.mark.parametrize("peer, allowed, proxies, status", [
+    (HOME, HOME, [], 200), (PROXY, HOME, [], 403), ("127.0.0.1", HOME, [], 403),
+    # behind another proxy the router passes on that proxy's address only: no administrator gets in through one that is
+    # trusted, also not when its own address is allowed. Without the trust it is a caller like any other.
+    (PROXY, HOME, [PROXY + "/32"], 403), (PROXY, PROXY, [PROXY + "/32"], 403), (PROXY, PROXY, [], 200)])
+def test_administrator_allow_list(web, peer, allowed, proxies, status):
+    web.set_policy(network={"admin_allowlist": [allowed + "/32"], "trusted_proxies": proxies})
     admin, operator = web.sign_in("administrator"), web.sign_in("operator")
-    headers = {"X-Forwarded-For": forwarded} if forwarded else {}
-    with _unit(web, peer) as unit:
-        assert _ask(unit, "GET", "/intake", admin, **headers).status_code == status
-        reply = _ask(unit, "GET", READ, admin, **headers)
+    with _unit(web, peer, routed=True) as unit:
+        assert _ask(unit, "GET", "/intake", admin).status_code == status
+        reply = _ask(unit, "GET", READ, admin)
         assert reply.status_code == status, reply.text
         assert status == 200 or reply.json()["error"] == "admin_ip_denied"
-        assert _ask(unit, "GET", READ, operator, **headers).status_code == 200
+        assert _ask(unit, "GET", READ, operator).status_code == 200
 
 
 def test_a_browser_on_the_hub_itself_leaves_no_proxy_note(web):
