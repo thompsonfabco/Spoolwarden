@@ -389,6 +389,7 @@ const held = () => window.__hold["GET /setup/api/languages"];
 const twice = async (first, second) => {
   window.__hold["GET /setup/api/languages"] = [];
   choose(first); await until(() => held().length === 1, "the first question");
+  await sleep(400);      // the first question is on its way with the first choice, before the second choice follows
   choose(second); await until(() => held().length === 2, "the second question");
   const [one, two] = held();
   two(); await sleep(500);
@@ -439,3 +440,25 @@ def unknown_hub(hub_app):
 def test_the_message_follows_the_hubs_own_language_at_once(unknown_hub, tmp_path):
     out = driver.drive(unknown_hub, tmp_path, "hub_changes", HUB_CHANGES, ARM)
     assert out["start"] == "" and "loaded again" in out["german"] and out["english"] == "", out
+
+
+# page script: the Hub's language is changed to German, and before the Hub answers this browser's language is set to English
+CHOICE_MEANWHILE = PICKER + """
+await until(() => $('[name="general.language"]')?.querySelector('option[value="de"]'), "the Hub's languages");
+const route = "POST /setup/api/settings/language";
+const held = window.__hold[route] = [];
+const hubPick = $('[name="general.language"]');
+hubPick.value = "de"; hubPick.dispatchEvent(new Event("change", { bubbles: true }));
+await until(() => held.length === 1, "the held change");
+choose("en");
+await sleep(900);
+delete window.__hold[route];
+held[0]();
+await sleep(1200);
+return { picker: pick().value, note: note() };
+"""
+
+
+def test_the_answer_to_a_hub_change_does_not_override_a_choice_made_meanwhile(unknown_hub, tmp_path):
+    out = driver.drive(unknown_hub, tmp_path, "choice_meanwhile", CHOICE_MEANWHILE, ARM)
+    assert out["picker"] == "en" and out["note"] == "", out      # English stays English: no message about German

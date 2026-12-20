@@ -165,10 +165,15 @@ function setLangBlock() {
     const pick = SW.field({ type: "select", name: "general.language", label: setT("settings_language_title"), hint: setT("settings_language_hub_hint"),
       value: now, optional: false, options: have.map((l) => ({ value: l.code, label: setLangName(l) })) });
     pick._control.addEventListener("change", async () => {
-      const code = pick._control.value, name = have.find((l) => l.code === code).name;
+      const code = pick._control.value, name = have.find((l) => l.code === code).name, chosen = setLangStored();      // `chosen`: this browser's choice the change was sent with
       const sent = await setLangSend(box, "settings/language", { hub: code }, setT("settings_language_done", { name }));
       if (!sent) { pick._control.value = now; return; }
       now = code;
+      if (setLangStored() !== chosen) {      // this browser's choice changed meanwhile: the Hub's answer to the change knows nothing of it, so ask again
+        setLangSeen = { ...(setLangSeen || d), hub: code };
+        setLangApply(true).catch(() => {});
+        return;
+      }
       setLangAsking = null;      // an answer still on its way was made before this change
       setLangSeen = { ...(setLangSeen || d), hub: code, ...(sent.next ? { next: sent.next } : {}) };
       setLangRenote();
