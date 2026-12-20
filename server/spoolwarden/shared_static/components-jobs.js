@@ -9,6 +9,7 @@ import {
   JOB_RESTART_LATE_MS,
   JOB_RESTART_POLL_MS,
   JOB_RESTART_SWITCH_MS,
+  JOB_START_WAIT_MS,
   JOB_STATUS_WORD,
   JOB_UPDATED_TOAST_MS,
 } from "./constants.js";
@@ -46,9 +47,10 @@ const newest = (text) => text.trimEnd().split("\n").pop().replace(/^==> /, "");
 const parts = (s) => s.split("`").map((p, i) => (i % 2 ? E("code", "mono", p) : p));
 const UPDATED = "sw.updated";
 
-// create({job(from), state(), version(), banners(), wholeLog(box, run, current), onEnd(reply, title), onBack()}) -> {strip, chip, follow, restart,
-// down, up}. job and state are the page's own requests (they throw an error with `unreachable` or `status`); version() is the
-// version the page was loaded with; banners() the element the not-answering banner goes at the top of; wholeLog(box, run, current)
+// create({job(from), state(), version(), knownRun(), banners(), wholeLog(box, run, current), onEnd(reply, title), onBack()}) -> {strip, chip, follow,
+// restart, down, up}. job and state are the page's own requests (they throw an error with `unreachable` or `status`); version() is the
+// version the page was loaded with; knownRun() the run of the newest job log the page has heard of (null: none); banners() the
+// element the not-answering banner goes at the top of; wholeLog(box, run, current)
 // passes the lock and resolves with the whole log's text of that run (null when cancelled; current() is false once the strip shows another run); onEnd runs once when a job has ended; onBack
 // when the Hub answers again after a restart or after not answering.
 export function create(o) {
@@ -94,7 +96,7 @@ export function create(o) {
     hide.hidden = v.st !== "running"; close.hidden = !(job && v.ended);
     toggle.hidden = !job;
     if (!job) logShown(false);
-    foot.hidden = !(job && (v.ended || !log.hidden));
+    foot.hidden = !(job && (v.ended || !log.hidden)) || v.st === "unknown";
     lateFoot.hidden = v.st !== "late";
     disable(whole, v.ended ? null : t("job_log_disabled"));
     // the top-bar indicator mirrors it (only a job's own states, 2.2)
@@ -102,14 +104,23 @@ export function create(o) {
     if (job) {
       chip.dataset.state = v.st;
       chip.setAttribute("aria-label", t("topbar_job_name", { title: v.title, state: t(JOB_STATUS_WORD[v.st] || "status_running").toLocaleLowerCase() }));
-      chip.replaceChildren(v.st === "running" ? spinner() : shape(v.st === "failed" ? "s-octagon" : "s-filled"), E("span", "chip__word", v.title));
+      chip.replaceChildren(v.st === "running" ? spinner() : shape(v.st === "failed" ? "s-octagon" : v.st === "unknown" ? "s-triangle" : "s-filled"), E("span", "chip__word", v.title));
     }
   }
 
   // ----- following a job (8.4 "Behaviour") -----
   // run is the Hub's id of the run on screen (null: none known). turn counts the logs the strip has started over: an answer asked for in an earlier one is dropped
-  let from = 0, name = null, run = null, turn = 0, live = false, text = "", stepKey = "", stepAt = 0, ended = false, onceEnd = null;
+  let from = 0, name = null, run = null, turn = 0, live = false, text = "", stepKey = "", stepAt = 0, ended = false;
   let pendingName = null;       // a job known from the action or running state, before its first job answer
+  // the run a press on this page started, until its end is told (until seen, the log on the Hub is an earlier job's): {name,
+  // id: the Hub's id of it (null: it gave none), before: the run known at the press, until: how long its log may take to appear,
+  // seen: its log is on screen, end: the answer that had its end, done: is told the end once}
+  let want = null;
+  const isWanted = (r) => (want.id ? r.run === want.id : !!r.name && !(r.run && r.run === want.before));
+  const told = (end) => { const f = want && want.done; want = null; if (f) f(end); };
+  const endOf = (r) => ({ state: !r.lost && r.exit === 0 ? "done" : "failed" });
+  const noResult = (nm) => t("job_no_result", { title: titleOf(nm) });
+  const waiting = () => paint(last = { st: "running", word: "running", title: titleOf(want.name), line: t("job_waiting"), job: true, ended: false, failed: false, lost: false, value: null, text: null });
   function view(r) {
     const ttl = titleOf(r.name), failed = !r.running && (r.lost || r.exit !== 0), st = r.running ? "running" : failed ? "failed" : "done";
     const s = r.step, key = s ? "s" + s.index : "n", counted = !!s;
@@ -146,8 +157,15 @@ export function create(o) {
     }
     if (mine !== turn) return tick();       // the strip follows a newer job now: ask for that one
     if (o.version() && r.version !== o.version()) { remember(r.version); location.reload(); return; }   // the new release's own page
+    if (want && !want.seen && !isWanted(r)) {
+      if (Date.now() < want.until) { waiting(); setTimeout(tick, JOB_POLL_MS); } else neverSeen();
+      return;
+    }
+    if (want && !otherLog(r)) { want.seen = true; if (!r.running) want.end = r; }
     if (r.name || !r.running) pendingName = null;
     if (otherLog(r)) {    // another job started over
+      if (want && want.end) finish(want.end);
+      else if (want) { const end = noResult(want.name); toast(end, "warn"); told({ state: "unknown", text: end }); }      // its end was never read
       startOver(); name = r.name; run = r.run || null;
       begin(r);
       setTimeout(tick, JOB_RESTART_SWITCH_MS);
@@ -170,6 +188,16 @@ export function create(o) {
     announceLive(t("job_started", { title: titleOf(r.name) }));
     ended = false;
   }
+  // no log of the started run came: it never ran, or a newer job's log took its place between two polls
+  function neverSeen() {
+    const end = noResult(want.name);
+    live = false; ended = true; pendingName = null; last = null;
+    paint({ st: "unknown", word: "needs_look", title: titleOf(want.name), line: end, job: true, ended: true, failed: false, lost: false, value: 0, text: null });
+    announceLive(end);
+    toast(end, "warn").setAttribute("aria-hidden", "true");
+    if (o.onEnd) o.onEnd(null, titleOf(want.name));
+    told({ state: "unknown", text: end });
+  }
   function finish(r) {
     if (ended) return;
     ended = true;
@@ -179,17 +207,23 @@ export function create(o) {
     const tt = toast(ok ? end : t("job_failed_toast", { title: ttl }), ok ? "ok" : "bad");
     tt.setAttribute("aria-hidden", "true");
     if (o.onEnd) o.onEnd(r, ttl);
-    if (onceEnd) { const f = onceEnd; onceEnd = null; f({ state: ok ? "done" : "failed" }); }
+    told(endOf(r));
   }
-  // A fresh follow starts a log from the top; expected is the job name when the caller knows it.
-  function follow(fresh, expected) {
+  // A fresh follow is a press that started a job: only that run's log is shown, from its top. expected is the job name when the caller knows it,
+  // started the Hub's {name, run} for it, done is told its end once: {state: done, failed or unknown, text: what to say when unknown}.
+  function follow(fresh, expected, started, done) {
+    expected = expected || (started && started.name);
     const idle = !live && !restartTimer;
+    if (fresh) {
+      if (want) told(want.end ? endOf(want.end) : { state: "unknown", text: noResult(want.name) });       // a newer press takes the strip
+      want = { name: expected, id: (started && started.run) || null, before: run || (o.knownRun && o.knownRun()) || null, until: Date.now() + JOB_START_WAIT_MS, seen: false, done };
+    }
     const newJob = fresh || (idle && expected && (ended || (name && expected !== name)));
     if (newJob) {
       startOver(); name = null; ended = false; last = null;
       lost.hidden = true;
     }
-    if (fresh) { strip.hidden = false; strip.removeAttribute("data-collapsed"); }
+    if (fresh) { strip.hidden = false; strip.removeAttribute("data-collapsed"); if (!restartTimer) waiting(); }
     if (fresh || idle) pendingName = expected || null;
     if (!idle) return;
     live = true;
@@ -301,12 +335,12 @@ export function create(o) {
   }
 
   configure({
-    waitJob: () => new Promise((res) => { onceEnd = res; follow(true); }),
+    waitJob: (started) => new Promise((res) => follow(true, null, started, res)),
     waitHub: () => new Promise((res) => restart(res)), down, up,
   });
   return { strip, chip, follow, restart, down, up };
 }
 
-export const SW_JOBS = Object.freeze({ create });
+export const SW_JOBS = Object.freeze({ create, START_WAIT_MS: JOB_START_WAIT_MS });
 globalThis.SW_JOBS = SW_JOBS;
 export default SW_JOBS;

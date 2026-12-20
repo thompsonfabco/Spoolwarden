@@ -22,6 +22,7 @@ export const ALERTS_ROLE_CLEAR_MS = 4000;
 export const ALERTS_DEFAULT_LIMIT = 200;
 
 export const JOB_POLL_MS = 1000;
+export const JOB_START_WAIT_MS = 60000; // how long a started job may take to open its log before the page says there is no result
 export const JOB_RESTART_SWITCH_MS = 200;
 export const JOB_RESTART_POLL_MS = 2000;
 export const JOB_RESTART_LATE_MS = 120000;
@@ -70,4 +71,4 @@ export const LOCK_STATES = {
   trusted: ["shield", "lock_trusted", "lock_hint_trusted", "lock_name_trusted"],
 };
 
-export const JOB_STATUS_WORD = { running: "status_running", done: "status_done", failed: "status_failed" };
+export const JOB_STATUS_WORD = { running: "status_running", done: "status_done", failed: "status_failed", unknown: "status_needs_look" }; // the word of each job state, for the top bar

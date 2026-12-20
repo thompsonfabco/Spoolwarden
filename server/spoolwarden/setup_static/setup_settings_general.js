@@ -5,7 +5,6 @@ import { unitControls } from "./setup_display_units.js";
 import { h, api, S, setState, needCode, theCode, say, working, boxFor, slot, hubText } from "./setup_core.js";
 import { later, fill } from "./setup_regions.js";
 import { destroy } from "./setup_form_kit.js";
-import { followApply } from "./setup_tabs.js";
 import { startDemoLeave, startDemoSend, startDemoRefusal } from "./setup_start.js";
 import { CORR_KEY, corrSwitch, correctionsCard } from "./setup_corrections.js";
 import {
@@ -177,7 +176,7 @@ function setLangMore(opener) {
         : [SW.btn(setT("settings_language_install"), { cls: "btn--primary btn--small", action: "language-install-" + l.code, run: async () => {
           const ok = await setLangSend(box, route + "install", {}, setT("settings_language_installed_done", { name }),
             (e) => setT("settings_language_not_installed", { name, reason: setLangSentence(e.message) }));
-          if (ok) { followApply(true); await paint(true); }
+          if (ok) await paint(true);
         } })];
       return h("li", { class: "settings__lang-row", "data-code": l.code }, h("span", { class: "settings__name", textContent: setLangName(l) }),
         h("span", { class: "muted" }, l.complete != null ? setT("settings_language_complete", { percent: l.complete }) : null), h("span", { class: "actions" }, ...act));

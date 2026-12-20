@@ -92,7 +92,7 @@ function upload(file, code, onDone) {
 }
 
 function startJob(box, name, body, question, opener) {
-  const started = (text) => () => { say(box, text, true); followApply(true); };
+  const started = (text) => (r) => { say(box, text, true); followApply(true, r); };
   return confirmed({ kind: question.word ? "typed" : "destructive", word: question.word, opener, title: question.title, confirm: question.confirm,
     text: question.text }, "job", { name, ...body }, started(question.started));
 }

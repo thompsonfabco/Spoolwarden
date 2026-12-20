@@ -1020,6 +1020,8 @@
     <string name="job_log_show">Show the job log</string>
     <string name="job_lost_touch">Lost touch with the Hub; still trying…</string>
     <!-- 1=title -->
+    <string name="job_no_result">%1$s: no result. The job did not start, or a newer job has replaced its log. Check the Logs section before you try again.</string>
+    <!-- 1=title -->
     <string name="job_progress_label">%1$s progress</string>
     <string name="job_show_whole_log">Show the whole log</string>
     <!-- 1=title -->
@@ -1045,6 +1047,7 @@
     <string name="job_title_rollback">Rolling back</string>
     <string name="job_title_station_pair">Pairing the Weigh Station</string>
     <string name="job_title_update">Updating Spoolwarden</string>
+    <string name="job_waiting">Waiting for the job to start…</string>
     <string name="lock_announce_locked">Locked.</string>
     <string name="lock_announce_unlocked">Unlocked.</string>
     <string name="lock_hidden_note">Addresses and serial numbers are hidden while the page is locked.</string>

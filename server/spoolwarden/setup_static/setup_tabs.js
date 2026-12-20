@@ -14,16 +14,16 @@ export function registerTabsHooks({ refresh }) {
 export const fmtDate = (t) => (t ? new Date(t * 1000).toLocaleString() : null);
 export const link = (tab, text) => h("a", { href: "#" + tab, textContent: text });
 
-// The whole log of one run, in pieces; null once the strip shows another run. The Hub refuses a piece of any other log.
+// The whole log of one run, in pieces; null once the strip shows another run. The Hub refuses a piece of any other log,
+// a log without a run (null, an older release's job runner) included.
 async function readLog(run, current) {
   let at = 0, all = "";
   for (;;) {
-    const r = await api("job/log", { from: at, ...(run ? { run } : {}), code: theCode() });
+    const r = await api("job/log", { from: at, run: run || null, code: theCode() });
     if (!current()) return null;
     all += r.text;
     if (r.next === at) return all;
     at = r.next;
-    run = run || r.run;
   }
 }
 
@@ -33,6 +33,7 @@ export const hubJobs = () => hubJobsMade || (hubJobsMade = SW_JOBS.create({
   job: (from) => api(`job?from=${from}`).catch((e) => { throw [502, 503, 504].includes(e.status) ? Object.assign(e, { unreachable: true }) : e; }),
   state: () => api("state"),
   version: () => (S ? S.version : null),
+  knownRun: () => S?.apply?.run,
   banners: () => document.querySelector("main"),
   onEnd: () => refreshHook(),
   onBack: () => refreshHook(),
@@ -51,12 +52,13 @@ export const hubJobs = () => hubJobsMade || (hubJobsMade = SW_JOBS.create({
   },
 }));
 
-export function followApply(fresh, expected) {
+// `reply` is the answer to the request that started the job: its `job_run` names the run the strip waits for
+export function followApply(fresh, reply, expected) {
   const active = !fresh && S?.apply?.running ? S.apply.name : null;
-  hubJobs().follow(fresh, expected || active);
+  hubJobs().follow(fresh, expected || active, reply && reply.job_run);
 }
 
 export function startJob(box, name, question) {
-  const started = () => { fill(box); followApply(true); };
+  const started = (r) => { fill(box); followApply(true, r); };
   if (question) asking(box, "job", question, () => ({ name }), started); else change(box, "job", { name }, started);
 }

@@ -88,7 +88,7 @@ export function corrSwitch(g) {
     }
     s.deleted = Number(r.deleted) || 0;
     s.restarted = !!(r.jobs && r.jobs.length);
-    return s.restarted ? { applies: true } : {};
+    return s.restarted ? { applies: true, job_run: r.job_run } : {};
   };
   // Cancel saves nothing; Keep them and Delete them save the group
   const before = async (keys) => {
@@ -119,12 +119,14 @@ export function corrSwitch(g) {
     await needCode(async () => {
       const res = form().querySelector(".group__foot .result");
       working(res, SW.t("common_saving"));
-      try { await api("job", { name: "local_intake_share", code: theCode() }); } catch (e) {
+      let r;
+      try { r = await api("job", { name: "local_intake_share", code: theCode() }); } catch (e) {
         if (e.locked) { SW.result(res, null); throw e; }
         say(res, hubText(e.message), false);
         return;
       }
-      const end = await SW.setting("waitJob")();
+      const end = await SW.setting("waitJob")(r.job_run);
+      if (end && end.state === "unknown") { say(res, end.text, "warn"); return; }
       if (end && end.state === "failed") { say(res, SW.t("settings_corr_set_failed"), false); return; }
       callLoadGroup("label-reader", { quiet: true, fresh: true, result: ["ok", [SW.t("form_saved_fields", { fields: SW.t("settings_corr_heading") }), SW.t("settings_corr_restarted")].join(" ")] });
     });
@@ -148,9 +150,13 @@ function corrThumbSrc(t) {
 const corrWhen = (at) => (typeof at === "number" ? recTime(new Date(at * 1000).toISOString()) : recTime(String(at || "")));
 const corrReason = (r) => (typeof r === "string" ? r.trim() : "");
 
-// the log of the job that just ended: its lines without the step marks
-async function corrJobLines() {
-  try { return String((await api("job")).text || "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("==>")); } catch { return []; }
+// the log of the job that just ended: its lines without the step marks; none when a newer run has replaced it
+async function corrJobLines(run) {
+  try {
+    const r = await api("job");
+    if (run && r.run !== run) return [];
+    return String(r.text || "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("==>"));
+  } catch { return []; }
 }
 
 export function correctionsCard(on, reader = true) {   // `reader`: the reader module is on; off, there is no queue to read
@@ -266,11 +272,12 @@ export function correctionsCard(on, reader = true) {   // `reader`: the reader m
     for (const b of el.querySelectorAll(".btn")) b.setAttribute("aria-disabled", "true");
     if (wrap) wrap._hold = true;
     say(res, SW.t("settings_corr_sending", { count: asked }), "run");
-    const end = await SW.setting("waitJob")();
-    const lines = await corrJobLines();
+    const end = await SW.setting("waitJob")(r.job_run);
+    const lines = await corrJobLines(r.job_run && r.job_run.run);
     sending = false;
     if (wrap) wrap._hold = false;
     await load(false);
+    if (end && end.state === "unknown") { say(res, end.text, "warn"); return; }
     if (end && end.state === "failed") {
       const at = lines.map((l) => /^Error:/.test(l)).lastIndexOf(true);      // the command's own sentence, as it wrote it (it may wrap)
       const why = at < 0 ? "" : corrReason(lines.slice(at).join(" ").replace(/^Error:\s*/, ""));

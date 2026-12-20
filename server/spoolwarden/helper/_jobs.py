@@ -8,6 +8,7 @@ import hashlib
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import signal
@@ -236,6 +237,41 @@ def _kick_later(name: str, queue: Path) -> None:
         log.warning("setup helper: could not schedule a second start of %s", name)
 
 
+_STARTED: list[dict] = []       # the job the request in hand started, for its reply: {"name"[, "run"]} (the last one of several)
+
+
+def _named_run_path() -> Path:
+    return config.paths().etc / "job_run"
+
+
+def _name_run(name: str) -> dict:
+    """Choose the id of the run about to start and leave it for the job runner, so the page can tell this run's log from the
+    one that is there until the runner opens its own. Without an id on disk the job still starts, and its reply names no run.
+    A port change is named by its own job id."""
+    if name == "port_change":
+        return {"name": name}
+    run = secrets.token_hex(16)
+    try:
+        setup_code._write(_named_run_path(), f"{name} {run}\n".encode("ascii"), 0o600, None)
+    except OSError as e:
+        log.warning("setup helper: the run of %s could not be named (%s)", name, type(e).__name__)
+        return {"name": name}
+    return {"name": name, "run": run}
+
+
+def _take_run(name: str) -> str:
+    """The id `_name_run` left for this job, used once; a new one when the job was started by something else."""
+    path = _named_run_path()
+    try:
+        found = re.fullmatch(r"([a-z_]+) ([0-9a-f]{32})\n", path.read_text(encoding="ascii"))
+        if found and found.group(1) == name:
+            path.unlink(missing_ok=True)
+            return found.group(2)
+    except (OSError, UnicodeDecodeError):
+        pass
+    return secrets.token_hex(16)
+
+
 SAVED_NOT_APPLIED = "saved_not_applied"   # the error code of a change that was saved but whose job did not start
 
 
@@ -247,6 +283,7 @@ def _start_job(name: str, why: str = "", checked: bool = False) -> None:
     if not checked:
         _not_applying()
     unit = job_unit(name)
+    started = _name_run(name)
     try:
         r = subprocess.run(["systemctl", "start", "--no-block", unit], capture_output=True, text=True,
                            timeout=60, check=False)
@@ -258,6 +295,7 @@ def _start_job(name: str, why: str = "", checked: bool = False) -> None:
         text = why or f"the job did not start; at the Hub: sudo spoolwarden {' '.join(JOBS[name])}"
         _incomplete(f"{name}: {text}")
         raise Refused(500, text, code=SAVED_NOT_APPLIED)   # the change is kept; only the job did not start
+    _STARTED[:] = [started]
 
 
 def _start_apply(checked: bool = False) -> None:
@@ -448,7 +486,7 @@ def run_job(name: str, cmd: list[str] | None = None) -> int:
         else:
             cmd = cmd or [WRAPPER, *JOBS[name]]
             # One write, so a reader never finds the first line of this run without its id. A port change names its own run.
-            fh.write(header(name) + "\n" + ("" if name == "port_change" else run_line(secrets.token_hex(16))))
+            fh.write(header(name) + "\n" + ("" if name == "port_change" else run_line(_take_run(name))))
             fh.flush()
         code = _exec_job_cmd(name, cmd, fh)
         if port_job is not None and code == 0:

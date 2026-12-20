@@ -67,6 +67,7 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/setup_lockout", _ROOT_ONLY),                    # the development builds' JSON form (removed by --new)
     ("etc/setup_trusted.xml", _ROOT_ONLY),
     ("etc/job.lock", _ROOT_ONLY),
+    ("etc/job_run", _ROOT_ONLY),                          # the id of the job run about to start (helper/_jobs.py)
     ("etc/demo.lock", _HUB_READS),                        # the demo's lock: root makes it, the Hub flocks it read-only
     ("etc/pending_port", _ROOT_ONLY),
     ("etc/backup_password", _ROOT_ONLY),                  # the backups' password (backup.py)

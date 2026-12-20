@@ -30,7 +30,7 @@ function waitNewPort(newPort, box, jobId) {
     return;
   }
   say(box, [SW.t("port_moving", { port: newPort }), " ", next.href], "run");
-  followApply(true, "port_change");
+  followApply(true, { job_run: { name: "port_change", run: jobId } });
   const expires = Date.now() + 90000;
   let timer = 0, stopped = false;
   const stop = () => {

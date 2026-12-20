@@ -252,13 +252,13 @@ async function previewDrawer(o) {
 }
 
 // after a saved change: the region is read again, the change is said as a toast, the job strip follows the apply
-async function featureSaved(opener, turningOnReader = false) {
+async function featureSaved(opener, reply, turningOnReader = false) {
   if (turningOnReader) watchReaderApply();
   else { clearReaderWatch(); window.__swReaderLeftEarly = false; }
   const row = opener.closest ? opener.closest("[data-key]") : null;
   await refreshHook(opener.isConnected ? opener : undefined);
   SW.toast(SW.t("common_saved_applying"));
-  followApply(true, "apply");
+  followApply(true, reply, "apply");
   // the button changed its words with the new state, so the focus it had is found again by the row
   const a = document.activeElement;
   if (row && (!a || a === document.body || a === document.getElementById("pageTitle"))) {
@@ -278,7 +278,7 @@ function featureDrawer(m, opener) {
     refusal: (p) => (p.code === "server_module" || (m.name === "server" && m.on) ? SW.t("features_drawer_refused_server") : hubText(p.refused)) })
     .then(async (r) => {
       if (!r) return null;
-      await featureSaved(opener, turningOnReader);
+      await featureSaved(opener, r, turningOnReader);
       // Enterprise on without a backup password stops the backups: ask for one now (the reply's notes say it too)
       if (turningOnEnterprise) await offerBackupPassword(opener.isConnected ? opener : document.activeElement, r.notes || []);
       return null;
@@ -292,7 +292,7 @@ async function setupDrawer(mode, opener) {
   const r = await previewDrawer({ title, place: "setup-" + mode, opener, path: "modules/mode", body: { mode },
     read: () => api(`modules/preview?mode=${encodeURIComponent(mode)}`),
     refusal: () => `${SW.t("features_setup_station_note")} \`${command}\`` });
-  if (r) await featureSaved(opener);
+  if (r) await featureSaved(opener, r);
   return !!r;
 }
 
@@ -429,7 +429,7 @@ export function applyCard() {
   return h("div", { class: "features__apply" }, h("p", { class: "muted", textContent: SW.t("features_apply_note") }),
     h("div", { class: "actions" }, SW.btn(SW.t("features_apply_again"), { cls: "btn--ghost", run: async () => {
       const r = await change(box, "apply", {}, () => say(box, SW.t("features_applying_again"), "info"));
-      if (r) { followApply(true); refreshHook(); }
+      if (r) { followApply(true, r); refreshHook(); }
     } })), box);
 }
 

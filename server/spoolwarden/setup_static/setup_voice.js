@@ -160,13 +160,14 @@ function voiceRows(v, a, rendered, save) {
     if (!current()) return;
     working(box, SW.t("common_saving"));
     const generation = SW.lock.generation;
-    try { await save("settings/general", { values, code: theCode() }); } catch (e) {
+    let r;
+    try { r = await save("settings/general", { values, code: theCode() }); } catch (e) {
       return refused(e, generation, back);
     }
     if (!current()) return;
     if (setSeen.g && setSeen.g.values) Object.assign(setSeen.g.values, values);
     say(box, SW.t("common_saved"), true);
-    if (after) after();
+    if (after) after(r);
     callPaintList();
   }, back);
   // one write of a value in voice.xml, only the changed one; the Hub refuses a value out of range and `back` puts the control back
@@ -238,7 +239,7 @@ function voiceRows(v, a, rendered, save) {
         pick.parentElement?.replaceChildren(...voiceRows(v, answer, rendered, save));
       });
     } else {
-      put(VOICE_CHOICES.find((c) => c[0] === value)[2], back, () => { saved.choice = value; rendered.set(pick._control, value); followApply(true); });
+      put(VOICE_CHOICES.find((c) => c[0] === value)[2], back, (r) => { saved.choice = value; rendered.set(pick._control, value); followApply(true, r); });
     }
   });
   // Re-entering the submitted number is still a new edit, even when the text matches.

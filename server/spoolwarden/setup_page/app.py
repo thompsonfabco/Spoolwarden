@@ -21,6 +21,7 @@ from .auth_gate import (
     NEED_CODE,
     _CLIENT,
     _ENTERPRISE_SESSION,
+    _JOB_RUN,
     _SETUP_CODE_GRANT,
     _STEP_UP_KEYS,
     _UNLOCK_CODE,
@@ -771,6 +772,7 @@ class SetupPage:
             session_tok = _ENTERPRISE_SESSION.set("")
             grant_tok = _SETUP_CODE_GRANT.set("")
             unlock_tok = _UNLOCK_CODE.set("")
+            job_tok = _JOB_RUN.set(None)
             request.state.setup_code_grant_ref = None
             request.state.setup_code_admin_level = False
             request.state.setup_code_grant_checked = None
@@ -794,6 +796,8 @@ class SetupPage:
                     res.headers["Cache-Control"] = "no-store"
                     resp = res
                 else:
+                    if _JOB_RUN.get() and isinstance(res, dict):
+                        res = {**res, "job_run": _JOB_RUN.get()}       # every route that starts a job says which run it started
                     resp = JSONResponse(res, headers={"Cache-Control": "no-store"})
                 if getattr(request.state, "clear_trust", False):
                     self._clear_trust(resp, request, request.state.clear_trust)
@@ -818,6 +822,7 @@ class SetupPage:
                 log.exception("setup %s", request.url.path)
                 return JSONResponse({"error": "internal error (see the server log)"}, 500)
             finally:
+                _JOB_RUN.reset(job_tok)
                 _UNLOCK_CODE.reset(unlock_tok)
                 self._clear_grant(request, grant_tok)
                 _ENTERPRISE_SESSION.reset(session_tok)
@@ -872,6 +877,8 @@ class SetupPage:
             if r.get("code") == datastore_mode.REFUSAL_CODE:
                 extra.update({k: r[k] for k in ("reason", "mode", "action") if k in r})
             raise Refused(int(r.get("status") or 500), str(r.get("error") or "the setup helper refused"), **extra)
+        if r.get("job_run"):
+            _JOB_RUN.set(r["job_run"])
         return r
 
     # ---------- the page ----------

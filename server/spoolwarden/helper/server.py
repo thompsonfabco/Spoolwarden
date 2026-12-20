@@ -203,6 +203,7 @@ def _handle(req) -> dict:
     t0 = time.monotonic()
     _REPLY_EVENTS.clear()
     _CALLER.clear()
+    _jobs._STARTED.clear()
     op = req.get("op") if isinstance(req, dict) else None
     op_label = op if isinstance(op, str) and op in OPS else "<unknown>"
     try:
@@ -228,6 +229,8 @@ def _handle(req) -> dict:
                     reply = {"ok": True, "status": 200, **OPS[op](req)}
             else:
                 reply = {"ok": True, "status": 200, **OPS[op](req)}
+        if _jobs._STARTED:
+            reply["job_run"] = _jobs._STARTED[-1]
         log.debug("setup helper: op=%s status=200 elapsed_ms=%.1f", op_label, (time.monotonic() - t0) * 1000)
         return _with_events(reply)
     except Refused as e:

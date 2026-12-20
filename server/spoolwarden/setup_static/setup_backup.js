@@ -372,7 +372,8 @@ function restoreSteps() {
           if (unlocked) checked({ ...unlocked, encrypted: true });        // opened with its password: the summary and the confirm say so
         } })
         : SW.btn(SW.t("settings_restore_button"), { cls: "btn--danger", action: "restore", run: async (e) => {
-          if (await restoreAsk(s, e.currentTarget)) { reset(); followApply(true); }
+          const started = await restoreAsk(s, e.currentTarget);
+          if (started) { reset(); followApply(true, started); }
         } }),
       SW.btn(SW.t("settings_restore_discard"), { cls: "btn--ghost", action: "discard-upload", run: () => settingAct(rbox, "restore/forget", {}, () => reset()) }));
     paint();
@@ -415,15 +416,17 @@ export function backupsGroup() {
       const wrap = el.closest(".settings__group");
       working(box, SW.t("settings_backups_running"));
       try {
-        try { await api("job", { name: "backup", code: theCode() }); } catch (e) {
+        let r;
+        try { r = await api("job", { name: "backup", code: theCode() }); } catch (e) {
           if (e.locked) { SW.result(box, null); throw e; }
           say(box, hubText(e.message), false);
           return;
         }
         if (wrap) wrap._hold = true;
-        const end = await SW.setting("waitJob")();
+        const end = await SW.setting("waitJob")(r.job_run);
         if (wrap) wrap._hold = false;
-        say(box, SW.t(end && end.state === "failed" ? "settings_backups_failed" : "settings_backups_done"), end && end.state === "failed" ? false : true);
+        if (end && end.state === "unknown") say(box, end.text, "warn");
+        else say(box, SW.t(end && end.state === "failed" ? "settings_backups_failed" : "settings_backups_done"), end && end.state === "failed" ? false : true);
         if (SW.lock.state !== "locked") await show();
       } finally {
         backingUp = false;

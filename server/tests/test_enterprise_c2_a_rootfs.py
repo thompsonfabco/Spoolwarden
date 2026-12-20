@@ -1270,6 +1270,7 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("setup_helper.py", "_job_lock", "os.open"): (1, ETC),
     ("setup_helper.py", "_port_change", ".unlink"): (1, ETC),
     ("setup_helper.py", "_report_open", "os.open"): (1, ROOTONLY + " (report.latest); O_NOFOLLOW, regular file checked"),
+    ("setup_helper.py", "_take_run", ".unlink"): (1, ETC),
     ("setup_helper.py", "_write_pending_port", ".mkdir"): (1, ETC),
     ("setup_helper.py", "_write_pending_port", ".unlink"): (1, ETC),
     ("setup_helper.py", "_write_pending_port", "os.open"): (1, ETC),

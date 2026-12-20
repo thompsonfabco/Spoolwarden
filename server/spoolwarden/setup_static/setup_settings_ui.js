@@ -174,7 +174,7 @@ export async function confirmed(q, path, body, done) {
 }
 
 export function runJob(box, name, q) {
-  const started = () => { SW.result(box, null); followApply(true); };
+  const started = (r) => { SW.result(box, null); followApply(true, r); };
   if (q) return confirmed(q, "job", { name }, started);
   return settingAct(box, "job", { name }, started);
 }

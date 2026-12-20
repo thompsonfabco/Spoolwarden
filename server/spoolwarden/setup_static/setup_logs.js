@@ -283,13 +283,14 @@ function reportBar() {
   const box = boxFor("report");
   const collect = SW.btn(actT("report_collect"), { cls: "btn--primary", action: "collect-report", run: () => needCode(async () => {
     working(box, actT("report_collect"));
-    try { await api("report", { code: theCode() }); } catch (e) {
+    let r;
+    try { r = await api("report", { code: theCode() }); } catch (e) {
       if (e.locked) { SW.result(box, null); throw e; }
       say(box, hubText(e.message), false);
       return;
     }
     fill(box);
-    followApply(true);
+    followApply(true, r);
   }) });
   const get = SW.btn(actT("report_download"), { cls: "btn--ghost", icon: "download", action: "download-report",
     run: () => coded(box, () => download("report/download", { code: theCode() }, "hub-report.txt")) });

@@ -3,7 +3,11 @@
     GET  job?from=N             the log with addresses and serials taken out, from character N of that redacted text, and
                                 whether it finished
     POST job/log {code, from[, run]}   the log whole, from byte N; 409 `job_replaced` when the log is not that run's any more
+                                (`run` null: the log of a runner that names none, so a log with an id is another one)
     POST job {code, name}       start a job (the root helper checks the code and the guards)
+
+A reply to a request that started a job has `job_run` {name, run}: the run the helper chose for it (setup_page guard). Until a
+log with that `run` is there, the log on the Hub is an earlier job's, and the page says that it waits.
 
 The redaction runs on whole lines of the whole log, and `from` indexes its result. It must never run on a slice: its patterns
 need the start of what they hide, so a caller choosing where a slice begins could read past them. A running job's unfinished last
@@ -215,7 +219,7 @@ def routes(page) -> list[tuple]:
         whole = getattr(request.state, "enterprise_user", None) is None
         out = await anyio.to_thread.run_sync(lambda: view(start, whole=whole))
         # another run's log, or one shorter than what was read: none of its text belongs to what the caller holds
-        if (run is not None and out["run"] != run) or out["next"] < start:
+        if ("run" in body and out["run"] != run) or out["next"] < start:
             raise Refused(409, "Another job has started since, so this log is no longer kept.", code="job_replaced")
         return out
 

@@ -26,6 +26,7 @@ _CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("setup_client", de
 _ENTERPRISE_SESSION: contextvars.ContextVar[str] = contextvars.ContextVar("setup_enterprise_session", default="")
 _SETUP_CODE_GRANT: contextvars.ContextVar[str] = contextvars.ContextVar("setup_code_grant_ref", default="")
 _UNLOCK_CODE: contextvars.ContextVar[str] = contextvars.ContextVar("_UNLOCK_CODE", default="")
+_JOB_RUN: contextvars.ContextVar[dict | None] = contextvars.ContextVar("setup_job_run", default=None)   # the job this request started, as the helper named it
 
 
 def current_setup_code_grant() -> str:
