@@ -121,12 +121,22 @@ export function addTab() {
     if (open?.id === id) open = null;
     drawOpen(); save();
   }
-  // The spools of this Add are saved: the cards of a draft that was not restored since go too
+  // The spools of this Add are saved: their cards go from every stored draft too, also from that of another tab or a closed one
   function dropSaved(id) {
+    for (const slot of [ADD_DRAFT, ADD_NEW]) {
+      const d = draftStore.get(slot), all = isObj(d) && Array.isArray(d.items) ? d.items : [], left = all.filter((it) => it?._save !== id);
+      if (left.length === all.length) continue;
+      if (left.length) draftStore.put(JSON.stringify({ ...d, items: left }), slot); else draftStore.drop(slot);
+    }
     if (!pending || !pending.items.some((it) => it._save === id)) return;
     pending.items = pending.items.filter((it) => it._save !== id);
-    if (pending.items.length) { if (keeping) draftStore.put(JSON.stringify(pending)); } else { pending = null; if (keeping) draftStore.drop(); }
+    if (!pending.items.length) pending = null;
     drawDraft(); paintBadge();
+  }
+  // The draft on offer has cards of an Add that waits in another tab: when that tab changes the draft, the offer follows
+  function followDraft() {
+    if (!pending || !pending.items.some((it) => it._save)) return;
+    pending = cleanDraft(draftStore.get()); drawDraft(); paintBadge();
   }
   async function discardOpen(e) {
     if (working || !open) return;
@@ -420,6 +430,7 @@ export function addTab() {
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") save(); });
   window.addEventListener("pagehide", save);
   window.addEventListener("storage", (e) => { if ((e.key !== ADD_DRAFT && e.key !== ADD_NEW) || e.storageArea !== localStorage || !keeping) return; keeping = false; lines.append(Object.assign(addLine("warn", SW.t("add_draft_other_tab")), { className: "add__line add__other" })); });
+  window.addEventListener("storage", (e) => { if ([ADD_DRAFT, ADD_SENT].includes(e.key) && e.storageArea === localStorage) followDraft(); });
   window.addEventListener("storage", (e) => {      // an Add of another tab; this tab's own one waits for its own answer
     if (e.key !== ADD_SENT || e.storageArea !== localStorage || working || items.some((it) => it._save)) return;
     open = cleanSent(draftStore.get(ADD_SENT)); drawOpen(); paintBar();

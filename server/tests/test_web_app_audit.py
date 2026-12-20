@@ -576,6 +576,9 @@ const spyAdd = (answer) => { const real = window.fetch.bind(window); window.fetc
 const SENT = 'spoolwarden.draft.add-sent';                                // where the page keeps the Add without an answer
 // A Hub that knows save ids; `other` may answer the n-th call instead
 const SAVES = (other) => spyAdd((n) => other(n) || (sent[n - 1].dry_run === true ? reply({ exit_code: 0, output: '', items: ITEMS, dry: true, save_replay_v1: true, save_sender: 'me' }) : ADDED()));
+// What another tab writes: the value and the event the browser sends to this page. null: it is removed
+const TELL = (key, value) => { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(value)); window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage })); };
+const WHOLE = { vendor: 'Elegoo', name: 'PLA Red', material: 'PLA', count: 1, net: 1000, tare: 160, density: 1.24, sealed: true };   // a card that can be added
 const press = async (n) => { const b = $('.add__bar-btn'); await until('ready for call ' + n, () => !busy() && b.getAttribute('aria-disabled') !== 'true'); b.click(); await until('call ' + n, () => sent.length === n && !busy()); };
 const busy = () => $('.add__bar-btn').getAttribute('aria-busy') === 'true';
 const reading = async (answer) => { stub('read', answer); await give(2); button('Read labels').click(); };
@@ -1087,6 +1090,45 @@ READY = {
   await until('the result', () => text('.add__added').includes('Added 1 spool:'));
   need('this tab keeps its card', $$('.add__card').length === 1 && !localStorage.getItem(SENT));
 """,
+    "save_closed_tab": r"""
+  await waitPage(); const KEY = 'spoolwarden.draft.add'; SAVES(() => null);
+  const sender = { save_replay_v1: { items: [], save_id: 'theirs' } }, card = (name, more) => ({ ...WHOLE, name, ...more });
+  TELL(KEY, { v: 1, tab: 'closed', started: Date.now(), changed: Date.now(), items: [card('Sent', { _save: 'theirs' }), card('Not sent')], note: '' });
+  TELL(KEY + '-new', { v: 1, tab: 'closed', started: Date.now(), changed: Date.now(), items: [card('Sent', { _save: 'theirs' })], note: '' });
+  TELL(SENT, { v: 1, id: 'theirs', count: 1, body: sender });
+  await press(1); await until('the result', () => text('.add__added').includes('Added 1 spool:'));
+  need('the Add of the closed tab was sent as it was', JSON.stringify(sent[0]) === JSON.stringify(sender) && !localStorage.getItem(SENT));
+  need('its saved spool is in no draft, the other one is', JSON.parse(localStorage.getItem(KEY)).items.map((i) => i.name).join() === 'Not sent' && !localStorage.getItem(KEY + '-new'));
+  localStorage.removeItem(KEY);                                // the next pass of the run starts without it
+""",
+    "save_offered_elsewhere": r"""
+  await waitPage(); const KEY = 'spoolwarden.draft.add', mark = 's63-offered';
+  const draft = (...items) => ({ v: 1, tab: 'other', started: Date.now(), changed: Date.now(), items, note: '' });
+  if (!sessionStorage.getItem(mark)) {                         // another tab's Add waits; the next passes load the page meanwhile
+    sessionStorage.setItem(mark, '1');
+    localStorage.setItem(KEY, JSON.stringify(draft({ ...WHOLE, _save: 'theirs' })));
+    localStorage.setItem(SENT, JSON.stringify({ v: 1, id: 'theirs', count: 1, body: { save_replay_v1: { items: [], save_id: 'theirs' } } })); return;
+  }
+  if (sessionStorage.getItem(mark) === '2') { need('a finished Add is not offered', !button('Restore them')); return; }
+  sessionStorage.setItem(mark, '2');
+  need('it is offered while it waits', button('Restore them') && $('.add__bar-btn').textContent.trim() === 'Try again');
+  TELL(KEY, draft({ ...WHOLE, name: 'Not sent' })); TELL(SENT, null);
+  need('what the other tab has left is offered', text('.add__draft').includes('1 spool') && $('.add__bar-btn').textContent.trim() === 'Preview');
+  button('Restore them').click(); await until('the card', () => $('.add__card'));
+  need('only the spool that was not saved comes back', $$('.add__card').length === 1 && field('Name', $('.add__card')).querySelector('input').value === 'Not sent');
+  localStorage.removeItem(KEY);
+""",
+    "save_offered_then_done": r"""
+  await waitPage(); const KEY = 'spoolwarden.draft.add', mark = 's63-done';
+  if (!sessionStorage.getItem(mark)) {
+    sessionStorage.setItem(mark, '1');
+    localStorage.setItem(KEY, JSON.stringify({ v: 1, tab: 'other', started: Date.now(), changed: Date.now(), items: [{ ...WHOLE, _save: 'theirs' }], note: '' }));
+    localStorage.setItem(SENT, JSON.stringify({ v: 1, id: 'theirs', count: 1, body: { save_replay_v1: { items: [], save_id: 'theirs' } } })); return;
+  }
+  if (!localStorage.getItem(KEY)) return;
+  TELL(KEY, null); TELL(SENT, null);                           // the other tab got its answer
+  need('the finished Add is not offered again', !button('Restore them') && !text('.add__bar-text').includes('no answer'));
+""",
     "save_no_storage": r"""
   await waitPage(); Storage.prototype.setItem = function () { throw new DOMException('full', 'QuotaExceededError'); };
   SAVES((n) => n === 2 ? reply({ error: 'Lost reply' }, 500) : null);
@@ -1408,7 +1450,7 @@ def _states(url: str, name: str, *extra: str) -> dict:
 
 
 MULTI_PASS = ("draft", "draft_restored", "draft_discard", "draft_waiting", "draft_corrupt", "draft_partial", "restore_during_add", "draft_text_in_progress", "draft_number_text", "draft_no_counts",
-              "save_lost_reload", "save_lost_unrestored")  # the states that load the page more than once
+              "save_lost_reload", "save_lost_unrestored", "save_offered_elsewhere", "save_offered_then_done")  # the states that load the page more than once
 
 
 @pytest.mark.parametrize("name", [n for n in READY if n not in MULTI_PASS])
