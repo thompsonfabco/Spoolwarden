@@ -73,7 +73,7 @@ def save(serial: str, kind: str, slots: list[dict], test_colours=()) -> None:
 
 def load(serial: str) -> dict | None:
     f = guarded_path(serial)
-    if not statexml.exists(f) or _cleared_by_older_release(serial):
+    if _cleared_by_older_release(serial) or not statexml.exists(f):
         return None
     d = statexml.read(guarded_path(serial), mode=0o600)          # a rewrite from the older release's JSON keeps the save's mode
     if d is None:
@@ -94,7 +94,7 @@ def load(serial: str) -> dict | None:
 
 def pending(serial: str) -> bool:
     try:
-        return statexml.exists(guarded_path(serial)) and not _cleared_by_older_release(serial)
+        return not _cleared_by_older_release(serial) and statexml.exists(guarded_path(serial))
     except ValueError:
         return False
 
