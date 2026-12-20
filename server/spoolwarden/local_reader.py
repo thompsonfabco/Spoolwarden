@@ -46,6 +46,7 @@ import json
 import logging
 import socket
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -73,6 +74,7 @@ BUNDLE_CAP = 40 * 1048576        # the reader's own bundle limit is 25 MB; more 
 SUBMIT_TIMEOUT = 600             # the upload plus the reader's proof of work (a few seconds of CPU, more on a slow box)
 SUBMIT_LOST = 60                 # seconds without an answer during a send until its result counts as unknown
 ASK_AGAIN_TIMEOUT = 5            # seconds for the small question why a reader ended a call before it had the whole body
+ASK_AGAIN_CAP = 65536            # bytes of the answer to that question that are read; more is no answer
 ENFORCE_HTTPS = False            # True once the reader serves HTTPS: an http:// address on another machine is then refused
 TEXT_TOKEN = ("the local reader's token is wrong or missing (set it on the setup page or with sudo spoolwarden "
               "local-intake token)")    # the reader answered 401
@@ -293,25 +295,50 @@ def _opener_for(url: str):
 _CUT_OFF = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLEOFError, ssl.SSLZeroReturnError)
 
 
-def _refuses_token(opener, url: str, headers: dict, timeout: float) -> bool:
+def _refuses_token(url: str, headers: dict, fp: str | None, timeout: float) -> bool:
     """Whether the reader refuses the token of a call that it cut off. It checks the token before it reads the body, and
     its answer is lost when it closes the connection on a large one. A read without photos carries the same token in a
-    body too small for that, and the reader reads nothing for it."""
+    body too small for that, and the reader reads nothing for it. `timeout` is for the whole question, not for each socket
+    step; no redirect is followed; whatever goes wrong with the answer, the answer is no."""
     base, found, _rest = url.partition("/v1/")
-    if not found:
+    u = urlparse(base)
+    if not found or not u.hostname:
         return False
-    req = urllib.request.Request(f"{base}/v1/read", data=b"{}", method="POST", headers=headers)
+    host = f"{u.hostname}:{u.port}" if u.port else u.hostname
+    if u.scheme.lower() == "https":
+        conn = station_client.PinnedConnection(host, None, fp, timeout)
+    else:
+        conn = http.client.HTTPConnection(host, timeout=timeout)
+
+    held: list = []                                  # the socket, which the connection lets go of once it has an answer
+
+    late = threading.Event()                         # set when the limit has run out
+
+    def give_up():                                   # ends a step that waits past the limit of the whole question
+        late.set()
+        for sock in held:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        conn.close()
+
+    timer = threading.Timer(timeout, give_up)
+    timer.daemon = True
+    timer.start()
     try:
-        with opener.open(req, timeout=timeout):  # noqa: build-step
-            return False
-    except urllib.error.HTTPError as e:
-        try:
-            with e:
-                return e.code == 401 or _error_of(e.read() or b"")[0] == "unauthorized"
-        except (http.client.HTTPException, OSError):      # a body cut off or stalled: the first error stays
-            return False
-    except (urllib.error.URLError, http.client.HTTPException, OSError):
+        conn.connect()
+        held.append(conn.sock)
+        conn.request("POST", f"{u.path}/v1/read", body=b"{}", headers=headers)
+        resp = conn.getresponse()
+        body = resp.read(ASK_AGAIN_CAP + 1)
+        whole = len(body) <= ASK_AGAIN_CAP and not resp.length and not late.is_set()    # nothing left of the body
+        return whole and (resp.status == 401 or _error_of(body)[0] == "unauthorized")
+    except (http.client.HTTPException, OSError, ValueError):
         return False
+    finally:
+        timer.cancel()
+        conn.close()
 
 
 def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False, method: str | None = None,
@@ -388,7 +415,7 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
             if auth and data and isinstance(reason, _CUT_OFF):
                 datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
                 left = min(ASK_AGAIN_TIMEOUT, deadline - time.monotonic())
-                if left > 0 and _refuses_token(opener, url, headers, left):
+                if left > 0 and _refuses_token(url, headers, pin.fp if pin is not None else None, left):
                     raise LocalReaderError("unauthorized", TEXT_TOKEN) from None
             raise LocalReaderError("unreachable", f"the local reader at {urlparse(url).netloc} does not answer "
                                                   f"({reason})") from None

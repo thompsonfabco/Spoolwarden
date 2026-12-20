@@ -8,6 +8,7 @@ import json
 import logging
 import socket
 import threading
+import time
 
 import anthropic
 import pytest
@@ -655,10 +656,19 @@ def _first_error(server, mode: str, status: int = 401) -> str:
     return _send_photo(server, 2_900_000)
 
 
+@pytest.mark.parametrize("status", [401, 500])
 @pytest.mark.parametrize("mode", ["cut", "stall", "open"])
-def test_a_damaged_second_answer_leaves_the_first_error_as_it_was(slow_reader, mode):
-    assert _first_error(slow_reader, mode, status=500) == "unreachable"
+def test_a_damaged_second_answer_leaves_the_first_error_as_it_was(slow_reader, mode, status):
+    assert _first_error(slow_reader, mode, status=status) == "unreachable"
     assert slow_reader.calls[1:] == [2]
+
+
+@pytest.mark.parametrize("status", [401, 500])
+def test_the_small_question_has_one_limit_for_all_of_it(slow_reader, status):
+    """A body of 8 bytes, one each 0.7 s, with a limit of 1.5 s for the question: no limit per socket step is enough."""
+    began = time.monotonic()
+    assert _first_error(slow_reader, "drip", status=status) == "unreachable"
+    assert time.monotonic() - began < 4.0
 
 
 def test_a_claude_call_that_never_reached_it_gives_its_read_back(sm, fake_reader):
