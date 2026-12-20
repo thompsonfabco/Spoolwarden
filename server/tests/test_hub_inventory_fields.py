@@ -216,6 +216,48 @@ return { followed, events, last: snap() };
     assert got["last"]["draft"] == ["spool_fixture", "Later draft", "text", "4"]
 
 
+def test_the_answer_of_an_older_refresh_does_not_touch_a_newer_save(hub, tmp_path):  # noqa: F811
+    """Refresh pressed twice: the first list answers the open save, and the second one comes after another save."""
+    got = drive(hub, tmp_path, "twice", READY + BATCH + """
+let refuse = true;
+window.failRead = () => refuse;
+saveNow(); await settled("bad"); await until(() => !refresh().hidden, "Refresh");
+refuse = false;
+const held = window.__hold[READ] = [];
+refresh().click(); refresh().click(); await until(() => held.length === 2, "both reads");
+held[0](); await until(() => usable(), "the first list"); const first = snap();
+delete window.__hold[READ]; window.failSave = null;
+edit("Batch"); fill({ order: "9" }); saveNow(); await until(() => events.length === 2 && note().text === T("common_saved"), "the newer save");
+const saved = snap();
+held[1](); await sleep(600);
+return { first, saved, late: snap() };
+""", arm=ARM + """
+window.failSave = (key, body) => { data.spool.push({ key, ...body }); return { reject: true }; };
+""")
+    assert got["first"]["usable"] and got["first"]["note"]["text"].startswith(T("inv_fields_unsure"))
+    assert got["late"] == got["saved"] and got["saved"]["note"]["text"] == T("common_saved")
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["answered", "refused"])
+def test_a_plain_refresh_from_before_a_save_leaves_its_message(hub, tmp_path, fails):  # noqa: F811
+    got = drive(hub, tmp_path, "plain", OPEN + """
+let refuse = true;
+window.failRead = () => refuse;
+location.hash = "#settings/inventory";
+await until(() => area() && refresh() && !refresh().hidden && note().kind === "bad", "the failed first list");
+refuse = FAILS;
+const held = window.__hold[READ] = [];
+refresh().click(); await until(() => held[0], "the held read"); delete window.__hold[READ];
+window.failSave = () => ({ status: 400, json: { error: "Not a good name" } });
+fill({ key: "batch", name: "Batch", type: "text", order: "4" });
+saveNow(); await until(() => (note().text || "").startsWith("Not a good name"), "the refusal");
+const refused = note();
+held[0](); await sleep(600);
+return { refused, late: note() };
+""".replace("FAILS", str(fails).lower()), arm=ARM)
+    assert got["late"] == got["refused"]
+
+
 @pytest.mark.parametrize("result", ["unsure", "no-list"])
 def test_a_late_first_list_is_not_the_look_up(hub, tmp_path, result):  # noqa: F811
     """The first list was asked for before the save: it neither hides Refresh nor stands in for the list after the save."""

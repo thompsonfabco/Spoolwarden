@@ -226,6 +226,7 @@ function fieldsPanel(entity) {
     type = SW.field({ label: T("inv_fields_type"), type: "select", name: entity + "_type", value: "", options: [{ value: "", label: T("inv_fields_type_keep") }, ...FIELD_TYPES.map((t) => ({ value: t, label: fieldTypeLabel(t) }))] });
   let fields = [], asked = 0, shown = 0;      // the list on the page; the turn of the newest request, and of the newest one the page follows
   let base = null, saving = false, open = null;   // the edited field as last confirmed; a save is on its way; the save to look up
+  let saves = 0;      // how many saves were sent: a Refresh from before the newest one says nothing
   const parts = { name, order, type }, touched = new Set();      // the parts of a field, and those typed in since they were filled
   for (const [part, field] of Object.entries(parts)) field._control.oninput = () => touched.add(part);
   const form = () => Object.fromEntries(Object.entries({ key, name, order, type }).map(([k, f]) => [k, f._control.value.trim()]));
@@ -268,17 +269,24 @@ function fieldsPanel(entity) {
   };
   // Shows what is stored under `k` after `why`; no further save before the list was read. `ok`: the save itself is confirmed
   const lookUp = async (why, k, ok = false) => {
-    if (!open) shown = ++asked;      // a list asked for before the save cannot tell what it stored
-    open = { why, k, ok };
+    if (!open) {
+      shown = ++asked;      // a list asked for before the save cannot tell what it stored
+      open = { why, k, ok };
+    }
+    const mine = open;      // Refresh again asks for the same save: the first list answers it, a later one says nothing
     SW.disable(save, T("inv_fields_read_first"));
-    try { await load(); } catch (e) { say(box, why + " " + hubText(e.message), false); return; }
+    try { await load(); } catch (e) { if (open === mine) say(box, why + " " + hubText(e.message), false); return; }
+    if (open !== mine) return;
     open = null;
     SW.disable(save, null);
     const f = fields.find((x) => x.key === k);
     say(box, why + " " + (f ? T("inv_fields_stored", { name: fieldLabel(f), type: fieldTypeLabel(f.field_type), order: f.order ?? 0 }) : T("inv_fields_not_stored", { key: k })), ok);
   };
-  const again = SW.btn(SW.t("common_refresh"), { cls: "btn--ghost", action: "read-fields-" + entity, run: () => (open ? lookUp(open.why, open.k, open.ok)
-    : load().then(() => { if (!open && !saving) SW.result(box, null); }, (e) => say(box, hubText(e.message), false))) });
+  const readAgain = () => {
+    const before = saves, tell = (done) => { if (!open && !saving && saves === before) done(); };
+    return load().then(() => tell(() => SW.result(box, null)), (e) => tell(() => say(box, hubText(e.message), false)));
+  };
+  const again = SW.btn(SW.t("common_refresh"), { cls: "btn--ghost", action: "read-fields-" + entity, run: () => (open ? lookUp(open.why, open.k, open.ok) : readAgain()) });
   again.hidden = true;
   const changes = (now) => {
     const was = base && base.key === now.key ? base : null, body = {};
@@ -294,6 +302,7 @@ function fieldsPanel(entity) {
     if (!body) { say(box, SW.t("common_nothing_changed"), true); return; }
     let r, failed = null;
     saving = true;
+    saves++;
     working(box, SW.t("common_saving"));
     SW.busy(save, SW.t("common_saving"));
     try { r = await api(`${path}/${encodeURIComponent(now.key)}`, { ...body, code: theCode() }); } catch (e) { failed = e; }
@@ -316,9 +325,10 @@ function fieldsPanel(entity) {
   // The save is confirmed but the answer has no list
   const lookUpSaved = async (k) => {
     shown = ++asked;
-    open = { why: SW.t("common_saved"), k, ok: true };
+    const mine = open = { why: SW.t("common_saved"), k, ok: true };
     SW.disable(save, T("inv_fields_read_first"));
-    try { await load(); } catch { say(box, SW.t("inventory_saved_refresh_failed"), false); return; }
+    try { await load(); } catch { if (open === mine) say(box, SW.t("inventory_saved_refresh_failed"), false); return; }
+    if (open !== mine) return;
     open = null;
     SW.disable(save, null);
     say(box, SW.t("common_saved"), true);
