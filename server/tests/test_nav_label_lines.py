@@ -273,9 +273,11 @@ def check_sideways(url, lang, tmp_path):
     views = drive(url, SIDEWAYS_STEPS, {"lang": lang, "looks": LOOKS, "widths": SIDEWAYS_WIDTHS, "sizes": SIDEWAYS_SIZES}, tmp_path)
     assert len(views) >= len(LOOKS) * len(SIDEWAYS_WIDTHS) * len(SIDEWAYS_SIZES) * 3, len(views)
     wide = [(v["look"], v["width"], v["size"], v["section"], v["wider"]) for v in views if v["wider"] > 0]
-    for row in wide:
-        print("SIDEWAYS", lang, row, flush=True)
-    assert not wide, f"{len(wide)} of {len(views)} views scroll sideways: {wide[:12]}"
+    worst = {}  # (look, width, size) -> the widest overshoot in px and the sections that show it
+    for look, width, size, section, wider in wide:
+        top, names = worst.get((look, width, size), (0, []))
+        worst[(look, width, size)] = (max(top, wider), names + [section])
+    assert not wide, f"{len(wide)} of {len(views)} views scroll sideways: {worst}"
 
 
 @pytest.mark.browser_audit
