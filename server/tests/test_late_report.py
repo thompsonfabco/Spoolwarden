@@ -5,6 +5,10 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
+
+import late_report
+
 HERE = Path(__file__).resolve().parent     # the folder of the server tests (late_report.py is imported from it)
 # Threads that run Python all the time: what the crashing option could not bear
 CHURN = '''
@@ -58,15 +62,16 @@ def test_crash():
 '''
 
 
-def _run(tmp_path, source, *args, limit="0.2", grace="1.0"):
-    """pytest in a folder of its own with `source` as its one test file: the finished process."""
+def _run(tmp_path, source, *args, limit="0.2", grace="1.0", env=None):
+    """pytest in a folder of its own with `source` as its one test file: the finished process. `limit` None leaves the
+    limit to the module (default or environment); `env` adds environment variables."""
     (tmp_path / "test_case.py").write_text(source)
     (tmp_path / "pytest.ini").write_text("[pytest]\n")
-    (tmp_path / "conftest.py").write_text(
-        f"import late_report\nfrom late_report import *\nlate_report.LIMIT = {limit}\nlate_report.GRACE = {grace}\n")
+    pin = f"late_report.LIMIT = {limit}\n" if limit is not None else ""
+    (tmp_path / "conftest.py").write_text(f"import late_report\nfrom late_report import *\n{pin}late_report.GRACE = {grace}\n")
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "faulthandler_timeout=0", *args],
                           cwd=tmp_path, capture_output=True, text=True, timeout=120,
-                          env={**os.environ, "PYTHONPATH": str(HERE), "PYTEST_ADDOPTS": ""})
+                          env={**os.environ, "PYTHONPATH": str(HERE), "PYTEST_ADDOPTS": "", **(env or {})})
 
 
 def test_workers_of_xdist_report_to_the_real_stderr(tmp_path):
@@ -74,6 +79,18 @@ def test_workers_of_xdist_report_to_the_real_stderr(tmp_path):
     done = _run(tmp_path, SLEEP, "-n", "2")
     assert done.returncode == 0, done.stdout[-500:] + done.stderr[-500:]
     assert done.stderr.count("has run for over 0.2 s") == 2
+
+
+def test_the_limit_can_be_set_by_the_environment(tmp_path):
+    done = _run(tmp_path, SLEEP, limit=None, env={late_report.LIMIT_ENV: "0.3"})
+    assert done.returncode == 0, done.stdout[-500:] + done.stderr[-500:]
+    assert "has run for over 0.3 s" in done.stderr
+
+
+@pytest.mark.parametrize("raw, want", [(None, 300.0), ("", 300.0), ("240", 240.0), ("0.5", 0.5), ("0", 300.0), ("-5", 300.0),
+                                       ("abc", 300.0), ("nan", 300.0), ("inf", 300.0)])
+def test_a_missing_or_bad_limit_keeps_the_default(raw, want):
+    assert late_report._limit(raw) == want
 
 
 def test_a_test_that_holds_the_lock_is_still_named(tmp_path):

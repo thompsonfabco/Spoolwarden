@@ -16,7 +16,20 @@ import traceback
 
 import pytest
 
-LIMIT = 300.0       # seconds one test may run before it is reported
+DEFAULT_LIMIT = 300.0       # seconds one test may run before it is reported, unless the environment names another
+LIMIT_ENV = "SPOOLWARDEN_LATE_REPORT_S"     # environment variable that sets the limit (a runner with its own timeout sets it lower)
+
+
+def _limit(raw: str | None) -> float:
+    """The limit `raw` names (seconds, above 0), else the default: a missing, unreadable or non-positive value never turns the report off."""
+    try:
+        value = float(raw) if raw else DEFAULT_LIMIT
+    except ValueError:
+        return DEFAULT_LIMIT
+    return value if value > 0 and value == value and value != float("inf") else DEFAULT_LIMIT
+
+
+LIMIT = _limit(os.environ.get(LIMIT_ENV))       # seconds one test may run before it is reported
 GRACE = 10.0        # seconds more until faulthandler reports a test whose report did not come (the lock was held)
 _out: int | None = None     # a copy of the run's stderr, taken while pytest does not capture it
 _sink = None        # a file object on that copy, for faulthandler
