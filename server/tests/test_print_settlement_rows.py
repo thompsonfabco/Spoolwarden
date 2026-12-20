@@ -700,6 +700,70 @@ def test_a_print_for_which_nothing_was_written_is_settled_when_it_is_reported_ag
     assert sorted(sm.sent) == sorted(ONCE) and _found() == sorted(["None", "None", *first])
 
 
+AWAY = "spoolman_unreachable"  # the inventory did not answer: the entries have their grams, nothing was written
+
+
+def _failed(printer, sm, monkeypatch, job, why):
+    """A Hub whose first report of `job` ended with `why`."""
+    r = printer()
+    with monkeypatch.context() as trouble:
+        _nothing_written(why, trouble, sm)
+        r.print_job(job={k: v for k, v in job.items() if k != "mapping" or why != "no_mapping"})
+    _again(r)                                   # what the Hub does after a stop
+    return r
+
+
+@pytest.mark.parametrize("job", [NO_ID, CLOUD], ids=["no id", "id"])
+@pytest.mark.parametrize("how", ["reconnect", "restart"])
+@pytest.mark.parametrize("why", [*TROUBLE, "settlement_interrupted"])
+@pytest.mark.parametrize("taken", [True, False])
+def test_the_totals_count_one_print_when_nothing_was_written_for_its_first_report(printer, sm, monkeypatch, job, how, why, taken):
+    r = _failed(printer, sm, monkeypatch, job, why)
+    assert _totals() == (1, 31.52 if why == AWAY else 0.0)
+    for _ in range(2):                          # the second time it is a repeat of a settled print
+        r = _reported(r, printer, sm, monkeypatch, how, job)
+        assert _totals() == (1, 31.52)
+    if why in (AWAY, "settlement_interrupted"):
+        _answer(taken, sm)
+        assert _totals() == ((1, 31.52) if taken or job is CLOUD else (2, 63.04))
+    r.close()
+    printer(IDLE)                               # the same from the files
+    first = [e for e in usage.entries(SERIAL, 7) if e.get("error") == why]
+    assert first and {e["why"] for e in first} == {"print_repeated"}
+
+
+@pytest.mark.parametrize("second", TROUBLE)
+def test_the_totals_keep_the_grams_of_the_report_that_knows_them(printer, sm, monkeypatch, second):
+    """Three reports of one print, the second one in trouble as well."""
+    r = _failed(printer, sm, monkeypatch, NO_ID, AWAY)
+    r = _reported(r, printer, sm, monkeypatch, "reconnect", NO_ID, second)
+    assert sm.sent == [] and _totals() == (1, 31.52)
+    r = _reported(r, printer, sm, monkeypatch, "restart", NO_ID)
+    assert _totals() == (1, 31.52)
+    _answer(False, sm)
+    assert sorted(sm.sent) == sorted(ONCE) and _totals() == (1, 31.52)
+
+
+def test_a_print_that_was_settled_at_its_second_report_and_undone_is_in_no_total(printer, sm, monkeypatch):
+    r = _failed(printer, sm, monkeypatch, CLOUD, AWAY)
+    r = _reported(r, printer, sm, monkeypatch, "reconnect", CLOUD)
+    _answer(False, sm)
+    undone = usage._now()
+    for e in usage.entries(SERIAL, 7):
+        if not e.get("error"):
+            usage._write_line(SERIAL, {"undo": e["id"], "at": usage._iso(undone)})
+    assert usage.entries(SERIAL, 7, by="month")["months"] == []
+
+
+@pytest.mark.parametrize("why", TROUBLE)
+def test_two_prints_that_both_ended_in_an_error_stay_two_in_the_totals(printer, sm, monkeypatch, why):
+    """The printer said that it prepared the second one, so it is a print of its own."""
+    r = _failed(printer, sm, monkeypatch, NO_ID, why)
+    r.push(dict(NO_ID, gcode_state="PREPARE"))
+    r = _reported(r, printer, sm, monkeypatch, "reconnect", NO_ID, why)
+    assert _totals()[0] == 2 and not any("why" in e for e in usage.entries(SERIAL, 7))
+
+
 REPLACED = {**CHANGES,  # those, and a spool whose place in the inventory another one took
             "another spool with the same number": lambda sm: sm.change(A, registered="2026-12-01T00:00:00+00:00")}
 

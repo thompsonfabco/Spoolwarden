@@ -381,7 +381,7 @@ COUNT | N3 | server/tests/ | 0
 COUNT | N4 | server/tests/ | 1014
 COUNT | N5 | server/tests/ | 46
 COUNT | N6 | server/tests/ | 296
-COUNT | N7 | server/tests/ | 1961
+COUNT | N7 | server/tests/ | 1962
 COUNT | N7 | server/tests/at02/compat_cases.py | 0
 COUNT | N7 | server/tests/at02/mode_cases.py | 0
 COUNT | N7 | server/tests/test_datastore_deferred.py | 0

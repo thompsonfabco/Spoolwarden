@@ -84,7 +84,7 @@ serve):
   why       with `attempt`, when nothing was sent yet: "other_spool" (the Hub could not settle the print at its end,
             and the spool in that slot may not be the one it used) | "print_repeated" (the printer reported the same file
             as before, and nobody can say whether it was printed again). With another error "print_repeated" says that the
-            report may be such a repeat: the entry counts for no print
+            printer reported the print more than once, or may have: the entry counts for no print
 An entry was written to Spoolman iff observe is false, spool_id is set, grams > 0 and there is no error; only
 those can be undone.
 
@@ -1106,6 +1106,10 @@ def _read(serial: str, since: str | None = None) -> tuple[list[dict], dict[str, 
     return out, undone
 
 
+# what an entry has besides for the readers that ask for evidence
+EVIDENCE = ('inventory_authority', 'spool_registered', 'print_id', 'price_amount', 'price_weight_g', 'price_currency', 'price_source')
+
+
 def _view(rec: dict, undone: dict, evidence=False) -> dict:
     base = ('id', 'at', 'job', 'grams', 'spool_id', 'slot', 'observe')
     e = {k: rec.get(k) for k in base}
@@ -1114,7 +1118,7 @@ def _view(rec: dict, undone: dict, evidence=False) -> dict:
     for k in ('material', 'vendor', 'name', 'color_hex', 'printer_name'):
         if rec.get(k):
             e[k] = rec[k]
-    for k in ('inventory_authority', 'spool_registered', 'print_id', 'price_amount', 'price_weight_g', 'price_currency', 'price_source'):
+    for k in EVIDENCE:
         if evidence and k in rec:
             e[k] = rec[k]
     if rec.get('outcome') in OUTCOMES:
@@ -1126,6 +1130,23 @@ def _view(rec: dict, undone: dict, evidence=False) -> dict:
         if rec.get('why'):
             e['why'] = rec['why']
     return e
+
+
+def _counted_elsewhere(recs: list[dict]) -> set[str]:
+    """The `print_id` of each report in `recs` that another report of the same print counts for. Of the reports that an
+    entry names as `earlier`, and its own, the last one whose grams are known counts, or else the last one."""
+    has_grams: dict[str, bool] = {}
+    chains = {}
+    for rec in recs:
+        pid = rec.get('print_id')
+        if isinstance(pid, str):
+            has_grams[pid] = has_grams.get(pid, False) or rec.get('grams') is not None
+            if rec.get('earlier') and last_print.is_ids(rec['earlier']):
+                chains[pid] = [*rec['earlier'], pid]
+    out: set[str] = set()
+    for chain in chains.values():
+        out |= set(chain) - {next((pid for pid in reversed(chain) if has_grams.get(pid)), chain[-1])}
+    return out
 
 
 def _entry_month(e: dict) -> str | None:
@@ -1209,6 +1230,11 @@ def entries(serial: str, days: float = UNDO_DAYS, *, by: str | None = None, evid
     recs, undone = _read(serial, _iso(since)[:7] if since > 0 else None)
     out = [_view(r, undone, evidence or by == 'month') for r in recs
            if (_epoch(r.get('at')) or 0) >= since or r.get('error') in (UNCERTAIN, UNSAVED)]
+    elsewhere = _counted_elsewhere(recs)
+    ids = {r['id'] for r in recs if r.get('print_id') in elsewhere}
+    for e in out:
+        if e['id'] in ids:                  # such an entry has an error: nothing was written for it
+            e['why'] = settlement.REPEATED
     out.reverse()
     if by == 'month':
         return {'months': by_month(out)}
@@ -1951,6 +1977,7 @@ def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dic
     outcome = job.get('outcome') if job.get('outcome') in OUTCOMES else 'unknown'
 
     again = _again(serial, job)
+    kept['stands_for'] = settlement.stands_for(kept, again)
     if job.get('again') and not again:      # nothing was written for any report before this one
         job = {**job, 'repeat': True, 'loaded': last_print.spools(serial, job['earlier'][0])}
 

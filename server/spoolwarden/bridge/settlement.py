@@ -319,7 +319,8 @@ def make_row(plan: dict, entry: dict, *, send: bool = False, used_before=None, m
            'published': False, 'material': material}
     if send and why:
         row.update(state=UNCERTAIN, why=why)
-    row['entry'] = {'id': row['id'], 'at': usage._iso(usage._now()), **entry, 'print_id': plan['print_id']}
+    row['entry'] = {'id': row['id'], 'at': usage._iso(usage._now()), **entry, 'print_id': plan['print_id'],
+                    **({'earlier': plan['stands_for']} if plan.get('stands_for') else {})}
     plan['rows'].append(row)
     return row
 
@@ -365,6 +366,12 @@ def doubt(again) -> dict:
     return {'why': REPEATED} if again else {}
 
 
+def stands_for(plan: dict, again) -> list[str]:
+    """The `print_id` of every earlier report of this print, when nothing was written for any of them (`again`: what
+    `usage._again` said). Its entries name them, so that the totals count one print."""
+    return plan['earlier'] if plan.get('again') and not again else []
+
+
 def _ended_entry(serial: str, plan: dict, error: str) -> dict:
     """`_job_entry` for the month file, with its doubt."""
     try:
@@ -372,7 +379,8 @@ def _ended_entry(serial: str, plan: dict, error: str) -> dict:
     except Exception:  # noqa: BLE001 - the same trouble may have ended the settling
         log.exception("usage: printer %s: the earlier reports of %s cannot be read", serial, plan['job'])
         again = plan['again']
-    return {**_job_entry(plan, error), **doubt(again)}
+    earlier = stands_for(plan, again)
+    return {**_job_entry(plan, error), **doubt(again), **({'earlier': earlier} if earlier else {})}
 
 
 def _interrupted(serial: str, plan: dict) -> None:
