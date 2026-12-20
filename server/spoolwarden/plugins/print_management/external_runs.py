@@ -31,6 +31,7 @@ def _references(family, pid, offset, material=None, limit=128):
     # Iterate oldest first. Rotate bounded DB batches so a large history cannot
     # permanently hide older records behind the latest page. IDs dedupe on restart.
     rows = list(reversed(rows))
+    unsure = usage.repeats(rows, undone_charged=True) if family == "bambu" else set()  # not a run until it is known to be one
     if offset >= len(rows):
         offset = 0
     batch = rows[offset:offset + limit]
@@ -39,7 +40,7 @@ def _references(family, pid, offset, material=None, limit=128):
         key = row.get("id")
         if row.get("error") in ("deduction_uncertain", "settlement_unsaved"):  # not final: its id is taken in once, with its outcome
             continue
-        if "print_repeated" in (row.get("error"), row.get("why")):  # no print of its own, or perhaps none
+        if "print_repeated" in (row.get("error"), row.get("why")) or row.get("print_id") in unsure:  # no print of its own, or perhaps none
             continue
         if not isinstance(key, str) or not 1 <= len(key) <= 160:
             continue

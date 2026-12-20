@@ -66,6 +66,22 @@ def test_a_report_that_may_be_a_repeat_is_no_run_of_its_own(monkeypatch):
     assert [ref["id"] for ref in ingest._references("bambu", "printer", 0)[0]] == ["first"]
 
 
+PRINT = "a" * 32  # the print id of the entries below
+
+
+@pytest.mark.parametrize("answer", [None, "taken", "printed again", "printed again, then undone"])
+def test_a_repeat_with_a_spool_in_one_slot_only_is_a_run_only_when_it_was_printed_again(monkeypatch, answer):
+    """The slot without a spool has an entry with neither error nor why; the other one waits for the owner, or has the answer."""
+    at = "2026-01-01T00:00:00Z"
+    asked = {"id": "asked", "print_id": PRINT, "at": at, "spool_id": 7, "grams": 21.92,
+             **{None: {"error": "deduction_uncertain", "attempt": 0, "why": "print_repeated"}, "taken": {"error": "print_repeated"},
+                "printed again": {}, "printed again, then undone": {"undone": True}}[answer]}
+    rows = [asked, {"id": "empty slot", "print_id": PRINT, "at": at, "spool_id": None, "grams": 9.6}]
+    monkeypatch.setattr(ingest.usage, "entries", lambda pid, days, evidence: rows)
+    found = [ref["id"] for ref in ingest._references("bambu", "printer", 0)[0]]
+    assert found == ([] if answer in (None, "taken") else ["asked", "empty slot"])
+
+
 @pytest.mark.parametrize("demo,enabled", [(True, True), (False, False)])
 def test_disabled_or_demo_never_opens_store(monkeypatch, demo, enabled):
     monkeypatch.setattr(ingest.config, "load", lambda: {"modules": {"print_management": enabled}})

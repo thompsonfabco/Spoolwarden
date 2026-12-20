@@ -1165,10 +1165,17 @@ def counted(items: list[dict]) -> list[dict]:
     for it, for then it was a print of its own."""
     def doubt(e):
         return e.get('error') == settlement.REPEATED or (e.get('why') == settlement.REPEATED and e.get('error') == UNCERTAIN)
+    unsure = repeats(items)
+    return [e for e in items if not doubt(e) and e.get('print_id') not in unsure]
+
+
+def repeats(items: list[dict], *, undone_charged=False) -> set:
+    """The `print_id` of each print in `items` that may be another one reported again: an entry says so, and no spool was
+    charged for it (then it was a print of its own). `undone_charged`: a charge that the owner undid counts too."""
     unsure = {e.get('print_id') for e in items if settlement.REPEATED in (e.get('error'), e.get('why'))} - {None}
     real = {e.get('print_id') for e in items if e.get('spool_id') is not None
-            and not (e.get('error') or e.get('observe') or e.get('undone'))}
-    return [e for e in items if not doubt(e) and (e.get('print_id') not in unsure or e['print_id'] in real)]
+            and not (e.get('error') or e.get('observe') or (e.get('undone') and not undone_charged))}
+    return unsure - real
 
 
 def by_print(items: list[dict]) -> list[tuple[str, list[dict]]]:
