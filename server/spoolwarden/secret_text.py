@@ -5,7 +5,7 @@ How to extend in 2 steps:
 1. Add the name to `_NAME` (a value may have several words, or one) or the key's own form to `_KEYS`.
 2. Add a line that must lose its value and a harmless one to server/tests/test_redact_secrets.py.
 
-Every step reads a text once from its start to its end, and what is hidden is never read again, so the time grows with
+Every step reads a text from its start to its end, and what is hidden is never read again, so the time grows with
 the size of the text only. A value that may go on is hidden forward: the result for the start of a log does not change
 when the log grows, because a page reads a running job's log in pieces.
 """
@@ -116,9 +116,9 @@ def without_values(s: str) -> str:
         s = _STRICT_USER.sub("://", s)
     if any(start in s for start in _KEY_STARTS):
         s = _KEYS.sub(HIDDEN, s)
-    s = _Values(s).hidden()
-    # A second reading, so that an odd blank can only hide more: what one reading takes for a blank is a letter in the other.
-    s = _Values(s, odd_blanks=True).hidden() if _ODD_BLANK.search(s) else s
+    # The wide reading is a second one, so that it can only hide more: what it takes for the value of a name further up can hold
+    # a name with a value of its own.
+    s = _Values(_Values(s).hidden(), wide=True).hidden()
     return _without_a_cut_key(s) if "PRIVATE KEY" in s else s
 
 
@@ -238,12 +238,13 @@ def _key_in_line(line: str) -> tuple[str, bool]:
 class _Values:
     """One reading of a text, from its start to its end, that hides what follows a name of `_NAME`."""
 
-    def __init__(self, s: str, odd_blanks: bool = False):
+    def __init__(self, s: str, wide: bool = False):
         self.s = s                          # the text as it is
         self.low = s.lower()                # the same in small letters, at the same places
         if len(self.low) != len(s):         # a few letters become two when they are made small
             self.low = s.translate({c: c + 32 for c in range(65, 91)})
-        if odd_blanks:
+        self.lines_below = SPAN if wide else 3      # how many lines below a name its value is looked for
+        if wide:                            # every blank counts as one, such as a no-break space
             self.low = _ODD_BLANK.sub(" ", self.low)
         self.out: list[str] = []            # the result up to `done`
         self.done = 0                       # up to here the text is in `out`
@@ -423,8 +424,8 @@ class _Values:
         return -1 if other and other["end"] is None else at
 
     def _text_below(self, at: int) -> int:
-        """Where the next text below the line of `at` begins, at most SPAN lines further on; -1 when there is none."""
-        for _ in range(SPAN):
+        """Where the next text below the line of `at` begins, at most `lines_below` further on; -1 when there is none."""
+        for _ in range(self.lines_below):
             at = self._text_of_line(self._eol(at) + 1)
             if at < 0:
                 return -1
