@@ -522,7 +522,7 @@ def test_a_sealed_record_is_neither_read_nor_changed(rig, monkeypatch, act):
     seal.write_text("c1", encoding="utf-8")
     with pytest.raises(dm.DatastoreRefused) as refused:
         act(rec)
-    assert "I29" in refused.value.detail and path.read_bytes() == before
+    assert "I30" in refused.value.detail and path.read_bytes() == before
     dm.forget_cache()
 
 

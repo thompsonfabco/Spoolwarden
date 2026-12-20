@@ -31,7 +31,7 @@ log = logging.getLogger(__name__)  # this module's logger
 
 VERSION = 1  # the record format this code reads and writes
 TAG = "intake-save"  # the root element of a record
-STORE = "I29"  # the records' code in the datastore guard
+STORE = "I30"  # the records' code in the datastore guard
 FOLDER = "intake-saves"  # their folder in the state directory
 FILE = re.compile(r"([0-9a-f]{64})\.xml")  # a save's record
 ASIDE_FILE = re.compile(FILE.pattern + r"\.unreadable(?:\.\d)?")  # a damaged one that was set aside
