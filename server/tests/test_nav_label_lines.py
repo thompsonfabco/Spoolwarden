@@ -234,3 +234,57 @@ def test_a_hyphenated_label_is_read_and_found_as_one_word(hub, tmp_path):  # noq
     assert len(views) == len(LOOKS) * len(WIDTHS)
     wrong = [view for view in views if not view["name"].startswith(word) or not view["found"]]
     assert not wrong, wrong
+
+
+# Browser driver steps: in every look, window width and text size, open each section and log how far the page is wider than the window
+SIDEWAYS_STEPS = r"""
+export default async function run(page) {
+  const { lang, looks, widths, sizes } = JSON.parse(page.arg), sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const ready = "window.__old !== true && document.querySelectorAll('.shell > .nav .nav__item').length > 3";
+  await page.waitFor(ready, "the navigation");
+  if (lang !== "en") {
+    await page.eval(`window.__old = true; document.cookie = "spoolwarden_lang=${lang}; path=/"; setTimeout(() => location.reload(), 0); true`);
+    await sleep(300);
+    await page.waitFor(ready, "the navigation in " + lang);
+  }
+  await page.settled();
+  const sections = await page.eval(`[...new Set([...document.querySelectorAll(".shell > .nav .nav__group a.nav__item")].map((a) => a.hash))]`);
+  for (const look of looks) for (const width of widths) for (const size of sizes) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.eval(`SW.setLook("${look}"); document.documentElement.style.fontSize = "${size}%"; true`);
+    for (const section of sections) {
+      const wider = await page.eval(`(async () => {
+        location.hash = ${JSON.stringify(section)};
+        await new Promise((ok) => setTimeout(ok, 150));
+        await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+        const root = document.documentElement;
+        return Math.max(root.scrollWidth, document.body.scrollWidth) - root.clientWidth;
+      })()`);
+      page.log({ look, width, size, section, wider });
+    }
+  }
+}
+"""
+SIDEWAYS_WIDTHS = [320, 375, 601, 768, 1024, 1280]  # from the narrowest phone to a wide window, both sides of each layout change
+SIDEWAYS_SIZES = [100, 150, 200]  # text size in percent of the browser's default
+
+
+def check_sideways(url, lang, tmp_path):
+    views = drive(url, SIDEWAYS_STEPS, {"lang": lang, "looks": LOOKS, "widths": SIDEWAYS_WIDTHS, "sizes": SIDEWAYS_SIZES}, tmp_path)
+    assert len(views) >= len(LOOKS) * len(SIDEWAYS_WIDTHS) * len(SIDEWAYS_SIZES) * 3, len(views)
+    wide = [(v["look"], v["width"], v["size"], v["section"], v["wider"]) for v in views if v["wider"] > 0]
+    for row in wide:
+        print("SIDEWAYS", lang, row, flush=True)
+    assert not wide, f"{len(wide)} of {len(views)} views scroll sideways: {wide[:12]}"
+
+
+@pytest.mark.browser_audit
+@pytest.mark.parametrize("lang", ["en", "de"])
+def test_hub_pages_do_not_scroll_sideways(hub, lang, tmp_path):  # noqa: F811
+    check_sideways(hub, lang, tmp_path)
+
+
+@pytest.mark.browser_audit
+@pytest.mark.parametrize("lang", ["en", "de"])
+def test_web_pages_do_not_scroll_sideways(web, lang, tmp_path):
+    check_sideways(web, lang, tmp_path)
