@@ -1408,7 +1408,7 @@ def _states(url: str, name: str, *extra: str) -> dict:
 
 
 MULTI_PASS = ("draft", "draft_restored", "draft_discard", "draft_waiting", "draft_corrupt", "draft_partial", "restore_during_add", "draft_text_in_progress", "draft_number_text", "draft_no_counts",
-              "save_lost_reload", "save_lost_unrestored")
+              "save_lost_reload", "save_lost_unrestored")  # the states that load the page more than once
 
 
 @pytest.mark.parametrize("name", [n for n in READY if n not in MULTI_PASS])

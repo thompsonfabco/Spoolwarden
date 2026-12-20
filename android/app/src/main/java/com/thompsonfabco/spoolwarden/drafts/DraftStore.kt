@@ -44,7 +44,7 @@ private data class DraftJson(
     val created: Long = 0,
     val addedBefore: List<Long>? = null,
     val manual: Boolean = false,
-    val pendingSave: IntakeSave? = null,
+    val pendingSave: IntakeSave? = null, // the save that was sent and has no final answer yet
 )
 
 /**

@@ -79,7 +79,7 @@ data class AddUiState(
     val previewFailed: Boolean = false,
     /** The last preview's offer: the Hub takes a save with an id, and this `save_sender` goes with it. */
     val saveReplayV1: Boolean = false,
-    val saveSender: String? = null,
+    val saveSender: String? = null, // whose ids these are, as the Hub said
     /** An add was sent and has no final answer: it stays on the Preview step, unchanged, until it is sent again and answered. */
     val waiting: Boolean = false,
     /** What the Hub refused, one entry each (the Hub's words); each has a "Fix" back to the field. */

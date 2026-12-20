@@ -45,7 +45,7 @@ class SaveOnceTest {
         val saves = mutableListOf<String>() // the bodies of the real adds
         var atSend: () -> Unit = {} // looks at the phone while the save is on its way
 
-        val api = Api(
+        val api = Api( // the client of the app, answered by this fake
             pinnedClient("0".repeat(64)).newBuilder().addInterceptor { chain ->
                 val request = chain.request()
                 var answer = 200 to "{}"
