@@ -395,7 +395,12 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return refused(exc)
         except (OSError, ValueError, sqlite3.Error):
             return JSONResponse({"message": "not ready"}, status_code=503)
-        return JSONResponse({"name": takeover.NAME})
+        body = {"name": takeover.NAME}
+        nonce = request.query_params.get("nonce", "")
+        key = takeover.read_ready_key() if takeover.READY_NONCE_HEX.fullmatch(nonce) else None
+        if key is not None:      # the root check asks with a challenge: only this unit holds the secret of this start
+            body["proof"] = takeover.ready_proof(key, nonce)
+        return JSONResponse(body)
 
     def meta_call(use, *, write=False, fallback=None):
         """Run `use(db)` on the meta file; `fallback()` answers a read when the file is absent (an older store)."""

@@ -5,10 +5,14 @@ from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 import ipaddress
+import contextvars
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 import subprocess
 import threading
@@ -28,8 +32,13 @@ UNIT_USER = "spoolwarden-inventory"     # the user the unit runs as, so the owne
 PROC = Path("/proc")                    # where the kernel lists the sockets and the processes that hold them
 LISTEN = "0A"                           # the state of a listening socket in /proc/net/tcp
 PORT_LOOKS = 10                         # how often the root check looks again while what it sees is not settled
+READY_KEY = Path("/run") / UNIT.removesuffix(".service") / "ready-key"  # the unit's secret of this start, made by root before it starts
+READY_KEY_HEX = re.compile(r"[0-9a-f]{64}")     # what the secret looks like: 32 random bytes in hex
+READY_NONCE_HEX = re.compile(r"[0-9a-f]{1,64}")  # what a challenge looks like: up to 32 random bytes in hex
+READY_PROOF_TIMEOUT_S = 2               # how long the root check waits for the proving answer, in seconds
+_proving = contextvars.ContextVar("port_proving", default=False)    # set while a check before the arming runs: `_look` then proves the answer too
 PORT_LOOK_WAIT_S = 0.3                  # the pause between two of those looks, in seconds
-PORT_REASONS = ("foreign", "unseen", "unreadable", "stopped")    # why the port is not proven to be the unit's
+PORT_REASONS = ("foreign", "unseen", "unreadable", "stopped", "unproven")    # why the port is not proven to be the unit's
 PORT_REASON_TEXT = {                    # the same as the owner reads it; {port} and {program} are filled in
     "foreign": "Another program is using port {port}{program}. Stop it before switching the listener on.",
     "unseen": ("Port {port} is in use, but the Hub cannot see which program holds it; it may run in another container. "
@@ -37,6 +46,9 @@ PORT_REASON_TEXT = {                    # the same as the owner reads it; {port}
     "unreadable": ("The Hub could not check which program uses port {port}, because /proc or systemd did not answer. "
                    "No printer was admitted. Check the Hub system log, then try again."),
     "stopped": "The listener stopped right after it started. Check the Hub system log, then try again.",
+    "unproven": ("The listener holds port {port}, but what answers there did not prove that it comes from the listener: "
+                 "something may redirect the port to another program. Remove the redirect (a container publishing the port, "
+                 "or a firewall rule), restart the listener, then try again."),
 }
 MOONRAKER_CONF = "moonraker.conf"       # the file of Moonraker's config root that holds the compatibility section
 SECTION = "spoolman"                    # Moonraker's own name for the section that points at the inventory
@@ -124,6 +136,54 @@ def check_listener_credential() -> None:
         datastore_mode.guard_store("I06", inventory_api_clients.path(), backend="file")
     except datastore_mode.DatastoreRefused as exc:
         raise SystemExit(f"{exc.reason}: {exc}. {exc.action}") from None
+
+
+def prepare_ready_key(path: Path | None = None) -> None:
+    """Root pre-start step: a new secret for this start, readable by the unit's user and root only. The unit proves with it
+    that an answer on the port comes from the unit; a program that only redirects the port never sees it."""
+    import pwd      # POSIX only
+
+    path = READY_KEY if path is None else path
+    user = pwd.getpwnam(UNIT_USER)
+    staging = path.with_name(path.name + ".new")
+    staging.unlink(missing_ok=True)
+    fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400)
+    try:
+        os.fchown(fd, user.pw_uid, user.pw_gid)
+        os.write(fd, secrets.token_hex(32).encode("ascii"))
+    finally:
+        os.close(fd)
+    os.replace(staging, path)
+
+
+def read_ready_key(path: Path | None = None) -> str | None:
+    """The secret of this start, None when there is none or it is not well formed."""
+    try:
+        text = (READY_KEY if path is None else path).read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        return None
+    return text if READY_KEY_HEX.fullmatch(text) else None
+
+
+def ready_proof(key: str, nonce: str) -> str:
+    """The answer to a challenge: only the holder of the secret can make it, and a captured one is of no use for another."""
+    return hmac.new(key.encode("ascii"), nonce.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def _answer_is_ours() -> bool:
+    """Whether what answers on PORT proves, with the unit's secret, that it is the unit (root reads the secret)."""
+    key = read_ready_key()
+    if key is None:
+        return False
+    nonce = secrets.token_hex(16)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))     # never through a proxy of the environment
+    try:
+        with opener.open(f"{URL}{READY}?nonce={nonce}", timeout=READY_PROOF_TIMEOUT_S) as reply:
+            body = json.loads(reply.read(512))
+    except (OSError, ValueError):
+        return False
+    proof = body.get("proof") if isinstance(body, dict) else None
+    return isinstance(proof, str) and hmac.compare_digest(proof, ready_proof(key, nonce))
 
 
 def dropin_text(policy: Policy | None, api_clients=None) -> str:
@@ -539,22 +599,31 @@ def _look() -> PortLook:
             return PortLook("other", "unseen")
     except (OSError, ValueError):
         return PortLook("other", "unreadable")
+    # The unit holds the only socket, but a redirect of the port (NAT) sends the traffic elsewhere: only an answer that
+    # carries the proof of this start shows that the port leads to the unit. Asked only before an arming.
+    if _proving.get() and not _answer_is_ours():
+        return PortLook("other", "unproven")
     return PortLook("listener")
 
 
 def require_port_owner(*, serving: bool = False) -> None:
     """Refuse unless PORT belongs to the listener unit alone (root). Before the start it may be free; with `serving` the
     unit has to hold it. A process that ends during a look leaves it unsettled, so it looks again for a few seconds; a
-    program outside the unit is refused at once. Raises PortOwnerError."""
-    for left in reversed(range(PORT_LOOKS)):
-        look = _look()
-        if look.holder == "free" and serving:
-            look = PortLook("other", "stopped")
-        if look.holder != "other":
-            return
-        if look.reason == "foreign" or not left:
-            raise PortOwnerError(look)
-        time.sleep(PORT_LOOK_WAIT_S)
+    program outside the unit is refused at once. With `serving` the answer on the port has to carry the unit's proof too, so a
+    redirect of the port to another program is refused (reason `unproven`). Raises PortOwnerError."""
+    token = _proving.set(serving)
+    try:
+        for left in reversed(range(PORT_LOOKS)):
+            look = _look()
+            if look.holder == "free" and serving:
+                look = PortLook("other", "stopped")
+            if look.holder != "other":
+                return
+            if look.reason in ("foreign", "unproven") or not left:
+                raise PortOwnerError(look)
+            time.sleep(PORT_LOOK_WAIT_S)
+    finally:
+        _proving.reset(token)
 
 
 def port_taken() -> str:

@@ -61,6 +61,7 @@ def proc(tmp_path, monkeypatch):
     monkeypatch.setattr(takeover, "PORT_LOOK_WAIT_S", 0)
     monkeypatch.setattr(takeover, "_unit_cgroup", lambda: UNIT_GROUP)
     monkeypatch.setattr(takeover, "_answers_as_listener", lambda: pytest.fail("what answers was asked"))     # never evidence for root
+    monkeypatch.setattr(takeover, "_answer_is_ours", lambda: True)      # the proof of the answer has its own tests below
     return made
 
 
@@ -305,6 +306,132 @@ def test_another_user_shows_the_unit_only_for_the_units_own_socket(proc, monkeyp
     assert takeover._port_holder() == "free"
     proc.listen(500, uid=uid)
     assert takeover._port_holder() == shown
+
+
+# ---------- a redirect of the port: the unit holds the socket, the traffic goes to another program ----------
+
+@POSIX
+def test_a_port_that_is_redirected_is_refused_before_the_arming_not_before_the_start(proc, monkeypatch):
+    """NAT (a container publishing the port without a proxy, a firewall rule) leaves the unit as the only holder, and the
+    answer comes from the program the traffic is sent to."""
+    proc.listen(500)
+    proc.process(40, UNIT_GROUP, 500)
+    monkeypatch.setattr(takeover, "_answer_is_ours", lambda: False)
+    takeover.require_port_owner()                       # before the start: nothing to prove yet
+    refused = _refused(serving=True)
+    assert refused.reason == "unproven"
+    assert "redirect" in str(refused) and str(takeover.PORT) in str(refused)
+
+
+@POSIX
+def test_a_redirect_is_refused_at_once_not_after_ten_looks(proc, monkeypatch):
+    proc.listen(500)
+    proc.process(40, UNIT_GROUP, 500)
+    asked = []      # how often the answer was asked for
+    monkeypatch.setattr(takeover, "_answer_is_ours", lambda: asked.append(1) or False)
+    _refused(serving=True)
+    assert len(asked) == 1
+
+
+def test_the_proof_is_asked_only_by_the_check_before_the_arming(proc, monkeypatch):
+    proc.listen(500)
+    proc.process(40, UNIT_GROUP, 500)
+    monkeypatch.setattr(takeover, "_answer_is_ours", lambda: pytest.fail("the proof was asked"))
+    assert takeover._look().holder == "listener"        # the display never asks for it
+    takeover.require_port_owner()
+
+
+@contextmanager
+def _unit_answering(tmp_path, monkeypatch, *, key, proving=True, replay=None):
+    """A program on a port of its own that answers the challenge as the unit does (with `key`), or, with `replay`, always with
+    that body. The secret file of the made unit is `key` (None: no file)."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            nonce = self.path.partition("nonce=")[2]
+            body = replay if replay is not None else {"name": takeover.NAME}
+            if replay is None and proving and key is not None:
+                body["proof"] = takeover.ready_proof(key, nonce)
+            raw = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    secret = tmp_path / "ready-key"
+    if key is not None:
+        secret.write_text(key, encoding="ascii")
+    monkeypatch.setattr(takeover, "READY_KEY", secret)
+    _serve_on(monkeypatch, server.server_address[1])
+    try:
+        yield
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+KEY = "ab" * 32     # a secret of one start
+
+
+def test_an_answer_with_the_proof_of_the_secret_is_ours(tmp_path, monkeypatch):
+    with _unit_answering(tmp_path, monkeypatch, key=KEY):
+        assert takeover._answer_is_ours() is True
+
+
+@pytest.mark.parametrize("replay", [{"name": takeover.NAME}, {"name": takeover.NAME, "proof": "0" * 64},
+                                    {"name": takeover.NAME, "proof": takeover.ready_proof(KEY, "1" * 32)}],
+                         ids=["no-proof", "made-up-proof", "proof-captured-for-another-challenge"])
+def test_a_foreign_answer_that_copies_the_unit_is_not_ours(tmp_path, monkeypatch, replay):
+    with _unit_answering(tmp_path, monkeypatch, key=KEY, replay=replay):
+        assert takeover._answer_is_ours() is False
+
+
+def test_an_answer_with_another_secret_is_not_ours(tmp_path, monkeypatch):
+    with _unit_answering(tmp_path, monkeypatch, key=KEY) as _:
+        monkeypatch.setattr(takeover, "READY_KEY", tmp_path / "other-key")
+        (tmp_path / "other-key").write_text("cd" * 32, encoding="ascii")
+        assert takeover._answer_is_ours() is False
+
+
+@pytest.mark.parametrize("text", [None, "", "short", "zz" * 32, "ab" * 33])
+def test_without_a_well_formed_secret_nothing_is_ours(tmp_path, monkeypatch, text):
+    with _unit_answering(tmp_path, monkeypatch, key=KEY):
+        if text is None:
+            (tmp_path / "ready-key").unlink()
+        else:
+            (tmp_path / "ready-key").write_text(text, encoding="ascii")
+        assert takeover._answer_is_ours() is False
+
+
+def test_an_answer_that_is_not_json_or_does_not_come_is_not_ours(tmp_path, monkeypatch):
+    with _unit_answering(tmp_path, monkeypatch, key=KEY, replay=["not", "a", "mapping"]):
+        assert takeover._answer_is_ours() is False
+    _serve_on(monkeypatch, 1)       # nothing listens there
+    assert takeover._answer_is_ours() is False
+
+
+@POSIX
+def test_a_secret_is_made_for_each_start_for_the_units_user_alone(tmp_path, monkeypatch):
+    import pwd
+    me = pwd.getpwuid(os.getuid())
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: me if name == takeover.UNIT_USER else pytest.fail(name))
+    target = tmp_path / "ready-key"
+    takeover.prepare_ready_key(target)
+    first = takeover.read_ready_key(target)
+    takeover.prepare_ready_key(target)
+    assert first is not None and takeover.read_ready_key(target) not in (None, first)
+    assert target.stat().st_mode & 0o777 == 0o400 and not list(tmp_path.glob("*.new"))
+
+
+def test_the_unit_makes_the_secret_before_it_starts_and_owns_the_folder():
+    unit = (Path(takeover.__file__).parents[2] / "install" / "systemd" / "filament-kit-moonraker-inventory.service").read_text(encoding="utf-8")
+    pre = [row for row in unit.splitlines() if row.startswith("ExecStartPre=+") and "prepare_ready_key" in row]
+    assert len(pre) == 1 and unit.index(pre[0]) < unit.index("ExecStart=/")
+    assert "RuntimeDirectory=" + takeover.READY_KEY.parent.name in unit and "RuntimeDirectoryMode=0700" in unit
 
 
 # ---------- AX-10: a foreign listener that answers, against the real /proc ----------

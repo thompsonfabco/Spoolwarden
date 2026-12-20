@@ -519,6 +519,23 @@ def test_the_listener_paths_answer_in_the_file_modes(mode, rec, tmp_path, invent
         assert reader.get(inventory_api + f"nfc/{UID}").status_code != 503                    # NFC lookup
 
 
+def test_the_listener_proves_its_answer_with_the_secret_of_its_start(rec, tmp_path, inventory_api, monkeypatch):
+    """The root check asks with a challenge; only a unit that reads the secret of its start answers with the proof."""
+    rec(dm.HOME)
+    secret = tmp_path / "ready-key"
+    monkeypatch.setattr(takeover, "READY_KEY", secret)
+    app = _listener(tmp_path)
+    nonce = "1f" * 16
+    with TestClient(app, base_url=LOCAL_URL, client=("127.0.0.1", 4000)) as local:
+        assert local.get(takeover.READY + "?nonce=" + nonce).json() == {"name": takeover.NAME}      # no secret: no proof
+        secret.write_text("ab" * 32, encoding="ascii")
+        got = local.get(takeover.READY + "?nonce=" + nonce).json()
+        assert got == {"name": takeover.NAME, "proof": takeover.ready_proof("ab" * 32, nonce)}
+        assert local.get(takeover.READY).json() == {"name": takeover.NAME}                         # no challenge: no proof
+        assert local.get(takeover.READY + "?nonce=not-hex").json() == {"name": takeover.NAME}
+        assert local.get(takeover.READY + "?nonce=" + "a" * 65).json() == {"name": takeover.NAME}
+
+
 def test_the_listener_paths_answer_503_with_the_reason(rec, tmp_path, inventory_api):
     rec(dm.HOME)
     app = _listener(tmp_path)
