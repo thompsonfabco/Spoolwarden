@@ -540,9 +540,36 @@ def test_an_import_without_an_answer_says_what_may_exist(built_in, tmp_path, mon
     gone = InventoryClient("http://127.0.0.1:9", timeout=1)
     code, _, printed = _import("spools", SPOOLS_CSV, gone, tmp_path, monkeypatch, capsys)
     assert code == 1 and "No spool was added." in printed and "may have added one" not in printed   # nothing was sent yet
-    monkeypatch.setattr(sm, "post", gone.post)
-    code, _, printed = _import("spools", SPOOLS_CSV, sm, tmp_path, monkeypatch, capsys)
-    assert code == 1 and "The inventory did not answer" in printed and "may have added one" in printed
+    send, sent = sm.post, []
+
+    def post(path, body):       # the connection for spool number `refused` is refused, so that spool was never sent
+        sent.append(path)
+        return (gone.post if sent.count("spool") == refused else send)(path, body)
+
+    monkeypatch.setattr(sm, "post", post)
+    for refused, said in ((1, "No spool was added."), (3, "Added before the import stopped: row 1 (spools 2), row 3 (1 of 3, spools 3).")):
+        sent.clear()
+        code, _, printed = _import("spools", SPOOLS_CSV, sm, tmp_path, monkeypatch, capsys)
+        assert code == 1 and "The inventory did not answer" in printed and said in printed
+        assert "not known" not in printed and "may have added one" not in printed
+
+
+@pytest.mark.parametrize("cause, redirected, unsent", [
+    (ConnectionRefusedError(), False, True), (socket.gaierror(), False, True), (ConnectionRefusedError(), True, False),
+    (TimeoutError(), False, False), (ConnectionResetError(), False, False), (BrokenPipeError(), False, False)])
+def test_only_a_refused_connection_is_called_never_sent(cause, redirected, unsent, monkeypatch):
+    def urlopen(request, timeout):
+        if redirected:
+            request.redirect_dict = {}
+        raise urllib.error.URLError(cause)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    with pytest.raises(InventoryError) as raised:
+        InventoryClient("http://127.0.0.1:9").post("spool", {})
+    assert raised.value.unsent is unsent
+    with pytest.raises(InventoryError) as raised:       # the same through a contributed transport
+        CompatibleClient("http://127.0.0.1:9", 1, InventoryClient("http://127.0.0.1:9")._request).post("spool", {})
+    assert raised.value.unsent is unsent
 
 
 # how the answer to a stored spool gets lost: by the status of a proxy, by a body that is no spool, or with the connection

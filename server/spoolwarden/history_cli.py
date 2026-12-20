@@ -379,9 +379,10 @@ def _import_call(sm_factory, kind: str, csv_text: str, dry_run: bool) -> dict:
 
 def _answer_lost(partial, cause: BaseException | None) -> bool:
     """True when the import stopped at a spool that was sent and may be stored: no answer, an answer that is no spool, or
-    a failure of the service or of a proxy before it (500, 502, 504). A 503 and every 4xx refuse the spool."""
+    a failure of the service or of a proxy before it (500, 502, 504). A 503 and every 4xx refuse the spool, and a
+    connection that was refused never carried it."""
     from .inventory_client import InventoryError
-    if not partial.waiting or not isinstance(cause, InventoryError):
+    if not partial.waiting or not isinstance(cause, InventoryError) or cause.unsent:
         return False
     return cause.unsure or cause.status is None or (cause.status >= 500 and cause.status != 503)
 

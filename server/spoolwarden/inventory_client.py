@@ -6,6 +6,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -72,9 +73,18 @@ def refusal_body(answer: urllib.error.HTTPError, limit: int | None = None) -> by
         return b""
 
 
-def no_answer(cause: BaseException, *, unsure: bool = False) -> "InventoryError":
+def never_sent(request: urllib.request.Request, cause: BaseException) -> bool:
+    """True when `cause` shows that nothing of `request` reached a service: its name was not found or the connection was
+    refused. A lost connection or a time limit can also come after the request was sent, and after a redirect
+    (urllib then puts `redirect_dict` on the request) the first service had it already."""
+    refused = isinstance(cause, urllib.error.URLError) and isinstance(cause.reason, (ConnectionRefusedError, socket.gaierror))
+    return refused and not hasattr(request, "redirect_dict")
+
+
+def no_answer(cause: BaseException, *, unsure: bool = False, unsent: bool = False) -> "InventoryError":
     """The error for a service that did not answer because of `cause`. Its text never repeats the cause."""
     error = InventoryError("spoolman_unreachable", status=None, unsure=unsure)
+    error.unsent = unsent
     late = isinstance(cause, TimeoutError) or isinstance(getattr(cause, "reason", None), TimeoutError)
     error.timed_out = late or getattr(cause, "timed_out", False) is True
     return error
@@ -93,6 +103,7 @@ class InventoryError(Exception):
     def __init__(self, message: str, status: int | None = None, body: dict | None = None, *, unsure: bool = False):
         super().__init__(message)
         self.unsure = unsure          # a write was sent and its result is not known: it may have been stored
+        self.unsent = False           # True when it is certain that the request never reached the service
         self.status = status          # the HTTP status of the refusal, None when the service did not answer
         self.body = body or {}        # the refusal's JSON object (e.g. `used_by` of a 409), empty when it had none
         self.timed_out = False        # True when the client itself gave up waiting for the answer
@@ -151,7 +162,8 @@ class InventoryClient:
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             log.debug("spoolman %s %s -> error=%s (%.1fms)", method, path, type(e).__name__, (time.monotonic() - t0) * 1000)
             # urllib wraps a failed connect or send in URLError; anything else came after the whole request was sent
-            raise no_answer(e, unsure=method != "GET" and not isinstance(e, urllib.error.URLError)) from e
+            raise no_answer(e, unsure=method != "GET" and not isinstance(e, urllib.error.URLError),
+                            unsent=never_sent(req, e)) from e
         log.debug("spoolman %s %s -> %d (%.1fms)", method, path, status, (time.monotonic() - t0) * 1000)
         if not raw:
             return None
