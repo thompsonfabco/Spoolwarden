@@ -133,7 +133,7 @@ async def report_get(request: Request):
 
 
 def _refusal(e: admin.Refused):
-    return _err(400, e.code, str(e))
+    return _err(e.status, e.code, str(e))
 
 
 async def fields_get(request: Request):

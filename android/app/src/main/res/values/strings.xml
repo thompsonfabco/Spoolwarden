@@ -8174,6 +8174,14 @@
     <string name="inv_size_unknown">size unknown</string>
     <string name="inv_fields_type_keep">Type (needed for a new field)</string>
     <string name="inv_fields_add">Add or save</string>
+    <string name="inv_fields_unsure">The answer did not arrive, so it is not known whether the field was saved.</string>
+    <!-- 1=key -->
+    <string name="inv_fields_exists">A field with the key %1$s already exists. It was not changed. To change it, choose Edit in the list.</string>
+    <!-- 1=name 2=type 3=order -->
+    <string name="inv_fields_stored">Stored now: %1$s, type %2$s, order %3$s.</string>
+    <!-- 1=key -->
+    <string name="inv_fields_not_stored">The list has no field with the key %1$s.</string>
+    <string name="inv_fields_read_first">Refresh the list first.</string>
     <string name="inv_currency_title">Currency</string>
     <string name="inv_currency_label">Currency code</string>
     <string name="inv_vendors_title">Vendors</string>

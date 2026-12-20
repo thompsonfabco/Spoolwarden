@@ -180,9 +180,10 @@ class CompatibleClient(Spoolman):
             return names_as_text(self._transport(method, path, body))     # a number name reads as text, as the Hub's own client does
         except SpoolmanError as exc:
             if exc.status is None:
-                raise SpoolmanError("spoolman_unreachable", status=None) from None
+                raise SpoolmanError("spoolman_unreachable", status=None, unsure=exc.unsure) from None
             # Its text is the transport's own and may repeat the upstream body.
-            refused = SpoolmanError(refusal_text(method, path, exc.status), status=exc.status, body=exc.body)
+            refused = SpoolmanError(refusal_text(method, path, exc.status), status=exc.status, body=exc.body,
+                                    unsure=exc.unsure)
             refused.change = method != "GET"
             raise refused from None
         except Exception:

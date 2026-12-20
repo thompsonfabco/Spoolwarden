@@ -213,9 +213,14 @@ def import_fields(db, fields: list[dict]) -> FieldMerge:
     return FieldMerge(tuple(added), tuple(merged), tuple(conflicts))
 
 
-def set_field(db, entity: str, key: str, body: dict) -> dict:
+class FieldExists(ValueError):
+    """An add names a key that is already stored; the stored field was not changed."""
+
+
+def set_field(db, entity: str, key: str, body: dict, *, typed_adds: bool = False) -> dict:
     """Create a field, or rename and reorder one (name, order, unit, default_value, choices, multi_choice). A field is
-    never deleted and its type never changes (ValueError)."""
+    never deleted and its type never changes (ValueError). With `typed_adds` a body with a field_type only creates:
+    FieldExists when the key is stored."""
     _entity(entity)
     _field_key(key)
     clean = _clean(body, require_type=False)
@@ -231,6 +236,8 @@ def set_field(db, entity: str, key: str, body: dict) -> dict:
         else:
             if clean["field_type"] not in (None, old[0]):
                 raise ValueError("the type of a field cannot be changed")
+            if typed_adds and clean["field_type"] is not None:
+                raise FieldExists("a field with this key already exists; it was not changed")
             kept = db.execute(_SELECT_FIELD + " WHERE entity=? AND key=?", (entity, key)).fetchone()
             current = _row(kept)
             for column in ("name", "order", "unit", "default_value", "choices", "multi_choice"):

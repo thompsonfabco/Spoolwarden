@@ -73,6 +73,23 @@ def test_transport_errors_are_sanitized(monkeypatch):
         client.get("spool")
 
 
+@pytest.mark.parametrize("status", [None, 200], ids=["no answer", "broken answer"])
+def test_a_save_without_a_known_result_is_reported_as_uncertain(monkeypatch, status):
+    from spoolwarden.inventory import admin
+    from spoolwarden.inventory_client import InventoryError
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+
+    def transport(method, path, body=None):
+        if method == "GET":
+            return [{"key": "dryer", "name": "Dryer"}]
+        raise InventoryError("private text", status=status, unsure=True)
+
+    client = backends.CompatibleClient("http://inventory", 2, transport)
+    with pytest.raises(admin.Refused) as refused:
+        admin.set_field(client, "spool", "dryer", {"name": "Drying box"})
+    assert refused.value.code == "save_uncertain" and "private text" not in str(refused.value)
+
+
 def test_builtin_cannot_be_replaced():
     with pytest.raises(ValueError):
         backends.build_registry((backends.InventoryBackend("spoolman", lambda *args: None),))

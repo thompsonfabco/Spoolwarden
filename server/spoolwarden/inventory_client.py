@@ -78,8 +78,9 @@ def log_refusal(error: "InventoryError", size: int) -> None:
 
 
 class InventoryError(Exception):
-    def __init__(self, message: str, status: int | None = None, body: dict | None = None):
+    def __init__(self, message: str, status: int | None = None, body: dict | None = None, *, unsure: bool = False):
         super().__init__(message)
+        self.unsure = unsure          # a write was sent and its result is not known: it may have been stored
         self.status = status          # the HTTP status of the refusal, None when the service did not answer
         self.body = body or {}        # the refusal's JSON object (e.g. `used_by` of a 409), empty when it had none
         self.change = True            # the client sets False for a read: only a refused change has a sentence to show
@@ -134,14 +135,17 @@ class InventoryClient:
             raise refused from e
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             log.debug("spoolman %s %s -> error=%s (%.1fms)", method, path, type(e).__name__, (time.monotonic() - t0) * 1000)
-            raise InventoryError("spoolman_unreachable", status=None) from e
+            # urllib wraps a failed connect or send in URLError; anything else came after the whole request was sent
+            unsure = method != "GET" and not isinstance(e, urllib.error.URLError)
+            raise InventoryError("spoolman_unreachable", status=None, unsure=unsure) from e
         log.debug("spoolman %s %s -> %d (%.1fms)", method, path, status, (time.monotonic() - t0) * 1000)
         if not raw:
             return None
         try:
             return names_as_text(json.loads(raw))
         except ValueError as e:
-            raise InventoryError(f"bad response from spoolman {method} {path}: not JSON", status=status) from e
+            raise InventoryError(f"bad response from spoolman {method} {path}: not JSON", status=status,
+                                 unsure=method != "GET") from e
 
     @staticmethod
     def _demo(method: str, path: str, body: Any) -> Any:

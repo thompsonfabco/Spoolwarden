@@ -10,7 +10,8 @@ currency, vendors. The screens sit at the hashes of INTERFACES-wave1-builder2.md
     POST inventory/upload  (the file as the body; X-Setup-Code)   the file to import, written to the state folder, then
                                          pinned by the helper (inventory_file_upload)
     GET  inventory/fields/{entity}       the field definitions of spool, filament or vendor
-    POST inventory/fields/{entity}/{key} {code, name, order, ...}   add, rename or reorder one; never delete or retype
+    POST inventory/fields/{entity}/{key} {code, name, order, ...}   with field_type: add one, never change a stored one
+                                         (409 `field_exists`); without: change only the parts sent. Never delete or retype
     GET  inventory/currency, POST inventory/currency {code, currency}
     GET  inventory/vendors               the vendors with how many filaments each has, and the filaments
     POST inventory/vendors/{id} {code, ...} edit, POST inventory/filaments/{id}/delete, POST inventory/vendors/{id}/delete
@@ -28,6 +29,7 @@ import anyio
 
 from .. import config, demo, inventory_migration, redact, safe_fs
 from ..backup import restore_flow
+from ..inventory import admin
 from . import inventory_state as state
 from .texts import say  # noqa: F401 - the page's own sentences, as the other tabs
 
@@ -212,20 +214,15 @@ def routes(page) -> list[tuple]:
 
     async def fields_write(request, body):
         e, key = entity(request), request.path_params["key"]
-        allowed = ("name", "order", "field_type", "unit", "default_value", "choices", "multi_choice")
-        send = {k: body[k] for k in allowed if k in body}
-        if not isinstance(send.get("name"), str) or not send["name"].strip():
-            raise Refused(400, "name is required", code="bad_field", field="name")
 
         def write():
-            c = _client()
-            if "field_type" not in send and key not in [f.get("key") for f in c.get(f"field/{e}") or []]:
-                raise Refused(400, "choose the type of a new field", code="bad_field", field="field_type")
-            c.post(f"field/{e}/{key}", send)
-            return c.get(f"field/{e}")
+            try:
+                return admin.set_field(_client(), e, key, body)     # the Hub API's rules
+            except admin.Refused as x:
+                raise Refused(x.status, str(x), code=x.code, **({"field": x.field} if x.field else {})) from None
         out = await anyio.to_thread.run_sync(run, write)
         page.audit(request, f"{e} field {key} saved")
-        return {"fields": out}
+        return {"fields": out} if isinstance(out, list) else {"fields": None, "saved": out}
 
     async def currency_read(request, body):
         def read():

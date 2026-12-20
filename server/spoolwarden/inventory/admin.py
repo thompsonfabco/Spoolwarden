@@ -12,17 +12,19 @@ ENTITIES = ("spool", "filament", "vendor")                    # the entities tha
 FIELD_KEYS = ("name", "order", "field_type", "unit", "default_value", "choices", "multi_choice")   # a field body's keys
 VENDOR_KEYS = ("name", "comment", "empty_spool_weight", "external_id", "extra")                     # an editable vendor's keys
 DEFAULT_CURRENCY = "EUR"                                      # the currency of an inventory that has none set
-_KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")                    # a field key
+_NEW_KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")                # the key of a field to add
+_KEY = re.compile(r"[a-z0-9_]{1,64}")                         # a key a stored field can have (an import takes `3d_note`)
 _CURRENCY = re.compile(r"[A-Za-z]{3}")                        # a currency code
 REFUSED = (400, 405, 409, 422)                                # statuses of the service saying "that body is not allowed"
 
 
 class Refused(ValueError):
-    """The request is not allowed; `code` is the wire error code (`bad_entity`, `bad_field`, `bad_currency`)."""
+    """The request is not allowed, or its result is not known (`save_uncertain`). `code` is the wire error code, `status`
+    the HTTP status, `field` the part of the body that is wrong, when one is."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, status: int = 400, field: str | None = None):
         super().__init__(message)
-        self.code = code
+        self.code, self.status, self.field = code, status, field
 
 
 class NotFound(LookupError):
@@ -48,24 +50,40 @@ def fields(sm, name: str) -> list[dict]:
     return sm.get(f"field/{entity(name)}")
 
 
-def set_field(sm, name: str, key: str, body: dict) -> list[dict]:
-    """Create a field, or rename or reorder it; the field list afterwards. A bad key, a type change or any other
-    refusal of the service is `bad_field`."""
+def set_field(sm, name: str, key: str, body: dict) -> list[dict] | dict:
+    """Add a field (a body with `field_type`: it never changes a stored one, `field_exists`) or change the named parts of
+    a stored one (a body without it: it never creates one). The field list afterwards, or only the
+    stored field when the list cannot be read. A bad key, a type change or any other refusal of the service is
+    `bad_field`; a save whose result is not known is `save_uncertain`."""
     entity(name)
-    if not _KEY.fullmatch(key or ""):
-        raise Refused("bad_field", "a field key is lower-case letters, digits and underscores, starting with a letter")
-    if not isinstance(body.get("name"), str) or not body["name"].strip():
-        raise Refused("bad_field", "name is required")
     send = {k: body[k] for k in FIELD_KEYS if k in body}
-    if "field_type" not in send and not any(f.get("key") == key for f in sm.get(f"field/{name}")):
-        raise Refused("bad_field", "field_type is required for a new field")      # an existing field may be renamed or reordered without it
+    adding = send.get("field_type") is not None
+    if not (_NEW_KEY if adding else _KEY).fullmatch(key or ""):
+        raise Refused("bad_field", "a field key is lower-case letters, digits and underscores"
+                      + (", starting with a letter" if adding else ""))
+    if not adding:
+        send.pop("field_type", None)
+    if (adding or "name" in send) and (not isinstance(send.get("name"), str) or not send["name"].strip()):
+        raise Refused("bad_field", "name is required", field="name")
+    if not send:
+        raise Refused("bad_field", "nothing to change: send a name or an order", field="name")
+    if not adding and not any(f.get("key") == key for f in sm.get(f"field/{name}") or []):
+        raise Refused("bad_field", "there is no field with this key; choose a type to add it", field="field_type")
     try:
-        sm.post(f"field/{name}/{key}", send)
+        stored = sm.post(f"field/{name}/{key}", send)
     except InventoryError as e:
+        if e.unsure:
+            raise Refused("save_uncertain", "the inventory did not confirm the save; the field may have been stored. "
+                          "Read the list before you save again", 503) from None
+        if e.status == 409 and adding:
+            raise Refused("field_exists", "a field with this key already exists; it was not changed", 409) from None
         if e.status in REFUSED:
             raise Refused("bad_field", e.said or "the field cannot be changed that way") from None
         raise
-    return sm.get(f"field/{name}")
+    try:
+        return sm.get(f"field/{name}")
+    except InventoryError:      # the save is confirmed: only the list is missing
+        return stored if stored else {"key": key, **send}
 
 
 def _body(e: InventoryError) -> dict:

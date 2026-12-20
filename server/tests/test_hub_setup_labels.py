@@ -37,8 +37,8 @@ typeInto(input("name"), "Dry cabinet RH");
 $('[data-action="save-field-spool"]').click();
 await until(() => items()[0]?.innerText.includes("Dry cabinet RH"), "the saved humidity name");
 const posts = calls("POST /setup/api/inventory/fields/spool/").map(call => {
-  const {name, field_type, order} = JSON.parse(call.body);
-  return {url: call.url, name, field_type, order};
+  const {code, ...body} = JSON.parse(call.body);
+  return {url: call.url, body};
 });
 return { rows, imported, named, custom, original, posts, saved: items()[0].innerText.trim(), reopened: edit(0) };
 """, arm="""
@@ -50,8 +50,8 @@ const fields = [
 ];
 window.__fake["GET /setup/api/inventory/fields/spool"] = () => ({ json: { fields } });
 window.__fake["POST /setup/api/inventory/fields/spool/box_humidity"] = call => {
-  const {name, field_type, order} = JSON.parse(call.body);
-  fields[0] = { ...fields[0], name, field_type, order };
+  const {code, ...body} = JSON.parse(call.body);
+  fields[0] = { ...fields[0], ...body };
   return { json: { fields } };
 };
 """)
@@ -65,6 +65,6 @@ window.__fake["POST /setup/api/inventory/fields/spool/box_humidity"] = call => {
     assert page["custom"] == ["dry_box_number", "dry_box_number", "integer", "1"], page
     assert page["original"] == ["box_humidity", "box_humidity", "float", "0"], page
     assert page["posts"] == [{"url": "/setup/api/inventory/fields/spool/box_humidity",
-                              "name": "Dry cabinet RH", "field_type": "float", "order": 0}], page
+                              "body": {"name": "Dry cabinet RH"}}], page      # only the part that was changed
     assert page["saved"].startswith("Dry cabinet RH"), page
     assert page["reopened"] == ["box_humidity", "Dry cabinet RH", "float", "0"], page

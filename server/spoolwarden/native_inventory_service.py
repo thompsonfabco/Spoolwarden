@@ -407,6 +407,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         try:
             with closing(inventory_meta.open_meta(meta_path, write=write)) as db:
                 return use(db)
+        except inventory_meta.FieldExists as exc:
+            raise InventoryError(str(exc), 409) from None
         except ValueError as exc:
             raise SpoolmanError(str(exc), 422) from None
         except sqlite3.Error:
@@ -428,7 +430,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 return meta_call(lambda db: inventory_meta.list_fields(db, entity),
                                  fallback=lambda: static_fields(entity))
             if len(operation) == 3 and method == "POST":
-                return meta_call(lambda db: inventory_meta.set_field(db, entity, operation[2], body), write=True)
+                return meta_call(lambda db: inventory_meta.set_field(db, entity, operation[2], body, typed_adds=True),
+                                 write=True)
         elif len(operation) == 2 and method == "GET":
             found = meta_call(lambda db: inventory_meta.get_setting(db, operation[1]),
                               fallback=lambda: ({"value": json.dumps(inventory_meta.DEFAULT_CURRENCY),
