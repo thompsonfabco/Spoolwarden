@@ -212,6 +212,69 @@ def test_unlink_takes_the_hash_too(tmp_path):
     assert list(d.iterdir()) == []
 
 
+@pytest.fixture(params=["hub", "sync"])
+def codec(request, monkeypatch):
+    """Each copy of the module."""
+    if request.param == "hub":
+        return statexml
+    monkeypatch.syspath_prepend(str(REPO / "pc-sync"))
+    from sw_sync import statexml as sync_copy
+    return sync_copy
+
+
+def _after_each_removal(monkeypatch, act):
+    """`act(number)` runs after each name that is removed, but not for the removals it makes itself."""
+    remove, inside, count = os.unlink, [], []
+
+    def unlink(name, *args, **kw):
+        remove(name, *args, **kw)
+        if not inside:
+            inside.append(1)
+            count.append(1)
+            try:
+                act(len(count))
+            finally:
+                inside.clear()
+
+    monkeypatch.setattr(os, "unlink", unlink)
+
+
+@pytest.mark.parametrize("hashed", [True, False])
+@pytest.mark.parametrize("save, load, data", [("write", "read", {"n": 1}), ("write_list", "read_list", [1])])
+def test_a_read_during_a_removal_never_brings_the_state_back(save, load, data, hashed, codec, tmp_path, monkeypatch):
+    p, seen = tmp_path / "s" / "a.json", []
+    getattr(codec, save)(p, data)
+    if not hashed:
+        (tmp_path / "s" / "a.json.sha256").unlink()
+    _after_each_removal(monkeypatch, lambda _: seen.append((getattr(codec, load)(p), codec.exists(p))))
+    codec.unlink(p)
+    assert seen and set(map(str, seen)) == {"(None, False)"}
+    assert getattr(codec, load)(p) is None and not codec.exists(p) and list(p.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize("hashed", [True, False])
+@pytest.mark.parametrize("stop", [1, 2])
+def test_a_removal_that_stops_part_way_leaves_no_state(stop, hashed, codec, tmp_path, monkeypatch):
+    class Stopped(Exception):
+        pass
+
+    def act(number):
+        if number == stop:
+            raise Stopped
+
+    p = tmp_path / "s" / "a.json"
+    codec.write(p, {"n": 1})
+    if not hashed:
+        (tmp_path / "s" / "a.json.sha256").unlink()
+    with monkeypatch.context() as patched:
+        _after_each_removal(patched, act)
+        with pytest.raises(Stopped):
+            codec.unlink(p)
+    assert not codec.exists(p) and codec.read(p) is None and not codec.exists(p)
+    codec.write(p, {"n": 2})
+    assert codec.exists(p) and codec.read(p) == {"n": 2}
+
+
 def test_the_shared_block_is_the_same_in_both_copies():
     def block(p):
         t = p.read_text(encoding="utf-8").replace("\r\n", "\n")

@@ -659,10 +659,21 @@ def write_plain(path: Path, obj: dict, *, also_json: bool = False) -> None:
 
 
 def exists(path: Path) -> bool:
-    return xml_path(path).is_file() or Path(path).is_file()
+    """There is a state to read: the JSON form, or the XML form unless the JSON was removed and its hash is still there (a
+    removal that was stopped, or an older release's)."""
+    path = Path(path)
+    return _is_file(path) or (_is_file(xml_path(path)) and _recorded(path) is None)
 
 
 def unlink(path: Path) -> None:
-    for p in (xml_path(path), Path(path), _sha_path(Path(path))):
-        with contextlib.suppress(FileNotFoundError):
-            p.unlink()
+    """Remove both forms and the hash, so that a read at any moment, also after a stop in between, never brings the state
+    back. The JSON form goes first: with its hash there and the JSON gone, a read answers none (`_newer_json`), while the
+    JSON form without the XML would be moved to XML again. So a hash is recorded before, when there is none."""
+    path = Path(path)
+    if _exists(xml_path(path)) and _recorded(path) is None:
+        try:
+            _note_sha(path, _read_regular(path), _DEFAULT_MODE, True)
+        except OSError:         # no JSON form, or no room for the hash: the removal goes on
+            pass
+    for p in (path, xml_path(path), _sha_path(path)):
+        _unlink(p, missing_ok=True)
