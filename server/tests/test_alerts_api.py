@@ -142,7 +142,7 @@ def test_a_stored_secret_leaves_by_no_way_out(kind, field, store, capsys, monkey
     """The API and the page, the command line, the export of the activity, and what a phone is told."""
     from spoolwarden import alerts_cli, csv_io, output
     from spoolwarden.web import push
-    write(store, kind, {field: QUOTED}, subject={"type": "hub", "id": "", "name": QUOTED})
+    write(store, kind, {field: QUOTED}, subject={"type": "printer" if kind.startswith("print.") else "hub", "id": "p-3", "name": QUOTED})
     answer = alerts_api.events_answer(since=0, limit=10)
     assert len(answer["events"]) == 1 and "HUSH" not in json.dumps(answer)
     assert "HUSH" not in " ".join(push.event_text(answer["events"][0]))

@@ -223,13 +223,14 @@ def test_undo_while_the_entry_is_being_sent_takes_it_out_once_the_send_has_ended
 
 def test_a_page_that_reads_while_the_state_is_removed_does_not_bring_it_back(sm, reader, monkeypatch):
     hid = saved(sm, {"nozzle": 225})
-    remove, seen = share_queue.statexml._unlink, []
+    remove, reading, seen = share_queue.statexml._unlink, [], []
 
     def unlink(path, missing_ok=False):
         remove(path, missing_ok)
-        if str(path).endswith((".xml", ".json")) and len(seen) < 2:
-            seen.append(None)
-            seen[-1] = share_queue.state(hid)["state"]
+        if not reading:             # what the page's own read removes is no new moment
+            reading.append(1)
+            seen.append(share_queue.state(hid)["state"])
+            reading.clear()
 
     monkeypatch.setattr(share_queue.statexml, "_unlink", unlink)
     share_queue._write(hid, {"entries": {}, "failed": None})
