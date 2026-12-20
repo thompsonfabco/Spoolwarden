@@ -6,6 +6,7 @@ click; storage events, the tab's own storage, reloading and closing are the brow
 import pytest
 
 from fakes import serving
+from spoolwarden import config
 from test_save_replay import rig  # noqa: F401
 from test_save_web_unit import PUBLIC, hub, unit  # noqa: F401
 from test_web_app_audit import _drive
@@ -183,5 +184,8 @@ def page(unit):  # noqa: F811
 @pytest.mark.parametrize("name", COURSES)
 def test_an_added_card_is_not_offered_again_and_no_other_is_lost(page, rig, tmp_path, name):  # noqa: F811
     script, added, left = COURSES[name]
+    if "note" in name:      # the note field is in the Label Reader's group
+        cfg = config.load_raw()
+        config.save({**cfg, "modules": {**cfg["modules"], "ai_intake": True}})
     assert _drive(page + "/app.css", tmp_path, TABS + script, 1280, "light") == left
     assert len(rig.spools()) == added
