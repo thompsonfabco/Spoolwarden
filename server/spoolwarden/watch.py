@@ -437,7 +437,7 @@ class Watcher:
                         phase = "ERROR"
                     _attempt(self._paused, f"observation {pid}", self._observations.observe,
                              pid, on, phase, now, time.time())
-                    source = work_admission.source(pid)
+                    source = work_admission.source(pid, marked=True)
                     if pr.family == "bambu" and requested > source.get("observed", 0) and on is True:
                         self._bambu.request_pushall(pid)
                     if source.get("family") == pr.family:

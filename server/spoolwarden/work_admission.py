@@ -92,20 +92,33 @@ def _guard_barrier(path):
     return path
 
 
+def _barrier_mark(path):
+    """The barrier's time on the clock that no setting moves, beside it: an older Hub reads the barrier as a number."""
+    return path.with_name(path.name.removesuffix(".json") + ".mark.json")
+
+
+def _mark_barrier(path):
+    wall = time.time()
+    operational_state.write(path, wall)
+    mark = _barrier_mark(path)
+    _guard_barrier(mark)
+    operational_state.write(mark, {"wall": wall, "mark": elapsed.seconds()})
+
+
 @contextmanager
 def command(pid):
     path = _barrier(pid)
     _guard_barrier(path)
     with lease(printer_lock()):
         _guard_barrier(path)
-        operational_state.write(path, time.time())
+        _mark_barrier(path)
         try:
             yield
         finally:
             # The command may already have reached the printer. Keep its result even if the barrier is now sealed.
             try:
                 _guard_barrier(path)
-                operational_state.write(path, time.time())
+                _mark_barrier(path)
             except datastore_mode.DatastoreRefused as exc:
                 logging.getLogger(__name__).warning("Printer command barrier refresh refused: %s", exc.reason)
 
@@ -123,16 +136,20 @@ def observe(pid, family, raw):
                         "state": states.get(raw) if isinstance(raw, str) else None}
 
 
-def source(pid):
+def source(pid, *, marked=False):
     """The last receipt of a printer's job state, {} without one. `observed` is wall time, for other processes. A Hub clock
     set back since moves it along, so the state never looks younger than it is; one set forward leaves it, so a state from
-    before a command never looks newer than the command."""
+    before a command never looks newer than the command. `marked` adds `mark`, the receipt on the clock that no setting
+    moves, which `check_idle` compares with a command's."""
     with _SOURCE_LOCK:
         row = dict(_SOURCE.get(pid, {}))
     if row:
-        due = time.time() - (elapsed.seconds() - row.pop("mark"))
+        mark = row.pop("mark")
+        due = time.time() - (elapsed.seconds() - mark)
         if row["observed"] - due > CLOCK_STEP:
             row["observed"] = due
+        if marked:
+            row["mark"] = mark
     return row
 
 
@@ -195,7 +212,7 @@ def _ask_klipper(printers, started):
         except (MoonrakerError, OSError, ValueError, TypeError, AttributeError):
             online = False
             observe(pid, "klipper", None)
-        rows[pid] = {**source(pid), "online": online}
+        rows[pid] = {**source(pid, marked=True), "online": online}
     publish(rows, time.time())
 
 
@@ -205,7 +222,30 @@ def _live_path():
 
 def publish(rows, wall):
     if not demo.is_on():
-        operational_state.write(_guard_status(_live_path()), {"sampled": wall, "printers": rows})
+        operational_state.write(_guard_status(_live_path()), {"sampled": wall, "sampled_mark": elapsed.seconds(),
+                                                              "printers": rows})
+
+
+def _is_time(value):
+    return type(value) in (int, float)
+
+
+def _fresh(now, mark, row_wall, row_mark, limit):
+    """Within `limit` seconds on the date and time and, when the row has one, on the clock that no setting moves."""
+    return 0 <= now-row_wall <= limit and (not _is_time(row_mark) or 0 <= mark-row_mark <= limit)
+
+
+def _after_command(row, pid, mark):
+    """Whether the state came after the printer's last command. On the clock that no setting moves when both have a
+    time on it from this run of the computer (a setting of the date and time between them changes nothing then), else on
+    the date and time."""
+    path = _barrier(pid)
+    barrier = operational_state.read(_guard_barrier(path), 0)
+    marked = operational_state.read(_guard_barrier(_barrier_mark(path)), {})
+    if (isinstance(marked, dict) and marked.get("wall") == barrier and _is_time(marked.get("mark"))
+            and _is_time(row.get("mark")) and marked["mark"] <= mark):
+        return row["mark"] > marked["mark"]
+    return row.get("observed", 0) > barrier
 
 
 def check_idle(printers, *, now=None):
@@ -213,14 +253,15 @@ def check_idle(printers, *, now=None):
     if not expected:
         return
     now = time.time() if now is None else now
+    mark = elapsed.seconds()
     state = operational_state.read(_guard_status(_live_path()), {})
-    if not 0 <= now-state.get("sampled", 0) <= 15:
+    if not _fresh(now, mark, state.get("sampled", 0), state.get("sampled_mark"), 15):
         raise WorkBusy("Fresh printer connection status is unavailable")
     rows = state.get("printers", {})
     for pid, family in expected.items():
         row = rows.get(pid, {})
         if (row.get("family") != family or row.get("online") is not True
                 or row.get("state") not in ("IDLE", "FINISH", "FAILED")
-                or not 0 <= now-row.get("observed", 0) <= FRESH_SECONDS
-                or row.get("observed", 0) <= operational_state.read(_guard_barrier(_barrier(pid)), 0)):
+                or not _fresh(now, mark, row.get("observed", 0), row.get("mark"), FRESH_SECONDS)
+                or not _after_command(row, pid, mark)):
             raise WorkBusy("A configured printer is active or has unknown job status")
