@@ -265,6 +265,8 @@ NOT_CREDENTIALS = {
     "plugins/print_management/webhooks.py:create_subscription": "outbound webhook signing secret and subscription id; never accepted for Hub or Enterprise login",
     "backup/restore_flow.py:_put_spoolman_db": "a temporary file name",
     "backup/restore_flow.py:_put_meta": "a temporary file name",
+    "moonraker_takeover.py:prepare_ready_key": "the compatibility listener's proof key of one start: only root and the unit hold it, and it shows root which program answers on the port (never accepted for Hub or Enterprise login)",
+    "moonraker_takeover.py:_answer_is_ours": "a one-time challenge that root sends to the compatibility listener to get its proof (never a credential)",
     "inventory_migration.py:_capture_file": "a private scratch folder name for reading an import file",
     "inventory_migration.py:check_file": "a private scratch folder name for reading an import file",
     "inventory_migration.py:check_archive": "a private scratch folder name for reading a backup (never linked to the live store)",
