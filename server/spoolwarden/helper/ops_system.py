@@ -33,6 +33,7 @@ from .tx import (
 )
 
 log = logging.getLogger(__name__)
+JOURNAL_SECONDS = 20        # the longest wait for journalctl; the page waits 30 s for its whole answer (setup_static/setup_core.js)
 _PROMPT_KEYS = {v: k for k, v in modules._SETTING_PROMPTS.items()}
 _SETUP_NAME = {old: new for new, old in modules.MODE_ALIASES.items()}
 _HOSTNAME = re.compile(r"(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}"
@@ -262,8 +263,12 @@ def _journalctl(unit: str, lines: int, clean) -> tuple[str, bool]:
     if _jobs._no_systemd():
         return "", False
     # some lines more than asked for: a secret in the first of them is known by what stands before it
-    r = subprocess.run(["journalctl", "-u", unit, "-n", str(lines + redact.SPAN), "-o", "short-iso", "--no-pager"],
-                       stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+    try:
+        r = subprocess.run(["journalctl", "-u", unit, "-n", str(lines + redact.SPAN), "-o", "short-iso", "--no-pager"],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=JOURNAL_SECONDS, check=False)
+    except subprocess.TimeoutExpired:
+        log.error("setup helper: journalctl for %s gave no answer in %s s", unit, JOURNAL_SECONDS)
+        raise Refused(500, f"the system journal gave no answer in {JOURNAL_SECONDS} seconds; at the Hub: sudo journalctl -u {unit}") from None
     if r.returncode != 0:
         log.error("setup helper: journalctl for %s exited %s", unit, r.returncode)
         raise Refused(500, f"could not read the log; at the Hub: sudo journalctl -u {unit}")

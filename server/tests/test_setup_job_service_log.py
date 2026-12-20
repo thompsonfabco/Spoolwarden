@@ -10,12 +10,13 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from spoolwarden import helper as setup_helper
 from spoolwarden import redact
-from spoolwarden.helper import _jobs as helper_jobs
+from spoolwarden.helper import _jobs as helper_jobs, ops_system
 from test_console_core import CODE, app, client, env, helper, post, write_log  # noqa: F401
 
 BACKUP = setup_helper.job_unit("backup")      # the unit of the backup job
@@ -125,6 +126,28 @@ def test_the_two_logs_are_read_without_the_journal_and_the_answer_says_so(app, m
     assert r.status_code == 200, r.text
     got = r.json()
     assert "the kept backup" in got["text"] and "the present backup" in got["text"] and got["journal_missing"] is True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in for journalctl is a shell script")
+def test_a_journal_that_hangs_is_given_up_before_the_page_gives_up(app, monkeypatch, tmp_path):  # noqa: F811
+    """The page waits 30 s. The two logs must be there before that, and a service's log says why it is missing."""
+    page = (Path(setup_helper.__file__).resolve().parents[1] / "setup_static" / "setup_core.js").read_text(encoding="utf-8")
+    patience = int(re.search(r'ctrl\.abort\("timeout"\), (\d+)\)', page).group(1)) / 1000
+    limit = getattr(ops_system, "JOURNAL_SECONDS", 30)
+    write_log(setup_helper.header("backup") + "\nthe present backup\n==> finished (exit 0)\n")
+    (tmp_path / "bin").mkdir()
+    tool = tmp_path / "bin" / "journalctl"
+    tool.write_text("#!/bin/sh\nexec sleep 8\n", encoding="utf-8")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tool.parent), prepend=":")
+    monkeypatch.setattr(helper_jobs, "_no_systemd", lambda: False)
+    monkeypatch.setattr(ops_system, "JOURNAL_SECONDS", 1, raising=False)
+    got = _read(app).json()
+    assert "the present backup" in got["text"] and got["journal_missing"] is True
+    service = setup_helper.journal_units({})[0]
+    r = post(client(app), "logs", {"unit": service})
+    assert r.status_code == 500 and r.json()["error"] == f"the system journal gave no answer in 1 seconds; at the Hub: sudo journalctl -u {service}"
+    assert limit <= patience - 5
 
 
 def test_the_limit_counts_bytes_and_cuts_between_characters(app):  # noqa: F811
