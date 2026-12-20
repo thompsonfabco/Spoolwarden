@@ -7,6 +7,7 @@ the hand-written Kotlin of the app (the whole main source set) and the page scri
 Today's literals are in allowlists/strings/ (one file per source file), one line each: `<path> | <literal> | <reason>`. A literal outside the
 list fails, and so does a line whose literal is gone (09 open point 4).
 """
+import importlib.util
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -202,6 +203,23 @@ def test_the_app_gets_no_key_that_only_the_web_pages_read():
     _, js, xml = _generated()
     assert WEB_ONLY_KEYS <= set(js_texts(js))
     assert not WEB_ONLY_KEYS & set(xml_texts(xml))
+
+
+APP_SOURCE = ROOT / "android" / "app" / "src" / "main"  # the app's main source set: Kotlin and resource files that name catalogue keys
+USED_KEY = re.compile(r"\bR\.(?:string|plurals)\.([a-z0-9_]+)|@(?:string|plurals)/([a-z0-9_]+)")  # a catalogue key as Kotlin or XML names it
+
+
+def test_no_key_the_app_uses_is_left_out_of_its_texts():
+    """The web-only lists (here and in the generator) are checked against what the app's own sources read."""
+    spec = importlib.util.spec_from_file_location("build_tokens", ROOT / "tokens" / "build_tokens.py")
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    used = {a or b for p in APP_SOURCE.rglob("*") if p.suffix in (".kt", ".xml") and p.name != "strings.xml"
+            for a, b in USED_KEY.findall(p.read_text(encoding="utf-8"))}
+    assert used, "the scan found no key the app reads"
+    left_out = used & (WEB_ONLY_KEYS | set(generator.WEB_ONLY_KEYS))
+    assert not left_out, f"the app reads keys that strings.xml leaves out: {sorted(left_out)}"
+    assert used <= set(xml_texts(STRINGS_XML.read_text(encoding="utf-8"))), sorted(used - set(xml_texts(STRINGS_XML.read_text(encoding="utf-8"))))
 
 
 EXPECTED_PLURAL_FORMS = {
