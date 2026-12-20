@@ -23,6 +23,7 @@ from .live_state import (
     _write_disaster_live_state,
 )
 from .models import (
+    DATASTORE_SINGLETON,
     _ISO_YM_RE,
     _MONTH_PART_RE,
     _SEEDED_TABLES,
@@ -72,6 +73,7 @@ from .pg_dump_restore import (
     _schema_only_tables,
     _secret_table_cols,
     _take_pre_restore_dump,
+    refuse_bound_archive,
 )
 
 log = logging.getLogger(__name__)
@@ -772,7 +774,18 @@ def _execute_steps_2_to_5(
         if restore_attempts:
             with conn.cursor() as cur:
                 cur.execute("ALTER TABLE production.attempt DISABLE TRIGGER attempt_allocation_guard")
+        # COPY cannot write a table whose owner is held to row security. The table is empty or the dump is refused.
+        restore_singleton = DATASTORE_SINGLETON in toc_tables
+        singleton_table = sql.SQL("{}.{}").format(*map(sql.Identifier, DATASTORE_SINGLETON))
+        if restore_singleton:
+            with conn.cursor() as cur:
+                cur.execute(sql.SQL("ALTER TABLE {} NO FORCE ROW LEVEL SECURITY").format(singleton_table))
         _load_restore_data(conn, pg_restore_bin, dump_file, list_path, toc_tables)
+        if restore_singleton:
+            with conn.cursor() as cur:
+                cur.execute(sql.SQL("SELECT count(*) FROM {}").format(singleton_table))
+                refuse_bound_archive(int(cur.fetchone()[0]))
+                cur.execute(sql.SQL("ALTER TABLE {} FORCE ROW LEVEL SECURITY").format(singleton_table))
         if restore_attempts:
             with conn.cursor() as cur:
                 cur.execute("ALTER TABLE production.attempt ENABLE TRIGGER attempt_allocation_guard")

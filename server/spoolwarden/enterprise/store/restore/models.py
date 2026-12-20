@@ -46,6 +46,9 @@ _SEEDED_TABLES: tuple[tuple[str, str], ...] = (
     ("audit", "chain_head"),
 )
 
+# The one row that binds a PostgreSQL dataset to its installation. An ordinary restore never loads it.
+DATASTORE_SINGLETON: tuple[str, str] = ("sw_meta", "datastore_singleton")
+
 # Tables whose rows may legitimately decrease under same-host never-wider rules.
 _NEVER_WIDER_REDUCIBLE_TABLES: frozenset[str] = frozenset({
     "identity.app_user",
@@ -389,6 +392,8 @@ def _default_role_name(role_key: str, db_cfg: dict[str, Any] | None = None) -> s
         "web_r": "sw_web_r",
         "helper_r": "sw_helper_r",
         "helper_w": "sw_helper_w",
+        "inventory_r": "sw_inventory_r",
+        "inventory_w": "sw_inventory_w",
         "views": "sw_views",
         "ctx": "sw_ctx",
         "mint": "sw_mint",

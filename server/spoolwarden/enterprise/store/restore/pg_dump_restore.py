@@ -16,6 +16,7 @@ from ..datastore_identity import verify_target
 from ..errors import StoreError
 from ..types import BackupSpec, ChainHeadRecord, DumpManifest
 from .models import (
+    DATASTORE_SINGLETON,
     _MONTH_PART_RE,
     _SCRIPT_COPY_RE,
     _SCRIPT_GUARD_RE,
@@ -464,8 +465,23 @@ def _load_restore_data(
         events_it.close()
 
 
+def refuse_bound_archive(rows: int) -> None:
+    """Refuse a dump that brings the identity row of a PostgreSQL dataset: loaded, it would bind this database to
+    another installation's record."""
+    if rows:
+        raise StoreError(
+            "the dump holds the datastore identity row of a Hub whose active database is PostgreSQL; "
+            "an ordinary restore cannot load it"
+        )
+
+
 def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path) -> tuple[Path, set[tuple[str, str]]]:
-    """Check the dump's table of contents and load script; return the ``--use-list`` file and its tables."""
+    """Check the dump's table of contents and load script; return the ``--use-list`` file and its tables.
+
+    A dump whose sidecar counts a datastore identity row is refused here, before anything is changed."""
+    sidecar = manifest_sidecar_path(dump_path)
+    if sidecar.is_file():
+        refuse_bound_archive(read_dump_manifest(sidecar).row_counts.get(".".join(DATASTORE_SINGLETON), 0))
     toc_lines = _verify_dump_toc(pg_restore_bin, dump_path)
     list_path = work_dir / "restore.list"
     tables = _select_restore_toc(toc_lines, list_path)

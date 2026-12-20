@@ -130,7 +130,7 @@ def verify_drill_audit_chain(target_conninfo: str) -> None:
 
 
 def verify_drill_self_check(target_conninfo: str) -> None:
-    """Run the §7.7 start-up self-check across all 7 login roles against the throwaway DB."""
+    """Run the §7.7 start-up self-check across every login role against the throwaway DB."""
     login_roles = (
         ("owner", "sw_owner"),
         ("service_r", "sw_service_r"),
@@ -139,6 +139,8 @@ def verify_drill_self_check(target_conninfo: str) -> None:
         ("helper_r", "sw_helper_r"),
         ("helper_w", "sw_helper_w"),
         ("backup", "sw_backup"),
+        ("inventory_r", "sw_inventory_r"),
+        ("inventory_w", "sw_inventory_w"),
     )
     for proc_key, role_name in login_roles:
         conn = _connect_with_role(target_conninfo, role_name, autocommit=True)
