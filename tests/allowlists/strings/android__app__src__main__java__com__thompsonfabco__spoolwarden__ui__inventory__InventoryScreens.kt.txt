@@ -1,0 +1,1 @@
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/inventory/InventoryScreens.kt | $entity/$key | key of an unsaved draft in saved screen state, never shown

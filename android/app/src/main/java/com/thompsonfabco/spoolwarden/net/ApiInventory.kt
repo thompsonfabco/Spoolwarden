@@ -13,6 +13,7 @@
  */
 package com.thompsonfabco.spoolwarden.net
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -114,18 +115,21 @@ internal suspend fun apiClients(api: Api): ApiClientList? = with(api) {
 
 /** `GET api/inventory/fields/{entity}`; null on a Hub without it. 400 `bad_entity` is the Hub's. */
 internal suspend fun inventoryFields(api: Api, entity: String): List<FieldDef>? = with(api) {
-    optionalRead { InventoryWire.fields(call(request(ApiEndpoints.inventoryFields(entity)).get())) }
+    optionalRead {
+        InventoryWire.fieldsOrNull(call(request(ApiEndpoints.inventoryFields(entity)).get()))
+            ?: throw ApiError(200, ApiError.BAD_RESPONSE, apiStandIn(200))
+    }
 }
 
 /**
- * `POST api/inventory/fields/{entity}/{key}`: adds a field (the Hub needs its `field_type`) or changes one (name and
- * order; a change of type is refused: 400 `bad_field`). The list now in force comes back with the write; an answer that
- * is not a list (one field) makes the app read the list again.
+ * `POST api/inventory/fields/{entity}/{key}`: adds a field (the body has its `field_type`; a stored key is refused: 409
+ * `field_exists`) or changes one (only the parts in [change]). The list now in force comes back with the write; an answer
+ * that is not a list (one field) makes the app read the list again.
  */
 internal suspend fun saveInventoryField(api: Api, entity: String, key: String, change: FieldChange): Pair<InventoryResult, List<FieldDef>> = with(api) {
     var list: List<FieldDef>? = null
     val body = buildJsonObject {
-        put("name", change.name)
+        change.name?.let { put("name", it) }
         change.order?.let { put("order", it) }
         change.fieldType?.let { put("field_type", it) }
         if (change.choices.isNotEmpty()) put("choices", JsonArray(change.choices.map { JsonPrimitive(it) }))
@@ -136,11 +140,13 @@ internal suspend fun saveInventoryField(api: Api, entity: String, key: String, c
     }
     if (result != InventoryResult.Done || list != null) return@with result to list.orEmpty()
 
-    // A single-field reply confirms the write. The follow-up read can use a different session.
+    // A single-field reply confirms the write. The follow-up read can use a different session or find another certificate:
+    // whatever it ends with, the field is stored. The client's SessionWatcher has seen a 401 or a changed certificate.
     val refreshed = try {
         InventoryWire.fieldsOrNull(call(request(ApiEndpoints.inventoryFields(entity)).get()))
-    } catch (e: ApiError) {
-        if (e.status == 401) throw e
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
         null
     }
     if (refreshed == null) InventoryResult.SavedRefreshFailed to emptyList()

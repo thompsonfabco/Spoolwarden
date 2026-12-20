@@ -12,10 +12,14 @@ import com.thompsonfabco.spoolwarden.net.FieldChange
 import com.thompsonfabco.spoolwarden.net.FieldDef
 import com.thompsonfabco.spoolwarden.net.FieldEntity
 import com.thompsonfabco.spoolwarden.net.FilamentChoice
+import com.thompsonfabco.spoolwarden.net.FingerprintMismatch
 import com.thompsonfabco.spoolwarden.net.HubAnswer
 import com.thompsonfabco.spoolwarden.net.InventoryResult
 import com.thompsonfabco.spoolwarden.net.InventoryState
 import com.thompsonfabco.spoolwarden.net.VendorChoice
+import com.thompsonfabco.spoolwarden.net.inventoryFilaments
+import com.thompsonfabco.spoolwarden.net.inventoryVendors
+import com.thompsonfabco.spoolwarden.ui.add.AddErrorCodes
 import com.thompsonfabco.spoolwarden.ui.home.printersFailure
 import com.thompsonfabco.spoolwarden.ui.search.webLink
 import kotlinx.coroutines.CancellationException
@@ -125,8 +129,8 @@ interface InventoryBackend {
             override suspend fun fields(entity: String) = api().inventoryFields(entity)
             override suspend fun saveField(entity: String, key: String, change: FieldChange) =
                 api().saveInventoryField(entity, key, change)
-            override suspend fun vendors() = api().vendors()
-            override suspend fun filaments() = api().filaments("")
+            override suspend fun vendors() = api().inventoryVendors()
+            override suspend fun filaments() = api().inventoryFilaments()
             override suspend fun renameVendor(id: Int, name: String) = api().editVendor(id, buildJsonObject { put("name", name) })
             override suspend fun deleteFilament(id: Int) = api().deleteFilament(id)
             override suspend fun deleteVendor(id: Int) = api().deleteVendor(id)
@@ -265,9 +269,59 @@ data class FieldsUi(
     val missing: Boolean = false, // the Hub lacks the route (older than 0.8.0)
     val failed: Boolean = false, // the last read failed
     val message: String? = null, // the Hub's own words for the failure
+    @StringRes val readError: Int? = null, // the app's own words for the failure, when the Hub gave none
+    val readOnly: Boolean = false, // a denied read locks edits until a complete refresh
+    /** The list shown may not be what the Hub holds and could not be read again: edits stay locked until a complete refresh. */
+    val needsRead: Boolean = false,
+    val added: Map<String, Int> = emptyMap(), // confirmed adds by entity; a higher count empties that Add form
     val busy: Boolean = false, // a write is on its way
     val note: InventoryNote? = null, // what the last button press came to
-)
+) {
+    /** No field may be written now. */
+    val locked: Boolean get() = busy || readOnly || needsRead || note == InventoryNote.SavedRefreshFailed
+}
+
+/** Why a write of a field is not known to be stored: its answer was lost, or the Hub itself could not tell. */
+private val FIELD_UNCERTAIN = InventoryNote.Words(R.string.inventory_field_uncertain)
+
+/** The key of a new field is taken; nothing was changed. */
+private val FIELD_EXISTS = InventoryNote.Words(R.string.inventory_field_exists)
+
+/** The Hub's codes for a write it could not pass on: nothing was stored. */
+private val NOT_STORED_CODES = setOf(AddErrorCodes.SPOOLMAN_UNREACHABLE, AddErrorCodes.SPOOLMAN_ERROR, AddErrorCodes.LOCAL_NETWORK)
+
+/** True when [e], the answer to a field write, proves that nothing was stored. Anything else leaves it open. */
+private fun notStored(e: Exception): Boolean =
+    e is FingerprintMismatch || (e is ApiError && (e.status in 400..499 || e.code in NOT_STORED_CODES))
+
+/** One press of a button on the fields of [entity]: its steps, and what the Hub has said so far. */
+private class FieldWrite(private val backend: InventoryBackend, private val entity: String) {
+    var list: List<FieldDef>? = null // the newest list the Hub gave, if any
+        private set
+    var confirmed = 0 // how many steps the Hub confirmed
+        private set
+    var pending = false // a step was sent and its answer has not come
+        private set
+    var fresh = false // [list] was read after the last step was sent
+        private set
+
+    suspend fun send(key: String, change: FieldChange): InventoryResult {
+        fresh = false
+        pending = true
+        val (result, fields) = backend.saveField(entity, key, change)
+        pending = false
+        if (result == InventoryResult.Done) {
+            confirmed++
+            list = fields
+        }
+        return result
+    }
+
+    suspend fun read(): List<FieldDef>? = backend.fields(entity)?.also {
+        list = it
+        fresh = true
+    }
+}
 
 /** Field definitions (list, add, rename, reorder) of the three entities. A change of type is the Hub's refusal, never the app's. */
 class FieldsViewModel(private val backend: InventoryBackend) : ViewModel() {
@@ -285,38 +339,63 @@ class FieldsViewModel(private val backend: InventoryBackend) : ViewModel() {
                 val all = FieldEntity.ALL.associateWith { backend.fields(it) }
                 if (version != readVersion) return@launch
                 if (all.values.any { it == null }) {
-                    if (_state.value.note != InventoryNote.SavedRefreshFailed) {
+                    if (_state.value.readOnly || _state.value.needsRead) {
+                        _state.update { it.copy(failed = true, message = null, readError = R.string.inventory_unavailable) }
+                    } else if (_state.value.note != InventoryNote.SavedRefreshFailed) {
                         _state.value = FieldsUi(loaded = true, missing = true)
                     }
                 } else {
-                    _state.value = FieldsUi(fields = all.mapValues { it.value.orEmpty() }, loaded = true)
+                    _state.update { FieldsUi(fields = all.mapValues { e -> e.value.orEmpty() }, loaded = true, added = it.added) }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (version != readVersion) return@launch
-                _state.update { it.copy(loaded = true, failed = true, message = printersFailure(e).message) }
+                val forbidden = e is ApiError && e.status == 403 && e.code == "forbidden"
+                // A message-only 403 also arrives as forbidden. This is display guidance only.
+                val role = e is ApiError && e.status == 403 &&
+                    (e.code == "insufficient_role" || (forbidden && !e.notFromHub))
+                val denied = role || forbidden
+                val message = if (denied) null else printersFailure(e).message
+                val error = when {
+                    role -> R.string.inventory_role_denied
+                    message != null -> null
+                    e is ApiError && e.status > 0 -> R.string.common_list_load_failed
+                    else -> R.string.common_offline_text
+                }
+                _state.update {
+                    it.copy(
+                        loaded = true, missing = false, failed = true, message = message, readError = error,
+                        readOnly = it.readOnly || denied,
+                        note = if (denied && it.note != InventoryNote.SavedRefreshFailed) null else it.note,
+                    )
+                }
             }
         }
     }
 
     /**
      * Adds the field [key] with [fieldType] (the Hub needs one for a new key; [choices] for a choice field) or, with no
-     * [fieldType], renames the existing one to [name]. A new field goes last.
+     * [fieldType], renames the existing one to [name]. A new field goes last. The list is read before an add, because a Hub
+     * older than this rule would replace a stored field of the same key.
      */
     fun save(entity: String, key: String, name: String, fieldType: String? = null, choices: List<String> = emptyList()) {
         val k = key.trim()
         val n = name.trim()
         if (k.isEmpty() || n.isEmpty()) return
-        val last = _state.value.fields[entity].orEmpty().maxOfOrNull { it.order } ?: 0
-        val change = FieldChange(n, order = if (fieldType != null) last + 1 else null, fieldType = fieldType, choices = choices)
-        send(entity, listOf(k to change))
+        write(entity, adds = fieldType != null) {
+            if (fieldType == null) return@write fieldNote(send(k, FieldChange(n)))
+            val known = read() ?: return@write InventoryNote.NotOnHub
+            if (known.any { it.key == k }) return@write FIELD_EXISTS
+            val last = known.maxOfOrNull { it.order } ?: 0
+            fieldNote(send(k, FieldChange(n, order = last + 1, fieldType = fieldType, choices = choices)))
+        }
     }
 
     /**
      * Moves [key] one place up (-1) or down (+1) in [entity]'s list. The whole list is renumbered 1, 2, 3 ... in its new
      * order, one write per field whose number changes, so the order really changes whatever numbers the Hub held before
-     * (every new field starts at the same number).
+     * (every new field starts at the same number). The first write that is not confirmed ends the move.
      */
     fun move(entity: String, key: String, by: Int) {
         val list = _state.value.fields[entity] ?: return
@@ -324,34 +403,75 @@ class FieldsViewModel(private val backend: InventoryBackend) : ViewModel() {
         val j = i + by
         if (i < 0 || j !in list.indices) return
         val moved = list.toMutableList().also { it.add(j, it.removeAt(i)) }
-        send(entity, moved.mapIndexedNotNull { n, f -> if (f.order != n + 1) f.key to FieldChange(f.name, order = n + 1) else null })
+        val steps = moved.mapIndexedNotNull { n, f -> if (f.order != n + 1) f.key to n + 1 else null }
+        if (steps.isNotEmpty()) write(entity) { fieldNote(renumber(steps)) }
     }
 
-    private fun send(entity: String, steps: List<Pair<String, FieldChange>>) {
-        if (steps.isEmpty() || _state.value.busy || _state.value.note == InventoryNote.SavedRefreshFailed) return
+    /**
+     * Sends the new numbers of [steps], each alone. A Hub older than this rule refuses a number without a name (400
+     * `bad_field`) before anything is stored: it gets the name the list, read again, gives.
+     */
+    private suspend fun FieldWrite.renumber(steps: List<Pair<String, Int>>): InventoryResult {
+        var names = false // the Hub wants the name with the number
+        for ((key, order) in steps) {
+            var result = send(key, FieldChange(name = if (names) nameOf(key) else null, order = order))
+            if (!names && confirmed == 0 && result is InventoryResult.Refused && result.code == "bad_field") {
+                read()
+                val name = nameOf(key) ?: return result // the field is gone
+                names = true
+                result = send(key, FieldChange(name, order))
+            }
+            if (result != InventoryResult.Done) return result
+        }
+        return InventoryResult.Done
+    }
+
+    private fun FieldWrite.nameOf(key: String): String? = list?.firstOrNull { it.key == key }?.name
+
+    private fun fieldNote(result: InventoryResult): InventoryNote =
+        if (result is InventoryResult.Refused && result.code == "field_exists") FIELD_EXISTS
+        else noteOf(result, R.string.inventory_field_saved, ConsoleScreens.FIELDS)
+
+    /**
+     * Runs [steps] unless edits are locked. Whenever the list on the screen may no longer be what the Hub holds, it is read
+     * again at once; nothing is ever sent twice. If that read fails, edits stay locked until [refresh] succeeds.
+     */
+    private fun write(entity: String, adds: Boolean = false, steps: suspend FieldWrite.() -> InventoryNote) {
+        if (_state.value.locked) return
         readVersion++
         _state.update { it.copy(busy = true, note = null) }
         viewModelScope.launch {
-            try {
-                var result: InventoryResult = InventoryResult.Done
-                var list: List<FieldDef>? = null
-                for ((k, change) in steps) {
-                    val (r, l) = backend.saveField(entity, k, change)
-                    result = r
-                    if (r != InventoryResult.Done) break
-                    list = l
-                }
-                _state.update {
-                    it.copy(
-                        busy = false, note = noteOf(result, R.string.inventory_field_saved, ConsoleScreens.FIELDS),
-                        fields = if (list != null) it.fields + (entity to list) else it.fields,
-                    )
-                }
+            val write = FieldWrite(backend, entity)
+            var signedOut = false
+            val note = try {
+                write.steps()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(busy = false, note = InventoryNote.Failed(printersFailure(e).message)) }
+                signedOut = e is ApiError && e.status == 401
+                if (write.pending && !notStored(e)) FIELD_UNCERTAIN else InventoryNote.Failed(printersFailure(e).message)
             }
+            val saved = note is InventoryNote.Said || note == InventoryNote.SavedRefreshFailed
+            val listOld = note == FIELD_UNCERTAIN || note == FIELD_EXISTS || (!saved && write.confirmed > 0)
+            if (!write.fresh && !signedOut && (listOld || note is InventoryNote.Hub)) readAgain(write)
+            _state.update {
+                it.copy(
+                    busy = false, note = note, needsRead = listOld && !write.fresh,
+                    fields = write.list?.let { list -> it.fields + (entity to list) } ?: it.fields,
+                    added = if (adds && saved) it.added + (entity to (it.added[entity] ?: 0) + 1) else it.added,
+                )
+            }
+        }
+    }
+
+    /** Reads the list after a write that did not end well; a failure leaves [FieldWrite.fresh] false. */
+    private suspend fun readAgain(write: FieldWrite) {
+        try {
+            write.read()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // the caller locks the edits when the list matters
         }
     }
 }
@@ -367,6 +487,10 @@ data class VendorsUi(
     val note: InventoryNote? = null, // what the last button press came to
     /** A route the Hub lacks answered 404/405: the edit and delete buttons are hidden. */
     val missing: Boolean = false,
+    @StringRes val readError: Int? = null, // the app's own words for the failure, when the Hub gave none
+    val readOnly: Boolean = false, // a denied read locks edits until a complete refresh
+    // Invalidate open confirmations even if a fast recovery is collected in the same frame.
+    val denialVersion: Long = 0,
 )
 
 /** Vendor edit and delete of an unused filament or vendor (5.2). A Hub without the routes hides the buttons, never crashes. */
@@ -374,16 +498,45 @@ class VendorsViewModel(private val backend: InventoryBackend) : ViewModel() {
     private val _state = MutableStateFlow(VendorsUi()) // the model behind [state]
     val state: StateFlow<VendorsUi> = _state.asStateFlow() // what the screen draws from
 
+    private var readVersion = 0L // counts reads and writes; only the newest read may change the screen
+
     fun refresh() {
+        if (_state.value.busy) return
+        val version = ++readVersion
         viewModelScope.launch {
             try {
                 val vendors = backend.vendors()
                 val filaments = backend.filaments()
-                _state.update { it.copy(vendors = vendors, filaments = filaments, loaded = true, failed = false, message = null) }
+                if (version != readVersion) return@launch
+                _state.update {
+                    it.copy(
+                        vendors = vendors, filaments = filaments, loaded = true, failed = false,
+                        message = null, readError = null, readOnly = false,
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(loaded = true, failed = true, message = printersFailure(e).message) }
+                if (version != readVersion) return@launch
+                val forbidden = e is ApiError && e.status == 403 && e.code == "forbidden"
+                // A message-only 403 also arrives as forbidden. This is display guidance only.
+                val role = e is ApiError && e.status == 403 &&
+                    (e.code == "insufficient_role" || (forbidden && !e.notFromHub))
+                val denied = role || forbidden
+                val message = if (denied) null else printersFailure(e).message
+                val error = when {
+                    role -> R.string.inventory_role_denied
+                    message != null -> null
+                    e is ApiError && e.status > 0 -> R.string.common_list_load_failed
+                    else -> R.string.common_offline_text
+                }
+                _state.update {
+                    it.copy(
+                        loaded = true, failed = true, message = message, readError = error,
+                        readOnly = it.readOnly || denied,
+                        denialVersion = if (denied) it.denialVersion + 1 else it.denialVersion,
+                    )
+                }
             }
         }
     }
@@ -397,7 +550,8 @@ class VendorsViewModel(private val backend: InventoryBackend) : ViewModel() {
     fun noteShown() = _state.update { it.copy(note = null) }
 
     private fun run(@StringRes done: Int, call: suspend () -> InventoryResult) {
-        if (_state.value.busy) return
+        if (_state.value.busy || _state.value.readOnly || _state.value.missing) return
+        readVersion++
         _state.update { it.copy(busy = true, note = null) }
         viewModelScope.launch {
             try {

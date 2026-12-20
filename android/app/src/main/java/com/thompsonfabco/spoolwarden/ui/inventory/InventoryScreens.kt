@@ -17,11 +17,19 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -262,6 +270,9 @@ private fun HandOffPanel(ui: InventoryUi, lan: String?) {
 /** Field definitions of spools, filaments and vendors: list, add, rename, reorder. A type change is the Hub's refusal. */
 @Composable
 internal fun FieldsScreen(ui: FieldsUi, onTryAgain: () -> Unit, onSave: FieldSave, onMove: (String, String, Int) -> Unit, onNoteShown: () -> Unit, handOffFor: HandOffFor) {
+    // held above every branch below, so a warning or a failed read in place of the lists loses no entry
+    val names = rememberNameDrafts(ui.fields)
+    val adds = FieldEntity.ALL.associateWith { rememberAddDraft(it, ui.added[it] ?: 0) }
     Page {
         if (ui.missing) {
             Text(stringResource(R.string.inventory_unavailable), style = MaterialTheme.typography.bodyLarge)
@@ -269,8 +280,9 @@ internal fun FieldsScreen(ui: FieldsUi, onTryAgain: () -> Unit, onSave: FieldSav
         }
         ScreenState(
             loaded = ui.loaded, loading = !ui.loaded && !ui.failed,
-            error = if (ui.failed) ui.message ?: stringResource(R.string.common_offline_text) else null, onTryAgain = onTryAgain,
+            error = if (ui.failed) ui.message ?: stringResource(ui.readError ?: R.string.common_offline_text) else null, onTryAgain = onTryAgain,
         ) {
+            DroppedNames(names)
             if (ui.note == InventoryNote.SavedRefreshFailed) {
                 NoticeCard(
                     NoticeKind.Info, stringResource(R.string.inventory_saved_refresh_failed),
@@ -286,23 +298,127 @@ internal fun FieldsScreen(ui: FieldsUi, onTryAgain: () -> Unit, onSave: FieldSav
                 SettingsPanel {
                     GroupTitle(stringResource(title))
                     if (list.isEmpty()) Text(stringResource(R.string.inventory_fields_empty), style = MaterialTheme.typography.bodyMedium)
-                    list.forEachIndexed { i, f -> FieldLine(entity, f, i, list.size, ui.busy, onSave, onMove) }
-                    AddField(entity, ui.busy, onSave)
+                    list.forEachIndexed { i, f ->
+                        key(f.key) { FieldLine(entity, f, i, list.size, names, ui.locked, onSave, onMove) }
+                    }
+                    AddField(entity, adds.getValue(entity), ui.locked, onSave)
                 }
+            }
+            if (ui.needsRead) {
+                NoticeCard(
+                    NoticeKind.Info, stringResource(R.string.inventory_field_list_stale),
+                    actions = listOf(SwAction(stringResource(R.string.common_refresh)) { onTryAgain() }),
+                )
             }
             if (ui.note != InventoryNote.SavedRefreshFailed) NoteView(ui.note, onNoteShown, handOffFor)
         }
     }
 }
 
+/** Names each unsaved name that a change elsewhere has overtaken, until the person dismisses its notice. */
 @Composable
-private fun FieldLine(entity: String, f: FieldDef, index: Int, size: Int, busy: Boolean, onSave: FieldSave, onMove: (String, String, Int) -> Unit) {
-    var name by rememberSaveable(entity, f.key, f.name) { mutableStateOf(f.name) }
+private fun DroppedNames(names: NameDrafts) {
+    names.dropped.forEach { draft ->
+        NoticeCard(
+            NoticeKind.Info, stringResource(R.string.inventory_field_draft_dropped, draft.text, draft.base),
+            actions = listOf(SwAction(stringResource(R.string.common_dismiss)) { names.dropped.remove(draft) }),
+        )
+    }
+}
+
+/** A name typed for a field and not saved: [text], typed while the Hub's name was [base]. */
+private data class NameDraft(val base: String, val text: String)
+
+/** The unsaved names of the fields screen, by entity and key, so a row keeps its own whatever place it has in the list. */
+private class NameDrafts(
+    private val drafts: SnapshotStateMap<String, NameDraft> = mutableStateMapOf(), // by "entity/key"
+    val dropped: SnapshotStateList<NameDraft> = mutableStateListOf(), // lost to a change elsewhere and not yet dismissed
+) {
+    private fun id(entity: String, key: String) = "$entity/$key"
+
+    /** What the box of [f] shows: its draft, unless the Hub's name has changed since it was typed. */
+    fun text(entity: String, f: FieldDef): String = drafts[id(entity, f.key)]?.takeIf { it.base == f.name }?.text ?: f.name
+
+    fun type(entity: String, f: FieldDef, text: String) {
+        if (text == f.name) drafts.remove(id(entity, f.key)) else drafts[id(entity, f.key)] = NameDraft(f.name, text)
+    }
+
+    /**
+     * Forgets the drafts of fields that [fields] no longer has, or has under another name, so none comes back later. One
+     * that is not the field's new name (it was not saved) goes to [dropped].
+     */
+    fun keepOnly(fields: Map<String, List<FieldDef>>) {
+        val shown = fields.flatMap { (entity, list) -> list.map { id(entity, it.key) to it.name } }.toSet()
+        drafts.toMap().forEach { (id, draft) ->
+            if (id.substringBefore('/') !in fields || (id to draft.base) in shown) return@forEach
+            drafts.remove(id)
+            val typed = draft.text.trim() // as a save sends it
+            if (typed.isNotEmpty() && (id to typed) !in shown) dropped += draft.copy(text = typed)
+        }
+    }
+
+    companion object {
+        val SAVER = listSaver<NameDrafts, String>( // id, base and text of each draft, one after the other; no id: a dropped one
+            save = { held ->
+                held.drafts.flatMap { (id, draft) -> listOf(id, draft.base, draft.text) } + held.dropped.flatMap { listOf("", it.base, it.text) }
+            },
+            restore = { flat ->
+                NameDrafts().apply {
+                    flat.chunked(3).forEach { (id, base, text) ->
+                        val draft = NameDraft(base, text)
+                        if (id.isEmpty()) dropped.add(draft) else drafts.put(id, draft)
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun rememberNameDrafts(fields: Map<String, List<FieldDef>>): NameDrafts {
+    val drafts = rememberSaveable(saver = NameDrafts.SAVER) { NameDrafts() }
+    LaunchedEffect(fields) { drafts.keepOnly(fields) }
+    return drafts
+}
+
+/** What is typed in one Add form. */
+private data class AddDraft(
+    val key: String = "", // the new field's key
+    val name: String = "", // its shown name
+    val type: String = FieldTypes.ALL.first(), // its type
+    val choices: String = "", // the options of a choice field, as typed
+) {
+    companion object {
+        val SAVER = listSaver<MutableState<AddDraft>, String>( // the four entries in order
+            save = { with(it.value) { listOf(key, name, type, choices) } },
+            restore = { (key, name, type, choices) -> mutableStateOf(AddDraft(key, name, type, choices)) },
+        )
+    }
+}
+
+/** The Add form of [entity]; it is emptied (but for the type) only when [added], the count of confirmed adds, goes up. */
+@Composable
+private fun rememberAddDraft(entity: String, added: Int): MutableState<AddDraft> {
+    val draft = rememberSaveable(entity, saver = AddDraft.SAVER) { mutableStateOf(AddDraft()) }
+    var seen by rememberSaveable(entity) { mutableIntStateOf(added) }
+    LaunchedEffect(added) {
+        if (added > seen) draft.value = AddDraft(type = draft.value.type)
+        seen = added
+    }
+    return draft
+}
+
+@Composable
+private fun FieldLine(
+    entity: String, f: FieldDef, index: Int, size: Int, names: NameDrafts, busy: Boolean,
+    onSave: FieldSave, onMove: (String, String, Int) -> Unit,
+) {
+    val name = names.text(entity, f)
     val up = stringResource(R.string.inventory_field_up, f.name)
     val down = stringResource(R.string.inventory_field_down, f.name)
     Column(verticalArrangement = Arrangement.spacedBy(SpoolwardenTheme.space.s1)) {
         OutlinedTextField(
-            value = name, onValueChange = { name = it }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+            value = name, onValueChange = { names.type(entity, f, it) }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
             label = { Text(stringResource(R.string.inventory_field_name)) },
             supportingText = { Text(stringResource(R.string.inventory_field_type, fieldTypeText(f.fieldType)) + " · " + f.key) },
         )
@@ -316,37 +432,34 @@ private fun FieldLine(entity: String, f: FieldDef, index: Int, size: Int, busy: 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AddField(entity: String, busy: Boolean, onSave: FieldSave) {
-    var key by rememberSaveable(entity) { mutableStateOf("") }
-    var name by rememberSaveable(entity, 1) { mutableStateOf("") }
-    var type by rememberSaveable(entity, 2) { mutableStateOf(FieldTypes.ALL.first()) }
-    var choices by rememberSaveable(entity, 3) { mutableStateOf("") }
+private fun AddField(entity: String, draft: MutableState<AddDraft>, busy: Boolean, onSave: FieldSave) {
+    val (key, name, type, choices) = draft.value
     GroupTitle(stringResource(R.string.inventory_field_add))
     OutlinedTextField(
-        value = key, onValueChange = { key = it }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+        value = key, onValueChange = { draft.value = draft.value.copy(key = it) }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
         label = { Text(stringResource(R.string.inventory_field_key)) },
     )
     OutlinedTextField(
-        value = name, onValueChange = { name = it }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+        value = name, onValueChange = { draft.value = draft.value.copy(name = it) }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
         label = { Text(stringResource(R.string.inventory_field_name)) },
     )
     Text(stringResource(R.string.inventory_field_type_label), style = MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(SpoolwardenTheme.space.s2)) {
         FieldTypes.ALL.forEach { t ->
             SwButton(
-                fieldTypeText(t), { type = t }, kind = if (t == type) SwButtonKind.Main else SwButtonKind.Plain, enabled = !busy,
+                fieldTypeText(t), { draft.value = draft.value.copy(type = t) }, kind = if (t == type) SwButtonKind.Main else SwButtonKind.Plain, enabled = !busy,
             )
         }
     }
     if (type == FieldTypes.CHOICE) {
         OutlinedTextField(
-            value = choices, onValueChange = { choices = it }, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+            value = choices, onValueChange = { draft.value = draft.value.copy(choices = it) }, enabled = !busy, modifier = Modifier.fillMaxWidth(),
             label = { Text(stringResource(R.string.inventory_field_choices)) },
         )
     }
     val options = choices.split(',').map { it.trim() }.filter { it.isNotEmpty() }
     SwButton(
-        stringResource(R.string.inventory_field_save), { onSave(entity, key, name, type, options); key = ""; name = ""; choices = "" },
+        stringResource(R.string.inventory_field_save), { onSave(entity, key, name, type, options) },
         Modifier.fillMaxWidth(), enabled = !busy && key.isNotBlank() && name.isNotBlank() && (type != FieldTypes.CHOICE || options.isNotEmpty()),
     )
 }
@@ -362,12 +475,13 @@ internal fun VendorsScreen(
     onNoteShown: () -> Unit,
     handOffFor: HandOffFor,
 ) {
-    var askVendor by remember { mutableStateOf<Pair<Int, String>?>(null) }
-    var askFilament by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var askVendor by remember(ui.denialVersion) { mutableStateOf<Pair<Int, String>?>(null) }
+    var askFilament by remember(ui.denialVersion) { mutableStateOf<Pair<Int, String>?>(null) }
+    val editable = !ui.busy && !ui.missing && !ui.readOnly
     Page {
         ScreenState(
             loaded = ui.loaded, loading = !ui.loaded && !ui.failed,
-            error = if (ui.failed) ui.message ?: stringResource(R.string.common_offline_text) else null, onTryAgain = onTryAgain,
+            error = if (ui.failed) ui.message ?: stringResource(ui.readError ?: R.string.common_offline_text) else null, onTryAgain = onTryAgain,
         ) {
             if (ui.missing) NoticeCard(NoticeKind.Info, stringResource(R.string.inventory_not_on_hub))
             SettingsPanel {
@@ -377,12 +491,12 @@ internal fun VendorsScreen(
                     val id = v.id ?: return@forEach
                     var name by rememberSaveable(id, v.name) { mutableStateOf(v.name) }
                     OutlinedTextField(
-                        value = name, onValueChange = { name = it }, singleLine = true, enabled = !ui.busy && !ui.missing,
+                        value = name, onValueChange = { name = it }, singleLine = true, enabled = editable,
                         label = { Text(stringResource(R.string.inventory_vendor_name)) }, modifier = Modifier.fillMaxWidth(),
                     )
                     if (!ui.missing) androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(SpoolwardenTheme.space.s2)) {
-                        SwButton(stringResource(R.string.inventory_vendor_save), { onRename(id, name) }, enabled = !ui.busy && name.isNotBlank() && name != v.name)
-                        SwButton(stringResource(R.string.inventory_delete), { askVendor = id to v.name }, kind = SwButtonKind.Destructive, enabled = !ui.busy)
+                        SwButton(stringResource(R.string.inventory_vendor_save), { onRename(id, name) }, enabled = editable && name.isNotBlank() && name != v.name)
+                        SwButton(stringResource(R.string.inventory_delete), { askVendor = id to v.name }, kind = SwButtonKind.Destructive, enabled = editable)
                     }
                 }
             }
@@ -393,7 +507,7 @@ internal fun VendorsScreen(
                     val id = f.id ?: return@forEach
                     val label = listOfNotNull(f.vendor.ifBlank { null }, f.name, f.material).joinToString(" ")
                     FieldRow(label, "")
-                    if (!ui.missing) SwButton(stringResource(R.string.inventory_delete), { askFilament = id to label }, kind = SwButtonKind.Destructive, enabled = !ui.busy)
+                    if (!ui.missing) SwButton(stringResource(R.string.inventory_delete), { askFilament = id to label }, kind = SwButtonKind.Destructive, enabled = editable)
                 }
             }
             NoteView(ui.note, onNoteShown, handOffFor)

@@ -8287,6 +8287,11 @@
     <string name="inventory_field_save">Save field</string>
     <string name="inventory_field_add">Add a field</string>
     <string name="inventory_field_saved">Field saved.</string>
+    <string name="inventory_field_uncertain">The Hub did not confirm this change, so it may or may not be stored. Check the list before trying again. Your entries are kept.</string>
+    <string name="inventory_field_list_stale">The list on screen may be out of date. Refresh it before making another change.</string>
+    <string name="inventory_field_exists">A field with this key already exists. Nothing was changed. Choose another key.</string>
+    <!-- 1=draft 2=name -->
+    <string name="inventory_field_draft_dropped">Your unsaved name \"%1$s\" was not kept, because the field \"%2$s\" was changed or removed elsewhere.</string>
     <!-- 1=name -->
     <string name="inventory_field_up">Move %1$s up</string>
     <!-- 1=name -->

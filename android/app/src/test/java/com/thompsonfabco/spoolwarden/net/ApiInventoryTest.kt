@@ -70,6 +70,32 @@ class ApiInventoryTest {
         assertEquals("spoolman_unreachable", assertThrows(ApiError::class.java) { runBlocking { api.inventoryState() } }.code)
     }
 
+    @Test fun fieldReadsDistinguishMissingRoutesEmptyListsAndUnreadableReplies() = runBlocking {
+        for (status in listOf(404, 405)) {
+            hub.handler = { status to "{}" }
+            assertNull(api.inventoryFields("vendor"))
+        }
+        for (reply in listOf("[]", """{"fields":[]}""")) {
+            hub.handler = { 200 to reply }
+            assertEquals(emptyList<FieldDef>(), api.inventoryFields("vendor"))
+        }
+        for (reply in listOf("{}", """{"fields":false}""", """{"key":"one"}""")) {
+            hub.handler = { 200 to reply }
+            val error = assertThrows(ApiError::class.java) { runBlocking { api.inventoryFields("vendor") } }
+            assertEquals(200, error.status)
+            assertEquals(ApiError.BAD_RESPONSE, error.code)
+            assertTrue(error.notFromHub)
+        }
+        assertEquals(7, hub.requests.size)
+        assertTrue(hub.requests.all { it.method == "GET" })
+    }
+
+    @Test fun malformedReadAfterAcknowledgedSaveKeepsTheSavedWarning() = runBlocking {
+        val result = saveWithFailedRefresh("tok-123", "tok-123", 200 to """{"unexpected":true}""")
+        assertSaveAndRefresh("tok-123", "tok-123")
+        assertEquals(InventoryResult.SavedRefreshFailed, result)
+    }
+
     @Test fun fieldsAreReadInOrderAndSavedByKey() = runBlocking {
         hub.handler = { _ -> 200 to """[{"key": "b", "name": "B", "order": 2, "field_type": "text"},
             {"key": "a", "name": "A", "order": 1, "field_type": "integer", "unit": "g", "choices": ["x"], "multi_choice": true},
@@ -88,6 +114,12 @@ class ApiInventoryTest {
         assertEquals("choice", body(1)["field_type"]!!.jsonPrimitive.content)
         assertEquals(listOf("a", "b"), body(1)["choices"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals(2, now.size)
+    }
+
+    @Test fun aMoveSendsTheNumberAlone() = runBlocking {
+        hub.handler = { _ -> 200 to "[]" }
+        api.saveInventoryField("spool", "dryer", FieldChange(order = 2))
+        assertEquals("""{"order":2}""", body(0).toString())
     }
 
     @Test fun aRenameSendsNoTypeAndNoChoices() = runBlocking {
@@ -139,14 +171,31 @@ class ApiInventoryTest {
         assertEquals(InventoryResult.SavedRefreshFailed, result)
     }
 
-    @Test fun expiredRefreshPropagatesTheTokenUsedForTheRead() {
-        val expired = assertThrows(ApiError::class.java) {
-            runBlocking { saveWithFailedRefresh("tok-123", "fks_inventory", 401 to """{"error":"session_expired"}""") }
+    /** The field is stored, so only the list is reported missing; the client's own watcher tells the session of the 401. */
+    @Test fun aSaveSurvivesARefusedSessionInTheReadAfterIt() = runBlocking {
+        for (code in listOf("session_expired", "unauthorized")) {
+            hub.requests.clear()
+            val result = saveWithFailedRefresh("tok-123", "fks_inventory", 401 to """{"error":"$code"}""")
+            assertSaveAndRefresh("tok-123", "fks_inventory")
+            assertEquals(InventoryResult.SavedRefreshFailed, result)
         }
-        assertSaveAndRefresh("tok-123", "fks_inventory")
-        assertEquals(401, expired.status)
-        assertEquals("session_expired", expired.code)
-        assertEquals("fks_inventory", expired.sentToken)
+    }
+
+    @Test fun aSaveSurvivesAChangedCertificateInTheReadAfterIt() = runBlocking {
+        hub.handler = { r ->
+            if (r.method != "POST") throw FingerprintMismatch("aa", "bb")
+            200 to """{"key":"dryer","name":"Dryer","order":1,"field_type":"text"}"""
+        }
+        assertEquals(InventoryResult.SavedRefreshFailed, api.saveInventoryField("spool", "dryer", FieldChange("Dryer")).first)
+        assertEquals(listOf("POST", "GET"), hub.requests.map { it.method })
+    }
+
+    @Test fun aSaveThatIsItselfRefusedStillFails() {
+        hub.handler = { _ -> 401 to """{"error":"session_expired"}""" }
+        assertEquals(401, assertThrows(ApiError::class.java) { runBlocking { api.saveInventoryField("spool", "dryer", FieldChange("Dryer")) } }.status)
+        hub.handler = { _ -> throw FingerprintMismatch("aa", "bb") }
+        assertThrows(FingerprintMismatch::class.java) { runBlocking { api.saveInventoryField("spool", "dryer", FieldChange("Dryer")) } }
+        assertEquals(listOf("POST", "POST"), hub.requests.map { it.method })
     }
 
     @Test fun aTypeChangeIsTheHubsRefusalWithItsWords() = runBlocking {

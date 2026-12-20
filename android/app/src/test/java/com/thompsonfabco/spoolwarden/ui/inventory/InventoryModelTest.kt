@@ -76,8 +76,8 @@ class InventoryModelTest {
             if (have == null && change.fieldType == null) return InventoryResult.Refused("bad_field", "A new field needs a type.") to fieldList
             calls += "field:$entity:$key:${change.name}:${change.order}:${change.fieldType}"
             sent += change
-            val next = (have ?: FieldDef(key, change.name, 0, change.fieldType.orEmpty(), null, null, change.choices, false))
-                .copy(name = change.name, order = change.order ?: have?.order ?: 0)
+            val next = (have ?: FieldDef(key, change.name.orEmpty(), 0, change.fieldType.orEmpty(), null, null, change.choices, false))
+                .copy(name = change.name ?: have?.name.orEmpty(), order = change.order ?: have?.order ?: 0)
             fieldList = (fieldList.filter { it.key != key } + next).sortedWith(compareBy({ it.order }, { it.key }))
             return InventoryResult.Done to fieldList
         }
@@ -366,6 +366,52 @@ class InventoryModelTest {
         assertNull(vm.state.value.note)
     }
 
+    @Test fun onlyCompleteReadsReopenFieldsAfterDenial() {
+        val b = FakeBackend()
+        val vm = FieldsViewModel(object : InventoryBackend by b {
+            override suspend fun fields(entity: String): List<FieldDef>? {
+                if (entity == "vendor") b.failure?.let { throw it }
+                return b.fields(entity)
+            }
+        })
+        vm.refresh()
+        for (error in listOf(
+            ApiError(403, "insufficient_role", "", noHubMessage = true) to R.string.inventory_role_denied,
+            ApiError(0, "offline", "gone") to R.string.common_offline_text,
+            ApiError(503, "internal", "", noHubMessage = true) to R.string.common_list_load_failed,
+        )) {
+            b.failure = error.first
+            vm.refresh()
+            assertEquals(error.second, vm.state.value.readError)
+            assertTrue(vm.state.value.readOnly)
+            vm.save("spool", "a", "Stale")
+            vm.move("spool", "b", -1)
+            assertTrue(b.sent.isEmpty())
+        }
+        for (error in listOf(
+            ApiError(401, "session_expired", "Session expired"),
+            ApiError(403, "step_up_required", "Verification required"),
+            ApiError(403, "step_up_unavailable", "Verification unavailable"),
+        )) {
+            b.failure = error
+            vm.refresh()
+            assertEquals(error.message, vm.state.value.message)
+            assertNull(vm.state.value.readError)
+            assertTrue(vm.state.value.readOnly)
+        }
+        b.failure = null
+        b.old = true
+        vm.refresh()
+        assertTrue(vm.state.value.readOnly)
+        assertEquals(R.string.inventory_unavailable, vm.state.value.readError)
+        b.old = false
+        vm.refresh()
+        assertFalse(vm.state.value.readOnly)
+        assertFalse(vm.state.value.failed)
+        vm.save("spool", "a", "Current")
+        assertEquals("Current", b.sent.single().name)
+    }
+
     @Test fun fieldsAreListedForEveryEntity() {
         val vm = FieldsViewModel(FakeBackend())
         vm.refresh()
@@ -453,6 +499,86 @@ class InventoryModelTest {
     }
 
     // ---- vendor edit, delete unused filament / vendor ----
+
+    @Test fun vendorDenialGuardsAllWritesUntilTheCurrentPairSucceeds() {
+        val b = FakeBackend()
+        var failure: ApiError? = ApiError(403, "insufficient_role", "", noHubMessage = true)
+        val hold = CompletableDeferred<Unit>()
+        val vm = VendorsViewModel(object : InventoryBackend by b {
+            override suspend fun filaments(): List<FilamentChoice> {
+                failure?.let { throw it }
+                hold.await()
+                return b.filaments()
+            }
+        })
+        fun guarded() {
+            assertTrue(vm.state.value.readOnly)
+            vm.rename(1, "Draft")
+            vm.deleteVendor(1)
+            vm.deleteFilament(9)
+            assertTrue(b.calls.isEmpty())
+        }
+        vm.refresh()
+        guarded()
+        assertEquals(R.string.inventory_role_denied, vm.state.value.readError)
+        for (error in listOf(
+            ApiError(0, "offline", "gone") to R.string.common_offline_text,
+            ApiError(503, "internal", "", noHubMessage = true) to R.string.common_list_load_failed,
+        )) {
+            failure = error.first
+            vm.refresh()
+            guarded()
+            assertEquals(error.second, vm.state.value.readError)
+        }
+        failure = null
+        vm.refresh()
+        guarded()
+        hold.complete(Unit)
+        assertFalse(vm.state.value.readOnly)
+        assertNull(vm.state.value.readError)
+        vm.rename(1, "Draft")
+        assertEquals(listOf("rename:1:Draft"), b.calls)
+    }
+
+    @Test fun latestVendorRefreshWinsForBothDenialAndSuccess() {
+        for (olderDenied in listOf(true, false)) {
+            val b = FakeBackend()
+            val hold = CompletableDeferred<Unit>()
+            var older = true
+            val vm = VendorsViewModel(object : InventoryBackend by b {
+                override suspend fun filaments(): List<FilamentChoice> {
+                    val first = older
+                    if (first) hold.await()
+                    if (first == olderDenied) throw ApiError(403, "forbidden", "Denied")
+                    return b.filaments()
+                }
+            })
+            vm.refresh()
+            older = false
+            vm.refresh()
+            val current = vm.state.value
+            assertEquals(!olderDenied, current.readOnly)
+            assertEquals(!olderDenied, current.failed)
+            hold.complete(Unit)
+            assertEquals(current, vm.state.value)
+        }
+    }
+
+    @Test fun vendorReadDistinguishesSessionAndVerificationFailuresFromRoleDenial() {
+        for (error in listOf(
+            ApiError(401, "session_expired", "Session expired"),
+            ApiError(403, "step_up_required", "Verification required"),
+            ApiError(403, "step_up_unavailable", "Verification unavailable"),
+        )) {
+            val vm = VendorsViewModel(object : InventoryBackend by FakeBackend() {
+                override suspend fun vendors(): List<VendorChoice> = throw error
+            })
+            vm.refresh()
+            assertEquals(error.message, vm.state.value.message)
+            assertNull(vm.state.value.readError)
+            assertFalse(vm.state.value.readOnly)
+        }
+    }
 
     @Test fun vendorsAreRenamedAndDeletedWhenUnused() {
         val b = FakeBackend()
