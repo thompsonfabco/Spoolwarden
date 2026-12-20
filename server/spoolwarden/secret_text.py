@@ -118,7 +118,8 @@ def without_values(s: str) -> str:
         s = _KEYS.sub(HIDDEN, s)
     s = _Values(s).hidden()
     # A second reading, so that an odd blank can only hide more: what one reading takes for a blank is a letter in the other.
-    return _Values(s, odd_blanks=True).hidden() if _ODD_BLANK.search(s) else s
+    s = _Values(s, odd_blanks=True).hidden() if _ODD_BLANK.search(s) else s
+    return _without_a_cut_key(s) if "PRIVATE KEY" in s else s
 
 
 def in_lines(text: str, mark: re.Pattern, change) -> str:
@@ -176,15 +177,14 @@ def _message(line: str) -> int:
 
 def _without_private_keys(s: str) -> str:
     """`s` without the blocks of private keys. Other lines that were logged in between stay. Lines at the start of `s` that
-    end in the end of a key belong to it, also with another message between them: its start was cut off."""
+    end in the end of a key belong to it: its start was cut off."""
     out: list[str] = []
     left = 0                    # how many lines the key may still go on; 0 outside of a key
-    leading: list[int] | None = []      # the lines so far that can be the middle of a key whose start was cut off; None: no such key
-    other = False               # a line came that is no line of a key; after it an end alone belongs to nothing
+    leading: list[int] | None = []      # the lines so far that can be the middle of a key
     for line in s.split("\n"):
         at = _message(line)
         if left or leading is not None:
-            end = _KEY_END.search(line) if left or leading or not other else None
+            end = _KEY_END.search(line)
             if end and not _KEY_BEGIN.search(line, 0, end.start()):
                 for i in leading or ():
                     out[i] = out[i][:_message(out[i])] + HIDDEN
@@ -197,15 +197,28 @@ def _without_private_keys(s: str) -> str:
                 elif leading is not None and line[at:].strip():
                     leading.append(len(out))
             elif not line.startswith("-- "):        # journalctl's own line about the start of the log
-                other = True
-                if len(out) >= KEY_LINES:           # up to there it can be another message inside a key that was cut
-                    leading = None
+                leading = None
             left = max(0, left - 1)
         if "PRIVATE KEY" in line:
             line, opened = _key_in_line(line)
             left, leading = (KEY_LINES if opened else left), None
         out.append(line)
     return "\n".join(out)
+
+
+def _without_a_cut_key(s: str) -> str:
+    """`s` without the rest of a private key whose start was cut off, also with other messages between its lines: what can be
+    a line of a key goes, from the start of `s` to the first end of a key, when that comes within KEY_LINES lines. It is a step
+    of its own after the others, so it only hides more than they do."""
+    end = _KEY_END.search(s)
+    if not end or _KEY_BEGIN.search(s, 0, end.start()) or s.count("\n", 0, end.start()) >= KEY_LINES:
+        return s
+    lines = s[:end.start()].split("\n")
+    for i, line in enumerate(lines):
+        at = _message(line)
+        if line[at:].strip() and _KEY_LINE.fullmatch(line, at):
+            lines[i] = line[:at] + HIDDEN
+    return "\n".join(lines) + HIDDEN + s[end.end():]
 
 
 def _key_in_line(line: str) -> tuple[str, bool]:
