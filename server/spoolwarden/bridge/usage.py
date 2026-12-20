@@ -77,6 +77,8 @@ serve):
             "deduction_uncertain" (nobody can say whether the spool was changed: it waits for the owner) |
             "spool_changed" (the owner said it was not taken off, and that spool is gone or replaced: nothing written)
   attempt   only with "deduction_uncertain", when the owner can answer (`settle_entry`): the number the answer names
+  why       only with `attempt`, when nothing was sent yet: "spool_moved" (the Hub could not settle the print at its end,
+            and the spool in that slot may not be the one it used)
 An entry was written to Spoolman iff observe is false, spool_id is set, grams > 0 and there is no error; only
 those can be undone.
 
@@ -1115,6 +1117,8 @@ def _view(rec: dict, undone: dict, evidence=False) -> dict:
         e['error'] = rec['error']
         if 'attempt' in rec:
             e['attempt'] = rec['attempt']
+        if rec.get('why'):
+            e['why'] = rec['why']
     return e
 
 
@@ -1718,26 +1722,28 @@ def _plan_settlement(
 def _apply_settlement_plan(
     serial: str, p, name: str, outcome: str, plan: list[tuple],
     smap, spools: dict[str, list[dict]], spool_error: str | None,
-    sm, observe: bool, kept: dict | None = None,
+    sm, observe: bool, kept: dict | None = None, job: dict | None = None,
 ) -> tuple[list[dict], bool]:
     """Turn the plan into rows with their final entry ids, store them, then deduct. `kept`: the print as it was stored
-    when it ended. The caller holds `inventory._LOCK`."""
+    when it ended. `job`: with what `_remember_spools` noted when the print had to wait. The caller holds
+    `inventory._LOCK`."""
     if kept is None:
         kept = settlement.begin(serial, {'subtask': name, 'outcome': outcome}, 100.0)
         try:
-            return _apply_settlement_plan(serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe, kept)
+            return _apply_settlement_plan(serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe, kept, job)
         finally:
             settlement.finished(kept)
     from .. import usage_cost
     from ..inventory_identity import observation
     pname = registry.display_name(p)
     for f, grams, g, label, how, ok in plan:
-        here = []
+        here, why, gone = [], None, False
         if label:
-            here = spools.get(status.location(pname, label), [])
             old = next((a for a, cur in layout.aliases(p.model).items() if cur == label), None)
-            if old:
-                here = here + spools.get(status.location(pname, old), [])
+            places = [status.location(pname, x) for x in (label, old) if x]
+            here = [x for place in places for x in spools.get(place, [])]
+            if job is not None and 'loaded' in job and not spool_error:
+                here, why, gone = _spool_of_end(here, [place[len(pname):] for place in places], job['loaded'], spools)
         spool = here[0] if len(here) == 1 else None
         fil = (spool.get('filament') or {}) if spool else {}
         raw_color = fil.get('color_hex') or f.get('color') or ''
@@ -1758,14 +1764,65 @@ def _apply_settlement_plan(
             log.warning("usage: printer %s: spools %s all claim slot %s; nothing deducted", serial,
                         [x.get('id') for x in here], label)
             entry['error'] = 'ambiguous_spool'
+        elif gone:
+            entry['error'] = SpoolChanged.code
         log.info("usage: printer %s: %s %s g filament %s (mapping %s, %s) -> %s spool %s%s", serial,
                  'would deduct' if observe else 'to deduct', grams, f['id'], g, how, label, entry['spool_id'],
                  f" [{entry['error']}]" if entry.get('error') else '')
         price = usage_cost.snapshot(spool) if not entry.get('error') else {}
         settlement.make_row(kept, {**entry, **observation(spool), **price},
                             send=bool(spool) and not observe and not entry.get('error'),
-                            used_before=(spool or {}).get('used_weight'), material=fil.get('material'))
+                            used_before=(spool or {}).get('used_weight'), material=fil.get('material'), why=why)
     return settlement.run_plan(serial, kept, sm)
+
+
+def _remember_spools(serial: str, job: dict, sm) -> None:
+    """Before a print whose amounts are not known has to wait: note in `job['loaded']` which spools are in the printer's
+    slots now, by location without the printer's name. None when that cannot be read. Only the first wait notes them."""
+    from .. import inventory
+    from ..inventory_identity import observation
+
+    if 'loaded' in job:
+        return
+    job['loaded'] = None
+    if demo.is_on():                        # the demo's spools are not this printer's
+        return
+    try:
+        p = registry.load().get(serial)
+        if p is None:
+            return
+        pname = registry.display_name(p)
+        with inventory._LOCK:
+            slots = registry.usage_slot_locations(p, inventory_provider(sm).list_spools() or [], sm)
+        job['loaded'] = {place[len(pname):]: [{**observation(x), 'id': x.get('id'), 'used_weight': x.get('used_weight')}
+                                              for x in here]
+                         for place, here in slots.items() if place.startswith(pname)}
+    except Exception as exc:  # noqa: BLE001 - then the owner is asked
+        log.warning("usage: printer %s: cannot note the spools in its slots: %s", serial, exc)
+
+
+def spools_of_end(job: dict | None) -> list[dict]:
+    """What `_remember_spools` noted, for the settlement to keep their weights current."""
+    return [x for here in ((job or {}).get('loaded') or {}).values() for x in here]
+
+
+def _spool_of_end(here: list[dict], places: list[str], loaded: dict | None, spools: dict) -> tuple[list[dict], str | None, bool]:
+    """(the spools the waiting print used in this slot, why the owner is asked, whether that spool is gone). `here`: those
+    in the slot now. The Hub decides alone only when the same spool, with the weight it had, is still there."""
+    from ..inventory_identity import observation
+
+    if loaded is None:
+        return here, settlement.SPOOL_MOVED, False
+    then = [x for place in places for x in loaded.get(place, [])]
+    if len(then) != 1:                      # no spool, or two: as it would have been at the end
+        return then, None, False
+    was = {k: v for k, v in then[0].items() if k != 'used_weight'}
+    now = next((x for group in spools.values() for x in group if {**observation(x), 'id': x.get('id')} == was), None)
+    if now is None:
+        return [], None, True
+    same = (len(here) == 1 and here[0] is now and 'spool_registered' in was
+            and settlement.same_weight(now.get('used_weight'), then[0]['used_weight']))
+    return [now], None if same else settlement.SPOOL_MOVED, False
 
 
 def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
@@ -1793,6 +1850,7 @@ def settle_kept(serial: str, job: dict, sm, kept: dict) -> list[dict]:
             if 'planned' in kept:
                 raise                   # its plan says what is left
             if demo.is_on():
+                _remember_spools(serial, job, sm)
                 settlement.keep(serial, kept, "the demo is on", job)
                 return []
             log.exception("usage: printer %s: settling %s failed", serial, kept['job'])
@@ -1801,6 +1859,7 @@ def settle_kept(serial: str, job: dict, sm, kept: dict) -> list[dict]:
     except settlement.CANNOT_STORE as exc:
         if 'planned' not in kept:
             kept.pop('rows', None)      # the next try works them out again
+            _remember_spools(serial, job, sm)
             settlement.keep(serial, kept, exc, job)
         raise
     finally:
@@ -1872,7 +1931,7 @@ def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dic
                 log.warning("usage: printer %s: cannot list spools: %s", serial, e)
                 spool_error = 'spoolman_unreachable'
         out, deducted = _apply_settlement_plan(
-            serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe, kept,
+            serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe, kept, job,
         )
     log.info("usage: printer %s: job %r settled from %s (%d entries%s)", serial, name, path, len(out),
              ', observe mode' if observe else '')

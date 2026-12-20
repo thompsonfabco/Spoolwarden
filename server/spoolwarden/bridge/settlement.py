@@ -10,7 +10,7 @@ How to extend in 2 steps:
 
 A row's states: `planned` (never sent) -> `sending` (marked on disk before the request leaves) -> `confirmed` (the
 inventory answered with the spool), `refused` (it answered with a definite refusal) or `uncertain` (no answer that says
-which). `noted` rows have nothing to send. A final row is written to the month file once (`logged`), and a confirmed one
+which). A row that starts as `uncertain` was never sent; its `why` says what the Hub does not know. `noted` rows have nothing to send. A final row is written to the month file once (`logged`), and a confirmed one
 gets its `usage.recorded` event once (`published`); then the plan file goes. The rule for every doubt: nothing is sent.
 All sends happen under `inventory._LOCK`, which other processes share.
 
@@ -53,6 +53,8 @@ DEFINITE_REFUSALS = (400, 401, 403, 404, 405, 409, 422)  # answers that say the 
 PRICE_FIELDS = ('price_amount', 'price_weight_g', 'price_currency', 'price_source')  # only a deducted row keeps a price
 SAME_GRAMS = 0.005  # two weights this close are the same one (the smallest deduction is 0.01 g)
 CANNOT_STORE = (OSError, datastore_mode.DatastoreRefused)  # a full disk, a folder without the right, a refusing mode
+SPOOL_MOVED = 'spool_moved'  # why the owner is asked: the spool in the slot may not be the one the print used
+REASONS = (SPOOL_MOVED,)  # what `why` of a row can be
 KEPT_ROWS = 1000  # entries kept in memory at most while their plans cannot be stored
 
 
@@ -138,7 +140,7 @@ def _is_sound_row(row, print_id: str) -> bool:
     if not isinstance(entry, dict) or row.get('state') not in (PLANNED, *SENT, REFUSED, NOTED):
         return False
     return (isinstance(row.get('id'), str) and usage.ENTRY_ID.fullmatch(row['id']) is not None and entry.get('id') == row['id']
-            and entry.get('print_id') == print_id
+            and entry.get('print_id') == print_id and row.get('why') in (None, *REASONS)
             and type(row.get('attempt')) is int and all(type(row.get(k)) is bool for k in ('logged', 'published'))
             and (row.get('used_before') is None or _is_number(row['used_before']))
             and all(isinstance(entry.get(k), str) for k in ('at', 'job'))
@@ -304,11 +306,14 @@ def _is_active(plan: dict) -> bool:
         return plan['print_id'] in _active
 
 
-def make_row(plan: dict, entry: dict, *, send: bool = False, used_before=None, material=None) -> dict:
-    """One filament of the print with its final entry ID. `send`: its grams are to be taken off the spool."""
+def make_row(plan: dict, entry: dict, *, send: bool = False, used_before=None, material=None, why: str | None = None) -> dict:
+    """One filament of the print with its final entry ID. `send`: its grams are to be taken off the spool, with `why` (one
+    of REASONS) only by the owner's word."""
     row = {'id': uuid.uuid4().hex, 'n': len(plan.setdefault('rows', [])) + 1, 'state': PLANNED if send else NOTED,
            'used_before': used_before if _is_number(used_before) else None, 'attempt': 0, 'logged': False,
            'published': False, 'material': material}
+    if send and why:
+        row.update(state=UNCERTAIN, why=why)
     row['entry'] = {'id': row['id'], 'at': usage._iso(usage._now()), **entry, 'print_id': plan['print_id']}
     plan['rows'].append(row)
     return row
@@ -371,11 +376,21 @@ def _is_number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def same_weight(one, other) -> bool:
+    return _is_number(one) and _is_number(other) and abs(one - other) < SAME_GRAMS
+
+
 def _held(plan: dict, row: dict, others: list[dict]) -> bool:
-    """Another deduction from the same spool is uncertain: its weight cannot show whether this one is still due."""
+    """Another deduction from the same spool is uncertain: its weight cannot show whether this one is still due. One that
+    was never sent did not change the weight and holds nothing up."""
     spool = row['entry']['spool_id']
     return any(r['state'] in (UNCERTAIN, SENDING) and r['entry'].get('spool_id') == spool and r is not row
-               for p in (plan, *others) for r in p.get('rows', []))
+               and _asked_for(r) is None for p in (plan, *others) for r in p.get('rows', []))
+
+
+def _asked_for(row: dict) -> str | None:
+    """Why the owner is asked about a row that was never sent; None when its request left, or for no such reason."""
+    return row.get('why') if row['state'] == UNCERTAIN and row['attempt'] == 0 else None
 
 
 def _same_spool(entry: dict, spool) -> bool:
@@ -398,9 +413,8 @@ def _untouched(plan: dict, row: dict, sm) -> bool | None:
         return None
     if not isinstance(spool, dict) or not _same_spool(entry, spool):
         return False
-    if not _is_number(row['used_before']) or not _is_number(spool.get('used_weight')):
-        return False
-    return abs(spool['used_weight'] - (row['used_before'] + _taken(plan, entry['spool_id']))) < SAME_GRAMS
+    return _is_number(row['used_before']) and same_weight(spool.get('used_weight'),
+                                                          row['used_before'] + _taken(plan, entry['spool_id']))
 
 
 def _taken(plan: dict, spool_id: int) -> float:
@@ -455,6 +469,9 @@ def _shift(plan: dict, entry: dict) -> None:
     for kept in _all_kept():
         for row in due(kept.plan):
             row['used_before'] += entry['grams']
+        for spool in usage.spools_of_end(kept.job):
+            if spool['id'] == entry['spool_id'] and _is_number(spool['used_weight']):
+                spool['used_weight'] += entry['grams']
     for serial, other in _all_plans():
         rows = due(other) if other['print_id'] != plan['print_id'] else []
         for row in rows:
@@ -672,7 +689,10 @@ def shown(row: dict) -> dict:
     if row['state'] in FINAL:
         return row['entry']
     entry = {**{k: v for k, v in row['entry'].items() if k not in PRICE_FIELDS}, 'error': usage.UNCERTAIN}
-    return {**entry, 'attempt': row['attempt']} if row['state'] == UNCERTAIN else entry
+    if row['state'] != UNCERTAIN:
+        return entry
+    why = _asked_for(row)
+    return {**entry, 'attempt': row['attempt'], **({'why': why} if why else {})}
 
 
 def _entries(plan: dict) -> list[dict]:

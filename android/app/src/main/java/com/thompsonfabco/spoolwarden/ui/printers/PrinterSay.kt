@@ -120,7 +120,13 @@ internal fun usageNote(e: UsageEntry): Say? = when {
     e.error == "settlement_failed" -> Say.Words(R.string.printer_usage_note_failed)
     e.error == "settlement_unsaved" -> Say.Words(R.string.printer_usage_note_unsaved)
     e.error == "deduction_uncertain" ->     // never "not taken off": nobody knows
-        Say.Words(if (e.attempt == null) R.string.printer_usage_note_waiting else R.string.printer_usage_note_uncertain)
+        Say.Words(
+            when {
+                e.attempt == null -> R.string.printer_usage_note_waiting
+                e.why == "spool_moved" -> R.string.printer_usage_note_spool_moved
+                else -> R.string.printer_usage_note_uncertain
+            },
+        )
     e.error != null -> Say.Words(
         R.string.printer_usage_note_not_taken,
         listOf(usageReason(e.error)?.let { UsageReason.Known(it) } ?: UsageReason.Other(e.error.replace('_', ' '))),

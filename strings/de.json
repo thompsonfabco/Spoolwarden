@@ -3061,6 +3061,7 @@
   "printer_usage_note_unsaved": "noch nicht gespeichert: der Hub kann seine Dateien nicht schreiben. Er behält diesen Druck im Arbeitsspeicher und versucht es erneut; vorher wird nichts abgezogen. Wird der Hub vorher beendet, stehen die Mengen nur in seinem Protokoll",
   "printer_usage_note_uncertain": "unklar, ob dies von der Spule abgezogen wurde: Gewicht prüfen und auf der Hub-Seite oder in der Web-App klären",
   "printer_usage_note_waiting": "noch nicht abgezogen: wartet auf das Inventar oder auf einen anderen Eintrag dieser Spule",
+  "printer_usage_note_spool_moved": "noch nicht abgezogen: der Hub konnte diesen Druck an seinem Ende nicht abrechnen, und die Spule in diesem Slot ist vielleicht nicht die verwendete. Spulen prüfen und auf der Hub-Seite oder in der Web-App klären",
   "printer_usage_settle_name": "{answer}: {grams} g, {job}",
   "printer_usage_settle_not_taken": "Nicht abgezogen",
   "printer_usage_settle_not_taken_body": "Sind die {grams} g noch auf Spule {id}? ({job}, {slot}, {time}) Dann werden sie jetzt einmal abgezogen.",

@@ -292,6 +292,7 @@ export function createSlotActions(c) {
     if (e.error === "settlement_interrupted") return t("printer_usage_note_interrupted");
     if (e.error === "settlement_failed") return t("printer_usage_note_failed");
     if (e.error === "settlement_unsaved") return t("printer_usage_note_unsaved");
+    if (e.error === "deduction_uncertain" && e.why === "spool_moved") return t("printer_usage_note_spool_moved");
     if (e.error === "deduction_uncertain") return t(e.attempt == null ? "printer_usage_note_waiting" : "printer_usage_note_uncertain");
     if (e.observe) return t("printer_usage_note_logged");
     if (e.spool_id == null) return t("printer_usage_note_no_spool");

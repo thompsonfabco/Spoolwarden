@@ -3061,6 +3061,7 @@
   "printer_usage_note_unsaved": "not saved yet: the Hub cannot write its files. It keeps this print in memory and tries again; nothing is taken off before that. If the Hub stops first, only its log has the amounts",
   "printer_usage_note_uncertain": "not known whether this was taken off the spool: check its weight and settle it on the Hub page or in the web app",
   "printer_usage_note_waiting": "not taken off yet: it waits for the inventory or for another entry of this spool",
+  "printer_usage_note_spool_moved": "not taken off yet: the Hub could not settle this print when it ended, and the spool in that slot may not be the one it used. Check the spools, then settle it on the Hub page or in the web app",
   "printer_usage_settle_name": "{answer}: {grams} g, {job}",
   "printer_usage_settle_not_taken": "Not taken off",
   "printer_usage_settle_not_taken_body": "Are the {grams} g still on spool {id}? ({job}, {slot}, {time}) They are then taken off now, once.",

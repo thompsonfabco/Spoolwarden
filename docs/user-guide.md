@@ -1026,8 +1026,11 @@ spool's weight yourself.
 
 While the Hub cannot write its files, for example on a full disk, an ended print is marked as not saved
 (`settlement_unsaved`). The Hub keeps it in memory, tries again every minute, and takes the filament off when the print is
-saved. If the Hub stops first, the print is gone from the list and only the Hub's log has the amounts. A record of a print
-that was damaged is set aside and shown under **Checks**; nothing is taken off for it, and other prints go on.
+saved. If the spool in a slot, or its weight, may have changed before the Hub knew what the print used, it asks you first:
+**Not taken off** takes the grams off the spool that the entry names. If the print used another spool, choose **Taken
+off** and correct the weights yourself. If the Hub stops first, the print is gone from the list and only the Hub's log has
+the amounts. A record of a print that was damaged is set aside and shown under **Checks**; nothing is taken off for it, and
+other prints go on.
 
 Spools in a Bambu printer's slots have the location "<printer name> – AMS <slot>" in the inventory (the printer's
 serial number when it has no name). Renaming the printer updates the locations of its loaded spools. If you

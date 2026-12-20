@@ -424,7 +424,8 @@ data class UnloadResult(
 /**
  * One line of `GET /api/printers/{id}/usage`. [id] may be sent as a number or a string; it is kept as text.
  * [observe]: only logged, nothing was taken off a spool. [error] is a code when the deduction could not be made.
- * [attempt] is there when the error is `deduction_uncertain` and the owner can say what happened.
+ * [attempt] is there when the error is `deduction_uncertain` and the owner can say what happened; [why] with it when
+ * nothing was sent yet, for example `spool_moved`.
  */
 @Serializable
 data class UsageEntry(
@@ -438,6 +439,7 @@ data class UsageEntry(
     val undone: Boolean = false,
     val error: String? = null,
     @Serializable(with = LenientNullableInt::class) val attempt: Int? = null,   // the number an answer names
+    val why: String? = null,   // what the Hub does not know, as a code
 )
 
 /** A position the owner can load from; [id] is its slot label. [status]: `pending`, `confirmed`, `by_hand`, `skipped`. */

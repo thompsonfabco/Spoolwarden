@@ -139,3 +139,117 @@ def test_the_rows_of_a_kept_print_stay_in_the_list_while_it_is_stored_and_sent(p
     assert _seen() == {"A2": (21.92, None, False), "HT-A": (9.6, None, False)}
     assert {e["id"] for e in usage.entries(SERIAL, 7)} == before and not settlement._storing
     assert sm.sent == [(A, 21.92), (B, 9.6)]
+
+
+# ---------------------------------------------------------------- a print that waited before its amounts were known
+
+def _errors():
+    return {e["slot"]: (e["spool_id"], e.get("error"), e.get("why")) for e in usage.entries(SERIAL, 7)}
+
+
+def _refused_print(printer, monkeypatch):
+    """A Hub whose print ended while nothing could be stored, so its amounts are not known; and what ends that state."""
+    r, real = printer(), usage._guard_record
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(usage, "_guard_record", full)
+    r.print_job()
+    entry, = usage.entries(SERIAL, 7)
+    assert entry["error"] == usage.UNSAVED and entry["grams"] is None
+    return r, lambda: monkeypatch.setattr(usage, "_guard_record", real)
+
+
+def _again(r):
+    r.tracker.recover()
+    r.settled()
+
+
+def _swap(sm):
+    sm.change(A, location="Shelf")
+    sm.change(OTHER, location=status.location(NAME, "A2"))
+
+
+CHANGES = {  # what another person does to the spool of slot A2 before the retry
+    "another spool in the slot": _swap,
+    "the spool on the shelf": lambda sm: sm.change(A, location="Shelf"),
+    "a second spool in the slot": lambda sm: sm.change(OTHER, location=status.location(NAME, "A2")),
+    "weighed": lambda sm: sm.change(A, used_weight=100.0),
+}
+
+
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize("taken", [True, False])
+def test_a_print_that_waited_asks_when_its_spool_is_not_as_it_was_at_the_end(printer, sm, monkeypatch, change, taken):
+    r, free = _refused_print(printer, monkeypatch)
+    CHANGES[change](sm)
+    before = sm.used()
+    free()
+    _again(r)
+    for _ in range(2):              # after a restart too
+        assert _errors() == {"A2": (A, usage.UNCERTAIN, "spool_moved"), "HT-A": (B, None, None)}
+        assert sm.sent == [(B, 9.6)] and sm.used() == {**before, B: 9.6}
+        r.close()
+        r = printer()
+        _again(r)
+    entry = next(e for e in usage.entries(SERIAL, 7) if e["slot"] == "A2")
+    assert usage.settle_entry(entry["id"], taken, entry["attempt"], sm).get("error") is None
+    with pytest.raises(usage.AlreadySettled):
+        usage.settle_entry(entry["id"], taken, entry["attempt"], sm)
+    assert sm.sent == [(B, 9.6)] + ([] if taken else [(A, 21.92)])
+    assert sm.used() == {**before, B: 9.6, A: before[A] + (0 if taken else 21.92)}
+
+
+def test_a_print_that_waited_is_settled_without_a_question_when_nothing_changed(printer, sm, monkeypatch):
+    r, free = _refused_print(printer, monkeypatch)
+    r.print_job(job=dict(JOB, task_id="771235"))        # a second one waits for the same spools
+    free()
+    _again(r)
+    assert sm.sent == [(A, 21.92), (B, 9.6)] * 2 and sm.used() == {A: 43.84, B: 19.2, OTHER: 0}
+    assert [e.get("error") for e in usage.entries(SERIAL, 7)] == [None] * 4
+
+
+def test_a_print_that_waited_asks_when_nobody_knows_which_spools_it_had(printer, sm, monkeypatch):
+    with monkeypatch.context() as away:
+        def down(*args, **kw):
+            raise OSError("cannot be read")
+        away.setattr(sm, "_request", down)
+        r, free = _refused_print(printer, away)
+        free()
+    _swap(sm)
+    _again(r)
+    assert _errors() == {"A2": (OTHER, usage.UNCERTAIN, "spool_moved"), "HT-A": (B, usage.UNCERTAIN, "spool_moved")}
+    assert sm.sent == []
+
+
+def test_a_print_that_waited_for_a_spool_that_was_replaced_comes_off_no_spool(printer, sm, monkeypatch):
+    r, free = _refused_print(printer, monkeypatch)
+    _swap(sm)
+    sm.change(A, registered="2026-12-01T00:00:00+00:00")
+    free()
+    _again(r)
+    assert _errors() == {"A2": (None, "spool_changed", None), "HT-A": (B, None, None)} and sm.sent == [(B, 9.6)]
+
+
+def test_a_print_that_waited_and_had_no_spool_in_its_slot_charges_none_put_there_later(printer, sm, monkeypatch):
+    sm.change(A, location="Shelf")
+    r, free = _refused_print(printer, monkeypatch)
+    sm.change(OTHER, location=status.location(NAME, "A2"))
+    free()
+    _again(r)
+    assert _errors() == {"A2": (None, None, None), "HT-A": (B, None, None)} and sm.sent == [(B, 9.6)]
+
+
+def test_an_open_question_about_a_spool_holds_no_other_print_up(printer, sm, monkeypatch):
+    r, free = _refused_print(printer, monkeypatch)
+    _swap(sm)
+    free()
+    _again(r)
+    sm.change(OTHER, location="Shelf")
+    sm.change(A, location=status.location(NAME, "A2"))
+    stop = _full_disk(monkeypatch)
+    r.print_job(job=dict(JOB, task_id="771235"))
+    stop()
+    _again(r)
+    assert sm.sent == [(B, 9.6), (A, 21.92), (B, 9.6)]
+    assert sorted(str(e.get("error")) for e in usage.entries(SERIAL, 7)) == ["None"] * 3 + [usage.UNCERTAIN]
