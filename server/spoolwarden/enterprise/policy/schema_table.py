@@ -532,7 +532,7 @@ def _parse_xml(raw: bytes | str) -> dict:
         return copy.deepcopy(DEFAULTS)
     try:
         root = DET.fromstring(raw_bytes)
-    except (DefusedXmlException, ET.ParseError) as exc:
+    except (DefusedXmlException, ET.ParseError, LookupError, ValueError) as exc:     # the last two: the encoding it names
         raise PolicyError(f"Malformed enterprise policy XML: {exc}") from exc
     if root.tag != "enterprise-policy":
         raise PolicyError("Invalid enterprise policy root element")
