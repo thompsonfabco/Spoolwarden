@@ -689,6 +689,10 @@ class Manager:
         if conn is not None:
             conn.request_pushall()
 
+    def ask_job_state(self, serial: str) -> None:
+        """A full report carries the job state; the printer answers a pushall within about a second."""
+        self.request_pushall(serial)
+
     def wait_settled(self, serial: str, timeout: float) -> str:
         """Wait until a new connection has its first result (connected, wrong code, unreachable); return the state."""
         conn = self._conn(serial)

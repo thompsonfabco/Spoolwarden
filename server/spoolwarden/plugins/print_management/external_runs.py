@@ -6,7 +6,7 @@ import logging
 import math
 from uuid import uuid4
 
-from ... import config, datastore_mode, demo
+from ... import config, datastore_mode, demo, elapsed
 from ...bridge import usage
 from ...bridge.klipper import usage as klipper_usage
 from ...enterprise import store
@@ -18,6 +18,7 @@ from .fleet import FleetObservations, SupersededObservation
 
 log = logging.getLogger(__name__)  # Keep private printer identifiers and upstream exceptions out of shared diagnostics.
 _TASK = "production_ingest"  # Process-granted PostgreSQL task with owner-defined narrow functions.
+_CLOCK_STEP = 1.0  # Seconds an enrollment's time may lie ahead of the Hub's clock before the clock counts as set back.
 
 
 def _references(family, pid, offset, material=None, limit=128):
@@ -63,12 +64,35 @@ def _references(family, pid, offset, material=None, limit=128):
     return references, following if following < len(rows) else 0
 
 
+def _before(sample, changed_at, known):
+    """Whether the sample's job report may have come before the enrollment. One that came after this collector had read
+    the enrollment (`known`, on the clock that no setting moves) cannot, whatever the date and time say."""
+    first = getattr(sample, "reported_first", None)
+    if first is None:
+        return False
+    mark = getattr(sample, "reported_mark", None)
+    if mark is not None and mark >= known:
+        return False
+    # A clock set forward moves a report's time past an enrollment that came after the report. The times compare only
+    # while nothing has set the clock since the report: an enrollment after it then has a later time on the same clock.
+    return first < changed_at or not getattr(sample, "reported_settled", True)
+
+
+def _moved(sample, changed_at, known):
+    """Whether the Hub's date and time may have been set since this collector read the enrollment: the system reported
+    a setting since, or the enrollment's time lies ahead of the clock (it was stamped while the clock stood ahead). The
+    times of the sample and the enrollment then say nothing about their order; this collector's own order does: the
+    sample was taken after the read."""
+    return elapsed.last_set() >= known or changed_at > sample.sampled_at + _CLOCK_STEP
+
+
 class ExternalRuns:
     def __init__(self, fleet):
         self.fleet = fleet
         self.session = None
         self.after = ""
         self.offsets = {}
+        self.known = {}  # {printer: (enrollment, mark when this collector first read that enrollment)}
 
     def tick(self):
         cfg = config.load()
@@ -94,6 +118,10 @@ class ExternalRuns:
         except (ModuleError, store.StoreError):
             self.reset()
             return
+        read = elapsed.seconds()        # after the read: every enrollment it returned was made before this mark
+        for pid, (enrollment, _changed) in enrollments.items():
+            if self.known.get(pid, (None,))[0] != enrollment:
+                self.known[pid] = (enrollment, read)
         if self.session is None:
             self.session = uuid4().hex
         blocked = None
@@ -114,16 +142,17 @@ class ExternalRuns:
                         if datastore_mode.refusal_from(exc) is not None:
                             raise
                         log.warning("print management usage reader unavailable")
-                # A clock set forward moves a report's time past an enrollment that came after the report.
-                first = getattr(sample, "reported_first", None)
-                before = first is not None and first < changed_at
+                before = _before(sample, changed_at, self.known[pid][1])
+                moved = _moved(sample, changed_at, self.known[pid][1])
+                if before and sample.connectivity in ("online", "stale") and hasattr(self.fleet, "ask"):
+                    self.fleet.ask(pid)
                 if not before:
                     with writer.task(_TASK) as tx:
                         production_runs.record(tx, pid, epoch, self.session, sample, references, enrollment,
                                                **({"station":stations[pid]} if pid in stations else {}))
                 evidence = getattr(sample, "managed_evidence", None)
                 if (evidence is not None and not before and sample.connectivity=="online" and sample.reported_at is not None
-                        and sample.reported_at>=changed_at
+                        and (moved or sample.reported_at>=changed_at)
                         and service.capability_enabled("manual_execution", cfg, during_drain=True)):
                     with writer.task("production_run_observe") as tx:
                         production_jobs.observe_attempt(tx,observation_id=evidence.observation_id,attempt_id=evidence.attempt_id,
@@ -131,8 +160,8 @@ class ExternalRuns:
                             artifact_digest=evidence.artifact_digest,plate_id=evidence.plate_id,operation_id=evidence.operation_id,
                             occurred_at=datetime.fromtimestamp(sample.reported_at,timezone.utc),proof=evidence.proof,
                             epoch=epoch,enrollment=enrollment)
-                if gateway is not None and not before and sample.sampled_at >= changed_at and (
-                        sample.reported_at is None or sample.reported_at >= changed_at):
+                if gateway is not None and not before and (moved or sample.sampled_at >= changed_at and (
+                        sample.reported_at is None or sample.reported_at >= changed_at)):
                     gateway.publish(pid, str(epoch), self.session, enrollment, sample)
                 if following:
                     self.offsets[pid] = following
@@ -159,3 +188,4 @@ class ExternalRuns:
         self.session = None
         self.after = ""
         self.offsets.clear()
+        self.known.clear()

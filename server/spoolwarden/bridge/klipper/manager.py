@@ -109,6 +109,7 @@ class _Conn:
         self.lock = threading.RLock()
         self._stop = threading.Event()
         self._again = threading.Event()        # set up again (Klipper restarted, a key was added ...)
+        self.ask = threading.Event()           # read the job state again: the collector cannot place the last one
         self.ready = threading.Event()         # the first set-up attempt finished (any outcome)
         self._subscribed_before = False        # the subscriber's own thread only
         self.thread = threading.Thread(target=self._run, daemon=True, name=f"klipper-{p.serial}")
@@ -231,6 +232,9 @@ class _Conn:
                 handled = 0
                 refused = None
                 while not self._again.wait(2) and not self._stop.is_set():
+                    if self.ask.is_set():
+                        self.ask.clear()
+                        self._read_job_state()
                     try:
                         requested = work_admission.request_time()
                     except datastore_mode.DatastoreRefused as exc:
@@ -252,6 +256,21 @@ class _Conn:
                 continue
             self._again.wait(delay)
             delay = min(delay * 2, self.fam.backoff[1])
+
+    def _read_job_state(self) -> None:
+        """Klipper sends print_stats.state only when it changes: read it over HTTP and take it as a report of this
+        subscription, unless the subscription changed during the read."""
+        with self.lock:
+            drops = self.sub.drops if self.sub is not None else None
+        try:
+            report = self.client.query({"print_stats": ["state"]})
+        except (MoonrakerError, OSError, ValueError):
+            return
+        state = (report.get("print_stats") or {}).get("state") if isinstance(report, dict) else None
+        with self.lock:
+            same = self.sub is not None and self.sub.connected and self.sub.drops == drops
+        if same and isinstance(state, str):
+            self._on_status({"print_stats": {"state": state}})
 
     def effective_state(self) -> str:
         """The state, with a websocket that has been down for `offline_after` seconds counting as offline (the
@@ -513,6 +532,12 @@ class KlipperFamily(LoadsMixin):
     def _conn(self, pid: str) -> _Conn | None:
         with self._lock:
             return self._conns.get(pid)
+
+    def ask_job_state(self, pid: str) -> None:
+        """Have the printer's worker read its job state again within its next round (about 2 s)."""
+        c = self._conn(pid)
+        if c is not None:
+            c.ask.set()
 
     def _need(self, pid: str) -> _Conn:
         c = self._conn(pid)

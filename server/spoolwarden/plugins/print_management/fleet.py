@@ -77,6 +77,7 @@ class Observation:
     reported_mark: float | None = None  # `reported_at` on the clock that no setting moves.
     targets_mark: float | None = None  # `targets_at` on the clock that no setting moves.
     reported_first: float | None = None  # Never later than the time the report came with, also after the Hub's clock was set forward.
+    reported_settled: bool = True     # Nothing set the Hub's date and time since the job report came, as far as the Hub can tell.
 
 
 def _enabled_provider(cfg, family):
@@ -165,6 +166,23 @@ class FleetObservations:
         self._latest = {}
         self._times = _ReportTimes()
         self._revision = 0
+        self._asked = {}        # {printer: mark of the last time its job state was asked for again}
+
+    def ask(self, pid: str) -> None:
+        """Ask the printer for its job state again, at most once per `_STALE_SECONDS`. A report the collector cannot
+        place after the enrollment is then followed by one it can, also from a printer that reports only changes."""
+        now = elapsed.seconds()
+        with self._lock:
+            if now - self._asked.get(pid, -math.inf) < _STALE_SECONDS:
+                return
+            self._asked[pid] = now
+        provider = self._printers.provider_for(self._printers.family_of(pid, missing=""))
+        ask = getattr(provider, "ask_job_state", None)
+        if callable(ask):
+            try:
+                ask(pid)
+            except Exception:  # noqa: BLE001 - provider errors can carry private upstream URLs
+                pass
 
     def observe(self, pid: str, *, generation: int, enrollment: int | None = None,
                 event_epoch=None, station=None) -> Observation:
@@ -196,6 +214,8 @@ class FleetObservations:
         with self._lock:
             sampled_at, now = time.time(), elapsed.seconds()
             reported, reported_mark = self._times.read((pid, "job"), raw.get("updated"), raw.get("updated_mark"), sampled_at, now)
+            # Only the system can tell: comparing the two clocks misses a setting that was undone before the read.
+            settled = reported_mark is None or elapsed.last_set() < reported_mark
             heard, heard_mark = ((reported, reported_mark) if "status_at" not in raw else
                                  self._times.read((pid, "status"), raw["status_at"], raw.get("status_mark"), sampled_at, now))
         if connectivity == "online" and reported is not None and now - reported_mark > _STALE_SECONDS:
@@ -232,7 +252,8 @@ class FleetObservations:
                                   temperatures=tuple(s["current"] if s else None for s in sensors),
                                   temperature_targets=targets, targets_at=targets_at,
                                   reported_mark=reported_mark, targets_mark=targets_mark,
-                                  reported_first=min(raw["updated"], reported) if reported is not None else None)
+                                  reported_first=min(raw["updated"], reported) if reported is not None else None,
+                                  reported_settled=settled)
         if registry.load().get(pid) != record:
             raise SupersededObservation("printer registration changed during observation")
         with self._lock:
