@@ -285,7 +285,8 @@ def test_the_hubs_own_advice_below_a_value_stays(text, out, place):
                                   "authorization:\u00a0passphrase: none HUSH HUSH", "passphrase: none \u00a0HUSH HUSH",
                                   "password:\n\n\n\n\\\npassword:\nHUSH", "--password\u2003=\u00a0http://bob:token,\"HUSH@host",
                                   "bearer = \u3000http://bob:token,\"HUSH@host",
-                                  "http://bob:HUSH=#HUSH HUSH?Studio-----END PRIVATE KEY-----[@x"])
+                                  "http://bob:HUSH=#HUSH HUSH?Studio-----END PRIVATE KEY-----[@x",
+                                  "--api-key\u2003=\u00a0bob:pw,\"HUSH@host", "--setup-code\u00a0postgres://bob:HUSH HUSH@host"])
 def test_a_wider_reading_never_shows_more(text):
     assert "HUSH" not in redact.secrets(text)
 
