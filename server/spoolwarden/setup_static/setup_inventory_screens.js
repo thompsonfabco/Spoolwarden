@@ -43,6 +43,7 @@ const WORDS = {
   inv_klipper_write: "Set it on the printer for me",
   inv_klipper_edits: "Allow spool edits from printer web pages",
   inv_klipper_started: "The change is running.",
+  inv_klipper_port_taken: "Another program is using port 7912 on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.",
   inv_fields_title: "Field definitions",
   inv_fields_key: "Key",
   inv_fields_name: "Name",
@@ -176,7 +177,7 @@ function oldDataScreen(state) {
 }
 
 function klipperScreen(data) {
-  const box = sbox(), list = h("div"), edits = h("div");
+  const box = sbox(), list = h("div"), edits = h("div"), taken = sbox();
   const chosen = [];
   const write = SW.check ? SW.check({ label: T("inv_klipper_write"), checked: false }) : null;
   const ask = (action) => (e) => startJob(box, "klipper_compat", { action, printers: chosen.map((c) => c.id).filter((_, i) => chosen[i].box._control.checked),
@@ -191,12 +192,13 @@ function klipperScreen(data) {
     });
     list.replaceChildren(...(rows.length ? rows : [line(T("inv_klipper_none"))]));
     const l = k.listener;
+    if (l && l.port_holder === "other") say(taken, T("inv_klipper_port_taken"), false);     // turning it on is refused until the port is free
     const sw = SW.check ? SW.check({ label: T("inv_klipper_edits"), checked: !!(l && l.printer_edits) }) : null;
     if (sw) sw._control.addEventListener("change", () => settingAct(box, "inventory/printer-edits", { on: sw._control.checked }));
     edits.replaceChildren(...(sw ? [sw] : []));
   };
   api("inventory/klipper").then(paint).catch((e) => say(box, hubText(e.message), false));
-  return block("klipper", T("inv_klipper_title"), line(T("inv_klipper_text")), list, write,
+  return block("klipper", T("inv_klipper_title"), line(T("inv_klipper_text")), taken, list, write,
     h("div", { class: "actions" }, SW.btn(T("inv_klipper_enable"), { cls: "btn--primary", action: "klipper-enable", run: ask("enable") }),
       SW.btn(T("inv_klipper_disable"), { cls: "btn--ghost", action: "klipper-disable", run: ask("disable") })), edits, box);
 }

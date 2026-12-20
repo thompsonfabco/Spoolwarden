@@ -12,6 +12,7 @@ import re
 import socket
 import subprocess
 import threading
+import time
 import urllib.request
 
 UNIT = "filament-kit-moonraker-inventory.service"
@@ -23,6 +24,20 @@ READY = "/_spoolwarden_ready"
 NAME = "Spoolwarden Moonraker compatibility"
 MAX_CLIENTS = 128
 MAX_POLICY_BYTES = 8192
+UNIT_USER = "spoolwarden-inventory"     # the user the unit runs as, so the owner of its listening socket
+PROC = Path("/proc")                    # where the kernel lists the sockets and the processes that hold them
+LISTEN = "0A"                           # the state of a listening socket in /proc/net/tcp
+PORT_LOOKS = 10                         # how often the root check looks again while what it sees is not settled
+PORT_LOOK_WAIT_S = 0.3                  # the pause between two of those looks, in seconds
+PORT_REASONS = ("foreign", "unseen", "unreadable", "stopped")    # why the port is not proven to be the unit's
+PORT_REASON_TEXT = {                    # the same as the owner reads it; {port} and {program} are filled in
+    "foreign": "Another program is using port {port}{program}. Stop it before switching the listener on.",
+    "unseen": ("Port {port} is in use, but the Hub cannot see which program holds it; it may run in another container. "
+               "Free the port before switching the listener on."),
+    "unreadable": ("The Hub could not check which program uses port {port}, because /proc or systemd did not answer. "
+                   "No printer was admitted. Check the Hub system log, then try again."),
+    "stopped": "The listener stopped right after it started. Check the Hub system log, then try again.",
+}
 MOONRAKER_CONF = "moonraker.conf"       # the file of Moonraker's config root that holds the compatibility section
 SECTION = "spoolman"                    # Moonraker's own name for the section that points at the inventory
 REASONS = ("no_address", "several_addresses", "not_private", "outside_lan")     # why for_printers skips a printer
@@ -211,13 +226,23 @@ def sync_clients(cfg: dict, api_clients) -> None:
             apply.execute([apply.Action("disable", UNIT), apply.Action("remove_file", str(POLICY)),
                            apply.Action("remove_file", DROPIN), apply.Action("daemon_reload")])
         return
-    if _port_holder() == "other":
-        raise TakeoverError(f"Another program is using port {PORT}. Stop it before switching the listener on.")
+    *ready, arm = start
+    _bring_up([*install, apply.Action("daemon_reload"), *ready], arm, retry="run: sudo spoolwarden modules apply")
+
+
+def _bring_up(start: list, arm, *, retry: str) -> None:
+    """Start the closed listener and admit its clients (root): `start` ends with the wait for its answer, `arm` is the
+    policy file that opens it. An answer proves nothing about who gave it, so the port has to be the unit's own before
+    the start and again before `arm`. Raises TakeoverError with nothing armed; `retry` ends the general sentence."""
+    from . import apply
+
+    require_port_owner()
     try:
-        apply.execute([*install, apply.Action("daemon_reload"), *start])
+        apply.execute(start)
+        require_port_owner(serving=True)
+        apply.execute([arm])
     except apply.ApplyError:
-        raise TakeoverError("The listener did not start. Check the Hub system log, then run: "
-                            "sudo spoolwarden modules apply") from None
+        raise TakeoverError(port_taken() or f"The listener did not start. Check the Hub system log, then {retry}") from None
 
 
 def read_printer_edits(path: Path = POLICY) -> bool:
@@ -271,6 +296,25 @@ def reporting_url(cfg: dict, backend_url: str | None) -> str | None:
 
 class TakeoverError(RuntimeError):
     """The listener cannot be switched on; the message is one sentence for the owner."""
+
+
+class PortOwnerError(TakeoverError):
+    """PORT is not proven to be the listener unit's own, so nobody is admitted."""
+
+    def __init__(self, look: PortLook):
+        super().__init__(look.text())
+        self.reason = look.reason       # one of PORT_REASONS
+
+
+@dataclass(frozen=True)
+class PortLook:
+    holder: str         # listener (every socket on PORT is held by the unit only), other or free
+    reason: str = ""    # why the holder is other: a PORT_REASONS entry
+    program: str = ""   # the program outside the unit, as "name, process 12"
+
+    def text(self) -> str:
+        """The reason as the owner reads it."""
+        return PORT_REASON_TEXT[self.reason].format(port=PORT, program=f" ({self.program})" if self.program else "")
 
 
 @dataclass(frozen=True)
@@ -381,14 +425,17 @@ def for_printers(cfg: dict, printers: Mapping) -> tuple[Policy | None, tuple[Ski
     return policy, tuple(skipped)
 
 
-def _main_pid() -> int:
-    """The listener unit's main process, 0 when it does not run."""
+def _unit_cgroup() -> str:
+    """The control group systemd runs the listener unit in, "" while it does not run. Raises OSError when systemd does
+    not answer. Asked rather than built from the unit's name: a user's own service manager can run a unit of that name."""
     try:
-        out = subprocess.run(["systemctl", "show", "--property=MainPID", "--value", UNIT], stdin=subprocess.DEVNULL,
-                             capture_output=True, text=True, timeout=10).stdout.strip()
-        return int(out or 0)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return 0
+        done = subprocess.run(["systemctl", "show", "--property=ControlGroup", "--value", UNIT], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=10)
+    except subprocess.SubprocessError as exc:
+        raise OSError(f"systemctl show: {exc}") from None
+    if done.returncode:
+        raise OSError(f"systemctl show: exit {done.returncode}")
+    return done.stdout.strip()
 
 
 def _unit_enabled() -> bool:
@@ -399,30 +446,121 @@ def _unit_enabled() -> bool:
         return False
 
 
-def _listening() -> tuple[bool, int | None]:
-    """(something listens on PORT, its process id or None when this user cannot see it); from /proc."""
-    inodes = set()
-    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+def _port_sockets() -> dict[str, int]:
+    """inode -> owner's user id of every socket that listens on PORT, IPv4 and IPv6. Raises OSError."""
+    found = {}
+    for name in ("tcp", "tcp6"):
         try:
-            rows = Path(table).read_text(encoding="ascii").splitlines()[1:]
-        except OSError:
-            continue
+            rows = (PROC / "net" / name).read_text(encoding="ascii").splitlines()[1:]
+        except FileNotFoundError:
+            if name == "tcp6":      # a kernel without IPv6 has no such table
+                continue
+            raise
         for row in rows:
             cols = row.split()
-            if len(cols) > 9 and cols[3] == "0A" and int(cols[1].rpartition(":")[2], 16) == PORT:
-                inodes.add(cols[9])
-    if not inodes:
-        return False, None
-    for proc in Path("/proc").iterdir():
+            if len(cols) > 9 and cols[3] == LISTEN and int(cols[1].rpartition(":")[2], 16) == PORT:
+                found[cols[9]] = int(cols[7])
+    return found
+
+
+def _socket_links(inodes) -> tuple[list[tuple[int, str, Path]], bool]:
+    """([(process id, inode, its descriptor)], whether a process could not be read) for the sockets `inodes`, each process
+    once per socket. Every thread is read, because a thread can have descriptors of its own. Something that ends
+    meanwhile is passed over."""
+    links, hidden = {}, False
+    for proc in PROC.iterdir():
         if not proc.name.isdigit():
             continue
         try:
-            for fd in (proc / "fd").iterdir():
-                if os.readlink(fd).removeprefix("socket:[").removesuffix("]") in inodes:
-                    return True, int(proc.name)
-        except OSError:
+            threads = list((proc / "task").iterdir())
+        except (FileNotFoundError, ProcessLookupError):
             continue
-    return True, None
+        except OSError:
+            hidden = True
+            continue
+        for thread in threads:
+            try:
+                for fd in (thread / "fd").iterdir():
+                    try:
+                        target = os.readlink(fd)
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+                    inode = target.removeprefix("socket:[").removesuffix("]")
+                    if inode in inodes and target != inode:
+                        links.setdefault((int(proc.name), inode), fd)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except OSError:
+                hidden = True
+    return [(pid, inode, fd) for (pid, inode), fd in links.items()], hidden
+
+
+def _process_cgroup(pid: int) -> str:
+    """The control group systemd sees the process in. Raises OSError."""
+    paths = {}
+    for row in (PROC / str(pid) / "cgroup").read_text(encoding="utf-8", errors="replace").splitlines():
+        _, controllers, path = row.split(":", 2)
+        paths[controllers] = path
+    return paths.get("name=systemd", paths.get("", ""))     # systemd's own tree on cgroup v1, else the one of v2
+
+
+def _outside_unit(links: list[tuple[int, str, Path]], unit: str) -> tuple[str, set[str]]:
+    """(the first program outside the control group `unit` that holds one of the sockets or "", the sockets seen held)."""
+    held = set()
+    for pid, inode, fd in links:
+        try:
+            group = _process_cgroup(pid)
+            name = (PROC / str(pid) / "comm").read_text(encoding="utf-8", errors="replace")
+            if os.readlink(fd) != f"socket:[{inode}]":
+                continue
+        except (FileNotFoundError, ProcessLookupError):
+            continue        # it ended after it was seen: its number may be another process by now
+        held.add(inode)
+        if not unit or not (group == unit or group.startswith(unit + "/")):
+            shown = "".join(c for c in name if c.isprintable()).strip() or "unnamed"     # the program chose this name
+            return f"{shown}, process {pid}", held
+    return "", held
+
+
+def _look() -> PortLook:
+    """Who holds PORT, proven from the kernel's tables (root): `listener` only when every listening socket on it was
+    seen and is held by processes of the unit's control group alone. What answers on the port is never asked."""
+    try:
+        sockets = _port_sockets()
+        if not sockets:
+            return PortLook("free")
+        links, hidden = _socket_links(sockets)
+        stranger, held = _outside_unit(links, _unit_cgroup())
+        if stranger:
+            return PortLook("other", "foreign", stranger)
+        if hidden:
+            return PortLook("other", "unreadable")
+        if held != set(sockets) or _port_sockets().keys() != sockets.keys():
+            return PortLook("other", "unseen")
+    except (OSError, ValueError):
+        return PortLook("other", "unreadable")
+    return PortLook("listener")
+
+
+def require_port_owner(*, serving: bool = False) -> None:
+    """Refuse unless PORT belongs to the listener unit alone (root). Before the start it may be free; with `serving` the
+    unit has to hold it. A process that ends during a look leaves it unsettled, so it looks again for a few seconds; a
+    program outside the unit is refused at once. Raises PortOwnerError."""
+    for left in reversed(range(PORT_LOOKS)):
+        look = _look()
+        if look.holder == "free" and serving:
+            look = PortLook("other", "stopped")
+        if look.holder != "other":
+            return
+        if look.reason == "foreign" or not left:
+            raise PortOwnerError(look)
+        time.sleep(PORT_LOOK_WAIT_S)
+
+
+def port_taken() -> str:
+    """The sentence for a program outside the unit that holds PORT now (root), "" when none is seen."""
+    look = _look()
+    return look.text() if look.reason == "foreign" else ""
 
 
 def _answers_as_listener() -> bool:
@@ -434,13 +572,27 @@ def _answers_as_listener() -> bool:
 
 
 def _port_holder() -> str:
-    """Who holds PORT: `listener` (this unit's main process), `other`, or `free`."""
-    listening, pid = _listening()
-    if not listening:
+    """Who holds PORT, for showing it: `listener`, `other` or `free`. Root proves it. Another user cannot see the unit's
+    process, so it goes by the socket's owner and the answer, which is why nothing is armed on this."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return _look().holder
+    try:
+        sockets = _port_sockets()
+    except (OSError, ValueError):
+        return "free"       # no such table, as on Windows
+    if not sockets:
         return "free"
-    if pid is not None:
-        return "listener" if pid == _main_pid() else "other"
-    return "listener" if _answers_as_listener() else "other"      # not visible to this user: ask who answers
+    return "listener" if set(sockets.values()) == {_unit_uid()} and _answers_as_listener() else "other"
+
+
+def _unit_uid() -> int | None:
+    """The user id of the unit's user, None when there is no such user."""
+    import pwd      # POSIX only
+
+    try:
+        return pwd.getpwnam(UNIT_USER).pw_uid
+    except KeyError:
+        return None
 
 
 def state(cfg: dict) -> ListenerState:
@@ -543,8 +695,7 @@ def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool)
 
     if cfg.get("inventory_backend") not in (None, "native"):
         raise TakeoverError("The listener serves the Spoolwarden inventory only.")
-    if _port_holder() == "other":
-        raise TakeoverError(f"Another program is using port {PORT}. Stop it before switching the listener on.")
+    require_port_owner()
     known = _klipper_printers(registry.load())
     chosen = {}
     for pid in printer_ids:
@@ -561,7 +712,7 @@ def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool)
 
 def _apply_policy(cfg: dict, policy: Policy) -> Policy:
     """Write `policy` into the settings and bring the listener up on it (root): the NFC readers that are still admitted are
-    kept, the old settings come back when the listener does not start. Returns the policy as written."""
+    kept, the old settings come back when the listener does not start or the port is not its own. Returns the policy as written."""
     from . import apply, config
 
     keep = [r for r in (cfg.get("native_moonraker") or {}).get("nfc_readers", []) if r in policy.clients]
@@ -570,12 +721,12 @@ def _apply_policy(cfg: dict, policy: Policy) -> Policy:
     before = config.load_raw()
     config.save({**before, "native_moonraker": policy.config()})
     try:
-        apply.execute([*policy.install_actions(printer_edits=printer_edits(cfg), api_clients=_api_clients()),
-                       apply.Action("daemon_reload"), apply.Action("enable", UNIT),
-                       apply.Action("wait_http", URL + READY), policy.policy_action(armed=True, printer_edits=printer_edits(cfg))])
-    except apply.ApplyError:
+        _bring_up([*policy.install_actions(printer_edits=printer_edits(cfg), api_clients=_api_clients()),
+                   apply.Action("daemon_reload"), apply.Action("enable", UNIT), apply.Action("wait_http", URL + READY)],
+                  policy.policy_action(armed=True, printer_edits=printer_edits(cfg)), retry="try again.")
+    except TakeoverError:
         config.save(before)
-        raise TakeoverError("The listener did not start. Check the Hub system log, then try again.") from None
+        raise
     return policy
 
 

@@ -656,6 +656,13 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
         yield Row(FAIL, closed["text"], closed["fix"], action=closed["action"], group="Hub", key="hub.inventory-unfinished")
     state = inv.listener(cfg)
     if state is not None and state["on"]:
+        from .moonraker_takeover import PORT as LISTENER_PORT
+        if state.get("port_holder") == "other":     # whatever answers there, the printers do not reach this Hub
+            yield Row(FAIL, catalogue_text("check_klipper_port_taken", "Another program is using the Klipper compatibility port {port}",
+                                           port=str(LISTENER_PORT)),
+                      catalogue_text("check_klipper_port_taken_fix", "to see which one: sudo ss -ltnp 'sport = :{port}'; stop it, then run: sudo {command} features apply",
+                                     port=str(LISTENER_PORT)),
+                      group="Printers", key="printers.klipper-port-taken")
         n = len(state["clients"]) + state.get("api_clients", 0)      # printers and listed API clients
         if "enterprise" in on:
             yield Row(FAIL, catalogue_text("check_klipper_port_open", "Klipper compatibility port open to {count} printers and clients", count=str(n)),
@@ -664,7 +671,7 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
         elif not state["armed"] and not closed:
             yield Row(FAIL, catalogue_text("check_klipper_port_unarmed", "Klipper compatibility port is on but not armed"),
                       f"sudo {address_texts.COMMAND} features apply", action="apply", group="Printers", key="printers.klipper-port")
-        else:
+        elif state.get("port_holder") != "other":
             yield Row(INFO, catalogue_text("check_klipper_port_on", "Klipper compatibility port open to {count} printers and clients", count=str(n)),
                       group="Printers", key="printers.klipper-port")
     pending = inv.printers_pending()

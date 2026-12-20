@@ -1620,13 +1620,16 @@ def finish(raw: dict, units: list[str], policy: takeover.Policy | None, step, *,
         raise MigrationError("The native inventory did not pass its health check; the change was reverted.") from exc
     try:
         if policy is not None:
+            takeover.require_port_owner()
             _systemctl("start", takeover.UNIT)
             _wait_takeover()
+            takeover.require_port_owner(serving=True)      # the answer alone does not say who gave it
             _systemctl("enable", takeover.UNIT)
             apply.execute([policy.policy_action(armed=True)])
-    except Exception:
+    except Exception as exc:
+        why = str(exc) if isinstance(exc, takeover.TakeoverError) else takeover.port_taken() if policy is not None else ""
         raise MigrationError("Native inventory was selected, but activation did not finish. "
-                             "Finish with: sudo spoolwarden modules apply") from None
+                             f"{why + ' ' if why else ''}Finish with: sudo spoolwarden modules apply") from None
     finally:
         if answered:
             _systemctl("start", *units)
