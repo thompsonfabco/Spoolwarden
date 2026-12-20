@@ -673,7 +673,7 @@ def test_self_check_hands_a_remote_server_to_the_delegate_check(tmp_path: Path, 
     """The check after connecting (§7.5) is the delegate's: its refusal ends the self-check, local mode never asks it."""
     remote = conninfo.parse_database_xml(
         '<enterprise-database version="1">'
-        '  <server mode="remote" host="pg1.corp.example" port="5432" dbname="sw" '
+        '  <server mode="remote" host="pg1.corp.example" hostaddr="192.0.2.10" port="5432" dbname="sw" '
         '          sslmode="verify-full" sslrootcert="/etc/ca.pem" auth="scram-sha-256"/>'
         "</enterprise-database>"
     )
