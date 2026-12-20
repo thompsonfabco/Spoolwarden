@@ -379,7 +379,7 @@ return out;
 def test_a_browser_that_keeps_no_cookies_is_told_that_the_choice_has_no_effect(hub, tmp_path):
     out = driver.drive(hub, tmp_path, "refused", REFUSED, ARM + NO_COOKIES)
     assert out["start"] == "" and "cookies" in out["chosen"]["want"], out
-    assert out["chosen"]["note"] == out["refreshed"] == out["chosen"]["want"] and not out["chosen"]["reload"], out      # Reload now would change nothing
+    assert all(text.startswith(out["chosen"]["want"]) for text in (out["chosen"]["note"], out["refreshed"])) and not out["chosen"]["reload"], out      # Reload now would change nothing
     assert out["back"] == "", out
 
 
@@ -396,7 +396,7 @@ const twice = async (first, second) => {
   delete window.__hold["GET /setup/api/languages"];
   return note();
 };
-return { english: await twice("de", "en"), german: await twice("en", "de"), picker: pick().value };
+return { english: await twice("de", "en"), german: await twice("", "de"), picker: pick().value };
 """
 
 

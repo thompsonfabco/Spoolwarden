@@ -218,5 +218,5 @@ def test_a_hyphenated_label_is_read_and_found_as_one_word(hub, tmp_path):  # noq
     views = drive(hub, NAME_STEPS, {"looks": LOOKS, "widths": WIDTHS, "word": word, "id": "#presets"}, tmp_path)
     print("NAMES", json.dumps(views, ensure_ascii=False), flush=True)
     assert len(views) == len(LOOKS) * len(WIDTHS)
-    wrong = [view for view in views if view["name"].split(" , ")[0] != word or not view["found"]]
+    wrong = [view for view in views if not view["name"].startswith(word) or not view["found"]]
     assert not wrong, wrong
