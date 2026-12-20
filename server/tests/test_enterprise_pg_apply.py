@@ -299,7 +299,12 @@ def test_inventory_dropins_follow_the_layout_the_credentials_and_the_switch(tmp_
     apply.execute([Action("enterprise_db", "on")], run=runner, resources=INSTALL, root=root)
     assert "Credential" not in (units[0] / "40-enterprise-db.conf").read_text(encoding="utf-8")
 
-    ex = SimpleNamespace(root=root, dry=False, write=lambda dest, data, mode: (root / dest.lstrip("/")).write_bytes(data))
+    def put(dest, data):
+        path = root / dest.lstrip("/")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    ex = SimpleNamespace(root=root, dry=False, write=lambda dest, data, mode: put(dest, data))
     assert apply_systemd_units._write_enterprise_db_dropins(ex, on=True, local=True, major=16)
     for unit in units:
         assert "SupplementaryGroups=spoolwarden-db\n" in (unit / "40-enterprise-db.conf").read_text(encoding="utf-8")

@@ -14,7 +14,7 @@ import pytest
 
 from .pg_fixture import (_product_cluster, authority, bind, isolated_pg_paths, load_rig, point_at, second_cluster,  # noqa: F401
                          tls_service_hub, unavailable_pg)
-from spoolwarden import datastore_mode as dm
+from spoolwarden import datastore_mode as dm, helper_client
 from spoolwarden.enterprise.store import conninfo, datastore_epoch, datastore_identity
 from spoolwarden.enterprise.store.restore import pg_dump_restore
 
@@ -314,6 +314,7 @@ def test_at02_4c_one_archive(tmp_path, monkeypatch):
     bins = rig._pg_bins()
     stage, owner = tmp_path / "archive", uuid4().hex
     rig._init_stage_marker(stage, owner)
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)    # a backup runs as root: no helper socket here
     try:
         with authority(tmp_path, monkeypatch):
             # 1. a source migrated by the product's runner, cloned while it is unbound, then bound at epoch E
