@@ -104,6 +104,7 @@ internal fun usageReason(code: String): Int? = when (code) {
     "plate_not_found" -> R.string.printer_usage_reason_plate_not_found
     "printer_unreachable" -> R.string.printer_usage_reason_printer_unreachable
     "cert_changed" -> R.string.printer_usage_reason_cert_changed
+    "print_repeated" -> R.string.printer_usage_reason_print_repeated
     "spool_changed" -> R.string.printer_usage_reason_spool_changed
     "spoolman_unreachable" -> R.string.printer_usage_reason_spoolman_unreachable
     "spoolman_failed" -> R.string.printer_usage_reason_spoolman_failed
@@ -124,6 +125,7 @@ internal fun usageNote(e: UsageEntry): Say? = when {
             when {
                 e.attempt == null -> R.string.printer_usage_note_waiting
                 e.why == "spool_moved" -> R.string.printer_usage_note_spool_moved
+                e.why == "print_repeated" -> R.string.printer_usage_note_print_repeated
                 else -> R.string.printer_usage_note_uncertain
             },
         )

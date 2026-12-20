@@ -10,6 +10,7 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.k
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | not_configured | Hub identifier (printer state, job state, error code or field name), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | not_found | Hub identifier (printer state, job state, error code or field name), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | plate_not_found | Hub identifier (printer state, job state, error code or field name), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | print_repeated | Hub identifier (printer state, job state, error code or field name), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | printer_unreachable | Hub identifier (printer state, job state, error code or field name), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | settlement_failed | Hub identifier (printer state, job state, error code or field name), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | settlement_interrupted | Hub identifier (printer state, job state, error code or field name), never shown

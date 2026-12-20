@@ -11,13 +11,14 @@ from contextlib import closing
 import pytest
 
 import test_print_settlement as stops
-from spoolwarden.bridge import settlement, status, usage
+from spoolwarden.bridge import last_print, settlement, status, usage
 from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.inventory_database import import_inventory
-from test_usage import JOB, NAME, SERIAL, TWO_COLOUR, build_3mf, calibrate, env, put, rig, sd  # noqa: F401 - fixtures
+from test_usage import IDLE, JOB, NAME, SERIAL, TWO_COLOUR, build_3mf, calibrate, env, put, rig, sd  # noqa: F401 - fixtures
 
 A, B = stops.A, stops.B  # the spools in the two slots of the child process's printer
 OTHER = 73  # a spool on the shelf
+API = "/api/v1/"  # where the inventory service answers
 WHERE = {A: "A2", B: "HT-A"}  # the same two spools in the slots that the pretend printer's print uses
 GRAMS = {"A2": 21.92, "HT-A": 9.6}  # what that print uses from each slot
 
@@ -59,7 +60,7 @@ class Inventory(InventoryClient):
     def _request(self, method, path, body=None):
         if path.endswith("/use"):
             self.sent.append((int(path.split("/")[1]), body["use_weight"]))
-        reply = self.service.request(method, "/api/v1/" + path, json=body)
+        reply = self.service.request(method, API + path, json=body)
         assert reply.status_code < 400, reply.text
         return reply.json()
 
@@ -71,7 +72,7 @@ class Inventory(InventoryClient):
             conn.commit()
 
     def used(self):
-        return {s["id"]: round(s["used_weight"], 2) for s in self.service.get("/api/v1/spool").json()}
+        return {s["id"]: round(s["used_weight"], 2) for s in self.service.get(API + "spool").json()}
 
 
 @pytest.fixture
@@ -253,3 +254,168 @@ def test_an_open_question_about_a_spool_holds_no_other_print_up(printer, sm, mon
     _again(r)
     assert sm.sent == [(B, 9.6), (A, 21.92), (B, 9.6)]
     assert sorted(str(e.get("error")) for e in usage.entries(SERIAL, 7)) == ["None"] * 3 + [usage.UNCERTAIN]
+
+
+# ---------------------------------------------------------------- a print that the printer reports again
+
+NO_ID = dict(JOB, task_id="0", subtask_id="0")  # a print from the LAN, the card or the touchscreen
+CLOUD = dict(JOB, task_id="771234", subtask_id="991")  # a cloud print has ids of its own
+ONCE = [(A, 21.92), (B, 9.6)]  # one print's deductions
+
+
+def _last(tmp_path):
+    return tmp_path / "state" / "printers" / SERIAL / "usage" / last_print.FILE
+
+
+def _connect(r, printer, how, report):
+    """The next report of the printer is `report`: after a lost connection, or after a restart of the Hub."""
+    if how == "restart":
+        r.close()
+        return printer(report)
+    arrived = threading.Event()
+    r.manager.add_listener(lambda serial, seen, first: arrived.set() if first else None)
+    r.client.dropped()
+    with r.printer.lock:
+        r.printer.report.clear()
+        r.printer.report.update(report)
+    r.client.connected(0)
+    assert arrived.wait(10)
+    return r
+
+
+def _end(r):
+    r.push({"gcode_state": "FINISH", "mc_percent": 100})
+    r.settled()
+
+
+def _found():
+    return sorted(str(e.get("error")) for e in usage.entries(SERIAL, 7))
+
+
+@pytest.mark.parametrize("how", ["reconnect", "restart"])
+def test_a_print_with_an_id_that_is_reported_again_is_settled_once(printer, sm, how):
+    r = printer()
+    r.print_job(job=CLOUD)
+    r = _connect(r, printer, how, CLOUD)
+    _end(r)
+    assert sm.sent == ONCE and _found() == ["None", "None", "print_repeated"]
+    assert usage.entries(SERIAL, 7, by="month")["months"][0]["prints"] == 1
+
+
+@pytest.mark.parametrize("how", ["reconnect", "restart"])
+@pytest.mark.parametrize("printed_again", [False, True])
+def test_a_print_without_an_id_that_is_reported_again_asks(printer, sm, how, printed_again):
+    r = printer()
+    r.print_job(job=NO_ID)
+    r = _connect(r, printer, how, NO_ID)
+    _end(r)
+    assert sm.sent == ONCE
+    asked = [e for e in usage.entries(SERIAL, 7) if e.get("error")]
+    assert [(e["error"], e["why"], e["attempt"]) for e in asked] == [(usage.UNCERTAIN, "print_repeated", 0)] * 2
+    for e in asked:
+        usage.settle_entry(e["id"], not printed_again, 0, sm)
+        with pytest.raises(usage.AlreadySettled):
+            usage.settle_entry(e["id"], not printed_again, 0, sm)
+    assert sorted(sm.sent) == sorted(ONCE * (2 if printed_again else 1))
+    assert _found() == ["None"] * 4 if printed_again else ["None", "None", "print_repeated", "print_repeated"]
+    r.close()
+    printer(IDLE)                                       # the answer is over after a restart too
+    month, = usage.entries(SERIAL, 7, by="month")["months"]
+    assert (month["prints"], month["grams"]) == ((2, 63.04) if printed_again else (1, 31.52))
+    assert not settlement._plans(SERIAL)
+
+
+def test_a_print_that_is_reported_again_on_a_live_connection_is_not_taken_off_again(printer, sm):
+    r = printer()
+    for job in (CLOUD, CLOUD):
+        r.print_job(job=job)
+    assert sm.sent == ONCE and _found() == ["None", "None", "print_repeated"]
+
+
+@pytest.mark.parametrize("job", [NO_ID, CLOUD], ids=["no id", "the same id"])
+@pytest.mark.parametrize("start", [["IDLE", "RUNNING"], ["PREPARE", "RUNNING"], ["SLICING", "PREPARE", "RUNNING"]], ids="-".join)
+def test_a_second_print_of_the_same_file_is_settled_when_its_start_was_seen(printer, sm, job, start):
+    r = printer()
+    r.print_job(job=job)
+    for state in start:
+        r.push(dict(job, gcode_state=state))
+    _end(r)
+    assert sm.sent == ONCE * 2 and _found() == ["None"] * 4
+
+
+@pytest.mark.parametrize("how", ["reconnect", "restart"])
+def test_a_second_print_whose_start_was_seen_is_settled_after_a_reconnect_or_restart_in_it(printer, sm, how):
+    r = printer()
+    r.print_job(job=NO_ID)
+    r.push({"gcode_state": "IDLE"})
+    r.push(NO_ID)
+    for _ in range(2):
+        r = _connect(r, printer, how, NO_ID)
+    _end(r)
+    assert sm.sent == ONCE * 2 and _found() == ["None"] * 4
+
+
+@pytest.mark.parametrize("other", [{"task_id": "771235"}, {"subtask_name": "another"}, {"plate_idx": 2}], ids=lambda o: next(iter(o)))
+def test_another_print_that_started_while_nobody_listened_is_settled(printer, sd, sm, other):  # noqa: F811
+    put(sd, "/cache/another_plate_1.gcode.3mf", build_3mf(TWO_COLOUR))
+    put(sd, "/cache/bracket_v3_plate_2.gcode.3mf", build_3mf({2: TWO_COLOUR[1]}))
+    r = printer()
+    r.print_job(job=CLOUD)
+    r = _connect(r, printer, "restart", {**CLOUD, **other})
+    _end(r)
+    assert sm.sent == ONCE * 2 and _found() == ["None"] * 4
+
+
+def test_a_note_of_the_last_print_that_could_not_be_written_is_written_later(printer, sm, monkeypatch):
+    real = last_print.operational_state.write
+
+    def full(path, data):
+        if path.name == last_print.FILE and data["settled"]:
+            raise OSError(28, "No space left on device")
+        real(path, data)
+    r = printer()
+    monkeypatch.setattr(last_print.operational_state, "write", full)
+    r.print_job(job=CLOUD)
+    monkeypatch.setattr(last_print.operational_state, "write", real)
+    r.push({"mc_percent": 100})
+    r = _connect(r, printer, "restart", CLOUD)
+    _end(r)
+    assert sm.sent == ONCE and _found() == ["None", "None", "print_repeated"]
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"settled":1,"job":"bracket_v3"}'])
+def test_a_damaged_note_of_the_last_print_asks_once_and_is_replaced(printer, sm, tmp_path, text):
+    r = printer()
+    r.print_job(job=CLOUD)
+    r.close()
+    _last(tmp_path).write_text(text)
+    (_last(tmp_path).parent / (last_print.FILE + ".x1_y.tmp")).write_text("{")      # what a stop in a write leaves
+    r = printer(CLOUD)
+    _end(r)
+    assert sm.sent == ONCE and _found() == ["None", "None", usage.UNCERTAIN, usage.UNCERTAIN]
+    assert json.loads(_last(tmp_path).read_text()) == {"job": "bracket_v3", "plate": "1", "task_id": "771234", "subtask_id": "991", "settled": True}
+    r.push({"gcode_state": "IDLE"})
+    r.print_job(job=CLOUD)
+    assert sm.sent == ONCE * 2
+    r.close()
+    printer(IDLE)
+    assert [p.name for p in _last(tmp_path).parent.glob("last-print*")] == [last_print.FILE]
+
+
+def test_a_stop_before_the_plan_is_stored_leaves_the_print_to_be_settled(printer, sm, monkeypatch):
+    """The note says `settled` only after the plan is on disk, so the printer's next report of it is settled."""
+    class Stop(BaseException):
+        pass
+
+    def stop(*args):
+        raise Stop
+    r = printer()
+    r.push(CLOUD)
+    with monkeypatch.context() as cut:
+        cut.setattr(settlement, "begin", stop)
+        with pytest.raises(Stop):
+            r.push({"gcode_state": "FINISH", "mc_percent": 100})
+    r.close()
+    r = printer(CLOUD)
+    _end(r)
+    assert sm.sent == ONCE and _found() == ["None", "None"]

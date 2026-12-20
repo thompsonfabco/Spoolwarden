@@ -1024,6 +1024,11 @@ and nothing is taken off any spool (`spool_changed`). If the Hub stopped before 
 (`settlement_interrupted`), or an error ended the calculation (`settlement_failed`), nothing is taken off: correct the
 spool's weight yourself.
 
+After a reconnect or a restart of the Hub a printer can report its last print once more. The Hub takes nothing off for it
+when the print has the same id (`print_repeated`). Prints from the LAN, a card or the touchscreen have no id: when the Hub
+did not see the printer start, it asks whether the same file was printed again. Choose **Taken off** if it was one print,
+and **Not taken off** if it was printed again.
+
 While the Hub cannot write its files, for example on a full disk, an ended print is marked as not saved
 (`settlement_unsaved`). The Hub keeps it in memory, tries again every minute, and takes the filament off when the print is
 saved. If the spool in a slot, or its weight, may have changed before the Hub knew what the print used, it asks you first:

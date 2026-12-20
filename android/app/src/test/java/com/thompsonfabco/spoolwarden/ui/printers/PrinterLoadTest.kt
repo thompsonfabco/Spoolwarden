@@ -219,6 +219,11 @@ class PrinterLoadTest {
             usageNote(open.copy(why = "spool_moved")),
         )
         assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_print_repeated),
+            usageNote(open.copy(why = "print_repeated")),
+        )
+        assertNotNull(usageReason("print_repeated"))
+        assertEquals(
             com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_uncertain),
             usageNote(open.copy(why = "something_new")),
         )

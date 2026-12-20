@@ -71,7 +71,7 @@ SCRATCH_PREFIX = ".import-read-"  # the name start of the folder the file check 
 SCRATCH_FILES = (PENDING_FILE + ".tmp", PENDING_FILE + ".part", REQUEST_NAME + ".tmp")  # temp files of the pin and request
 SCRATCH_MIN_AGE = 300  # seconds before a leftover is swept (longer than the helper's 120 s limit, so a live check is safe)
 FAILED_CODES = ("spoolman_unreachable", "spoolman_error", "settlement_interrupted", "settlement_failed",
-                "deduction_uncertain", "spool_changed")  # usage entry errors without a confirmed write
+                "deduction_uncertain", "spool_changed", "print_repeated")  # usage entry errors without a confirmed write
 SPOOLMAN_DATA = Path("/var/lib/spoolman")  # the old Spoolman data kept after a migration (D16)
 OLD_DATA_FOLDER = "old-data"  # folder in the backups folder holding the final archive of D16
 HEX64 = frozenset("0123456789abcdef")  # characters of a SHA-256 fingerprint

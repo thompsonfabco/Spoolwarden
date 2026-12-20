@@ -7,9 +7,12 @@ job is remembered (`subtask_name`, plate, `mapping`); when it turns FINISH or FA
 once. A job start drops the previous job's `mapping` / `plate_idx` from the merged report (`status.merge_report`),
 so a job settles with its own mapping or none (`no_mapping`, nothing written). A FINISH/FAILED already shown by the first report after a (re)connect is never settled (it ended while
 nobody watched, and may have been settled before a restart); a server restarted mid-print picks the job up from
-that first RUNNING report and settles it when it ends. Exactly-once rests on that transition alone (the
-watched state goes ACTIVE -> FINISH/FAILED once per job), not on `task_id`: LAN, SD-card and touchscreen
-prints, and our calibration job, all report "0", and a reprint may reuse an id. Our own calibration job
+that first RUNNING report and settles it when it ends. Exactly-once rests on that transition (the
+watched state goes ACTIVE -> FINISH/FAILED once per job) and on the start before it (`last_print`): a printer can
+report its last print once more after a reconnect or a restart of the Hub. `task_id` alone does not decide: LAN, SD-card
+and touchscreen prints, and our calibration job, all report "0", and a reprint may reuse an id. A print without a start
+that was seen, of the same file as the last settled one, is not settled again when the id is the same (`print_repeated`,
+one entry, nothing written); without an id the owner is asked. Our own calibration job
 (`fk-calib-*`) is never settled and logs nothing.
 
 Settling (on a worker thread): the job's 3MF is fetched from the printer's SD card over FTPS by name,
@@ -75,10 +78,12 @@ serve):
             "settlement_failed" (an error in the Hub ended that: one entry, nothing written) |
             "settlement_unsaved" (the Hub cannot save the print: it is in memory, nothing is written until it is saved) |
             "deduction_uncertain" (nobody can say whether the spool was changed: it waits for the owner) |
+            "print_repeated" (the printer reported a print again that has its entries already: nothing written for it) |
             "spool_changed" (the owner said it was not taken off, and that spool is gone or replaced: nothing written)
   attempt   only with "deduction_uncertain", when the owner can answer (`settle_entry`): the number the answer names
   why       only with `attempt`, when nothing was sent yet: "spool_moved" (the Hub could not settle the print at its end,
-            and the spool in that slot may not be the one it used)
+            and the spool in that slot may not be the one it used) | "print_repeated" (the printer reported the same file
+            as before, and nobody can say whether it was printed again)
 An entry was written to Spoolman iff observe is false, spool_id is set, grams > 0 and there is no error; only
 those can be undone.
 
@@ -117,7 +122,7 @@ from .. import config, datastore_mode, demo, event_sink, newnames
 from ..pairing import _write_atomic, give_to_state_owner, make_state_dir, open_lock
 from ..profiles import statexml
 from ..inventory_client import InventoryError
-from . import ams, ftps, hardware, layout, mapping, registry, settlement, status, tlspin
+from . import ams, ftps, hardware, last_print, layout, mapping, registry, settlement, status, tlspin
 
 try:
     import fcntl
@@ -1134,10 +1139,11 @@ def _entry_month(e: dict) -> str | None:
 
 def by_print(items: list[dict]) -> list[tuple[str, list[dict]]]:
     """The prints of `items` as (month, entries): entries with one `print_id` are one print, an entry without one is a
-    print of its own. Undone entries are left out; a print belongs to the month of its earliest entry that is left."""
+    print of its own. Undone entries are left out, and so is one that says its print has its entries already; a print
+    belongs to the month of its earliest entry that is left."""
     prints: dict = {}
     for n, e in enumerate(items):
-        if not e.get('undone') and _entry_month(e):
+        if not e.get('undone') and e.get('error') != settlement.REPEATED and _entry_month(e):
             prints.setdefault(e.get('print_id') or n, []).append(e)
     return [(min(_entry_month(e) for e in rows), rows) for rows in prints.values()]
 
@@ -1536,9 +1542,10 @@ def _save_map(serial: str, smap: ams.SlotMap, stamp) -> None:
 
 
 class _Watch:
-    def __init__(self):
+    def __init__(self, serial: str):
         self.prev: str | None = None
         self.job: dict | None = None
+        self.last = last_print.LastPrint(serial)
 
 
 _tracker: Tracker | None = None        # the running tracker of this process: it tries again what an answer left
@@ -1616,7 +1623,10 @@ class Tracker:
         with self._lock:
             if demo.is_on():            # the demo records its prints itself (checked under the lock: reports keep their order)
                 return
-            w = self._watch.setdefault(serial, _Watch())
+            w = self._watch.get(serial)
+            if w is None:
+                w = self._watch[serial] = _Watch(serial)
+            w.last.refresh()
             prev, w.prev = w.prev, gs
             if gs in ACTIVE:
                 sub = str(report.get('subtask_name') or '')
@@ -1625,6 +1635,8 @@ class Tracker:
                     slots = start_slots(serial, report)
                 w.job = {'subtask': sub, 'plate': _plate_of(report), 'mapping': report.get('mapping'),
                          'slots': slots}
+                w.job['print'] = last_print.identity(report, w.job)
+                w.last.running(w.job['print'], first, prev, gs)
                 return
             job, w.job = w.job, None
             if first or gs not in TERMINAL or prev not in ACTIVE or job is None:
@@ -1640,12 +1652,14 @@ class Tracker:
                     outcome = 'failed'
                 else:
                     outcome = 'unknown'
-            settled_job = {**job, 'outcome': outcome}
-            log.info("usage: printer %s: %s %s at %s %%", serial, job['subtask'], gs, pct)
+            settled_job = {**job, 'outcome': outcome, 'again': w.last.ended(job['print'])}
+            log.info("usage: printer %s: %s %s at %s %%%s", serial, job['subtask'], gs, pct,
+                     f" (reported before: {settled_job['again']})" if settled_job['again'] else '')
             try:                        # on disk before it waits in the queue: a stop now must not lose the print
                 settled_job['settlement'] = settlement.begin(serial, settled_job, pct)
             except Exception:
                 log.exception("usage: printer %s: %s cannot be kept for settling", serial, job['subtask'])
+            w.last.settled(job['print'])    # after the plan: a stop between the two loses no print
             if not self._submit(self._settle, serial, settled_job, pct) and settled_job.get('settlement'):
                 settlement.finished(settled_job['settlement'])
 
@@ -1772,7 +1786,8 @@ def _apply_settlement_plan(
         price = usage_cost.snapshot(spool) if not entry.get('error') else {}
         settlement.make_row(kept, {**entry, **observation(spool), **price},
                             send=bool(spool) and not observe and not entry.get('error'),
-                            used_before=(spool or {}).get('used_weight'), material=fil.get('material'), why=why)
+                            used_before=(spool or {}).get('used_weight'), material=fil.get('material'),
+                            why=settlement.REPEATED if (job or {}).get('again') else why)
     return settlement.run_plan(serial, kept, sm)
 
 
@@ -1880,6 +1895,8 @@ def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dic
                                    'material': None, 'vendor': None, 'name': None, 'color_hex': None,
                                    'printer_name': pname, 'outcome': outcome, 'error': error})
         return settlement.run_plan(serial, kept, sm)[0]
+    if job.get('again') == last_print.SAME:
+        return fail(settlement.REPEATED)
     if p is None or not name:
         return fail('file_not_found')
     if not isinstance(job.get('mapping'), list) or not job['mapping']:

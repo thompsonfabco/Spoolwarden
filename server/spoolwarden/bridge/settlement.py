@@ -54,7 +54,8 @@ PRICE_FIELDS = ('price_amount', 'price_weight_g', 'price_currency', 'price_sourc
 SAME_GRAMS = 0.005  # two weights this close are the same one (the smallest deduction is 0.01 g)
 CANNOT_STORE = (OSError, datastore_mode.DatastoreRefused)  # a full disk, a folder without the right, a refusing mode
 SPOOL_MOVED = 'spool_moved'  # why the owner is asked: the spool in the slot may not be the one the print used
-REASONS = (SPOOL_MOVED,)  # what `why` of a row can be
+REPEATED = 'print_repeated'  # why the owner is asked, and the error of an entry that counts for no print: it was reported before
+REASONS = (SPOOL_MOVED, REPEATED)  # what `why` of a row can be
 KEPT_ROWS = 1000  # entries kept in memory at most while their plans cannot be stored
 
 
@@ -627,7 +628,8 @@ def unfinished() -> bool:
 def resolve(entry_id: str, taken_off: bool, attempt: int, sm) -> dict:
     """Settle one uncertain row by the owner's word and return it. "Taken off" sends nothing. "Not taken off" sends the
     row once more under its own id, to the same spool only; when that spool is gone or replaced, nothing is sent and the
-    row ends as `spool_changed`. `attempt` is the one the owner saw: a second click or a
+    row ends as `spool_changed`. For a print that may be the last one reported again, "Taken off" says that it was: the row
+    ends as `print_repeated` and counts nowhere. `attempt` is the one the owner saw: a second click or a
     second page names one that is over and is refused."""
     from .. import inventory
 
@@ -644,7 +646,11 @@ def resolve(entry_id: str, taken_off: bool, attempt: int, sm) -> dict:
             raise usage.AlreadySettled(f"usage entry {entry_id} changed meanwhile; look at it again")
         deducted = False
         if taken_off:
-            row['state'] = CONFIRMED
+            if _asked_for(row) == REPEATED:
+                row['state'] = NOTED        # its grams came off with the print's first entry and count only there
+                row['entry'] = {**{k: v for k, v in row['entry'].items() if k not in PRICE_FIELDS}, 'grams': None, 'error': REPEATED}
+            else:
+                row['state'] = CONFIRMED
             _save(serial, plan)
         elif not _rebase(plan, row, sm):
             _refuse(row, usage.SpoolChanged.code)

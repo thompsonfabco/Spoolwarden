@@ -39,6 +39,8 @@ def _references(family, pid, offset, material=None, limit=128):
         key = row.get("id")
         if row.get("error") in ("deduction_uncertain", "settlement_unsaved"):  # not final: its id is taken in once, with its outcome
             continue
+        if row.get("error") == "print_repeated":  # no print of its own
+            continue
         if not isinstance(key, str) or not 1 <= len(key) <= 160:
             continue
         at = row.get("ended")

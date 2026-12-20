@@ -1336,6 +1336,7 @@ MODULE_REASON: dict[str, str] = {      # why each package module is safe from ro
     'bridge/klipper/manual.py': K,
     'bridge/klipper/moonraker.py': NET,
     'bridge/klipper/usage.py': K,
+    'bridge/last_print.py': K,
     'bridge/manual.py': K,
     'bridge/mapping.py': K,
     'bridge/registry.py': K,
