@@ -1396,6 +1396,7 @@ MODULE_REASON: dict[str, str] = {      # why each package module is safe from ro
     'station/panel.py': ST,
     'station/panel_setup.py': ST,
     'station/scale.py': ST,
+    'station/waiting.py': ST,
     'station/server_api.py': ST,
     'station/settings.py': ST,
     'station/state.py': ST,

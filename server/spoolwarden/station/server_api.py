@@ -406,7 +406,7 @@ class ServerApi:
         return self._call("GET", "/api/station/hello" + ("?" + urllib.parse.urlencode(values) if values else ""))
 
     def tag_lookup(self, uid: str) -> tuple[int, dict]:
-        return self._call("GET", "/api/station/tag/" + urllib.parse.quote(uid, safe=""))
+        return self._call("GET", "/api/station/tag/" + urllib.parse.quote(uid, safe="") + "?save_replay_v1=1")
 
     def recognize(self, image: bytes | list[bytes] | tuple[bytes, ...], uid: str | None = None) -> tuple[int, dict]:
         images = [bytes(image)] if isinstance(image, (bytes, bytearray)) else [bytes(x) for x in image]
@@ -424,7 +424,9 @@ class ServerApi:
         return self._call("POST", "/api/station/recognize", body, f"multipart/form-data; boundary={b}")
 
     def save(self, body: dict) -> tuple[int, dict]:
-        return self._call("POST", "/api/station/save", json.dumps(body).encode(), "application/json")
+        """A save with an id goes whole inside `save_replay_v1`, where an older Hub finds nothing to add."""
+        sent = {"save_replay_v1": body} if body.get("save_id") else body
+        return self._call("POST", "/api/station/save", json.dumps(sent).encode(), "application/json")
 
     def return_spool(self, uid: str, spool_id) -> tuple[int, dict]:
         """A checked-out spool goes back to its home without a weighing (409 `not_checked_out` if it is not)."""

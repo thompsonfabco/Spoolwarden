@@ -21,7 +21,7 @@ import threading
 import time
 import unicodedata
 
-from . import beep, camera, scale, server_api, speech
+from . import beep, camera, scale, server_api, speech, waiting
 from . import state as st
 
 log = logging.getLogger("intake-station")
@@ -114,7 +114,7 @@ def on_tag(nfc_id):
         flow["seq"] += 1
         seq = flow["seq"]
         st.state.update(tag=nfc_id, tag_at=time.time(), held=None, held_at=None, photo=None, photo_at=None, photos=[])
-        flow.update(spool=None, filament=None, display=[], returning=False)
+        flow.update(spool=None, filament=None, display=[], returning=False, keyed=False, waiting=None)
     log.info("tag %s", nfc_id)
     beep.beep("scan")
     go("lookup")
@@ -123,8 +123,18 @@ def on_tag(nfc_id):
 
 def lookup(seq, nfc_id):
     """Is the tag on a spool already? Known: straight to weighing. New: show the spool to the camera."""
-    status, r = api().tag_lookup(nfc_id)
+    client = api()
+    status, r = client.tag_lookup(nfc_id)
     d = r.get("display") or []
+    left = waiting.load(client, nfc_id)  # a save of this tag that never got its answer
+    if left and status == 200:
+        if not r.get("known"):
+            offer_again(seq, left)
+            return
+        waiting.drop(client, left)      # the tag has its spool, so that save is over
+    with st.lock:
+        if seq == flow["seq"]:
+            flow["keyed"] = r.get("save_replay_v1") is True
     if status == 200 and r.get("known"):
         sp = r.get("spool") or {}
         back = sp.get("checked_out") is True  # an older Hub sends no `checked_out`: the plain flow
@@ -141,6 +151,17 @@ def lookup(seq, nfc_id):
             speech.say("New tag. Show the spool to the camera and press yellow to take a photo, or hold yellow to recognise.")
     elif go("phone", seq, display=d):
         speech.say("The server can't help. Use the phone.")
+
+
+def offer_again(seq, left):
+    """The last save of this tag has no answer: the next long press sends the very same one again."""
+    with st.lock:
+        if seq != flow["seq"]:
+            return
+        st.state["held"] = left["gross_g"]
+        flow.update(filament=left["filament"], waiting=left, keyed=True)
+    if go("ready", seq, message="Retry last save"):
+        speech.say("The last save of this tag has no answer yet. Hold yellow to send it again.")
 
 
 _capturing = threading.Lock()
@@ -245,7 +266,29 @@ def save(seq):
         back = bool(flow.get("returning"))
         if back:  # weigh it, then send it back
             body["return"] = True
-    status, r = api().save(body)
+        left, keyed = flow.get("waiting"), flow.get("keyed") and not sp.get("id")
+    client = api()
+    if left or keyed:
+        try:
+            body = left or waiting.keep(client, body)
+        except OSError as e:
+            log.warning("a save cannot be stored, so it is not sent: %s", e)
+            if go("ready", seq, message="Station disk full?"):
+                beep.beep("nothing")
+                speech.say("The station cannot store the save. Nothing was sent.")
+            return
+        with st.lock:
+            if seq == flow["seq"]:
+                flow["waiting"] = body
+    status, r = client.save(body)
+    if body.get("save_id"):
+        if waiting.is_over(status, r):
+            waiting.drop(client, body)
+            with st.lock:
+                if seq == flow["seq"]:
+                    flow["waiting"] = None
+        elif status in (400, 404) and "save_state" not in r:  # a Hub that does not know save ids: never without one
+            r = {**r, "display": ["Update the Hub", "this save waits"]}
     d = r.get("display") or []
     if status == 200 and back:
         if go("done", seq, display=d or returned_display(sp, r)):
@@ -316,7 +359,12 @@ def on_yellow(long_press):
         ask_to_pair()
         return
     with st.lock:
-        back = bool(flow.get("returning"))
+        back, left = bool(flow.get("returning")), flow.get("waiting")
+    if left and not long_press and step == "ready":  # what was sent once is not weighed again
+        go(step, seq, message="Retry last save")
+        beep.beep("nothing")
+        speech.say("Hold yellow to send the last save again.")
+        return
     if long_press and step == "ready":
         if go("saving", seq):  # only for the attempt the press was on
             spawn(save, seq)
@@ -359,7 +407,7 @@ def reset():
     """Forget the scan, weight, picture and flow (callers hold the lock)."""
     flow["seq"] += 1
     st.state.update(tag=None, tag_at=None, held=None, held_at=None, photo=None, photo_at=None, photos=[])
-    flow.update(spool=None, filament=None, display=[], returning=False)
+    flow.update(spool=None, filament=None, display=[], returning=False, keyed=False, waiting=None)
 
 
 def delete_last_photo() -> bool:
@@ -394,7 +442,8 @@ def on_red(long_press: bool = False):
         if long_press and flow["step"] in ("weigh", "ready") and flow.get("filament") and not flow.get("spool"):
             flow["seq"] += 1
             st.state.update(held=None, held_at=None, photo=None, photo_at=None, photos=[])
-            flow.update(filament=None, display=[])
+            left = flow.get("waiting")
+            flow.update(filament=None, display=[], waiting=None)
             st.state["blink_until"] = time.time() + 0.7
             reject = True
         else:
@@ -403,6 +452,8 @@ def on_red(long_press: bool = False):
             reset()
             st.state["blink_until"] = time.time() + 0.7 if busy else 0
     if reject:
+        if left:  # the next save is another one; if this one did arrive, its spool has the tag and the Hub refuses a second
+            waiting.drop(api(), left)
         log.info("red long: reject AI match")
         go("camera", message="Match rejected, retry")
         beep.beep("discard")
