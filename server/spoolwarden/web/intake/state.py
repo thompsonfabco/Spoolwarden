@@ -432,11 +432,16 @@ class IntakeStateMixin:
     def _load_policy(self, request: Request) -> dict:
         """The policy in force for a signed-in request, read with this process's own database role."""
         from ...enterprise import policy
+        from ...enterprise.store.errors import StoreUnavailable
 
-        if self._store_process != "web":
-            return policy.load_policy()
-        with self._session_tx(request) as tx:
-            return policy.load_policy(tx=tx, apply_break_glass=False)     # the web unit does not read that switch
+        try:
+            if self._store_process != "web":
+                return policy.load_policy()
+            with self._session_tx(request) as tx:
+                return policy.load_policy(tx=tx, apply_break_glass=False)     # the web unit does not read that switch
+        except policy.PolicyError as exc:       # a damaged document is refused like one that is missing
+            log.error("the stored Enterprise policy cannot be read: %s", exc)
+            raise StoreUnavailable("policy document unreadable", reason="policy_unreadable") from exc
 
     @classmethod
     def _rbac_denied(cls, user: dict, method: str, path: str, session_tx=contextlib.nullcontext) -> bool:

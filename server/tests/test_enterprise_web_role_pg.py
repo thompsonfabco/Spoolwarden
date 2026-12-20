@@ -99,6 +99,14 @@ def _installation(cluster, dbname, tmp_path, monkeypatch):
             policy.save_policy(pol, tx=tx)
         _as_helper(cluster, dbname, save)
 
+    def damage_policy(document):
+        """Puts `document` in the place of the stored text, as a fault would: the product only ever appends a checked one."""
+        import psycopg
+
+        with psycopg.connect(cluster.conninfo(dbname=dbname, user="postgres")) as conn:
+            conn.execute("SET session_replication_role = replica")      # the table's own guard refuses every update
+            assert conn.execute("UPDATE policy.document SET document = %s", (document,)).rowcount
+
     def add_role(role_id, sections=None, functions=None):
         _as_helper(cluster, dbname, lambda tx: rbac.create_role(role_id, role_id, sections, functions, tx=tx))
 
@@ -120,7 +128,7 @@ def _installation(cluster, dbname, tmp_path, monkeypatch):
         _as_helper(cluster, dbname, lambda tx: tx.cur.execute("DELETE FROM auth.session"))
 
     set_policy()
-    return SimpleNamespace(cfg=cfg, set_policy=set_policy, add_role=add_role, sign_in=sign_in, end_sessions=end_sessions,
+    return SimpleNamespace(cfg=cfg, set_policy=set_policy, damage_policy=damage_policy, add_role=add_role, sign_in=sign_in, end_sessions=end_sessions,
                            hub=_Hub())
 
 
@@ -275,6 +283,21 @@ def test_an_unreadable_policy_stays_closed(web, monkeypatch):
             reply = _ask(unit, method, path, token)
             assert (reply.status_code, reply.json()["error"]) == (503, "ent_db_unavailable")
     assert web.hub.writes == []
+
+
+@pytest.mark.parametrize("document", ["<enterprise-policy><toggles>", "<settings/>"], ids=["cut off", "another document"])
+def test_a_damaged_policy_stays_closed_and_says_so(web, caplog, document):
+    admin, operator = web.sign_in("administrator"), web.sign_in("operator")
+    web.damage_policy(document)
+    with _unit(web) as unit:
+        page = _ask(unit, "GET", "/intake", admin)
+        assert page.status_code == 503 and "text/html" in page.headers["content-type"]
+        for token, method, path in ((admin, "GET", READ), (admin, "POST", WRITE), (operator, "POST", WRITE)):
+            reply = _ask(unit, method, path, token)
+            assert (reply.status_code, reply.json()["error"]) == (503, "ent_db_unavailable")
+        assert _ask(unit, "GET", READ, operator).status_code == 200     # needs nothing from the document
+    assert web.hub.writes == []
+    assert "the stored Enterprise policy cannot be read" in caplog.text
 
 
 def test_an_audit_right_that_cannot_be_read_hides_the_security_events(web, monkeypatch):
