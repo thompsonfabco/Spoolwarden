@@ -6,6 +6,7 @@ import { renderTasksView, renderWorkOrdersView, renderAutomationPanel } from "./
 import { renderAnalyticsView, renderMaintenanceView } from "./setup_production_analytics.js";
 
 const SW = globalThis.SW; // The Hub's active theme, language and accessible status components.
+const STATUS_POLL_MS = 10000; // How often a mounted production page reads the drain status again.
 const PAGE = 25; // Requests bound both the printer list and each printer's observed-run timeline.
 const STATES = ["online", "offline", "stale", "unsupported", "unknown"]; // Filter values accepted by the fleet API.
 
@@ -80,9 +81,17 @@ function renderDrainBanner(st) {
     admitted: st.admitted_commands ?? st.admitted_count ?? 0,
     uncertain: st.uncertain_commands ?? st.uncertain_count ?? 0,
   });
+  // A hold outranks closure, and closure is claimed only when the status says admission is closed.
+  const key = st.recovery_hold ? "prod_drain_hold" : st.admission_open === false ? "prod_drain_closed" : "prod_drain_open";
   return h("div", { class: "banner banner--warn", role: "status" },
     SW.icon("warning", "icon--s"),
-    h("p", { class: "banner__text" }, SW.t("prod_drain_banner"), " ", counts));
+    h("p", { class: "banner__text" }, SW.t(key), " ", counts));
+}
+
+function renderStatusUnavailable() {
+  return h("div", { class: "banner banner--warn", role: "status" },
+    SW.icon("warning", "icon--s"),
+    h("p", { class: "banner__text" }, SW.t("prod_status_unavailable")));
 }
 
 function stamp(value) {
@@ -133,7 +142,9 @@ export function productionTab() {
   const drainSlot = h("div", { class: "stack" });
   const autoSlot = h("div", { class: "stack" });
   function paintSubnav(st) {
+    const at = navSlot.contains(document.activeElement) ? document.activeElement.closest("a")?.getAttribute("href") : null;
     navSlot.replaceChildren(subnav(view, st));
+    if (at) [...navSlot.querySelectorAll("a")].find(a => a.getAttribute("href") === at)?.focus({ preventScroll: true }); // a redraw keeps focus
   }
   function paintDrain(st) {
     const banner = renderDrainBanner(st);
@@ -143,15 +154,53 @@ export function productionTab() {
   const cachedStatus = S?.print_management?.status || S?.production?.status;
   paintSubnav(cachedStatus);
   if (cachedStatus) paintDrain(cachedStatus);
-  if (productionVisible()) {
+  let lastStatus = null; // JSON of the last status read, so an unchanged poll repaints nothing
+  let pollTimer = null; // The one pending timer for the next status read
+  let reading = false; // True while a status read is in flight, so reads never overlap
+  const waits = () => document.hidden; // No reading while the tab is hidden; the status read needs the sign-in, not the unlock
+  const schedule = () => { clearTimeout(pollTimer); pollTimer = setTimeout(tick, STATUS_POLL_MS); };
+  function tick() {
+    if (!drainSlot.isConnected) return;
+    if (waits()) schedule();
+    else readStatus();
+  }
+  // One reading as soon as the tab is visible again; the listener ends with the page.
+  function onVisible() {
+    if (!drainSlot.isConnected) { document.removeEventListener("visibilitychange", onVisible); return; }
+    if (!waits()) { clearTimeout(pollTimer); readStatus(); }
+  }
+  function forget() { // An unreadable status must not leave an old answer to be drawn by the next page
+    if (S?.production) S.production = { ...S.production, status: null };
+    if (S?.print_management) S.print_management = { ...S.print_management, status: null };
+  }
+  // Reads the status again while this panel is mounted; a failed read says so instead of dropping the guidance.
+  function readStatus() {
+    if (reading) return;
+    reading = true;
     later(api("production/status").then(st => {
       if (!drainSlot.isConnected) return;
-      if (st && S) S.production = { ...(S.production || {}), status: st };
-      paintSubnav(st);
-      paintDrain(st);
-      if (autoSlot.isConnected) renderAutomationPanel(autoSlot);
-      root.dispatchEvent(new CustomEvent("prod-status-updated", { detail: st }));
-    }).catch(() => {}));
+      const seen = JSON.stringify(st);
+      if (seen !== lastStatus) {
+        lastStatus = seen;
+        if (st && S) S.production = { ...(S.production || {}), status: st };
+        paintSubnav(st);
+        paintDrain(st);
+        if (autoSlot.isConnected) renderAutomationPanel(autoSlot);
+        root.dispatchEvent(new CustomEvent("prod-status-updated", { detail: st }));
+      }
+    }).catch(() => {
+      forget();
+      if (!drainSlot.isConnected) return;
+      lastStatus = null;
+      drainSlot.replaceChildren(renderStatusUnavailable());
+    }).finally(() => {
+      reading = false;
+      if (drainSlot.isConnected) schedule();
+    }));
+  }
+  if (productionVisible()) {
+    document.addEventListener("visibilitychange", onVisible);
+    readStatus();
   }
   if (view === "fleet" && !fleetVisible()) {
     root.append(navSlot, drainSlot, h("p", { role: "status" }, SW.t("prod_denied")));

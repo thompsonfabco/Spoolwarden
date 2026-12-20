@@ -836,6 +836,18 @@ class Hub:
         _stop(src)
         return self._start(serial, p, kind)
 
+    def serves(self, serial: str, src) -> bool:
+        """Whether `src` is still this printer's running MJPEG source, started for the printer as it is set up now.
+        False once the printer is removed, re-keyed or moved, its certificate changed, or the source was replaced."""
+        try:
+            p, _ = self.check(serial, "mjpeg")
+            cur = self._target(p, self._klipper_target_url(serial, p))
+        except (CameraError, registry.RegistryError):
+            return False
+        with self._lock:
+            t = self._targets.get(serial)
+            return self._running.get(serial) is src and t is not None and self._target(*t) == cur
+
     def release(self, serial: str) -> None:
         """Count a viewer out. Never waits for a source to stop."""
         with self._lock:
@@ -983,23 +995,8 @@ def routes(hub: Hub, auth_wrapper: Callable) -> list[Route]:
         return Response(data, media_type=_TYPES[name.rsplit(".", 1)[1]], headers={"Cache-Control": "no-cache"})
 
     async def mjpeg(request: Request):
-        """The viewer is counted in here and the first frame awaited before any header goes out, so a camera that
-        sends nothing within HLS_START_WAIT gets a 503 rather than an empty 200 stream."""
         serial = request.path_params["id"]
-        src = await run_in_threadpool(hub.acquire, serial, "mjpeg")
-        try:
-            end = time.monotonic() + HLS_START_WAIT
-            while src.frame()[1] is None:
-                if getattr(src, "cert_changed", False):
-                    raise CertChangedError(CERT_CHANGED)
-                if time.monotonic() >= end or not src.alive() or hub.stopping.is_set():
-                    raise Unavailable("the camera sent no picture; check that the printer is on and "
-                                      "LAN mode liveview is enabled")
-                await asyncio.sleep(0.05)
-        except BaseException:
-            with anyio.CancelScope(shield=True):
-                await run_in_threadpool(hub.release, serial)
-            raise
+        src = await open_viewer(hub, serial)
         return _ViewerStream(_frames(hub, src), functools.partial(hub.release, serial),
                              media_type="multipart/x-mixed-replace; boundary=frame",
                              headers={"Cache-Control": "no-cache"})
@@ -1008,6 +1005,26 @@ def routes(hub: Hub, auth_wrapper: Callable) -> list[Route]:
         Route("/api/printers/{id}/camera/{name:path}", auth_wrapper(_guard(hls))),
         Route("/api/printers/{id}/camera.mjpeg", auth_wrapper(_guard(mjpeg))),
     ]
+
+
+async def open_viewer(hub: Hub, serial: str):
+    """The viewer is counted in here and the first frame awaited before any header goes out, so a camera that
+    sends nothing within HLS_START_WAIT gets a 503 rather than an empty 200 stream. The caller releases the viewer."""
+    src = await run_in_threadpool(hub.acquire, serial, "mjpeg")
+    try:
+        end = time.monotonic() + HLS_START_WAIT
+        while src.frame()[1] is None:
+            if getattr(src, "cert_changed", False):
+                raise CertChangedError(CERT_CHANGED)
+            if time.monotonic() >= end or not src.alive() or hub.stopping.is_set():
+                raise Unavailable("the camera sent no picture; check that the printer is on and "
+                                  "LAN mode liveview is enabled")
+            await asyncio.sleep(0.05)
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await run_in_threadpool(hub.release, serial)
+        raise
+    return src
 
 
 class _ViewerStream(StreamingResponse):

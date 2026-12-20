@@ -2,25 +2,79 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
+import logging
 import secrets
+from threading import Lock
+import time
 from uuid import UUID
 
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, StreamingResponse
 
 from .... import modules
+from ....bridge import camera
 from ....enterprise import store
-from ....enterprise.store.repos import production_gateway_clients
+from ....enterprise.store.repos import production_gateway_clients, production_gateway_status
 from .. import service
 from ..companion import auth as companion_auth
 from .listener import enforce_client_policy
 from .protocols.base import ProtocolError
 
+log = logging.getLogger(__name__)  # Module logger; never names an endpoint, a printer or a ticket.
+
 DEFAULT_TICKET_TTL_S = 60  # Default short-lived media ticket TTL in seconds.
 MAX_TICKET_TTL_S = 900  # Maximum allowed media ticket TTL (15 minutes).
 REVOCATION_POLL_S = 2.0  # Re-verify ticket/session every <=2s (under 5s revocation SLA).
 FORBIDDEN_QUERY_KEYS = frozenset({"ticket", "token", "access_code", "key"})  # Query keys rejected to prevent log leaks.
+
+_ticket_lock = Lock()  # Guards _ticket_bindings.
+_ticket_bindings: dict[bytes, tuple[float, production_gateway_status.Binding]] = {}  # Ticket hash -> (monotonic expiry, confirmed binding at issue).
+
+
+def _confirmed_binding(tx, endpoint_id: str) -> production_gateway_status.Binding | None:
+    """The endpoint's binding when it names one printer, reviewed at the endpoint's current revision; else None."""
+    context = production_gateway_status.status_context(tx, endpoint_id)
+    if context is None:
+        return None
+    binding = production_gateway_status.binding_from_context(endpoint_id, context, ())
+    return binding if binding.reason is None else None
+
+
+def _remember_ticket(ticket_hash: bytes, ttl_seconds: int, binding: production_gateway_status.Binding) -> None:
+    """Keep the binding a ticket was issued for. The ticket itself stays valid only at that endpoint revision."""
+    now = time.monotonic()
+    with _ticket_lock:
+        for key in [key for key, (expires, _) in _ticket_bindings.items() if expires <= now]:
+            del _ticket_bindings[key]
+        _ticket_bindings[ticket_hash] = (now + ttl_seconds, binding)
+
+
+def _ticket_binding(raw_ticket: str) -> production_gateway_status.Binding | None:
+    """The confirmed binding a ticket was issued for, or None (also after a Hub restart)."""
+    with _ticket_lock:
+        entry = _ticket_bindings.get(hashlib.sha256(raw_ticket.encode("utf-8")).digest())
+    return entry[1] if entry is not None else None
+
+
+class GatewayCameraSource:
+    """The Hub's camera sources for gateway viewers, opened only for the printer of a confirmed binding."""
+
+    def __init__(self, hub: camera.Hub):
+        self._hub = hub
+
+    async def __call__(self, binding: production_gateway_status.Binding, verify_fn) -> StreamingResponse:
+        """Count a viewer in and stream while verify_fn() holds and the printer keeps this camera source."""
+        printer = binding.source
+        src = await camera.open_viewer(self._hub, printer)
+        return camera._ViewerStream(
+            relay_camera_frames(frame_iter=camera._frames(self._hub, src),
+                                verify_fn=lambda: self._hub.serves(printer, src) and verify_fn()),
+            functools.partial(self._hub.release, printer),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "private, no-store"},
+        )
 
 
 def _capability_enabled(cap: str) -> bool:
@@ -51,15 +105,16 @@ def issue_ticket_for_endpoint(
     ticket_hash = hashlib.sha256(raw_ticket.encode("utf-8")).digest()
 
     def _run(tx, _actor):
-        return production_gateway_clients.issue_media_ticket(
+        issued = production_gateway_clients.issue_media_ticket(
             tx,
             ticket_hash=ticket_hash,
             endpoint_id=endpoint_id,
             ttl_seconds=int(ttl_seconds),
         )
+        return issued, _confirmed_binding(tx, endpoint_id) if issued.get("outcome") == "ok" else None
 
     try:
-        res = companion_auth.scoped_write_tx(
+        res, binding = companion_auth.scoped_write_tx(
             principal,
             action="production.gateway.camera",
             min_level=1,
@@ -74,6 +129,8 @@ def issue_ticket_for_endpoint(
 
     outcome = res.get("outcome")
     if outcome == "ok":
+        if binding is not None and binding.revision == res["endpoint_revision"]:
+            _remember_ticket(ticket_hash, int(ttl_seconds), binding)
         return 201, {
             "ticket": raw_ticket,
             "endpoint_id": endpoint_id,
@@ -228,11 +285,15 @@ async def handle(request) -> JSONResponse | StreamingResponse:
         status, payload = await run_in_threadpool(issue_ticket_for_endpoint, principal, endpoint_id)
         return _reply(payload, status)
 
+    camera_source = getattr(request.app.state, "gateway_camera_source", None)
+    bound = isinstance(camera_source, GatewayCameraSource)  # the Hub's own cameras need a confirmed printer binding
+    binding = None
     ticket_hdr = request.headers.get("x-media-ticket")
     if ticket_hdr:
         verified = await run_in_threadpool(verify_ticket, ticket_hdr, endpoint_id)
         if verified is None:
             return _reply({"error": "unauthorized"}, 401)
+        binding = _ticket_binding(ticket_hdr) if bound else None
         verify_fn = lambda: verify_ticket(ticket_hdr, endpoint_id) is not None
     else:
         principal = companion_auth.proof(request)
@@ -253,7 +314,7 @@ async def handle(request) -> JSONResponse | StreamingResponse:
                 ep_info = production_gateway_clients.resolve_endpoint_target(tx, endpoint_id)
                 if ep_info is None or not ep_info.get("enabled"):
                     return False
-                return True
+                return _confirmed_binding(tx, endpoint_id) if bound else True
 
             try:
                 return companion_auth.scoped_tx(
@@ -267,13 +328,23 @@ async def handle(request) -> JSONResponse | StreamingResponse:
             except (store.PermissionDenied, store.StoreError, modules.ModuleError):
                 return False
 
-        if not await run_in_threadpool(_check_principal):
+        granted = await run_in_threadpool(_check_principal)
+        if not granted:
             return _reply({"error": "forbidden"}, 403)
-        verify_fn = _check_principal
+        binding = granted if bound else None
+        # a stream stays tied to the binding it was opened for, not to whatever the endpoint points at later
+        verify_fn = lambda: _check_principal() == granted
 
-    camera_source = getattr(request.app.state, "gateway_camera_source", None)
     if camera_source is None:
         return _reply({"error": "camera_unavailable"}, 503)
+    if bound:
+        if binding is None:
+            return _reply({"error": "forbidden"}, 403)
+        try:
+            return await camera_source(binding, verify_fn)
+        except Exception as exc:  # noqa: BLE001 - the reply never says which printer, address or fault it was
+            log.warning("gateway camera: cannot open the source (%s)", type(exc).__name__)
+            return _reply({"error": "camera_unavailable"}, 503)
 
     frames = camera_source(endpoint_id)
     return StreamingResponse(

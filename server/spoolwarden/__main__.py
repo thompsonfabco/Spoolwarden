@@ -61,14 +61,16 @@ def discovery_callback(manager):
 
 
 def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=None, tracker=None, mapper=None,
-                     klipper=None, watcher=None, loop=None, enterprise_scheduler=None, extra_providers=()):
+                     klipper=None, watcher=None, loop=None, enterprise_scheduler=None, extra_providers=(),
+                     gateway_camera=None):
     """Starlette lifespan: the printer connection manager and the SSDP listener live as long as the app.
     A listener that cannot bind (port in use) is logged and skipped; printers already set up still work.
     The slot mapper (if given) restores, once its printer is connected and idle, any slot snapshot a killed job
     left; on the way out it stops a running mapping job and waits for its restore BEFORE the printer connections
     close (a restore needs them). Then the usage tracker (if given) stops taking new jobs, and the camera hub (if
     given) stops every camera source, so no ffmpeg outlives the app. The event watcher and the 5-minute loop (if
-    given) start with the printers and stop first."""
+    given) start with the printers and stop first. The gateway camera source (if given) is registered on the app
+    once every printer provider has started, and withdrawn before they stop."""
     @asynccontextmanager
     async def lifespan(app):
         from . import webhooks
@@ -99,8 +101,12 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
                 enterprise_scheduler.start()
             if mapper is not None:
                 recover_mapping(mapper)
+            if gateway_camera is not None:
+                app.state.gateway_camera_source = gateway_camera
             yield
         finally:
+            if gateway_camera is not None:
+                app.state.gateway_camera_source = None
             webhook_stop.set()
             try:
                 for events_part in (epoch_worker, enterprise_scheduler, loop, watcher):
@@ -128,6 +134,14 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
                 if camera_hub is not None:
                     await anyio.to_thread.run_sync(camera_hub.shutdown)
     return lifespan
+
+
+def gateway_camera(enabled, hub):
+    """The print management gateway's source for the printers' cameras, or None while that module is off."""
+    if "print_management" not in enabled:
+        return None
+    from .plugins.print_management.gateway.media_relay import GatewayCameraSource
+    return GatewayCameraSource(hub)
 
 
 class _NoHub:
@@ -258,7 +272,8 @@ def main() -> None:
                          enabled_modules=on)
         watcher, loop = event_parts(sm, manager, klipper, mapper, ctx=app.state.ctx)
         app.router.lifespan_context = printer_lifespan(manager, camera_hub=hub, tracker=tracker, mapper=mapper,
-                                                       klipper=klipper, watcher=watcher, loop=loop, **ent_kw)
+                                                       klipper=klipper, watcher=watcher, loop=loop,
+                                                       gateway_camera=gateway_camera(on, hub), **ent_kw)
     elif klipper is not None or providers:
         # Klipper or contributed printers only: no Bambu Manager, SSDP listener, usage tracker or slot mapper
         printers = family.Printers(bambu=None, klipper=klipper, providers=providers)
@@ -267,7 +282,7 @@ def main() -> None:
         app = create_app(sm, printers=printers, camera_hub=hub, mapper=object(), enabled_modules=on)
         watcher, loop = event_parts(sm, None, klipper, ctx=app.state.ctx)
         app.router.lifespan_context = printer_lifespan(None, camera_hub=hub, klipper=klipper, watcher=watcher,
-                                                       loop=loop, **ent_kw)
+                                                       loop=loop, gateway_camera=gateway_camera(on, hub), **ent_kw)
     else:
         # no bridge at all: the printer routes answer 409 module_off and never reach these stand-ins
         hub = _NoHub()

@@ -58,8 +58,9 @@ def _status_read(request, proof):
             "maintenance_schedule_enabled": "maintenance_schedule" in caps,
             "environment_enabled": "environment" in caps,
         })
-        summary.setdefault("admission_open", False)
-        summary.setdefault("recovery_hold", False)
+        # A caller who may not read the control row gets unknown, never false: the page then claims no closure.
+        summary.setdefault("admission_open", None)
+        summary.setdefault("recovery_hold", None)
         return summary
 
     return _reply(_scoped(proof, _collect))

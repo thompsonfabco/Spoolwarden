@@ -94,6 +94,10 @@ BROWSER_LANE = (      # file name patterns of the tests that run on the browser 
     "test_mr_at_x0396_restart_late_hang.py",
     "test_nav_label_lines.py",
     "test_nav_rail_focus.py",
+    "test_print_management_banner_transition.py",
+    "test_print_management_drain_banner_entry.py",
+    "test_print_management_enterprise_off_ru.py",
+    "test_print_management_status_polling.py",
 )
 
 

@@ -378,7 +378,7 @@ COUNT | N7 | server/spoolwarden/web/ | 41
 COUNT | N1 | server/tests/ | 843
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 0
-COUNT | N4 | server/tests/ | 1008
+COUNT | N4 | server/tests/ | 1011
 COUNT | N5 | server/tests/ | 46
 COUNT | N6 | server/tests/ | 296
 COUNT | N7 | server/tests/ | 1949

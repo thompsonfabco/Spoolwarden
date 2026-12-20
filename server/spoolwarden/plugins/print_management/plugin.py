@@ -228,12 +228,16 @@ def _drain(_args):
     from ...enterprise.store import StoreError, admin_ops
     from . import admission_anchor
 
+    closed = True  # False when the database could not be reached, so the intake closure is unconfirmed
     try:
         with admin_ops.open_owner_connection() as conn, conn.cursor() as cur:
             admission_anchor.close_intake(cur)
     except StoreError:
-        pass  # Enterprise DB may be unreachable during offline or partial recovery drain.
+        closed = False  # Enterprise DB may be unreachable during offline or partial recovery drain.
     print("Print management is draining.")
+    if not closed:
+        print("The database could not be reached, so closing job intake is unconfirmed. "
+              "Disabling stays refused until closure is confirmed, no recovery hold is set and no open work remains.")
     return 0
 
 
