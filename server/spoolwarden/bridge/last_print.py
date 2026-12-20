@@ -13,7 +13,8 @@ So what decides is whether a start was seen after the last settled end: the prin
 note keeps that, also over a restart. A print without one is either the last one reported again after a reconnect
 or restart, or a second one that started while nobody listened. With the same id it is the same print (`SAME`), with two
 ids it is another. Without an id another file or plate is another print, and else nobody can say (`UNSURE`), also when
-one of the two reports names no plate."""
+one of the two reports names no plate. A report that may be a repeat does not replace the reports before it: the note has
+the `print_id` of each, because what one of them took off counts for all."""
 from __future__ import annotations
 
 import logging
@@ -60,7 +61,7 @@ class LastPrint:
         self._path = _file(serial)
         self._serial = serial
         self._lock = threading.RLock()  # guards what follows
-        self._known: dict | None = None  # its identity with `settled` and the `print_id` it was settled under
+        self._known: dict | None = None  # its identity with `settled`, the `print_id` it was settled under and the `earlier` ones
         self._is_read = False  # the file was read, or what it says is out of date
         self._is_saved = True  # the file says what `_known` says
         self._said: str | None = None  # the trouble with the file that was logged last
@@ -99,8 +100,8 @@ class LastPrint:
             raise ValueError("it is damaged")
         self._known, self._is_read = known, True
 
-    def _note(self, what: dict, settled: bool, print_id: str = '') -> None:
-        known = {**what, 'settled': settled, 'print_id': print_id}
+    def _note(self, what: dict, settled: bool, print_id: str = '', earlier: list[str] | None = None) -> None:
+        known = {**what, 'settled': settled, 'print_id': print_id, 'earlier': earlier or []}
         with self._lock:
             if known == self._known and self._is_read:
                 return
@@ -120,10 +121,13 @@ class LastPrint:
         if not self._is_read or (self._known is not None and self._known['settled']):
             self._note(what, settled=False)
 
-    def ended(self, what: dict) -> tuple[str | None, str]:
-        """The print ended. (None: settle it; SAME or UNSURE: see the module's docstring, the `print_id` of the last one)."""
+    def ended(self, what: dict) -> tuple[str | None, list[str]]:
+        """The print ended. (None: settle it; SAME or UNSURE: see the module's docstring, the `print_id` of every report
+        before this one that may be of the same print, oldest first; "" for one that nobody knows)."""
         again = self._again(what)
-        return again, self._known['print_id'] if again and self._is_read else ''
+        if not again:
+            return None, []
+        return again, [*self._known['earlier'], self._known['print_id']] if self._is_read else ['']
 
     def _again(self, what: dict) -> str | None:
         last = self._known
@@ -137,11 +141,17 @@ class LastPrint:
         other_plate = last['plate'] and what['plate'] and last['plate'] != what['plate']
         return None if last['job'] != what['job'] or other_plate else UNSURE
 
-    def settled(self, what: dict, print_id: str) -> None:
-        """Its end is in the Hub's hands now (its plan is stored or kept)."""
-        self._note(what, settled=True, print_id=print_id)
+    def settled(self, what: dict, print_id: str, earlier: list[str]) -> None:
+        """Its end is in the Hub's hands now (its plan is stored or kept). `earlier`: as `ended` gave it."""
+        self._note(what, settled=True, print_id=print_id, earlier=earlier)
 
 
 def _is_sound(known) -> bool:
     return (isinstance(known, dict) and type(known.get('settled')) is bool
-            and all(isinstance(known.get(k), str) for k in ('job', 'print_id', *IDS)) and isinstance(known.get('plate'), (str, type(None))))
+            and all(isinstance(known.get(k), str) for k in ('job', 'print_id', *IDS)) and isinstance(known.get('plate'), (str, type(None)))
+            and is_ids(known.get('earlier')))
+
+
+def is_ids(value) -> bool:
+    """A list of print ids, as `LastPrint.ended` gives it."""
+    return isinstance(value, list) and all(isinstance(x, str) for x in value)

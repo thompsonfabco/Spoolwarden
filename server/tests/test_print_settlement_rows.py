@@ -262,6 +262,8 @@ def test_an_open_question_about_a_spool_holds_no_other_print_up(printer, sm, mon
 NO_ID = dict(JOB, task_id="0", subtask_id="0")  # a print from the LAN, the card or the touchscreen
 CLOUD = dict(JOB, task_id="771234", subtask_id="991")  # a cloud print has ids of its own
 ONCE = [(A, 21.92), (B, 9.6)]  # one print's deductions
+# errors that say that nothing was written for a print
+TROUBLE = ["no_mapping", "file_not_found", "printer_unreachable", "settlement_failed", "spoolman_unreachable"]
 
 
 def _last(tmp_path):
@@ -483,7 +485,8 @@ def test_a_damaged_note_of_the_last_print_asks_once_and_is_replaced(printer, sm,
     assert sm.sent == ONCE and _found() == ["None", "None", usage.UNCERTAIN, usage.UNCERTAIN]
     note = json.loads(_last(tmp_path).read_text())
     assert usage.ENTRY_ID.fullmatch(note.pop("print_id"))
-    assert note == {"job": "bracket_v3", "plate": "1", "task_id": "771234", "subtask_id": "991", "settled": True}
+    assert note == {"job": "bracket_v3", "plate": "1", "task_id": "771234", "subtask_id": "991", "settled": True,
+                    "earlier": [""]}                            # one that nobody knows
     r.push({"gcode_state": "IDLE"})
     r.print_job(job=CLOUD)
     assert sm.sent == ONCE * 2
@@ -526,10 +529,78 @@ def _nothing_written(why, monkeypatch, sm):
         monkeypatch.setattr(usage, "parse_filaments", fail(RuntimeError("a defect")))
     elif why == "spoolman_unreachable":
         monkeypatch.setattr(sm, "_request", fail(InventoryError("away")))
+    elif why == "settlement_interrupted":       # the Hub stops after it stored the print's end
+        monkeypatch.setattr(usage, "_settle_kept", fail(HubStop()))
+
+
+class HubStop(BaseException):
+    """The process ends here."""
+
+
+
+def _reported(r, printer, sm, monkeypatch, how, job, why=None):
+    """The printer reports `job` once more, running and ended; `why`: what goes wrong then."""
+    said = {k: v for k, v in job.items() if k != "mapping" or why != "no_mapping"}
+    r = _connect(r, printer, how, said)
+    r.tracker.recover()                         # the Hub does this at its start
+    r.settled()
+    with monkeypatch.context() as trouble:
+        _nothing_written(why, trouble, sm)
+        _end(r)
+    return r
+
+
+def _answer(taken, sm):
+    for e in usage.entries(SERIAL, 7):
+        if "attempt" in e:
+            usage.settle_entry(e["id"], taken, e["attempt"], sm)
 
 
 @pytest.mark.parametrize("job", [NO_ID, CLOUD], ids=["no id", "id"])
-@pytest.mark.parametrize("why", ["no_mapping", "file_not_found", "printer_unreachable", "settlement_failed", "spoolman_unreachable"])
+@pytest.mark.parametrize("second", ["reconnect", "restart"])
+@pytest.mark.parametrize("third", ["reconnect", "restart"])
+@pytest.mark.parametrize("why", [*TROUBLE, "settlement_interrupted"])
+def test_a_print_whose_second_report_ends_in_an_error_is_not_taken_off_again(printer, sm, monkeypatch, job, second, third, why):
+    """Nothing was written for the second report, but the first one was taken off."""
+    r = printer()
+    r.print_job(job=job)
+    r = _reported(r, printer, sm, monkeypatch, second, job, why)
+    assert sm.sent == ONCE and _totals() == (1, 31.52)
+    r = _reported(r, printer, sm, monkeypatch, third, job)
+    assert sm.sent == ONCE and _totals() == (1, 31.52)
+    asked = [e["why"] for e in usage.entries(SERIAL, 7) if "attempt" in e]
+    assert asked == ([] if job is CLOUD else ["print_repeated"] * 2)
+    r = _reported(r, printer, sm, monkeypatch, third, job)
+    assert sm.sent == ONCE and _totals() == (1, 31.52)
+    _answer(True, sm)
+    assert sm.sent == ONCE and _totals() == (1, 31.52)
+
+
+@pytest.mark.parametrize("why", ["printer_unreachable", "settlement_interrupted"])
+def test_a_print_is_not_taken_off_again_after_any_number_of_reports_in_trouble(printer, sm, monkeypatch, why):
+    r = printer()
+    r.print_job(job=NO_ID)
+    for _ in range(3):
+        r = _reported(r, printer, sm, monkeypatch, "restart", NO_ID, why)
+    r = _reported(r, printer, sm, monkeypatch, "restart", NO_ID)
+    assert sm.sent == ONCE and _found() == sorted(["None"] * 2 + [why] * 3 + [usage.UNCERTAIN] * 2)
+    _answer(False, sm)                          # it was printed again
+    assert sorted(sm.sent) == sorted(ONCE * 2) and _totals() == (2, 63.04)
+
+
+def test_a_print_behind_a_damaged_note_is_not_taken_off_after_a_report_in_trouble(printer, sm, monkeypatch, tmp_path):
+    """Nobody knows what the note named, so the report in trouble does not make the next one new."""
+    r = printer()
+    r.print_job(job=NO_ID)
+    r.close()
+    _last(tmp_path).write_text("{")
+    for why in ("printer_unreachable", None):
+        r = _reported(r, printer, sm, monkeypatch, "restart", NO_ID, why)
+    assert sm.sent == ONCE and _found() == ["None", "None", *[usage.UNCERTAIN] * 2, "printer_unreachable"]
+
+
+@pytest.mark.parametrize("job", [NO_ID, CLOUD], ids=["no id", "id"])
+@pytest.mark.parametrize("why", TROUBLE)
 def test_a_print_for_which_nothing_was_written_is_settled_when_it_is_reported_again(printer, sm, monkeypatch, job, why):
     r = printer()
     with monkeypatch.context() as trouble:

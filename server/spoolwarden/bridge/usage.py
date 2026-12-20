@@ -81,9 +81,10 @@ serve):
             "print_repeated" (the printer reported a print again that has its entries already: nothing written for it) |
             "spool_changed" (the owner said it was not taken off, and that spool is gone or replaced: nothing written)
   attempt   only with "deduction_uncertain", when the owner can answer (`settle_entry`): the number the answer names
-  why       only with `attempt`, when nothing was sent yet: "other_spool" (the Hub could not settle the print at its end,
+  why       with `attempt`, when nothing was sent yet: "other_spool" (the Hub could not settle the print at its end,
             and the spool in that slot may not be the one it used) | "print_repeated" (the printer reported the same file
-            as before, and nobody can say whether it was printed again)
+            as before, and nobody can say whether it was printed again). With another error "print_repeated" says that the
+            report may be such a repeat: the entry counts for no print
 An entry was written to Spoolman iff observe is false, spool_id is set, grams > 0 and there is no error; only
 those can be undone.
 
@@ -1139,10 +1140,11 @@ def _entry_month(e: dict) -> str | None:
 
 def counted(items: list[dict]) -> list[dict]:
     """`items` without what may be a print's second report: the entries that say so, and those that wait for the owner's
-    word on it. The print's other entries count when one spool was charged for it, for then it was a print of its own."""
+    word on it. The print's other entries, also those that say why nothing was written, count when one spool was charged
+    for it, for then it was a print of its own."""
     def doubt(e):
-        return settlement.REPEATED in (e.get('error'), e.get('why'))
-    unsure = {e.get('print_id') for e in items if doubt(e)} - {None}
+        return e.get('error') == settlement.REPEATED or (e.get('why') == settlement.REPEATED and e.get('error') == UNCERTAIN)
+    unsure = {e.get('print_id') for e in items if settlement.REPEATED in (e.get('error'), e.get('why'))} - {None}
     real = {e.get('print_id') for e in items if e.get('spool_id') is not None
             and not (e.get('error') or e.get('observe') or e.get('undone'))}
     return [e for e in items if not doubt(e) and (e.get('print_id') not in unsure or e['print_id'] in real)]
@@ -1675,7 +1677,7 @@ class Tracker:
             except Exception:
                 log.exception("usage: printer %s: %s cannot be kept for settling", serial, job['subtask'])
             # after the plan: a stop between the two loses no print
-            w.last.settled(job['print'], (settled_job.get('settlement') or {}).get('print_id', ''))
+            w.last.settled(job['print'], (settled_job.get('settlement') or {}).get('print_id', ''), earlier)
             if not self._submit(self._settle, serial, settled_job, pct) and settled_job.get('settlement'):
                 settlement.finished(settled_job['settlement'])
 
@@ -1796,6 +1798,8 @@ def _apply_settlement_plan(
             entry['error'] = 'ambiguous_spool'
         elif gone:
             entry['error'] = SpoolChanged.code
+        if entry.get('error'):
+            entry.update(settlement.doubt(again))
         log.info("usage: printer %s: %s %s g filament %s (mapping %s, %s) -> %s spool %s%s", serial,
                  'would deduct' if observe else 'to deduct', grams, f['id'], g, how, label, entry['spool_id'],
                  f" [{entry['error']}]" if entry.get('error') else '')
@@ -1898,17 +1902,18 @@ def settle_kept(serial: str, job: dict, sm, kept: dict) -> list[dict]:
 
 
 def _again(serial: str, job: dict) -> str | None:
-    """What `last_print` said about the print, held against the entries of the earlier report. When each of them says that
-    nothing was written for it, this report is settled. Without any entry (the Hub lost it from memory, or a file is
-    damaged) nobody can say, so not even the same id decides."""
+    """What `last_print` said about the print, held against the entries of every earlier report that may be of it. When
+    each of them says that nothing was written, this report is settled. When one has no entry (the Hub lost it from memory,
+    or a file is damaged) nobody can say, so not even the same id decides. `job`: the ended job or its plan."""
     if not job.get('again'):
         return None
-    found = [e.get('error') for e in _read(serial)[0] if e.get('print_id') == job.get('earlier')] if job.get('earlier') else []
-    if not found:
-        return last_print.UNSURE
+    earlier = job.get('earlier') or ['']
+    found = {(e.get('print_id'), e.get('error')) for e in _read(serial)[0] if e.get('print_id') in earlier}
     # an entry without an error is complete, also one without a spool or in observe mode: the print is in the list
     counts = (None, UNCERTAIN, UNSAVED, settlement.REPEATED)
-    return job['again'] if any(error in counts for error in found) else None
+    if any(error in counts for _, error in found):
+        return job['again']
+    return last_print.UNSURE if set(earlier) - {print_id for print_id, _ in found} else None
 
 
 def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dict]:
@@ -1919,13 +1924,14 @@ def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dic
     pname = registry.display_name(p) if p is not None else serial
     outcome = job.get('outcome') if job.get('outcome') in OUTCOMES else 'unknown'
 
+    again = _again(serial, job)
+
     def fail(error: str) -> list[dict]:
         log.warning("usage: printer %s: job %r not settled: %s", serial, name, error)
         settlement.make_row(kept, {'job': name, 'grams': None, 'spool_id': None, 'slot': None, 'observe': False,
                                    'material': None, 'vendor': None, 'name': None, 'color_hex': None,
-                                   'printer_name': pname, 'outcome': outcome, 'error': error})
+                                   'printer_name': pname, 'outcome': outcome, 'error': error, **settlement.doubt(again and error != settlement.REPEATED)})
         return settlement.run_plan(serial, kept, sm)[0]
-    again = _again(serial, job)
     if again == last_print.SAME:
         return fail(settlement.REPEATED)
     if p is None or not name:

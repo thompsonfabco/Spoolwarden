@@ -134,6 +134,7 @@ def _is_sound(plan) -> bool:
     """The plan has everything the code below reads, each of its kind."""
     return (isinstance(plan, dict) and plan.get('v') == VERSION
             and all(isinstance(plan.get(k), str) for k in ('print_id', 'at', 'job', 'outcome'))
+            and plan.get('again') in (None, last_print.SAME, last_print.UNSURE) and last_print.is_ids(plan.get('earlier', []))
             and isinstance(plan.get('rows', []), list) and all(_is_sound_row(row, plan['print_id']) for row in plan.get('rows', [])))
 
 
@@ -272,6 +273,8 @@ def begin(serial: str, job: dict, pct: float) -> dict:
     plan = {'v': VERSION, 'print_id': uuid.uuid4().hex, 'serial': serial, 'job': name,
             'outcome': job.get('outcome') if job.get('outcome') in usage.OUTCOMES else 'unknown', 'pct': pct,
             'at': usage._iso(usage._now()), 'run': event_sink.runs.last(serial, name) or None, 'printer_name': serial}
+    if job.get('again'):
+        plan.update(again=job['again'], earlier=job['earlier'])  # a stop before the amounts are known needs them
     working(plan)
     try:
         usage._guard_record(serial, {})
@@ -357,16 +360,31 @@ def _job_entry(plan: dict, error: str) -> dict:
             'error': error}
 
 
+def doubt(again) -> dict:
+    """What an entry with an error has besides when its report may be a repeat: it counts for no print."""
+    return {'why': REPEATED} if again else {}
+
+
+def _ended_entry(serial: str, plan: dict, error: str) -> dict:
+    """`_job_entry` for the month file, with its doubt."""
+    try:
+        again = usage._again(serial, plan)
+    except Exception:  # noqa: BLE001 - the same trouble may have ended the settling
+        log.exception("usage: printer %s: the earlier reports of %s cannot be read", serial, plan['job'])
+        again = plan['again']
+    return {**_job_entry(plan, error), **doubt(again)}
+
+
 def _interrupted(serial: str, plan: dict) -> None:
     """The Hub stopped before it knew what the print used: say so, deduct nothing."""
-    usage._write_line(serial, _job_entry(plan, usage.INTERRUPTED), once=True)
+    usage._write_line(serial, _ended_entry(serial, plan, usage.INTERRUPTED), once=True)
     _remove(serial, plan)
 
 
 def give_up(serial: str, plan: dict) -> list[dict]:
     """An error in the Hub ended the settling before the amounts were known, and would end it again: say so, deduct
     nothing."""
-    entry = _job_entry(plan, usage.FAILED)
+    entry = _ended_entry(serial, plan, usage.FAILED)
     usage._write_line(serial, entry, once=True)
     _remove(serial, plan)
     _release(plan)
@@ -704,7 +722,9 @@ def shown(row: dict) -> dict:
 
 
 def _entries(plan: dict) -> list[dict]:
-    return [row['entry'] for row in plan['rows']] if 'planned' in plan else [_job_entry(plan, usage.UNSAVED)]
+    if 'planned' not in plan:
+        return [{**_job_entry(plan, usage.UNSAVED), **doubt(plan.get('again'))}]
+    return [{**row['entry'], **doubt(row.get('why') == REPEATED)} for row in plan['rows']]
 
 
 def _unsaved(entry: dict) -> dict:
