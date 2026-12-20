@@ -1004,14 +1004,14 @@ def test_an_entry_that_was_never_sent_says_why_it_asks(hub, tmp_path):
     page = drive(hub, tmp_path, r"""
 unlock();
 const open = (id, why) => ({ id, at: "2026-10-01T10:00:00+00:00", job: "lid.3mf", grams: 9.6, spool_id: 7, slot: "A2", observe: false, undone: false, error: "deduction_uncertain", attempt: 0, why, spool: { id: 7, name: "PLA" } });
-const whys = ["spool_moved", "print_repeated", "something_new"];
+const whys = ["other_spool", "print_repeated", "something_new"];
 hub.usage.push(...whys.map((why) => open(why, why)));
 mount();
 await until(() => $$(".plive__used").length === 4 + whys.length, "the usage");
 const used = (id) => $$(".plive__used").find((r) => r.dataset.entry === id);
 out.rows = whys.map((why) => text(used(why))); out.buttons = whys.map((why) => $$(".btn", used(why)).map((b) => b.dataset.action));
 """)
-    notes = ("printer_usage_note_spool_moved", "printer_usage_note_print_repeated", "printer_usage_note_uncertain")  # a reason this page does not know: the plain note
+    notes = ("printer_usage_note_other_spool", "printer_usage_note_print_repeated", "printer_usage_note_uncertain")  # a reason this page does not know: the plain note
     assert all(T(note) in row for note, row in zip(notes, page["rows"], strict=True))
     assert page["buttons"] == [["settle-taken", "settle-not-taken"]] * len(notes)
 

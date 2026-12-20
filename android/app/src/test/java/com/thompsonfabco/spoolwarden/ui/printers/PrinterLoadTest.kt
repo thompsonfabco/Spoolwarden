@@ -215,8 +215,8 @@ class PrinterLoadTest {
     @Test fun usageLineThatWasNeverSentSaysWhyTheHubAsks() {
         val open = entry("a", error = "deduction_uncertain").copy(attempt = 0)
         assertEquals(
-            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_spool_moved),
-            usageNote(open.copy(why = "spool_moved")),
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_other_spool),
+            usageNote(open.copy(why = "other_spool")),
         )
         assertEquals(
             com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_print_repeated),

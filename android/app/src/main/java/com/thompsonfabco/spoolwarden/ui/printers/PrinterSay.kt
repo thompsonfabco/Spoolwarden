@@ -124,7 +124,7 @@ internal fun usageNote(e: UsageEntry): Say? = when {
         Say.Words(
             when {
                 e.attempt == null -> R.string.printer_usage_note_waiting
-                e.why == "spool_moved" -> R.string.printer_usage_note_spool_moved
+                e.why == "other_spool" -> R.string.printer_usage_note_other_spool
                 e.why == "print_repeated" -> R.string.printer_usage_note_print_repeated
                 else -> R.string.printer_usage_note_uncertain
             },

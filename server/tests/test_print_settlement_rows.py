@@ -188,7 +188,7 @@ def test_a_print_that_waited_asks_when_its_spool_is_not_as_it_was_at_the_end(pri
     free()
     _again(r)
     for _ in range(2):              # after a restart too
-        assert _errors() == {"A2": (A, usage.UNCERTAIN, "spool_moved"), "HT-A": (B, None, None)}
+        assert _errors() == {"A2": (A, usage.UNCERTAIN, "other_spool"), "HT-A": (B, None, None)}
         assert sm.sent == [(B, 9.6)] and sm.used() == {**before, B: 9.6}
         r.close()
         r = printer()
@@ -219,7 +219,7 @@ def test_a_print_that_waited_asks_when_nobody_knows_which_spools_it_had(printer,
         free()
     _swap(sm)
     _again(r)
-    assert _errors() == {"A2": (OTHER, usage.UNCERTAIN, "spool_moved"), "HT-A": (B, usage.UNCERTAIN, "spool_moved")}
+    assert _errors() == {"A2": (OTHER, usage.UNCERTAIN, "other_spool"), "HT-A": (B, usage.UNCERTAIN, "other_spool")}
     assert sm.sent == []
 
 

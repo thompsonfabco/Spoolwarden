@@ -81,7 +81,7 @@ serve):
             "print_repeated" (the printer reported a print again that has its entries already: nothing written for it) |
             "spool_changed" (the owner said it was not taken off, and that spool is gone or replaced: nothing written)
   attempt   only with "deduction_uncertain", when the owner can answer (`settle_entry`): the number the answer names
-  why       only with `attempt`, when nothing was sent yet: "spool_moved" (the Hub could not settle the print at its end,
+  why       only with `attempt`, when nothing was sent yet: "other_spool" (the Hub could not settle the print at its end,
             and the spool in that slot may not be the one it used) | "print_repeated" (the printer reported the same file
             as before, and nobody can say whether it was printed again)
 An entry was written to Spoolman iff observe is false, spool_id is set, grams > 0 and there is no error; only
@@ -1829,7 +1829,7 @@ def _spool_of_end(here: list[dict], places: list[str], loaded: dict | None, spoo
     from ..inventory_identity import observation
 
     if loaded is None:
-        return here, settlement.SPOOL_MOVED, False
+        return here, settlement.OTHER_SPOOL, False
     then = [x for place in places for x in loaded.get(place, [])]
     if len(then) != 1:                      # no spool, or two: as it would have been at the end
         return then, None, False
@@ -1839,7 +1839,7 @@ def _spool_of_end(here: list[dict], places: list[str], loaded: dict | None, spoo
         return [], None, True
     same = (len(here) == 1 and here[0] is now and 'spool_registered' in was
             and settlement.same_weight(now.get('used_weight'), then[0]['used_weight']))
-    return [now], None if same else settlement.SPOOL_MOVED, False
+    return [now], None if same else settlement.OTHER_SPOOL, False
 
 
 def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:

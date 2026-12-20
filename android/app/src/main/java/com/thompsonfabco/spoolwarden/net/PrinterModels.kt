@@ -425,7 +425,7 @@ data class UnloadResult(
  * One line of `GET /api/printers/{id}/usage`. [id] may be sent as a number or a string; it is kept as text.
  * [observe]: only logged, nothing was taken off a spool. [error] is a code when the deduction could not be made.
  * [attempt] is there when the error is `deduction_uncertain` and the owner can say what happened; [why] with it when
- * nothing was sent yet, for example `spool_moved`.
+ * nothing was sent yet, for example `other_spool`.
  */
 @Serializable
 data class UsageEntry(

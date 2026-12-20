@@ -54,9 +54,9 @@ DEFINITE_REFUSALS = (400, 401, 403, 404, 405, 409, 422)  # answers that say the 
 PRICE_FIELDS = ('price_amount', 'price_weight_g', 'price_currency', 'price_source')  # only a deducted row keeps a price
 SAME_GRAMS = 0.005  # two weights this close are the same one (the smallest deduction is 0.01 g)
 CANNOT_STORE = (OSError, datastore_mode.DatastoreRefused)  # a full disk, a folder without the right, a refusing mode
-SPOOL_MOVED = 'spool_moved'  # why the owner is asked: the spool in the slot may not be the one the print used
+OTHER_SPOOL = 'other_spool'  # why the owner is asked: the spool in the slot may not be the one the print used
 REPEATED = 'print_repeated'  # why the owner is asked, and the error of an entry that counts for no print: it was reported before
-REASONS = (SPOOL_MOVED, REPEATED)  # what `why` of a row can be
+REASONS = (OTHER_SPOOL, REPEATED)  # what `why` of a row can be
 KEPT_ROWS = 1000  # entries kept in memory at most while their plans cannot be stored
 
 
