@@ -215,7 +215,7 @@ def test_only_the_exact_mark_makes_a_role_optional(tmp_path):
         assert manifests._load_manifest(changed).optional_roles == frozenset(), value
 
 
-def test_an_update_that_fails_in_the_gate_leaves_schema_39_and_the_next_one_finishes(pg_cluster, monkeypatch):
+def test_an_update_that_fails_in_the_gate_leaves_schema_39_and_the_next_one_finishes(pg_cluster, pg_template_db, monkeypatch):
     def refuse(_conn):
         raise StoreError("refused by the test")
 
