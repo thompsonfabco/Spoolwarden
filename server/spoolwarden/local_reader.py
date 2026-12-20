@@ -305,8 +305,11 @@ def _refuses_token(opener, url: str, headers: dict, timeout: float) -> bool:
         with opener.open(req, timeout=timeout):  # noqa: build-step
             return False
     except urllib.error.HTTPError as e:
-        with e:
-            return e.code == 401 or _error_of(e.read() or b"")[0] == "unauthorized"
+        try:
+            with e:
+                return e.code == 401 or _error_of(e.read() or b"")[0] == "unauthorized"
+        except (http.client.HTTPException, OSError):      # a body cut off or stalled: the first error stays
+            return False
     except (urllib.error.URLError, http.client.HTTPException, OSError):
         return False
 

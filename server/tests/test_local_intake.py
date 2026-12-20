@@ -596,6 +596,71 @@ def test_a_reader_that_cuts_every_call_off_does_not_answer(early_reader):
     assert early_reader.calls[1:] == [("/v1/read", 2)]
 
 
+class _SlowSecondAnswer(http.server.BaseHTTPRequestHandler):
+    """A device that cuts off the large photo, then answers the small question the way `server.mode` says."""
+
+    def do_POST(self):
+        size = int(self.headers["Content-Length"])
+        self.server.calls.append(size)
+        if size > 100:
+            return                                      # closes: the photo is cut off
+        mode = self.server.mode
+        head = b"HTTP/1.0 %d x\r\n" % (403 if mode == "forbidden" else self.server.status)
+        if mode == "cut":                               # a body that ends before its length
+            self.wfile.write(head + b"Content-Length: 100\r\n\r\n" + b"x" * 10)
+        elif mode == "stall":                           # a body that never comes
+            self.wfile.write(head + b"Content-Length: 100\r\n\r\n" + b"x" * 10)
+            self.wfile.flush()
+            self.server.release.wait(30)
+        elif mode == "open":                            # no length, and the connection stays open
+            self.wfile.write(head + b"\r\nxx")
+            self.wfile.flush()
+            self.server.release.wait(30)
+        elif mode == "drip":                            # 8 bytes, one each 0.7 s
+            self.wfile.write(head + b"Content-Length: 8\r\n\r\n")
+            for _ in range(8):
+                self.wfile.write(b"x")
+                self.wfile.flush()
+                if self.server.release.wait(0.7):
+                    return
+        elif mode == "forbidden":                       # not a 401, whatever its code says
+            body = json.dumps({"error": {"code": "unauthorized", "message": "x"}}).encode()
+            self.wfile.write(head + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        else:                                           # a complete 401
+            self.wfile.write(head + b"Content-Length: 2\r\n\r\nno")
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def slow_reader(monkeypatch):
+    monkeypatch.setattr(local_reader, "ASK_AGAIN_TIMEOUT", 1.5)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowSecondAnswer)
+    server.url = f"http://127.0.0.1:{server.server_address[1]}"
+    server.calls, server.mode, server.status, server.release = [], "complete", 401, threading.Event()
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    yield server
+    server.release.set()
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+def _first_error(server, mode: str, status: int = 401) -> str:
+    """The code a read of a large photo ends with when the second question is met the way `mode` says."""
+    (config.paths().etc / local_reader.TOKEN_FILE).write_text("wrong\n")
+    server.mode, server.status = mode, status
+    return _send_photo(server, 2_900_000)
+
+
+@pytest.mark.parametrize("mode", ["cut", "stall", "open"])
+def test_a_damaged_second_answer_leaves_the_first_error_as_it_was(slow_reader, mode):
+    assert _first_error(slow_reader, mode, status=500) == "unreachable"
+    assert slow_reader.calls[1:] == [2]
+
+
 def test_a_claude_call_that_never_reached_it_gives_its_read_back(sm, fake_reader):
     """Note 3: local unsure, Claude unreachable: the unsure local answer is returned and the cap ticket refunded."""
     url, data = fake_reader
