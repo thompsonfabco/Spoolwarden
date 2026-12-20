@@ -4,3 +4,7 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt |
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt | app_filament_spools | wire identifier (item key, error code or Hub field name), never shown; the screen's texts are in the catalogue (S4.7)
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt | app_parent_picked | wire identifier (item key, error code or Hub field name), never shown; the screen's texts are in the catalogue (S4.7)
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt | app_touched | wire identifier (item key, error code or Hub field name), never shown; the screen's texts are in the catalogue (S4.7)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt | none | wire key of saving once, not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt | open | wire key of saving once, not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt | over | wire key of saving once, not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt | save_state | wire key of saving once, not a text

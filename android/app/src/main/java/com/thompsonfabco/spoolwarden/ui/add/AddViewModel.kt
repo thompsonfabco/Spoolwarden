@@ -12,6 +12,7 @@ import com.thompsonfabco.spoolwarden.net.FilamentChoice
 import com.thompsonfabco.spoolwarden.net.IntakeSave
 import com.thompsonfabco.spoolwarden.net.ReadResult
 import com.thompsonfabco.spoolwarden.net.VendorChoice
+import com.thompsonfabco.spoolwarden.net.apiStandIn
 import com.thompsonfabco.spoolwarden.tags.TagEvents
 import com.thompsonfabco.spoolwarden.ui.isValidWeight
 import com.thompsonfabco.spoolwarden.ui.storage.autoPlacesOf
@@ -501,7 +502,7 @@ class AddViewModel(
         if (dryRun || (draft?.pendingSave == null && !s.saveReplayV1)) return api.add(items, dryRun, s.tag, readId)
         val request = draft?.pendingSave ?: keepSave(IntakeSave.of(items, s.tag, readId, s.saveSender))
         val res = api.save(request)
-        if (res.spoolIds.isEmpty()) throw ApiError(200, ApiError.BAD_RESPONSE, "no spools in the answer")
+        if (res.spoolIds.isEmpty()) throw ApiError(200, ApiError.BAD_RESPONSE, apiStandIn(200))
         return res
     }
 

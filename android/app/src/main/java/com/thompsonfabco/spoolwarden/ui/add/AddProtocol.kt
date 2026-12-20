@@ -82,7 +82,7 @@ interface IntakeApi {
     /** [readId]: the label read the items came from (the server's intake record keeps its photos); null by hand. */
     suspend fun add(items: JsonArray, dryRun: Boolean, tag: String?, readId: String?): AddResult
     /** A real add with an id. Only called after a preview that offered it ([AddResult.saveReplayV1]); older fakes never do. */
-    suspend fun save(request: IntakeSave): AddResult = throw ApiError(0, "not_supported", "No saves with an id")
+    suspend fun save(request: IntakeSave): AddResult = throw UnsupportedOperationException()
     suspend fun locations(): List<String>
 
     /** The locations with how full each is (`GET api/storage`); the default is the names alone, so older fakes compile. */
