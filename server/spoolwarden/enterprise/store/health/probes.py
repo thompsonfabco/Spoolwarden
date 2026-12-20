@@ -194,6 +194,26 @@ def _read_ops_note_float(store: Any, name: str) -> float | None:
     return None
 
 
+def _missing_optional_roles(store: Any, db_cfg: dict[str, Any]) -> list[str]:
+    """The configured names of the optional roles a remote database does not have: its administrator has not run the
+    role script of this version yet. A local database gets its roles from apply."""
+    from .. import conninfo
+
+    if db_cfg["mode"] != "remote" or datastore_mode.read_mode().mode != datastore_mode.LEGACY_SPLIT:
+        return []
+    names = [str(db_cfg["roles"].get(key) or conninfo.DEFAULT_ROLES[key]) for key in conninfo.OPTIONAL_ROLE_KEYS]
+    try:
+        ctx_cm = store.read.helper() if _default_process() == "helper" else store.read.task("status")
+        with ctx_cm as tx:
+            tx.cur.execute("SELECT rolname::text FROM pg_catalog.pg_roles WHERE rolname::text = ANY(%s)", (names,))
+            present = {row[0] for row in tx.cur.fetchall()}
+    except datastore_mode.DatastoreRefused:
+        raise  # The mode may have changed since the successful health check.
+    except Exception:  # noqa: BLE001
+        return []
+    return [name for name in names if name not in present]
+
+
 def _measure_disk_percent(mode: str, data_dir: Path | None = None) -> float | None:
     if mode != "local":
         return None
@@ -250,6 +270,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
     unreachable_since: str | None = None
     disk_percent: float | None = None
     bloat_percent: float | None = None
+    roles_missing: list[str] = []
 
     raw_major = db_cfg["server"].get("major")
     if isinstance(raw_major, str) and raw_major.isdigit():
@@ -289,6 +310,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
                 disk_percent = _read_ops_note_float(store, "db_disk_percent")
             if bloat_percent is None:
                 bloat_percent = _read_ops_note_float(store, "db_bloat_percent")
+            roles_missing = _missing_optional_roles(store, db_cfg)
             if schema_version is not None:
                 if schema_version < req_ver:
                     schema_old = (schema_version, req_ver)
@@ -356,4 +378,5 @@ def _collect_health_snapshot() -> dict[str, Any]:
         "store_refusal": store_refusal,
         "disk_percent": disk_percent,
         "bloat_percent": bloat_percent,
+        "roles_missing": roles_missing,
     }

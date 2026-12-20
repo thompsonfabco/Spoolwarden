@@ -55,6 +55,7 @@ from .systemd_units import (
     _read_text,
     _under,
     _write_enterprise_db_dropins,
+    inventory_remote_dropins,
     _write_enterprise_key_dropins,
     run_checked,
     write_avahi,
@@ -638,6 +639,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             render_check = getattr(store_remote, "render_check_remote_dropin", None)    # absent in test doubles
             if render_check is not None:
                 remote_dropins = {**remote_dropins, **render_check(eff_cfg)}
+            remote_dropins = {**remote_dropins, **inventory_remote_dropins(ex, eff_cfg)}
             cluster.migrate_and_import_events(db_cfg=eff_cfg, end_sessions=was_off,
                                               run_self_check=after_recompute is None, **migration)
             dropins = dict(local=False, remote_dropins=remote_dropins)

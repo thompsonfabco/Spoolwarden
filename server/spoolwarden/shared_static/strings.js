@@ -5878,6 +5878,8 @@ window.SW_TEXT = Object.freeze({
   "ent_db_check_schema_new_fix": "Update the Hub to match the database schema",
   "ent_db_check_role_failed": "Enterprise database role check failed ({check})",
   "ent_db_check_role_failed_fix": "Re-apply database roles and permissions: sudo spoolwarden modules apply",
+  "ent_db_check_roles_missing": "Remote database roles missing: ask your database administrator to rerun the role script",
+  "ent_db_check_roles_missing_fix": "Print the role script: sudo spoolwarden enterprise db dba-script",
   "ent_db_check_break_glass": "The legacy break-glass file is ignored. Sign-in is unchanged.",
   "ent_db_check_break_glass_fix": "Remove the ignored file: sudo spoolwarden enterprise break-glass clear",
   "ent_db_check_restore_incomplete": "An Enterprise database restore did not finish (step: {step})",

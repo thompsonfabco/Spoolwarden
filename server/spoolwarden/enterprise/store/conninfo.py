@@ -46,6 +46,8 @@ LOGIN_ROLE_KEYS: tuple[str, ...] = (    # roles a process logs in as
     "inventory_w",
 )
 
+# Absent on a remote database until its administrator runs the role script of this version; nothing is rendered for them.
+OPTIONAL_ROLE_KEYS: tuple[str, ...] = ("inventory_r", "inventory_w")
 READ_ONLY_LOGIN_KEYS: tuple[str, ...] = ("service_r", "web_r", "helper_r", "backup", "inventory_r")  # read-only sessions
 DEFINER_ROLE_KEYS: tuple[str, ...] = ("views", "ctx", "mint", "api")
 ALL_ROLE_KEYS: tuple[str, ...] = LOGIN_ROLE_KEYS + DEFINER_ROLE_KEYS

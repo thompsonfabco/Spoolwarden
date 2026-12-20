@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Callable
 
 from .. import config, envnames, hostlayout, hubport
 from ..core.constants import FileMode
@@ -38,6 +39,8 @@ ENTERPRISE_KEY_UNITS = ("filament-kit.service", "filament-kit-setup@.service", "
 _RETIRED_ENTERPRISE_KEY_UNITS = ("filament-kit-backup.service",)
 ENTERPRISE_KEY_DROPIN = "/etc/systemd/system/{unit}.d/30-enterprise-master-key.conf"
 ENTERPRISE_DB_UNITS = ("filament-kit.service", "filament-kit-web.service", "filament-kit-setup@.service")
+# The inventory units: their own drop-ins, beside the tuple above (that one also tells whether Enterprise was on).
+INVENTORY_DB_UNITS = (hostlayout.INVENTORY_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT)
 ENTERPRISE_DB_DROPIN = "/etc/systemd/system/{unit}.d/40-enterprise-db.conf"
 ENTERPRISE_DB_REMOTE_DROPIN = "/etc/systemd/system/{unit}.d/41-enterprise-db-remote.conf"
 DATASTORE_CHECK_REMOTE_DROPIN = ENTERPRISE_DB_REMOTE_DROPIN.format(
@@ -354,6 +357,29 @@ def enterprise_db_dropin_text(unit: str, *, major: int | None = 16, local: bool 
     return text
 
 
+def inventory_db_dropin_text(*, local: bool, source_exists: Callable[[str], bool]) -> str:
+    """Render 40-enterprise-db.conf for an inventory unit: the database socket's group and `database.xml`.
+
+    No Wants= or After= on the cluster: the inventory uses its own file until the move to PostgreSQL and starts
+    without a database."""
+    from ..enterprise.store import cluster, conninfo, remote
+
+    text = "[Service]\n" + ("SupplementaryGroups=spoolwarden-db\n" if local else "") + "LimitCORE=0\n"
+    lines = remote.inventory_credential_lines(conninfo.DATABASE_XML_CREDENTIAL, str(cluster.database_xml_path()),
+                                              source_exists)
+    text += "".join(f"{line}\n" for line in lines)
+    _check_unit_text(text)
+    return text
+
+
+def inventory_remote_dropins(ex: _Exec, cfg: dict) -> dict[Path, str]:
+    """The inventory units' 41-enterprise-db-remote.conf, with the credential files that exist now."""
+    from ..enterprise.store import remote
+
+    render = getattr(remote, "render_inventory_dropins", None)    # absent in test doubles
+    return {} if render is None else render(cfg, INVENTORY_DB_UNITS, lambda src: _under(ex.root, src).is_file())
+
+
 def postgres_core_dropin_text() -> str:
     """Render 40-spoolwarden.conf disabling core dumps on the local PostgreSQL cluster (design §7.1, §13.3)."""
     text = "[Service]\nLimitCORE=0\n"
@@ -378,13 +404,19 @@ def _write_enterprise_db_dropins(
             if _read_text(_under(ex.root, dest)) != text:
                 ex.write(dest, text.encode("utf-8"), int(FileMode.PUBLIC_FILE))
                 changed = True
+        inv_text = inventory_db_dropin_text(local=local, source_exists=lambda src: _under(ex.root, src).is_file())
+        for unit in INVENTORY_DB_UNITS:
+            dest = ENTERPRISE_DB_DROPIN.format(unit=unit)
+            if _read_text(_under(ex.root, dest)) != inv_text:
+                ex.write(dest, inv_text.encode("utf-8"), int(FileMode.PUBLIC_FILE))
+                changed = True
         if local and major is not None:
             pg_dest = POSTGRES_CORE_DROPIN.format(major=int(major))
             pg_text = postgres_core_dropin_text()
             if _read_text(_under(ex.root, pg_dest)) != pg_text:
                 ex.write(pg_dest, pg_text.encode("utf-8"), int(FileMode.PUBLIC_FILE))
                 changed = True
-            for dest in (*(ENTERPRISE_DB_REMOTE_DROPIN.format(unit=unit) for unit in ENTERPRISE_DB_UNITS),
+            for dest in (*(ENTERPRISE_DB_REMOTE_DROPIN.format(unit=unit) for unit in (*ENTERPRISE_DB_UNITS, *INVENTORY_DB_UNITS)),
                          DATASTORE_CHECK_REMOTE_DROPIN):
                 rf = _under(ex.root, dest)
                 if rf.exists() and not ex.dry:
@@ -399,7 +431,7 @@ def _write_enterprise_db_dropins(
                     changed = True
         return changed
 
-    for unit in ENTERPRISE_DB_UNITS:
+    for unit in (*ENTERPRISE_DB_UNITS, *INVENTORY_DB_UNITS):
         for tmpl in (ENTERPRISE_DB_DROPIN, ENTERPRISE_DB_REMOTE_DROPIN):
             f = _under(ex.root, tmpl.format(unit=unit))
             if f.exists() and not ex.dry:

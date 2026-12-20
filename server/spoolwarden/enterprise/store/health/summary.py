@@ -148,6 +148,20 @@ def _build_store_refusal(snap: dict[str, Any]) -> dict[str, Any]:
     return _row("fail", f"{fields['message']} ({fields['reason']})", fields["action"])
 
 
+def _build_roles_missing(_snap: dict[str, Any]) -> dict[str, Any]:
+    return _row(
+        "info",
+        catalogue_text(
+            "ent_db_check_roles_missing",
+            "Remote database roles missing: ask your database administrator to rerun the role script",
+        ),
+        catalogue_text(
+            "ent_db_check_roles_missing_fix",
+            "Print the role script: sudo {command} enterprise db dba-script",
+        ),
+    )
+
+
 def _build_drill_refusal(snap: dict[str, Any]) -> dict[str, Any]:
     fields = snap["drill_refusal"]
     return _row("warn", f"Last restore drill unavailable. {fields['message']} ({fields['reason']})", fields["action"])
@@ -255,6 +269,7 @@ HEALTH_CHECKS: tuple[HealthCheckRule, ...] = (
     HealthCheckRule("schema_new", lambda s: s["schema_new"] is not None, _build_schema_new),
     HealthCheckRule("store_refusal", lambda s: bool(s.get("store_refusal")), _build_store_refusal),
     HealthCheckRule("unreachable", lambda s: not s["connected"], _build_unreachable),
+    HealthCheckRule("roles_missing", lambda s: bool(s.get("roles_missing")), _build_roles_missing),
     HealthCheckRule("drill_refusal", lambda s: bool(s.get("drill_refusal")), _build_drill_refusal),
     HealthCheckRule(
         "drill_failed",
@@ -341,4 +356,5 @@ def db_panel_summary() -> dict[str, Any]:
         "spool_refused": snap.get("spool_refused", 0),
         "restore_incomplete": snap["restore_incomplete"],
         "break_glass": snap["break_glass"],
+        "roles_missing": list(snap.get("roles_missing") or ()),
     }

@@ -1,7 +1,7 @@
 """Enterprise database, break-glass, audit export, and policy CLI subcommands.
 
 Private to the enterprise CLI. Wired into `cli.py` under `spoolwarden enterprise`:
-- `enterprise db {status, start, migrate, maintain, restore, drill, upgrade, rotate-context-key}`
+- `enterprise db {status, start, migrate, maintain, restore, drill, upgrade, rotate-context-key, dba-script}`
 - `enterprise break-glass clear`
 - `enterprise audit {export, verify}`
 - `enterprise policy set admins_local_only on|off`
@@ -90,6 +90,9 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
     db_rk = dbsub.add_parser("rotate-context-key",
                              help="rotate the HMAC key protecting per-transaction database security contexts (root)")
     add_yes(db_rk)
+
+    dbsub.add_parser("dba-script",
+                     help="print the role script for the administrator of a remote Enterprise database (root)")
 
     ent_bg = entsub.add_parser("break-glass", help="remove the ignored Enterprise break-glass file (root)")
     ent_bg.add_argument("--network-open", action="store_true", dest="network_open",
@@ -282,6 +285,32 @@ def _cmd_db_start(*, err_line: Callable[[str], None], audit_fn: Callable[[str, d
         }
     )
     output.result("Enterprise PostgreSQL cluster started.")
+    return 0
+
+
+def _cmd_db_dba_script(*, err_line: Callable[[str], None]) -> int:
+    """Print the script a remote database's administrator runs, and runs again after an update. It holds no secret."""
+    from ..apply.station_sync import default_resolve
+    from .store import admin_ops, remote
+    from .store.errors import StoreError
+
+    try:
+        cfg = admin_ops.read_database_config()
+        if cfg is None or cfg["mode"] != "remote":
+            msg = "The Enterprise database is on this Hub. Its roles are set up by: sudo spoolwarden modules apply"
+            output.emit({"ok": False, "error": "not_remote", "message": msg})
+            err_line(msg)
+            return 1
+        if not cfg["server"].get("hostaddr") and cfg["server"].get("host"):
+            # as apply does: the address is looked up once and pinned
+            addresses = default_resolve(str(cfg["server"]["host"]))
+            if addresses:
+                cfg["server"]["hostaddr"] = addresses[0]
+        script = remote.render_dba_script({"server": cfg["server"], "roles": cfg["roles"]})
+    except (StoreError, admin_ops.AdminOpError, OSError) as exc:
+        return _handle_store_error(exc, err_line=err_line)
+    output.emit({"ok": True, "script": script})
+    output.out_lines(script.splitlines())
     return 0
 
 
@@ -886,6 +915,8 @@ def dispatch(
             return _cmd_db_upgrade(args, confirm=confirm, err_line=err_line)
         if db_cmd == "rotate-context-key":
             return _cmd_db_rotate_context_key(args, confirm=confirm, err_line=err_line)
+        if db_cmd == "dba-script":
+            return _cmd_db_dba_script(err_line=err_line)
         return output.USAGE
 
     if sub == "break-glass":

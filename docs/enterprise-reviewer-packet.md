@@ -146,6 +146,28 @@ Every `GRANT EXECUTE` on a definer-owned function executes under `SET ROLE <owni
 | `sw_api` | All other 31 `api.*` functions (`session_from_federated`, `pkce_*`, `session_touch`, `session_revoke*`, `revocation_note`, `revoked_at`, `pending_*`, `attempt_*`, `marker_*`, `saml_*`, `oidc_*`, `user_upsert_federated`, `user_touch_login`, `sa_*`, `config_secret_get`, `acme_account_*`, `note_set`, `siem_target_update`) | `sw_service_w` only | `api.revoked_at` on `sw_service_w` only; `api.config_secret_get` requires task `'directory'` only; read roles hold zero `api.*` grants |
 | `sw_api` | `audit._f(text)`, `audit.payload_v2(...)` | `sw_api`, `sw_owner` | Canonical `sw-event-v2` hash payload builder |
 
+### 2.3.1 Added in schema 40 (after this baseline)
+
+Two login roles were added, so there are 13 roles and 9 login roles. All attributes of the matrix above apply to them.
+
+| Role | Login | Conn Limit | `statement_timeout` | `lock_timeout` | `idle_in_tx` | Read-Only Default | `search_path` | Mapped to |
+|---|---|---|---|---|---|---|---|---|
+| `sw_inventory_r` | yes | 4 | 3 s | 1 s | 10 s | on | `pg_catalog` | `spoolwarden-inventory` |
+| `sw_inventory_w` | yes | 4 | 5 s | 2 s | 15 s | off | `pg_catalog` | `spoolwarden-inventory` |
+
+| Schema (backup) | Table | Template | Writers | Readers |
+|---|---|---|---|---|
+| `sw_meta` (`data`) | `datastore_singleton` (1) | `ops` | `sw_owner` D | All 9 login roles D |
+
+- The table is empty on every Hub whose active database is not PostgreSQL. Triggers refuse `DELETE` and `TRUNCATE` for every
+  role, the owner and a superuser included. `UPDATE` stays open to `sw_owner` for the function below.
+- `sw_meta.raise_datastore_epoch()` is owned by `sw_owner`; `sw_owner`, `sw_service_w` and `sw_helper_w` may execute it.
+- Both roles also read `restore_state.restore_pending` and the `ops` self-check tables. They have no other right.
+- On a remote database both roles are optional until its administrator runs the new role script. The renderer writes no grant
+  and no policy for a role that is absent; every other role stays mandatory.
+- An ordinary restore refuses a dump that holds a `datastore_singleton` row, from the sidecar before any change and again from
+  the loaded rows before the commit.
+
 ### 2.4 Forced RLS policy templates and view column classes
 
 Every domain table enables and forces RLS and includes base policies for `sw_owner` (`ALL USING (true)`), `sw_backup`

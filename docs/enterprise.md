@@ -139,6 +139,15 @@ roles are `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHER
 | `sw_helper_r` | yes | `root` (helper, CLI) | Direct read access for the root setup helper and root CLI |
 | `sw_helper_w` | yes | `root` (helper, CLI, maintenance timer) | Direct writes to root-owned tables (accounts, credentials, policy, roles, seals, local PKCE) plus `auth.session_mint` and `api.event_append` |
 | `sw_backup` | yes | `root` (backup, restore, drill) | Read-only `SELECT` across backup-eligible schemas (`ctx` excluded) |
+| `sw_inventory_r` | yes | `spoolwarden-inventory` | Read-only role of the inventory service; today it reads only the start-up checks and the dataset identity row |
+| `sw_inventory_w` | yes | `spoolwarden-inventory` | Write role of the inventory service; it has no inventory tables to write yet |
+
+The inventory service still keeps its records in its own SQLite file. The two inventory roles prepare the move to PostgreSQL
+and nothing connects with them yet.
+
+The table `sw_meta.datastore_singleton` identifies a PostgreSQL dataset that a Hub has made its active database. It is empty
+on every Hub that has not made that move. Triggers refuse `DELETE` and `TRUNCATE` for every role, and a dump that holds a row
+is refused by `enterprise db restore`.
 
 ### Files that stay outside the database
 
@@ -185,11 +194,11 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
   - `max_connections = 60`, `superuser_reserved_connections = 3`, `reserved_connections = 4` (`pg_use_reserved_connections` granted `WITH INHERIT TRUE` to `sw_helper_w` and `sw_owner`).
   - `password_encryption = 'scram-sha-256'`, `wal_level = replica`, `max_wal_senders = 0`, `max_replication_slots = 0`, `archive_mode = off`, `shared_preload_libraries = ''`, `jit = off`.
   - `timezone = 'UTC'`, `log_timezone = 'UTC'`, `log_connections = on`, `log_disconnections = on`, `log_statement = 'none'`, `log_min_duration_statement = -1`, `log_parameter_max_length = 0`, `log_parameter_max_length_on_error = 0`.
-- **`/etc/tmpfiles.d/spoolwarden-db.conf`:** creates `/run/spoolwarden-db` with mode `2750` (`postgres:spoolwarden-db`). The setgid bit assigns the socket to group `spoolwarden-db` without adding `postgres` to that group. Only `filament-kit.service` and `filament-kit-web.service` receive `SupplementaryGroups=spoolwarden-db` through `40-enterprise-db.conf`.
-- **`/etc/postgresql/<major>/spoolwarden/pg_hba.conf`** (`root:postgres` `0640`): allows only local `peer map=spoolwarden` for the seven login roles and `local all postgres peer`, followed by explicit `local all all reject`, `host all all 0.0.0.0/0 reject`, and `host all all ::/0 reject`.
-- **`/etc/postgresql/<major>/spoolwarden/pg_ident.conf`**: maps `filament-kit` to `sw_service_r`/`sw_service_w`, `filament-kit-web` to `sw_web_r`, and `root` to `sw_helper_r`/`sw_helper_w`/`sw_owner`/`sw_backup`.
+- **`/etc/tmpfiles.d/spoolwarden-db.conf`:** creates `/run/spoolwarden-db` with mode `2750` (`postgres:spoolwarden-db`). The setgid bit assigns the socket to group `spoolwarden-db` without adding `postgres` to that group. Only `filament-kit.service`, `filament-kit-web.service` and the two inventory services (`filament-kit-inventory.service`, `filament-kit-moonraker-inventory.service`) receive `SupplementaryGroups=spoolwarden-db` through `40-enterprise-db.conf`.
+- **`/etc/postgresql/<major>/spoolwarden/pg_hba.conf`** (`root:postgres` `0640`): allows only local `peer map=spoolwarden` for the nine login roles and `local all postgres peer`, followed by explicit `local all all reject`, `host all all 0.0.0.0/0 reject`, and `host all all ::/0 reject`.
+- **`/etc/postgresql/<major>/spoolwarden/pg_ident.conf`**: maps `filament-kit` to `sw_service_r`/`sw_service_w`, `filament-kit-web` to `sw_web_r`, `spoolwarden-inventory` to `sw_inventory_r`/`sw_inventory_w`, and `root` to `sw_helper_r`/`sw_helper_w`/`sw_owner`/`sw_backup`.
 - **No password or remote login for `postgres`:** do not set a password on the local `postgres` account or expose TCP.
-- **Core dumps disabled:** `LimitCORE=0` is set via drop-ins on `postgresql@<major>-spoolwarden.service`, `filament-kit.service`, `filament-kit-web.service` and `filament-kit-setup@.service`.
+- **Core dumps disabled:** `LimitCORE=0` is set via drop-ins on `postgresql@<major>-spoolwarden.service`, `filament-kit.service`, `filament-kit-web.service`, `filament-kit-setup@.service` and the two inventory services.
 - **Full-disk encryption:** PostgreSQL does not encrypt its data directory on disk; enable full-disk encryption (LUKS) on the Hub host.
 
 ### Hardening checklist
@@ -310,13 +319,13 @@ Enterprise supports an organisation-hosted PostgreSQL 16, 17 or 18 server config
           sslmode="verify-full" sslrootcert="/etc/filament-kit/enterprise/db/ca.pem" auth="cert" min_tls="TLSv1.3"/>
   <roles service_r="hub_service_r" service_w="hub_service_w" web_r="hub_web_r" helper_r="hub_helper_r"
          helper_w="hub_helper_w" owner="hub_owner" backup="hub_backup" views="hub_views" ctx="hub_ctx"
-         mint="hub_mint" api="hub_api"/>
+         mint="hub_mint" api="hub_api" inventory_r="hub_inventory_r" inventory_w="hub_inventory_w"/>
 </enterprise-database>
 ```
 
 ### DBA provisioning script and `pg_hba.conf`
 
-The database administrator must create the 11 roles (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT`), grant
+The database administrator must create the 13 roles (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT`), grant
 the four NOLOGIN definer roles (`views`, `ctx`, `mint`, `api`) to the `owner` role `WITH INHERIT FALSE, SET TRUE`, grant
 `pg_use_reserved_connections` to `helper_w` and `owner` `WITH INHERIT TRUE` (when `reserved_connections > 0`), create the
 UTF-8 database owned by `owner` (`LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0`, `timezone = 'UTC'`), revoke `PUBLIC`,
@@ -324,17 +333,26 @@ grant `CONNECT` to the login roles, and apply per-role connection limits and tim
 the Hub's single IP address:
 
 ```text
-hostssl  spoolwarden_hub  hub_service_r,hub_service_w,hub_web_r,hub_helper_r,hub_helper_w,hub_owner,hub_backup  10.20.0.40/32  cert
+hostssl  spoolwarden_hub  hub_service_r,hub_service_w,hub_web_r,hub_helper_r,hub_helper_w,hub_owner,hub_backup,hub_inventory_r,hub_inventory_w  10.20.0.40/32  cert
 ```
 
-(Or `scram-sha-256` in place of `cert`.) Generate the exact SQL matching your `database.xml` via `remote.render_dba_script`.
+(Or `scram-sha-256` in place of `cert`.) Print the exact SQL for your `database.xml` on the Hub:
+
+```bash
+sudo spoolwarden enterprise db dba-script > spoolwarden-roles.sql
+```
+
+The script holds no password. It can be run again: it creates only what is missing and sets every attribute. After an update
+that adds roles, the Checks row says "Remote database roles missing". The administrator then runs the new script, adds the new
+roles to the `hostssl` line and reloads PostgreSQL. Put the credentials of the new roles beside the others
+(`inventory_r` and `inventory_w`, see below) and run `sudo spoolwarden features apply`. Until then the Hub works as before.
 
 ### TLS, credentials and start-up refusals
 
 - `hostaddr` is pinned so Hub processes never rely on runtime DNS while libpq still validates the server certificate hostname against `host`.
 - Always enforced on TCP connections: `sslmode=verify-full`, explicit `sslrootcert` (private CA PEM), `ssl_min_protocol_version=TLSv1.2` (`TLSv1.3` recommended), `gssencmode=disable`, `connect_timeout=5`, and either client certificates (`cert`) or `require_auth=scram-sha-256 channel_binding=require`.
-- Remote connections require a primary server. The read-only roles `service_r`, `web_r`, `helper_r` and `backup` use `target_session_attrs=primary` so their sessions can remain read-only. The writer roles `service_w`, `helper_w` and `owner` use `target_session_attrs=read-write`.
-- Per-role credentials live in `/etc/filament-kit/enterprise/db/` (`root` `0700`, files `0600`) as `<process>.crt`/`.key` or `<process>.pass`. `apply` writes `41-enterprise-db-remote.conf` using systemd `LoadCredential=` so `filament-kit.service` receives only `service_r`/`service_w` and `filament-kit-web.service` receives only `web_r`. Root reads `helper_*`, `owner` and `backup` directly.
+- Remote connections require a primary server. The read-only roles `service_r`, `web_r`, `helper_r`, `backup` and `inventory_r` use `target_session_attrs=primary` so their sessions can remain read-only. The writer roles `service_w`, `helper_w`, `inventory_w` and `owner` use `target_session_attrs=read-write`.
+- Per-role credentials live in `/etc/filament-kit/enterprise/db/` (`root` `0700`, files `0600`) as `<process>.crt`/`.key` or `<process>.pass`. `apply` writes `41-enterprise-db-remote.conf` using systemd `LoadCredential=` so `filament-kit.service` receives only `service_r`/`service_w` and `filament-kit-web.service` receives only `web_r`. The inventory services receive only `inventory_r`/`inventory_w`, each only when its file exists, with a default that stands for "missing": a file lost later does not stop the inventory. They also receive a copy of `database.xml` the same way. Root reads `helper_*`, `owner` and `backup` directly.
 - **The Hub refuses to open the store** (and reports the exact reason in the Checks row) if:
   - TCP is configured without `sslmode=verify-full`, or `sslrootcert` is missing or set to `system`;
   - authentication would allow `password` or `md5`;
@@ -665,6 +683,7 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 | `enterprise db drill` | Runs an end-to-end restore verification drill in a temporary cluster |
 | `enterprise db upgrade [--drop-old]` | Upgrades the local PostgreSQL cluster major version via `pg_upgradecluster` |
 | `enterprise db rotate-context-key` | Rotates the HMAC key in `ctx.key` |
+| `enterprise db dba-script` | Prints the role script for the administrator of a remote database; it can be run again after an update |
 | `enterprise policy set admins_local_only on\|off` | Enables or disables local-only administrator enforcement |
 | `enterprise audit export` | Exports the audit trail and hash-chain columns (works even when Enterprise is off) |
 | `enterprise audit verify [--anchors FILE]` | Verifies the whole kept hash chain against the chain heads the SIEM received in FILE (every `siem.anchor` event the SIEM holds, or `head_id`/`head_hash` with the SIEM's time). Prefer `received_at`, the SIEM's own receipt time (when present only it is used), over `at`, the time in the forwarded event; a time later than the verification time plus one day, or earlier than the time of an anchor with a lower id, is not used. Exit 0: verified; exit 1: any mismatch. The SIEM's anchors and their times are the authority: a prune counts only once an anchor covers it, and may have removed an anchored event only if, by the SIEM's time, that anchor was older than the retention period. **Without `--anchors` the command still exits 0 for a consistent chain but warns that the start of the chain is unproven** (the oldest events, or the whole trail, could have been removed with a forged prune). Checking a partial export (`audit export --since`) on its own can report a false failure at an `audit.chain_merge` whose base event lies before the export; this command checks the whole trail and has no such false failure |

@@ -49,6 +49,7 @@ function entDatabaseCard(db) {
   if (!db.connected) banners.push(h("div", { class: "banner banner--bad banner--inline", role: "status" }, h("p", { class: "banner__text", textContent: SW.t("ent_db_unavailable_banner") })));
   if (db.break_glass) banners.push(h("div", { class: "banner banner--warn banner--inline", role: "status" }, h("p", { class: "banner__text", textContent: SW.t("ent_db_check_break_glass") })));
   if (db.restore_incomplete) banners.push(h("div", { class: "banner banner--bad banner--inline", role: "status" }, h("p", { class: "banner__text", textContent: SW.t("ent_db_check_restore_incomplete", { step: String(db.restore_incomplete) }) })));
+  if (Array.isArray(db.roles_missing) && db.roles_missing.length) banners.push(h("div", { class: "banner banner--info banner--inline", role: "status" }, h("p", { class: "banner__text", textContent: SW.t("ent_db_check_roles_missing") })));
   return h("section", { class: "card" },
     h("div", { class: "ent__role-head" }, h("h2", {}, SW.t("ent_db_panel_title")), SW.status(db.connected ? "ok" : "bad", { small: true, text: modeLabel })),
     ...banners, h("p", { class: "muted", textContent: statusLine }),
