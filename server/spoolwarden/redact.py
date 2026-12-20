@@ -30,8 +30,8 @@ _IPV6_MARK = re.compile(r":(?::|(?:[0-9a-f]{1,4}:){4})", re.I)       # what `_ip
 _IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])", re.I)
 # the end of a local name
 _LOCAL_MARK = re.compile(r"\.(?:local|lan|home|internal|arpa|example)", re.I)
-# a local name, also with a port
-_LOCAL = re.compile(r"(?<![a-z0-9._-])[._-]*[a-z0-9][a-z0-9._-]*?\.(?:local|localdomain|lan|home|internal|arpa|example)\b"
+# a local name up to its last such end, also with a port
+_LOCAL = re.compile(r"(?<![a-z0-9._-])[._-]*[a-z0-9][a-z0-9._-]*\.(?:local|localdomain|lan|home|internal|arpa|example)\b"
                     r"(?::\d{1,5})?", re.I)
 # a serial: 12-20 capitals and digits with both in it (Bambu's look like this; a word of capitals or a date does not)
 _SERIAL = re.compile(r"\b[0-9A-Z]{12,20}\b")

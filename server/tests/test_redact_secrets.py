@@ -179,6 +179,11 @@ def test_the_start_of_a_log_reads_the_same_when_the_log_grows(clean):
         assert whole.startswith(clean(log[:at]))
 
 
+@pytest.mark.parametrize("name", ["nas.lan.bob-house.local", "printer.home.smith.internal", "a.local.b.lan:8080", "x.example.home.arpa"])
+def test_a_local_name_goes_up_to_its_last_end(name):
+    assert redact.text(f"cannot reach {name}, again", []) == "cannot reach <hidden>, again"
+
+
 def test_addresses_names_and_serials_stay_in_a_services_log():
     line = STAMP + "INFO spoolwarden.bridge: printer 00M09A123456789 at 10.20.30.11:8883 (bench.lan), http://hub.lan:8765/api, bob@example.org"
     assert redact.secrets(line) == line
