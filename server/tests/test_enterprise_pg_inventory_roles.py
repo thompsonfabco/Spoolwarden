@@ -203,6 +203,39 @@ def test_an_absent_mandatory_role_still_fails_the_render(pg_role_conn, key):
     owner.rollback()
 
 
+def test_only_the_exact_mark_makes_a_role_optional(tmp_path):
+    from spoolwarden.enterprise.store.render import manifests
+
+    source = Path(manifests.__file__).parents[1] / "manifest.xml"
+    text = source.read_text(encoding="utf-8")
+    assert manifests._load_manifest(source).optional_roles == {"inventory_r", "inventory_w"}
+    changed = tmp_path / "manifest.xml"
+    for value in ("false", "yes", "True", ""):      # anything else leaves the role mandatory, so its absence fails the render
+        changed.write_text(text.replace('optional="true"', f'optional="{value}"'), encoding="utf-8")
+        assert manifests._load_manifest(changed).optional_roles == frozenset(), value
+
+
+def test_an_update_that_fails_in_the_gate_leaves_schema_39_and_the_next_one_finishes(pg_cluster, monkeypatch):
+    def refuse(_conn):
+        raise StoreError("refused by the test")
+
+    with _fresh_owner_db(pg_cluster) as (_name, owner):
+        assert migrate.run_migrations(owner, to_version=39, pre_dump=False) == 39
+        owner.commit()
+        with monkeypatch.context() as patch:
+            patch.setattr(render, "check_rls_gate", refuse)
+            with pytest.raises(StoreError, match="refused by the test"):
+                migrate.run_migrations(owner, pre_dump=False)
+        owner.rollback()
+        assert owner.execute("SELECT version FROM ops.schema_state").fetchone() == (39,)
+        assert owner.execute("SELECT to_regnamespace('sw_meta')").fetchone() == (None,)
+        assert owner.execute("SELECT count(*) FROM ops.process WHERE name LIKE 'inventory%'").fetchone() == (0,)
+        owner.rollback()
+        assert migrate.run_migrations(owner, pre_dump=False) == migrate.schema_requirement()[0]
+        owner.commit()
+        assert _forced(owner) == (True, True)
+
+
 @contextmanager
 def _remote_layout(pg_cluster, tmp_path, monkeypatch, script):
     """A TLS cluster set up by `script` alone, reached as a remote database with a certificate for every login."""
