@@ -122,10 +122,15 @@ def _id(value):
     return value
 
 
+SAVE_MARK = "_sw_save"  # the payload key that says which save made a spool; no answer of the service shows it
+_SAVE_KEY = re.compile("[a-f0-9]{64}")  # a save's key and the digest of its request
+
+
 def _record(row, relation=None, *, required=False):
     if not isinstance(row, dict):
         raise ValueError("invalid inventory record")
     data = dict(row)
+    data.pop(SAVE_MARK, None)               # a copied spool was not made by a save of this inventory
     key = _id(data.pop("id", None))
     related = None
     if relation:
@@ -226,6 +231,7 @@ def _grams_per_mm(filament):
 def _document(kind, raw):
     doc = json.loads(raw)
     if kind == "spool":
+        doc.pop(SAVE_MARK, None)
         factor = _grams_per_mm(doc["filament"])
         for weight_key, length_key in (("used_weight", "used_length"), ("remaining_weight", "remaining_length")):
             doc.pop(length_key, None)
@@ -501,7 +507,7 @@ class NativeInventory:
             self.db.rollback()
             raise
 
-    def _save(self, kind, body, key=None):
+    def _save(self, kind, body, key=None, *, mark=None):
         parent = _PARENT.get(kind)
         if not isinstance(body, dict) or "id" in body or (parent and parent in body):
             raise SpoolmanError("invalid inventory update", status=422)
@@ -544,6 +550,12 @@ class NativeInventory:
                 raise SpoolmanError("invalid spool weights", status=422)
             remaining = round(min(initial, max(0, remaining)), 3)
             data.update(initial_weight=initial, remaining_weight=remaining, used_weight=round(initial - remaining, 3))
+            data.pop(SAVE_MARK, None)           # a client never sets it, and a change never loses it
+            if key is not None:
+                raw, = self.db.execute("SELECT payload FROM spool WHERE id=?", (key,)).fetchone()
+                mark = json.loads(raw).get(SAVE_MARK)
+            if mark:
+                data[SAVE_MARK] = mark
         columns.append("payload")
         values.append(json.dumps(data, allow_nan=False))
         if key is None:
@@ -565,6 +577,33 @@ class NativeInventory:
     def create_spool(self, body):
         with self._write():
             return self._save("spool", body)
+
+    def save_spool_once(self, body, *, save, number, digest):
+        """Create spool `number` of the save `save` unless it is there already, in one transaction: the mark is in the new
+        row itself. A spool that was there comes back as it is now, with `replayed`. 409 when that save was another request."""
+        if (not all(isinstance(x, str) and _SAVE_KEY.fullmatch(x) for x in (save, digest))
+                or type(number) is not int or number < 0):
+            raise InventoryError("invalid save mark", status=422)
+        with self._write():
+            row = self.db.execute(
+                f"SELECT id, json_extract(payload, '$.{SAVE_MARK}.digest') FROM spool "
+                f"WHERE json_extract(payload, '$.{SAVE_MARK}.save')=? AND json_extract(payload, '$.{SAVE_MARK}.number')=?",
+                (save, number)).fetchone()
+            if row is None:
+                return self._save("spool", body, mark={"save": save, "number": number, "digest": digest})
+            if row[1] != digest:
+                raise InventoryError("this save was another request", status=409)
+            return {**self.get_spool(row[0]), "replayed": True}
+
+    def saved_spools(self, save):
+        """The spools the save `save` made, archived ones too: [{number, id, registered, digest}] in its own order."""
+        if not isinstance(save, str) or not _SAVE_KEY.fullmatch(save):
+            raise InventoryError("invalid save mark", status=422)
+        rows = self.db.execute(
+            f"SELECT json_extract(payload, '$.{SAVE_MARK}.number') AS number, id, json_extract(payload, '$.registered'), "
+            f"json_extract(payload, '$.{SAVE_MARK}.digest') FROM spool "
+            f"WHERE json_extract(payload, '$.{SAVE_MARK}.save')=? ORDER BY number, id", (save,))
+        return [dict(zip(("number", "id", "registered", "digest"), row)) for row in rows]
 
     def update_spool(self, spool_id, body):
         with self._write():

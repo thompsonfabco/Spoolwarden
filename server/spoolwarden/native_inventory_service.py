@@ -479,6 +479,13 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 if request.query_params.get("fmt", "csv") != "csv":
                     raise SpoolmanError("unsupported inventory export format", 422)
                 return _export_csv(inventory, operation[1])
+            if operation == ["spool", "save"] and not legacy and not moonraker_only:    # the Hub's own saves (save_replay)
+                if method == "GET":
+                    return inventory.saved_spools(request.query_params.get("save"))
+                if method == "POST" and isinstance(body.get("spool"), dict):
+                    clean_client_body("spool", body["spool"], creating=True)
+                    return inventory.save_spool_once(body["spool"], save=body.get("save"), number=body.get("number"),
+                                                     digest=body.get("digest"))
             if operation == ["health"] and method == "GET":
                 return {"status": "healthy"}
             if operation[0] in ("field", "setting") and len(operation) > 1:
@@ -486,6 +493,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if operation == ["info"] and method == "GET":
                 db.execute("SELECT s.payload, f.payload, v.payload FROM spool s "
                            "JOIN filament f ON f.id=s.filament_id LEFT JOIN vendor v ON v.id=f.vendor_id LIMIT 0")
+                if request.query_params.get("save_replay_v1") == "true" and not legacy and not moonraker_only:
+                    return {"save_replay_v1": True}     # an older service ignores the question and sends its version
                 if request.query_params.get("writer_authority") == "true" and not legacy:
                     return _writer_proof(database)
                 return dict(COMPAT_INFO)

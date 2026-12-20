@@ -70,6 +70,14 @@ class SpoolmanInventory:
     def create_spool(self, body: dict) -> dict:
         return self._observe(self.client.post, "spool", body, writing=True)
 
+    # The next two are not part of InventoryProvider: only the built-in inventory marks spools (`save_replay.supported`).
+    def save_spool_once(self, body: dict, *, save: str, number: int, digest: str) -> dict:
+        return self._observe(self.client.post, "spool/save",
+                             {"spool": body, "save": save, "number": number, "digest": digest}, writing=True)
+
+    def saved_spools(self, save: str) -> list[dict]:
+        return self.client.get(f"spool/save?save={save}")
+
     def create_filament(self, body: dict) -> dict:
         return self.client.post("filament", body)
 
