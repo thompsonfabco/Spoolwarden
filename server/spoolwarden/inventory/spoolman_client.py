@@ -42,6 +42,7 @@ class AddResult:
     finishing: bool = False         # the spools are there; the Hub still writes the history or the events (save_replay)
     tag_refused: str = ""           # why the tag of a save that is there was not linked (save_replay)
     history_id: str | None = None   # the intake history record of a save with an id (save_replay)
+    waiting: bool = field(default=False, repr=False)              # a spool was sent and no usable answer came for it
 
 
 @dataclass

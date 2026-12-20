@@ -6,6 +6,8 @@ import logging
 import sqlite3
 import threading
 import time
+import urllib.error
+import urllib.request
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -541,6 +543,77 @@ def test_an_import_without_an_answer_says_what_may_exist(built_in, tmp_path, mon
     monkeypatch.setattr(sm, "post", gone.post)
     code, _, printed = _import("spools", SPOOLS_CSV, sm, tmp_path, monkeypatch, capsys)
     assert code == 1 and "The inventory did not answer" in printed and "may have added one" in printed
+
+
+# how the answer to a stored spool gets lost: by the status of a proxy, by a body that is no spool, or with the connection
+LOST = {"500": (500, b""), "502": (502, b"<html>"), "504": (504, b"<html>"), "not_json": (200, b"<html>"),
+        "empty": (200, b""), "no_id": (200, b"{}"), "cut_off": None}
+
+
+@pytest.fixture
+def lossy(built_in):
+    """(a client of the real built-in service through a proxy, the proxy's plan): the proxy hands every request to the
+    service. `plan["lose"] = (n, how)` gives the caller `LOST[how]` in place of the service's answer to spool number n."""
+    sm, _ = built_in
+    plan = {"lose": (0, ""), "spools": 0}
+
+    def answer(handler):
+        size = int(handler.headers.get("Content-Length") or 0)
+        request = urllib.request.Request(sm.base_url + handler.path, data=handler.rfile.read(size) if size else None,
+                                         method=handler.command, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as reply:
+                status, body = reply.status, reply.read()
+        except urllib.error.HTTPError as refusal:
+            status, body = refusal.code, refusal.read()
+        if handler.command == "POST" and handler.path.endswith("/spool"):
+            plan["spools"] += 1
+            if plan["spools"] == plan["lose"][0]:
+                assert status in (200, 201)                # the service stored the spool
+                if LOST[plan["lose"][1]] is None:
+                    handler.close_connection = True
+                    return
+                status, body = LOST[plan["lose"][1]]
+        handler.send_response(status)
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    server = _stub(answer)
+    handlers = server.RequestHandlerClass
+    handlers.do_POST = handlers.do_PATCH = handlers.do_PUT = handlers.do_GET
+    yield InventoryClient(f"http://127.0.0.1:{server.server_port}", timeout=5), plan
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("how", LOST)
+@pytest.mark.parametrize("number, row, made", [(1, 1, None), (2, 3, "row 1 (spools 2)"),
+                                               (3, 3, "row 1 (spools 2), row 3 (1 of 3, spools 3)")])
+def test_a_spool_import_whose_answer_is_lost_calls_the_row_unknown(number, row, made, how, lossy, tmp_path, monkeypatch,
+                                                                   capsys):
+    sm, plan = lossy
+    plan["lose"] = (number, how)
+    code, _, printed = _import("spools", SPOOLS_CSV, sm, tmp_path, monkeypatch, capsys)
+    assert code == 1 and len(sm.get("spool")) == 1 + number         # one more than the import was told of
+    assert f"The result of row {row} is not known: a spool of it may have been added. Fix: look at the newest spools first" \
+        in printed
+    assert "No spool was added" not in printed and "when that is settled" not in printed
+    assert (f"Added before the import stopped: {made}. The result" in printed) if made else ("Added before" not in printed)
+
+
+def test_a_lost_answer_for_the_filament_leaves_no_spool_in_doubt(built_in, tmp_path, monkeypatch, capsys):
+    sm, _ = built_in
+    send = sm.post
+
+    def post(path, body):
+        send(path, body)
+        raise InventoryError(refusal_text("POST", path, 504), status=504)
+
+    monkeypatch.setattr(sm, "post", post)
+    code, _, printed = _import("spools", SPOOLS_CSV.replace("Beta,PLA", "Beta,PLA new"), sm, tmp_path, monkeypatch, capsys)
+    assert code == 1 and len(sm.get("spool")) == 1
+    assert "No spool was added. Fix: run the same command again" in printed and "not known" not in printed
 
 
 @pytest.mark.parametrize("kind", ["spools", "locations"])

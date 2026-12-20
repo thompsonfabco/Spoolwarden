@@ -305,9 +305,13 @@ def _write_items(sm, placed, vendors, fils, result, dry, exact, once=None) -> No
             if dry:
                 ids.append(None)
                 continue
-            made_now = once.create(body) if once else inventory_provider(sm).create_spool(body)
-            sid = made_now["id"]
+            result.waiting = True
+            stored = once.create(body) if once else inventory_provider(sm).create_spool(body)
+            if not isinstance(stored, dict) or stored.get("id") is None:
+                raise SpoolmanError("the inventory's answer does not name the new spool", status=200, unsure=True)
+            sid = stored["id"]
             result.spool_ids.append(sid)
+            result.waiting = False
             if not ids:
                 result.added.append(it)
             if once is None:

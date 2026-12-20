@@ -4944,6 +4944,7 @@
   "cli_import_no_spool": "{reason}. Es wurde keine Spule hinzugefügt.",
   "cli_import_no_location": "{reason}. Es wurde kein Lagerort geändert.",
   "cli_import_again": "führen Sie denselben Befehl erneut aus, wenn das geklärt ist.",
+  "cli_import_unknown": "Das Ergebnis von Zeile {n} ist nicht bekannt: Eine Spule daraus wurde möglicherweise hinzugefügt.",
   "cli_import_unsure": "sehen Sie sich zuerst die neuesten Spulen an, denn die letzte Anfrage hat möglicherweise eine hinzugefügt.",
   "cli_number_bad": "{value} ist keine Zahl.",
   "cli_printer_usage_empty": "In den letzten {days} Tagen wurde kein Filament verbraucht.",

@@ -6219,6 +6219,8 @@
     <!-- 1=reason -->
     <string name="cli_import_no_location">%1$s. No location was changed.</string>
     <string name="cli_import_again">run the same command again when that is settled.</string>
+    <!-- 1=n -->
+    <string name="cli_import_unknown">The result of row %1$s is not known: a spool of it may have been added.</string>
     <string name="cli_import_unsure">look at the newest spools first, because the last request may have added one.</string>
     <!-- 1=value -->
     <string name="cli_number_bad">%1$s is not a number.</string>

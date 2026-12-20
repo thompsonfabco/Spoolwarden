@@ -4567,6 +4567,7 @@ window.SW_TEXT = Object.freeze({
   "cli_import_no_spool": "{reason}. No spool was added.",
   "cli_import_no_location": "{reason}. No location was changed.",
   "cli_import_again": "run the same command again when that is settled.",
+  "cli_import_unknown": "The result of row {n} is not known: a spool of it may have been added.",
   "cli_import_unsure": "look at the newest spools first, because the last request may have added one.",
   "cli_number_bad": "{value} is not a number.",
   "cli_printer_usage_empty": "No filament used in the last {days} days.",

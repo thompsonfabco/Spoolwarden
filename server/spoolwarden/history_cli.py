@@ -55,7 +55,9 @@ CLI_IMPORT_STOPPED_FIX = ("take the rows that were added out of the file, and lo
 CLI_IMPORT_NO_SPOOL = "{reason}. No spool was added."      # stopped before the first spool
 CLI_IMPORT_NO_LOCATION = "{reason}. No location was changed."      # the same for locations
 CLI_IMPORT_AGAIN = "run the same command again when that is settled."      # the fix when nothing was added
-# the fix when no answer came: the spool may exist
+# after the reason, when the answer for a spool was lost
+CLI_IMPORT_UNKNOWN = "The result of row {n} is not known: a spool of it may have been added."
+# the fix then, before the one for the rows that were added
 CLI_IMPORT_UNSURE = "look at the newest spools first, because the last request may have added one."
 CLI_REPORT_DONE = "Hub report written: {file}"
 CLI_BACKUP_PW_UNSET = "Backup password is not set."
@@ -375,6 +377,15 @@ def _import_call(sm_factory, kind: str, csv_text: str, dry_run: bool) -> dict:
         return csv_io.import_locations(csv_text, dry_run=dry_run, sm=sm_factory())
 
 
+def _answer_lost(partial, cause: BaseException | None) -> bool:
+    """True when the import stopped at a spool that was sent and may be stored: no answer, an answer that is no spool, or
+    a failure of the service or of a proxy before it (500, 502, 504). A 503 and every 4xx refuse the spool."""
+    from .inventory_client import InventoryError
+    if not partial.waiting or not isinstance(cause, InventoryError):
+        return False
+    return cause.unsure or cause.status is None or (cause.status >= 500 and cause.status != 503)
+
+
 def _import_failed(kind: str, csv_text: str, e: Exception) -> int:
     """Why the inventory or the database mode stopped an import, what was already made, and what to do next."""
     from . import csv_io, datastore_mode, inventory, locations_cli, storage_api
@@ -391,17 +402,23 @@ def _import_failed(kind: str, csv_text: str, e: Exception) -> int:
         partial = e.partial if isinstance(e, inventory.AddFailed) else inventory.AddResult(dry=True)
         ids = partial.spool_ids
         rows = csv_io.rows_of_spools(csv_text, ids)
-        if not partial.dry and isinstance(cause, InventoryError) and cause.status is None:     # the request may have arrived
-            steps.append(CLI_IMPORT_UNSURE)
+        # the row of the spool after the last one that is known
+        unknown = csv_io.rows_of_spools(csv_text, [*ids, 0])[-1]["n"] if _answer_lost(partial, cause) else None
         if rows:
             made = ", ".join((CLI_IMPORT_STOPPED_ROW if len(r["spool_ids"]) == r["count"] else CLI_IMPORT_STOPPED_PART).format(
                 n=r["n"], made=len(r["spool_ids"]), count=r["count"], ids=", ".join(map(str, r["spool_ids"]))) for r in rows)
             what = CLI_IMPORT_STOPPED.format(reason=why, rows=made)
+        else:
+            what = f"{why}."
+        if unknown is not None:
+            what = f"{what} {CLI_IMPORT_UNKNOWN.format(n=unknown)}"
+            steps.append(CLI_IMPORT_UNSURE)
+        if rows or unknown is not None:
             steps.append(CLI_IMPORT_STOPPED_FIX)
         else:
             what = CLI_IMPORT_NO_SPOOL.format(reason=why)
             steps.append(CLI_IMPORT_AGAIN)
-        doc.update(spool_ids=list(ids), rows_added=rows)
+        doc.update(spool_ids=list(ids), rows_added=rows, row_unknown=unknown)
     elif inventory.pending_rename() is not None:        # some spools may have their new place already
         what = f"{why}. {storage_api.say('storage_error_rename_unfinished')}"
         steps.append(storage_api.say("storage_fix_rename_unfinished"))
