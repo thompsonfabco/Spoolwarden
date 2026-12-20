@@ -116,7 +116,9 @@ def without_values(s: str) -> str:
         s = _STRICT_USER.sub("://", s)
     if any(start in s for start in _KEY_STARTS):
         s = _KEYS.sub(HIDDEN, s)
-    return _Values(s).hidden()
+    s = _Values(s).hidden()
+    # A second reading, so that an odd blank can only hide more: what one reading takes for a blank is a letter in the other.
+    return _Values(s, odd_blanks=True).hidden() if _ODD_BLANK.search(s) else s
 
 
 def in_lines(text: str, mark: re.Pattern, change) -> str:
@@ -178,10 +180,11 @@ def _without_private_keys(s: str) -> str:
     out: list[str] = []
     left = 0                    # how many lines the key may still go on; 0 outside of a key
     leading: list[int] | None = []      # the lines so far that can be the middle of a key whose start was cut off; None: no such key
+    other = False               # a line came that is no line of a key; after it an end alone belongs to nothing
     for line in s.split("\n"):
         at = _message(line)
         if left or leading is not None:
-            end = _KEY_END.search(line)
+            end = _KEY_END.search(line) if left or leading or not other else None
             if end and not _KEY_BEGIN.search(line, 0, end.start()):
                 for i in leading or ():
                     out[i] = out[i][:_message(out[i])] + HIDDEN
@@ -196,6 +199,8 @@ def _without_private_keys(s: str) -> str:
             # up to there it can be another message inside a key that was cut; `-- ` begins a line of journalctl's own
             elif len(out) >= KEY_LINES and not line.startswith("-- "):
                 leading = None
+            else:
+                other = True
             left = max(0, left - 1)
         if "PRIVATE KEY" in line:
             line, opened = _key_in_line(line)
@@ -221,12 +226,13 @@ def _key_in_line(line: str) -> tuple[str, bool]:
 class _Values:
     """One reading of a text, from its start to its end, that hides what follows a name of `_NAME`."""
 
-    def __init__(self, s: str):
+    def __init__(self, s: str, odd_blanks: bool = False):
         self.s = s                          # the text as it is
-        self.low = s.lower()                # the same in small letters and with plain blanks, at the same places
+        self.low = s.lower()                # the same in small letters, at the same places
         if len(self.low) != len(s):         # a few letters become two when they are made small
             self.low = s.translate({c: c + 32 for c in range(65, 91)})
-        self.low = _ODD_BLANK.sub(" ", self.low)
+        if odd_blanks:
+            self.low = _ODD_BLANK.sub(" ", self.low)
         self.out: list[str] = []            # the result up to `done`
         self.done = 0                       # up to here the text is in `out`
         self.line = (0, -1)                 # (a place, the end of its line): the line last asked for

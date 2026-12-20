@@ -276,6 +276,12 @@ def test_the_hubs_own_advice_below_a_value_stays(text, out, place):
     assert redact.secrets(place(out)) == place(out)
 
 
+@pytest.mark.parametrize("text", ["Bearer \u00a0password:\nHUSH", 'token: \u00a0--password "HUSH"', "password:\n-----END PRIVATE KEY-----HUSH HUSH",
+                                  "authorization:\u00a0passphrase: none HUSH HUSH", "passphrase: none \u00a0HUSH HUSH"])
+def test_an_odd_blank_or_an_end_of_a_key_never_shows_more(text):
+    assert "HUSH" not in redact.secrets(text)
+
+
 def test_a_carriage_return_inside_a_line_does_not_end_it():
     assert redact.secrets("password: \rHUSH\nnext") == "password: \r<hidden>\nnext"
 
