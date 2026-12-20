@@ -59,6 +59,7 @@ from .proxy import (
     proxy_nets,
     trusted_proxy_nets,
 )
+from .refusal_log import log_refusal
 from .shell_html import (
     BUILT_IN_DEVICES,
     CHECK_GAP,
@@ -100,6 +101,20 @@ def _reader_warning(exc: datastore_mode.DatastoreRefused) -> str:
     """Keep the page usable without exposing a path from the refusal detail."""
     fields = datastore_mode.refusal_fields(exc)
     return f"{fields['message']} ({fields['reason']}). {fields['action']}"
+
+
+def _drain_before(cfg: dict, chosen) -> tuple[str | None, str | None]:
+    """(drain stage, refusal) of a switch-off while Print management is on, by the same check as the save. A drain that
+    cannot be checked now is no refusal: the save checks it again."""
+    from ..plugins.print_management import service
+    after = {**cfg, "modules": {**cfg["modules"], **{n: n in chosen for n in modules.MODULES}}}
+    try:
+        service.validate_transition(cfg, after)
+    except modules.DrainError as exc:
+        return exc.stage, None if exc.stage == "unknown" else str(exc)
+    except modules.ModuleError as exc:
+        return None, str(exc)
+    return None, None
 
 
 def _auth_on(cfg: dict) -> bool:
@@ -762,8 +777,7 @@ class SetupPage:
         return body, token, user
 
     def guard(self, fn, write: bool | str = False, raw: bool = False, body_limit: int | None = None):
-        @datastore_mode.one_settings_reading
-        async def route(request: Request):
+        async def answer(request: Request):
             try:
                 await anyio.to_thread.run_sync(trusted_proxy_nets)
                 client_tok = _CLIENT.set(self._client_key(request))
@@ -827,6 +841,12 @@ class SetupPage:
                 self._clear_grant(request, grant_tok)
                 _ENTERPRISE_SESSION.reset(session_tok)
                 _CLIENT.reset(client_tok)
+
+        @datastore_mode.one_settings_reading
+        async def route(request: Request):
+            response = await answer(request)
+            log_refusal(request, response)
+            return response
         route._guarded = True
         route._inner_fn = fn
         route._guard_opts = (write, raw)
@@ -885,13 +905,19 @@ class SetupPage:
     @datastore_mode.one_settings_reading
     async def page(self, request: Request):
         import html as _html
+
+        def refused_page(text: str, status: int, reason: str, **headers) -> HTMLResponse:
+            response = HTMLResponse(f"<!doctype html><p>{_html.escape(text)}</p>", status, headers={**HEADERS, **headers})
+            log_refusal(request, response, reason)
+            return response
+
         try:
             await anyio.to_thread.run_sync(trusted_proxy_nets)
             lan_ok = self._lan(request)
             if not lan_ok:
-                return HTMLResponse(f"<!doctype html><p>{HOME_ONLY}.</p>", 403, headers=HEADERS)
+                return refused_page(f"{HOME_ONLY}.", 403, "outside_home_network")
             if not self._host_ok(request):
-                return HTMLResponse(f"<!doctype html><p>{_html.escape(bad_host_text())}</p>", 403, headers=HEADERS)
+                return refused_page(bad_host_text(), 403, "wrong_host")
             cfg = auth_settings()
             lang = await anyio.to_thread.run_sync(languages.language_for, request)
         except Exception as exc:  # noqa: BLE001
@@ -899,10 +925,9 @@ class SetupPage:
             if refused is not None:
                 fields = datastore_mode.refusal_fields(refused)
                 text = f"{fields['message']} {fields['action']}{_root_recovery_hint()}"
-                return HTMLResponse(f"<!doctype html><p>{_html.escape(text)}</p>", 503,
-                                    headers={**HEADERS, "Cache-Control": "no-store"})
+                return refused_page(text, 503, datastore_mode.REFUSAL_CODE, **{"Cache-Control": "no-store"})
             if _is_store_unavailable(exc):
-                return HTMLResponse(f"<!doctype html><p>{_html.escape(db_unavailable_page_text())}</p>", 503, headers=HEADERS)
+                return refused_page(db_unavailable_page_text(), 503, "ent_db_unavailable")
             raise
         plugin_css, plugin_scripts = plugin_asset_urls()
         return render_page_html(cfg, self.shared, lang, plugin_css=plugin_css, plugin_scripts=plugin_scripts)
@@ -1187,13 +1212,19 @@ class SetupPage:
         conflict = hubport.remote_conflict(cfg) if name == "remote" and name in chosen else None
         if conflict:
             return {"name": name, "on": False, "notes": [], "after": sorted(on), "needs": [], "refused": conflict, "code": "remote_443"}
+        drain = None
+        if "print_management" in on and on - chosen:
+            drain, refused = await anyio.to_thread.run_sync(_drain_before, cfg, chosen)
+            if refused:
+                return {"name": name, "on": False, "notes": [], "after": sorted(on), "needs": [], "refused": refused,
+                        **({"code": f"print_drain_{drain}"} if drain else {})}
         needs = [
             {"key": k, "prompt": modules._SETTING_PROMPTS[k].rstrip(": ")}
             for k in modules.missing_settings(chosen, cfg) if k != "station.allow"
         ]
         kept = modules.kept_note(set(on) - set(chosen))   # what each feature this switches off leaves on the Hub
         return {"name": name, "on": name in chosen, "notes": notes, "after": [n for n in modules.MODULES if n in chosen], "needs": needs, "refused": None,
-                "kept": kept}
+                "kept": kept, **({"drain": drain} if drain else {})}
 
     async def apply_get(self, request: Request, body: dict):
         from ..setup_console import jobs

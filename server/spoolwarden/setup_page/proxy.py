@@ -6,7 +6,9 @@ import json
 import logging
 import os
 import socket
+import threading
 import time
+from concurrent.futures import Future
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -18,6 +20,9 @@ log = logging.getLogger(__name__)
 HOME_ONLY = "the setup page only answers the home network"
 BAD_HOST = "Open the setup page by the server's own name or address"
 TRUSTED_PROXY_TTL_S = 5.0
+FAILED_PROBE_TTL_S = 1.0  # longest time a failed policy read is kept: recovery shows soon, an outage costs one read a second
+_proxy_reads: dict[tuple, Future] = {}  # the policy reads that run now, by mode, sign-in state, override and generation
+_proxy_reads_lock = threading.Lock()  # guards _proxy_reads only; never held during a read
 _proxy_cache: dict = {"until": 0.0, "gen": -1, "glass": False, "nets": None, "last": None}
 
 LOCAL_SUFFIXES = frozenset(("local", "lan", "home", "home.arpa", "internal", "intranet", "corp", "localhost"))
@@ -171,29 +176,65 @@ def _read_network_state() -> tuple[tuple | None, tuple[BaseException | None, boo
     return proxy_nets(raw), problem
 
 
-def trusted_proxy_nets(*, refresh: bool = True) -> tuple | None:
-    now = time.monotonic()
+def _kept_state(scope: tuple, glass: bool, gen: int, *, until: bool = True) -> tuple | None:
+    """The kept (ranges, problem) when it was read under the same conditions and, with `until`, is not too old."""
+    if scope != _proxy_cache.get("scope") or glass != _proxy_cache.get("glass") or gen != _proxy_cache["gen"]:
+        return None
+    if until and time.monotonic() >= _proxy_cache["until"]:
+        return None
+    return _proxy_cache["nets"], _proxy_cache.get("probe") or (None, False)
+
+
+def _read_and_keep(scope: tuple, glass: bool, gen: int) -> tuple:
+    started = time.monotonic()
+    nets, problem = _read_network_state()
+    if nets is None and scope == _proxy_cache.get("scope"):
+        nets = _proxy_cache["last"]
+    # A failure counts from its end: a read that waits for its timeout would otherwise be repeated by every request.
+    until = started + TRUSTED_PROXY_TTL_S if problem[0] is None else time.monotonic() + FAILED_PROBE_TTL_S
+    _proxy_cache.update(last=nets, scope=scope, nets=nets, probe=problem, gen=gen, glass=glass,
+                        until=until)
+    return nets, problem
+
+
+def _network_state(*, refresh: bool = True) -> tuple:
+    """(trusted proxy ranges, problem of the policy read). Requests that come while a read runs take its result: they
+    wait for the rest of that one read and never queue for a read of their own. A read that began under another mode,
+    sign-in state or policy generation is not shared."""
     gen = policy.network_generation()
     auth_on = sign_in_gate()[0]
-    scope = (datastore_mode.read_mode().mode, auth_on)
-    glass = _break_glass_active_now(auth_on)
-    same_scope = scope == _proxy_cache.get("scope")
-    if same_scope and glass == _proxy_cache.get("glass") and gen == _proxy_cache["gen"]:
-        if not refresh or now < _proxy_cache["until"]:
-            return _proxy_cache["nets"]
-    if not refresh:
-        return None
-    nets, problem = _read_network_state()
-    if nets is None and same_scope:
-        nets = _proxy_cache["last"]
-    _proxy_cache.update(last=nets, scope=scope, nets=nets, probe=problem, gen=gen, glass=glass,
-                        until=now + TRUSTED_PROXY_TTL_S)
-    return nets
+    asked = ((datastore_mode.read_mode().mode, auth_on), _break_glass_active_now(auth_on), gen)
+    kept = _kept_state(*asked, until=refresh)
+    if kept is not None or not refresh:
+        return kept or (None, (None, False))
+    with _proxy_reads_lock:
+        running = _proxy_reads.get(asked)
+        if running is None:
+            kept = _kept_state(*asked)      # a read that ended since the look above
+            if kept is not None:
+                return kept
+            mine = _proxy_reads[asked] = Future()
+    if running is not None:
+        return running.result()
+    try:
+        state = _read_and_keep(*asked)
+    except BaseException as exc:
+        mine.set_exception(exc)
+        raise
+    else:
+        mine.set_result(state)
+        return state
+    finally:
+        with _proxy_reads_lock:
+            del _proxy_reads[asked]
+
+
+def trusted_proxy_nets(*, refresh: bool = True) -> tuple | None:
+    return _network_state(refresh=refresh)[0]
 
 
 def policy_read_state() -> tuple[BaseException | None, bool]:
-    trusted_proxy_nets()
-    return _proxy_cache.get("probe") or (None, False)
+    return _network_state()[1]
 
 
 def _load_admin_allowlist() -> list | None:

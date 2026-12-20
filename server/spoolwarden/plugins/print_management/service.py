@@ -229,7 +229,7 @@ def validate_transition(before, after, *, from_helper: bool = False):
     ):
         return
     if not draining:
-        raise modules.ModuleError("print management needs draining first: sudo spoolwarden print-management drain")
+        raise modules.DrainError("print management needs draining first: sudo spoolwarden print-management drain", "needed")
     try:
         if from_helper:
             from ...enterprise.auth import helper_client
@@ -240,6 +240,6 @@ def validate_transition(before, after, *, from_helper: bool = False):
             reader = store.get().read
         cleared = reader.production_drain_clear()
     except store.StoreError as exc:
-        raise modules.ModuleError("cannot verify the print management drain") from exc
+        raise modules.DrainError("cannot verify the print management drain", "unknown") from exc
     if not cleared:
-        raise modules.ModuleError("print management has unresolved work or an unconfirmed drain")
+        raise modules.DrainError("print management has unresolved work or an unconfirmed drain", "pending")

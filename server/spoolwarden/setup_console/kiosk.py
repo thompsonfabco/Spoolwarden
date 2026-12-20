@@ -127,6 +127,7 @@ def display_routes(page):
         db_unavailable_page_text,
     )
     from ..setup_page.proxy import auth_settings
+    from ..setup_page.refusal_log import log_refusal
     headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"}
     def with_refusal_response(handler, *, html=False):
@@ -134,7 +135,9 @@ def display_routes(page):
         @wraps(handler)
         async def route(request):
             try:
-                return await handler(request)
+                response = await handler(request)
+                log_refusal(request, response)
+                return response
             except Exception as exc:
                 refused = datastore_mode.refusal_from(exc)
                 if refused is not None:
@@ -146,9 +149,10 @@ def display_routes(page):
                     text, fields = db_unavailable_page_text(), db_unavailable_body()
                 else:
                     raise
-                if html:
-                    return HTMLResponse(f"<!doctype html><p>{escape(text)}</p>", 503, headers=headers)
-                return JSONResponse(fields, 503, headers=headers)
+                response = (HTMLResponse(f"<!doctype html><p>{escape(text)}</p>", 503, headers=headers) if html
+                            else JSONResponse(fields, 503, headers=headers))
+                log_refusal(request, response, fields["code"])
+                return response
         return route
 
     def plain_display(request):

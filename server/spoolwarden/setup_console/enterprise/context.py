@@ -604,6 +604,7 @@ class EnterpriseRouteCtx:
         503 as a plain page."""
         from ...setup_page.auth_gate import db_unavailable_body
         from ...setup_page.proxy import auth_settings, sign_in_gate
+        from ...setup_page.refusal_log import log_refusal
         from ...setup_page import (
             BAD_HOST,
             DB_UNAVAILABLE_HEADERS,
@@ -615,8 +616,7 @@ class EnterpriseRouteCtx:
         )
         page = self.page
 
-        @datastore_mode.one_settings_reading
-        async def route(request: Request):
+        async def answer(request: Request):
             try:
                 if request.url.path.startswith("/api/"):
                     scheme, _, tok = request.headers.get("authorization", "").partition(" ")
@@ -713,6 +713,12 @@ class EnterpriseRouteCtx:
                     )
                 log.exception("auth %s", request.url.path)
                 return JSONResponse({"error": "internal error"}, 500)
+
+        @datastore_mode.one_settings_reading
+        async def route(request: Request):
+            response = await answer(request)
+            log_refusal(request, response)
+            return response
         return route
 
     def hub_client_ctx(self, request: Request, *, kind: str = "browser", surface: str = "hub", client_type: str = "hub"):

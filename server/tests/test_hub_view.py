@@ -216,3 +216,22 @@ def test_every_time_is_iso_8601_with_an_offset_and_null_stays_null(monkeypatch):
     times = [r["newest"]["checked_at"], r["devices"][0]["last_seen"]]
     assert all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d", t) for t in times)
     assert r["devices"][1]["last_seen"] is None
+
+
+def test_a_service_that_runs_again_offers_no_start_command(monkeypatch):
+    """The start command goes with the stopped service only, as in the Overview and `spoolwarden status`."""
+    from types import SimpleNamespace
+
+    from spoolwarden import cli
+    answer = {"active": "inactive"}
+    monkeypatch.setattr(cli, "_no_systemd", lambda: False)
+    monkeypatch.setattr(cli, "services_for", lambda on: ["sample.service"])
+    monkeypatch.setattr(status, "subprocess", SimpleNamespace(
+        run=lambda cmd, **kw: SimpleNamespace(stdout=answer["active"]), SubprocessError=OSError))
+    monkeypatch.setattr(status, "collect", lambda cfg, cf=None, sp=None: [next(status.rows(cfg))])
+    stopped, = hub_view.checks(config.load())
+    assert stopped["state"] == "look" and stopped["fix"] == "sudo systemctl start sample.service"
+    answer["active"] = "active"
+    running, = hub_view.checks(config.load())
+    assert running["state"] == "ok" and "fix" not in running
+    assert running["text"] == stopped["text"]

@@ -131,7 +131,7 @@ def checks(cfg: dict, client_factory=None) -> list[dict]:
         if state is None:
             continue
         row = {"group": r.group, "state": state, "text": redact.text(r.text, known)}
-        if r.fix:
+        if r.fix and state != "ok":         # a check that passed offers no repair, as in the Overview and `spoolwarden status`
             row["fix"] = redact.text(r.fix, known)
         out.append(row)
     return out

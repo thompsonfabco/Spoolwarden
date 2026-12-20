@@ -1412,6 +1412,12 @@
     <!-- 1=setup -->
     <string name="features_drawer_setup">Change the setup to %1$s?</string>
     <string name="features_drawer_unchanged">Nothing to change.</string>
+    <!-- 1=feature -->
+    <string name="features_drain_needed">%1$s must be drained before this change. Run on the Hub: `sudo spoolwarden print-management drain`. It stops new jobs; once the open work is finished, turn the feature off here.</string>
+    <!-- 1=feature -->
+    <string name="features_drain_pending">%1$s is draining, but work is still open or the drain is not confirmed. Finish or reconcile the open work under Production, then try again. If no work is open there, run on the Hub again: `sudo spoolwarden print-management drain`.</string>
+    <!-- 1=feature -->
+    <string name="features_drain_unknown">The Hub cannot check the drain of %1$s right now. It checks again when you apply, and changes nothing while the drain is not confirmed.</string>
     <string name="features_filter_all">All</string>
     <string name="features_filter_legend">Show features</string>
     <!-- 1=count -->

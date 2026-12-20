@@ -42,6 +42,9 @@ function keptLines(p) {
     h("p", { class: "muted", "data-kept": k.module || "", textContent: KEPT_KEYS.has(k.key) ? SW.t(k.key, { title: featureName(k.module) }) : String(k.text) }));
 }
 
+// Print management must be drained before it goes off: the steps left, by the code of the Hub's refusal
+const DRAIN_REFUSALS = { print_drain_needed: "features_drain_needed", print_drain_pending: "features_drain_pending" };
+
 function featureNotes(p) {
   if (!p.name || !p.notes.length || !Array.isArray(p.after)) return p.notes;
   const was = S.modules.filter((m) => m.on).map((m) => m.name), now = new Set(p.after);
@@ -236,6 +239,7 @@ async function previewDrawer(o) {
     body.replaceChildren(...[
       ...featureNotes(p).map((n) => h("p", { class: "muted", textContent: n })),
       ...keptLines(p),
+      ...(p.drain === "unknown" ? [h("p", { textContent: SW.t("features_drain_unknown", { feature: featureName("print_management") }) })] : []),
       more,
       h("p", {}, h("span", { class: "features__after", textContent: SW.t("features_drawer_afterwards") }), " ",
         p.after.length ? p.after.map(featureName).join(", ") : SW.t("features_drawer_nothing")),
@@ -275,7 +279,7 @@ function featureDrawer(m, opener) {
     read: () => api(`modules/preview?name=${encodeURIComponent(m.name)}`),
     more: m.name === READER_FEATURE && m.on ? corrWarn : null,       // setup_corrections.js: corrections waiting go with the reader
     // the one refusal of switching the server module off is known by the module (or its code), not by its English words
-    refusal: (p) => (p.code === "server_module" || (m.name === "server" && m.on) ? SW.t("features_drawer_refused_server") : hubText(p.refused)) })
+    refusal: (p) => (DRAIN_REFUSALS[p.code] ? SW.t(DRAIN_REFUSALS[p.code], { feature: featureName("print_management") }) : p.code === "server_module" || (m.name === "server" && m.on) ? SW.t("features_drawer_refused_server") : hubText(p.refused)) })
     .then(async (r) => {
       if (!r) return null;
       await featureSaved(opener, r, turningOnReader);

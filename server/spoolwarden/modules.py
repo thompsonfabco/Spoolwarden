@@ -20,6 +20,14 @@ class ModuleError(Exception):
     """The module/station settings are inconsistent."""
 
 
+class DrainError(ModuleError):
+    """Print management cannot be switched off or narrowed yet."""
+
+    def __init__(self, message: str, stage: str):
+        super().__init__(message)
+        self.stage = stage      # "needed": not started; "pending": work left; "unknown": the database did not answer
+
+
 @dataclass(frozen=True)
 class Module:
     name: str

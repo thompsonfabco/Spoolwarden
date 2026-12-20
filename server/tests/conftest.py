@@ -523,6 +523,15 @@ def _no_running_kit_server(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_refusal_lines():
+    """The Setup page writes one refusal line a minute for a route and reason; each test starts with none written."""
+    import sys
+    mod = sys.modules.get("spoolwarden.setup_page.refusal_log")
+    if mod is not None:
+        mod._LINES = mod.RefusalLines()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_trusted_proxy_cache():
     """setup_page caches the trusted proxies for a few seconds; each test starts with none cached (only when a test
     before it imported setup_page: importing it here would change what the base-install tests see loaded)."""
