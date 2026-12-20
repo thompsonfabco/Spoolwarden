@@ -122,6 +122,10 @@ const setLangPage = document.documentElement.lang || "en";      // the language 
 const setLangDue = () => (setLangSeen && setLangSeen.next || setLangPage) !== setLangPage;      // `next`: the language the Hub will make the page in, by its own rule
 // The lasting message under the picker: it is drawn again by every redraw of the group until the page is loaded or the old language is chosen.
 function setLangNote(box, name) {
+  if (setLangRefused && setLangStored()) {      // cookies may be allowed again: write the stored choice once more, and ask what the Hub makes of it
+    setLangKeep(setLangStored());
+    if (!setLangRefused) setLangApply(true).catch(() => {});
+  }
   if (setLangRefused) { say(box, setT("settings_language_no_cookie"), "warn"); return; }
   if (!setLangDue()) { SW.result(box, null); return; }
   const reload = SW.btn(setT("settings_language_reload"), { cls: "btn--ghost", action: "language-reload", run: () => location.reload() });

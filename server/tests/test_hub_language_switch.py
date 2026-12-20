@@ -462,3 +462,32 @@ return { picker: pick().value, note: note() };
 def test_the_answer_to_a_hub_change_does_not_override_a_choice_made_meanwhile(unknown_hub, tmp_path):
     out = driver.drive(unknown_hub, tmp_path, "choice_meanwhile", CHOICE_MEANWHILE, ARM)
     assert out["picker"] == "en" and out["note"] == "", out      # English stays English: no message about German
+
+
+# page script before the page's own scripts: cookies are refused until the test allows them
+COOKIES_LATER = """
+const jar = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
+window.__cookiesAllowed = false;
+Object.defineProperty(document, "cookie", { get: () => (window.__cookiesAllowed ? jar.get.call(document) : ""),
+  set: (value) => { if (window.__cookiesAllowed) jar.set.call(document, value); }, configurable: true });
+"""
+# page script: choose German while cookies are refused, then allow them and refresh the page once
+ALLOWED_LATER = PICKER + """
+const out = {};
+choose("de");
+await sleep(900);
+out.refused = note();
+window.__cookiesAllowed = true;
+await refresh();
+await sleep(1500);
+out.allowed = note();
+out.want = [T("settings_language_no_cookie"), T("settings_language_later")];
+return out;
+"""
+
+
+def test_the_cookie_message_goes_with_the_first_refresh_after_cookies_are_allowed(hub, tmp_path):
+    out = driver.drive(hub, tmp_path, "allowed_later", ALLOWED_LATER, ARM + COOKIES_LATER)
+    refused, later = out["want"]
+    assert out["refused"].startswith(refused), out
+    assert later in out["allowed"] and refused not in out["allowed"], out      # the choice now reaches the Hub: the message is the one about the next load
