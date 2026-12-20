@@ -23,8 +23,9 @@ def _record(key=KEY, **change):
 
 @pytest.fixture(autouse=True)
 def folders(tmp_path, monkeypatch):
-    (tmp_path / "state").mkdir()
-    monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
+    for name in ("state",):
+        (tmp_path / name).mkdir()
+        monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setattr(records, "_kept", {})
     monkeypatch.setattr(records, "_seen", {})
 

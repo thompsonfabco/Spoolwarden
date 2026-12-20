@@ -5,7 +5,7 @@ from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
-from fakes.local_inventory import Local, make_inventory
+from fakes.local_inventory import API, Local, make_inventory
 from starlette.testclient import TestClient
 
 from spoolwarden import inventory_database as database
@@ -87,8 +87,8 @@ def test_the_service_says_that_it_can_mark_spools(client, path):
     assert client.get("info?save_replay_v1=true") == {"save_replay_v1": True}
     assert "save_replay_v1" not in client.get("info")
     with TestClient(create_app(path, moonraker_only=True), base_url="http://localhost") as printers:
-        assert "save_replay_v1" not in printers.get("/api/v1/info?save_replay_v1=true").text
-        assert printers.post("/api/v1/spool/save", json={"spool": BODY, "save": SAVE, "number": 0, "digest": DIGEST}).status_code >= 400
+        assert "save_replay_v1" not in printers.get(API + "info?save_replay_v1=true").text
+        assert printers.post(API + "spool/save", json={"spool": BODY, "save": SAVE, "number": 0, "digest": DIGEST}).status_code >= 400
     assert client.get("spool") == []
 
 

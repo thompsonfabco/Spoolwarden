@@ -55,12 +55,14 @@ def test_a_location_with_auto_location_is_a_400_on_auto_location(hub_app, spools
     assert r.status_code == 400 and r.json()["field"] == "auto_location"
 
 
-def test_a_tag_that_an_unfinished_save_has_reserved_is_not_linked(hub_app, spools, spoolman_url, monkeypatch):  # noqa: F811
+def test_a_tag_that_an_unfinished_save_has_reserved_is_not_linked(hub_app, spools, fake_inventory, monkeypatch):  # noqa: F811
     from spoolwarden.inventory import save_records
-    before = httpx.get(spoolman_url + "/api/v1/spool").json()
+    from spoolwarden.inventory_client import InventoryClient
+    stock = InventoryClient(fake_inventory)
+    before = stock.get("spool")
     with monkeypatch.context() as reserved:
         reserved.setattr(save_records, "holder", lambda sm, uid: "another save")
         r = post(hub_app, f"{spools['sealed']}/link", {"tag": "A:B:C:D:E:F:1", "dry_run": False})
     assert r.status_code == 409 and r.json()["reason"] == "tag_save_pending", r.text
-    assert httpx.get(spoolman_url + "/api/v1/spool").json() == before
+    assert stock.get("spool") == before
     assert post(hub_app, f"{spools['sealed']}/link", {"tag": "A:B:C:D:E:F:1", "dry_run": False}).status_code == 200

@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from fakes.local_inventory import Local, make_inventory
+from fakes.local_inventory import API, Local, make_inventory
 from starlette.testclient import TestClient
 
 from spoolwarden import datastore_mode as dm
@@ -380,7 +380,7 @@ def test_a_tag_is_not_linked_to_more_than_one_spool(rig):
 def test_a_tag_that_was_taken_before_the_link_is_left_where_it_is(rig):
     def taken():
         body = {"filament_id": 1, "extra": {"nfc_id": json.dumps(tags.normalize_uid(UID))}}
-        assert rig.client.service.post("/api/v1/spool", json=body).status_code < 300
+        assert rig.client.service.post(API + "spool", json=body).status_code < 300
     rig.client.after = _on_create(0, taken)
     answer = rig.save(ONE, UID)
     rig.client.after = _quiet

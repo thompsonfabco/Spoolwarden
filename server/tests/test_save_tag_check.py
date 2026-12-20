@@ -12,6 +12,7 @@ pytest.importorskip("mcp")
 
 from fakes import readers_fake  # noqa: E402
 from fakes.claude_fake import FakeClaude  # noqa: E402
+from fakes.hub_settings import native_at  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from spoolwarden import config, inventory, modules, pairing, station_flow, tags, tagsources  # noqa: E402
@@ -36,7 +37,7 @@ CHANGES = {
 
 
 @pytest.fixture
-def hub(tmp_path, monkeypatch, spoolman_url):
+def hub(tmp_path, monkeypatch, fake_inventory):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
@@ -47,9 +48,9 @@ def hub(tmp_path, monkeypatch, spoolman_url):
     monkeypatch.setattr(tagsources, "_hung", set())
     data = readers_fake.new_data()
     data["tag"] = {"status": "ok", "nfc_id": UID, "read_at_unix": 1000, "age_seconds": 3}
-    sm = InventoryClient(spoolman_url)
+    sm = InventoryClient(fake_inventory)
     with readers_fake.Served(readers_fake.app(data)) as url:
-        config.save({"placement": RULES, "spoolman_url": spoolman_url, "tag_sources": [{"name": "printer", "url": url + "/last-tag"}],
+        config.save({**native_at(fake_inventory), "placement": RULES, "tag_sources": [{"name": "printer", "url": url + "/last-tag"}],
                      "modules": {n: True for n in modules.MODES["server"]}})
         sm.ensure_fields()
         yield sm, data

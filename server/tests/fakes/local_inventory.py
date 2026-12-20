@@ -12,6 +12,8 @@ from contextlib import closing
 from spoolwarden.inventory_client import InventoryClient, InventoryError
 from spoolwarden.inventory_database import import_inventory
 
+API = "/api/v1/"  # where the service answers
+
 
 def make_inventory(path):
     with closing(sqlite3.connect(path)) as conn:
@@ -32,7 +34,7 @@ class Local(InventoryClient):
 
     def _request(self, method, path, body=None):
         self.before(method, path, body)
-        reply = self.service.request(method, "/api/v1/" + path, json=body)
+        reply = self.service.request(method, API + path, json=body)
         self.after(method, path, body)
         if reply.status_code >= 400:
             raise InventoryError(reply.text, status=reply.status_code, body=reply.json())
