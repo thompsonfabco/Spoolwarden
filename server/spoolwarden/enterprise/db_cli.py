@@ -5,6 +5,7 @@ Private to the enterprise CLI. Wired into `cli.py` under `spoolwarden enterprise
 - `enterprise break-glass clear`
 - `enterprise audit {export, verify}`
 - `enterprise policy set admins_local_only on|off`
+- `enterprise policy repair [--allow-list CIDRS]`
 
 Contains zero SQL and zero `psycopg` imports; delegates all DB operations to `enterprise.store.*`.
 """
@@ -139,6 +140,12 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
     pol_set.add_argument("setting", choices=("admins_local_only",), help="policy setting name")
     pol_set.add_argument("value", choices=("on", "off"), help="new value: on or off")
     add_yes(pol_set)
+    pol_repair = polsub.add_parser(
+        "repair", help="write a new whole policy when the stored one is damaged or blank (root)")
+    pol_repair.add_argument("--allow-list", dest="allow_list", metavar="CIDRS", default=None,
+                            help="the admin IP allow-list to put in the defaults when no earlier version can be restored "
+                                 "(CIDR ranges, comma separated); without it the last known one is used")
+    add_yes(pol_repair)
 
 
 def recovery_applies() -> bool:
@@ -884,6 +891,57 @@ def _cmd_policy_set(
     return output.USAGE
 
 
+def _cmd_policy_repair(
+    args: Any,
+    *,
+    confirm: Callable[..., int | None],
+    err_line: Callable[[str], None],
+) -> int:
+    from ..cli.common import _cli_text
+    from . import policy
+    from .auth import helper_client
+    from .policy import repair
+    from .store import get as get_store
+    from .store.errors import StoreError
+    from .store.repos import policy as policy_repo
+
+    command = _cli_text("command_name")
+    try:
+        helper_client.require_root("repairing the Enterprise policy")       # the helper's role is root's only
+        allowlist = repair.parse_allowlist(getattr(args, "allow_list", None))
+        with get_store("helper").read.helper() as rtx:
+            current = policy_repo.current(rtx)
+        if repair.readable(current):
+            output.emit({"ok": True, "repaired": False})
+            output.result(_cli_text("cli_policy_repair_readable"))
+            return 0
+        stop = confirm(_cli_text("cli_policy_repair_question"), "policy repair", yes=bool(getattr(args, "yes", False)))
+        if stop is not None:
+            return stop
+        done = repair.run(allowlist=allowlist, actor=_cli_actor_dict())
+    except repair.NoAllowList:
+        output.emit({"ok": False, "error": "no_allow_list"})
+        output.error(_cli_text("cli_policy_repair_no_allowlist"),
+                     output.fill(_cli_text("cli_policy_repair_no_allowlist_fix"), command=command))
+        return 1
+    except (policy.PolicyError, ValueError) as exc:
+        err_line(f"{exc}; nothing was changed")
+        return 1
+    except StoreError as exc:
+        return _handle_store_error(exc, err_line=err_line)
+    if done.state == "readable":        # repaired by another command meanwhile
+        output.emit({"ok": True, "repaired": False})
+        output.result(_cli_text("cli_policy_repair_readable"))
+        return 0
+    listed = ", ".join(done.allowlist) or _cli_text("cli_policy_repair_allowlist_none")
+    output.emit({"ok": True, "repaired": True, "source": done.source, "version": done.version,
+                 "admin_allowlist": list(done.allowlist)})
+    output.result(output.fill(
+        _cli_text("cli_policy_repair_version" if done.source == "version" else "cli_policy_repair_defaults"),
+        version=done.version, allowlist=listed))
+    return 0
+
+
 def dispatch(
     args: Any,
     *,
@@ -940,6 +998,8 @@ def dispatch(
     if sub == "policy":
         if args.policy_cmd == "set":
             return _cmd_policy_set(args, confirm=confirm, err_line=err_line)
+        if args.policy_cmd == "repair":
+            return _cmd_policy_repair(args, confirm=confirm, err_line=err_line)
         return output.USAGE
 
     return output.USAGE
