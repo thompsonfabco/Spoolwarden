@@ -68,6 +68,7 @@ _STAMP = re.compile(r"(?:\d{4}-\d\d-\d\dT[\d:.,]+(?:[+-]\d\d:?\d\d|Z)? \S+ [^\s:
 _RECORD = re.compile(r"(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\b|==> |Traceback ")      # a new message begins, so a value has ended
 
 _BLANKS = re.compile(r"[ \t]*")       # what a line is indented with
+_ODD_BLANK = re.compile(r"[^\S \t\r\n]")        # every other blank inside a line, such as a no-break space
 _SMALL = re.compile(r"[a-z]{1,16}(?![\w-])")       # a plain word
 
 KEY_LINES = 200         # how many lines a private key may have
@@ -219,9 +220,10 @@ class _Values:
 
     def __init__(self, s: str):
         self.s = s                          # the text as it is
-        self.low = s.lower()                # the same in small letters, at the same places
+        self.low = s.lower()                # the same in small letters and with plain blanks, at the same places
         if len(self.low) != len(s):         # a few letters become two when they are made small
             self.low = s.translate({c: c + 32 for c in range(65, 91)})
+        self.low = _ODD_BLANK.sub(" ", self.low)
         self.out: list[str] = []            # the result up to `done`
         self.done = 0                       # up to here the text is in `out`
         self.line = (0, -1)                 # (a place, the end of its line): the line last asked for
@@ -273,7 +275,7 @@ class _Values:
         option = bool(_OPTION.search(before))
         if m["end"] is not None:            # the sign stands on a line of its own
             below = self._text_below(at)
-            sign = _SIGN_BELOW.match(self.s, below) if below >= 0 else None
+            sign = _SIGN_BELOW.match(self.low, below) if below >= 0 else None
             return self._value(kind, sign.end()) if sign else at
         if m["gap"] is not None:
             quoted = kind == "words" and self.s[at] in "\"'"        # SQL: PASSWORD 'value'
@@ -370,14 +372,14 @@ class _Values:
     def _indent(self, start: int) -> int:
         """How many blanks the text of the line at `start` begins with; -1 for an empty line."""
         begin = _STAMP.match(self.s, start).end()
-        text = _BLANKS.match(self.s, begin).end()
+        text = _BLANKS.match(self.low, begin).end()
         return text - begin if text < len(self.s) and self.s[text] not in "\r\n" else -1
 
     def _text_of_line(self, start: int) -> int:
         """Where the text of the line at `start` begins; -1 when there is none or when it begins a new message."""
         if start >= len(self.s):
             return -1
-        begin = _BLANKS.match(self.s, _STAMP.match(self.s, start).end()).end()
+        begin = _BLANKS.match(self.low, _STAMP.match(self.s, start).end()).end()
         return -1 if _RECORD.match(self.s, begin) else begin
 
     def _past_returns(self, at: int) -> int:
@@ -387,15 +389,15 @@ class _Values:
         return at
 
     def _next_line(self, at: int) -> int:
-        """Where the value begins that a name at the end of a line announces, at most two empty lines further on; -1 when a new
+        """Where the value begins that a name at the end of a line announces, also after empty lines; -1 when a new
         message or another name stands there."""
         at = self._text_below(at)
         other = _NAME.search(self.low, at, min(at + _LOOK, self._eol(at))) if at >= 0 else None
         return -1 if other and other["end"] is None else at
 
     def _text_below(self, at: int) -> int:
-        """Where the next text below the line of `at` begins, at most two empty lines further on; -1 when there is none."""
-        for _ in range(3):
+        """Where the next text below the line of `at` begins, at most SPAN lines further on; -1 when there is none."""
+        for _ in range(SPAN):
             at = self._text_of_line(self._eol(at) + 1)
             if at < 0:
                 return -1

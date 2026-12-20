@@ -250,6 +250,11 @@ def test_an_address_without_a_password_stays(line):
     ("token \r\n: HUSH\r\nnext", "token \r\n: <hidden>\r\nnext"),
     ("authorization:\nbearer\nHUSH\nnext", "authorization:\nbearer\n<hidden>\nnext"),
     ("Authorization: Basic\nHUSH\nnext", "Authorization: Basic\n<hidden>\nnext"),
+    ("password\u00a0: HUSH", "password\u00a0: <hidden>"),
+    ("password:\u00a0HUSH", "password:\u00a0<hidden>"),
+    ("token\u202f=\u2003HUSH next", "token\u202f=\u2003<hidden> next"),
+    ("password:\n\n\n\nHUSH\nnext", "password:\n\n\n\n<hidden>\nnext"),
+    ("password:\n \u00a0\n\n\n\n\u00a0HUSH\nnext", "password:\n \u00a0\n\n\n\n\u00a0<hidden>\nnext"),
     ("The password\n============\nnext", "The password\n============\nnext"),
     ("set a password\nnext", "set a password\nnext")])
 def test_the_parts_of_a_secret_can_stand_on_lines_of_their_own(text, out):
