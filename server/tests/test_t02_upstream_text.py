@@ -538,7 +538,7 @@ def test_a_spool_import_that_stops_names_the_rows_it_made(built_in, tmp_path, mo
 
 def test_an_import_without_an_answer_says_what_may_exist(built_in, tmp_path, monkeypatch, capsys):
     sm, _ = built_in
-    gone = InventoryClient("http://127.0.0.1:9", timeout=1)
+    gone = InventoryClient("http://127.0.0.1:9", timeout=15)       # Windows needs two seconds to say that a connection is refused
     code, _, printed = _import("spools", SPOOLS_CSV, gone, tmp_path, monkeypatch, capsys)
     assert code == 1 and "No spool was added." in printed and "may have added one" not in printed   # nothing was sent yet
     send, sent = sm.post, []
