@@ -12,7 +12,7 @@ import pytest
 
 import test_print_settlement as stops
 from spoolwarden.bridge import last_print, settlement, status, usage
-from spoolwarden.inventory_client import InventoryClient
+from spoolwarden.inventory_client import InventoryClient, InventoryError
 from spoolwarden.inventory_database import import_inventory
 from test_usage import IDLE, JOB, NAME, SERIAL, TWO_COLOUR, build_3mf, calibrate, env, put, rig, sd  # noqa: F401 - fixtures
 
@@ -425,6 +425,47 @@ def test_a_print_the_hub_lost_before_its_amounts_were_stored_is_settled_when_it_
     assert _found() == ["settlement_interrupted"]
     _end(r)
     assert sm.sent == ONCE and _found() == ["None", "None", "settlement_interrupted"]
+
+
+def _nothing_written(why, monkeypatch, sm):
+    """Let the next print end with an entry that says nothing was written for it."""
+    def fail(error):
+        def stop(*args):
+            raise error
+        return stop
+    if why == "file_not_found":
+        monkeypatch.setattr(usage, "fetch_3mf", lambda *args: (None, None))
+    elif why == "printer_unreachable":
+        monkeypatch.setattr(usage, "fetch_3mf", fail(OSError("no route")))
+    elif why == "settlement_failed":
+        monkeypatch.setattr(usage, "parse_filaments", fail(RuntimeError("a defect")))
+    elif why == "spoolman_unreachable":
+        monkeypatch.setattr(sm, "_request", fail(InventoryError("away")))
+
+
+@pytest.mark.parametrize("job", [NO_ID, CLOUD], ids=["no id", "id"])
+@pytest.mark.parametrize("why", ["no_mapping", "file_not_found", "printer_unreachable", "settlement_failed", "spoolman_unreachable"])
+def test_a_print_for_which_nothing_was_written_is_settled_when_it_is_reported_again(printer, sm, monkeypatch, job, why):
+    r = printer()
+    with monkeypatch.context() as trouble:
+        _nothing_written(why, trouble, sm)
+        r.print_job(job={k: v for k, v in job.items() if k != "mapping" or why != "no_mapping"})
+    first = _found()
+    assert set(first) == {why} and sm.sent == []
+    r = _connect(r, printer, "reconnect", job)
+    _end(r)
+    assert sm.sent == ONCE and _found() == sorted(["None", "None", *first])
+
+
+def test_a_print_of_which_one_spool_was_taken_off_is_not_settled_again(printer, sm):
+    """Only when none of its entries was written is nothing at stake."""
+    r = printer()
+    sm.change(OTHER, location=sm.service.get(API + f"spool/{B}").json()["location"])    # two spools claim slot HT-A
+    r.print_job(job=CLOUD)
+    assert sm.sent == ONCE[:1] and _found() == ["None", "ambiguous_spool"]
+    r = _connect(r, printer, "reconnect", CLOUD)
+    _end(r)
+    assert sm.sent == ONCE[:1] and _found() == ["None", "ambiguous_spool", "print_repeated"]
 
 
 def test_a_print_with_an_id_whose_earlier_entries_are_gone_asks(printer, sm, tmp_path):

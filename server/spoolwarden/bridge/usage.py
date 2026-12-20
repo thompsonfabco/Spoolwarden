@@ -1884,15 +1884,17 @@ def settle_kept(serial: str, job: dict, sm, kept: dict) -> list[dict]:
 
 
 def _again(serial: str, job: dict) -> str | None:
-    """What `last_print` said about the print, held against the entries of the earlier report. When the Hub stopped before
-    it knew what that one used, nothing was taken off yet and this report is settled. Without any entry (the Hub lost it
-    from memory, or a file is damaged) nobody can say, so not even the same id decides."""
+    """What `last_print` said about the print, held against the entries of the earlier report. When each of them says that
+    nothing was written for it, this report is settled. Without any entry (the Hub lost it from memory, or a file is
+    damaged) nobody can say, so not even the same id decides."""
     if not job.get('again'):
         return None
     found = [e.get('error') for e in _read(serial)[0] if e.get('print_id') == job.get('earlier')] if job.get('earlier') else []
     if not found:
         return last_print.UNSURE
-    return None if all(error == INTERRUPTED for error in found) else job['again']
+    # an entry without an error is complete, also one without a spool or in observe mode: the print is in the list
+    counts = (None, UNCERTAIN, UNSAVED, settlement.REPEATED)
+    return job['again'] if any(error in counts for error in found) else None
 
 
 def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dict]:
