@@ -136,8 +136,9 @@ function setLangNote(box, name) {
 }
 export async function setLangApply(fresh) {
   const own = setLangStored();
-  if (own && !document.cookie.includes("spoolwarden_lang=")) setLangKeep(own);      // a stored choice whose cookie is gone: the Hub must get it again
-  if (fresh || own !== setLangAsked || (!setLangSeen && !setLangAsking)) {
+  let written = false;      // the cookie was written just now, so the last answer of the Hub was made without it
+  if (own && !document.cookie.includes("spoolwarden_lang=")) { setLangKeep(own); written = !setLangRefused; }      // a stored choice whose cookie is gone: the Hub must get it again
+  if (fresh || written || own !== setLangAsked || (!setLangSeen && !setLangAsking)) {
     setLangAsked = own;
     const ask = setLangAsking = api("languages").then((d) => { if (setLangAsking === ask) { setLangSeen = d; setLangRenote(); } },
       (e) => { if (setLangAsking === ask) { setLangAsked = null; throw e; } }).finally(() => { if (setLangAsking === ask) setLangAsking = null; });
