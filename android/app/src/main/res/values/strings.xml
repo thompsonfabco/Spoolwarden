@@ -6013,6 +6013,7 @@
     <string name="event_text_record_changed">Record %1$s.</string>
     <string name="event_record_changed">changed</string>
     <string name="undo_why_changed_since">This changed again since, so it cannot be undone.</string>
+    <string name="undo_why_tag_save_pending">Another save is using this tag. Nothing was undone; try again in a minute.</string>
     <string name="undo_why_too_old">This is older than 7 days, so it cannot be undone.</string>
     <string name="undo_why_already_undone">This was already undone.</string>
     <string name="undo_why_not_undoable">This cannot be undone.</string>
@@ -6952,6 +6953,7 @@
     <string name="history_by">by %1$s</string>
     <string name="history_undo_put_back">Put back.</string>
     <string name="history_undo_changed_since">This changed again since, so it cannot be undone.</string>
+    <string name="history_undo_tag_save_pending">Another save is using this tag. Nothing was undone; try again in a minute.</string>
     <string name="history_undo_too_old">This is too old to be undone.</string>
     <string name="history_undo_already_undone">This was already put back.</string>
     <string name="history_undo_not_undoable">This cannot be undone.</string>
@@ -8203,6 +8205,7 @@
     <string name="save_tag_changed">Another tag is on the reader now. Nothing was saved.</string>
     <string name="save_tag_gone">No tag is on the reader. Nothing was saved.</string>
     <string name="save_tag_silent">The tag reader does not answer. Nothing was saved; your entry is kept.</string>
+    <!-- 1=id -->
     <!-- 1=count -->
     <string name="check_old_data">%1$d old inventory data items are kept on this machine</string>
     <!-- 1=count -->

@@ -53,7 +53,7 @@ export function hubSheet(opener, reuse) {
 }
 
 const undoWhy = (x) => {
-  const c = [x?.data?.error, x?.data?.code].find((code) => ["changed_since", "too_old", "already_undone", "not_undoable"].includes(code));
+  const c = [x?.data?.error, x?.data?.code].find((code) => ["changed_since", "too_old", "already_undone", "not_undoable", "tag_save_pending"].includes(code));
   return tt(c ? "history_undo_" + c : "history_undo_failed");
 };
 

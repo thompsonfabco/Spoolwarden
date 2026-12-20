@@ -264,7 +264,7 @@ def routes(page) -> list[tuple]:
         except Exception as e:
             status = getattr(e, "status", None)
             code = getattr(e, "code", None) or getattr(e, "error", None)
-            if status in (404, 409) or code in ("changed_since", "too_old", "already_undone", "not_undoable"):
+            if status in (404, 409) or code in ("changed_since", "too_old", "already_undone", "not_undoable", "tag_save_pending"):
                 extra = {"code": code} if code else {}
                 raise Refused(int(status or 409), str(e), **extra) from None
             raise

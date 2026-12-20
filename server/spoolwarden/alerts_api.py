@@ -213,6 +213,7 @@ MESSAGES = {
     "check_siem_unknown": "SIEM forwarding state could not be read ({reason})",
     # undo (the history: what undoing says, and why it cannot)
     "undo_why_changed_since": "This changed again since, so it cannot be undone.",
+    "undo_why_tag_save_pending": "Another save is using this tag. Nothing was undone; try again in a minute.",
     "undo_why_too_old": "This is older than 7 days, so it cannot be undone.",
     "undo_why_already_undone": "This was already undone.",
     "undo_why_not_undoable": "This cannot be undone.",

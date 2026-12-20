@@ -24,6 +24,7 @@ UNDOABLE_KINDS: frozenset[str] = frozenset({
 UNDO_WINDOW = timedelta(days=7)
 LOAD_UNLOAD_NOTE = say("undo_load_note")
 WHY_NOT = ("changed_since", "too_old", "already_undone", "not_undoable")
+TAG_PENDING = "tag_save_pending"  # an unfinished save of a new spool has the tag the undo would give back
 
 
 class EventNotFound(LookupError):
@@ -31,11 +32,11 @@ class EventNotFound(LookupError):
 
 
 class UndoError(Exception):
-    """The event cannot be undone; `.code` is one of the `why_not` values."""
+    """The event cannot be undone; `.code` is one of the `why_not` values or TAG_PENDING."""
 
     def __init__(self, code: str, message: str | None = None):
         self.code = code
-        self.message = message or say(f"undo_why_{code}" if code in WHY_NOT else "undo_why_not_undoable")
+        self.message = message or say(f"undo_why_{code}" if code in (*WHY_NOT, TAG_PENDING) else "undo_why_not_undoable")
         super().__init__(self.message)
 
 
@@ -229,6 +230,14 @@ def undo_event(event_id: int, sm, *, store=None, now: datetime | None = None, ac
     return out
 
 
+def _refuse_reserved_tags(sm, data: dict) -> None:
+    """Nothing is undone while an unfinished save still has to link a tag that the undo would put on a spool."""
+    from .inventory import save_records
+    back = [data.get("before_tag"), data.get("after_tag") if data.get("took_tag_from") else ""]
+    if any(uid and save_records.holder(sm, uid) is not None for uid in back):
+        raise UndoError(TAG_PENDING)
+
+
 def _apply(ev: dict, sm, st, now, actor) -> dict:
     kind = ev["kind"]
     subj = ev["subject"]
@@ -286,6 +295,8 @@ def _apply(ev: dict, sm, st, now, actor) -> dict:
                  "extra": {**(cur.get("extra") or {}), **inventory.prev_extra(_home(data, after_loc), data.get("before_since"))}}
         new_data.update(slot=data.get("slot", ""), before_location=after_loc, after_location=before_loc)
 
+    if kind == "spool.opened":
+        _refuse_reserved_tags(sm, data)
     inventory_provider(sm).update_spool(sid, patch)
     if kind == "spool.opened":                              # a tag the link took from other spools goes back to them
         for other in (data.get("took_tag_from") or "").split(","):
