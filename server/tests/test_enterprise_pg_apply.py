@@ -300,7 +300,7 @@ def test_inventory_dropins_follow_the_layout_the_credentials_and_the_switch(tmp_
     assert "Credential" not in (units[0] / "40-enterprise-db.conf").read_text(encoding="utf-8")
 
     ex = SimpleNamespace(root=root, dry=False, write=lambda dest, data, mode: (root / dest.lstrip("/")).write_bytes(data))
-    assert apply_systemd_units._write_enterprise_db_dropins(ex, on=True, local=True)
+    assert apply_systemd_units._write_enterprise_db_dropins(ex, on=True, local=True, major=16)
     for unit in units:
         assert "SupplementaryGroups=spoolwarden-db\n" in (unit / "40-enterprise-db.conf").read_text(encoding="utf-8")
         assert not (unit / "41-enterprise-db-remote.conf").exists()

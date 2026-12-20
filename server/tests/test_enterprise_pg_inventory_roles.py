@@ -19,7 +19,7 @@ import sw_pg
 from spoolwarden import datastore_mode as dm, hostlayout
 from spoolwarden.apply.systemd_units import INVENTORY_DB_UNITS
 from spoolwarden.enterprise import store as hub_store
-from spoolwarden.enterprise.store import cluster, conninfo, health, migrate, pool, remote, render, restore
+from spoolwarden.enterprise.store import cluster, conninfo, datastore_identity, health, migrate, pool, remote, render, restore
 from spoolwarden.enterprise.store.errors import StoreError, StoreUnavailable
 from at02.pg_fixture import pin_etc
 from test_enterprise_pg_migrations import _fresh_owner_db
@@ -30,8 +30,10 @@ from test_enterprise_pg_restore_scope import _ci, _dump, _release, _seed_policy,
 pytestmark = [pytest.mark.datastore_legacy_split, pytest.mark.skipif(os.name == "nt", reason="PostgreSQL on Linux")]
 
 _CONTRACT = Path(__file__).resolve().parents[2] / "docs/architecture/datastore_singleton.sql"   # the reference schema
-# What the previous release printed for the database administrator, with the role names of _CUSTOM_ROLES.
+# What the previous release printed for the database administrator, with the role names of _REMOTE_ROLES.
 _OLD_SCRIPT = Path(__file__).parent / "data/enterprise/dba_script_schema39.sql"
+# A remote database with its own login names. The renderer knows the four definer roles by their default names only.
+_REMOTE_ROLES = {key: f"sw_{key}" if key in remote.DEFINER_ROLE_KEYS else name for key, name in _CUSTOM_ROLES.items()}
 # the roles the reference schema names
 _CONTRACT_ROLES = ("sw_owner", "sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_backup")
 _INVENTORY = ("sw_inventory_r", "sw_inventory_w")               # the roles the contract does not know yet
@@ -128,8 +130,15 @@ def test_no_role_removes_the_row_and_only_the_epoch_function_changes_it(pg_role_
 
 
 def _every_login_passes_its_start_up_check():
+    import psycopg
+
     cfg = conninfo.load_config()
     for key in conninfo.LOGIN_ROLE_KEYS:
+        if key == "owner":      # it has no store: apply connects with these settings, and this check guards its dumps
+            with psycopg.connect(**cluster._owner_connect_kwargs(cluster.read_database_config())) as conn, conn.cursor() as cur:
+                datastore_identity.verify_target(cur)
+                assert conn.execute("SELECT current_user::text").fetchone() == (cfg.roles[key],)
+            continue
         with closing(pool._OnDemandConnector(cfg, key, pool.PoolSpec(pooled=False, max_size=1))) as login:
             with login.connection() as conn:
                 read_only = key in conninfo.READ_ONLY_LOGIN_KEYS
@@ -202,13 +211,14 @@ def _remote_layout(pg_cluster, tmp_path, monkeypatch, script):
     data = root / "pgdata"
     sock = Path(tempfile.mkdtemp(prefix="swinv-"))          # short: a socket path has 108 bytes at most
     port, host = _free_tcp_port(), "pg.remote.test"
-    pki = _generate_tls_pki(tmp_path / "pki", host, [_CUSTOM_ROLES[key] for key in remote.LOGIN_ROLE_KEYS])
+    pki = _generate_tls_pki(tmp_path / "pki", host, [_REMOTE_ROLES[key] for key in remote.LOGIN_ROLE_KEYS])
     creds = tmp_path / "creds"
     creds.mkdir(mode=0o700)
     for key in remote.LOGIN_ROLE_KEYS:
         for suffix in ("crt", "key"):
-            shutil.copy(pki[f"{_CUSTOM_ROLES[key]}_{suffix}"], creds / f"{key}.{suffix}")
-    cfg = _valid_cfg(host=host, hostaddr="127.0.0.1", port=port, sslrootcert=str(pki["ca"]), client_cidr="127.0.0.1/32")
+            shutil.copy(pki[f"{_REMOTE_ROLES[key]}_{suffix}"], creds / f"{key}.{suffix}")
+    cfg = _valid_cfg(host=host, hostaddr="127.0.0.1", port=port, sslrootcert=str(pki["ca"]), client_cidr="127.0.0.1/32",
+                     roles=dict(_REMOTE_ROLES))
     new_script = remote.render_dba_script(cfg)
     server = sw_pg.PgCluster(socket_dir=sock, port=port, bin_dir=bins, major=pg_cluster.major,
                              log_path=root / "pg.log", data_dir=data)
@@ -240,7 +250,7 @@ def _remote_layout(pg_cluster, tmp_path, monkeypatch, script):
             f'<enterprise-database version="1"><server mode="remote" host="{host}" hostaddr="127.0.0.1" port="{port}" '
             f'dbname="spoolwarden_hub" sslmode="verify-full" sslrootcert="{pki["ca"]}" auth="cert" min_tls="TLSv1.3" '
             f'client_cidr="127.0.0.1/32" credentials_dir="{creds}"/><roles '
-            + " ".join(f'{key}="{name}"' for key, name in _CUSTOM_ROLES.items()) + "/></enterprise-database>\n",
+            + " ".join(f'{key}="{name}"' for key, name in _REMOTE_ROLES.items()) + "/></enterprise-database>\n",
             encoding="utf-8")
         hub_store.reset_for_tests()
         health._reset_health_state_for_tests()
@@ -267,7 +277,7 @@ _GRANTS_OF = ("SELECT n.nspname::text, c.relname::text, a.privilege_type FROM pg
               "aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee WHERE r.rolname = '{}' ORDER BY 1, 2, 3")   # per role
 # attributes, limit and settings of every role of the remote database
 _ROLE_STATE = ("SELECT r.rolname::text, r.rolcanlogin, r.rolconnlimit, r.rolinherit, r.rolsuper, coalesce(s.setconfig, '{}')::text "
-               "FROM pg_roles r LEFT JOIN pg_db_role_setting s ON s.setrole = r.oid WHERE r.rolname LIKE 'hub_%' ORDER BY 1")
+               "FROM pg_roles r LEFT JOIN pg_db_role_setting s ON s.setrole = r.oid WHERE r.rolname ~ '^(hub|sw)_' ORDER BY 1")
 
 
 def test_a_remote_database_set_up_by_the_role_script_serves_all_nine_logins(pg_cluster, tmp_path, monkeypatch):
@@ -276,7 +286,7 @@ def test_a_remote_database_set_up_by_the_role_script_serves_all_nine_logins(pg_c
         _every_login_passes_its_start_up_check()
         assert health.status_row()["state"] == "ok"
         before = hub.query(_ROLE_STATE)
-        assert {row[0] for row in before} == set(_CUSTOM_ROLES.values())
+        assert {row[0] for row in before} == set(_REMOTE_ROLES.values())
         limits = {row[0]: row[2] for row in before}
         assert (limits["hub_inventory_r"], limits["hub_inventory_w"]) == (4, 4)
         again = hub.run_script(hub.new_script)              # the administrator runs it once more
@@ -361,14 +371,16 @@ def test_a_dump_of_schema_39_restores_and_gets_the_empty_protected_table(pg_clus
             restore.dump_to_file(dump, conn=backup)
     live = pg_role_conn("sw_owner")
     _seed_policy(live)
+    _seed_user(live, "usr_schema390000001", "live_name")       # an account must exist live, and keeps its live name
     _release(live)
     assert _restore(pg_cluster, pg_db, tmp_path, dump).ok
     admin = pg_role_conn("postgres")
     assert admin.execute("SELECT version FROM ops.schema_state").fetchone() == (migrate.schema_requirement()[0],)
-    assert admin.execute("SELECT count(*) FROM identity.app_user WHERE username = 'from_schema_39'").fetchone() == (1,)
+    assert admin.execute("SELECT username, display_name FROM identity.app_user WHERE id = 'usr_schema390000001'").fetchone() == (
+        "live_name", "from_schema_39")
     assert admin.execute("SELECT count(*) FROM sw_meta.datastore_singleton").fetchone() == (0,) and _forced(admin) == (True, True)
     assert {name for (name,) in admin.execute("SELECT process FROM ops.process_role")} == set(migrate.PROCESS_ROLE_KEYS)
-    _refused(admin, "TRUNCATE sw_meta.datastore_singleton")
+    _refused(admin, "TRUNCATE sw_meta.datastore_singleton")      # also ends its transaction, which the gate would wait for
     render.check_rls_gate(pg_role_conn("sw_owner"))
 
 
@@ -386,6 +398,7 @@ def test_an_archive_without_the_row_restores_and_keeps_the_table_protected(pg_cl
     admin = pg_role_conn("postgres")
     assert admin.execute("SELECT count(*) FROM sw_meta.datastore_singleton").fetchone() == (0,) and _forced(admin) == (True, True)
     assert admin.execute("SELECT count(*) FROM identity.app_user WHERE username = 'in_the_archive'").fetchone() == (1,)
+    admin.rollback()
     render.check_rls_gate(pg_role_conn("sw_owner"))
 
 

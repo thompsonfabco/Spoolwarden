@@ -248,7 +248,7 @@ def _add_witness(port, name):
 
     with psycopg.connect(host="127.0.0.1", port=port, dbname="spoolwarden", user="sw_owner") as conn:
         conn.execute("INSERT INTO identity.app_user (id, username, display_name, email, source, role_id, active) "
-                     "VALUES (%s, %s, %s, '', 'local', 'viewer', true)", (f"usr_{name:0<16}", name, name))
+                     "VALUES (%s, %s, %s, '', 'local', 'viewer', true)", (f"usr_{name.replace('_', '')}", name, name))
 
 
 def _observe(port):
@@ -296,14 +296,19 @@ def test_at02_4c_one_archive(tmp_path, monkeypatch):
     from spoolwarden.enterprise import store
     from spoolwarden.enterprise.store import pool
 
-    def check_writers():
+    def log_in(key):
+        """The login as the product opens it. The owner has no store of its own: it connects directly, and the
+        binding check is what guards its dumps and drains."""
         cfg = conninfo.load_config()
-        for key in _WRITERS:
-            with closing(pool._OnDemandConnector(cfg, key, pool.PoolSpec(pooled=False, max_size=1, timeout=2.0))) as login:
-                with login.connection() as conn:
-                    assert conn.execute("SELECT current_user::text").fetchone() == (f"sw_{key}",)
-                    conn.rollback()
-            yield key
+        if key == "owner":
+            with psycopg.connect(conninfo.build_conninfo(cfg, key)) as conn, conn.cursor() as cur:
+                datastore_identity.verify_target(cur)
+                return conn.execute("SELECT current_user::text").fetchone()[0]
+        with closing(pool._OnDemandConnector(cfg, key, pool.PoolSpec(pooled=False, max_size=1, timeout=2.0))) as login:
+            with login.connection() as conn:
+                user = conn.execute("SELECT current_user::text").fetchone()[0]
+                conn.rollback()
+        return user
 
     rig = load_rig()
     bins = rig._pg_bins()
@@ -346,7 +351,8 @@ def test_at02_4c_one_archive(tmp_path, monkeypatch):
             at_source = _observe(source)
             assert [row[:3] for row in at_source["row"]] == [("cutover-archive-1", 1, epoch + 1)]
             assert [name for name, _xmin in at_source["witnesses"]] == ["witness_a", "witness_b"]
-            assert list(check_writers()) == list(_WRITERS)      # the control: the source lets every writer in
+            # the control: the source lets every writer in
+            assert [log_in(key) for key in _WRITERS] == [f"sw_{key}" for key in _WRITERS]
 
             # 4. the same bytes, loaded by hand into the empty target
             assert _restore_by_hand(bins, archive, target) == receipt.sha256
@@ -362,10 +368,8 @@ def test_at02_4c_one_archive(tmp_path, monkeypatch):
             point_at(tmp_path, target)
             record_bytes = dm.record_path().read_bytes()
             store.reset_for_tests()
-            attempts = {key: lambda key=key: pool._OnDemandConnector(
-                conninfo.load_config(), key, pool.PoolSpec(pooled=False, max_size=1, timeout=2.0))._ensure_connected_locked()
-                for key in _WRITERS}
-            attempts.update({f"store:{name}": lambda name=name: pool.open_store(name) for name in ("service", "helper", "owner")})
+            attempts = {key: lambda key=key: log_in(key) for key in _WRITERS}
+            attempts.update({f"store:{name}": lambda name=name: pool.open_store(name) for name in ("service", "helper")})
             attempts["epoch"] = lambda: datastore_epoch._raise_epoch(None)
             for name, attempt in attempts.items():
                 with pytest.raises(dm.DatastoreRefused) as refused:

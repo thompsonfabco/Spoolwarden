@@ -103,6 +103,7 @@ test_enterprise_pg_external_runs.py
 test_enterprise_pg_fleet_overview.py
 test_enterprise_pg_grants.py
 test_enterprise_pg_health.py
+test_enterprise_pg_inventory_roles.py
 test_enterprise_pg_job_lifecycle.py
 test_enterprise_pg_manual_storage.py
 test_enterprise_pg_migrations.py

@@ -472,6 +472,8 @@ def render_database_xml(cluster: PgCluster, dbname: str) -> str:
             ("helper_w", "sw_helper_w"),
             ("owner", "sw_owner"),
             ("backup", "sw_backup"),
+            ("inventory_r", "sw_inventory_r"),
+            ("inventory_w", "sw_inventory_w"),
             ("views", "sw_views"),
             ("ctx", "sw_ctx"),
             ("mint", "sw_mint"),

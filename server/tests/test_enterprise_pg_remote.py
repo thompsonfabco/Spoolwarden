@@ -464,8 +464,9 @@ def test_render_dba_script_contains_all_13_roles_grants_settings_and_hba() -> No
     assert "GRANT hub_api TO hub_owner WITH INHERIT FALSE, SET TRUE;" in sql
     assert "GRANT pg_use_reserved_connections TO hub_helper_w, hub_owner WITH INHERIT TRUE;" in sql
     assert (
-        "CREATE DATABASE spoolwarden_hub OWNER hub_owner ENCODING 'UTF8' "
-        "LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0;"
+        "SELECT 'CREATE DATABASE spoolwarden_hub OWNER hub_owner ENCODING ''UTF8'' "
+        "LC_COLLATE ''C'' LC_CTYPE ''C'' TEMPLATE template0'\n"
+        " WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = 'spoolwarden_hub') \\gexec\n"
     ) in sql
     assert "ALTER DATABASE spoolwarden_hub SET timezone = 'UTC';" in sql
     assert "REVOKE ALL ON DATABASE spoolwarden_hub FROM PUBLIC;" in sql
