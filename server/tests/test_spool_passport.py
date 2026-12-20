@@ -36,6 +36,14 @@ def test_chronological_passport_deduplicates_linked_print_and_preserves_archived
                               "confidence": "last_known"}
 
 
+def test_the_passport_shows_no_secret_of_an_event():
+    spool = {"id": 7, "location": "Shelf B", "registered": "2026-10-01T00:00:00Z"}
+    move = _event(2, "spool.loaded", after_slot="http://bob:HUSH@hub.lan/x")
+    move["actor"]["name"] = "password=HUSH"
+    (row,) = spool_passport.project(spool, "inventory-a", [move], [], actors=True)["events"]
+    assert "HUSH" not in json.dumps(row) and "http://hub.lan/x" in row["text"] and row["actor"] == "password=<hidden>"
+
+
 def test_locator_ignores_offline_reader_unbound_movements_and_previous_authority():
     spool = {"id": 7, "location": "Shelf", "registered": "2026-10-01T00:00:00Z"}
     changed = [_event(1, "spool.moved", after_location="Shelf"), _event(2, "device.down", after_location="Other"),

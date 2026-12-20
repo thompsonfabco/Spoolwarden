@@ -6,6 +6,7 @@ import math
 from urllib.parse import urlencode
 
 from . import alerts_api, analytics, events, inventory
+from .secret_text import secrets
 
 _LIFECYCLE = ("spool.added", "spool.opened", "spool.loaded", "spool.unloaded", "spool.moved",
               "spool.returned", "spool.weighed", "spool.emptied", "slot.cleared")  # Operational spool changes.
@@ -98,11 +99,12 @@ def project(spool, authority, changes, usages, *, actors=False) -> dict:
             observed = _number(data.get("grams"))
             if layer != "moonraker" and observed is not None and not ev.get("undone"):
                 delta = -observed
-        title, text = alerts_api.words(ev)
+        title, text = map(secrets, alerts_api.words(ev))
+        actor = (ev.get("actor") or {}).get("name") if actors else None
         link = "/setup/api/activity?" + urlencode({"subject": f"{subject['type']}:{subject['id']}",
                                                     "kinds": kind, "since": ev["id"] - 1, "limit": 1})
         rows[key] = {"id": f"event-{ev['id']}", "link": link, "at": at, "kind": kind, "source": layer,
-                     "title": title, "text": text, "actor": (ev.get("actor") or {}).get("name") if actors else None,
+                     "title": title, "text": text, "actor": secrets(actor) if isinstance(actor, str) else actor,
                      "mass_delta_g": delta, "observed_g": observed, "undone": bool(ev.get("undone"))}
         if kind in _LIFECYCLE and isinstance(data.get("after_location"), str):
             rows[key]["after_location"] = data["after_location"]

@@ -346,9 +346,9 @@ def _export_activity(*, days: float = 30, exclude_prefixes: tuple[str, ...] = ()
     rows = [
         (
             ev.get("at") or "",
-            _actor_label(ev.get("actor")),
+            secrets(_actor_label(ev.get("actor"))),
             ev.get("kind") or "",
-            _subject_label(ev.get("subject")),
+            secrets(_subject_label(ev.get("subject"))),
             _event_text(ev),
         )
         for ev in all_events

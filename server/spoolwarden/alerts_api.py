@@ -758,17 +758,20 @@ def action_of(ev: dict) -> dict | None:
     return {"place": place, "id": "" if place == "storage-use" else (sub.get("id") or "")}
 
 
-_FREE_TEXT = ("text", "error")      # the fields of an event that can quote an error
+def _without_secrets(fields: dict, *names: str) -> dict:
+    """A copy of `fields` with the secrets taken out of its texts, of all or of those in `names`."""
+    return {k: secrets(v) if isinstance(v, str) and (not names or k in names) else v for k, v in fields.items()}
 
 
 def event_view(ev: dict, settings: dict | None = None, *, predicates=None, hub=False) -> dict:
     """An event as the API gives it: what is stored, whether an alert type that is on covers it, and
-    its title, sentence and action in the Hub's language. A check's or a printer's own text can quote an error, so secrets
-    are taken out of it here and not in `words`: the audit export compares its cells with what was stored."""
+    its title, sentence and action in the Hub's language. Any value can quote an error (`text`, `reason`, `detail`, `changes`
+    and so on), and a name is typed by a person, so secrets are taken out of all of them here and not in `words`: the audit
+    export and the SIEM rows are compared with what was stored."""
     title, text = map(secrets, words(ev))
-    data = {k: secrets(v) if k in _FREE_TEXT and isinstance(v, str) else v for k, v in ev["data"].items()}
     out = {"id": ev["id"], "at": ev["at"], "kind": ev["kind"], "severity": ev["severity"],
-           "subject": dict(ev["subject"]), "actor": dict(ev["actor"]), "data": data,
+           "subject": _without_secrets(ev["subject"], "name"), "actor": _without_secrets(ev["actor"], "name"),
+           "data": _without_secrets(ev["data"]),
            "condition": dict(ev["condition"]) if ev.get("condition") else None,
            "alert": alerts.is_alert(ev, settings, predicates=predicates, hub=hub), "title": title, "text": text, "action": action_of(ev)}
     for k in ("undo", "undone", "undo_of"):

@@ -120,6 +120,41 @@ def test_an_alert_shows_no_secret_that_an_error_quotes():
     assert ev["data"]["text"] == said and alerts_api.words(ev)[1] == said      # what is stored and audited is not changed
 
 
+QUOTED = "cannot reach postgresql://kit:HUSH@db:5432/kit"     # an error with a secret in it, as a value of an event
+
+
+@pytest.mark.parametrize("kind,field", [(name, field) for name, kind in event_kinds.KINDS.items() if kind.emitted
+                                        for field in kind.values if field not in dict(kind.choices)])
+def test_no_value_of_any_event_shows_a_secret(kind, field):
+    """Every kind and every value it can have: the sentence and the value itself."""
+    numbers = {"grams", "percent", "free", "total", "rh", "threshold", "in_stock", "before_grams", "after_grams"}
+    if field in numbers:
+        return          # `words` makes a number of it
+    ev = {"id": 1, "at": "2026-11-17T04:12:09Z", "kind": kind, "severity": "warn", "condition": None, "data": {field: QUOTED},
+          "subject": {"type": "hub", "id": "x", "name": QUOTED}, "actor": {"type": "user", "id": "u1", "name": QUOTED}}
+    view = alerts_api.event_view(ev)
+    assert "HUSH" not in json.dumps(view) and view["data"][field] == "cannot reach postgresql://db:5432/kit"
+    assert ev["data"][field] == QUOTED and view["subject"]["id"] == "x"
+
+
+@pytest.mark.parametrize("kind,field", [("backup.failed", "reason"), ("print.failed", "reason"), ("backup.finished", "file")])
+def test_a_stored_secret_leaves_by_no_way_out(kind, field, store, capsys, monkeypatch):
+    """The API and the page, the command line, the export of the activity, and what a phone is told."""
+    from spoolwarden import alerts_cli, csv_io, output
+    from spoolwarden.web import push
+    write(store, kind, {field: QUOTED}, subject={"type": "hub", "id": "", "name": QUOTED})
+    answer = alerts_api.events_answer(since=0, limit=10)
+    assert len(answer["events"]) == 1 and "HUSH" not in json.dumps(answer)
+    assert "HUSH" not in " ".join(push.event_text(answer["events"][0]))
+    monkeypatch.setattr(output, "json_mode", lambda: True)
+    alerts_cli.show(None, None, None)
+    alerts_cli.show(0, None, None)
+    assert "HUSH" not in capsys.readouterr().out
+    exported = csv_io.export_csv("activity", days=36500)
+    assert kind.startswith("print.") or kind in exported
+    assert "HUSH" not in exported
+
+
 def test_the_titles_and_sentences_of_the_design_table():
     """The alert table, row by row."""
     def view(kind, data, **kw):
