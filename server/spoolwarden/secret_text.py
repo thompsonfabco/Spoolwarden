@@ -285,7 +285,7 @@ class _Values:
         """Hide the text from `start` to `end`, without the blanks at its end; what is hidden already stays as it is."""
         while end > start and self.s[end - 1] in " \t\r":
             end -= 1
-        if end > start:
+        if end > start and not self.s[start:end].isspace():     # a no-break space alone is no value: the value comes further on
             self.out += [self.s[self.done:start], HIDDEN]
             self.done = end
         return end
