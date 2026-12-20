@@ -204,6 +204,45 @@ def test_a_reader_that_restarted_during_the_send_leaves_the_result_unknown(hub, 
     assert page["after"]["ids"] == _ids(data) == shown and len(data["submits"]) == 1
 
 
+def test_the_result_line_stays_after_a_send_that_took_longer_than_the_page_keeps_a_read_fresh(hub, fake_reader, monkeypatch, tmp_path):
+    data = _reader(fake_reader, monkeypatch)
+    _add(data, _rid()), _add(data, _rid())
+    _jobs(monkeypatch, data)
+    page = _drive_corr(hub, tmp_path, CARD + r"""
+const wrap = $("#set-corrections").closest(".settings__group");
+wrap._readAt = 0;                                            // the group was read more than FRESH_MS ago, as after a send of 6 s
+""" + ASK + SENT + r"""
+out.first = text(cardResult());
+await new Promise((done) => setTimeout(done, 2500));        // time for a quiet read of the group to draw the card anew
+out.later = text(cardResult());
+out.held = wrap._hold;
+wrap.querySelector(".group__title, h2").dispatchEvent(new Event("click", { bubbles: true }));      // something else in the group, outside the card
+out.released = wrap._hold;
+""")
+    assert page["first"] == T("settings_corr_sent", count=2) and page["later"] == page["first"] and page["held"] is True and page["released"] is False
+
+
+def test_a_send_that_ends_after_the_page_stopped_waiting_clears_its_line_and_lets_the_group_be_read_again(hub, fake_reader, monkeypatch, tmp_path):
+    """The page has said that the result is unknown; then the job ends after all. The group must not stay as it was at the send."""
+    data = _reader(fake_reader, monkeypatch)
+    shown = [_add(data, _rid())]
+    _jobs(monkeypatch, data)
+    _on_change(monkeypatch, data["queue"].clear)
+    page = _drive_corr(hub, tmp_path, CARD + r"""
+const wrap = $("#set-corrections").closest(".settings__group");
+let end;
+SW.configure({ waitJob: async () => ({ state: "unknown", text: "No result yet.", later: new Promise((done) => { end = done; }) }) });
+""" + ASK + SENT + r"""
+out.held = wrap._hold;
+await change();                                              // what the late send did to the list
+end({ state: "done" });
+out.late = await until(() => { const now = capture(); return now.empty && !now.receipt ? now : null; }, "the list read again without the line");
+out.released = wrap._hold;
+""")
+    assert page["after"]["receipt"] == "No result yet." and page["after"]["ids"] == shown and page["held"] is True
+    assert page["late"]["ids"] == [] and page["released"] is False
+
+
 # page script: the SHA-256 and the size of the photo an <img> shows
 SHOWN = r"""
 const shownPhoto = async (img) => {

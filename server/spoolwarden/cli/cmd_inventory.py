@@ -163,6 +163,12 @@ def _entity(name: str) -> str | None:
     return None
 
 
+def _lost(what: str, where: str, cmd: str | None = None) -> None:
+    """The error for a write whose result is not known (`e.unsure`): the inventory may have stored it, so it is not "not saved"."""
+    output.error(f"The result is unknown: the inventory did not confirm the {what}, and it may have been stored.",
+                 f"look at {where} before you try again.", cmd=cmd)
+
+
 def cmd_fields_list(entity: str) -> int:
     if _entity(entity) is None:
         return output.USAGE
@@ -189,6 +195,9 @@ def cmd_fields_set(entity: str, key: str, name: str, order: int | None, field_ty
     try:
         _client().post(f"field/{entity}/{key}", body)
     except SpoolmanError as e:
+        if e.unsure:
+            _lost("save of the field", "the field list", f"spoolwarden inventory fields list {entity}")
+            return output.FAILED
         output.error(f"the field was not saved: {e.said or e}")
         return output.FAILED
     context._hub_audit(f"{entity} field {key} saved")
@@ -204,6 +213,9 @@ def cmd_set_currency(code: str) -> int:
     try:
         _client().post("setting/currency", {"value": json.dumps(code.upper())})
     except SpoolmanError as e:
+        if e.unsure:
+            _lost("save of the currency", "Inventory: Currency in the console")
+            return output.FAILED
         output.error(f"the currency was not saved: {e.said or e}")
         return output.FAILED
     context._hub_audit("currency changed")
@@ -223,6 +235,9 @@ def cmd_vendor_edit(vendor_id: int, name: str | None, comment: str | None) -> in
     try:
         _client().patch(f"vendor/{vendor_id}", body)
     except SpoolmanError as e:
+        if e.unsure:
+            _lost("change of the vendor", "the vendor in the console")
+            return output.FAILED
         output.error("no such vendor." if e.status == 404 else f"the vendor was not changed: {e.said or e}")
         return output.FAILED
     context._hub_audit(f"vendor {vendor_id} changed")
@@ -244,6 +259,8 @@ def cmd_delete(kind: str, record_id: int, yes: bool) -> int:
             output.error(f"{kind} {record_id} is still used by other records, so it was not deleted.")
         elif e.status == 404:
             output.error(f"no such {kind}.")
+        elif e.unsure:
+            _lost("delete", f"the {kind} list in the console")
         else:
             output.error(f"{kind} {record_id} was not deleted: {e}")
         return output.FAILED

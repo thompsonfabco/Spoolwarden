@@ -73,6 +73,20 @@ def test_transport_errors_are_sanitized(monkeypatch):
         client.get("spool")
 
 
+@pytest.mark.parametrize("method, unsure", [("POST", True), ("PATCH", True), ("DELETE", True), ("GET", False)])
+def test_a_transport_that_raises_after_a_write_leaves_the_result_unknown(monkeypatch, method, unsure):
+    from spoolwarden.inventory_client import InventoryError
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+
+    def broken(*args):
+        raise TimeoutError("private credential")
+
+    client = backends.CompatibleClient("http://inventory", 2, broken)
+    with pytest.raises(InventoryError, match="_unreachable$") as lost:
+        client._request(method, "spool/1", {"x": 1} if method != "GET" else None)
+    assert lost.value.unsure is unsure and lost.value.status is None
+
+
 @pytest.mark.parametrize("status", [None, 200], ids=["no answer", "broken answer"])
 def test_a_save_without_a_known_result_is_reported_as_uncertain(monkeypatch, status):
     from spoolwarden.inventory import admin

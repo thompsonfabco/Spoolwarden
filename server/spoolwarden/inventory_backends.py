@@ -187,8 +187,9 @@ class CompatibleClient(Spoolman):
             refused.change = method != "GET"
             raise refused from None
         except Exception:
-            # A transport exception may carry credentials; expose only the stable error.
-            raise SpoolmanError("spoolman_unreachable", status=None) from None
+            # A transport exception may carry credentials; expose only the stable error. A write that raised may have been
+            # stored: its result is not known.
+            raise SpoolmanError("spoolman_unreachable", status=None, unsure=method != "GET") from None
 
 
 def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolman, hub_owned=True):

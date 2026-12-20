@@ -191,6 +191,25 @@ def test_fields_set_reports_a_refusal(capsys, inv):
     assert rc == 1 and "not saved" in err
 
 
+@pytest.mark.parametrize("argv, cmd, where", [
+    (["inventory", "fields", "set", "spool", "x", "--name", "X"], "spoolwarden inventory fields list spool", "field list"),
+    (["inventory", "set", "currency", "eur"], None, "Currency"),
+    (["inventory", "vendor", "edit", "4", "--name", "Acme 2"], None, "vendor")])
+def test_a_save_whose_answer_was_lost_says_the_result_is_unknown_and_how_to_look(capsys, inv, argv, cmd, where):
+    inv.error = ni6_fakes.ClientError("no answer", status=None, unsure=True)
+    rc, _, err = run(capsys, argv)
+    assert rc == 1 and "The result is unknown" in err and "may have been stored" in err and where in err
+    assert "not saved" not in err and "not changed" not in err
+    assert cmd is None or cmd in err
+
+
+def test_a_delete_whose_answer_was_lost_says_the_result_is_unknown_and_how_to_look(capsys, inv):
+    inv.error = ni6_fakes.ClientError("no answer", status=None, unsure=True)
+    rc, _, err = run(capsys, ["inventory", "delete", "vendor", "1", "--yes"])
+    assert rc == 1 and "The result is unknown" in err and "may have been stored" in err and "vendor list" in err
+    assert "was not deleted" not in err
+
+
 def test_set_currency(capsys, inv):
     assert run(capsys, ["inventory", "set", "currency", "eur"])[0] == 0
     assert inv.calls == [("POST", "setting/currency", {"value": '"EUR"'})]

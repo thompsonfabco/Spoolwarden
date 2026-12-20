@@ -295,11 +295,12 @@ export function correctionsCard(on, reader = true) {   // `reader`: the reader m
     const end = await SW.setting("waitJob")(r.job_run);
     const lines = await corrJobLines(r.job_run && r.job_run.run);
     sending = false;
-    if (wrap) wrap._hold = false;
-    await load(false);
+    await load(false);                                     // the hold stays: a quiet read of the group would draw the card anew, without the line below
+    const release = () => { if (wrap) { wrap._hold = false; for (const t of ["keydown", "click"]) wrap.removeEventListener(t, release, true); } };
+    if (wrap) for (const t of ["keydown", "click"]) wrap.addEventListener(t, release, true);       // the line stays until the person does something else in the group (a Save there reads it again)
     if (end && end.state === "unknown") {
       say(res, end.text, "warn");
-      if (end.later) end.later.then(() => { if (!sending) { SW.result(res, null); return load(false); } });       // the strip says how it ended; the counts are read again
+      if (end.later) end.later.then(() => { if (!sending) { release(); SW.result(res, null); return load(false); } });       // the strip says how it ended; the line goes, and the counts are read again
       return;
     }
     if (end && end.state === "failed") {
