@@ -7,18 +7,30 @@ import { devT, devKindKey, devRetry } from "./setup_devices_ui.js";
 const SW = globalThis.SW;
 const DEVICES = "devices";
 
+// The open reader's callback, set even while its detail is loading; every list reply is given to it.
+export let refreshReader = null;
+
+// `read` is [Hub process, count] of the Hub's own read. Replies can arrive in another order than they were read in, so only
+// the count decides; a reply with no count, or of another Hub process, is taken as it arrives.
+const isNewerRead = (read, shown) => !read || !shown || read[0] !== shown[0] || read[1] > shown[1];
+
 export const devOod = (d) => (d.out_of_date && d.kind ? devT("devices_ood_" + devKindKey(d.kind), { version: d.version, newest: d.newest }) : null);
+export const devSeen = (d) => d.last_seen || SW.t(d.last_seen_unknown ? "common_unknown" : "common_never");
 const devSay = (v) => (v == null ? SW.t("common_unknown") : typeof v === "object" ? Object.entries(v).map(([k, x]) => `${k.replace(/_/g, " ")} ${devSay(x)}`).join(" · ") : String(v));
 const devLabel = (k) => { const w = String(k == null ? "" : k).replace(/_/g, " ").trim(); return w ? w[0].toUpperCase() + w.slice(1) : SW.t("common_unknown"); };
 
-function devFacts(d) {
+function devAdvice(d) {
   const ood = devOod(d);
+  return ood ? SW.banner({ kind: "warn", inline: true, text: ood }) : null;
+}
+
+function devFacts(d) {
   return [h("dl", { class: "kv" },
     kvRow(devT("devices_detail_kind"), d.kind === "builtin" ? SW.t("devices_built_in") : d.kind ? devT("devices_kind_" + devKindKey(d.kind)) : SW.t("common_unknown")),
     kvRow(devT(d.kind === "reader" ? "devices_detail_build" : "devices_detail_version"), d.version || devT("devices_version_unknown")),
     kvRow(devT("devices_detail_paired"), d.paired || SW.t("common_unknown")),
-    kvRow(devT("devices_detail_last_seen"), d.last_seen || SW.t("common_never"))),
-  ood ? SW.banner({ kind: "warn", inline: true, text: ood }) : null];
+    kvRow(devT("devices_detail_last_seen"), devSeen(d))),
+  devAdvice(d)];
 }
 
 function devReaderLine() {
@@ -115,7 +127,7 @@ function devOwnPage(d, address, pageFrom) {
     pageFrom === "allowed" ? h("p", { class: "muted", textContent: devT("devices_station_allow_list_only") }) : null, res);
 }
 
-function devOtaActions(row, canUpdate) {
+function devOtaActions(row, canUpdate, reader) {
   const res = h("p", { class: "result", role: "status" });
   const id = encodeURIComponent(row.id), name = row.name || row.id;
   let busy = false;
@@ -133,6 +145,13 @@ function devOtaActions(row, canUpdate) {
     run: () => runAction(otaBtn, "ota", "devices_ota_confirm_title", "devices_ota_confirm_body", "devices_ota_now", "devices_ota_queued") });
   const restartBtn = SW.btn(devT("devices_restart"), { cls: "btn--ghost", action: "device-restart",
     run: () => runAction(restartBtn, "restart", "devices_restart_confirm_title", "devices_restart_confirm_body", "devices_restart", "devices_restart_queued") });
+  if (reader) reader.setUpdate = (available) => {
+    if (available && !otaBtn.parentNode) restartBtn.before(otaBtn);
+    if (!available && otaBtn.parentNode) {
+      if (document.activeElement === otaBtn) restartBtn.focus();
+      otaBtn.remove();
+    }
+  };
   return h("div", { class: "devdetail__ota" }, h("div", { class: "actions" }, canUpdate ? otaBtn : null, restartBtn), res);
 }
 
@@ -144,12 +163,24 @@ export function devByAddress(list) {
   if (d && !document.querySelector("dialog[open]")) devDetail(d);
 }
 
-function buildDetailKids(d, r, id) {
+function buildDetailKids(d, r, id, reader) {
   const row = { ...d, ...r.device };
   const kids = [...devFacts(row)];
   if (row.kind === "reader") kids.push(devReaderLine());
   const canUpdate = r.ota_capable ?? row.ota_capable;
-  if (canUpdate || row.kind === "reader") kids.push(devOtaActions(row, canUpdate));
+  if (canUpdate || row.kind === "reader") kids.push(devOtaActions(row, canUpdate, reader));
+  if (reader) {
+    let [facts, advice] = kids;
+    reader.paint = (current) => {
+      const [newFacts, newAdvice] = devFacts(current);
+      advice?.remove();
+      facts.replaceWith(newFacts);
+      if (newAdvice) newFacts.after(newAdvice);
+      facts = newFacts;
+      advice = newAdvice;
+      reader.setUpdate(!!current.newest);
+    };
+  }
   if (row.page && !r.status && !r.settings) kids.push(SW.banner({ kind: "warn", inline: true, text: devT("devices_down") }));
   if (r.own_page) kids.push(devOwnPage(row, r.own_page, r.page_from));
   if (r.photo) {
@@ -174,6 +205,15 @@ function buildDetailKids(d, r, id) {
 
 export function devDetail(d) {
   const body = h("div", { class: "devdetail" }), id = encodeURIComponent(d.id);
+  const reader = d.kind === "reader" ? {} : null;
+  let updateReader;
+  const applyList = (list, read) => {
+    const current = list.find((row) => row.kind === "reader" && row.id === d.id);
+    if (!current || !body.closest("dialog[open]") || !isNewerRead(read, reader.read)) return;
+    reader.latest = current;
+    reader.read = read;
+    reader.paint?.(current);
+  };
   history.replaceState(null, "", devAddress(d));
   SW.ask({ kind: "info", title: d.name, body, confirm: SW.t("common_close"), wide: true,
     open: (dlg, opener) => {
@@ -186,12 +226,30 @@ export function devDetail(d) {
       });
     },
     run: async () => (!isDirtyForm(body) ? true : await SW.leaveAsk(devT("devices_settings_title"))),
-  }).then(() => { if (location.hash === devAddress(d)) history.replaceState(null, "", "#" + DEVICES); });
+  }).then(() => {
+    if (refreshReader === updateReader) refreshReader = null;
+    if (location.hash === devAddress(d)) history.replaceState(null, "", "#" + DEVICES);
+  });
   const read = () => {
+    const mine = (list, count) => applyList(list, count);
+    updateReader = mine;
+    if (reader) refreshReader = mine;
     const L = SW.loading(body, { thing: d.name, items: 2, onTry: devRetry(() => read()), title: devT("devices_detail_error", { reason: "" }).trim() });
-    return api("device/" + id).then((r) => { L.done(); fill(body, ...buildDetailKids(d, r, id)); }, (e) => {
+    const finish = () => {
+      if (mine !== updateReader || (reader && refreshReader !== mine)) { L.cancel(); return false; }
       L.done();
+      return true;
+    };
+    return api("device/" + id).then((r) => {
+      if (!finish()) return;
+      fill(body, ...buildDetailKids(d, r, id, reader));
+      if (!reader) return;
+      if (reader.latest && !isNewerRead(r.read, reader.read)) reader.paint(reader.latest);
+      else reader.read = r.read;
+    }, (e) => {
+      const current = finish();
       if (e.locked) throw e;
+      if (!current) return;
       fill(body, SW.errorState({ title: devT("devices_detail_error", { reason: "" }).trim(), text: hubText(e.message), level: 3, onTry: devRetry(() => read()) }));
     });
   };

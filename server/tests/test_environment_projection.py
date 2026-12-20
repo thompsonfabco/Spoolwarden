@@ -1,6 +1,8 @@
 """Paired source fixtures for gap-aware exposure, policy revision and historical move attribution."""
 from datetime import datetime, timezone
 
+import pytest
+
 from spoolwarden.plugins.environment_monitoring.projection import evaluate
 from spoolwarden.plugins.environment_monitoring.review import drying_reminder
 
@@ -35,6 +37,15 @@ def test_hysteresis_door_inference_and_gaps_are_duration_weighted():
     drying = [{"started_at": iso(530), "ended_at": iso(610), "dryer_location": "A"}]
     suppress = evaluate(samples, [policy()], "PLA", "", 0, 600, drying=drying)
     assert not any(row["at"] == iso(600) for row in suppress["door_events"])
+
+
+@pytest.mark.parametrize("ended", ["9999-12-31T23:59:59-14:00", "not a time"])
+def test_a_drying_session_with_an_unreadable_end_does_not_go_on(ended):
+    samples = [sample(60, 55), sample(120, 49), sample(180, 51), sample(240, 35), sample(300, 35), sample(540, 30), sample(600, 36)]
+    plain = evaluate(samples, [policy()], "PLA", "", 0, 600)
+    running = {"started_at": iso(530), "ended_at": None, "dryer_location": "A"}
+    assert evaluate(samples, [policy()], "PLA", "", 0, 600, drying=[running]) != plain
+    assert evaluate(samples, [policy()], "PLA", "", 0, 600, drying=[{**running, "ended_at": ended}]) == plain
 
 
 def test_spool_switches_at_move_time_and_duplicate_authorities_cannot_double_count():

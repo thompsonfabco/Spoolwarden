@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler
 
 import pytest
 
-from spoolwarden import config, pairing, station_client
+from spoolwarden import config, pairing, reader_config, reader_tokens, station_client
 from spoolwarden.setup_console import device_tab
 from spoolwarden.station import http as station_http
 from spoolwarden.station import page as station_page
@@ -24,6 +24,7 @@ from spoolwarden.web.slots import INTAKE_DEVICE
 
 from test_hub_devices import DEVICES_PRELUDE, _T
 from test_hub_page_audit import CODE, hub_app, hub_change  # noqa: F401
+from test_remote_ota_config import _FakePage, reader_env  # noqa: F401
 from test_setup_page import env, helper, manager  # noqa: F401
 import test_setup_page as SP
 
@@ -210,12 +211,97 @@ def test_a_version_that_is_not_lower_is_not_out_of_date(env_hub, monkeypatch):
     assert [rows[n]["out_of_date"] for n in ("Kitchen phone", "Shop PC", "Bench station")] == [False, False, False]
 
 
+def test_a_reader_that_reported_shows_its_time_not_never(monkeypatch):
+    """The reader store keeps last_seen as ISO text; the row shows it, and an unreadable or missing one stays empty."""
+    iso = "2026-12-01T00:00:00+00:00"
+    monkeypatch.setattr(device_tab, "_pairings", lambda: [])
+    monkeypatch.setattr(device_tab.station_client, "station_reach", lambda devs, url: {})
+    monkeypatch.setattr(device_tab, "_readers", lambda: [
+        {"id": "a", "name": "A", "last_seen": iso}, {"id": "b", "name": "B", "last_seen": "not a time"},
+        {"id": "c", "name": "C", "last_seen": None}])
+    rows = {r["name"]: r for r in device_tab.rows()}
+    assert rows["A"]["last_seen"] and rows["A"]["last_seen"].startswith("2026-")
+    assert rows["B"]["last_seen"] is None and rows["C"]["last_seen"] is None
+
+
 def test_the_state_keeps_its_devices_and_readers_fields(env_hub):
     c, _ = env_hub
     pairing._write("devices.json", [{"id": "d1", "name": "Kitchen phone", "hash": "0" * 64, "paired": 1.0, "last_seen": 1.0, "expires": 0, "claimed": 1.0}])
     s = c.get("/setup/api/state").json()
     assert {"id", "name", "type", "paired", "last_seen", "reachable", "built_in"} <= set(s["devices"][0]) and "kind" not in s["devices"][0]
     assert set(s["readers"]) == {"list", "error"}
+
+
+@pytest.mark.parametrize("reports,build", [
+    ((100,), 100), ((None,), None), ((100, None), 100), ((300,), 300),
+], ids=["known", "unknown", "later-omitted", "newer"])
+@pytest.mark.parametrize("before,after,change_at,ota,reboot", [
+    (200, None, "pending", True, False), (None, 200, "pending", False, True),
+    (200, None, "settings", False, True), (None, 200, "settings", True, False),
+    (200, 200, None, False, False), (None, None, None, True, True),
+], ids=["withdraw-pending", "restore-pending", "withdraw-settings", "restore-settings", "available", "absent"])
+def test_reader_detail_uses_one_final_offer(reader_env, monkeypatch, reports, build, before, after, change_at, ota, reboot):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    tid, _ = reader_tokens.TokenStore().issue("Workshop")
+    for i, value in enumerate(reports):
+        mark = {"id": tid, "seen_at": f"2026-12-01T00:00:0{i}+00:00"}
+        if value is not None:
+            mark["build"] = value
+        assert reader_tokens.record_seen([mark], now=1800000000) == {"ok": True}
+
+    offer = before
+    events = []
+    listing = reader_config.listing
+
+    def offered_build():
+        events.append("offer")
+        return offer
+
+    def pending(reader_id):
+        nonlocal offer
+        assert reader_id == tid
+        if change_at == "pending":
+            offer = after
+        events.append("pending")
+        return {"ota_now": ota, "reboot_now": reboot}
+
+    def settings(reader_id):
+        nonlocal offer
+        assert reader_id == tid
+        result = listing(reader_id)
+        if change_at == "settings":
+            offer = after
+        events.append("settings")
+        return result
+
+    monkeypatch.setattr(device_tab, "_pairings", lambda: [])
+    monkeypatch.setattr(station_client, "station_reach", lambda devs, url: {})
+    monkeypatch.setattr(reader_tokens, "offered_build", offered_build)
+    monkeypatch.setattr(reader_config, "pending", pending)
+    monkeypatch.setattr(reader_config, "listing", settings)
+    routes = [Route(path, handler, methods=[method])
+              for path, handler, method in device_tab.routes(_FakePage()) if method == "GET"]
+    with TestClient(Starlette(routes=routes)) as client:
+        response = client.get("/device/reader-" + tid)
+    assert response.status_code == 200
+    data = response.json()
+    assert events[-3:] == ["pending", "settings", "offer"]
+    assert data["pending_ota"] is ota and data["pending_reboot"] is reboot
+    assert data["offered_build"] == after and data["ota_capable"] is (after is not None)
+    row = data["device"]
+    assert row["id"] == "reader-" + tid and row["kind"] == "reader"
+    assert ("version" in row) is (build is not None)
+    assert row.get("version") == (str(build) if build is not None else None)
+    assert ("newest" in row) is (after is not None)
+    assert row.get("newest") == (str(after) if after is not None else None)
+    assert row["out_of_date"] is (after is not None and build == 100)
+    if row["out_of_date"]:
+        assert row["advice"] == "Out of date. Hold the knob for 4 seconds to update."
+    else:
+        assert "advice" not in row
 
 
 def test_a_station_detail_reads_status_settings_and_its_own_address_and_a_phone_detail_is_the_row(env_hub, stub):

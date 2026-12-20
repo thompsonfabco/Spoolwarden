@@ -325,6 +325,7 @@ NOT_CREDENTIALS = {
     "setup_console/enterprise/routes_sso.py:oidc_backchannel_logout": "an error reference",
     "setup_console/enterprise/context.py:_pkce_consent_reply": "the consent record: 5 minutes, bound to the browser; it "
                                                              "becomes a pkce_code, re-checked there",
+    "setup_console/device_tab.py:_RUN": "a per-process number for comparing two reads of the readers (grants nothing)",
     "setup_console/enterprise/routes_sso.py:scim_token": "scim_token",
     "station/page.py:make_proof": "a proof nonce of the station's own page",
     "station/page.py:new_ticket": "the station's own LAN page (station process, no Hub or Enterprise right)",

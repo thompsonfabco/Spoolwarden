@@ -137,6 +137,18 @@ def test_record_seen_keeps_the_newest_and_answers_ok(env):
     assert SeenStore().read()[a] == {"build": 200, "last_seen": at(60)}
 
 
+@pytest.mark.parametrize("damaged", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"])
+def test_a_stored_time_out_of_range_does_not_block_the_next_report(env, damaged):
+    a, _ = TokenStore().issue("bench")
+    b, _ = TokenStore().issue("other")
+    record_seen([{"id": a, "build": 100, "seen_at": at(0)}], now=T0)
+    seen_path().write_bytes(SeenStore._render({a: {"build": 100, "last_seen": damaged}}))
+    assert record_seen([{"id": b, "build": 7, "seen_at": at(5)}, {"id": a, "build": 200, "seen_at": at(10)}], now=T0 + 10) == {"ok": True}
+    assert SeenStore().read() == {a: {"build": 200, "last_seen": at(10)}, b: {"build": 7, "last_seen": at(5)}}
+    with pytest.raises(SeenError):                                             # a reader may not send one either
+        record_seen([{"id": a, "build": 300, "seen_at": damaged}], now=T0 + 20)
+
+
 def test_the_hubs_file_is_xml_in_its_state_folder(env):
     a, _ = TokenStore().issue("bench")
     record_seen([{"id": a, "build": 5, "seen_at": at(0)}], now=T0)

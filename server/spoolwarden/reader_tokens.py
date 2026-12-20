@@ -475,17 +475,21 @@ def offered_build() -> int | None:
     return b if isinstance(b, int) and not isinstance(b, bool) and b > 0 else None
 
 
+def reported_readers(store: "TokenStore | None" = None, seen: "SeenStore | None" = None) -> list[dict]:
+    """The paired Tag Readers and what each last reported: `readers` without the judgement by the offer."""
+    rows = (store or TokenStore()).list()
+    marks = (seen or SeenStore()).read()
+    out = []
+    for r in rows:
+        m = marks.get(r["id"]) or {}
+        out.append({**r, "build": m.get("build"), "last_seen": m.get("last_seen") or None})
+    return out
+
+
 def readers(store: "TokenStore | None" = None, seen: "SeenStore | None" = None) -> list[dict]:
     """The paired Tag Readers as Devices shows them: [{id, name, created, build, last_seen, out_of_date}]. `build` and
     `last_seen` are None for a reader that never called (or whose record this process cannot read); `out_of_date`
     only when its build is known and lower than `offered_build()`. TokenFileError when the token file is damaged."""
-    rows = (store or TokenStore()).list()
-    marks = (seen or SeenStore()).read()
+    rows = reported_readers(store, seen)
     offered = offered_build()
-    out = []
-    for r in rows:
-        m = marks.get(r["id"]) or {}
-        build = m.get("build")
-        out.append({**r, "build": build, "last_seen": m.get("last_seen") or None,
-                    "out_of_date": bool(build is not None and offered is not None and build < offered)})
-    return out
+    return [{**r, "out_of_date": bool(r["build"] is not None and offered is not None and r["build"] < offered)} for r in rows]

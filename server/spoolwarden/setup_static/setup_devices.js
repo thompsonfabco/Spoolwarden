@@ -4,7 +4,7 @@ import { later, fill } from "./setup_regions.js";
 import { change, asking, destroy } from "./setup_form_kit.js";
 import { devT, devKindKey, devGroup, devParts, devCodeBlock, devQr, devHead, devActionsHead, devCell, devRow, devTable, devWhenOpen, devRetry, devMeta, setDevMetaEl } from "./setup_devices_ui.js";
 import { devPair, devPairHere } from "./setup_devices_pair.js";
-import { devDetail, devByAddress, devOod } from "./setup_devices_detail.js";
+import { devDetail, devByAddress, devOod, devSeen, refreshReader } from "./setup_devices_detail.js";
 
 const SW = globalThis.SW;
 const ASK_EVERY = 5000;
@@ -61,7 +61,7 @@ function devRowFor(d) {
       ood ? h("span", { class: "coll__sub" }, SW.status("needs_look", { text: ood, small: true })) : null,
       d.panel_notice ? h("span", { class: "coll__sub" }, SW.status("needs_look", { text: d.panel_notice, small: true })) : null),
     devCell("paired", 2, SW.t("devices_col_paired"), d.paired || SW.t("common_unknown")),
-    devCell("last_seen", 1, SW.t("devices_col_last_seen"), d.last_seen || SW.t("common_never"),
+    devCell("last_seen", 1, SW.t("devices_col_last_seen"), devSeen(d),
       d.reachable === true ? SW.status("ok", { text: SW.t("devices_reach_ok"), small: true })
         : d.reachable === false ? SW.status("offline", { text: SW.t("devices_reach_down"), small: true }) : null),
     devCell("actions", 1, null, h("div", { class: "actions" }, open, unpair)));
@@ -83,12 +83,26 @@ function devPairedTable(list) {
 export function pairCard() {
   devHeader();
   const box = boxFor("pair"), body = h("div");
+  let generation = 0;
   const read = () => {
+    const mine = ++generation;
     const L = SW.loading(body, { thing: SW.t("devices_paired_title"), items: 3, onTry: devRetry(() => read()), title: SW.t("devices_paired_title") });
-    return api("devices").then((r) => { L.done(); const list = devMerge(r.devices); fill(body, devPairedTable(list)); devByAddress(list); },
+    const finish = () => {
+      if (mine !== generation || !body.isConnected) { L.cancel(); return false; }
+      L.done();
+      return true;
+    };
+    return api("devices").then((r) => {
+      if (!finish()) return;
+      const list = devMerge(r.devices);
+      fill(body, devPairedTable(list));
+      refreshReader?.(list, r.read);
+      devByAddress(list);
+    },
       (e) => {
-        L.done();
+        const current = finish();
         if (e.locked) throw e;
+        if (!current) return;
         fill(body, SW.errorState({ title: SW.t("devices_paired_error", { reason: "" }).trim(), text: hubText(e.message), level: 3, onTry: devRetry(() => read()) }), devPairedTable(devMerge(null)));
       });
   };

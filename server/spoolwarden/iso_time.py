@@ -11,11 +11,11 @@ def utc_now(now: datetime | None = None) -> datetime:
 
 
 def parse_utc(text: object) -> datetime | None:
-    """Parse an ISO-8601 string to an aware UTC datetime, returning None for empty or invalid values."""
+    """Parse an ISO-8601 string to an aware UTC datetime, returning None for empty, invalid or out-of-range values."""
     if not isinstance(text, str) or not text.strip():
         return None
     try:
         dt = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
-    except ValueError:
+        return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except (ValueError, OverflowError):      # OverflowError: an offset that leads before year 1 or after year 9999
         return None
-    return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
