@@ -129,14 +129,15 @@ def _is_sound(plan) -> bool:
     """The plan has everything the code below reads, each of its kind."""
     return (isinstance(plan, dict) and plan.get('v') == VERSION
             and all(isinstance(plan.get(k), str) for k in ('print_id', 'at', 'job', 'outcome'))
-            and isinstance(plan.get('rows', []), list) and all(_is_sound_row(row) for row in plan.get('rows', [])))
+            and isinstance(plan.get('rows', []), list) and all(_is_sound_row(row, plan['print_id']) for row in plan.get('rows', [])))
 
 
-def _is_sound_row(row) -> bool:
+def _is_sound_row(row, print_id: str) -> bool:
     entry = row.get('entry') if isinstance(row, dict) else None
     if not isinstance(entry, dict) or row.get('state') not in (PLANNED, *SENT, REFUSED, NOTED):
         return False
     return (isinstance(row.get('id'), str) and usage.ENTRY_ID.fullmatch(row['id']) is not None and entry.get('id') == row['id']
+            and entry.get('print_id') == print_id
             and type(row.get('attempt')) is int and all(type(row.get(k)) is bool for k in ('logged', 'published'))
             and (row.get('used_before') is None or _is_number(row['used_before']))
             and all(isinstance(entry.get(k), str) for k in ('at', 'job'))
