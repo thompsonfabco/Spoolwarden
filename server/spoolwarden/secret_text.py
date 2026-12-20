@@ -119,13 +119,14 @@ def without_values(s: str) -> str:
     if any(start in s for start in _KEY_STARTS):
         s = _KEYS.sub(HIDDEN, s)
     # The wide reading is a second one, so that it can only hide more: what it takes for the value of a name further up can hold
-    # a name with a value of its own. Before it the user of each address goes as `without_user` takes it, so that a value it
-    # hides cannot end inside an address and leave its password behind. It is left out when it can find nothing more: no odd
-    # blank, no address changed, and no value looked for further below than the first reading looks.
+    # a name with a value of its own. Before it the user and password of each address go as `without_user` takes them (also
+    # after an odd blank), so that a value it hides cannot end inside an address and leave its password behind. It is left out
+    # when it can find nothing more: no odd blank, no address changed, and no value looked for further below than the first
+    # reading looks.
     first = _Values(s)
     s = read = first.hidden()
-    if "@" in s:
-        s = in_lines(s, _AT, lambda line: _AT_WORD.sub(lambda m: _without_scheme_user(m.group(0)), line))
+    if "@" in s or "://" in s:
+        s = without_user(s)
     if first.deeper or s != read or _has_odd_blank(s):
         s = _Values(s, wide=True).hidden()
     return _without_a_cut_key(s) if "PRIVATE KEY" in s else s
