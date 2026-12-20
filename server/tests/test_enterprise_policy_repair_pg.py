@@ -184,6 +184,21 @@ def test_repair_is_for_root_on_the_hub_only(pg_cluster, pg_db, pg_store, monkeyp
     assert _rows(pg_cluster, pg_db) == before
 
 
+def test_the_repair_itself_refuses_a_caller_that_is_not_root(pg_cluster, pg_db, pg_store, monkeypatch):
+    from spoolwarden.enterprise.auth import helper_client
+    from spoolwarden.enterprise.policy import repair
+    from spoolwarden.enterprise.store.errors import PermissionDenied
+
+    _save(network={"admin_allowlist": [LAN]})
+    _damage(pg_cluster, pg_db, _rows(pg_cluster, pg_db)[-1][0], BLANK_DOC)
+    before = _rows(pg_cluster, pg_db)
+    monkeypatch.setattr(helper_client, "root_process", lambda: False)
+
+    with pytest.raises(PermissionDenied):
+        repair.run(allowlist=[], actor={"id": "", "name": "x"})
+    assert _rows(pg_cluster, pg_db) == before
+
+
 def test_repair_asks_before_it_writes(pg_cluster, pg_db, pg_store, monkeypatch, capsys):
     _save(network={"admin_allowlist": [LAN]})
     _damage(pg_cluster, pg_db, _rows(pg_cluster, pg_db)[-1][0], BLANK_DOC)

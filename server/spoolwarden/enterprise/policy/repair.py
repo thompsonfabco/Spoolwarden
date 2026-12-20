@@ -115,11 +115,13 @@ def run(*, allowlist: list[str], actor: dict[str, str]) -> Outcome:
     store refuses leaves nothing behind. Raises `NoAllowList` when no version can be restored and no allow-list is
     known for the defaults, `PolicyError` when the store refused every document."""
     from .. import store
+    from ..auth import helper_client
     from ..store import network_lkg
     from ..store.errors import ConstraintViolation
     from ..store.repos import policy as policy_repo
     from .store import remember_network_policy, save_policy
 
+    helper_client.require_root("repairing the Enterprise policy")       # the helper's role is root's only
     helper = store.get("helper")
     with helper.write.helper() as tx:
         policy_repo.lock_saves(tx)
