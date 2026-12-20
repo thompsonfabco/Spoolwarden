@@ -224,7 +224,8 @@ def _datastore_refusal_response(e: Exception) -> JSONResponse | None:
     refused = datastore_mode.refusal_from(e)
     if refused is None:
         return None
-    log.warning("datastore refusal: %s (%s)", refused.reason, refused.detail)
+    from ..setup_page.refusal_log import log_datastore_refusal
+    log_datastore_refusal("", refused)
     fields = datastore_mode.refusal_fields(refused)
     partial = getattr(e, "partial", None)       # an add that stopped part-way keeps the spools it already made
     extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}

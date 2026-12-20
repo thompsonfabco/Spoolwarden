@@ -90,9 +90,11 @@ class InventoryError(Exception):
     @property
     def said(self) -> str:
         """The service's own sentence for a refused change (`message`, or the one `detail` entry of a 422) when it is one
-        printable line of a fair length, else "". A 503 with a `code` speaks of the database mode, which has its own path."""
+        printable line of a fair length, else "". A 503 with a `code`
+        other than the maintenance one speaks of the database mode, which has its own path."""
         body = self.body if isinstance(self.body, dict) else {}
-        if not self.change or self.status not in CHANGE_REFUSED or (self.status == 503 and "code" in body):
+        if not self.change or self.status not in CHANGE_REFUSED or (
+                self.status == 503 and body.get("code", MAINTENANCE_CODE) != MAINTENANCE_CODE):
             return ""
         text, detail = body.get("message"), body.get("detail")
         if text is None and isinstance(detail, list) and len(detail) == 1 and isinstance(detail[0], dict):

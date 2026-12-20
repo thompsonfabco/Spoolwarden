@@ -341,3 +341,15 @@ def test_background_share_refusal_does_not_escape_the_worker(authority, monkeypa
     worker = thread.call_args.kwargs
     worker["target"](*worker.get("args", ()))
     sync.assert_called_once_with(RID)
+
+
+def test_a_later_look_at_a_sent_correction_does_not_let_a_refusal_escape(authority, monkeypatch):
+    sync = Mock(side_effect=dm.DatastoreRefused("sealed_source", mode=dm.HOME))
+    monkeypatch.setattr(share_queue, "sync", sync)
+    timer = Mock()
+    monkeypatch.setattr(share_queue.threading, "Timer", timer)
+    share_queue._recheck(RID)
+    timer.return_value.start.assert_called_once()
+    timer.call_args.args[1]()
+    sync.assert_called_once_with(RID)
+    assert RID not in share_queue._RECHECKS

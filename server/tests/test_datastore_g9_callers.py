@@ -229,6 +229,28 @@ def test_correction_commands_and_menu_check_before_contact(local_settings, monke
     assert "reader-secret" not in text
 
 
+@pytest.mark.parametrize("refused", ["at the start", "after the review"])
+def test_a_reviewed_send_checks_the_store_first_and_again_before_it_sends(local_settings, monkeypatch, refused):
+    from spoolwarden import reader_corrections
+    from spoolwarden.cli import intake_corrections
+
+    calls = []
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(reader_corrections, "take_pending", lambda: calls.append("take") or (["a"], "code"))
+    monkeypatch.setattr(reader_corrections, "send", lambda cfg, selection: calls.append("send") or {"sent": 1})
+
+    def reviewed(cfg, ids, review):
+        calls.append("reviewed")
+        _refuse(monkeypatch, "S09")
+        return [{"id": "a"}]
+    monkeypatch.setattr(reader_corrections, "reviewed", reviewed)
+    if refused == "at the start":
+        _refuse(monkeypatch, "S09")
+    with pytest.raises(dm.DatastoreRefused):
+        intake_corrections.cmd_local_intake_corrections_send(pending=True)
+    assert calls == ([] if refused == "at the start" else ["take", "reviewed"])
+
+
 @pytest.mark.parametrize("point", ["preflight", "state", "delete_waiting", "apply"])
 def test_share_change_refusal_keeps_staging_and_rolls_back(settings, monkeypatch, point):
     from contextlib import nullcontext

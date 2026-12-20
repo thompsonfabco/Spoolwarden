@@ -168,3 +168,28 @@ def test_a_request_without_a_declared_route_is_an_unknown_route(env, caplog):  #
         reply = asyncio.run(SetupPage(hosts=lambda: {"kit.local"}).guard(unused)(Request(scope)))
     assert reply.status_code == 403
     assert _hub_lines(caplog) == ["setup: refused - unknown route: status=403 reason=wrong_host"]
+
+
+@pytest.mark.parametrize("where", ["setup page: ", "", "intake: "], ids=["setup", "api", "intake"])
+def test_a_flood_of_database_mode_refusals_writes_one_line_a_minute(env, monkeypatch, caplog, where):  # noqa: F811
+    from spoolwarden import datastore_mode
+    from spoolwarden.api import middleware
+    from spoolwarden.setup_page import auth_gate, refusal_log
+    from spoolwarden.web.intake.app import IntakeApp
+    asked = SimpleNamespace(url=SimpleNamespace(path="/text-of-the-caller"))
+    answer = {"setup page: ": auth_gate._store_error_json, "": middleware._datastore_refusal_response,
+              "intake: ": lambda exc: IntakeApp._handle_api_exception(IntakeApp.__new__(IntakeApp), asked, exc)}[where]
+    now = SimpleNamespace(value=1000.0)
+    monkeypatch.setattr(refusal_log, "time", SimpleNamespace(monotonic=lambda: now.value))
+
+    def ask(reason, times):
+        for n in range(times):      # the detail may differ for each request
+            assert answer(datastore_mode.DatastoreRefused(reason, f"detail {n}")).status_code == 503
+        return [r.getMessage() for r in caplog.records if "datastore refusal" in r.getMessage()]
+
+    with caplog.at_level(logging.INFO, logger="spoolwarden"):
+        assert ask("migrating", 200) == [f"{where}datastore refusal: migrating (detail 0)"]
+        assert ask("sealed_source", 1)[1:] == [f"{where}datastore refusal: sealed_source (detail 0)"]
+        now.value += refusal_log.WINDOW_S
+        assert ask("migrating", 5)[2:] == [
+            f"{where}datastore refusal: migrating (detail 0) (199 more left out since the last line)"]

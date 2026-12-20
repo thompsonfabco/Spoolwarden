@@ -6,6 +6,7 @@ from a fixed list), and the number of lines and the memory behind them are bound
 How to extend in 2 steps:
 1. Add a code that a 403 or 503 answers with to `REASONS` (or its fixed sentence to `_SENTENCES`).
 2. Call `log_refusal(request, response)` where the route answers; give `reason` when the answer is no JSON.
+A database mode refusal has its own line (`log_datastore_refusal`), bounded in the same way.
 """
 from __future__ import annotations
 
@@ -76,6 +77,7 @@ class RefusalLines:
 
 
 _LINES = RefusalLines()  # one count for the process, whichever Setup page object answers
+_DATASTORE_LINES = RefusalLines()  # the same for database mode refusals: (where, reason) in place of (route, reason)
 
 
 def _declared(routes, scope) -> list:
@@ -115,6 +117,19 @@ def _reason(response: Response) -> str:
     return "refused" if response.status_code == 403 else "unavailable"
 
 
+def log_datastore_refusal(where: str, refused: datastore_mode.DatastoreRefused) -> None:
+    """Write or count a database mode refusal. Requests without a sign-in cause it too, once each, for as long as the
+    mode lasts. `where`: fixed words for the part of the Hub that answers, in front of the line."""
+    taken = _DATASTORE_LINES.take((where, refused.reason))
+    if taken is not None:
+        log.warning("%sdatastore refusal: %s (%s)%s", where, refused.reason, refused.detail, _left_out(taken[1]))
+
+
+def _left_out(count: int) -> str:
+    """The end of a line that stands for `count` unwritten ones."""
+    return f" ({count} more left out since the last line)" if count else ""
+
+
 def log_refusal(request: Request, response: Response, reason: str = "") -> None:
     """Write or count a 403 or 503 answer of a Setup route. `reason`: of REASONS, for an answer that is no JSON."""
     if response.status_code not in (403, 503):
@@ -125,4 +140,4 @@ def log_refusal(request: Request, response: Response, reason: str = "") -> None:
         return
     (route, reason), left_out = taken
     log.warning("setup: refused %s %s: status=%d reason=%s%s", method, route, response.status_code, reason,
-                f" ({left_out} more left out since the last line)" if left_out else "")
+                _left_out(left_out))

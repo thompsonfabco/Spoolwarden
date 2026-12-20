@@ -12,7 +12,7 @@ from spoolwarden import api, config, csv_io, demo, inventory_backends, inventory
 from spoolwarden import native_inventory_service as native, pairing, work_admission
 from spoolwarden.inventory import admin
 from spoolwarden.inventory_backends import CompatibleClient
-from spoolwarden.inventory_client import SAID_CHARS, InventoryClient, InventoryError, refusal_text
+from spoolwarden.inventory_client import MAINTENANCE_CODE, SAID_CHARS, InventoryClient, InventoryError, refusal_text
 from test_ni6_console import app, client, env, inv, post, rec  # noqa: F401 - the Setup page with a fake inventory
 from test_spoolman import _stub
 from test_t02_endpoint_decisions import PHONE, _check, _listen, inventory  # noqa: F401 - the real built-in inventory
@@ -147,6 +147,7 @@ def test_only_a_refused_change_has_a_sentence(monkeypatch):
 
     assert [said("PATCH", s) for s in (400, 405, 409, 422, 503)] == ["Not now."] * 5
     assert [said("PATCH", s) for s in (401, 404, 500, 502)] == [""] * 4
+    assert said("PATCH", 503, code=MAINTENANCE_CODE) == "Not now."
     assert said("GET", 422) == said("GET", 503) == ""
     assert said("PATCH", 503, code="other_refusal") == said("PATCH", 422, message="  ") == ""
     detail = [{"loc": ["body"], "msg": "too low", "type": "value_error"}]

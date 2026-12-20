@@ -4,7 +4,6 @@ from __future__ import annotations
 import contextvars
 from datetime import datetime, timezone
 import html
-import logging
 import time
 
 import anyio
@@ -16,7 +15,6 @@ from ..enterprise import policy, rbac, sessions
 from .proxy import Refused, _load_admin_allowlist
 from .shell_html import HEADERS
 
-log = logging.getLogger(__name__)
 
 NEED_CODE = "this change needs the setup code (shown when the kit was installed; at the server: sudo spoolwarden setup-code)"
 DB_UNAVAILABLE_HEADERS = {"Cache-Control": "no-store", "Retry-After": "30"}
@@ -111,8 +109,9 @@ def _helper_refusal_json(fields: dict[str, str]) -> JSONResponse:
 def _store_error_json(exc: BaseException) -> JSONResponse | None:
     refused = datastore_mode.refusal_from(exc)     # a database mode refusal: 503 with its reason
     if refused is not None:
-        log.warning("setup page: datastore refusal: %s (%s)", refused.reason, refused.detail)
         from ..share_corrections import DeleteRefused
+        from .refusal_log import log_datastore_refusal
+        log_datastore_refusal("setup page: ", refused)
         fields = datastore_mode.refusal_fields(refused)
         partial = getattr(exc, "partial", None)  # an add that stopped part-way keeps the spools it already made
         extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}

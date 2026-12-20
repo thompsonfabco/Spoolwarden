@@ -528,7 +528,7 @@ def _fresh_refusal_lines():
     import sys
     mod = sys.modules.get("spoolwarden.setup_page.refusal_log")
     if mod is not None:
-        mod._LINES = mod.RefusalLines()
+        mod._LINES, mod._DATASTORE_LINES = mod.RefusalLines(), mod.RefusalLines()
 
 
 @pytest.fixture(autouse=True)

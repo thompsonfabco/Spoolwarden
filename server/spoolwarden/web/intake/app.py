@@ -224,7 +224,8 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
             return self._kit_refusal(exc)
         refused = datastore_mode.refusal_from(exc)    # a database mode refusal: 503 with its reason (NV13)
         if refused is not None:
-            log.warning("intake %s: datastore refusal: %s (%s)", request.url.path, refused.reason, refused.detail)
+            from ...setup_page.refusal_log import log_datastore_refusal
+            log_datastore_refusal("intake: ", refused)
             return self._datastore_refusal_json(refused, exc)
         if isinstance(exc, CapReached):
             return JSONResponse({"error": str(exc)}, 429)

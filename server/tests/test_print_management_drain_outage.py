@@ -12,7 +12,10 @@ from spoolwarden.plugins.print_management import admission_anchor as anchor
 SCRIPT = """
 import sys,json,os,io,contextlib
 from pathlib import Path
-sys.path.insert(0,sys.argv[1])
+sys.path.insert(0,sys.argv[1]+"/tests/datastore_harness")      # -I ignores PYTHONPATH: the database mode record of this test
+import spoolwarden_record_hook
+spoolwarden_record_hook.install()
+sys.path[0]=sys.argv[1]
 from spoolwarden import cli,config,modules
 from spoolwarden.cli import context
 from spoolwarden.enterprise import store
