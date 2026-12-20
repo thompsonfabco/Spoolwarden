@@ -73,7 +73,8 @@ _SMALL = re.compile(r"[a-z]{1,16}(?![\w-])")       # a plain word
 KEY_LINES = 200         # how many lines a private key may have
 _KEY_BEGIN = re.compile(r"-{4,5} ?BEGIN (?:[A-Z0-9]{1,12} ){0,4}PRIVATE KEY(?: BLOCK)? ?-{4,5}")      # a private key begins
 _KEY_END = re.compile(r"-{4,5} ?END (?:[A-Z0-9]{1,12} ){0,4}PRIVATE KEY(?: BLOCK)? ?-{4,5}")          # and ends
-_KEY_LINE = re.compile(r"[\s\"'|>#*]*(?:[A-Za-z0-9+/=]*|(?:Proc-Type|DEK-Info|Version|Comment|Hash): ?[^\n]*)(?:\\[nr])*[\s\"',\\]*")      # a line of it
+# a line of it. The look ahead lets the first blanks and quotes be taken in one way only, also when nothing stands behind them
+_KEY_LINE = re.compile(r"[\s\"'|>#*]*(?![\s\"'|>#*])(?:[A-Za-z0-9+/=]*|(?:Proc-Type|DEK-Info|Version|Comment|Hash): ?[^\n]*)(?:\\[nr])*[\s\"',\\]*")
 
 _STRICT_USER = re.compile(r"://[^\s/?#\"'<>,;|()]*@")       # user and password of a well-formed address
 _AT_WORD = re.compile(r"(?<!\S)[^\s@]*@\S*")                # a word that holds an `@`
@@ -181,6 +182,8 @@ def _without_private_keys(s: str) -> str:
             if end and not _KEY_BEGIN.search(line, 0, end.start()):
                 for i in leading or ():
                     out[i] = out[i][:_message(out[i])] + HIDDEN
+                if leading:         # they are hidden: the next end does not go over them again
+                    leading = []
                 line, left = line[:at] + HIDDEN + line[end.end():], 0
             elif _KEY_LINE.fullmatch(line, at):
                 if left and line[at:].strip():

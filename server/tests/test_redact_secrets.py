@@ -251,6 +251,45 @@ PIECES = ["a", "a-", "a.", "A1", "password", "password ", "password: none ", "pa
           "uid ", "fk" + "it://", "http://a:b", "http://1:1 ", "a://b:c d ", "http%3A//", "http%3A%2F%2Fa%3Ab", "%25", "//", "//a", "&#64;", "bearer ", "cookie:", "password for ", "x.local ", "a_", ",", "\r", "password:\r\n", STAMP]
 
 
+# more pieces for the pairs: runs that two parts of one pattern can share
+PAIRED = [*PIECES, '"', "'", "\t", "\\n", "=", "#", "password\n", "PRIVATE KEY", "Fix: run ", "\u00a0", ".lan"]
+
+
+def _cpu(text: str) -> float:
+    """The processor time of one cleaning, the best of three."""
+    times = []
+    for _ in range(3):
+        begun = time.process_time()
+        redact.text(text, [])
+        times.append(time.process_time() - begun)
+    return min(times)
+
+
+@pytest.mark.parametrize("first", PAIRED)
+def test_the_time_grows_with_the_size_only_for_pairs_of_pieces(first):
+    """A pattern can need two pieces to start again and again: one that opens it and a long run of another. A pair that takes
+    long is measured again with four times the size: that may take about four times as long, not sixteen times."""
+    def texts(size):
+        for second in PAIRED:
+            yield second, first + second * (size // len(second)) + "done."
+            yield second, (first + second) * (size // len(first + second))
+    slow = []
+    for number, (second, text) in enumerate(texts(6_000)):
+        begun = time.process_time()
+        redact.text(text, [])
+        if time.process_time() - begun > 0.03:
+            slow.append((number, second))
+    for number, second in slow:
+        small, large = (_cpu(list(texts(size))[number][1]) for size in (12_000, 48_000))
+        assert large < 0.1 or large < 9 * small, (first, second, small, large)
+
+
+@pytest.mark.parametrize("lines", ["password\n-----END PRIVATE KEY-----\n", "abc\n-----END PRIVATE KEY-----\nx y\n"])
+def test_many_ends_of_keys_take_no_longer_than_their_size(lines):
+    small, large = (_cpu(lines * (size // len(lines))) for size in (60_000, 240_000))
+    assert large < 9 * small, (small, large)
+
+
 @pytest.mark.parametrize("piece", PIECES)
 def test_the_time_grows_with_the_size_only(piece):
     """1 MB of each piece takes about a second at most on a busy computer. One pattern that starts again at every place takes hours."""
