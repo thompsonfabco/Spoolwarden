@@ -149,7 +149,8 @@ def configured_usage_registry() -> ContributionRegistry[UsageReader]:
 def _collect_entries(days: float, printer_filter: str | None, *,
                      readers: ContributionRegistry[UsageReader] | None = None,
                      source_ids: bool = False) -> list[tuple[str, str, dict]]:
-    """Return `[(group_id, display_name, entry), ...]` across all active and removed printers."""
+    """Return `[(group_id, display_name, entry), ...]` across all active and removed printers, for totals: without the
+    entries that are not `busage.counted`."""
     if readers is None:
         readers = configured_usage_registry()
     known = registry.load()
@@ -185,7 +186,7 @@ def _collect_entries(days: float, printer_filter: str | None, *,
         except busage.UsageNotFound:
             continue
         if isinstance(items, list):
-            for e in items:
+            for e in busage.counted(items):
                 out.append((serial if source_ids else gid, gname, e))
     return out
 

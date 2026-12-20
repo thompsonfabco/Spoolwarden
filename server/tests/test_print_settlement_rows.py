@@ -11,6 +11,7 @@ from contextlib import closing
 import pytest
 
 import test_print_settlement as stops
+from spoolwarden import analytics
 from spoolwarden.bridge import last_print, settlement, status, usage
 from spoolwarden.inventory_client import InventoryClient, InventoryError
 from spoolwarden.inventory_database import import_inventory
@@ -300,6 +301,41 @@ def test_a_print_with_an_id_that_is_reported_again_is_settled_once(printer, sm, 
     _end(r)
     assert sm.sent == ONCE and _found() == ["None", "None", "print_repeated"]
     assert usage.entries(SERIAL, 7, by="month")["months"][0]["prints"] == 1
+
+
+def _totals():
+    """(prints, grams) in the printer's months and in the analytics."""
+    month, = usage.entries(SERIAL, 7, by="month")["months"]
+    seen = analytics.view(1)["months"][-1]
+    assert (seen["prints"], seen["grams"]) == (month["prints"], month["grams"])
+    return month["prints"], month["grams"]
+
+
+def test_a_question_about_a_repeated_print_counts_nowhere_until_it_is_answered(printer, sm):
+    r = printer()
+    r.print_job(job=NO_ID)
+    for _ in range(3):
+        r = _connect(r, printer, "reconnect", NO_ID)
+        _end(r)
+    asked = [e for e in usage.entries(SERIAL, 7) if "attempt" in e]
+    assert len(asked) == 6 and _totals() == (1, 31.52)
+    usage.settle_entry(asked[0]["id"], False, 0, sm)        # one spool of a second print: that print is real
+    assert _totals() == (2, round(31.52 + asked[0]["grams"], 2))
+    for e in asked[1:]:
+        usage.settle_entry(e["id"], True, 0, sm)
+    assert _totals() == (2, round(31.52 + asked[0]["grams"], 2))
+
+
+def test_a_repeated_print_with_a_spool_in_one_slot_only_counts_nowhere_until_it_is_answered(printer, sm):
+    sm.change(B, location="Shelf")
+    r = printer()
+    r.print_job(job=NO_ID)
+    r = _connect(r, printer, "reconnect", NO_ID)
+    _end(r)
+    asked, = [e for e in usage.entries(SERIAL, 7) if "attempt" in e]
+    assert _totals() == (1, 31.52)
+    usage.settle_entry(asked["id"], True, 0, sm)
+    assert _totals() == (1, 31.52)
 
 
 @pytest.mark.parametrize("how", ["reconnect", "restart"])

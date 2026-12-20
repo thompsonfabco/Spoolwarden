@@ -1137,20 +1137,32 @@ def _entry_month(e: dict) -> str | None:
     return None
 
 
+def counted(items: list[dict]) -> list[dict]:
+    """`items` without what may be a print's second report: the entries that say so, and those that wait for the owner's
+    word on it. The print's other entries count when one spool was charged for it, for then it was a print of its own."""
+    def doubt(e):
+        return settlement.REPEATED in (e.get('error'), e.get('why'))
+    unsure = {e.get('print_id') for e in items if doubt(e)} - {None}
+    real = {e.get('print_id') for e in items if e.get('spool_id') is not None
+            and not (e.get('error') or e.get('observe') or e.get('undone'))}
+    return [e for e in items if not doubt(e) and (e.get('print_id') not in unsure or e['print_id'] in real)]
+
+
 def by_print(items: list[dict]) -> list[tuple[str, list[dict]]]:
     """The prints of `items` as (month, entries): entries with one `print_id` are one print, an entry without one is a
-    print of its own. Undone entries are left out, and so is one that says its print has its entries already; a print
-    belongs to the month of its earliest entry that is left."""
+    print of its own. Undone entries are left out, and those that are not `counted`; a print belongs to the month of its
+    earliest entry that is left."""
     prints: dict = {}
-    for n, e in enumerate(items):
-        if not e.get('undone') and e.get('error') != settlement.REPEATED and _entry_month(e):
+    for n, e in enumerate(counted(items)):
+        if not e.get('undone') and _entry_month(e):
             prints.setdefault(e.get('print_id') or n, []).append(e)
     return [(min(_entry_month(e) for e in rows), rows) for rows in prints.values()]
 
 
 def by_month(items: list[dict]) -> list[dict]:
     """Aggregate usage entries (with `evidence`, which holds the print id) into monthly summaries, newest month first.
-    Undone entries are excluded; grams count in each entry's own month, a print once (`by_print`)."""
+    Undone entries are excluded, and those that are not `counted`; grams count in each entry's own month, a print once
+    (`by_print`)."""
     buckets: dict[str, dict] = {}
     mats: dict[str, dict[str, float]] = {}
 
@@ -1162,7 +1174,7 @@ def by_month(items: list[dict]) -> list[dict]:
         b['prints'] += 1
         if any(e.get('outcome') in ('failed', 'cancelled', 'unknown') for e in rows):
             b['unfinished_prints'] += 1
-    for e in items:
+    for e in counted(items):
         if e.get('undone'):
             continue
         m = _entry_month(e)
