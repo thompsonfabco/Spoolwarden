@@ -120,6 +120,8 @@ def _finish_recorder(monkeypatch):
     monkeypatch.setattr(migration, "_systemctl", lambda *args: seen.append(args))
     monkeypatch.setattr(migration, "_set_aside", lambda target: seen.append("aside"))
     monkeypatch.setattr(migration, "_store_files", lambda target: [target])
+    monkeypatch.setattr(takeover, "require_port_owner", lambda *, serving=False: None)
+    monkeypatch.setattr(takeover, "port_taken", lambda: "")
     return seen
 
 
@@ -361,17 +363,20 @@ def test_for_printers_reads_the_lan_from_web_lan_not_the_spoolman_allowlist(monk
     assert takeover.for_printers({}, {"a": _klipper("a", "a.test")})[0].clients == ("192.168.50.18",)   # the default lan
 
 
+FOREIGN = takeover.PortLook("other", "foreign", "nginx, process 12")     # a look that finds a program outside the unit
+
+
 @pytest.fixture
 def listener(monkeypatch):
-    """enable/disable with nothing real behind them: the applied actions, the saved settings and the port holder."""
+    """enable/disable with nothing real behind them: the applied actions, the saved settings and the look at the port."""
     from spoolwarden import config
     from spoolwarden.bridge import registry
-    seen = types.SimpleNamespace(actions=[], saved=[], raw={"modules": {}}, holder="free", printers={})
+    seen = types.SimpleNamespace(actions=[], saved=[], raw={"modules": {}}, look=takeover.PortLook("listener"), printers={})
     monkeypatch.setattr(apply, "execute", lambda actions: seen.actions.extend(actions))
     monkeypatch.setattr(config, "load_raw", lambda: dict(seen.raw))
     monkeypatch.setattr(config, "save", lambda cfg: (seen.saved.append(cfg), seen.raw.clear(), seen.raw.update(cfg)))
     monkeypatch.setattr(registry, "load", lambda: seen.printers)
-    monkeypatch.setattr(takeover, "_port_holder", lambda: seen.holder)
+    monkeypatch.setattr(takeover, "_look", lambda: seen.look)
     monkeypatch.setattr(takeover, "_hub_url", lambda ip: f"http://192.168.50.2:{takeover.PORT}")
     monkeypatch.setattr(takeover, "POLICY", Path("/nonexistent/policy.json"))
     return seen
@@ -379,8 +384,8 @@ def listener(monkeypatch):
 
 def test_enable_refuses_while_another_process_holds_the_port(listener, monkeypatch):
     _resolver(monkeypatch, {"a.test": ["192.168.50.18"]})
-    listener.printers, listener.holder = {"a": _klipper("a", "a.test")}, "other"
-    with pytest.raises(takeover.TakeoverError, match="Another program"):
+    listener.printers, listener.look = {"a": _klipper("a", "a.test")}, FOREIGN
+    with pytest.raises(takeover.TakeoverError, match=r"Another program is using port 7912 \(nginx, process 12\)"):
         takeover.enable(LAN_CFG, ["a"], write_printer_config=False)
     assert listener.actions == [] and listener.saved == []
 
@@ -604,16 +609,6 @@ def test_state_is_on_for_listed_api_clients_without_a_printer(tmp_path, monkeypa
     assert got.on is True and got.armed is True and got.api_clients == 2 and got.clients == () and got.bind == "192.0.2.1"
     monkeypatch.setattr(takeover, "_api_clients", lambda: SimpleNamespace(clients=(), bind=None))
     assert takeover.state({}).on is False and takeover.state({}).api_clients == 0      # neither list has entries: off
-
-
-@pytest.mark.parametrize("listening, main, answers, holder", [
-    ((False, None), 0, False, "free"), ((True, 42), 42, False, "listener"), ((True, 43), 42, True, "other"),
-    ((True, None), 42, True, "listener"), ((True, None), 42, False, "other")])
-def test_port_holder_compares_the_process_on_the_port_with_the_listener_unit(monkeypatch, listening, main, answers, holder):
-    monkeypatch.setattr(takeover, "_listening", lambda: listening)
-    monkeypatch.setattr(takeover, "_main_pid", lambda: main)
-    monkeypatch.setattr(takeover, "_answers_as_listener", lambda: answers)
-    assert takeover._port_holder() == holder
 
 
 def test_printers_off_hub_lists_elsewhere_none_and_unreachable_and_never_raises(monkeypatch):

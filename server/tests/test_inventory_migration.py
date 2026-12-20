@@ -575,9 +575,11 @@ def test_a_managed_source_is_off_before_the_listener_starts_on_its_port(cut, nat
     assert ("start", mig.takeover.UNIT) not in events                      # the cutover never starts the listener
     monkeypatch.setattr(mig, "_wait_native", lambda: events.append("native answered"))
     monkeypatch.setattr(mig, "_wait_takeover", lambda: events.append("listener answered"))
+    monkeypatch.setattr(mig.takeover, "require_port_owner", lambda *, serving=False: events.append(("port checked", serving)))
     mig.finish(raw, ["hub.service"], policy, lambda s: None, reenable_source=True)
     listener_on = events.index(("start", mig.takeover.UNIT))
-    assert source_off < events.index("native answered") < listener_on < events.index("listener answered")
+    assert source_off < events.index("native answered") < events.index(("port checked", False)) < listener_on
+    assert listener_on < events.index("listener answered") < events.index(("port checked", True)) < events.index(("enable", mig.takeover.UNIT))
     assert not [e for e in events[source_off + 1:] if isinstance(e, tuple) and mig.SOURCE_UNIT in e]
 
 
@@ -622,6 +624,8 @@ def test_a_failed_health_check_reverts_but_a_failed_activation_after_it_does_not
     state["cfg"] = {**raw, "inventory_backend": "native"}
     monkeypatch.setattr(mig, "_wait_native", lambda: None)
     monkeypatch.setattr(mig, "_wait_takeover", lambda: None)
+    monkeypatch.setattr(mig.takeover, "require_port_owner", lambda *, serving=False: None)
+    monkeypatch.setattr(mig.takeover, "port_taken", lambda: "")
     monkeypatch.setattr(mig.takeover, "UNIT", "listener.service")
     with pytest.raises(mig.MigrationError, match="modules apply"):
         mig.finish(raw, ["hub.service"], Policy(), lambda s: None)

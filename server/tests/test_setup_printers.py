@@ -863,7 +863,7 @@ def _listener_on(monkeypatch, addresses):
 
     applied = []        # what the root side applied
     monkeypatch.setattr(apply, "execute", lambda actions: applied.extend(actions))
-    monkeypatch.setattr(takeover, "_port_holder", lambda: "free")
+    monkeypatch.setattr(takeover, "_look", lambda: takeover.PortLook("listener"))
     monkeypatch.setattr(takeover, "_hub_url", lambda ip: f"http://192.168.50.2:{takeover.PORT}")
     monkeypatch.setattr(takeover, "_api_clients", lambda: types.SimpleNamespace(clients=(), bind=None, allow_entries=lambda: ()))
     monkeypatch.setattr(takeover, "_addresses", lambda p: {ipaddress.IPv4Address(addresses[p.host])} if p.host in addresses else set())

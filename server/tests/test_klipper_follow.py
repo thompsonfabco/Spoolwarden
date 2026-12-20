@@ -36,7 +36,7 @@ def hub(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "save", lambda cfg: (seen.saved.append(cfg), seen.raw.clear(), seen.raw.update(cfg)))
     monkeypatch.setattr(registry, "load", lambda: seen.printers)
     monkeypatch.setattr(registry, "peek", lambda: seen.printers)
-    monkeypatch.setattr(takeover, "_port_holder", lambda: "free")
+    monkeypatch.setattr(takeover, "_look", lambda: takeover.PortLook("listener"))
     monkeypatch.setattr(takeover, "_hub_url", lambda ip: f"http://192.168.50.2:{takeover.PORT}")
     monkeypatch.setattr(takeover, "_api_clients", lambda: types.SimpleNamespace(clients=(), bind=None, allow_entries=lambda: ()))
     monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
