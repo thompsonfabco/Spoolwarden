@@ -143,7 +143,7 @@ class ExternalRuns:
                             raise
                         log.warning("print management usage reader unavailable")
                 before = _before(sample, changed_at, self.known[pid][1])
-                moved = _moved(sample, changed_at, self.known[pid][1])
+                moved = lambda: _moved(sample, changed_at, self.known[pid][1])  # noqa: E731 - read only where a branch needs it, as `sampled_at` was before
                 if before and sample.connectivity in ("online", "stale") and hasattr(self.fleet, "ask"):
                     self.fleet.ask(pid)
                 if not before:
@@ -152,7 +152,7 @@ class ExternalRuns:
                                                **({"station":stations[pid]} if pid in stations else {}))
                 evidence = getattr(sample, "managed_evidence", None)
                 if (evidence is not None and not before and sample.connectivity=="online" and sample.reported_at is not None
-                        and (moved or sample.reported_at>=changed_at)
+                        and (moved() or sample.reported_at>=changed_at)
                         and service.capability_enabled("manual_execution", cfg, during_drain=True)):
                     with writer.task("production_run_observe") as tx:
                         production_jobs.observe_attempt(tx,observation_id=evidence.observation_id,attempt_id=evidence.attempt_id,
@@ -160,7 +160,7 @@ class ExternalRuns:
                             artifact_digest=evidence.artifact_digest,plate_id=evidence.plate_id,operation_id=evidence.operation_id,
                             occurred_at=datetime.fromtimestamp(sample.reported_at,timezone.utc),proof=evidence.proof,
                             epoch=epoch,enrollment=enrollment)
-                if gateway is not None and not before and (moved or sample.sampled_at >= changed_at and (
+                if gateway is not None and not before and (moved() or sample.sampled_at >= changed_at and (
                         sample.reported_at is None or sample.reported_at >= changed_at)):
                     gateway.publish(pid, str(epoch), self.session, enrollment, sample)
                 if following:
