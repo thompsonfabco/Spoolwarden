@@ -130,6 +130,8 @@ PG_MAJORS=""
 LEFT_PG=""                                              # Spoolwarden's clusters a purge could not remove, as MAJOR/NAME
 LEFT_PKGS=""                                            # recorded PostgreSQL packages that apt-get could not remove
 UNSEEN=""                                               # what a purge did not see go, as sentences; without one it may say "all data"
+HAD_SETTINGS=""                                         # the Hub's settings folder is there: no earlier purge took it
+[ ! -d "${DB_XML%/enterprise/*}" ] || HAD_SETTINGS=1
 for d in "${PG_ETC:-/etc/postgresql}"/*/spoolwarden; do
     [ -d "$d" ] || continue
     ver=$(basename "$(dirname "$d")")
@@ -716,6 +718,9 @@ if [ "$PURGE" -eq 1 ]; then
             userdel "$u" || true
         fi
     done
+    if [ -z "$HAD_SETTINGS$GONE_PG$LEFT_PG" ]; then      # an earlier purge removed the record of a database it did not find
+        UNSEEN="$UNSEEN No settings or database of it were found here: data that an earlier purge did not find may still be there."
+    fi
     ALL_DATA=", including all data"                     # only where this purge or an earlier one saw the data go
     [ -z "$UNSEEN" ] || ALL_DATA=""
     if [ -n "$LEFT_PG" ]; then

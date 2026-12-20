@@ -139,6 +139,9 @@ class Machine:
 DONE = "Spoolwarden removed, including all data.\n"             # the last line of a purge that saw the data go
 # the last line of a purge that finds the settings gone and no note that the data was deleted
 NOT_FOUND = "Spoolwarden removed. The database was not found: it may still be in another folder or on another disk.\n"
+# the last line of a purge that finds nothing at all, as after an earlier one
+NOTHING_HERE = ("Spoolwarden removed. No settings or database of it were found here: data that an earlier purge did not find may "
+                "still be there.\n")
 
 
 def someone_elses(data: Path) -> None:
@@ -553,6 +556,29 @@ def test_an_unusable_record_without_settings_is_not_the_end_while_data_is_there(
     (folder / "postgresql.conf").unlink()
     assert f"Check its data first, in {machine.var / '16/spoolwarden'}." in machine.run(status=1)
     assert (machine.var / "16/spoolwarden/PG_VERSION").is_file() and (folder / MARKER).is_file()
+
+
+@pytest.mark.parametrize("record", ["sound", "empty"])
+def test_the_purge_after_one_that_did_not_find_the_database_does_not_say_all_data(machine, record):
+    """The first one removes the record, so the second one cannot know of the data folder."""
+    data = machine.tmp / "disk/data"
+    folder = machine.add("16/spoolwarden", data=data)
+    if record == "empty":
+        (folder / MARKER).write_text("")
+    for name in ("postgresql.conf", "pg_hba.conf", "pg_ident.conf", "start.conf", "environment", "pg_ctl.conf"):
+        (folder / name).unlink()                                # what pg_dropcluster does, run by hand
+    (machine.tmp / "etc/hub").mkdir()
+    assert machine.run().endswith(NOT_FOUND) and tree(machine.etc) == {}
+    (machine.tmp / "etc/hub").rmdir()                           # an earlier line of the script does that
+    for _ in range(2):
+        assert machine.run() == NOTHING_HERE
+    assert (data / "PG_VERSION").is_file()
+
+
+def test_a_purge_without_a_local_database_says_all_data(machine):
+    machine.etc.mkdir(parents=True)
+    (machine.tmp / "etc/hub").mkdir()
+    assert machine.run() == DONE
 
 
 def test_without_purge_nothing_changes(machine):
