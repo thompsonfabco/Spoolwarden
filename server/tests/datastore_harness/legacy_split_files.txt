@@ -125,6 +125,7 @@ test_enterprise_pg_setup_control_proof.py
 test_enterprise_pg_siem.py
 test_enterprise_policy_eval.py
 test_enterprise_policy_rbac.py
+test_enterprise_policy_repair_pg.py
 test_enterprise_providers.py
 test_enterprise_r12_fix_gaps.py
 test_enterprise_r12_helper_floor.py
