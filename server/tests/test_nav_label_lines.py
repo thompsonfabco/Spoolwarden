@@ -72,7 +72,7 @@ const measure = () => {
     }
     for (const m of text.matchAll(/[^\s-]+-?/g)) {
       const inside = breaks.filter((b) => b.at > m.index && b.at < m.index + m[0].length);
-      const box = chars[m.index].node.parentElement.closest(".nav__word");
+      const box = chars[m.index].node.parentElement.closest(".nav__part, .nav__word");
       const parts = box ? [...box.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data) : [m[0]];
       const part = Math.max(...parts.map((text, i) => natural(text + (i < parts.length - 1 ? "-" : ""))));
       words.push({ word: m[0], width: round(natural(m[0])), part: round(part), breaks: inside.length, bare: inside.filter((b) => !b.hyphen).length });
@@ -136,21 +136,25 @@ def problems(row):
     return out
 
 
-def check_labels(app, url, lang, tmp_path):
+def drive(url, script, arg, tmp_path):
+    """Run driver steps on the page at `url` and return what they logged."""
     node = _node()
     if not node:
         _missing("Node 22 required")
     driver, steps = tmp_path / "labels.mjs", tmp_path / "steps.mjs"
     source = DRIVER.read_text(encoding="utf-8").replace('from "./', 'from "' + DRIVER.parent.as_uri() + "/")
     driver.write_text(source.replace("const api = {", "const api = { send,"), encoding="utf-8")
-    steps.write_text(STEPS, encoding="utf-8")
-    arg = json.dumps({"lang": lang, "looks": LOOKS, "widths": WIDTHS, "sizes": SIZES})
-    run = subprocess.run([node, str(driver), "--url", url, "--steps", str(steps), "--width", "1280", "--arg", arg],
+    steps.write_text(script, encoding="utf-8")
+    run = subprocess.run([node, str(driver), "--url", url, "--steps", str(steps), "--width", "1280", "--arg", json.dumps(arg)],
                          capture_output=True, encoding="utf-8", timeout=300)
     if run.returncode == 3:
         _missing("Chrome, Chromium or Edge required")
     assert run.returncode == 0, run.stdout[-1500:] + run.stderr[-600:]
-    views = json.loads(run.stdout)["log"]
+    return json.loads(run.stdout)["log"]
+
+
+def check_labels(app, url, lang, tmp_path):
+    views = drive(url, STEPS, {"lang": lang, "looks": LOOKS, "widths": WIDTHS, "sizes": SIZES}, tmp_path)
     texts = json.loads((DRIVER.parents[1] / "strings" / f"{lang}.json").read_text(encoding="utf-8"))
     assert len(views) == len(LOOKS) * len(WIDTHS) * len(SIZES)
     wrong = []
@@ -175,3 +179,44 @@ def test_hub_labels(hub, lang, tmp_path):  # noqa: F811
 @pytest.mark.parametrize("lang", LANGUAGES)
 def test_web_labels(web, lang, tmp_path):
     check_labels("Web", web, lang, tmp_path)
+
+
+# Browser driver steps: in German, the accessible name of the hyphenated label and Find in page for it, in every look and width
+NAME_STEPS = r"""
+export default async function run(page) {
+  const { looks, widths, word, id } = JSON.parse(page.arg), sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const ready = "window.__old !== true && document.querySelectorAll('.shell > .nav .nav__item').length > 3";
+  await page.waitFor(ready, "the navigation");
+  await page.eval(`window.__old = true; document.cookie = "spoolwarden_lang=de; path=/"; setTimeout(() => location.reload(), 0); true`);
+  await sleep(300);
+  await page.waitFor(ready, "the navigation in German");
+  await page.settled();
+  for (const look of looks) for (const width of widths) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.eval(`SW.setLook("${look}"); new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok(true))))`);
+    const { root } = await page.send("DOM.getDocument");
+    const { nodeId } = await page.send("DOM.querySelector", { nodeId: root.nodeId, selector: `.shell > .nav .nav__group .nav__item[href="${id}"]` });
+    const { nodes } = await page.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false });
+    const found = await page.eval(`(() => {
+      getSelection().removeAllRanges();
+      for (let i = 0; i < 20 && window.find(${JSON.stringify(word)}, true); i++) {
+        const at = getSelection().anchorNode;
+        if ((at.nodeType === 1 ? at : at.parentElement).closest(".shell > .nav")) return true;
+      }
+      return false;
+    })()`);
+    page.log({ look, width, name: nodes[0].name.value, found });
+  }
+}
+"""
+
+
+@pytest.mark.browser_audit
+def test_a_hyphenated_label_is_read_and_found_as_one_word(hub, tmp_path):  # noqa: F811
+    word = json.loads((DRIVER.parents[1] / "strings" / "de.json").read_text(encoding="utf-8"))["nav_slicer_presets"]
+    assert "-" in word and " " not in word, word
+    views = drive(hub, NAME_STEPS, {"looks": LOOKS, "widths": WIDTHS, "word": word, "id": "#presets"}, tmp_path)
+    print("NAMES", json.dumps(views, ensure_ascii=False), flush=True)
+    assert len(views) == len(LOOKS) * len(WIDTHS)
+    wrong = [view for view in views if view["name"].split(" , ")[0] != word or not view["found"]]
+    assert not wrong, wrong

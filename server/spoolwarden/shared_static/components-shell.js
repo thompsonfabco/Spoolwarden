@@ -58,18 +58,43 @@ function wireShellMore(nav, more, hidden) {
 
 // A label breaks between words first. Inside a word it breaks only at the points the catalogue gives, with a hyphen,
 // and only where the word alone is wider than its place: each word is its own inline box (components.css).
+// The parts of a hyphenated word are plain inline text in one box, so its name and Find in page read it as one word.
 function markWordBreaks(nav) {
   const points = new Map(t("nav_hyphenation").split(" ").map((word) => [word.replaceAll("-", ""), word.split("-")]));
-  const wrap = (word) => {
-    const parts = points.get(word.replace("-", "")) || [word], box = E("span", "nav__word");
+  const fill = (box, word) => {
+    const parts = points.get(word.replace("-", "")) || [word];
     parts.forEach((part, i) => box.append(...(i ? [E("span", "nav__break")] : []), part));
     if (parts[0] !== word && word.endsWith("-")) box.append("-");
     return box;
   };
+  const wrap = (word) => {
+    const parts = word.match(/[^-]+-?|-/g), box = E("span", "nav__word");
+    if (parts.length === 1) return fill(box, word);
+    for (const part of parts) {
+      const turn = E("span");      // holds the new line before a part that breaks inside
+      turn.style.setProperty("--b", '"\\a"');
+      turn.style.whiteSpace = "pre";
+      box.append(turn, fill(E("span", "nav__part"), part));
+    }
+    return box;
+  };
   for (const label of $$(".nav__group .nav__label", nav)) {
     for (const node of [...($(".nav__label-full", label) || label).childNodes].filter((n) => n.nodeType === 3)) {
-      node.replaceWith(...(node.data.match(/\s+|[^\s-]+-?|-/g) || []).map((piece) => (piece.trim() ? wrap(piece) : piece)));
+      node.replaceWith(...(node.data.match(/\s+|\S+/g) || []).map((piece) => (piece.trim() ? wrap(piece) : piece)));
     }
+  }
+}
+
+// A part of a hyphenated word that fits its place stays whole. A wider one starts on its own line and breaks inside.
+function fitParts(nav) {
+  for (const part of $$(".nav__part", nav)) {
+    const turn = part.previousElementSibling, item = part.closest(".nav__item");
+    const set = (space, cls) => { part.style.whiteSpace = space; turn.className = cls; };
+    set("nowrap", "");
+    const place = part.parentElement.getBoundingClientRect();
+    const right = Math.min(place.right, item.getBoundingClientRect().right - parseFloat(getComputedStyle(item).paddingRight));
+    if (phone() || !place.width) set("", "");
+    else if (part.getBoundingClientRect().width > right - place.left + 0.5) set("", turn.previousElementSibling ? "nav__break" : "");
   }
 }
 
@@ -107,7 +132,7 @@ function keepNavFocusVisible(nav, topbar) {
   };
   // A preceding group can grow without resizing the fixed-height rail.
   if (typeof ResizeObserver !== "undefined") {
-    const observer = new ResizeObserver(() => { takeBarFromSide(); reveal(); });
+    const observer = new ResizeObserver(() => { takeBarFromSide(); fitParts(nav); reveal(); });
     observer.observe(nav);
     for (const group of groups) observer.observe(group);
   }
