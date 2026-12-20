@@ -540,6 +540,29 @@ def test_the_words_about_an_unusable_record_lead_to_the_end(machine, record):
     assert tree(machine.etc) == {} if record == "empty" else os.path.lexists(at) and outside.exists()
 
 
+@pytest.mark.parametrize("record", ["empty", "link"])
+@pytest.mark.parametrize("ours", ["same", "contains", "inside"])
+def test_an_unusable_record_never_calls_another_clusters_folder_its_own(machine, ours, record):
+    """The named command and the advice to empty the folder would both delete the other cluster's data."""
+    foreign = machine.tmp / "disk/foreign"
+    machine.add("17/main", data=foreign)
+    folder = machine.add("16/spoolwarden")
+    named = {"same": foreign, "contains": foreign.parent, "inside": foreign / "ours"}[ours]
+    named.mkdir(exist_ok=True)
+    (folder / "postgresql.conf").write_text(f"data_directory = '{named}'\n")
+    if record == "empty":
+        (folder / MARKER).write_text("")
+    else:
+        (folder / MARKER).rename(machine.tmp / "target")
+        (folder / MARKER).symlink_to(machine.tmp / "target")
+    before = tree(machine.tmp / "disk")
+    out = machine.run(status=1)
+    assert f"its data folder {named} is, contains or lies inside {foreign}, the data folder of PostgreSQL cluster 17/main." in out
+    assert "Warning: do not empty that folder" in out and f"Its record {folder / MARKER} is empty, is a link or" in out
+    assert "pg_dropcluster" not in out and "gone or empty" not in out
+    assert tree(machine.tmp / "disk") == before and not (machine.tmp / "calls").exists()
+
+
 @pytest.mark.parametrize("at", ["mount", "no commands"])
 def test_the_words_about_an_unusable_record_fit_the_machine(machine, at):
     folder, data = machine.add("16/spoolwarden"), machine.var / "16/spoolwarden"

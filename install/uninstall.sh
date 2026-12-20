@@ -498,7 +498,15 @@ if [ "$PURGE" -eq 1 ]; then
                 return 0
             fi
             data=$(pg_conftool -s "$1" spoolwarden show data_directory 2>/dev/null) || data=""
-            if [ -n "$data" ]; then pg_fit_by_hand; fi
+            case "$data" in
+                /*) data=$(realpath -ms -- "$data")
+                    shared=$(pg_shared_data "$1" "$data")
+                    if [ -n "$shared" ]; then           # no word here may lead to the other cluster's data being deleted
+                        pg_left "$1" "$shared Warning: do not empty that folder, and do not drop this cluster by hand before that is settled: it may hold another cluster's data. Its record $conf/$PG_MARKER is empty, is a link or is reached through one, too: put the real folder and file back in their place, then purge again."
+                        return 1
+                    fi
+                    pg_fit_by_hand ;;
+            esac
             by_hand=${by_hand/"$drop"/"$drop. Then purge again"}
             by_hand=${by_hand/When its data is deleted/When that folder is gone or empty}
             pg_left "$1" "its record $conf/$PG_MARKER is empty, is a link or is reached through one, and no data was deleted. Put the real folder and file back in their place, then purge again. If that cannot be done, check its data folder${data:+ $data} by hand. $by_hand"
