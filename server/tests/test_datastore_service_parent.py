@@ -35,6 +35,7 @@ def test_first_enable_and_upgrade_prepare_parent_before_database(parent, monkeyp
         from spoolwarden.enterprise.store import remote as remote_store
         monkeypatch.setattr(remote_store, "render_remote_dropins", lambda cfg: {})
         monkeypatch.setattr(remote_store, "render_check_remote_dropin", lambda cfg: {}, raising=False)
+        monkeypatch.setattr(remote_store, "render_inventory_dropins", lambda cfg, units, source_exists: {})
     else:
         monkeypatch.setattr(cluster, "provision_local_cluster", lambda **kw: (SimpleNamespace(major=16), False))
 

@@ -58,6 +58,7 @@ def test_enable_checks_helper_after_recompute_before_publishing_dropins(tmp_path
         monkeypatch.setattr(cluster, "read_database_config", lambda: settings)
         monkeypatch.setattr(remote, "render_remote_dropins", lambda cfg: {})
         monkeypatch.setattr(remote, "render_check_remote_dropin", lambda cfg: {})
+        monkeypatch.setattr(remote, "render_inventory_dropins", lambda cfg, units, source_exists: {})
     else:
         monkeypatch.setattr(cluster, "read_database_config", lambda: None)
         monkeypatch.setattr(cluster, "provision_local_cluster", provision)

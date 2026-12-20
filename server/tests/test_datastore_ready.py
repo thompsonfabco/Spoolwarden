@@ -2,7 +2,6 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from pathlib import Path
 from threading import Barrier
 from unittest.mock import Mock
 from uuid import uuid4
@@ -36,7 +35,6 @@ def bound_database(tmp_path, monkeypatch, pg_cluster, pg_template_db):
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(etc))
     monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
     monkeypatch.setattr(dm, "record_path", lambda: tmp_path / "authority" / dm.RECORD_NAME)
-    ddl = Path(__file__).resolve().parents[2] / "docs/architecture/datastore_singleton.sql"
     store.reset_for_tests()
     dm.forget_cache()
     sw_pg._clone_database(pg_cluster, pg_template_db, name, psycopg, psycopg.sql)
@@ -45,7 +43,6 @@ def bound_database(tmp_path, monkeypatch, pg_cluster, pg_template_db):
         cutover = uuid4().hex
         with psycopg.connect(pg_cluster.conninfo(name)) as admin:
             system = admin.execute("SELECT system_identifier::text FROM pg_control_system()").fetchone()[0]
-            admin.execute(ddl.read_text(encoding="utf-8"))
             admin.execute("SET ROLE sw_owner")
             admin.execute("INSERT INTO sw_meta.datastore_singleton(cutover_id, generation, epoch) "
                           "VALUES (%s, 2, 1)", (cutover,))

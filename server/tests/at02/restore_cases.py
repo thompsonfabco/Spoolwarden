@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from .pg_fixture import bind, checked_xml, isolated_pg_paths, load_rig, pin_etc, second_cluster  # noqa: F401
+from .pg_fixture import bind, checked_xml, isolated_pg_paths, pin_etc, second_cluster  # noqa: F401
 from test_backup import Runner
 from test_enterprise_c2r_restore_zip import PASSWORD, _plain, kit  # noqa: F401 - real encrypted Hub backup fixture
 
@@ -27,9 +27,7 @@ def _archive_paths(isolated_pg_paths, pg_store, tmp_path, monkeypatch):
 
 
 def _cut_over(pg_role_conn):
-    rig = load_rig()
     with pg_role_conn("postgres") as conn:
-        conn.execute(rig.SINGLETON_DDL_PATH.read_text(encoding="utf-8"))
         conn.execute("INSERT INTO sw_meta.datastore_singleton(cutover_id, generation, epoch) "
                      "VALUES ('installed-after-backup', 1, 1)")
         database, system = conn.execute(

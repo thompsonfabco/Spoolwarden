@@ -58,6 +58,8 @@ LOGIN_ROLES: tuple[str, ...] = (
     "sw_helper_r",
     "sw_helper_w",
     "sw_backup",
+    "sw_inventory_r",
+    "sw_inventory_w",
 )
 RUNTIME_CONNECT_ROLES: tuple[str, ...] = (
     "sw_service_r",
@@ -66,6 +68,8 @@ RUNTIME_CONNECT_ROLES: tuple[str, ...] = (
     "sw_helper_r",
     "sw_helper_w",
     "sw_backup",
+    "sw_inventory_r",
+    "sw_inventory_w",
 )
 NOLOGIN_ROLES: tuple[str, ...] = (
     "sw_views",
@@ -845,7 +849,7 @@ def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
 
 @pytest.fixture(scope="session")
 def pg_template_db(pg_cluster: PgCluster) -> str:
-    """Bootstrap the 11 roles and build ``sw_template`` via ``render.build_template_db(conn)``."""
+    """Bootstrap the 13 roles and build ``sw_template`` via ``render.build_template_db(conn)``."""
     psycopg, sql = _import_psycopg()
     store_dir = _store_package_dir()
     bootstrap_sql = store_dir / "bootstrap.sql"
@@ -1048,7 +1052,7 @@ def pg_store(pg_db: str) -> Iterator[dict[str, Any]]:
 
 @pytest.fixture(scope="function")
 def pg_role_conn(pg_cluster: PgCluster, pg_db: str) -> Iterator[Callable[..., Any]]:
-    """Factory opening connections to ``pg_db`` (or ``dbname``) as any of the 11 roles, by role name
+    """Factory opening connections to ``pg_db`` (or ``dbname``) as any of the 13 roles, by role name
     (``sw_helper_w``) or by its database.xml key (``helper_w``)."""
     psycopg, sql = _import_psycopg()
     opened: list[Any] = []

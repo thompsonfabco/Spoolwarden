@@ -127,6 +127,23 @@ def stopped_pg(tmp_path, monkeypatch):
         yield case
 
 
+def _product_cluster(rig, bins, home):
+    """A running cluster whose `spoolwarden` database has the whole product schema and no identity row."""
+    import psycopg
+    from spoolwarden.enterprise.store import migrate, remote
+
+    # `home` is one level below the stage: the rig looks for the stage's marker two levels above a socket folder
+    # whose path is too long
+    data, sock = home / "pgdata", home / "sock"
+    rig._init_cluster(bins["initdb"], data)
+    port = rig._start_cluster(bins["pg_ctl"], data, sock)
+    rig._psql_file(bins["psql"], port, "postgres", rig._bootstrap_sql_path().read_text(encoding="utf-8"))
+    rig._psql_query(bins["psql"], port, "spoolwarden", "\n".join(remote.render_catalog_acl(remote.DEFAULT_ROLES)))
+    with psycopg.connect(host="127.0.0.1", port=port, dbname="spoolwarden", user="sw_owner") as conn:
+        migrate.run_migrations(conn, pre_dump=False)
+    return data, sock, port
+
+
 @contextmanager
 def second_cluster(root, *, remote, source=None):
     """A second installation, either freshly provisioned or bound behind a pinned TLS connection."""
@@ -145,8 +162,10 @@ def second_cluster(root, *, remote, source=None):
             rig._psql_query(bins["psql"], port, "spoolwarden",
                             "CREATE ROLE at02_delegate LOGIN INHERIT; GRANT sw_service_w TO at02_delegate; "
                             "GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO at02_delegate;")
-        else:
+        elif remote:
             data, port, _, _, _ = rig._setup_primary(bins, stage)
+        else:
+            data, _, port = _product_cluster(rig, bins, stage / "unbound")
         if remote:
             rig._stop_cluster(bins["pg_ctl"], data, mode="fast")
             hostname = "pg.remote.test"
@@ -179,7 +198,6 @@ def second_cluster(root, *, remote, source=None):
             if not source:
                 assert "cutover row" in pg_restore.destination_refusal()
         else:
-            rig._psql_query(bins["psql"], port, "spoolwarden", "DELETE FROM sw_meta.datastore_singleton")
             xml = point_at(root, port)
             assert dm.probe_database(xml)[0] == dm.DB_NO_ROW
             assert not pg_restore.destination_refusal()
@@ -195,9 +213,7 @@ def tls_service_hub(root):
     """A full-schema database on a cluster of its own that serves only TLS and client certificates: the service reads
     as `sw_service_r` and writes as the delegate role `at02_delegate`, a member of `sw_service_w` that ops.process_role
     names for the `service_w` process. The pool opens a store with both logins, so both need a certificate."""
-    import psycopg
     from test_enterprise_pg_remote import _generate_tls_pki
-    from spoolwarden.enterprise.store import remote, render
 
     rig = load_rig()
     bins = rig._pg_bins()
@@ -205,15 +221,7 @@ def tls_service_hub(root):
     owner = uuid4().hex
     rig._init_stage_marker(stage, owner)
     try:
-        # one level below the stage: the rig looks for the stage's marker two levels above a socket folder that is too long
-        data, sock = stage / "hub" / "pgdata", stage / "hub" / "sock"
-        rig._init_cluster(bins["initdb"], data)
-        port = rig._start_cluster(bins["pg_ctl"], data, sock)
-        rig._psql_file(bins["psql"], port, "postgres", rig._bootstrap_sql_path().read_text(encoding="utf-8"))
-        rig._psql_query(bins["psql"], port, "spoolwarden", "\n".join(remote.render_catalog_acl(remote.DEFAULT_ROLES)))
-        with psycopg.connect(host="127.0.0.1", port=port, dbname="spoolwarden", user="sw_owner") as conn:
-            render.build_template_db(conn)
-        rig._psql_file(bins["psql"], port, "spoolwarden", rig.SINGLETON_DDL_PATH.read_text(encoding="utf-8"))
+        data, sock, port = _product_cluster(rig, bins, stage / "hub")
         rig._psql_query(bins["psql"], port, "spoolwarden",
                         "INSERT INTO sw_meta.datastore_singleton(cutover_id, generation, epoch) VALUES ('c-1', 1, 7); "
                         "CREATE ROLE at02_delegate LOGIN INHERIT; GRANT sw_service_w TO at02_delegate; "

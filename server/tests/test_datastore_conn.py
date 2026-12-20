@@ -5,7 +5,6 @@ import os
 import time
 from contextlib import closing, contextmanager
 from dataclasses import replace
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -20,8 +19,6 @@ from spoolwarden.helper import server as helper_server
 
 # These checks use their own temporary, writable authority record on the Linux Hub.
 pytestmark = [pytest.mark.datastore_record, pytest.mark.skipif(os.name == "nt", reason="Linux Hub authority")]
-# Apply the contract verbatim to each isolated database clone.
-_SINGLETON = Path(__file__).resolve().parents[2] / "docs/architecture/datastore_singleton.sql"
 
 
 def _write(record):
@@ -43,7 +40,6 @@ def authority(tmp_path, monkeypatch):
 def bound(authority, pg_db, pg_role_conn):
     with pg_role_conn("postgres") as conn:
         system = conn.execute("SELECT system_identifier::text FROM pg_control_system()").fetchone()[0]
-        conn.execute(_SINGLETON.read_text(encoding="utf-8"))
         conn.execute("INSERT INTO sw_meta.datastore_singleton(cutover_id, generation, epoch) VALUES ('c-1', 1, 7)")
     rec = dm.transition(None, dm.ENTERPRISE_PG, database_name=pg_db, system_identifier=system,
                         cutover_id="c-1", epoch=7)
@@ -87,9 +83,11 @@ def test_wrong_binding_refused_before_use(bound, pg_role_conn, field, value):
             target.require_current(dm.read_mode())
 
 
-def test_missing_or_unreadable_singleton_fails_closed(bound, pg_role_conn):
-    with pg_role_conn("postgres") as admin:
-        admin.execute("DELETE FROM sw_meta.datastore_singleton")
+def test_missing_or_unreadable_singleton_fails_closed(authority, pg_db, pg_role_conn):
+    with pg_role_conn("postgres") as admin:      # a database that was never bound: its row cannot be deleted later
+        system = admin.execute("SELECT system_identifier::text FROM pg_control_system()").fetchone()[0]
+        _write(dm.transition(None, dm.ENTERPRISE_PG, database_name=pg_db, system_identifier=system,
+                             cutover_id="c-1", epoch=7))
         admin.execute("REVOKE SELECT ON sw_meta.datastore_singleton FROM sw_service_r")
     for role, reason in [("sw_helper_r", "identity_mismatch"), ("sw_service_r", "cutover_unreadable")]:
         with pg_role_conn(role) as conn, conn.cursor() as cur:
@@ -99,7 +97,7 @@ def test_missing_or_unreadable_singleton_fails_closed(bound, pg_role_conn):
 
 
 def test_epoch_execute_grants_and_no_direct_service_updates(bound, pg_role_conn):
-    for role in ("sw_service_r", "sw_web_r", "sw_helper_r", "sw_backup"):
+    for role in ("sw_service_r", "sw_web_r", "sw_helper_r", "sw_backup", "sw_inventory_r", "sw_inventory_w"):
         with pg_role_conn(role) as conn:
             conn.execute("SET TRANSACTION READ WRITE")
             assert conn.execute("SELECT epoch FROM sw_meta.datastore_singleton").fetchone() == (7,)
