@@ -124,9 +124,12 @@ def _name_map(cfg: dict) -> list[tuple[str, str]]:
 
 
 def _scrub(text: str, known: list[str], names: list[tuple[str, str]]) -> str:
-    """Replace known names with placeholders and apply `redact.text`."""
-    out = text
-    for raw, placeholder in names:
+    """Take the secrets out, replace known names with placeholders and apply `redact.text`. The secrets go first, so that a
+    name such as `password` cannot turn `password=...` into `printer-1=...` with its value shown; a name is then found also in
+    the form it has once its own secrets are out."""
+    out = redact.secrets(text)
+    forms = {(form, placeholder) for raw, placeholder in names for form in (raw, redact.secrets(raw))}
+    for raw, placeholder in sorted(forms, key=lambda item: len(item[0]), reverse=True):
         pattern = re.compile(rf"(?<![\w-]){re.escape(raw)}(?![\w-])")
         out = pattern.sub(placeholder, out)
     return redact.text(out, known)

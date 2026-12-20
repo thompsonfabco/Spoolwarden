@@ -98,6 +98,14 @@ def test_the_report_hides_a_secret_that_goes_on_over_some_lines(monkeypatch, env
     assert asked == [report.LOG_LINES + redact.SPAN] and len(shown) == report.LOG_LINES and shown[0] == redact.HIDDEN
 
 
+def test_a_name_shaped_like_a_secret_does_not_show_the_value_after_it(monkeypatch, env):
+    from spoolwarden import pairing
+    monkeypatch.setattr(pairing, "devices", lambda: [{"name": "password", "type": "android"}, {"name": "token: HUSH9", "type": "android"}])
+    monkeypatch.setattr("spoolwarden.helper.journal_units", lambda cfg: ["hub.service"])
+    text = report.build({"modules": {}}, journal_fn=lambda unit, n: ["password=HUSH7", "seen token: HUSH9"])
+    assert "HUSH" not in text and "device-1=<hidden>" in text and "seen device-2" in text
+
+
 def test_report_collect_keeps_newest_three_and_copies_out(monkeypatch, tmp_path, env):
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     out_file = tmp_path / "exports" / "my-report.txt"
