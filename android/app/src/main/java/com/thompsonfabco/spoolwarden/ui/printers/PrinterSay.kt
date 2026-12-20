@@ -104,6 +104,7 @@ internal fun usageReason(code: String): Int? = when (code) {
     "plate_not_found" -> R.string.printer_usage_reason_plate_not_found
     "printer_unreachable" -> R.string.printer_usage_reason_printer_unreachable
     "cert_changed" -> R.string.printer_usage_reason_cert_changed
+    "spool_changed" -> R.string.printer_usage_reason_spool_changed
     "spoolman_unreachable" -> R.string.printer_usage_reason_spoolman_unreachable
     "spoolman_failed" -> R.string.printer_usage_reason_spoolman_failed
     "ambiguous_spool" -> R.string.printer_usage_reason_ambiguous_spool
@@ -115,6 +116,11 @@ internal fun usageReason(code: String): Int? = when (code) {
 /** The note after a usage entry's time: "undone", "logged only", ... ; null for a plain deduction. */
 internal fun usageNote(e: UsageEntry): Say? = when {
     e.undone -> Say.Words(R.string.printer_usage_note_undone)
+    e.error == "settlement_interrupted" -> Say.Words(R.string.printer_usage_note_interrupted)
+    e.error == "settlement_failed" -> Say.Words(R.string.printer_usage_note_failed)
+    e.error == "settlement_unsaved" -> Say.Words(R.string.printer_usage_note_unsaved)
+    e.error == "deduction_uncertain" ->     // never "not taken off": nobody knows
+        Say.Words(if (e.attempt == null) R.string.printer_usage_note_waiting else R.string.printer_usage_note_uncertain)
     e.error != null -> Say.Words(
         R.string.printer_usage_note_not_taken,
         listOf(usageReason(e.error)?.let { UsageReason.Known(it) } ?: UsageReason.Other(e.error.replace('_', ' '))),

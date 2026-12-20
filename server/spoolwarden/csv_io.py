@@ -182,7 +182,7 @@ def _export_usage(*, days: float = 30, printer: str | None = None, printers_mgr:
 
         for e in entries:
             at = e.get("at") or ""
-            taken_off = _yes_no(not e.get("observe") and e.get("spool_id") is not None)
+            taken_off = _yes_no(bambu_usage._written(e))
             undone = _yes_no(bool(e.get("undone")))
             row = (
                 at,

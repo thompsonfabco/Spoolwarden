@@ -2600,6 +2600,27 @@ def served_months(tmp_path, monkeypatch, spoolman_url):
         running.stop()
 
 
+class UncertainKit(PrintersKit):
+    """PrintersKit with an older deduction nobody can judge."""
+
+    def get(self, path):
+        got = super().get(path)
+        if path.startswith(f"/api/printers/{SERIAL}/usage"):
+            got["entries"].append({"id": "u9", "at": "2026-10-01T10:00:00", "job": "Lid", "slot": "A2", "grams": 9.6, "spool_id": 7, "undone": False,
+                                   "spool": {"id": 7, "vendor": "Polymaker", "name": "PolyTerra PLA"},
+                                   "error": "deduction_uncertain", "attempt": 1})
+        return got
+
+
+@pytest.fixture
+def served_uncertain(tmp_path, monkeypatch, spoolman_url):
+    running = _serve_printers(tmp_path, monkeypatch, spoolman_url, UncertainKit)
+    try:
+        yield running.url + "/intake"
+    finally:
+        running.stop()
+
+
 USED_OPEN = """
 const log = [];
 document.addEventListener("click", (e) => { const a = e.target.closest && e.target.closest("a[download]"); if (a) { log.push(a.getAttribute("href")); e.preventDefault(); } }, true);
@@ -2665,6 +2686,28 @@ if (out.svg) {
 }
 return out;
 """
+# Answers "Not taken off" on the uncertain row and reads the list after it.
+USED_SETTLE = """
+const out = { first: text($(".pused__row")), buttons: all(".pused__settle .btn").map(text),
+  sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth };
+const realFetch = window.fetch.bind(window), sent = [];
+const json = (data) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+window.fetch = async (url, init) => {                  // the test server's address may not write: the answer is given here
+  if (String(url).endsWith("/settle")) { sent.push([String(url).split("/api/")[1], JSON.parse(init.body)]); return json({ entry: { id: "u9" } }); }
+  const r = await realFetch(url, init);
+  if (!sent.length || !String(url).includes("/usage?days=")) return r;
+  const d = await r.json();
+  for (const e of d.entries) if (e.id === "u9") { e.error = undefined; e.attempt = undefined; }
+  return json(d);
+};
+$('[data-action="settle-not-taken"]').click();
+const dialog = await waitFor(() => $("dialog[open]"), "the question");
+out.body = text(dialog.querySelector(".dialog__text"));
+dialog.querySelector('[data-action="confirm"]').click();
+await waitFor(() => !$(".pused__settle") && $(".pused__row .result__text"), "the settled list with its line");
+out.sent = sent; out.row = text(all(".pused__row").at(-1));
+return out;
+"""
 USED_AUDIT = "const found = " + (ROOT / "tests" / "page_audit.js").read_text(encoding="utf-8").rstrip().rstrip(";") + ";"
 USED_AUDITED = """
 toggle().click();
@@ -2702,6 +2745,16 @@ def test_by_month_on_a_printer_is_drawn_as_bars_from_tablet_width_and_as_a_table
     assert out["button"]["height"] == out["button"]["like"] >= 40, json.dumps(out)          # as tall as the By month button beside it
     assert out["hiddenAfter"] == {"text": "Show as table", "expanded": "false", "table": True}, json.dumps(out)
     assert out["reopened"] == {"text": "Hide the table", "expanded": "true", "table": True}, json.dumps(out)
+
+
+@pytest.mark.parametrize("width", [375, 820])
+def test_an_uncertain_deduction_comes_first_and_is_settled_by_the_owners_answer(served_uncertain, tmp_path, width):
+    out = _used(served_uncertain, tmp_path, USED_SETTLE, width)
+    assert "Lid" in out["first"] and "not known whether this was taken off the spool" in out["first"], json.dumps(out)
+    assert out["buttons"] == ["Taken off", "Not taken off"] and not out["sideways"], json.dumps(out)
+    assert out["body"].startswith("Are the 9.6 g still on spool 7? (Lid, A2, "), json.dumps(out)
+    assert out["sent"] == [[f"printers/{SERIAL}/usage/u9/settle", {"taken_off": False, "attempt": 1}]], json.dumps(out)
+    assert "Lid" in out["row"] and "9.6 g taken off spool 7." in out["row"], json.dumps(out)
 
 
 @pytest.mark.parametrize("width", [375, 820])

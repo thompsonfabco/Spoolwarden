@@ -746,6 +746,13 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         or (len(parts) == 7 and parts[0] == "intake" and parts[1] == "api" and parts[2] == "printers" and bool(parts[3]) and parts[4] == "usage" and bool(parts[5]) and parts[6] == "undo")
     ):
         return ("analytics.undo", RW)
+    # Settling an uncertain deduction changes the same spools as an undo, in the same five places.
+    if len(parts) > 3 and parts[-1] == "settle" and parts[-3] == "usage" and parts[-2] and (
+        parts[:-3] in (["api"], ["setup", "api"], ["intake", "api"])
+        or (len(parts) == 6 and parts[:2] == ["api", "printers"] and bool(parts[2]))
+        or (len(parts) == 7 and parts[:3] == ["intake", "api", "printers"] and bool(parts[3]))
+    ):
+        return ("analytics.undo", RW)
     if clean_path in ("/api/events", "/setup/api/events", "/intake/api/events") or clean_path.startswith(
         ("/api/events/", "/setup/api/events/", "/intake/api/events/")
     ):

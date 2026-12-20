@@ -263,6 +263,16 @@ def test_usage_is_open_and_its_undo_needs_the_code_and_a_klipper_entry_cannot_be
     assert r.status_code == 409 and r.json()["code"] == "recorded_by_moonraker" and stub.seen == [("undo", "e1")]
 
 
+def test_settling_an_entry_needs_the_code_and_a_clear_answer(stub, monkeypatch):
+    monkeypatch.setattr(usage, "settle_entry", lambda *a: stub.seen.append(("settle", *a[:3])) or {"id": a[0]})
+    body = {"taken_off": False, "attempt": 1}
+    assert post(stub.c, "usage/e1/settle", body, code=None).status_code == 403
+    for bad in ({"attempt": 1}, {"taken_off": 1, "attempt": 1}, {"taken_off": True}, {"taken_off": True, "attempt": "1"}):
+        assert post(stub.c, "usage/e1/settle", bad).status_code == 400
+    assert stub.seen == []
+    assert post(stub.c, "usage/e1/settle", body).json() == {"entry": {"id": "e1"}} and stub.seen == [("settle", "e1", False, 1)]
+
+
 def test_live_preserves_adapter_watchability_and_exposes_auto_without_status(stub, monkeypatch):
     status = {"family": "klipper", "auto_possible": False, "ams": [{"kind": "lane", "slots": [
         {"label": "T0", "present": True, "watchable": False}, {"label": "T1", "present": True, "watchable": False},
@@ -424,6 +434,7 @@ def test_the_routes_are_the_ones_of_the_contract_and_a_locked_get_still_reads():
         ("POST", "/printers/{serial}/slots/{label}/clear"),
         ("POST", "/printers/{serial}/auto/choose"), ("POST", "/printers/{serial}/auto/cancel"),
         ("GET", "/printers/{serial}/usage"), ("POST", "/usage/{entry_id}/undo"),
+        ("POST", "/usage/{entry_id}/settle"),
         ("POST", "/printers/{serial}/camera/ticket"), ("POST", "/printers/{serial}/camera/close"),
         ("GET", "/printers/{serial}/camera.mjpeg"), ("GET", "/printers/{serial}/camera/{name:path}"),
     }
@@ -595,6 +606,7 @@ const stubHub = (rec) => {
   if (/^printers\/[^/]+\/live$/.test(p)) return [200, hub.live];
   if (/^printers\/[^/]+\/command$/.test(p)) return [200, { ok: true, reply: { ok: true } }];
   if (/^printers\/[^/]+\/usage/.test(p)) return [200, { entries: hub.usage }];
+  if (/^usage\/[^/]+\/settle$/.test(p)) return [200, { entry: { id: p.split("/")[1] } }];
   if (/^(?:usage|events)\/[^/]+\/undo$/.test(p)) return [200, { entry: { id: p.split("/")[1], undone: true } }];
   if (/^printers\/[^/]+\/camera\/close$/.test(p)) return [200, { closed: true }];
   if (/^printers\/[^/]+\/camera\/ticket$/.test(p)) return [200, { ticket: "tk" + calls(/camera\/ticket/).length, expires_in: 60 }];
@@ -947,6 +959,45 @@ out.after = [!!btn($$(".plive__used")[0], "undo"), text($$(".plive__used")[0])];
     assert page["body"] == T("printer_usage_undo_body", grams=12.5, job="benchy.3mf", slot="A1", time="2026-11-17 10:00") and page["afterKeep"] == 0
     assert page["sent"] == [["usage/e1/undo", {"code": CODE}]]
     assert page["line"] == T("printer_usage_undone", grams=12.5, id=7) and page["after"][0] is False and T("printer_usage_note_undone") in page["after"][1]
+
+
+def test_an_uncertain_entry_comes_first_and_asks_whether_it_was_taken_off(hub, tmp_path):
+    page = drive(hub, tmp_path, r"""
+unlock();
+const open = (id, more) => ({ id, at: "2026-10-01T10:00:00+00:00", job: "lid.3mf", grams: 9.6, spool_id: 7, slot: "A2", observe: false, undone: false, error: "deduction_uncertain", spool: { id: 7, name: "PLA" }, ...more });
+hub.usage.push(open("u1", { attempt: 2 }), open("u2"), open("u3", { error: "settlement_interrupted", spool_id: null, spool: null, grams: null }),
+  open("u4", { error: "spool_changed" }), open("u5", { error: "settlement_unsaved" }), open("u6", { error: "settlement_failed", spool_id: null, spool: null, grams: null }));
+mount();
+await until(() => $$(".plive__used").length === 10, "the usage");
+const used = (id) => $$(".plive__used").find((r) => r.dataset.entry === id);
+out.first = $$(".plive__used")[0].dataset.entry;
+const all = ["u1", "u2", "u3", "u4", "u5", "u6"];
+out.rows = all.map((id) => text(used(id)));
+out.buttons = all.map((id) => $$(".btn", used(id)).map((b) => b.dataset.action));
+btn(used("u1"), "settle-not-taken").click();
+let d = await dialog();
+out.body = text($(".dialog__text", d)); out.ask = $$(".dialog__foot .btn", d).map(text);
+await answer("cancel");
+out.afterCancel = calls(/settle$/).length;
+btn(used("u1"), "settle-taken").click();
+d = await dialog();
+out.body2 = text($(".dialog__text", d));
+hub.usage[4] = open("u1", { error: undefined });
+await answer("confirm");
+out.sent = calls(/settle$/).map((c) => [c.path, c.body]);
+out.line = await until(() => text($(".result__text", used("u1"))), "the line");
+""")
+    words = {"grams": 9.6, "id": 7, "job": "lid.3mf", "slot": "A2", "time": "2026-10-01 10:00"}
+    assert page["first"] == "u1"
+    assert all(T(key) in row for key, row in zip(("printer_usage_note_uncertain", "printer_usage_note_waiting",
+                                                  "printer_usage_note_interrupted"), page["rows"]))
+    assert page["buttons"] == [["settle-taken", "settle-not-taken"], [], [], [], [], []]
+    assert T("printer_usage_note_unsaved") in page["rows"][4] and T("printer_usage_note_failed") in page["rows"][5]
+    assert T("printer_usage_reason_spool_changed") in page["rows"][3] and "Taken from spool" not in page["rows"][3]
+    assert page["body"] == T("printer_usage_settle_not_taken_body", **words) and page["body2"] == T("printer_usage_settle_taken_body", **words)
+    assert page["ask"] == [T("common_cancel"), T("printer_usage_settle_not_taken_confirm")] and page["afterCancel"] == 0
+    assert page["sent"] == [["usage/u1/settle", {"code": CODE, "taken_off": True, "attempt": 2}]]
+    assert page["line"] == T("printer_usage_settled_taken", **words)
 
 
 def test_the_camera_asks_for_a_ticket_off_a_trusted_computer_and_directly_on_one(hub, tmp_path):

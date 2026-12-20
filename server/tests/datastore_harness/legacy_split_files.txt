@@ -111,6 +111,7 @@ test_enterprise_pg_production.py
 test_enterprise_pg_production_event_paging.py
 test_enterprise_pg_production_memberships.py
 test_enterprise_pg_readiness_scope.py
+test_enterprise_pg_print_settlement.py
 test_enterprise_pg_remote.py
 test_enterprise_pg_repos.py
 test_enterprise_pg_reservations.py

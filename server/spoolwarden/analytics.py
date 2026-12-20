@@ -245,6 +245,26 @@ def view(months: int = 12, printer: str | None = None, *, sm: InventoryClient | 
         for k in keys
     }
 
+    def printer_row(bucket: dict, gid: str, gname: str) -> dict:
+        return bucket["_printers"].setdefault(gid, {"id": gid, "name": gname, "grams": 0.0, "prints": 0})
+
+    groups = {id(e): (gid, gname) for gid, gname, e in raw_entries}
+    for m, rows in busage.by_print([e for _, _, e in raw_entries]):
+        if m not in buckets:
+            continue
+        b = buckets[m]
+        b["prints"] += 1
+        printer_row(b, *groups[id(rows[0])])["prints"] += 1
+        if any(e.get("outcome") in _UNFINISHED for e in rows):  # without an outcome (before it was kept): not counted
+            b["unfinished_prints"] += 1
+        weights = [e["grams"] for e in rows
+                   if isinstance(e.get("grams"), (int, float)) and not isinstance(e["grams"], bool)]
+        if not weights:
+            b["no_weight_prints"] += 1
+        total = float(sum(w for w in weights if w > 0))
+        if total > 0 and (b["_biggest"] is None or total > b["_biggest"]):
+            b["_biggest"] = total
+
     for gid, gname, e in raw_entries:
         if e.get("undone"):
             continue
@@ -252,28 +272,20 @@ def view(months: int = 12, printer: str | None = None, *, sm: InventoryClient | 
         if m not in buckets:
             continue
         b = buckets[m]
-        b["prints"] += 1
 
         raw_g = e.get("grams")
         has_weight = isinstance(raw_g, (int, float)) and not isinstance(raw_g, bool)
         g = float(raw_g) if (has_weight and raw_g > 0) else 0.0
-        if not has_weight:
-            b["no_weight_prints"] += 1
-        elif g > 0:
+        if g > 0:
             b["grams"] += g
             if _is_logged_only(e):
                 b["logged_only_grams"] += g
-            if b["_biggest"] is None or g > b["_biggest"]:
-                b["_biggest"] = g
 
         is_unfinished = e.get("outcome") in _UNFINISHED
-        if is_unfinished:             # an entry without an outcome (before it was kept) is not counted
-            b["unfinished_prints"] += 1
+        if is_unfinished:
             b["unfinished_grams"] += g
 
-        p_rec = b["_printers"].setdefault(gid, {"id": gid, "name": gname, "grams": 0.0, "prints": 0})
-        p_rec["prints"] += 1
-        p_rec["grams"] += g
+        printer_row(b, gid, gname)["grams"] += g
 
         if g > 0:
             info = _spool_info(e.get("spool_id"), spool_client, spool_cache, sm_state)

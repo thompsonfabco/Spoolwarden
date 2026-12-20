@@ -56,6 +56,7 @@ def test_either_native_writer_is_excluded_during_maintenance(state):
                 res = client.put("/api/v1/spool/3/use", json={"use_length": 1000})
                 assert res.status_code == 503
                 assert "maintenance" in res.json()["message"]
+                assert res.json()["code"] == "inventory_maintenance"
             assert client.put("/api/v1/spool/3/use", json={"use_length": 1000}).status_code == 200
 
 

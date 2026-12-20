@@ -81,6 +81,8 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
         started = []
         try:
             epoch_worker.start()
+            if tracker is not None:
+                tracker.recover()             # what a stop left open, before this start sees a print end
             if manager is not None:
                 if not demo.is_on():          # no listening on the network in the demo
                     try:

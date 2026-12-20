@@ -450,6 +450,39 @@ def emit(kind: str, subject, data: dict | None = None, *, actor=None, **kw):
     return _write(kind, subject, actor, data, kw)
 
 
+def emit_once(kind: str, subject, data: dict, *, field: str, since_at: str, first: bool) -> bool:
+    """Report an event that must be neither missing nor double; `data[field]` names it. True: it is stored, or no store
+    keeps such events. False: not known now, ask again later with `first` false. `first`: no event was reported for it
+    before, so the store is not searched. An unreadable store, or events still waiting in the Enterprise database's
+    spool, answer nothing, so nothing is reported again."""
+    if not isinstance(_sink, StoreSink) or not _should_audit(kind):
+        emit(kind, subject, data)
+        return True
+    if not first:
+        try:
+            if _is_stored(_sink.store, kind, field, data[field], since_at):
+                return True
+        except Exception as exc:  # noqa: BLE001 - unknown, so nothing is written
+            log.warning("cannot look up event %s of %s: %s", kind, data[field], exc)
+            return False
+    return emit(kind, subject, data) is not None
+
+
+def _is_stored(store, kind: str, field: str, value: str, since_at: str) -> bool:
+    if isinstance(store, events.PgEventStore):
+        from .enterprise.store import audit_spool
+        if audit_spool.backlog_count(source="all"):
+            raise RuntimeError("events wait in the audit spool")
+    cursor = 0
+    while True:
+        page = store.read(cursor, 1000, kind, since_at=since_at)
+        if any((ev.get("data") or {}).get(field) == value for ev in page["events"]):
+            return True
+        if page["next"] <= cursor:
+            return False
+        cursor = page["next"]
+
+
 def spool_subject(spool: dict | None, spool_id=None) -> dict:
     """The subject of a spool event: id and its name at that time ("<brand> <filament>")."""
     spool = spool or {}

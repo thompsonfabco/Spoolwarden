@@ -18,6 +18,7 @@ Printers routes have them.
         with `code` (slot_in_use, printer_busy, no_preset, needs_developer_mode ...) and its sentence in `error`
     GET  printers/{serial}/usage[?days=7]       no code: {entries}, each with `spool`
     POST usage/{entry_id}/undo {code}           {entry}
+    POST usage/{entry_id}/settle {code, taken_off, attempt}   {entry}: the owner's word on an uncertain deduction
     POST printers/{serial}/camera/ticket {code} {ticket, expires_in: 60}: for a computer that is not trusted (camera_ticket.py keeps the
                                                 tickets). The FIRST camera request with ?ticket=<ticket> (the stream or the HLS playlist) spends it
                                                 and sets the camera session's cookie (`camera_ticket.COOKIE_NAME`; path /setup/api/printers/<id>/camera, HttpOnly,
@@ -440,14 +441,27 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
             return inventory.with_spools(got, spoolman())
         return {"entries": await call(run)}
 
+    async def change_entry(change, entry_id, *answer):
+        return {"entry": await call(change, entry_id, *answer, spoolman())}
+
     async def usage_undo(request, body):
         entry_id = request.path_params["entry_id"]
         if family.is_klipper_entry(entry_id):
             raise Refused(409, "Moonraker recorded this usage in Spoolman; correct it in Spoolman (Spoolwarden cannot undo it)",
                           code="recorded_by_moonraker")
-        e = await call(usage.undo, entry_id, spoolman())
+        done = await change_entry(usage.undo, entry_id)
         page.audit(request, f"usage {entry_id} undone")
-        return {"entry": e}
+        return done
+
+    async def usage_settle(request, body):
+        entry_id, taken_off, attempt = request.path_params["entry_id"], body.get("taken_off"), body.get("attempt")
+        if not isinstance(taken_off, bool):
+            raise Refused(400, "taken_off must be true or false", field="taken_off")
+        if type(attempt) is not int:
+            raise Refused(400, "attempt must be the entry's attempt", field="attempt")
+        done = await change_entry(usage.settle_entry, entry_id, taken_off, attempt)
+        page.audit(request, f"usage {entry_id} settled as {'taken off' if taken_off else 'not taken off'}")
+        return done
 
     # ---- the camera (camera_ticket.py keeps the tickets and the sessions) ----
     async def ticket(request, body):
@@ -524,6 +538,7 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
             (one + "/slots/{label}/clear", w(slot_clear), "POST"),
             (one + "/auto/choose", w(auto_choose), "POST"), (one + "/auto/cancel", w(auto_cancel), "POST"),
             (one + "/usage", g(usage_list), "GET"), ("/usage/{entry_id}/undo", w(usage_undo), "POST"),
+            ("/usage/{entry_id}/settle", w(usage_settle), "POST"),
             (one + "/camera/ticket", w(ticket), "POST"), (one + "/camera/close", g(close), "POST"),
             (one + "/camera.mjpeg", g(mjpeg), "GET"), (one + "/camera/{name:path}", g(hls), "GET")]
 

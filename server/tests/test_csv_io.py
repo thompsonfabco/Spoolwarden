@@ -74,6 +74,14 @@ def test_export_usage_and_formula_guard(isolated_state):
     assert rows[1][11] == "no"
 
 
+@pytest.mark.parametrize("row", [{"error": "ambiguous_spool"}, {"error": "deduction_uncertain"}, {"grams": 0},
+                                 {"observe": True}, {"spool_id": None}])
+def test_taken_off_is_yes_only_for_a_written_deduction(isolated_state, row):
+    registry.upsert(registry.Printer(serial="01P00A000000001", name="Workshop X1", model="X1C", configured=True))
+    bambu_usage.append("01P00A000000001", {"job": "part", "grams": 4.0, "spool_id": 7, "slot": "A1", "observe": False, **row})
+    assert _parse_csv(csv_io.export_csv("usage", days=30))[1][10] == "no"
+
+
 def test_export_locations(isolated_state):
     st = storage.Storage(locations=[
         storage.Location(name="Sealed", type="bulk", fill="none", sealed=True, id="loc-1"),

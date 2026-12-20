@@ -30,7 +30,7 @@ from starlette.routing import Route, WebSocketRoute
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
                                  verify_snapshot)
 from . import datastore_mode, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover, tags
-from .inventory_client import InventoryError
+from .inventory_client import MAINTENANCE_CODE, InventoryError
 from .spoolman import EXTRA_FIELDS, SpoolmanError
 
 DEFAULT_DATABASE = Path("/var/lib/spoolwarden-inventory/inventory.db")    # where --init-empty puts the store
@@ -540,7 +540,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             with work_admission.lease(work_admission.inventory_lock(database)):
                 return dispatch(request, body)
         except work_admission.WorkBusy:
-            raise SpoolmanError("Inventory maintenance is in progress", 503) from None
+            raise SpoolmanError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
 
     def client_fields(entity, rows):
         return [{**{key: value for key, value in row.items() if value is not None}, "entity_type": entity} for row in rows]
@@ -659,7 +659,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             with work_admission.lease(work_admission.inventory_lock(database)):
                 return client_dispatch(method, operation, query, body)
         except work_admission.WorkBusy:
-            raise InventoryError("Inventory maintenance is in progress", 503) from None
+            raise InventoryError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
 
     async def publish(events):
         """Tell the open event sockets of each kind what a write changed."""
@@ -679,7 +679,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             status, text = 422, "invalid inventory record"
         if status == 422:
             return JSONResponse({"detail": [{"loc": ["body"], "msg": text, "type": "value_error"}]}, status_code=422)
-        return JSONResponse({"message": text}, status_code=status)
+        return JSONResponse({**getattr(exc, "body", {}), "message": text}, status_code=status)
 
     async def client_endpoint(request, method, operation):
         """The full scope of the compatible API, for a listed client."""
@@ -768,7 +768,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         except datastore_mode.DatastoreRefused as exc:
             return refused(exc)
         except SpoolmanError as exc:
-            return JSONResponse({"message": str(exc)}, status_code=exc.status or 503)
+            return JSONResponse({**exc.body, "message": str(exc)}, status_code=exc.status or 503)
         except http_body.BodyTooLarge:
             return JSONResponse({"message": "inventory request too large"}, status_code=413)
         except (http_body.BadBody, ValueError, TypeError, OverflowError, sqlite3.IntegrityError):

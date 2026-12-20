@@ -1016,6 +1016,19 @@ When a print ends, its filament is taken off the spools in its slots. An entry i
 could not be: for example the printer didn't say which slots it used (`no_mapping`), or a slot isn't in the slot
 map (`unmapped_slot`, run **Map slots** again).
 
+If the Hub stops, or the inventory does not answer, while filament is being taken off, the Hub never takes it off twice.
+An entry that may or may not have been taken off says so (`deduction_uncertain`). Check the spool's weight, then choose on
+the Hub page (**Printers**, live view, **Filament used**) or in the web app: **Taken off** keeps the weight as it is,
+**Not taken off** takes the grams off now, once. If that spool is gone or was replaced, **Not taken off** closes the entry
+and nothing is taken off any spool (`spool_changed`). If the Hub stopped before it knew what the print used
+(`settlement_interrupted`), or an error ended the calculation (`settlement_failed`), nothing is taken off: correct the
+spool's weight yourself.
+
+While the Hub cannot write its files, for example on a full disk, an ended print is marked as not saved
+(`settlement_unsaved`). The Hub keeps it in memory, tries again every minute, and takes the filament off when the print is
+saved. If the Hub stops first, the print is gone from the list and only the Hub's log has the amounts. A record of a print
+that was damaged is set aside and shown under **Checks**; nothing is taken off for it, and other prints go on.
+
 Spools in a Bambu printer's slots have the location "<printer name> – AMS <slot>" in the inventory (the printer's
 serial number when it has no name). Renaming the printer updates the locations of its loaded spools. If you
 add a configured printer again, leave the name blank to keep it or enter a new name to update its spool locations.

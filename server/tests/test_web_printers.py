@@ -82,6 +82,8 @@ class FakeKit:
             return {"ok": True, "reply": {"ok": True, "reply": {"result": "success"}}}
         if path == f"/api/printers/{SERIAL}/map":
             return {"job_id": "j1"}
+        if path == "/api/usage/u1/settle":
+            return {"entry": {"id": "u1"}}
         if path == "/api/usage/u1/undo":
             return {"entry": {"id": "u1", "undone": True}}
         raise SlotError("the kit server answered 404")
@@ -284,6 +286,15 @@ def test_usage_list_and_undo(app, kit):
     r = c.post(P + f"/{SERIAL}/usage/u1/undo", headers=H)
     assert r.status_code == 200 and r.json()["entry"]["undone"] is True
     assert c.post(P + f"/{SERIAL}/usage/..%2fx/undo", headers=H).status_code in (400, 404)
+
+
+def test_usage_settle_passes_the_answer_on_for_this_printers_entries_only(app, kit):
+    c = signed(app)
+    body = {"taken_off": True, "attempt": 1}
+    assert c.post(P + f"/{SERIAL}/usage/u1/settle", json=body, headers=H).json() == {"entry": {"id": "u1"}}
+    assert ("POST", "/api/usage/u1/settle", body) in kit.calls
+    assert c.post(P + f"/{SERIAL}/usage/u2/settle", json=body, headers=H).status_code == 400
+    assert not [x for x in kit.calls if x[:2] == ("POST", "/api/usage/u2/settle")]
 
 
 def test_remap_calls_the_map_route(app, kit):

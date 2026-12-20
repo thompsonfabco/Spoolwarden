@@ -1339,6 +1339,7 @@ MODULE_REASON: dict[str, str] = {      # why each package module is safe from ro
     'bridge/manual.py': K,
     'bridge/mapping.py': K,
     'bridge/registry.py': K,
+    'bridge/settlement.py': K,
     'bridge/snapshot.py': K,
     'bridge/usage.py': K,
     'bridge/xmlfile.py': "the shared XML writer of the kit's own files (kit process); root's state writes go through pairing._write_atomic",

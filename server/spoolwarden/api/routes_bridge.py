@@ -382,7 +382,7 @@ async def usage_list(request: Request):
             got = extension(serial, days)
         else:
             kf = _klipper_of(ctx.printers, serial)
-            got = kf.usage(serial, days) if kf is not None else usage.entries(serial, days)
+            got = kf.usage(serial, days) if kf is not None else usage.entries(serial, days, evidence=by is not None)
         return {"months": usage.by_month(got)} if by == "month" else {"entries": inventory.with_spools(got, ctx.sm)}
 
     return JSONResponse(await run_in_threadpool(build))
@@ -395,6 +395,23 @@ async def usage_undo(request: Request):
         raise family.RecordedByMoonraker(entry_id)
     e = await run_in_threadpool(
         _audited, "usage undo", request.state.device, lambda: usage.undo(entry_id, ctx.sm, require_origin=True), entry=entry_id
+    )
+    return JSONResponse({"entry": e})
+
+
+async def usage_settle(request: Request):
+    """{taken_off, attempt}: the owner's word on a deduction nobody can judge."""
+    ctx = get_ctx(request)
+    entry_id = request.path_params["entry_id"]
+    body = await _json(request)
+    taken_off, attempt = body.get("taken_off"), body.get("attempt")
+    if not isinstance(taken_off, bool):
+        raise BadRequest("taken_off must be true or false", "taken_off")
+    if type(attempt) is not int:
+        raise BadRequest("attempt must be the entry's attempt", "attempt")
+    e = await run_in_threadpool(
+        _audited, "usage settle", request.state.device, lambda: usage.settle_entry(entry_id, taken_off, attempt, ctx.sm),
+        entry=entry_id, taken_off=taken_off
     )
     return JSONResponse({"entry": e})
 
@@ -429,4 +446,5 @@ ROUTES = (
     route("POST", "/api/printers/{id}/slots/{label}/clear", slot_clear),
     route("GET", "/api/printers/{id}/usage", usage_list),
     route("POST", "/api/usage/{entry_id}/undo", usage_undo),
+    route("POST", "/api/usage/{entry_id}/settle", usage_settle),
 )

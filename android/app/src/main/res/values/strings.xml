@@ -3714,9 +3714,30 @@
     <string name="printer_usage_reason_no_slice_info">the print file has no filament amounts</string>
     <string name="printer_usage_reason_plate_not_found">the printed plate was not in the print file</string>
     <string name="printer_usage_reason_printer_unreachable">the printer could not be reached</string>
+    <string name="printer_usage_reason_spool_changed">that spool is gone or was replaced, so this came off no spool</string>
     <string name="printer_usage_reason_spoolman_failed">The inventory refused the change</string>
     <string name="printer_usage_reason_spoolman_unreachable">The inventory could not be reached</string>
     <string name="printer_usage_reason_unmapped_slot">that slot isn\'t in the slot map: run Map slots</string>
+    <string name="printer_usage_note_interrupted">the Hub stopped before it knew what this print used; nothing was taken off</string>
+    <string name="printer_usage_note_failed">an error in the Hub stopped the calculation for this print; nothing was taken off</string>
+    <string name="printer_usage_note_unsaved">not saved yet: the Hub cannot write its files. It keeps this print in memory and tries again; nothing is taken off before that. If the Hub stops first, only its log has the amounts</string>
+    <string name="printer_usage_note_uncertain">not known whether this was taken off the spool: check its weight and settle it on the Hub page or in the web app</string>
+    <string name="printer_usage_note_waiting">not taken off yet: it waits for the inventory or for another entry of this spool</string>
+    <!-- 1=answer 2=grams 3=job -->
+    <string name="printer_usage_settle_name">%1$s: %2$s g, %3$s</string>
+    <string name="printer_usage_settle_not_taken">Not taken off</string>
+    <!-- 1=grams 2=id 3=job 4=slot 5=time -->
+    <string name="printer_usage_settle_not_taken_body">Are the %1$s g still on spool %2$s? (%3$s, %4$s, %5$s) They are then taken off now, once.</string>
+    <string name="printer_usage_settle_not_taken_confirm">Take it off now</string>
+    <string name="printer_usage_settle_taken">Taken off</string>
+    <!-- 1=grams 2=id 3=job 4=slot 5=time -->
+    <string name="printer_usage_settle_taken_body">Are the %1$s g already off spool %2$s? (%3$s, %4$s, %5$s) The spool\'s weight stays as it is.</string>
+    <string name="printer_usage_settle_taken_confirm">It was taken off</string>
+    <string name="printer_usage_settle_title">Was it taken off the spool?</string>
+    <!-- 1=grams 2=id -->
+    <string name="printer_usage_settled_now">%1$s g taken off spool %2$s.</string>
+    <!-- 1=grams 2=id -->
+    <string name="printer_usage_settled_taken">Noted: %1$s g were already off spool %2$s.</string>
     <string name="printer_usage_title">Filament used (last 7 days)</string>
     <!-- 1=grams 2=job 3=slot 4=time -->
     <string name="printer_usage_undo_body">Put %1$s g back on the spool? (%2$s, %3$s, %4$s)</string>
@@ -8130,6 +8151,12 @@
     <string name="check_klipper_port_on">Klipper compatibility port open to %1$d printers and clients</string>
     <!-- 1=count -->
     <string name="check_klipper_pending">%1$d Klipper printers still report to another address</string>
+    <!-- 1=count -->
+    <string name="check_settlement_damaged">%1$d damaged print records are set aside; nothing is taken off a spool for them</string>
+    <string name="check_settlement_damaged_fix">check the weights of the spools that were printing, then remove the files</string>
+    <!-- 1=count -->
+    <string name="check_settlement_unsaved">%1$d ended prints cannot be saved; nothing is taken off a spool for them yet</string>
+    <string name="check_settlement_unsaved_fix">free disk space or make the Hub\'s state folder writable; until then do not stop the Hub, which has them only in memory</string>
     <!-- 1=count -->
     <string name="check_old_data">%1$d old inventory data items are kept on this machine</string>
     <!-- 1=count -->

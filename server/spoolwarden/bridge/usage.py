@@ -53,6 +53,9 @@ LOCK_WAIT s, the record is only appended to `usage/.pending-old` (one line each,
 lose it); reads count it as in force, and the next locked write puts it into the month files and appends it to usage.jsonl
 before its own line, then drops the file and the note.
 
+A print's deductions are planned in `usage/settle-<print_id>.json` before the first is sent, and that file says after a
+stop which were made (`settlement.py`). The month file gets a row when its outcome is final; until then `_read` adds it.
+
 Entry shape returned by `entries` / `undo` (what `GET /api/printers/{id}/usage` and `POST /api/usage/{id}/undo`
 serve):
   id        32 hex chars (unique across printers)
@@ -67,7 +70,13 @@ serve):
             "cert_changed" | "no_mapping" (the job's reports never carried `mapping`) (job-level, one entry,
             nothing written) | "spoolman_unreachable" | "spoolman_failed" | "ambiguous_spool" |
             "unmapped_slot" (calibrated map, but nothing decodes its slot id) | "slot_mismatch" (the decoded
-            slot held another filament at the print's start) (that filament's write did not happen)
+            slot held another filament at the print's start) (that filament's write did not happen) |
+            "settlement_interrupted" (the Hub stopped before it knew what the print used: one entry, nothing written) |
+            "settlement_failed" (an error in the Hub ended that: one entry, nothing written) |
+            "settlement_unsaved" (the Hub cannot save the print: it is in memory, nothing is written until it is saved) |
+            "deduction_uncertain" (nobody can say whether the spool was changed: it waits for the owner) |
+            "spool_changed" (the owner said it was not taken off, and that spool is gone or replaced: nothing written)
+  attempt   only with "deduction_uncertain", when the owner can answer (`settle_entry`): the number the answer names
 An entry was written to Spoolman iff observe is false, spool_id is set, grams > 0 and there is no error; only
 those can be undone.
 
@@ -76,6 +85,7 @@ Exceptions (each has `.code` and `.status` for the API to map):
   TooOld         409 too_old          the entry is older than 7 days
   AlreadyUndone  409 already_undone   undone before
   NothingToUndo  409 nothing_to_undo  the entry wrote nothing (observe, no spool, error)
+  AlreadySettled 409 already_settled  answered or sent again since the caller saw it
   SpoolChanged   409 spool_changed    that spool id is another spool now, or the spool is gone
 A Spoolman failure during undo raises `SpoolmanError` and leaves the entry not undone."""
 from __future__ import annotations
@@ -105,7 +115,7 @@ from .. import config, datastore_mode, demo, event_sink, newnames
 from ..pairing import _write_atomic, give_to_state_owner, make_state_dir, open_lock
 from ..profiles import statexml
 from ..inventory_client import InventoryError
-from . import ams, ftps, hardware, layout, mapping, registry, status, tlspin
+from . import ams, ftps, hardware, layout, mapping, registry, settlement, status, tlspin
 
 try:
     import fcntl
@@ -137,6 +147,11 @@ MAX_3MF = 128 * 1024 * 1024        # a sliced job is tens of MB; more is not rea
 MAX_USED_G = 5000.0        # more than this on one plate is a damaged or hostile file, not a print
 ENTRY_ID = re.compile(r"[0-9a-f]{32}")
 OUTCOMES = ('finished', 'failed', 'cancelled', 'unknown')
+UNCERTAIN = 'deduction_uncertain'       # error of an entry whose deduction may or may not have happened
+INTERRUPTED = 'settlement_interrupted'  # error of a print the Hub stopped on before it knew what was used
+FAILED = 'settlement_failed'            # error of a print whose settling ended in an error of the Hub before that
+UNSAVED = 'settlement_unsaved'          # error of a print that is only in memory: its settlement cannot be stored yet
+RETRY_S = 60.0                  # seconds until the tracker tries again what it could not finish
 FIELDS = ('id', 'at', 'job', 'grams', 'spool_id', 'slot', 'observe',
           'material', 'vendor', 'name', 'color_hex', 'printer_name', 'outcome')
 
@@ -167,6 +182,10 @@ class AlreadyUndone(UsageError):
 
 class NothingToUndo(UsageError):
     code, status = 'nothing_to_undo', 409
+
+
+class AlreadySettled(UsageError):
+    code, status = 'already_settled', 409  # the page showed a state that is over
 
 
 class SpoolChanged(UsageError):
@@ -376,16 +395,16 @@ def _load(path: Path, for_write: bool = False, *, strict=False) -> dict:
     return empty
 
 
-def _set_aside(path: Path) -> Path | None:
+def _set_aside(path: Path, store: str = "I22") -> Path | None:
     """Move a damaged file to `<name>.unreadable`, or `.unreadable.1` ... `.4` when that name is taken (an older copy is
-    never replaced). The new name, or None when it could not be moved or five copies are there already."""
-    datastore_mode.guard_store("I22", path)
+    never replaced). `store`: the file's kind for the guard. The new name, or None when it could not be moved or five copies are there already."""
+    datastore_mode.guard_store(store, path)
     for n in range(5):
         dest = path.with_name(path.name + ".unreadable" + (f".{n}" if n else ""))
         if dest.exists():
             continue
         try:
-            datastore_mode.guard_store("I22", path)
+            datastore_mode.guard_store(store, path)
             os.replace(path, dest)
         except OSError:
             return None
@@ -629,16 +648,39 @@ def _move(serial: str) -> _Import | None:
     return None
 
 
-def _write_line(serial: str, rec: dict) -> None:
+def _copied(serial: str, eid: str) -> bool:
+    """The entry is already in usage.jsonl or waits for it (a stop came after that write)."""
+    d = _dir(serial)
+    for path in (d / FILE, d / DIR / DRAINING, d / DIR / PENDING):
+        try:
+            lines = path.read_bytes().splitlines()
+        except FileNotFoundError:
+            continue
+        for line in lines:
+            if eid.encode('ascii') not in line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:              # a torn last line
+                continue
+            if isinstance(rec, dict) and rec.get('id') == eid:
+                return True
+    return False
+
+
+def _write_line(serial: str, rec: dict, *, once: bool = False) -> None:
     """Store an entry, or an {"undo": id, "at"} / {"undo_failed": id, "at"} record, in its month's file, and (for one
-    release) as a line of the old usage.jsonl, so a rollback finds the history current."""
+    release) as a line of the old usage.jsonl, so a rollback finds the history current. `once`: an entry that a stop may
+    have left in either of them already; it is not added there again."""
     _guard_record(serial, rec)
     try:
         with _flocked(serial):
             _guard_record(serial, rec)
             # Check the import before a drain can rename or retire pending evidence.
             drained = _migrate(serial) is None and _drain(serial)
-            _store(serial, rec)
+            _store(serial, rec, dedupe=once)
+            if once and _copied(serial, rec['id']):
+                return
             if not (drained and _old_form(serial, rec)):
                 try:
                     _pend(serial, rec)          # a line must not pass the ones before it
@@ -647,7 +689,8 @@ def _write_line(serial: str, rec: dict) -> None:
                     _report(_copy_key(serial), f"cannot be kept current for a rollback: {e}")
     except (LockTimeout, _ImportConflict) as e:  # keep new records behind the unresolved input
         _note_pending(serial, str(e))
-        _pend(serial, rec)
+        if not (once and _copied(serial, rec['id'])):
+            _pend(serial, rec)
 
 
 def _note_pending(serial: str, why: str) -> None:
@@ -1047,6 +1090,8 @@ def _read(serial: str, since: str | None = None) -> tuple[list[dict], dict[str, 
             undone.pop(str(rec['undo_failed']), None)
         else:
             include(rec)
+    for rec in settlement.waiting(serial):  # deductions without a final outcome yet
+        include(rec)
     return out, undone
 
 
@@ -1065,6 +1110,8 @@ def _view(rec: dict, undone: dict, evidence=False) -> dict:
         e['outcome'] = rec['outcome']
     if rec.get('error'):
         e['error'] = rec['error']
+        if 'attempt' in rec:
+            e['attempt'] = rec['attempt']
     return e
 
 
@@ -1078,20 +1125,37 @@ def _entry_month(e: dict) -> str | None:
     return None
 
 
+def by_print(items: list[dict]) -> list[tuple[str, list[dict]]]:
+    """The prints of `items` as (month, entries): entries with one `print_id` are one print, an entry without one is a
+    print of its own. Undone entries are left out; a print belongs to the month of its earliest entry that is left."""
+    prints: dict = {}
+    for n, e in enumerate(items):
+        if not e.get('undone') and _entry_month(e):
+            prints.setdefault(e.get('print_id') or n, []).append(e)
+    return [(min(_entry_month(e) for e in rows), rows) for rows in prints.values()]
+
+
 def by_month(items: list[dict]) -> list[dict]:
-    """Aggregate usage entries into monthly summaries, newest month first (undone entries excluded)."""
+    """Aggregate usage entries (with `evidence`, which holds the print id) into monthly summaries, newest month first.
+    Undone entries are excluded; grams count in each entry's own month, a print once (`by_print`)."""
     buckets: dict[str, dict] = {}
     mats: dict[str, dict[str, float]] = {}
+
+    def bucket(m: str) -> dict:
+        return buckets.setdefault(m, {'month': m, 'grams': 0.0, 'prints': 0, 'unfinished_prints': 0})
+
+    for m, rows in by_print(items):
+        b = bucket(m)
+        b['prints'] += 1
+        if any(e.get('outcome') in ('failed', 'cancelled', 'unknown') for e in rows):
+            b['unfinished_prints'] += 1
     for e in items:
         if e.get('undone'):
             continue
         m = _entry_month(e)
         if not m:
             continue
-        b = buckets.setdefault(m, {'month': m, 'grams': 0.0, 'prints': 0, 'unfinished_prints': 0})
-        b['prints'] += 1
-        if e.get('outcome') in ('failed', 'cancelled', 'unknown'):
-            b['unfinished_prints'] += 1
+        b = bucket(m)
         g = e.get('grams')
         if isinstance(g, (int, float)) and not isinstance(g, bool) and g > 0:
             b['grams'] += float(g)
@@ -1112,10 +1176,12 @@ def by_month(items: list[dict]) -> list[dict]:
 
 def entries(serial: str, days: float = UNDO_DAYS, *, by: str | None = None, evidence=False) -> list[dict] | dict:
     """The printer's entries of the last `days` days, newest first (or `{months: [...]}` when `by='month'`).
+    Older ones that still wait for the owner's answer or to be saved are among them: they must not slip out of sight.
     UsageNotFound for a malformed serial; a printer without a log has none."""
     since = _now() - max(0.0, float(days)) * 86400
     recs, undone = _read(serial, _iso(since)[:7] if since > 0 else None)
-    out = [_view(r, undone, evidence) for r in recs if (_epoch(r.get('at')) or 0) >= since]
+    out = [_view(r, undone, evidence or by == 'month') for r in recs
+           if (_epoch(r.get('at')) or 0) >= since or r.get('error') in (UNCERTAIN, UNSAVED)]
     out.reverse()
     if by == 'month':
         return {'months': by_month(out)}
@@ -1128,6 +1194,26 @@ def _written(rec: dict) -> bool:
     g = rec.get('grams')
     return (not rec.get('observe') and rec.get('spool_id') is not None and not rec.get('error')
             and isinstance(g, (int, float)) and g > 0)
+
+
+def known_entry(entry_id: str) -> bool:
+    """Some printer's log has this entry."""
+    root = demo.where(config.paths().state / "printers", "printers")
+    return any(r['id'] == entry_id for d in (sorted(root.iterdir()) if root.is_dir() else [])
+               if d.is_dir() and registry.SERIAL.fullmatch(d.name) for r in _read(d.name)[0])
+
+
+def settle_entry(entry_id: str, taken_off: bool, attempt: int, sm) -> dict:
+    """The owner's word on a "deduction_uncertain" entry: its grams are off the spool already, or they are not and are
+    taken off now, once. Returns the entry, which is uncertain again when that send got no answer either."""
+    if not isinstance(entry_id, str) or not ENTRY_ID.fullmatch(entry_id):
+        raise UsageNotFound(f"no usage entry {entry_id!r}")
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC)  # Taking the lock can create inventory.lock.
+    try:
+        return _view(settlement.resolve(entry_id, taken_off, attempt, sm), {})
+    finally:                            # also after a failure: the answer may be stored, and other entries waited for it
+        if _tracker is not None:
+            _tracker.look_again()
 
 
 def undo(entry_id: str, sm, *, require_origin=False) -> dict:
@@ -1448,6 +1534,9 @@ class _Watch:
         self.job: dict | None = None
 
 
+_tracker: Tracker | None = None        # the running tracker of this process: it tries again what an answer left
+
+
 class Tracker:
     """Watches every printer of `manager` and settles each print it saw end (see the module docstring)."""
 
@@ -1457,12 +1546,53 @@ class Tracker:
         self._watch: dict[str, _Watch] = {}
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='usage')
         self._futures: list[Future] = []
+        self._retry: threading.Timer | None = None      # the next look at what could not be finished
         self._stopped = False
+        global _tracker
+        _tracker = self
         manager.add_listener(self._on_report)
 
     def stop(self) -> None:
-        self._stopped = True
+        global _tracker
+        if _tracker is self:
+            _tracker = None
+        with self._lock:
+            self._stopped = True
+            if self._retry is not None:
+                self._retry.cancel()
         self._pool.shutdown(wait=False)
+
+    def recover(self) -> None:
+        """Take up the settlements an earlier stop left; called at the Hub's start, before the printers connect."""
+        with self._lock:
+            self._retry = None
+            self._submit(self._recover)
+
+    def _submit(self, work, *args) -> bool:
+        """Queue `work` (under the lock); False when the tracker was stopped meanwhile."""
+        self._futures = [f for f in self._futures if not f.done()]
+        try:
+            self._futures.append(self._pool.submit(work, *args))
+        except RuntimeError:
+            return False
+        return True
+
+    def _recover(self) -> None:
+        try:
+            again = settlement.recover(self._sm)
+        except Exception:
+            log.exception("usage: the settlements left by a stop could not be taken up")
+            again = True
+        if again:
+            self._later()
+
+    def _later(self) -> None:
+        with self._lock:
+            if self._stopped or self._retry is not None:
+                return
+            self._retry = threading.Timer(RETRY_S, self.recover)
+            self._retry.daemon = True
+            self._retry.start()
 
     def flush(self, timeout: float) -> None:
         """Wait up to `timeout` s for the settles queued so far (tests, shutdown)."""
@@ -1505,11 +1635,12 @@ class Tracker:
                     outcome = 'unknown'
             settled_job = {**job, 'outcome': outcome}
             log.info("usage: printer %s: %s %s at %s %%", serial, job['subtask'], gs, pct)
-            self._futures = [f for f in self._futures if not f.done()]
-            try:
-                self._futures.append(self._pool.submit(self._settle, serial, settled_job, pct))
-            except RuntimeError:          # stopped meanwhile
-                pass
+            try:                        # on disk before it waits in the queue: a stop now must not lose the print
+                settled_job['settlement'] = settlement.begin(serial, settled_job, pct)
+            except Exception:
+                log.exception("usage: printer %s: %s cannot be kept for settling", serial, job['subtask'])
+            if not self._submit(self._settle, serial, settled_job, pct) and settled_job.get('settlement'):
+                settlement.finished(settled_job['settlement'])
 
     def _settle(self, serial: str, job: dict, pct: float) -> None:
         try:
@@ -1518,6 +1649,20 @@ class Tracker:
             log.warning("usage: printer %s: settlement refused (%s). %s", serial, exc.reason, exc.action)
         except Exception:
             log.exception("usage: printer %s: settling %s failed", serial, job.get('subtask'))
+        finally:
+            if job.get('settlement'):
+                settlement.finished(job['settlement'])
+        self.look_again()
+
+    def look_again(self) -> None:
+        """Start the timer when something is left that the Hub can finish by itself."""
+        try:
+            again = settlement.unfinished()
+        except Exception as exc:  # noqa: BLE001 - the database mode refuses the files, or they cannot be read
+            log.warning("usage: cannot see what is left to settle: %s", exc)
+            again = True
+        if again:
+            self._later()
 
 
 def _plan_settlement(
@@ -1570,12 +1715,19 @@ def _plan_settlement(
 def _apply_settlement_plan(
     serial: str, p, name: str, outcome: str, plan: list[tuple],
     smap, spools: dict[str, list[dict]], spool_error: str | None,
-    sm, observe: bool,
+    sm, observe: bool, kept: dict | None = None,
 ) -> tuple[list[dict], bool]:
-    pname = registry.display_name(p)
+    """Turn the plan into rows with their final entry ids, store them, then deduct. `kept`: the print as it was stored
+    when it ended. The caller holds `inventory._LOCK`."""
+    if kept is None:
+        kept = settlement.begin(serial, {'subtask': name, 'outcome': outcome}, 100.0)
+        try:
+            return _apply_settlement_plan(serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe, kept)
+        finally:
+            settlement.finished(kept)
     from .. import usage_cost
-    print_id = uuid.uuid4().hex  # All filament allocations of this settlement belong to one print.
-    out, deducted = [], False
+    from ..inventory_identity import observation
+    pname = registry.display_name(p)
     for f, grams, g, label, how, ok in plan:
         here = []
         if label:
@@ -1603,41 +1755,56 @@ def _apply_settlement_plan(
             log.warning("usage: printer %s: spools %s all claim slot %s; nothing deducted", serial,
                         [x.get('id') for x in here], label)
             entry['error'] = 'ambiguous_spool'
-        elif not observe and spool:
-            try:
-                _guard_record(serial, entry)
-                inventory_provider(sm).record_usage(spool['id'], grams)
-            except InventoryError as e:
-                refused = datastore_mode.refusal_from(e)
-                if refused:
-                    log.warning("usage: printer %s: deduction refused (%s). %s", serial, refused.reason, refused.action)
-                    entry['error'] = refused.reason
-                else:
-                    log.warning("usage: printer %s: cannot deduct %s g from spool %s: %s", serial, grams, spool['id'], e)
-                    entry['error'] = 'spoolman_failed'
         log.info("usage: printer %s: %s %s g filament %s (mapping %s, %s) -> %s spool %s%s", serial,
-                 'would deduct' if observe else 'deducted', grams, f['id'], g, how, label, entry['spool_id'],
+                 'would deduct' if observe else 'to deduct', grams, f['id'], g, how, label, entry['spool_id'],
                  f" [{entry['error']}]" if entry.get('error') else '')
-        from ..inventory_identity import observation
-        origin = observation(spool)
         price = usage_cost.snapshot(spool) if not entry.get('error') else {}
-        out.append(append(serial, {**entry, **origin, **price, 'print_id': print_id}))
-        if spool and not observe and not entry.get('error'):
-            deducted = True
-            event_sink.emit(
-                "usage.recorded",
-                {"type": "printer", "id": serial, "name": pname},
-                {
-                    "printer": serial, "job": name, "spool": spool.get('id'), "entry": out[-1]["id"], "ended": _epoch(out[-1]["at"]), **origin,
-                    "material": (spool.get("filament") or {}).get("material"), "grams": grams,
-                    "run": event_sink.runs.last(serial, name) or None,
-                },
-            )
-    return out, deducted
+        settlement.make_row(kept, {**entry, **observation(spool), **price},
+                            send=bool(spool) and not observe and not entry.get('error'),
+                            used_before=(spool or {}).get('used_weight'), material=fil.get('material'))
+    return settlement.run_plan(serial, kept, sm)
 
 
 def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
-    """Settle one ended job (`{subtask, plate, mapping}`) at `pct` %: deduct and log; returns the new entries."""
+    """Settle one ended job (`{subtask, plate, mapping}`) at `pct` %: deduct and log; returns the new entries.
+    `job['settlement']` is the print as `settlement.begin` made it at its end; without one it is made here."""
+    kept = job.get('settlement') or settlement.begin(serial, job, pct)
+    try:
+        settlement.recover(sm)          # what an earlier print left comes first: it may be on the same spools
+    except Exception as exc:  # noqa: BLE001 - this print is settled or kept all the same
+        log.warning("usage: printer %s: cannot take up what is left to settle: %s", serial, exc)
+    return settle_kept(serial, job, sm, kept)
+
+
+def settle_kept(serial: str, job: dict, sm, kept: dict) -> list[dict]:
+    """Settle the print `kept`. When the Hub cannot store that, the print stays in memory; another error before its
+    amounts are known ends it, with nothing deducted."""
+    settlement.working(kept)
+    try:
+        _guard_record(serial, {})
+        try:
+            return _settle_kept(serial, job, kept['pct'], sm, kept)
+        except settlement.CANNOT_STORE:
+            raise
+        except Exception:
+            if 'planned' in kept:
+                raise                   # its plan says what is left
+            if demo.is_on():
+                settlement.keep(serial, kept, "the demo is on", job)
+                return []
+            log.exception("usage: printer %s: settling %s failed", serial, kept['job'])
+            kept.pop('rows', None)
+            return settlement.give_up(serial, kept)
+    except settlement.CANNOT_STORE as exc:
+        if 'planned' not in kept:
+            kept.pop('rows', None)      # the next try works them out again
+            settlement.keep(serial, kept, exc, job)
+        raise
+    finally:
+        settlement.finished(kept)
+
+
+def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dict]:
     from .. import inventory
 
     name = job.get('subtask') or ''
@@ -1647,9 +1814,10 @@ def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
 
     def fail(error: str) -> list[dict]:
         log.warning("usage: printer %s: job %r not settled: %s", serial, name, error)
-        return [append(serial, {'job': name, 'print_id': uuid.uuid4().hex, 'grams': None, 'spool_id': None, 'slot': None, 'observe': False,
-                                'material': None, 'vendor': None, 'name': None, 'color_hex': None,
-                                'printer_name': pname, 'outcome': outcome, 'error': error})]
+        settlement.make_row(kept, {'job': name, 'grams': None, 'spool_id': None, 'slot': None, 'observe': False,
+                                   'material': None, 'vendor': None, 'name': None, 'color_hex': None,
+                                   'printer_name': pname, 'outcome': outcome, 'error': error})
+        return settlement.run_plan(serial, kept, sm)[0]
     if p is None or not name:
         return fail('file_not_found')
     if not isinstance(job.get('mapping'), list) or not job['mapping']:
@@ -1659,7 +1827,7 @@ def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
         data, path = fetch_3mf(p, name, job.get('plate'))
     except tlspin.CertChanged:
         return fail('cert_changed')
-    except ftps.FtpsError:
+    except (ftps.FtpsError, OSError):
         return fail('printer_unreachable')
     if data is None:
         return fail('file_not_found')
@@ -1701,7 +1869,7 @@ def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
                 log.warning("usage: printer %s: cannot list spools: %s", serial, e)
                 spool_error = 'spoolman_unreachable'
         out, deducted = _apply_settlement_plan(
-            serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe,
+            serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe, kept,
         )
     log.info("usage: printer %s: job %r settled from %s (%d entries%s)", serial, name, path, len(out),
              ', observe mode' if observe else '')

@@ -1,0 +1,685 @@
+"""Settle the filament of one ended print exactly once, across a stop of the Hub at any point.
+
+Responsibility: the plan file of a print (`usage/settle-<print_id>.json`), the state of each deduction in it, what may be
+sent again after a stop, and what waits for the owner. It does not work out what a print used (`usage.settle` does) and
+does not own the month files (`usage._write_line` writes them).
+
+How to extend in 2 steps:
+1. Add the row state to the constants below and say in `advance` what a stop in that state means.
+2. Add the case to `tests/test_print_settlement.py`, with a real process stop and two restarts.
+
+A row's states: `planned` (never sent) -> `sending` (marked on disk before the request leaves) -> `confirmed` (the
+inventory answered with the spool), `refused` (it answered with a definite refusal) or `uncertain` (no answer that says
+which). `noted` rows have nothing to send. A final row is written to the month file once (`logged`), and a confirmed one
+gets its `usage.recorded` event once (`published`); then the plan file goes. The rule for every doubt: nothing is sent.
+All sends happen under `inventory._LOCK`, which other processes share.
+
+Nothing is sent before its plan is stored. A print whose plan cannot be stored is kept in memory (`keep`), shown as not
+saved and tried again; a stop before that loses it, so its amounts are in the Hub's log. A damaged plan file is set aside
+and stops only itself."""
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import logging
+import math
+import os
+import re
+import threading
+import uuid
+from pathlib import Path
+
+from .. import config, datastore_mode, demo, event_sink, inventory_database, operational_state, safe_fs
+from ..inventory_client import MAINTENANCE_CODE, InventoryError
+from ..inventory_identity import observation
+from ..inventory_port import inventory_provider
+from . import registry, usage
+
+log = logging.getLogger(__name__)  # this module's logger
+
+VERSION = 1  # the plan file format this code reads and writes
+PLAN_FILE = re.compile(r"settle-([0-9a-f]{32})\.json")  # a print's plan file in its printer's usage folder
+ASIDE_FILE = re.compile(PLAN_FILE.pattern + r"\.unreadable(?:\.\d)?")  # a damaged one that was set aside
+LEFT_FILE = re.compile(PLAN_FILE.pattern + r"\.\w+\.tmp")  # what a stop in the middle of a write leaves
+PLANNED = 'planned'  # never sent
+SENDING = 'sending'  # marked before the request leaves; after a stop nobody knows whether it arrived
+UNCERTAIN = 'uncertain'  # sent or not, nobody can say: it waits for the owner
+CONFIRMED = 'confirmed'  # the grams are off the spool
+REFUSED = 'refused'  # the inventory said no, so nothing was written
+NOTED = 'noted'  # nothing to send (logged only, no spool, an error before the deduction)
+FINAL = (CONFIRMED, REFUSED, NOTED)  # the states that go to the month file
+SENT = (SENDING, UNCERTAIN, CONFIRMED)  # the states of a row whose request left
+DEFINITE_REFUSALS = (400, 401, 403, 404, 405, 409, 422)  # answers that say the inventory did not change
+PRICE_FIELDS = ('price_amount', 'price_weight_g', 'price_currency', 'price_source')  # only a deducted row keeps a price
+SAME_GRAMS = 0.005  # two weights this close are the same one (the smallest deduction is 0.01 g)
+CANNOT_STORE = (OSError, datastore_mode.DatastoreRefused)  # a full disk, a folder without the right, a refusing mode
+KEPT_ROWS = 1000  # entries kept in memory at most while their plans cannot be stored
+
+
+@dataclasses.dataclass(frozen=True)
+class Kept:
+    """An ended print that is only in memory, because its plan cannot be stored."""
+    serial: str  # its printer
+    plan: dict  # its plan
+    path: Path  # where the plan belongs; the problem is noted under it
+    job: dict | None  # what the printer reported, to work the amounts out; None when they are known
+    size: int  # the entries it counts for in KEPT_ROWS
+
+
+_active: set[str] = set()  # print ids this process is settling now: recovery leaves them alone
+_kept: dict[str, Kept] = {}  # the prints that are only in memory by print id, in the order they ended
+_active_lock = threading.Lock()  # guards _active and _kept
+
+
+# ---------------------------------------------------------------- the plan file
+
+def _path(serial: str, print_id: str) -> Path:
+    return usage._dir(serial) / usage.DIR / f"settle-{print_id}.json"
+
+
+def _save(serial: str, plan: dict) -> None:
+    """Write the plan so that it survives a power loss: the file, then its folder entry. Without the folder's fsync the
+    rename could be lost and `sending` would read as `planned` again. Windows has no folder to flush; flushing the
+    renamed file is what it offers, and on both systems the spool's own weight is checked before any resume."""
+    path = _path(serial, plan['print_id'])
+    datastore_mode.guard_store("I27", path)
+    operational_state.write(path, plan)
+    if os.name == "nt":
+        inventory_database.fsync_file(path)
+    else:
+        safe_fs.fsync_dir(path.parent)
+
+
+def _remove(serial: str, plan: dict) -> None:
+    path = _path(serial, plan['print_id'])
+    datastore_mode.guard_store("I27", path)
+    if path.parent.is_dir():
+        path.unlink(missing_ok=True)
+        safe_fs.fsync_dir(path.parent)
+
+
+def _load(path: Path) -> dict | None:
+    """A plan file's content; None for one that is gone, damaged or of a newer format. Such a file is noted and nothing
+    is sent for it. `_tidy` sets a damaged one aside; one that a newer release wrote, or that cannot be read now, stays."""
+    datastore_mode.guard_store("I27", path)
+    try:
+        plan = operational_state.read(path, None)
+    except OSError as e:
+        usage._report(path, f"cannot read this print's settlement: {e}")
+        return None
+    except (ValueError, RecursionError) as e:
+        usage._report(path, f"this print's settlement is damaged ({e}); nothing is sent for it")
+        return None
+    if plan is None:
+        return None
+    if _is_newer(plan):
+        usage._report(path, "this print's settlement is from a newer release; nothing is sent for it")
+        return None
+    if not _is_sound(plan) or path.name != f"settle-{plan['print_id']}.json":
+        usage._report(path, "this print's settlement is damaged; nothing is sent for it")
+        return None
+    return plan
+
+
+def _is_newer(plan) -> bool:
+    return isinstance(plan, dict) and type(plan.get('v')) is int and plan['v'] > VERSION
+
+
+def _is_sound(plan) -> bool:
+    """The plan has everything the code below reads, each of its kind."""
+    return (isinstance(plan, dict) and plan.get('v') == VERSION
+            and all(isinstance(plan.get(k), str) for k in ('print_id', 'at', 'job', 'outcome'))
+            and isinstance(plan.get('rows', []), list) and all(_is_sound_row(row) for row in plan.get('rows', [])))
+
+
+def _is_sound_row(row) -> bool:
+    entry = row.get('entry') if isinstance(row, dict) else None
+    if not isinstance(entry, dict) or row.get('state') not in (PLANNED, *SENT, REFUSED, NOTED):
+        return False
+    return (isinstance(row.get('id'), str) and usage.ENTRY_ID.fullmatch(row['id']) is not None and entry.get('id') == row['id']
+            and type(row.get('attempt')) is int and all(type(row.get(k)) is bool for k in ('logged', 'published'))
+            and (row.get('used_before') is None or _is_number(row['used_before']))
+            and all(isinstance(entry.get(k), str) for k in ('at', 'job'))
+            and (row['state'] == NOTED or (type(entry.get('spool_id')) is int and _is_number(entry.get('grams'))
+                                           and entry['grams'] > 0)))
+
+
+def _names(serial: str, pattern: re.Pattern) -> list[str]:
+    try:
+        return sorted(n for n in os.listdir(usage._dir(serial) / usage.DIR) if pattern.fullmatch(n))
+    except OSError:
+        return []
+
+
+def _plans(serial: str) -> list[dict]:
+    """The printer's stored plans. One whose print is in memory is left out: the memory knows more."""
+    folder, kept = usage._dir(serial) / usage.DIR, {k.plan['print_id'] for k in _all_kept()}
+    found = [plan for plan in (_load(folder / n) for n in _names(serial, PLAN_FILE)
+                               if PLAN_FILE.fullmatch(n)[1] not in kept) if plan is not None]
+    return sorted(found, key=lambda plan: plan['at'])
+
+
+def _serials() -> list[str]:
+    """Every printer with a log, set up or not."""
+    root = demo.where(config.paths().state / "printers", "printers")
+    if not root.is_dir():
+        return []
+    return [d.name for d in sorted(root.iterdir()) if d.is_dir() and registry.SERIAL.fullmatch(d.name)]
+
+
+def _all_plans() -> list[tuple[str, dict]]:
+    """(serial, plan) of every printer."""
+    return [(serial, plan) for serial in _serials() for plan in _plans(serial)]
+
+
+def _tidy() -> None:
+    """Remove what a stop left of unfinished writes, and set the damaged plans aside under their own names. The caller
+    holds `inventory._LOCK`; a print that is being settled without it is active, and its files are left alone."""
+    for serial in _serials():
+        folder = usage._dir(serial) / usage.DIR
+        for pattern in (LEFT_FILE, PLAN_FILE):
+            for name in _names(serial, pattern):
+                path = folder / name
+                datastore_mode.guard_store("I27", path)
+                try:
+                    if _is_active({'print_id': pattern.fullmatch(name)[1]}):
+                        continue
+                    if pattern is LEFT_FILE:
+                        path.unlink(missing_ok=True)
+                    elif _is_damaged(path) and (aside := usage._set_aside(path, "I27")) is not None:
+                        usage._forget(path)
+                        usage._report(aside, "this print's settlement is damaged; kept aside, nothing is sent for it")
+                except OSError as e:
+                    log.warning("usage: %s cannot be tidied: %s", path, e)
+
+
+def _is_damaged(path: Path) -> bool:
+    datastore_mode.guard_store("I27", path)
+    try:
+        plan = operational_state.read(path, None)
+    except (ValueError, RecursionError):
+        return True
+    return plan is not None and not _is_newer(plan) and not (
+        _is_sound(plan) and path.name == f"settle-{plan['print_id']}.json")
+
+
+def damaged() -> list[Path]:
+    """The damaged plans, set aside or not yet, that wait for the owner's look (the Checks row)."""
+    found = []
+    for serial in _serials():
+        folder = usage._dir(serial) / usage.DIR
+        found += [folder / name for name in _names(serial, ASIDE_FILE)]
+        found += [folder / name for name in _names(serial, PLAN_FILE) if _is_damaged(folder / name)]
+    return found
+
+
+# ---------------------------------------------------------------- prints that cannot be stored yet
+
+def _all_kept() -> list[Kept]:
+    with _active_lock:
+        return list(_kept.values())
+
+
+def kept_count() -> int:
+    """How many ended prints are only in memory (the Checks row)."""
+    return len(_all_kept())
+
+
+def keep(serial: str, plan: dict, why, job: dict | None = None) -> None:
+    """Hold a print whose plan cannot be stored, so that it is shown and tried again. Its amounts go to the log, the only
+    place that has them when the Hub stops first. `job`: needed while the amounts are not known."""
+    pid, path = plan['print_id'], _path(serial, plan['print_id'])
+    size = len(plan.get('rows', [])) or 1
+    with _active_lock:
+        before = _kept.get(pid)
+        room = size + sum(k.size for k in _kept.values() if k is not before) <= KEPT_ROWS
+        if room:
+            _kept[pid] = Kept(serial, plan, path, job, size)
+        else:
+            _kept.pop(pid, None)
+    if before is None or (before.job is not None and job is None) or not room:
+        for row in plan.get('rows', [{}]):
+            entry = row.get('entry', {})
+            log.warning("usage: printer %s: job %r ended %s at %s %% (print %s) and is not saved: %s g of spool %s, slot %s, %s",
+                        serial, plan['job'], plan['at'], plan.get('pct'), pid, entry.get('grams'), entry.get('spool_id'),
+                        entry.get('slot'), 'kept in memory' if room else 'given up, too many wait already')
+    usage._report(path, f"this print cannot be saved ({why}); " + (
+        "it is kept in memory and tried again" if room else "too many wait already, its amounts are only in the Hub's log"))
+
+
+def _release(plan: dict) -> None:
+    """The plan is on disk now."""
+    with _active_lock:
+        was = _kept.pop(plan['print_id'], None)
+    if was is not None:
+        usage._forget(was.path)
+
+
+# ---------------------------------------------------------------- from the end of a print to its plan
+
+def begin(serial: str, job: dict, pct: float) -> dict:
+    """The plan of an ended print, on disk before anything is worked out. When it cannot be stored the settling goes on:
+    `run_plan` stores it before anything is sent, or keeps the print. `finished` must be called when its settling ends."""
+    name = job.get('subtask') or ''
+    plan = {'v': VERSION, 'print_id': uuid.uuid4().hex, 'serial': serial, 'job': name,
+            'outcome': job.get('outcome') if job.get('outcome') in usage.OUTCOMES else 'unknown', 'pct': pct,
+            'at': usage._iso(usage._now()), 'run': event_sink.runs.last(serial, name) or None, 'printer_name': serial}
+    working(plan)
+    try:
+        usage._guard_record(serial, {})
+        printer = registry.load().get(serial)
+        if printer is not None:
+            plan['printer_name'] = registry.display_name(printer)
+        _save(serial, plan)
+        folder = _path(serial, plan['print_id']).parent
+        for parent in (folder.parent, folder.parent.parent):  # the first print of a printer made these folders
+            safe_fs.fsync_dir(parent)
+    except CANNOT_STORE as e:
+        log.warning("usage: printer %s: the end of %r is not saved yet: %s", serial, name, e)
+    except BaseException:
+        finished(plan)
+        raise
+    return plan
+
+
+def working(plan: dict) -> None:
+    """This process settles the print now, until `finished`."""
+    with _active_lock:
+        _active.add(plan['print_id'])
+
+
+def finished(plan: dict) -> None:
+    """This process no longer settles the print: from here on its file says what is left."""
+    with _active_lock:
+        _active.discard(plan['print_id'])
+
+
+def _is_active(plan: dict) -> bool:
+    with _active_lock:
+        return plan['print_id'] in _active
+
+
+def make_row(plan: dict, entry: dict, *, send: bool = False, used_before=None, material=None) -> dict:
+    """One filament of the print with its final entry ID. `send`: its grams are to be taken off the spool."""
+    row = {'id': uuid.uuid4().hex, 'n': len(plan.setdefault('rows', [])) + 1, 'state': PLANNED if send else NOTED,
+           'used_before': used_before if _is_number(used_before) else None, 'attempt': 0, 'logged': False,
+           'published': False, 'material': material}
+    row['entry'] = {'id': row['id'], 'at': usage._iso(usage._now()), **entry, 'print_id': plan['print_id']}
+    plan['rows'].append(row)
+    return row
+
+
+def run_plan(serial: str, plan: dict, sm) -> tuple[list[dict], bool]:
+    """Store the complete plan, then carry it out: (the print's entries, whether something was deducted). A plan that
+    cannot be stored is kept, and nothing is sent."""
+    plan.setdefault('rows', [])
+    plan['planned'] = True  # from here on its amounts are known
+    try:
+        _store(serial, plan)
+    except CANNOT_STORE as e:
+        keep(serial, plan, e)
+        return [_unsaved(entry) for entry in _entries(plan)], False
+    deducted = bool(plan['rows']) and advance(serial, plan, sm, fresh=True)
+    return [shown(row) for row in plan['rows']], deducted
+
+
+def _store(serial: str, plan: dict) -> None:
+    if plan['rows']:
+        _save(serial, plan)
+    else:
+        _remove(serial, plan)  # nothing was used
+    _release(plan)
+
+
+def _is_open(plan: dict) -> bool:
+    """Its rows are shown and can be answered: nobody works on it, also when a failure left it without the mark."""
+    return bool(plan.get('open')) or ('rows' in plan and not _is_active(plan))
+
+
+def _job_entry(plan: dict, error: str) -> dict:
+    """The one entry of a print without amounts. The print's own id is the entry's, so it cannot be there twice."""
+    return {'id': plan['print_id'], 'at': plan['at'], 'job': plan['job'], 'print_id': plan['print_id'], 'grams': None,
+            'spool_id': None, 'slot': None, 'observe': False, 'material': None, 'vendor': None, 'name': None,
+            'color_hex': None, 'printer_name': plan.get('printer_name') or plan.get('serial'), 'outcome': plan['outcome'],
+            'error': error}
+
+
+def _interrupted(serial: str, plan: dict) -> None:
+    """The Hub stopped before it knew what the print used: say so, deduct nothing."""
+    usage._write_line(serial, _job_entry(plan, usage.INTERRUPTED), once=True)
+    _remove(serial, plan)
+
+
+def give_up(serial: str, plan: dict) -> list[dict]:
+    """An error in the Hub ended the settling before the amounts were known, and would end it again: say so, deduct
+    nothing."""
+    entry = _job_entry(plan, usage.FAILED)
+    usage._write_line(serial, entry, once=True)
+    _remove(serial, plan)
+    _release(plan)
+    return [entry]
+
+
+# ---------------------------------------------------------------- the deductions
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _held(plan: dict, row: dict, others: list[dict]) -> bool:
+    """Another deduction from the same spool is uncertain: its weight cannot show whether this one is still due."""
+    spool = row['entry']['spool_id']
+    return any(r['state'] in (UNCERTAIN, SENDING) and r['entry'].get('spool_id') == spool and r is not row
+               for p in (plan, *others) for r in p.get('rows', []))
+
+
+def _same_spool(entry: dict, spool) -> bool:
+    """The inventory and the spool are the ones the plan was made with. Missing evidence is not a match."""
+    seen = observation(spool)
+    return all(entry.get(k) and seen.get(k) == entry[k] for k in ('inventory_authority', 'spool_registered')) \
+        and spool.get('id') == entry['spool_id']
+
+
+def _untouched(plan: dict, row: dict, sm) -> bool | None:
+    """Whether the spool is exactly as the plan left it, so this never sent deduction is still due. None: the inventory
+    cannot be read now. A restored backup, a weighing in between or a reused spool id shows as a difference."""
+    entry = row['entry']
+    try:
+        spool = inventory_provider(sm).get_spool(entry['spool_id'])
+    except InventoryError as e:
+        return False if e.status == 404 else None
+    except Exception as e:  # noqa: BLE001 - an inventory that changes under the read: ask again later
+        log.warning("usage: spool %s cannot be checked: %s", entry['spool_id'], e)
+        return None
+    if not isinstance(spool, dict) or not _same_spool(entry, spool):
+        return False
+    if not _is_number(row['used_before']) or not _is_number(spool.get('used_weight')):
+        return False
+    return abs(spool['used_weight'] - (row['used_before'] + _taken(plan, entry['spool_id']))) < SAME_GRAMS
+
+
+def _taken(plan: dict, spool_id: int) -> float:
+    """The grams of this print that are confirmed off the spool."""
+    return sum(r['entry']['grams'] for r in plan['rows']
+               if r['state'] == CONFIRMED and r['entry']['spool_id'] == spool_id)
+
+
+def _send(serial: str, plan: dict, row: dict, sm) -> None:
+    """One request for one row. The mark is on disk before the request leaves, so a stop can never hide it."""
+    entry = row['entry']
+    usage._guard_record(serial, entry)
+    row['state'] = SENDING
+    row['attempt'] += 1
+    _save(serial, plan)
+    error = None
+    try:
+        answer = inventory_provider(sm).record_usage(entry['spool_id'], entry['grams'])
+        state = CONFIRMED if isinstance(answer, dict) and answer.get('id') == entry['spool_id'] else UNCERTAIN
+    except InventoryError as e:
+        # A typed refusal of the native inventory is raised before it opens its store, so nothing was written.
+        refused = datastore_mode.refusal_from(e)
+        if refused:
+            log.warning("usage: printer %s: deduction refused (%s). %s", serial, refused.reason, refused.action)
+            state, error = REFUSED, refused.reason
+        elif e.status == 503 and e.body.get('code') == MAINTENANCE_CODE:
+            log.info("usage: printer %s: the inventory is in maintenance; %s g from spool %s wait", serial, entry['grams'],
+                     entry['spool_id'])
+            state = PLANNED
+        else:
+            state, error = (REFUSED, 'spoolman_failed') if e.status in DEFINITE_REFUSALS else (UNCERTAIN, None)
+            log.warning("usage: printer %s: deducting %s g from spool %s: %s: %s", serial, entry['grams'],
+                        entry['spool_id'], state, e)
+    except Exception:  # noqa: BLE001 - whatever broke, the request may have arrived
+        log.exception("usage: printer %s: deducting %s g from spool %s", serial, entry['grams'], entry['spool_id'])
+        state = UNCERTAIN
+    row['state'] = state
+    if error:
+        _refuse(row, error)
+    _save(serial, plan)
+    if state == CONFIRMED:
+        _shift(plan, entry)
+
+
+def _shift(plan: dict, entry: dict) -> None:
+    """The Hub itself took the grams off just now, so the rows of other prints that were planned before it and never sent
+    are due from the spool's new weight. Where a stop or an error leaves this out, their weight does not agree and the
+    owner is asked."""
+    def due(other):
+        return [r for r in other.get('rows', []) if r['state'] == PLANNED and r['entry']['spool_id'] == entry['spool_id']
+                and _is_number(r['used_before'])]
+    for kept in _all_kept():
+        for row in due(kept.plan):
+            row['used_before'] += entry['grams']
+    for serial, other in _all_plans():
+        rows = due(other) if other['print_id'] != plan['print_id'] else []
+        for row in rows:
+            row['used_before'] += entry['grams']
+        if rows:
+            try:
+                _save(serial, other)
+            except CANNOT_STORE as e:
+                log.warning("usage: printer %s: %s cannot be updated: %s", serial, other['job'], e)
+
+
+def _refuse(row: dict, error: str) -> None:
+    """The row's final outcome is that nothing was taken off, for this reason."""
+    row['state'] = REFUSED
+    row['entry'] = {**{k: v for k, v in row['entry'].items() if k not in PRICE_FIELDS}, 'error': error}
+
+
+def _publish(serial: str, plan: dict, row: dict, *, first: bool) -> None:
+    entry = row['entry']
+    try:
+        row['published'] = event_sink.emit_once(
+            "usage.recorded", {"type": "printer", "id": serial, "name": entry.get('printer_name') or serial},
+            {"printer": serial, "job": entry['job'], "spool": entry['spool_id'], "entry": row['id'],
+             "ended": usage._epoch(entry['at']),
+             **{k: entry[k] for k in ('inventory_authority', 'spool_registered') if entry.get(k)},
+             "material": row.get('material'), "grams": entry['grams'], "run": plan.get('run')},
+            field="entry", since_at=usage._iso((usage._epoch(entry['at']) or usage._now()) - 86400), first=first)
+    except datastore_mode.DatastoreRefused as e:
+        log.warning("usage: printer %s: the event of entry %s waits (%s). %s", serial, row['id'], e.reason, e.action)
+
+
+def advance(serial: str, plan: dict, sm, *, fresh: bool = False) -> bool:
+    """Take every row as far as it can be proven; True when a deduction was confirmed. The caller holds
+    `inventory._LOCK`. `fresh`: the plan was made under this same hold of the lock, so its spools need no second look."""
+    deducted = False
+    others = [] if fresh else [p for _, p in _all_plans() if p['print_id'] != plan['print_id']]
+    stopped = [r for r in plan['rows'] if r['state'] == SENDING]
+    if stopped:  # the process stopped between the mark and the answer
+        for row in stopped:
+            row['state'] = UNCERTAIN
+        _save(serial, plan)
+    for row in plan['rows']:
+        if row['state'] == PLANNED and not _held(plan, row, others):
+            due = True if fresh else _untouched(plan, row, sm)
+            if due:
+                _send(serial, plan, row, sm)
+                deducted = deducted or row['state'] == CONFIRMED
+            elif due is False:
+                row['state'] = UNCERTAIN
+                _save(serial, plan)
+        if row['state'] not in FINAL:
+            continue
+        first = not row['logged']  # the event follows this mark, so without it no event was written yet
+        if first:
+            usage._write_line(serial, row['entry'], once=True)
+            row['logged'] = True
+            _save(serial, plan)
+        if row['state'] == CONFIRMED and not row['published']:
+            _publish(serial, plan, row, first=first)
+    if all(_done(row) for row in plan['rows']):
+        _remove(serial, plan)
+    else:
+        plan['open'] = True  # nobody works on it now: its rows show as uncertain
+        _save(serial, plan)
+    return deducted
+
+
+def _done(row: dict) -> bool:
+    return row['state'] in FINAL and row['logged'] and (row['published'] or row['state'] != CONFIRMED)
+
+
+def recover(sm) -> bool:
+    """Take up what an earlier stop or failure left, in the order the prints ended, then the prints that are only in
+    memory. True: try again later."""
+    from .. import inventory
+
+    if demo.is_on():  # the real plans are out of reach while the demo's folder is in use
+        return True
+    deducted = False
+    if _has_work():
+        with inventory._LOCK:
+            _tidy()
+            for serial, print_id in [(serial, plan['print_id']) for serial, plan in _all_plans()]:
+                plan = _load(_path(serial, print_id))  # as the prints before it left it
+                if plan is None or _is_active(plan):
+                    continue
+                with _noted(serial, plan):
+                    if 'rows' in plan:
+                        deducted = advance(serial, plan, sm) or deducted
+                    else:
+                        _interrupted(serial, plan)
+    for kept in _all_kept():
+        with _noted(kept.serial, kept.plan):
+            deducted = _take_up(kept, sm) or deducted
+    if deducted:
+        event_sink.weight_changed(sm)
+    return unfinished()
+
+
+def _has_work() -> bool:
+    """Something in the folders is not a print that is being settled now."""
+    return any(not _is_active({'print_id': pattern.fullmatch(name)[1]}) for serial in _serials()
+               for pattern in (PLAN_FILE, LEFT_FILE) for name in _names(serial, pattern))
+
+
+def _take_up(kept: Kept, sm) -> bool:
+    """Try again to store a print that is only in memory, then carry it out; True when a deduction was confirmed."""
+    from .. import inventory
+
+    if kept.job is not None:
+        usage.settle_kept(kept.serial, kept.job, sm, kept.plan)
+        return False  # it has told the weight change itself
+    working(kept.plan)
+    try:
+        with inventory._LOCK:
+            _store(kept.serial, kept.plan)
+            return bool(kept.plan['rows']) and advance(kept.serial, kept.plan, sm)
+    finally:
+        finished(kept.plan)
+
+
+@contextlib.contextmanager
+def _noted(serial: str, plan: dict):
+    """One print's trouble must not keep the others waiting."""
+    try:
+        yield
+    except datastore_mode.DatastoreRefused as e:
+        log.warning("usage: printer %s: settlement refused (%s). %s", serial, e.reason, e.action)
+    except OSError as e:
+        log.warning("usage: printer %s: settling %s waits: %s", serial, plan.get('job'), e)
+    except Exception:  # noqa: BLE001 - see above
+        log.exception("usage: printer %s: settling %s could not be taken up", serial, plan.get('job'))
+
+
+def unfinished() -> bool:
+    """Something is left that this Hub can still finish by itself (a row that waits for the owner is not)."""
+    if _all_kept():
+        return True
+    plans = [p for _, p in _all_plans() if not _is_active(p)]
+    for plan in plans:
+        if not plan.get('open'):
+            return True
+        others = [p for p in plans if p is not plan]
+        for row in plan['rows']:
+            waits = row['state'] == UNCERTAIN or (row['state'] == PLANNED and _held(plan, row, others))
+            if not waits and not _done(row):
+                return True
+    return False
+
+
+# ---------------------------------------------------------------- the owner's answer
+
+def resolve(entry_id: str, taken_off: bool, attempt: int, sm) -> dict:
+    """Settle one uncertain row by the owner's word and return it. "Taken off" sends nothing. "Not taken off" sends the
+    row once more under its own id, to the same spool only; when that spool is gone or replaced, nothing is sent and the
+    row ends as `spool_changed`. `attempt` is the one the owner saw: a second click or a
+    second page names one that is over and is refused."""
+    from .. import inventory
+
+    with inventory._LOCK:
+        found = next(((serial, plan, row) for serial, plan in _all_plans() if _is_open(plan)
+                      for row in plan['rows'] if row['id'] == entry_id), None)
+        if found is None:
+            if usage.known_entry(entry_id):
+                raise usage.AlreadySettled(f"usage entry {entry_id} is settled already")
+            raise usage.UsageNotFound(f"no usage entry {entry_id}")
+        serial, plan, row = found
+        usage._guard_record(serial, row['entry'])
+        if row['state'] != UNCERTAIN or row['attempt'] != attempt:
+            raise usage.AlreadySettled(f"usage entry {entry_id} changed meanwhile; look at it again")
+        deducted = False
+        if taken_off:
+            row['state'] = CONFIRMED
+            _save(serial, plan)
+        elif not _rebase(plan, row, sm):
+            _refuse(row, usage.SpoolChanged.code)
+            _save(serial, plan)
+        else:
+            _save(serial, plan)         # a stop here leaves it planned: sent on restart if the spool is still like this
+            _send(serial, plan, row, sm)
+            deducted = row['state'] == CONFIRMED
+        deducted = advance(serial, plan, sm) or deducted
+    if deducted:
+        event_sink.weight_changed(sm)
+    return shown(row)
+
+
+def _rebase(plan: dict, row: dict, sm) -> bool:
+    """Make the row due again, measured from the spool's weight now; False when its spool is gone or is another one.
+    A spool that cannot be told apart is neither: the row stays as it is."""
+    entry = row['entry']
+    try:
+        spool = inventory_provider(sm).get_spool(entry['spool_id'])
+    except InventoryError as e:
+        if e.status != 404:
+            raise
+        return False
+    seen = observation(spool)
+    if not all(entry.get(k) and seen.get(k) for k in ('inventory_authority', 'spool_registered')):
+        raise usage.SpoolChanged(f"spool {entry['spool_id']} cannot be identified; nothing was taken off")
+    if not _same_spool(entry, spool):
+        return False
+    if not _is_number(spool.get('used_weight')):
+        raise usage.SpoolChanged(f"spool {entry['spool_id']} has no readable weight; nothing was taken off")
+    row['used_before'] = spool['used_weight'] - _taken(plan, entry['spool_id'])
+    row['state'] = PLANNED
+    return True
+
+
+# ---------------------------------------------------------------- what the owner sees
+
+def shown(row: dict) -> dict:
+    """The row as a usage entry. Without a final outcome it is uncertain; `attempt` is there when the owner can answer
+    (a row that was never sent still waits for the inventory or for another row of its spool)."""
+    if row['state'] in FINAL:
+        return row['entry']
+    entry = {**{k: v for k, v in row['entry'].items() if k not in PRICE_FIELDS}, 'error': usage.UNCERTAIN}
+    return {**entry, 'attempt': row['attempt']} if row['state'] == UNCERTAIN else entry
+
+
+def _entries(plan: dict) -> list[dict]:
+    return [row['entry'] for row in plan['rows']] if 'planned' in plan else [_job_entry(plan, usage.UNSAVED)]
+
+
+def _unsaved(entry: dict) -> dict:
+    return {**{k: v for k, v in entry.items() if k not in PRICE_FIELDS}, 'error': usage.UNSAVED}
+
+
+def waiting(serial: str) -> list[dict]:
+    """The entries of the prints that are only in memory and of the printer's open plans; those already in the month file
+    have the same ids."""
+    kept = [] if demo.is_on() else [_unsaved(entry) for k in _all_kept() if k.serial == serial for entry in _entries(k.plan)]
+    return kept + [shown(row) for plan in _plans(serial) if _is_open(plan) for row in plan['rows']]

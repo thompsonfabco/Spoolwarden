@@ -31,6 +31,7 @@ class FakeSpoolman:
 
     def use(self, spool_id, grams):
         self.uses.append((spool_id, grams))
+        return self.spools[spool_id]          # the inventory answers a deduction with the spool
 
 
 @pytest.fixture(autouse=True)
@@ -56,6 +57,71 @@ def _make_3mf(used_g: float = 42.5, ftype: str = "PLA", color: str = "#FF0000") 
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("Metadata/slice_info.config", xml)
     return buf.getvalue()
+
+
+PRINTER = "01P00A000000021"  # the printer of the count cases
+NOW = dt.datetime(2026, 12, 15, 12, tzinfo=dt.timezone.utc).timestamp()  # their clock
+PRINT = "c" * 32  # one print's id
+
+
+def _counts(monkeypatch, rows, undone=()):
+    """(the analytics month by key, the printer's own month by key) of logged rows; `undone` are indexes into them."""
+    registry.upsert(registry.Printer(serial=PRINTER, ip="192.0.2.21", access_code="12345678", name="Workshop X1"))
+    monkeypatch.setattr(busage, "_now", lambda: NOW)
+    logged = [busage.append(PRINTER, {"job": "part", "spool_id": 70 + n, "slot": "A1", "observe": False, **row})
+              for n, row in enumerate(rows)]
+    for n in undone:
+        busage._write_line(PRINTER, {"undo": logged[n]["id"], "at": busage._iso(NOW)})
+    view = analytics.view(months=3, sm=FakeSpoolman(), now=NOW)
+    own = busage.entries(PRINTER, 90, by="month")["months"]
+    for month in own:           # both readers follow one rule
+        seen = next(m for m in view["months"] if m["month"] == month["month"])
+        assert {k: month[k] for k in ("grams", "prints", "unfinished_prints")} == {k: seen[k] for k in ("grams", "prints", "unfinished_prints")}
+    return {m["month"]: m for m in view["months"]}, view
+
+
+def test_two_rows_of_one_print_are_one_print(monkeypatch):
+    months, view = _counts(monkeypatch, [{"grams": 21.92, "print_id": PRINT, "outcome": "failed"},
+                                         {"grams": 9.6, "print_id": PRINT, "outcome": "failed"},
+                                         {"grams": 25.0, "print_id": "d" * 32, "outcome": "finished"}])
+    month = months["2026-12"]
+    assert month["prints"] == 2 and month["grams"] == 56.52 and month["unfinished_prints"] == 1
+    assert month["unfinished_grams"] == 31.52 and month["by_printer"][0]["prints"] == 2
+    biggest = next(i["text"] for i in view["insights"] if "biggest" in i["key"])
+    assert "32" in biggest or "31.5" in biggest        # the print's total, not its largest row
+
+
+def test_old_rows_without_a_print_id_count_one_each(monkeypatch):
+    month = _counts(monkeypatch, [{"grams": 21.92}, {"grams": 9.6}])[0]["2026-12"]
+    assert month["prints"] == 2 and month["grams"] == 31.52
+
+
+@pytest.mark.parametrize("undone,prints,grams", [((0,), 1, 9.6), ((1,), 1, 21.92), ((0, 1), 0, 0)])
+def test_a_print_counts_while_one_of_its_rows_remains(monkeypatch, undone, prints, grams):
+    rows = [{"grams": 21.92, "print_id": PRINT}, {"grams": 9.6, "print_id": PRINT}]
+    month = _counts(monkeypatch, rows, undone)[0]["2026-12"]
+    assert month["prints"] == prints and month["grams"] == grams
+
+
+@pytest.mark.parametrize("undone,home", [((), "2026-11"), ((0,), "2026-12")])
+def test_a_print_over_two_months_counts_in_its_earliest_remaining_month(monkeypatch, undone, home):
+    rows = [{"grams": 5.0, "print_id": PRINT, "at": "2026-11-30T23:59:59Z"},
+            {"grams": 7.0, "print_id": PRINT, "at": "2026-12-01T00:00:01Z"}]
+    months = _counts(monkeypatch, rows, undone)[0]
+    assert {k: m["prints"] for k, m in months.items()} == {"2026-10": 0, "2026-11": 0, "2026-12": 0, home: 1}
+    assert months["2026-12"]["grams"] == 7.0 and months["2026-11"]["grams"] == (0 if undone else 5.0)
+
+
+def test_a_print_has_no_weight_only_when_none_of_its_rows_has_one(monkeypatch):
+    month = _counts(monkeypatch, [{"grams": None, "print_id": PRINT}, {"grams": 9.6, "print_id": PRINT},
+                                  {"grams": None, "print_id": "d" * 32, "error": "settlement_interrupted"}])[0]["2026-12"]
+    assert month["prints"] == 2 and month["no_weight_prints"] == 1
+
+
+def test_grams_of_error_rows_stay_in_the_month(monkeypatch):
+    month = _counts(monkeypatch, [{"grams": 21.92, "print_id": PRINT, "error": "ambiguous_spool"},
+                                  {"grams": 9.6, "print_id": PRINT}])[0]["2026-12"]
+    assert month["grams"] == 31.52 and month["prints"] == 1
 
 
 def test_bambu_enriched_fields_and_usage_undone(monkeypatch):

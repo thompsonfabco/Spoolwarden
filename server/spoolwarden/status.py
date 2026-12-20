@@ -253,6 +253,30 @@ def _hardware_rows() -> Iterator[Row]:
         yield Row(INFO, f"printer hardware data: {w}", key=f"printers.hardware-data.note-{n}")
 
 
+def settlement_rows() -> Iterator[Row]:
+    """The ended prints whose filament the Hub cannot settle: a damaged record that was set aside, and prints that cannot
+    be saved (known only to the Hub process: `status` does not see them). Nothing when all is well."""
+    from .bridge import settlement
+    try:
+        damaged, kept = settlement.damaged(), settlement.kept_count()
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "printers.settlement", "Printers")
+        return
+    except OSError as e:
+        yield Row(FAIL, f"print records could not be read ({type(e).__name__}: {e})", group="Printers", key="printers.settlement")
+        return
+    if damaged:
+        yield Row(FAIL, catalogue_text("check_settlement_damaged", "{count} damaged print records are set aside; nothing is taken off a spool for them", count=str(len(damaged))),
+                  catalogue_text("check_settlement_damaged_fix", "check the weights of the spools that were printing, then remove the files"),
+                  group="Printers", key="printers.settlement-damaged")
+        for i, path in enumerate(damaged[:5]):
+            yield Row(DETAIL, str(path), group="Printers", key=f"printers.settlement-damaged.{i}")
+    if kept:
+        yield Row(FAIL, catalogue_text("check_settlement_unsaved", "{count} ended prints cannot be saved; nothing is taken off a spool for them yet", count=str(kept)),
+                  catalogue_text("check_settlement_unsaved_fix", "free disk space or make the Hub's state folder writable; until then do not stop the Hub, which has them only in memory"),
+                  group="Printers", key="printers.settlement-unsaved")
+
+
 def _klipper_hardware_rows(module) -> Iterator[Row]:
     try:
         hw = module.load()
@@ -560,6 +584,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                       key="label-reader.reads-today")
     if "printers" in on:
         yield from hardware_rows()
+        yield from settlement_rows()
     if "presets" in on:
         yield from profile_rows()
     elif "library" in on:

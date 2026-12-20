@@ -289,6 +289,10 @@ export function createSlotActions(c) {
   });
   function usageNote(e) {
     if (e.undone) return t("printer_usage_note_undone");
+    if (e.error === "settlement_interrupted") return t("printer_usage_note_interrupted");
+    if (e.error === "settlement_failed") return t("printer_usage_note_failed");
+    if (e.error === "settlement_unsaved") return t("printer_usage_note_unsaved");
+    if (e.error === "deduction_uncertain") return t(e.attempt == null ? "printer_usage_note_waiting" : "printer_usage_note_uncertain");
     if (e.observe) return t("printer_usage_note_logged");
     if (e.spool_id == null) return t("printer_usage_note_no_spool");
     if (e.error) { const k = "printer_usage_reason_" + e.error; return t("printer_usage_note_not_taken", { reason: SW.t(k) !== k ? t(k) : String(e.error).replace(/_/g, " ") }); }
@@ -299,10 +303,29 @@ export function createSlotActions(c) {
     if (said) SW.result(line, "ok", said);
     const counted = !e.undone && !e.observe && e.spool_id != null && !e.error && !String(e.id).startsWith("k-");
     const b = counted ? SW.btn(t("common_undo"), { action: "undo", name: t("printer_used_undo_name", { grams: e.grams ?? "?", job: e.job || t("printer_used_job_default") }), run: () => undo(e, b) }) : null;
-    const from = e.spool ? t("printer_used_from_spool", { id: e.spool.id, name: spoolName(e.spool) }) : e.spool === null && e.spool_id != null ? t("printer_used_spool_gone") : "";
+    const gone = /_changed$/.test(e.error || ""), from = gone ? "" : e.spool ? t("printer_used_from_spool", { id: e.spool.id, name: spoolName(e.spool) }) : e.spool === null && e.spool_id != null ? t("printer_used_spool_gone") : "";
     return hx("li", { class: "plive__used", data: { state: e.undone ? "undone" : null, entry: e.id } },
       plE("span", "plive__grams mono", t("common_grams", { grams: e.grams ?? "?" })), plE("span", "plive__what", [e.job || t("printer_used_job_default"), e.slot].filter(Boolean).join(" · ")),
-      plE("span", "plive__when mono muted", plstamp(e.at)), plE("span", "plive__from muted", [from, usageNote(e)].filter(Boolean).join(" · ")), b, line);
+      plE("span", "plive__when mono muted", plstamp(e.at)), plE("span", "plive__from muted", [from, usageNote(e)].filter(Boolean).join(" · ")), b,
+      e.attempt == null || e.undone ? null : hx("div", { class: "plive__settle" }, settleButton(e, true), settleButton(e, false)), line);
+  }
+  // "Taken off" / "Not taken off": the owner's word on a deduction the Hub cannot judge.
+  function settleButton(e, taken) {
+    const word = t(taken ? "printer_usage_settle_taken" : "printer_usage_settle_not_taken");
+    const b = SW.btn(word, { action: taken ? "settle-taken" : "settle-not-taken", run: () => settle(e, taken, b),
+      name: t("printer_usage_settle_name", { answer: word, grams: e.grams ?? "?", job: e.job || t("printer_used_job_default") }) });
+    return b;
+  }
+  async function settle(e, taken, button) {
+    await unlocked(async () => {
+      const words = { grams: e.grams ?? "?", id: e.spool_id ?? "?", job: e.job || "?", slot: e.slot || "?", time: plstamp(e.at) };
+      const r = await SW.ask({ kind: "confirm", title: t("printer_usage_settle_title"), opener: button, cancel: t("common_cancel"),
+        confirm: t(taken ? "printer_usage_settle_taken_confirm" : "printer_usage_settle_not_taken_confirm"),
+        text: t(taken ? "printer_usage_settle_taken_body" : "printer_usage_settle_not_taken_body", words),
+        run: () => call(`usage/${enc(e.id)}/settle`, { code: theCode(), taken_off: taken, attempt: e.attempt }) });
+      if (r && r.entry && !r.entry.error) S.undone.set(e.id, t(taken ? "printer_usage_settled_taken" : "printer_usage_settled_now", words));
+      loadUsage();                      // also after a refusal: another page may have answered
+    });
   }
   async function undo(e, button) {
     await unlocked(async () => {
@@ -316,7 +339,7 @@ export function createSlotActions(c) {
   async function loadUsage() {
     try {
       const r = await call(path("usage?days=7"));
-      S.usage = [...(r.entries || [])].sort((a, b) => String(b.at || "").localeCompare(String(a.at || ""))).slice(0, 20);
+      S.usage = [...(r.entries || [])].sort((a, b) => (b.attempt != null) - (a.attempt != null) || String(b.at || "").localeCompare(String(a.at || ""))).slice(0, 20);
     } catch (e) { SW.result(usageMsg, "bad", e.message); return; }
     SW.result(usageMsg, null);
     usageBox.replaceChildren(S.usage.length ? hx("ul", { class: "plive__usage" }, S.usage.map(usageRow)) : plE("p", "muted", t("printer_usage_empty")));

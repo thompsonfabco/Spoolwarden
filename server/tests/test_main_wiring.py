@@ -325,6 +325,9 @@ def test_lifespan_stops_the_tracker(tmp_path, monkeypatch):
     class T:
         stopped = 0
 
+        def recover(self):
+            mgr.events.append("recover")
+
         def stop(self):
             T.stopped += 1
     mgr = Mgr()
@@ -334,7 +337,7 @@ def test_lifespan_stops_the_tracker(tmp_path, monkeypatch):
                                       tracker=T())(None):
             assert T.stopped == 0
     asyncio.run(run())
-    assert T.stopped == 1 and mgr.events == ["start", "stop"]
+    assert T.stopped == 1 and mgr.events == ["recover", "start", "stop"]    # open settlements before any new print
 
 
 def test_lifespan_stops_mapping_before_the_manager_and_recovers_at_start(tmp_path, monkeypatch):

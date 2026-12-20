@@ -37,6 +37,8 @@ def _references(family, pid, offset, material=None, limit=128):
     references = []
     for row in batch:
         key = row.get("id")
+        if row.get("error") in ("deduction_uncertain", "settlement_unsaved"):  # not final: its id is taken in once, with its outcome
+            continue
         if not isinstance(key, str) or not 1 <= len(key) <= 160:
             continue
         at = row.get("ended")

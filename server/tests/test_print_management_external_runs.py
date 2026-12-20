@@ -27,6 +27,8 @@ def test_watch_poll_observes_only_when_enabled(monkeypatch):
     monkeypatch.setattr(ingest.production_gateway_status, "enrollments", lambda tx, ids: {"printer": (3, 0)})
     monkeypatch.setattr(ingest.production_runs, "record", lambda *args: snapshots.append(args))
     monkeypatch.setattr(ingest.usage, "entries", lambda pid, days, evidence: [
+        {"id": "open", "print_id": "source-run", "at": "2026-01-01T00:00:01Z", "error": "deduction_uncertain"},
+        {"id": "unsaved", "print_id": "source-run", "at": "2026-01-01T00:00:01Z", "error": "settlement_unsaved"},
         {"id": "src", "print_id": "source-run", "at": "2026-01-01T00:00:00Z",
          "job": "secret.3mf", "spool_id": 28, "grams": 56}])
     watcher.poll()

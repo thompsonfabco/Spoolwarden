@@ -70,7 +70,8 @@ PENDING_FILE = "inventory-file.db"  # the pinned uploaded Spoolman file in the r
 SCRATCH_PREFIX = ".import-read-"  # the name start of the folder the file check reads in, in the backups folder
 SCRATCH_FILES = (PENDING_FILE + ".tmp", PENDING_FILE + ".part", REQUEST_NAME + ".tmp")  # temp files of the pin and request
 SCRATCH_MIN_AGE = 300  # seconds before a leftover is swept (longer than the helper's 120 s limit, so a live check is safe)
-FAILED_CODES = ("spoolman_unreachable", "spoolman_error")  # usage entry errors that mean "nothing was written"
+FAILED_CODES = ("spoolman_unreachable", "spoolman_error", "settlement_interrupted", "settlement_failed",
+                "deduction_uncertain", "spool_changed")  # usage entry errors without a confirmed write
 SPOOLMAN_DATA = Path("/var/lib/spoolman")  # the old Spoolman data kept after a migration (D16)
 OLD_DATA_FOLDER = "old-data"  # folder in the backups folder holding the final archive of D16
 HEX64 = frozenset("0123456789abcdef")  # characters of a SHA-256 fingerprint
@@ -1440,7 +1441,7 @@ def aside_stores() -> list[AsideStore]:
 
 
 def failed_usage(since: datetime | None = None) -> list[FailedUsage]:
-    """Usage entries recorded as unreachable or erroring and not written, newest first (F48)."""
+    """Usage entries whose write did not happen or is not confirmed, newest first (F48)."""
     from .bridge import usage
 
     days = 14.0 if since is None else max(0.0, (datetime.now(timezone.utc) - since).total_seconds() / 86400)

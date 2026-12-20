@@ -1,4 +1,4 @@
-// Printer filament-used section: 7-day list, monthly table + SVG bar chart, CSV download, and undo.
+// Printer filament-used section: 7-day list, monthly table + SVG bar chart, CSV download, undo, and the answer to an uncertain deduction.
 import { SW, fill, h, needsHub, resultLine } from "./app-core.js";
 import { enc, pj, sheetAsk, spoolTitle, stamp, t } from "./printers-helpers.js";
 
@@ -60,6 +60,10 @@ function monthBars(g, months, capId) {
 
 function usageNote(e) {
   if (e.undone) return t("printer_usage_note_undone");
+  if (e.error === "settlement_interrupted") return t("printer_usage_note_interrupted");
+  if (e.error === "settlement_failed") return t("printer_usage_note_failed");
+  if (e.error === "settlement_unsaved") return t("printer_usage_note_unsaved");
+  if (e.error === "deduction_uncertain") return t(e.attempt == null ? "printer_usage_note_waiting" : "printer_usage_note_uncertain");
   if (e.observe) return t("printer_usage_note_logged");
   if (e.spool_id == null) return t("printer_usage_note_no_spool");
   if (e.error) { const k = "printer_usage_reason_" + e.error; return t("printer_usage_note_not_taken", { reason: SW.t(k) !== k ? t(k) : String(e.error).replace(/_/g, " ") }); }
@@ -69,7 +73,7 @@ function usageNote(e) {
 function usageRow(ctx, g, e) {
   const line = resultLine(), said = g.undone.get(e.id);
   if (said) SW.result(line, "ok", said);
-  const from = e.spool ? t("printer_used_from_spool", { id: e.spool.id, name: spoolTitle(e.spool) }) : e.spool === null && e.spool_id != null ? t("printer_used_spool_gone") : "";
+  const gone = /_changed$/.test(e.error || ""), from = gone ? "" : e.spool ? t("printer_used_from_spool", { id: e.spool.id, name: spoolTitle(e.spool) }) : e.spool === null && e.spool_id != null ? t("printer_used_spool_gone") : "";
   const note = usageNote(e);
   const sub = [from, note].filter(Boolean).join(" · ");
   const counted = !e.undone && !e.observe && e.spool_id != null && !e.error && !String(e.id).startsWith("k-");
@@ -77,7 +81,30 @@ function usageRow(ctx, g, e) {
   return h("li", { class: "pused__row", "data-state": e.undone ? "undone" : undefined },
     h("span", { class: "pused__grams mono" }, t("common_grams", { grams: e.grams ?? "?" })),
     h("span", { class: "pused__what" }, [e.job || t("printer_used_job_default"), e.slot].filter(Boolean).join(" · "), e.undone ? " " + t("recent_revision_undone") : ""),
-    h("span", { class: "pused__when mono muted" }, stamp(e.at)), sub ? h("span", { class: "pused__from muted" }, sub) : null, b, line);
+    h("span", { class: "pused__when mono muted" }, stamp(e.at)), sub ? h("span", { class: "pused__from muted" }, sub) : null, b,
+    e.attempt == null || e.undone ? null : h("div", { class: "pused__settle" }, settleButton(ctx, e, true), settleButton(ctx, e, false)), line);
+}
+
+// "Taken off" / "Not taken off": the owner's word on a deduction the Hub cannot judge.
+function settleButton(ctx, e, taken) {
+  const word = t(taken ? "printer_usage_settle_taken" : "printer_usage_settle_not_taken");
+  const b = needsHub(SW.btn(word, { action: taken ? "settle-taken" : "settle-not-taken", run: () => settleUsage(ctx, e, taken, b),
+    name: t("printer_usage_settle_name", { answer: word, grams: e.grams ?? "?", job: e.job || t("printer_used_job_default") }) }));
+  return b;
+}
+
+async function settleUsage(ctx, e, taken, button) {
+  const g = ctx.getPage(), words = { grams: e.grams ?? "?", id: e.spool_id ?? "?", job: e.job || "?", slot: e.slot || "?", time: stamp(e.at) };
+  const r = await sheetAsk({ kind: "confirm", title: t("printer_usage_settle_title"), cancel: t("common_cancel"), opener: button,
+    confirm: t(taken ? "printer_usage_settle_taken_confirm" : "printer_usage_settle_not_taken_confirm"),
+    text: t(taken ? "printer_usage_settle_taken_body" : "printer_usage_settle_not_taken_body", words),
+    run: () => pj(`${enc(g.id)}/usage/${enc(e.id)}/settle`, { taken_off: taken, attempt: e.attempt }) });
+  if (ctx.getPage() !== g) return;
+  if (r && r.entry) {
+    if (r.entry.error) SW.toast(usageNote(r.entry), "warn");
+    else { const text = t(taken ? "printer_usage_settled_taken" : "printer_usage_settled_now", words); g.undone.set(e.id, text); SW.toast(text); }
+  }
+  loadUsage(ctx);                       // also after a refusal: another page may have answered
 }
 
 async function undoUsage(ctx, e, button) {
@@ -127,7 +154,7 @@ export async function loadUsage(ctx) {
     }
     const r = await pj(`${enc(g.id)}/usage?days=7`);
     if (ctx.getPage() !== g) return null;
-    const list = [...(r.entries || [])].sort((a, b) => String(b.at || "").localeCompare(String(a.at || ""))).slice(0, 20);
+    const list = [...(r.entries || [])].sort((a, b) => (b.attempt != null) - (a.attempt != null) || String(b.at || "").localeCompare(String(a.at || ""))).slice(0, 20);
     return [bar, list.length ? h("ul", { class: "pused" }, list.map((e) => usageRow(ctx, g, e))) : h("p", { class: "muted" }, t("printer_used_empty"))];
   }, { quiet: g.usageBox.childElementCount > 0 });
 }

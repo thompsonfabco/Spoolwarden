@@ -15,6 +15,8 @@ log = logging.getLogger(__name__)      # this module's logger
 SAID_CHARS = 512        # the longest sentence of the service that may reach a caller (as a refusal's action)
 CHANGE_REFUSED = (400, 405, 409, 422, 503)      # statuses with which the service refuses a change (503: maintenance)
 
+MAINTENANCE_CODE = "inventory_maintenance"     # `code` of the built-in service's 503 that is raised before the request is looked at
+
 EXTRA_FIELDS: list[tuple[str, str, str]] = [      # (entity, key, type) of the extra fields the Hub keeps on its records
     ("spool", "nfc_id", "text"),
     ("spool", "prev_location", "text"),

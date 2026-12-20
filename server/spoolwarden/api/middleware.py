@@ -385,6 +385,7 @@ WEB_ROUTES = (
     ("GET", "/api/printers/{id}/camera.mjpeg"),
     ("GET", "/api/printers/{id}/camera/{name:path}"),
     ("POST", "/api/usage/{entry_id}/undo"),
+    ("POST", "/api/usage/{entry_id}/settle"),
     ("POST", "/api/intake/cap/take"),
     ("POST", "/api/intake/cap/refund"),
     ("GET", "/api/intake/orders"),

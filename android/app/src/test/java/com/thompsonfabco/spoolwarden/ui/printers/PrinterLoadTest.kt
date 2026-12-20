@@ -224,9 +224,29 @@ class PrinterLoadTest {
         assertEquals(com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_logged), usageNote(entry("a", observe = true)))
         assertEquals(com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_undone), usageNote(entry("a", undone = true)))
         assertNull(usageNote(entry("a")))
+        assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_uncertain),
+            usageNote(entry("a", error = "deduction_uncertain").copy(attempt = 1)),
+        )
+        assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_waiting),
+            usageNote(entry("a", error = "deduction_uncertain")),
+        )
+        assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_interrupted),
+            usageNote(entry("a", error = "settlement_interrupted")),
+        )
+        assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_failed),
+            usageNote(entry("a", error = "settlement_failed")),
+        )
+        assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_unsaved),
+            usageNote(entry("a", error = "settlement_unsaved")),
+        )
         // every real code (route-contract addendum) has its own reason; an unknown one reads as its code with spaces
         val codes = listOf("file_not_found", "no_slice_info", "plate_not_found", "printer_unreachable", "cert_changed",
-            "spoolman_unreachable", "spoolman_failed", "ambiguous_spool", "no_mapping", "unmapped_slot")
+            "spoolman_unreachable", "spoolman_failed", "ambiguous_spool", "spool_changed", "no_mapping", "unmapped_slot")
         for (c in codes) assertNotNull("$c has its own reason", usageReason(c))
         assertNull(usageReason("something_new"))
         assertEquals(

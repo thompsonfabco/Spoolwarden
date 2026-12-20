@@ -232,6 +232,8 @@ main.standalone { width: min(calc(var(--s7) * 10), calc(100vw - 2 * var(--s4)));
 .pused__what { min-width: 0; overflow-wrap: anywhere; }
 .pused__when, .pused__from { grid-column: 2; }
 .pused__row > .btn { grid-column: 3; grid-row: 1 / span 2; min-height: var(--ctl); }
+.pused__settle { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: var(--s2); }
+.pused__settle > .btn { min-height: var(--ctl); }
 .pused__row > .result { grid-column: 1 / -1; margin: 0; }
 .pused__row[data-state="undone"] > :not(.btn, .result) { color: var(--muted); text-decoration: line-through; }
 .pused__bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-bottom: var(--s2); }

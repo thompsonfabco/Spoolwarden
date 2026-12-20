@@ -11,6 +11,7 @@ The web process never talks to a printer. Everything goes to the kit server's ow
     POST printers/{id}/command          {action: pause|resume|stop|light_on|light_off[, confirm]}; stop needs
                                         confirm: true
     GET  printers/{id}/usage            filament usage log;  POST printers/{id}/usage/{entry}/undo
+    POST printers/{id}/usage/{entry}/settle   {taken_off, attempt}: the owner's word on an uncertain deduction
     POST printers/{id}/map              re-map the printer's slots;  GET printers/{id}/map  its progress
     POST printers/{id}/report           the printer report: an XML file with no owner data, to share
     GET  printers/{id}/manual-map       Map by loading filament: the session's state (the kit's, shared with the
@@ -148,6 +149,7 @@ class PrintersApp:
             ("/{id}/command", g(self.command), ["POST"]),
             ("/{id}/usage", g(self.usage), ["GET"]),
             ("/{id}/usage/{entry}/undo", g(self.undo), ["POST"]),
+            ("/{id}/usage/{entry}/settle", g(self.settle), ["POST"]),
             ("/{id}/map", g(self.map_start), ["POST"]),
             ("/{id}/map", g(self.map_get), ["GET"]),
             ("/{id}/report", g(self.map_report), ["POST"]),
@@ -252,15 +254,23 @@ class PrintersApp:
         return await self._kit_call(self.kit.post, f"/api/printers/{serial}/command", {"action": action})
 
     async def undo(self, request: Request):
+        return await self._entry_post(request, lambda entry: self.kit.post(f"/api/usage/{entry}/undo", {}))
+
+    async def settle(self, request: Request):
+        body = await self._body(request)
+        answer = {k: body.get(k) for k in ("taken_off", "attempt")}
+        return await self._entry_post(request, lambda entry: self.kit.post(f"/api/usage/{entry}/settle", answer))
+
+    async def _entry_post(self, request: Request, send):
         serial, entry = self._serial(request), request.path_params["entry"]
         if not ENTRY.fullmatch(entry):
             raise Problem("no such usage entry")
 
-        def run():   # only this printer's own entries (the kit's undo route takes any id)
+        def run():   # only this printer's own entries (the kit's routes take any id)
             mine = self.kit.get(f"/api/printers/{serial}/usage?days=366").get("entries") or []
             if not any(isinstance(e, dict) and e.get("id") == entry for e in mine):
                 raise Problem("that usage entry is not this printer's")
-            return self.kit.post(f"/api/usage/{entry}/undo", {})
+            return send(entry)
         return await self._kit_call(run)
 
     @staticmethod
