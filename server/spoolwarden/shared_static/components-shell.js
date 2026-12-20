@@ -72,7 +72,6 @@ function markWordBreaks(nav) {
     if (parts.length === 1) return fill(box, word);
     for (const part of parts) {
       const turn = E("span");      // holds the new line before a part that breaks inside
-      turn.style.setProperty("--b", '"\\a"');
       turn.style.whiteSpace = "pre";
       box.append(turn, fill(h("span", { data: { part: "" } }), part));
     }
@@ -94,7 +93,7 @@ function fitParts(nav) {
     const place = part.parentElement.getBoundingClientRect();
     const right = Math.min(place.right, item.getBoundingClientRect().right - parseFloat(getComputedStyle(item).paddingRight));
     if (phone() || !place.width) set("", "");
-    else if (part.getBoundingClientRect().width > right - place.left + 0.5) set("", turn.previousElementSibling ? "nav__break" : "");
+    else if (part.getBoundingClientRect().width > right - place.left + 0.5) set("", turn.previousElementSibling ? "nav__turn" : "");
   }
 }
 

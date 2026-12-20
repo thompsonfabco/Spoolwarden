@@ -410,7 +410,7 @@ dialog .detail__close{display:inline-flex;margin-left:auto}
 :where(.shell) .nav__item{flex-direction:column;justify-content:center;gap:var(--s1);min-height:calc(var(--s7) + var(--s2));padding:var(--s1) 0;color:var(--muted);text-align:center}
 .shell .nav__item .nav__label{font-size:var(--fs-xs)}
 /* a word breaks only where it alone is too wide */
-@media (min-width:601px){.shell .nav__label{overflow-wrap:anywhere}.nav__label>.sr{margin-left:calc(var(--hairline)*-1)}.nav__word{display:inline-block;max-width:100%}.nav__break::before{content:var(--b,"\AD")/""}}
+@media (min-width:601px){.shell .nav__label{overflow-wrap:anywhere}.nav__label>.sr{margin-left:calc(var(--hairline)*-1)}.nav__word{display:inline-block;max-width:100%}.nav__break::before{content:"\AD"/""}.nav__turn::before{content:"\A"/""}}
 .shell .nav__item[aria-current=page]::before{content:"";position:absolute;top:var(--s3);bottom:var(--s3);left:0;width:var(--nav-mark);border-radius:0 var(--nav-mark) var(--nav-mark) 0;background:var(--accent-text)}
 @media (max-width:600px){
   .shell{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
