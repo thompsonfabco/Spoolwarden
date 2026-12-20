@@ -278,6 +278,11 @@ function setLangChoice() {
     shown.value = [...shown.options].some((o) => o.value === own) ? own : "";
     setLangNote(res);
   };
+  const follow = () => {      // every read of the state: cookies may have been allowed again since the message was drawn
+    if (!holder.isConnected) { document.removeEventListener("sw:state-ready", follow); return; }
+    if (setLangRefused) setLangNote(res);
+  };
+  document.addEventListener("sw:state-ready", follow);
   if (!setLangSeen || setLangStored() !== setLangAsked) later(setLangApply().then((d) => { if (d && holder.isConnected && !holder.contains(document.activeElement)) { paint(d); setLangNote(res); } },
     (e) => { if (holder.isConnected) langUnread(holder, e); }));
   return holder;
