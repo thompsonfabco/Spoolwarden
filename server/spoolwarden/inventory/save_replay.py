@@ -128,6 +128,7 @@ def save_once(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: s
     called under the lock before a new save writes anything; it raises when the tag may not be used."""
     key = records.key_of(scope, save_identity.save_id(save_id))
     uid = None if uid is None else tags.normalize_uid(uid)
+    mutations.drop_half_characters(items)
     digest = records.digest([items, uid, keep_sealed, *((history or {}).get(k) for k in ("read_id", "weight"))])
     _require_marks(sm)
     if key not in records.keys():

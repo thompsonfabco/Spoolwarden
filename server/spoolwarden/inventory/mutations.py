@@ -51,6 +51,7 @@ _REQUIRED = ("vendor", "name", "material", "net", "count")      # tare and densi
 _OPT_NUM = ("nozzle", "bed", "price_per_kg", "gross")
 DEFAULT_TARE = 200      # grams of an empty spool when neither the filament nor its vendor says (as the label reader guesses)
 _HEX = re.compile(r"[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
+_HALF = re.compile("[\ud800-\udfff]")  # half of a character outside the basic plane, which is no text of its own
 _TEMP_RANGE = {"nozzle": (1, 500), "bed": (1, 200)}     # degrees C, wide enough for any filament
 _OPT_STR = ("location", "color_hex", "lot", "note", "price_line", "nozzle_range", "bed_range", "spool_note",
             "line", "bambu_parent")
@@ -71,6 +72,13 @@ def check_line_text(label: str, key: str, value) -> None:
     problem = lines_mod.text_problem(value)
     if problem:
         raise ValueError(f"{label}: {key} {problem}")
+
+
+def drop_half_characters(items) -> None:
+    """Take half an emoji out of the items' texts (a text was cut in its middle). No store can hold one, and nobody sees it."""
+    for it in items if isinstance(items, list) else ():
+        if isinstance(it, dict):
+            it.update({k: _HALF.sub("", v) for k, v in it.items() if isinstance(v, str) and _HALF.search(v)})
 
 
 def _validate(items: list[dict]) -> None:
@@ -150,6 +158,7 @@ def _check_parents(items: list[dict]) -> None:
 
 
 def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict, dry: bool, *, parents_checked: bool = False) -> AddResult:
+    drop_half_characters(items)
     _validate(items)
     if not parents_checked:
         _check_parents(items)                   # before _LOCK: it may wait on the build's live.lock
@@ -423,6 +432,7 @@ def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dic
         uid = tags.normalize_uid(uid)  # refuse before anything is written
     single_opened = (isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict)
                      and items[0].get("count") == 1 and (items[0].get("sealed") is False or keep_sealed))
+    drop_half_characters(items)
     _validate(items)
     _check_parents(items)
     record: list[dict] = []

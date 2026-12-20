@@ -1,5 +1,6 @@
 """A save with an id at the Hub's own doors: the phone's and the station's routes and the page the Hub serves. What a save
 does behind them is in test_save_replay.py; the station's side is in test_station_waiting.py."""
+import json
 from uuid import uuid4
 
 import pytest
@@ -75,6 +76,24 @@ def test_the_same_save_sent_again_adds_nothing(door):
     assert door.ids(first) == door.ids(again) and len(door.rig.spools()) == 1
     assert len(door.rig.events()) == 1 and len(door.rig.history()) == 1
     assert len(door.rig.events("spool.weighed")) == 0
+
+
+def test_half_an_emoji_in_a_text_is_left_out_and_the_spool_is_saved(door):
+    """A text that was cut in the middle of an emoji: JSON can carry the half, no store can."""
+    def send(body):
+        return door.hub.post(door.path, headers={**door.head, "Content-Type": "application/json"}, content=json.dumps(body))
+    body = door.keyed()
+    save = body["save_replay_v1"]
+    item = save["filament"] if door.kind == "station" else save["items"][0]
+    item.update(note="good \ud83d", name="PLA+ \ude00Grey", vendor="SUNLU")
+    if door.kind != "station":
+        seen = send({"items": [item], "dry_run": True})
+        assert seen.status_code == 200 and seen.json()["items"][0]["name"] == "PLA+ Grey", seen.text
+    first, again = send(body), send(body)
+    assert door.ids(first) == door.ids(again)
+    spool, = door.rig.spools()
+    assert spool["filament"]["name"] == "PLA+ Grey"
+    assert len(door.rig.history()) == 1 and len(door.rig.events()) == 1
 
 
 def test_the_same_spools_with_a_new_id_are_a_second_save(door):
