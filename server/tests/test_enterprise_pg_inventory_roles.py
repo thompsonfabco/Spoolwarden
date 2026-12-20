@@ -346,18 +346,22 @@ def test_a_remote_database_from_the_previous_script_works_and_gets_the_roles_lat
         assert policies and not any("inventory" in roles for (roles,) in policies)
         assert hub.query("SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
                          "WHERE oid = 'sw_meta.datastore_singleton'::regclass") == [(True, True)]
-        row = health.status_row()
-        assert row == {"state": "info", "key": "hub.enterprise-db",
-                       "text": "Remote database roles missing: ask your database administrator to rerun the role script",
-                       "fix": "Print the role script: sudo spoolwarden enterprise db dba-script"}
+        main = health.status_row()
+        assert main["state"] == "ok"
+        row = main["notes"][0]
+        assert main["notes"] == [{"state": "info", "key": "hub.enterprise-db-roles",
+                                  "text": "Remote database roles missing: ask your database administrator to rerun the role script",
+                                  "fix": "Print the role script: sudo spoolwarden enterprise db dba-script"}]
         panel = health.db_panel_summary()
         assert panel["connected"] and panel["roles_missing"] == ["hub_inventory_r", "hub_inventory_w"]
         settings = config.load()
         settings["modules"] = {**settings.get("modules", {}), "enterprise": True}
-        assert [(r.state, r.text) for r in status.enterprise_db_rows(settings)] == [(status.INFO, row["text"])]
+        assert [(r.state, r.text) for r in status.enterprise_db_rows(settings)] == [
+            (status.OK, main["text"]), (status.INFO, row["text"])]
         with monkeypatch.context() as patch:        # GET /api/hub, which the phone page and the Android app read
             patch.setattr(status, "collect", lambda cfg, *_: status.enterprise_db_rows(cfg))
-            assert hub_view.checks(settings) == [{"group": "Hub", "state": "note", "text": row["text"], "fix": row["fix"]}]
+            assert hub_view.checks(settings) == [{"group": "Hub", "state": "ok", "text": main["text"]},
+                                                 {"group": "Hub", "state": "note", "text": row["text"], "fix": row["fix"]}]
         monkeypatch.setattr(cli.context, "_is_root", lambda: True)
         capsys.readouterr()
         assert cli.main(["enterprise", "db", "status"]) == 0
@@ -372,7 +376,7 @@ def test_a_remote_database_from_the_previous_script_works_and_gets_the_roles_lat
         assert hub.apply() == version
         for role in ("hub_inventory_r", "hub_inventory_w"):
             assert ("sw_meta", "datastore_singleton", "SELECT") in hub.query(_GRANTS_OF.format(role))
-        assert health.status_row()["state"] == "ok" and health.db_panel_summary()["roles_missing"] == []
+        assert "notes" not in health.status_row() and health.db_panel_summary()["roles_missing"] == []
         _every_login_passes_its_start_up_check()
 
 

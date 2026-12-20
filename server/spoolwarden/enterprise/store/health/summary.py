@@ -45,8 +45,11 @@ class HealthCheckRule:
     build: Callable[[dict[str, Any]], dict[str, Any]]
 
 
-def _row(state: str, text: str, fix: str) -> dict[str, Any]:
-    return {"state": state, "text": text, "fix": fix, "key": CHECK_KEY}
+ROLES_MISSING_KEY = "hub.enterprise-db-roles"     # the Checks key of the "roles missing" note
+
+
+def _row(state: str, text: str, fix: str, key: str = CHECK_KEY) -> dict[str, Any]:
+    return {"state": state, "text": text, "fix": fix, "key": key}
 
 
 def _build_restore_incomplete(snap: dict[str, Any]) -> dict[str, Any]:
@@ -149,7 +152,7 @@ def _build_store_refusal(snap: dict[str, Any]) -> dict[str, Any]:
 
 
 def _build_roles_missing(_snap: dict[str, Any]) -> dict[str, Any]:
-    return _row(
+    return _row(  # its own row beside the database row
         "info",
         catalogue_text(
             "ent_db_check_roles_missing",
@@ -159,6 +162,7 @@ def _build_roles_missing(_snap: dict[str, Any]) -> dict[str, Any]:
             "ent_db_check_roles_missing_fix",
             "Print the role script: sudo {command} enterprise db dba-script",
         ),
+        ROLES_MISSING_KEY,
     )
 
 
@@ -269,7 +273,6 @@ HEALTH_CHECKS: tuple[HealthCheckRule, ...] = (
     HealthCheckRule("schema_new", lambda s: s["schema_new"] is not None, _build_schema_new),
     HealthCheckRule("store_refusal", lambda s: bool(s.get("store_refusal")), _build_store_refusal),
     HealthCheckRule("unreachable", lambda s: not s["connected"], _build_unreachable),
-    HealthCheckRule("roles_missing", lambda s: bool(s.get("roles_missing")), _build_roles_missing),
     HealthCheckRule("drill_refusal", lambda s: bool(s.get("drill_refusal")), _build_drill_refusal),
     HealthCheckRule(
         "drill_failed",
@@ -301,8 +304,21 @@ HEALTH_CHECKS: tuple[HealthCheckRule, ...] = (
 )
 
 
+# Notes: rows shown beside the database row. A note never takes the place of that row, so it never lowers its state.
+NOTE_CHECKS: tuple[HealthCheckRule, ...] = (
+    HealthCheckRule("roles_missing", lambda s: bool(s.get("roles_missing")), _build_roles_missing),
+)
+
+
 def _row_from_snapshot(snap: dict[str, Any]) -> dict[str, Any]:
-    """Build the single `hub.enterprise-db` Checks row from a collected health snapshot."""
+    """Build the `hub.enterprise-db` Checks row from a collected health snapshot. The notes that apply ride along
+    under `notes`, each a row of its own (absent when there is none)."""
+    row = _main_row(snap)
+    notes = [rule.build(snap) for rule in NOTE_CHECKS if rule.predicate(snap)]
+    return {**row, "notes": notes} if notes else row
+
+
+def _main_row(snap: dict[str, Any]) -> dict[str, Any]:
     for rule in HEALTH_CHECKS:
         if rule.predicate(snap):
             return rule.build(snap)

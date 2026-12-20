@@ -144,16 +144,19 @@ def test_all_12_enterprise_db_check_states_match_contract_strings(
         "key": "hub.enterprise-db",
     }
 
-    # 12. Optional roles missing on a remote database: a note, below an outage and above the drill, disk and bloat rows
+    # 12. Optional roles missing on a remote database: a note beside the row, which keeps its own state
     missing = {"mode": "remote", "roles_missing": ["hub_inventory_r"]}
-    r_missing = health._row_from_snapshot(_base_snapshot(disk_percent=99.0, bloat_percent=99.0, **missing))
-    assert r_missing == {
+    note = {
         "state": "info",
         "text": "Remote database roles missing: ask your database administrator to rerun the role script",
         "fix": "Print the role script: sudo spoolwarden enterprise db dba-script",
-        "key": "hub.enterprise-db",
+        "key": "hub.enterprise-db-roles",
     }
-    assert health._row_from_snapshot(_base_snapshot(connected=False, unreachable_since="x", **missing))["state"] == "fail"
+    assert health._row_from_snapshot(_base_snapshot(**missing))["notes"] == [note]
+    for other in ({"disk_percent": 99.0, "bloat_percent": 99.0}, {"connected": False, "unreachable_since": "x"}):
+        alone = health._row_from_snapshot(_base_snapshot(**other))
+        assert "notes" not in alone
+        assert health._row_from_snapshot(_base_snapshot(**other, **missing)) == {**alone, "notes": [note]}
 
     # 8. Last drill result (1 failure -> warn; >= 2 failures -> fail; ok text via _drill_text)
     drill_at = datetime(2026, 11, 28, 3, 0, 0, tzinfo=timezone.utc)
@@ -567,3 +570,23 @@ console.log(JSON.stringify([notes({ roles_missing: ["hub_inventory_r"] }), notes
 """ % card
     done = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=60, check=True)
     assert json.loads(done.stdout) == [["ent_db_check_roles_missing"], [], []]
+
+
+def test_a_note_never_lowers_the_state_of_the_database_row(env_paths, monkeypatch):
+    """A failed drill and refused audit events stay the shown state; the missing roles are a note beside them."""
+    drill = DrillResult(ok=False, at=datetime(2026, 11, 28, 3, 0, 0, tzinfo=timezone.utc), duration_s=4.2,
+                        failures_in_a_row=3, removed_by_never_wider={}, reason="restore failed")
+    bad = {"last_drill": drill, "spool_refused": 5}
+    alone = health._row_from_snapshot(_base_snapshot(**bad))
+    assert alone["state"] == "fail" and alone["text"].startswith("Enterprise restore drill failed (3 in a row")
+    row = health._row_from_snapshot(_base_snapshot(mode="remote", roles_missing=["hub_inventory_r"], **bad))
+    assert {k: v for k, v in row.items() if k != "notes"} == alone
+    assert [n["state"] for n in row["notes"]] == ["info"]
+    healthy = health._row_from_snapshot(_base_snapshot(mode="remote", roles_missing=["hub_inventory_r"]))
+    assert healthy["state"] == "ok" and [n["state"] for n in healthy["notes"]] == ["info"]
+
+    cfg = config.load()
+    cfg["modules"] = {**cfg.get("modules", {}), "enterprise": True}
+    monkeypatch.setattr(health, "status_row", lambda: row)
+    shown = [(r.state, r.key) for r in status.enterprise_db_rows(cfg)]
+    assert shown == [(status.FAIL, "hub.enterprise-db"), (status.INFO, "hub.enterprise-db-roles")]

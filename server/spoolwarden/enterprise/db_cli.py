@@ -235,10 +235,11 @@ def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
     }
     output.emit(doc)
 
-    state_word = {"ok": "OK", "warn": "needs a look", "fail": "failed", "info": "note"}.get(
-        str(row.get("state") or "info"), "note"
-    )
-    output.out_lines(output.status_row(state_word, str(row.get("text") or ""), str(row.get("fix") or "")))
+    for one in (row, *(row.get("notes") or ())):     # the database row, then the notes beside it
+        state_word = {"ok": "OK", "warn": "needs a look", "fail": "failed", "info": "note"}.get(
+            str(one.get("state") or "info"), "note"
+        )
+        output.out_lines(output.status_row(state_word, str(one.get("text") or ""), str(one.get("fix") or "")))
     mode = summary.get("mode") or ("local" if cinfo is not None else "unknown")
     output.out(f"Mode: {mode}")
     if summary.get("pg_major") is not None:

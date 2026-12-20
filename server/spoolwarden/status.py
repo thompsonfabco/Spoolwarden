@@ -875,10 +875,11 @@ def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
                   say("ent_db_check_unreachable_fix", command="spoolwarden"),
                   group="Hub", key="hub.enterprise-db")
         return
-    raw_state = str(row.get("state") or "fail")
-    state = OK if raw_state == "ok" else INFO if raw_state == "info" else FAIL
-    yield Row(state, str(row.get("text") or ""), str(row.get("fix") or ""),
-              group="Hub", key=str(row.get("key") or "hub.enterprise-db"))
+    for one in (row, *(row.get("notes") or ())):     # the database row, then the notes beside it
+        raw_state = str(one.get("state") or "fail")
+        state = OK if raw_state == "ok" else INFO if raw_state == "info" else FAIL
+        yield Row(state, str(one.get("text") or ""), str(one.get("fix") or ""),
+                  group="Hub", key=str(one.get("key") or "hub.enterprise-db"))
 
 
 def admin_sign_in_rows(cfg: dict | None = None) -> Iterator[Row]:

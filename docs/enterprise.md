@@ -393,6 +393,10 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 | Data folder high (`warn`) | PostgreSQL data folder exceeds 80% full | Free disk space or review retention under Enterprise > SIEM Forwarding |
 | Dead tuples high (`warn`) | Table bloat exceeds 30% dead tuples | `sudo spoolwarden enterprise db maintain` (or `REINDEX CONCURRENTLY`) |
 
+Beside that row, a note (`hub.enterprise-db-roles`, `info`) says when a remote database lacks roles that this version adds,
+until its administrator runs the new role script (`sudo spoolwarden enterprise db dba-script`). The note never replaces the
+row above: the state shown is still the worst one.
+
 ### Logs and scheduled maintenance
 
 - **PostgreSQL server log (local):** `/var/log/postgresql/postgresql-<major>-spoolwarden.log`.
