@@ -548,12 +548,16 @@ class FeedbackQueue:
             raise RuntimeError(f"Upload failed with HTTP {status_code}: {resp_body}")
 
         try:
-            parsed = json.loads(resp_body) if resp_body.strip() else {"ok": True}
+            parsed = json.loads(resp_body)
         except json.JSONDecodeError:
-            parsed = {"ok": True}
+            parsed = None
 
-        if isinstance(parsed, dict) and parsed.get("ok") is False:
+        receipt = parsed.get("ok") if isinstance(parsed, dict) else None
+        if receipt is False:
             raise RuntimeError(f"Upload rejected by server: {parsed.get('error', resp_body)}")
+        # Only an explicit true is a receipt: both send paths delete the sent corrections after this returns.
+        if receipt is not True:
+            raise RuntimeError("Upload result unknown: the server did not confirm receipt. The corrections stay queued.")
         return parsed
 
     def submit(

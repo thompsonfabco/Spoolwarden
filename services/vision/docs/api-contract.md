@@ -240,5 +240,5 @@ Disabled by default (`feedback_opt_in = false` in `service_config.xml`). When di
 - `GET /v1/feedback` — Return `opt_in`, `endpoint_configured`, `count`, `bundle_mb`, and queued entry summaries.
 - `DELETE /v1/feedback/<id>` — Remove a queued entry and its JPEG files before upload.
 - `GET /v1/feedback/bundle.zip` — Download the sanitized `.zip` archive locally for inspection or manual sharing.
-- `POST /v1/feedback/submit` — Package the queue into a `.zip` (`<= 25 MB`), POST it to the configured write-only Google Apps Script endpoint (`feedback_endpoint`), and clear the local queue upon `{"ok": true}`.
+- `POST /v1/feedback/submit` — Package the queue into a `.zip` (`<= 25 MB`), POST it to the configured write-only Google Apps Script endpoint (`feedback_endpoint`), and clear the local queue upon `{"ok": true}`. Any other HTTP 200 reply (empty, unreadable or without a boolean `ok`) leaves the result unknown: the upload reports `failed` and the corrections stay queued.
 
