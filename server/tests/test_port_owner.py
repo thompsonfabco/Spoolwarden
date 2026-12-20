@@ -619,8 +619,8 @@ const T = (key) => key, line = (text) => text, hubText = (text) => text, startJo
 const h = () => ({ replaceChildren() {} }), sbox = () => ({}), block = (...kids) => kids;
 const say = (box, text, ok) => said.push([text, ok]);
 const SW = { btn: () => null };
-let holder;
-const api = () => Promise.resolve({ printers: [], listener: { on: true, port_holder: holder } });
+let holder, on = true;
+const api = () => Promise.resolve({ printers: [], listener: { on, port_holder: holder } });
 """ + _function("setup_static/setup_inventory_screens.js", "klipperScreen") + """
 const out = {};
 for (holder of ["other", "listener", "free"]) {
@@ -629,6 +629,12 @@ for (holder of ["other", "listener", "free"]) {
   await new Promise((done) => setTimeout(done, 0));
   out[holder] = [...said];
 }
+on = false;     // the switch is off: the program on the port is no news
+holder = "other";
+said.length = 0;
+klipperScreen({});
+await new Promise((done) => setTimeout(done, 0));
+out.off = [...said];
 console.log(JSON.stringify(out));
 """)
-    assert out == {"other": [["inv_klipper_port_taken", False]], "listener": [], "free": []}
+    assert out == {"other": [["inv_klipper_port_taken", False]], "listener": [], "free": [], "off": []}

@@ -192,7 +192,7 @@ function klipperScreen(data) {
     });
     list.replaceChildren(...(rows.length ? rows : [line(T("inv_klipper_none"))]));
     const l = k.listener;
-    if (l && l.port_holder === "other") say(taken, T("inv_klipper_port_taken"), false);     // turning it on is refused until the port is free
+    if (l && l.on && l.port_holder === "other") say(taken, T("inv_klipper_port_taken"), false);     // as on the web block: only while the switch is on (turning it on is refused until the port is free)
     const sw = SW.check ? SW.check({ label: T("inv_klipper_edits"), checked: !!(l && l.printer_edits) }) : null;
     if (sw) sw._control.addEventListener("change", () => settingAct(box, "inventory/printer-edits", { on: sw._control.checked }));
     edits.replaceChildren(...(sw ? [sw] : []));
