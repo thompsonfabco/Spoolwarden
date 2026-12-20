@@ -1,7 +1,7 @@
 """Test Hub for the Hub page's Language and demo parts: the real test Hub of test_hub_page_audit.py behind a
 wrapper that answers the routes the server steps (languages) and (demo) will add, and adds `demo` to the Hub's state answer.
 What it assumes of those steps is the contract of the languages routes and nothing more:
-  GET  languages               -> {hub, languages: [{code, name, reviewed, installed, complete}], available: [{code, name, reviewed, complete}], problem?}
+  GET  languages               -> {hub, next, languages: [{code, name, reviewed, installed, complete}], available: [{code, name, reviewed, complete}], problem?}
   POST languages/{code}/install  (unlocked) -> {"ok": true}; the language is then installed (or 422 {"error"} when `install_error` is set: the pack failed its check)
   POST languages/{code}/remove   (unlocked) -> {"removed": true}
   POST settings/language {hub}   (unlocked) -> {"hub": code}
@@ -75,6 +75,13 @@ class LangStub(StubHub):
             data["demo_available"] = bool(self.state["demo_available"])
         return await self.reply(send, start["status"], data)
 
+    def next_language(self, scope):
+        """The language the next page is made in: the language of the cookie when it is installed, otherwise the Hub's (the Hub's own rule, reduced)."""
+        jar = next((v.decode() for k, v in scope["headers"] if k == b"cookie"), "")
+        want = next((c.split("=", 1)[1] for c in (x.strip() for x in jar.split(";")) if c.startswith("spoolwarden_lang=")), "")
+        have = {x["code"] for x in self.state["languages"] if x.get("installed")}
+        return want if want in have else self.state["hub"]
+
     async def route2(self, name, method, scope, receive, send):
         st = self.state
         body = await self.body(receive) if method == "POST" else None
@@ -82,10 +89,10 @@ class LangStub(StubHub):
         if method == "POST" and body.get("code") != CODE:
             return await self.reply(send, 403, {"error": "wrong code", "field": "code"})
         if name == "languages":
-            return await self.reply(send, 200, {k: st[k] for k in ("hub", "languages", "available")} | ({"problem": st["problem"]} if st["problem"] else {}))
+            return await self.reply(send, 200, {k: st[k] for k in ("hub", "languages", "available")} | {"next": self.next_language(scope)} | ({"problem": st["problem"]} if st["problem"] else {}))
         if name == "settings/language":
             st["hub"] = body["hub"]
-            return await self.reply(send, 200, {"hub": st["hub"]})
+            return await self.reply(send, 200, {"hub": st["hub"], "next": self.next_language(scope)})
         if name == "demo":
             if body["on"] and st["not_empty"]:
                 return await self.reply(send, 409, {"error": NOT_EMPTY, "code": "not_empty"})

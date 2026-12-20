@@ -51,6 +51,17 @@ def test_languages_xml_catalog_and_translation_parity():
                 )
 
 
+def test_the_languages_answer_says_which_language_the_next_page_gets(app):
+    """`next` is the Hub's own rule for this browser: cookie, then every language asked for in order, then the Hub's setting."""
+    c = client(app)
+    assert post(c, "settings/language", {"hub": "de"}).json()["next"] == "de"
+    asked = lambda header, cookie=None: c.get("/setup/api/languages", headers={"Accept-Language": header}, cookies={"spoolwarden_lang": cookie} if cookie else None).json()["next"]
+    assert asked("pl,en;q=0.8") == "en"          # the second language asked for is English: not the Hub's German
+    assert asked("pl") == "de" and asked("fr-FR,xx") == "de"          # nothing asked for is installed: the Hub's language
+    assert asked("de-DE,en") == "de" and asked("pl,en", "de") == "de" and asked("de", "en") == "en"          # a stored choice wins
+    assert asked("pl,en", "auto") == "en"          # "as the browser" is no stored choice
+
+
 def test_setup_language_routes_and_strings_bundle(app):
     c = client(app)
 

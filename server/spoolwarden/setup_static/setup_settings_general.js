@@ -104,6 +104,7 @@ export function groupGeneral({ g }) {
 
 const SET_LANG_KEY = "spoolwarden.language";
 let setLangSeen = null;
+let setLangAsked = null;      // the stored choice the last answer of the Hub was read with: another choice (a second tab) asks again
 const setLangStored = () => { try { return localStorage.getItem(SET_LANG_KEY) || ""; } catch { return ""; } };
 const setLangKeep = (code) => {
   try { if (code) localStorage.setItem(SET_LANG_KEY, code); else localStorage.removeItem(SET_LANG_KEY); } catch { /* storage refused */ }
@@ -112,13 +113,20 @@ const setLangKeep = (code) => {
 };
 const setLangName = (l) => (l.reviewed === false ? setT("settings_language_machine", { name: l.name }) : l.name);
 const setLangHave = (d) => [{ code: "en", name: "English", reviewed: true, installed: true, complete: 100 }, ...d.languages.filter((l) => l.installed && l.code !== "en")];
-function setLangPick(d) {
-  const have = new Set(setLangHave(d).map((l) => l.code)), own = setLangStored(), dev = String(navigator.language || "").toLowerCase().split("-")[0];
-  return have.has(own) ? own : have.has(dev) ? dev : have.has(d.hub) ? d.hub : "en";
+const setLangPage = document.documentElement.lang || "en";      // the language the texts of this page were loaded in; only a new load changes it
+// The choice is stored at once; the texts come with the next load. True while the stored choice differs from the language of this page.
+const setLangDue = () => (setLangSeen && setLangSeen.next || setLangPage) !== setLangPage;      // `next`: the language the Hub will make the page in, by its own rule
+// The lasting message under the picker: it is drawn again by every redraw of the group until the page is loaded or the old language is chosen.
+function setLangNote(box, name) {
+  if (!setLangDue()) { SW.result(box, null); return; }
+  const reload = SW.btn(setT("settings_language_reload"), { cls: "btn--ghost", action: "language-reload", run: () => location.reload() });
+  say(box, [setT("settings_language_later"), " ", reload], "warn");
+  if (name) SW.announce(setT("settings_language_saved", { name }) + " " + setT("settings_language_later"));
 }
 export async function setLangApply(fresh) {
-  if (!setLangSeen || fresh) setLangSeen = await api("languages");
-  document.documentElement.lang = setLangPick(setLangSeen);
+  const own = setLangStored();
+  if (own && !document.cookie.includes("spoolwarden_lang=")) setLangKeep(own);      // a stored choice whose cookie is gone: the Hub must get it again
+  if (!setLangSeen || fresh || own !== setLangAsked) { setLangAsked = own; setLangSeen = await api("languages"); }
   return setLangSeen;
 }
 globalThis.setLangApply = setLangApply;
@@ -129,11 +137,11 @@ function langUnread(holder, e) {
   holder.append(h("p", { class: "muted lang__unread", role: "status", textContent: setT("settings_language_error", { text: hubText(e && e.message) }).trim() }));
 }
 async function setLangSend(box, path, body, ok, bad) {
-  let sent = false;
+  let sent = false, answer = null;      // `sent` is the answer of the Hub once it took the change
   await needCode(async () => {
     working(box, SW.t("common_working"));
-    try { await api(path, { ...body, code: theCode() }); } catch (e) { if (e.locked) { SW.result(box, null); throw e; } say(box, bad ? bad(e) : hubText(e.message), false); return; }
-    sent = true; say(box, ok, true);
+    try { answer = await api(path, { ...body, code: theCode() }); } catch (e) { if (e.locked) { SW.result(box, null); throw e; } say(box, bad ? bad(e) : hubText(e.message), false); return; }
+    sent = answer || true; say(box, ok, true);
   });
   return sent;
 }
@@ -148,7 +156,8 @@ function setLangBlock() {
       value: now, optional: false, options: have.map((l) => ({ value: l.code, label: setLangName(l) })) });
     pick._control.addEventListener("change", async () => {
       const code = pick._control.value, name = have.find((l) => l.code === code).name;
-      if (await setLangSend(box, "settings/language", { hub: code }, setT("settings_language_done", { name }))) { now = code; d.hub = code; document.documentElement.lang = setLangPick(d); } else pick._control.value = now;
+      const sent = await setLangSend(box, "settings/language", { hub: code }, setT("settings_language_done", { name }));
+      if (sent) { now = code; d.hub = code; if (sent.next) d.next = sent.next; } else pick._control.value = now;
     });
     holder.replaceChildren(pick, h("div", { class: "actions" }, SW.btn(setT("settings_language_more"), { cls: "btn--ghost", action: "language-more", run: (ev) => setLangMore(ev.currentTarget) })), box);
   };
@@ -190,10 +199,12 @@ function setLangMore(opener) {
 
 function setDemoRow() {
   const holder = h("div", { class: "settings__choice" }), box = boxFor("settings:demo");
+  let drawn = null;      // what the row shows now: "on", "off" or "none" (not offered)
   const paint = () => {
     const on = !!(S && S.demo);
     // no demo can start on this Hub (`demo_available` not true; no flag counts as none): the row is not offered
-    if (!on && S && S.demo_available !== true) { holder.replaceChildren(); holder.hidden = true; return; }
+    drawn = on ? "on" : S && S.demo_available !== true ? "none" : "off";
+    if (drawn === "none") { holder.replaceChildren(); holder.hidden = true; return; }
     holder.hidden = false;
     const act = on ? SW.btn(setT("settings_demo_leave"), { cls: "btn--ghost", action: "settings-leave-demo", run: () => startDemoLeave(() => { if (holder.isConnected) paint(); say(box, setT("settings_demo_off"), true); }) })
       : SW.btn(setT("settings_demo_try"), { cls: "btn--primary", action: "settings-try-demo", run: async () => {
@@ -208,6 +219,14 @@ function setDemoRow() {
       h("p", { class: "field__hint", textContent: on ? setT("settings_demo_on") : setT("settings_demo_hint") }), h("div", { class: "actions" }, act), box);
   };
   paint();
+  // The demo can end elsewhere (the banner's Leave demo): the row follows each read of the state, and keeps its button while nothing changed.
+  const follow = () => {
+    if (!holder.isConnected) { document.removeEventListener("sw:state-ready", follow); document.removeEventListener("sw:demo-changed", follow); return; }
+    const now = S && S.demo ? "on" : S && S.demo_available !== true ? "none" : "off";
+    if (now !== drawn) paint();
+  };
+  document.addEventListener("sw:state-ready", follow);
+  document.addEventListener("sw:demo-changed", follow);
   return holder;
 }
 
@@ -218,16 +237,17 @@ function setLangChoice() {
     const pick = SW.field({ type: "select", name: "appearance.language", label: setT("settings_language_device"), hint: setT("settings_language_device_hint"),
       value: have.some((l) => l.code === setLangStored()) ? setLangStored() : "", optional: false,
       options: [{ value: "", label: setT("settings_language_auto") }, ...have.map((l) => ({ value: l.code, label: setLangName(l) }))] });
-    pick._control.addEventListener("change", () => {
+    pick._control.addEventListener("change", async () => {
       setLangKeep(pick._control.value);
-      if (setLangSeen) document.documentElement.lang = setLangPick(setLangSeen);
       const one = have.find((l) => l.code === pick._control.value);
-      SW.announce(setT("settings_language_done", { name: one ? one.name : setT("settings_language_auto") }));
+      await setLangApply().catch(() => {});      // deliberate: the Hub says what the choice gives; when it cannot be read the message waits for the next answer
+      setLangNote(res, one ? one.name : setT("settings_language_auto"));
     });
     holder.replaceChildren(pick, res);
   };
   paint(setLangSeen);
-  if (!setLangSeen) later(setLangApply().then((d) => { if (d && holder.isConnected && !holder.contains(document.activeElement)) paint(d); },
+  setLangNote(res);
+  if (!setLangSeen) later(setLangApply().then((d) => { if (d && holder.isConnected && !holder.contains(document.activeElement)) { paint(d); setLangNote(res); } },
     (e) => { if (holder.isConnected) langUnread(holder, e); }));
   return holder;
 }

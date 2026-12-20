@@ -7,8 +7,10 @@ function canManageWebhooks() {
     && enterprise.permissions?.["system.settings"] === 2;
 }
 
-export function webhookControls() {
-  if (!canManageWebhooks()) return null;
+const FOLLOW_MS = 100; // how often the page's permission is looked at while a webhook panel is in the page
+
+// The panel of one mount (`host` holds it). It follows the page's permission: when the permission falls it is emptied and taken out of the page.
+function webhookPanel(host) {
   const { h, t, btn, check, field } = globalThis.SW;
   const body = h("div", {}), result = h("p", { role: "status" });
   const panel = h("details", { class: "inventory-health" }, h("summary", {}, t("hook_title")), body, result);
@@ -69,6 +71,25 @@ export function webhookControls() {
       return true;
     } catch (e) { refusal(e, token); return false; }
   }
+  let follower = 0; // the timer that looks at the permission while this panel is in the page
+  function unfollow() {
+    clearInterval(follower);
+    follower = 0;
+    document.removeEventListener("sw:state-ready", follow);
+  }
+  let denied = false; // the permission is gone and the panel has already been emptied for it
+  function follow() {
+    if (!panel.isConnected) { unfollow(); return; }
+    if (canManageWebhooks()) { denied = false; return; }
+    if (denied) return;
+    denied = true;
+    clear();
+    document.removeEventListener("sw:lock", onLock);
+    panel.open = false;
+    if (panel.parentElement === host) panel.remove();
+  }
+  follower = setInterval(follow, FOLLOW_MS);
+  document.addEventListener("sw:state-ready", follow);
   panel.addEventListener("toggle", () => {
     clear();
     document.removeEventListener("sw:lock", onLock);
@@ -78,4 +99,19 @@ export function webhookControls() {
     needCode(() => load(token));
   });
   return panel;
+}
+
+// The webhook controls of Settings > General: a place that holds the panel while the permission allows it and brings a new one back when it returns.
+export function webhookControls() {
+  const host = globalThis.SW.h("div", { class: "webhooks" });
+  const mount = () => {
+    if (!host.firstElementChild && canManageWebhooks()) host.append(webhookPanel(host));
+    host.hidden = !host.firstElementChild;
+  };
+  mount();
+  const timer = setInterval(() => {
+    if (!host.isConnected) clearInterval(timer);
+    else mount();
+  }, FOLLOW_MS);
+  return host;
 }

@@ -12,8 +12,18 @@ import { setT } from "./setup_settings_general.js";
 
 const SW = globalThis.SW;
 
+const PORT_NOTE_MS = 120000;      // how long the last word about a port change is shown again when the Network group is drawn again
+
+// The wait outlives the Network group that started it: `_box` is the result box of the group in the page now and `_note`
+// the last word said, { parts, kind, at }, which a Network group drawn after the user came back says again.
 function waitNewPort(newPort, box, jobId) {
   if (waitNewPort._stop) waitNewPort._stop();
+  waitNewPort._note = null;
+  waitNewPort._box = box;
+  const tell = (parts, kind) => {
+    waitNewPort._note = { parts, kind, at: Date.now() };
+    if (waitNewPort._box && waitNewPort._box.isConnected !== false) say(waitNewPort._box, parts, kind);
+  };
   const next = new URL("/setup#settings/network", location.origin);
   next.port = newPort;
   let warning;
@@ -23,13 +33,13 @@ function waitNewPort(newPort, box, jobId) {
     warning = key;
     const link = h("a", { href: next.href, rel: "noreferrer noopener",
       textContent: SW.t("port_unverified_link", { address: next.href }) });
-    say(box, [SW.t(key), " ", link], "warn");
+    tell([SW.t(key), " ", link], "warn");
   };
   if (typeof jobId !== "string" || !/^[a-f0-9]{32}$/.test(jobId)) {
     warn("common_wait_hub_back");
     return;
   }
-  say(box, [SW.t("port_moving", { port: newPort }), " ", next.href], "run");
+  tell([SW.t("port_moving", { port: newPort }), " ", next.href], "run");
   followApply(true, { job_run: { name: "port_change", run: jobId } });
   const expires = Date.now() + 90000;
   let timer = 0, stopped = false;
@@ -40,7 +50,7 @@ function waitNewPort(newPort, box, jobId) {
   };
   waitNewPort._stop = stop;
   const expired = () => {
-    if (stopped || box?.isConnected === false) { stop(); return true; }
+    if (stopped) { stop(); return true; }      // leaving the Network group does not end the wait: the page follows the move from any section
     if (Date.now() < expires) return false;
     stop();
     warn("common_wait_hub_back");
@@ -54,10 +64,10 @@ function waitNewPort(newPort, box, jobId) {
       if (job.name === "port_change" && job.job_id === jobId && job.running === false) {
         stop();
         if (job.lost || job.exit == null) warn("common_wait_hub_back");
-        else if (job.exit !== 0) say(box, SW.t("job_failed", { title: SW.t("job_title_port_change") }), false);
+        else if (job.exit !== 0) tell(SW.t("job_failed", { title: SW.t("job_title_port_change") }), false);
         else if (job.lost !== false || job.ready_port !== newPort) warn("common_wait_hub_back");
         else if (next.origin !== location.origin) location.replace(next.href);
-        else say(box, SW.t("port_done", { port: newPort, address: next.href }), true);
+        else tell(SW.t("port_done", { port: newPort, address: next.href }), true);
         return;
       }
     } catch {
@@ -117,6 +127,9 @@ function remoteBlock(g) {
 
 export function groupNetwork({ g }) {
   const web = !!g.web_on, curPort = Number(g.port) || 8710, portBox = sbox();
+  waitNewPort._box = portBox;
+  const note = waitNewPort._note;
+  if (note && Date.now() - note.at < PORT_NOTE_MS) say(portBox, note.parts, note.kind);      // a move that went on while the group was away
   const fields = [
     plainField({ name: "web.public_url", mono: true, label: SW.t("settings_network_public"), value: S.web.public_url || "", placeholder: SW.t("settings_network_public_placeholder"), hint: SW.t(web ? "settings_network_public_hint" : "settings_network_public_hint_off"), effect: "applies" }),
     plainField({ name: "station.url", mono: true, label: SW.t("settings_network_station"), value: S.station.url || "", placeholder: SW.t("settings_network_station_placeholder"), hint: SW.t("settings_network_station_hint"), effect: "applies" }),

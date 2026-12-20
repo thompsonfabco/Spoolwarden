@@ -177,23 +177,28 @@ const pick = () => $('[name="appearance.language"]');
 out.options = [...pick().options].map((o) => [o.value, o.textContent]);
 out.hint = text($(".field__hint", pick().closest(".field")));
 out.initial = [pick().value, document.documentElement.lang, localStorage.getItem("spoolwarden.language")];
-pick().value = "de"; pick().dispatchEvent(new Event("change", { bubbles: true }));
-await until(() => text($("#announcer")) === "Language: Deutsch.", "the announcement");
-out.said = [text($("#announcer")), text($(".result__text", pick().closest(".settings__choice"))) || ""];
-out.german = [document.documentElement.lang, localStorage.getItem("spoolwarden.language")];
-pick().value = ""; pick().dispatchEvent(new Event("change", { bubbles: true }));
-await sleep(200);
-out.auto = [document.documentElement.lang, localStorage.getItem("spoolwarden.language")];
 // a kept language the Hub does not have (removed since) is not used: the page falls back
 localStorage.setItem("spoolwarden.language", "fr");
 await setLangApply(true);
 out.gone = document.documentElement.lang;
-// Automatic follows the Hub's language when the browser's own is not installed
+// Automatic follows the Hub's language when the browser's own is not installed; the page keeps its own language until it is loaded again
 localStorage.removeItem("spoolwarden.language");
 Object.defineProperty(navigator, "language", { get: () => "fr-FR", configurable: true });
 await stub({ hub: "de" });
 await setLangApply(true);
 out.hubLang = document.documentElement.lang;
+localStorage.removeItem("spoolwarden.language");
+Object.defineProperty(navigator, "language", { get: () => "en-US", configurable: true });
+await stub({ hub: "en" });
+await setLangApply(true);
+// a new choice is stored and said, and the page keeps its language and texts until it is loaded again
+pick().value = "de"; pick().dispatchEvent(new Event("change", { bubbles: true }));
+await until(() => text($("#announcer")).startsWith("Language choice saved: Deutsch."), "the announcement");
+out.said = [text($("#announcer")), text($(".result__text", pick().closest(".settings__choice"))) || "", [...pick().closest(".settings__choice").querySelectorAll("button")].some((b) => text(b) === "Reload now")];
+out.german = [document.documentElement.lang, localStorage.getItem("spoolwarden.language")];
+pick().value = ""; pick().dispatchEvent(new Event("change", { bubbles: true }));
+await sleep(200);
+out.auto = [document.documentElement.lang, localStorage.getItem("spoolwarden.language")];
 // the choice survives storage that refuses
 const real = Storage.prototype.setItem;
 Storage.prototype.setItem = () => { throw new Error("refused"); };
@@ -205,10 +210,11 @@ out.survived = !!pick();
 """)
     assert page["options"] == [["", "Automatic"], ["en", "English"], ["de", "Deutsch (machine-translated)"]]
     assert page["hint"] == "Automatic uses this browser's language if the Hub has it, otherwise the Hub's language."
-    assert page["said"] == ["Language: Deutsch.", ""]          # said to a screen reader; no visible Saved
+    announced, shown, reload = page["said"]          # said to a screen reader and shown under the picker, with the way to load again
+    assert announced.startswith("Language choice saved: Deutsch.") and shown.startswith("The new language appears when the page is loaded again") and reload
     assert page["initial"] == ["", "en", None]
-    assert page["german"] == ["de", "de"] and page["auto"] == ["en", None]
-    assert page["gone"] == "en" and page["hubLang"] == "de" and page["survived"]
+    assert page["german"] == ["en", "de"] and page["auto"] == ["en", None]          # stored at once; the page keeps the language of its texts
+    assert page["gone"] == "en" and page["hubLang"] == "en" and page["survived"]
 
 
 def test_the_demo_banner_is_on_every_section_and_not_otherwise(lang_stub, tmp_path):

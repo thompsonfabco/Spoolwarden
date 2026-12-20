@@ -6746,6 +6746,10 @@
     <string name="settings_language_title">Language</string>
     <string name="settings_language_helper">Automatic uses this phone\'s language if the app has it, otherwise the Hub\'s language.</string>
     <string name="settings_language_machine_translated">(machine-translated)</string>
+    <!-- 1=name -->
+    <string name="settings_language_saved">Language choice saved: %1$s.</string>
+    <string name="settings_language_later">The new language appears when the page is loaded again. Anything not saved on this page is lost then.</string>
+    <string name="settings_language_reload">Reload now</string>
     <string name="spool_weight_hint_empty">Type the weight with the spool to update it.</string>
     <string name="spool_weight_hint_invalid">Type a weight in grams, more than 0.</string>
     <string name="spool_tare_invalid">Empty spool weight must be more than 0 g</string>

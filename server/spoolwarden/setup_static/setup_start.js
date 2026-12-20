@@ -1,6 +1,6 @@
 // The Getting started checklist card shown on Overview until every step is done or hidden. Also the demo's two parts of the
 // page: "Just looking? Try the demo" in the card, and the demo banner with Leave demo that setup.js keeps on every section.
-import { api, getState, needCode, theCode, hubText } from "./setup_core.js";
+import { api, getState, setState, needCode, theCode, hubText } from "./setup_core.js";
 
 let refreshHook = async () => {};
 let pageTitleHook = () => null;
@@ -127,6 +127,10 @@ const ACTION_KEYS = {
       },
     });
     if (!out) return null;
+    // The Hub is out of the demo: the banner and the Settings row say so now, not only after the state read below has come back.
+    setState({ ...getState(), demo: false });
+    demoBar(false);
+    document.dispatchEvent(new Event("sw:demo-changed"));
     await refreshHook();
     if (after) after(out);
     return out;

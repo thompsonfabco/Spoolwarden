@@ -56,14 +56,18 @@ def routes(page) -> list[tuple]:
     def refuse(e: languages.LanguageError) -> Refused:
         return Refused(e.status, e.message, code=e.code)
 
+    async def next_language(request, status: dict) -> dict:
+        """The status plus `next`: the language the Hub makes the next page in for this browser (its cookie, Accept-Language, Hub setting)."""
+        return {**status, "next": await anyio.to_thread.run_sync(languages.language_for, request)}
+
     async def view(request, body):
-        return await anyio.to_thread.run_sync(languages.status)
+        return await next_language(request, await anyio.to_thread.run_sync(languages.status))
 
     async def set_hub(request, body):
         if demo.is_on():
             raise Refused(409, demo.NOT_IN_DEMO, code=demo.NOT_IN_DEMO_CODE)
         try:
-            return await anyio.to_thread.run_sync(languages.set_hub_language, (body or {}).get("hub"))
+            return await next_language(request, await anyio.to_thread.run_sync(languages.set_hub_language, (body or {}).get("hub")))
         except languages.LanguageError as e:
             raise refuse(e) from None
 

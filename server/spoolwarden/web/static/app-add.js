@@ -338,7 +338,7 @@ export function addTab() {
           for (const r of res.items || []) { const it = items[r.index]; if (it && !it.location) cards.get(it._id).place(whereAndWhy(r, it)); }
           return shown({ text: SW.t("add_summary_preview_ok"), code: res.output });
         }
-        const ids = res.spool_ids || [], made = (res.items || []).filter((r) => r.filament === "new").length;
+        const ids = res.spool_ids || [], made = new Set((res.items || []).filter((r) => r.filament === "new").map((r, i) => r.filament_id ?? "row" + i)).size;      // new products, not rows: rows of one new product share its id
         previewBox.replaceChildren(); addedBox.replaceChildren(mine);
         mine.querySelector(".group__title").textContent = SW.t("add_done_title"); mine.querySelector(".add__sub")?.remove();
         everything(sentItems); refreshStorage(); SW.toast(SW.t("add_added_toast", { count: ids.length || n }));

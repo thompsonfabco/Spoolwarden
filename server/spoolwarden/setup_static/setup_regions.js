@@ -95,12 +95,35 @@ export function fill(el, ...kids) {
   return el;
 }
 
+// Match only known Enterprise read responses. The transport keeps the original
+// fields for sign-in, step-up and lock handling.
+function enterpriseReadText({ status, data }) {
+  if (!data || data.code === "step_up_required") return null;
+  let reason;
+  if (status === 401 && data.error === "login_required" && data.login_required === true) {
+    reason = SW.t("ent_signin_title");
+  } else if (status === 403 && data.error === "insufficient permission" && !data.code) {
+    reason = SW.t("ent_perm_na_title");
+  } else if (status === 503 && data.code === "ent_db_unavailable") {
+    reason = SW.t("ent_db_unavailable_banner");
+    // This exact message is the middleware fallback, not a site-specific detail.
+    if (data.message === "Enterprise database is unavailable. Sign-in and changes are paused until it returns.") return reason;
+  } else {
+    return null;
+  }
+  const detail = typeof data.message === "string" ? data.message.trim() : "";
+  if (!detail || detail === reason || detail === data.error || detail === data.code) return reason;
+  if (/^Traceback \(most recent call last\):/m.test(detail)) return reason;
+  return reason + " " + detail;
+}
+
 export function readFailed(el, key, e, retry) {
+  const text = key === "enterprise_error" ? enterpriseReadText(e) : null;
   fill(el, SW.errorState({
     title: SW.t(key, { reason: "" }).trim(),
-    text: hubText(e.message),
+    text: text ?? hubText(e.message),
     onTry: retry,
-    details: (e.path ? `/setup/api/${e.path}\n` : "") + (e.status ? `HTTP ${e.status}: ` : "") + e.message,
+    details: text ? `HTTP ${e.status}` : (e.path ? `/setup/api/${e.path}\n` : "") + (e.status ? `HTTP ${e.status}: ` : "") + e.message,
   }));
 }
 
