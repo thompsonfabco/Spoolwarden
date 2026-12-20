@@ -263,9 +263,13 @@ def test_the_parts_of_a_secret_can_stand_on_lines_of_their_own(text, out):
 
 @pytest.mark.parametrize("place", [str, _in_the_journal], ids=["job", "journal"])
 @pytest.mark.parametrize("text,out", [
-    ("restore: wrong password: HUSH\n  Fix: run sudo spoolwarden restore", "restore: wrong password: <hidden>\n  Fix: run sudo spoolwarden restore"),
-    ("password: HUSH\n  Fix: run sudo spoolwarden x --password hush\n  HUSH HUSH", "password: <hidden>\n  Fix: run sudo spoolwarden x --password <hidden>\n  <hidden>"),
-    ("password: HUSH\n  HUSH\n  Fix: sudo spoolwarden restore\nnext", "password: <hidden>\n  <hidden>\n  Fix: sudo spoolwarden restore\nnext"),
+    ("restore: wrong password: HUSH\n  Fix: run: sudo spoolwarden certificate", "restore: wrong password: <hidden>\n  Fix: run: sudo spoolwarden certificate"),
+    ("password: HUSH\n  Fix: sudo spoolwarden config \r\n  HUSH HUSH", "password: <hidden>\n  Fix: sudo spoolwarden config \r\n  <hidden>"),
+    ("password: HUSH\n  HUSH\n  Fix: sudo spoolwarden catalog update\nnext", "password: <hidden>\n  <hidden>\n  Fix: sudo spoolwarden catalog update\nnext"),
+    ("password: HUSH\n  Fix: run sudo spoolwarden x --password hush\n  HUSH HUSH", "password: <hidden>\n  <hidden>\n  <hidden>"),
+    ("password: HUSH\n  Fix: run sudo spoolwarden correct horse battery", "password: <hidden>\n  <hidden>"),
+    ("password: HUSH\n  Fix: sudo spoolwarden catalog update now", "password: <hidden>\n  <hidden>"),
+    ("password: HUSH\n  Fix:  sudo spoolwarden catalog update", "password: <hidden>\n  <hidden>"),
     ("password: HUSH\n  Fix: HUSH HUSH", "password: <hidden>\n  <hidden>"),
     ("password: HUSH\n  Fix: run sudo spoolwarden HUSH", "password: <hidden>\n  <hidden>"),
     ("password: HUSH\n  Note: HUSH HUSH", "password: <hidden>\n  <hidden>"),

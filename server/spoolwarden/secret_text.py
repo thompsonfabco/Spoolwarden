@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import re
 
+from .advice import ADVICE
+
 HIDDEN = "<hidden>"     # what stands in place of a hidden value
 SPAN = 60               # how many lines a value may go on; a reader of a part of a log takes that many lines before it too
 _LOOK = 96              # how far around a name is looked for what it belongs to (an option, a query, a plain word)
@@ -63,9 +65,6 @@ _PROSE = frozenset("a add an and are as asks at auth authentication authorizatio
                    "error expecting expired for from had handlers has header headers if in incorrect invalid is it its let make may missing must "
                    "needs no not of on or paste required run scheme set signature stays sudo that the then they this to token tokens type "
                    "unable unsupported use was what when which will with without wrong you".split())
-# The Hub's own advice below an error, when the whole line is one of its commands. No other line below a value is known to be no
-# part of it.
-_ADVICE = re.compile(r"Fix: (?:for more, )?(?:run )?(?:sudo )?(?:spoolwarden|journalctl)(?: -{0,2}[a-z][a-z.-]*)*[ \t\r]*")
 
 _STAMP = re.compile(r"(?:\d{4}-\d\d-\d\dT[\d:.,]+(?:[+-]\d\d:?\d\d|Z)? \S+ [^\s:\[]+(?:\[\d+\])?: ?)?")      # what journalctl puts before a line
 _RECORD = re.compile(r"(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\b|==> |Traceback ")      # a new message begins, so a value has ended
@@ -236,6 +235,13 @@ def _key_in_line(line: str) -> tuple[str, bool]:
 
 # ---------- values that follow a name ----------
 
+def _is_advice(line: str) -> bool:
+    """The Hub's own advice below an error: the whole line is `Fix: ` and one of its fixed sentences. No other line below a
+    value is known to be no part of it."""
+    line = line.rstrip(" \t\r")
+    return line.startswith("Fix: ") and line[5:] in ADVICE
+
+
 class _Values:
     """One reading of a text, from its start to its end, that hides what follows a name of `_NAME`."""
 
@@ -372,7 +378,7 @@ class _Values:
             if begin < 0 or not (more or self._indent(eol + 1) > indent):
                 break
             eol = self._eol(begin)
-            advice = not more and _ADVICE.fullmatch(self.s, begin, eol)
+            advice = not more and _is_advice(self.s[begin:eol])
             more = self.s[begin:eol].rstrip().endswith("\\")
             if advice:
                 self.out += [self.s[self.done:begin], _Values(self.s[begin:eol]).hidden()]
