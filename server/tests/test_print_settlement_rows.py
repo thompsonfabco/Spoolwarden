@@ -355,6 +355,32 @@ def test_a_second_print_whose_start_was_seen_is_settled_after_a_reconnect_or_res
     assert sm.sent == ONCE * 2 and _found() == ["None"] * 4
 
 
+LIFE = ["RUNNING", "FINISH", "IDLE", "PREPARE", "RUNNING", "PAUSE", "RUNNING", "FINISH"]  # two prints of one file
+AWAY = [(gone, back) for gone in range(len(LIFE)) for back in range(gone, len(LIFE))]  # last heard, first heard again
+
+
+@pytest.mark.parametrize("job", [NO_ID, CLOUD], ids=["no id", "id"])
+@pytest.mark.parametrize("how", ["reconnect", "restart"])
+@pytest.mark.parametrize("gone,back", AWAY)
+def test_a_hub_that_is_away_between_any_two_moments_of_two_prints(printer, sm, how, job, gone, back):
+    """What it heard ends, and only a second print whose start nobody can know of is asked about."""
+    def says(state):
+        return dict(job, gcode_state=state, mc_percent=100 if state == "FINISH" else 30)
+    r = printer()
+    for state in LIFE[:gone + 1]:
+        r.push(says(state))
+    r.settled()
+    r = _connect(r, printer, how, says(LIFE[back]))
+    for state in LIFE[back + 1:]:
+        r.push(says(state))
+    r.settled()
+    prints = (gone >= 1 or back == 0) + (gone == 7 or back <= 6)    # whose end was heard
+    unknown = gone == 1 and back in (4, 5, 6)                       # from the first one's end into the second one
+    assert sm.sent == ONCE * (prints - unknown)
+    doubt = [] if not unknown else ["print_repeated"] if job is CLOUD else [usage.UNCERTAIN] * 2
+    assert _found() == sorted(["None"] * 2 * (prints - unknown) + doubt)
+
+
 @pytest.mark.parametrize("other", [{"task_id": "771235"}, {"subtask_name": "another"}, {"plate_idx": 2}], ids=lambda o: next(iter(o)))
 def test_another_print_that_started_while_nobody_listened_is_settled(printer, sd, sm, other):  # noqa: F811
     put(sd, "/cache/another_plate_1.gcode.3mf", build_3mf(TWO_COLOUR))

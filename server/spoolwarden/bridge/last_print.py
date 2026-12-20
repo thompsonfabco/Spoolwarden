@@ -9,8 +9,8 @@ How to extend in 2 steps:
 2. Add the case to `tests/test_print_settlement_rows.py`, with a reconnect and a restart.
 
 A printer says RUNNING and FINISH; only a cloud print also has ids of its own (a LAN, card or touchscreen print says "0").
-So what decides is whether a start was seen after the last settled end: the printer said it was idle or preparing, while
-the Hub listened. A print without one, of the same file and plate, is either the last one reported again after a reconnect
+So what decides is whether a start was seen after the last settled end: the printer said it was idle or preparing. The
+note keeps that, also over a restart. A print without one, of the same file and plate, is either the last one reported again after a reconnect
 or restart, or a second one that started while nobody listened. With the same id it is the same print (`SAME`), with two
 ids it is another, and with none nobody can say (`UNSURE`)."""
 from __future__ import annotations
@@ -29,6 +29,7 @@ FILE = "last-print.json"  # in the printer's usage folder
 LEFT_FILE = re.compile(re.escape(FILE) + r"\.\w+\.tmp")  # what a stop in the middle of a write leaves
 IDS = ('task_id', 'subtask_id')  # the report's fields that name a print; "0" or "" names none
 STARTING = {'PREPARE', 'SLICING'}  # states a printer has only before a print runs
+IDLE = 'IDLE'  # the state in which no print runs
 SAME = 'same'  # the last print, reported again
 UNSURE = 'unsure'  # the last print reported again, or a second one of the same file
 _notes: dict[Path, LastPrint] = {}  # the note each printer's tracker uses now, by its file
@@ -107,8 +108,15 @@ class LastPrint:
 
     def running(self, what: dict, first: bool, before: str | None, state: str) -> None:
         """The printer says `what` runs. `first`: in the first report of a connection; `before`: the state before it."""
-        seen = not first and before not in usage.ACTIVE and (before not in usage.TERMINAL or state in STARTING)
-        if seen and (not self._is_read or (self._known is not None and self._known['settled'])):
+        if state in STARTING or not (first or before in usage.ACTIVE or before in usage.TERMINAL):
+            self._open(what)
+
+    def idle(self) -> None:
+        """The printer says that no print runs: the next one is new."""
+        self._open({'job': '', 'plate': None, **dict.fromkeys(IDS, '')})
+
+    def _open(self, what: dict) -> None:
+        if not self._is_read or (self._known is not None and self._known['settled']):
             self._note(what, settled=False)
 
     def ended(self, what: dict) -> tuple[str | None, str]:

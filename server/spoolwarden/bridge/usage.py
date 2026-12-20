@@ -1638,6 +1638,8 @@ class Tracker:
                 w.job['print'] = last_print.identity(report, w.job)
                 w.last.running(w.job['print'], first, prev, gs)
                 return
+            if gs == last_print.IDLE:
+                w.last.idle()
             job, w.job = w.job, None
             if first or gs not in TERMINAL or prev not in ACTIVE or job is None:
                 return
