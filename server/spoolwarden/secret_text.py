@@ -36,12 +36,14 @@ _NAME = re.compile(
     r"|(?P<query>(?<=[?&#])(?:code|ticket|sig|signature|auth|session|key)(?==)))"
     r"(?:_?(?:hash|digest|value))?(?P<whom> for [^\s:=]{1,64}(?=:))?"
     r"(?:(?P<quote>\\*[\"'])?(?:[ \t]*(?P<sign>[:=]{1,2}>?)[ \t]*|(?P<list>,[ \t]*)(?=b?\\*[\"']))"
-    r"|(?P<tag>>)|(?P<gap>[ \t]+)(?=\S))")
+    r"|(?P<tag>>)|(?P<gap>[ \t]+)(?=\S)|(?P<end>[ \t\r]*\Z))")
 _OPTION = re.compile(r"--(?:[a-z0-9]+[_-])*$")      # before a name: it is an option of a command line
 _QUERY = re.compile(r"[?&][\w.-]*$")                # before a name: it is a field of an address or of a form
 _TAG = re.compile(r"<[\w:.-]*$")                    # before a name: it is an opening tag
 _OPEN = re.compile(r"[bruf]{0,2}(\"\"\"|'''|\\*[\"'])", re.I)      # a quoted value begins
 _SCHEME = re.compile(r"(?:bearer|basic|token|apikey|negotiate|ntlm)[ \t]+(?=\S)")      # before the value of an authorization
+_SCHEME_ALONE = re.compile(r"(?:bearer|basic|token|apikey|negotiate|ntlm)[ \t\r]*")       # the same, with the value in the next line
+_SIGN_BELOW = re.compile(r"[:=]{1,2}>?(?![:=])[ \t]*")      # the sign in the line below a name; a row of them underlines a title
 _WORD = re.compile(r"[^\s&\"']*")                   # a value of one word
 _FIELD = re.compile(r"[^\s&\"'<>]*")                # a value in an address or a form
 _ITEM = re.compile(r"[^,}\]\n]*")                   # a value without quotes after a name in quotes
@@ -266,6 +268,10 @@ class _Values:
         kind = next(k for k in ("words", "word", "code", "auth", "cookie", "bearer", "query") if m[k] is not None)
         before = self.low[max(0, m.start() - _LOOK):m.start()]
         option = bool(_OPTION.search(before))
+        if m["end"] is not None:            # the sign stands on a line of its own
+            below = self._text_below(at)
+            sign = _SIGN_BELOW.match(self.s, below) if below >= 0 else None
+            return self._value(kind, sign.end()) if sign else at
         if m["gap"] is not None:
             quoted = kind == "words" and self.s[at] in "\"'"        # SQL: PASSWORD 'value'
             if not (option or quoted or kind == "bearer") or (option and self.s[at] == "-"):
@@ -303,6 +309,10 @@ class _Values:
                 return -1
         if kind == "auth" and (scheme := _SCHEME.match(self.low, at)):
             at = scheme.end()
+        elif kind == "auth" and _SCHEME_ALONE.fullmatch(self.low, at, self._eol(at)):
+            at = self._next_line(at)
+            if at < 0:
+                return -1
         if self.s.startswith(HIDDEN, at):
             return at + len(HIDDEN)
         if opening := _OPEN.match(self.s, at):
@@ -376,11 +386,17 @@ class _Values:
     def _next_line(self, at: int) -> int:
         """Where the value begins that a name at the end of a line announces, at most two empty lines further on; -1 when a new
         message or another name stands there."""
+        at = self._text_below(at)
+        other = _NAME.search(self.low, at, min(at + _LOOK, self._eol(at))) if at >= 0 else None
+        return -1 if other and other["end"] is None else at
+
+    def _text_below(self, at: int) -> int:
+        """Where the next text below the line of `at` begins, at most two empty lines further on; -1 when there is none."""
         for _ in range(3):
             at = self._text_of_line(self._eol(at) + 1)
             if at < 0:
                 return -1
             at = self._past_returns(at)
             if at < self._eol(at):
-                return -1 if _NAME.search(self.low, at, min(at + _LOOK, self._eol(at))) else at
+                return at
         return -1

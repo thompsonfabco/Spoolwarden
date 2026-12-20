@@ -229,6 +229,17 @@ def test_an_address_without_a_password_stays(line):
     assert redact.secrets(line) == line
 
 
+@pytest.mark.parametrize("text,out", [
+    ("password\n=\nHUSH\nnext", "password\n=\n<hidden>\nnext"),
+    ("token \r\n: HUSH\r\nnext", "token \r\n: <hidden>\r\nnext"),
+    ("authorization:\nbearer\nHUSH\nnext", "authorization:\nbearer\n<hidden>\nnext"),
+    ("Authorization: Basic\nHUSH\nnext", "Authorization: Basic\n<hidden>\nnext"),
+    ("The password\n============\nnext", "The password\n============\nnext"),
+    ("set a password\nnext", "set a password\nnext")])
+def test_the_parts_of_a_secret_can_stand_on_lines_of_their_own(text, out):
+    assert redact.secrets(text) == out
+
+
 def test_a_carriage_return_inside_a_line_does_not_end_it():
     assert redact.secrets("password: \rHUSH\nnext") == "password: \r<hidden>\nnext"
 

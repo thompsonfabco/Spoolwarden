@@ -5,6 +5,7 @@ Owns the Hub's side without Enterprise. Who may read it under multi-user login i
 test_hub_job_start.py."""
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import time
@@ -12,6 +13,7 @@ import time
 import pytest
 
 from spoolwarden import helper as setup_helper
+from spoolwarden import redact
 from spoolwarden.helper import _jobs as helper_jobs
 from test_console_core import CODE, app, client, env, helper, post, write_log  # noqa: F401
 
@@ -80,7 +82,7 @@ def test_a_job_that_did_not_start_says_why_and_the_journal_is_redacted(app, monk
     monkeypatch.setattr(subprocess, "run", run)
     text = _read(app, lines=50).json()["text"]
     assert "Failed to start the job" in text and not any(s in text for s in SECRETS)
-    assert asked == [["journalctl", "-u", BACKUP, "-n", "200", "-o", "short-iso", "--no-pager"]]      # cut to 50 after the redaction
+    assert asked == [["journalctl", "-u", BACKUP, "-n", str(200 + redact.SPAN), "-o", "short-iso", "--no-pager"]]      # cut to 50 after the redaction
 
 
 def test_a_long_log_keeps_its_end(app):  # noqa: F811
@@ -172,10 +174,11 @@ def test_a_slow_or_failing_redaction_does_not_hold_up_the_next_job(env, monkeypa
 
     def broken(*_):
         raise RuntimeError("no redaction")
-    # 60 thousand short words without an end in one line: the pattern for local names starts over at each of them
-    write_log(setup_helper.header("backup") + "\n" + ("a-" * 60000 if why == "one pattern does not end" else "a backup") + "\n==> finished (exit 0)\n")
-    if why != "one pattern does not end":
-        monkeypatch.setattr(redact, "text", endless if why == "it does not end" else broken)
+
+    def one_pattern(*_):
+        return re.fullmatch(r"(?:a+)+", "a" * 60 + "b")      # tries every way to part the row of letters
+    write_log(setup_helper.header("backup") + "\na backup\n==> finished (exit 0)\n")
+    monkeypatch.setattr(redact, "text", {"it does not end": endless, "one pattern does not end": one_pattern, "it fails": broken}[why])
     begun = time.monotonic()
     helper_jobs._keep_log()
     assert time.monotonic() - begun < 2
