@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
@@ -67,8 +68,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+/** The public answer of the Hub behind [api]; null until it came, and never the answer of the Hub selected before. */
 @Composable
-internal fun rememberServerInfo(api: Api?, online: Boolean): ServerInfo? {
+internal fun rememberServerInfo(api: Api?, online: Boolean): ServerInfo? = key(api) {
     val info by produceState<ServerInfo?>(null, api, online) {
         val a = api
         value = if (a == null || !online) null else try {
@@ -79,7 +81,7 @@ internal fun rememberServerInfo(api: Api?, online: Boolean): ServerInfo? {
             null
         }
     }
-    return info
+    info
 }
 
 @Composable

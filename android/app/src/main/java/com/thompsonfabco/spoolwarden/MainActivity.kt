@@ -164,6 +164,10 @@ internal fun RememberHubLook(wire: String?, remember: (Look) -> Unit) =
     // The Hub's default theme is kept for the phones that have not chosen (S6.3).
     ShellRememberHubLook(wire, remember)
 
+/**
+ * The demo notice of the selected Hub. The paired answer ([hub]) decides; the public one ([info]) counts only until that
+ * Hub's paired answer has come. A change of [api] (another Hub) starts again with nothing known.
+ */
 @Composable
 internal fun DemoNoticeBanner(
     info: ServerInfo?,
@@ -174,9 +178,15 @@ internal fun DemoNoticeBanner(
     scanning: Boolean,
     api: Api?,
 ) {
-    var demoOn by remember { mutableStateOf(false) }
-    LaunchedEffect(info) { info?.let { demoOn = it.demo } }
-    LaunchedEffect(hub) { hub?.let { demoOn = it.demo } }
+    // kept while the phone is offline and [info] is gone
+    var publicDemo by remember(api) { mutableStateOf(false) }
+    var demoOn by remember(api, hub) { mutableStateOf(hub?.demo ?: publicDemo) }
+    LaunchedEffect(api, info) {
+        info?.let {
+            publicDemo = it.demo
+            if (hub == null) demoOn = it.demo
+        }
+    }
     if (demoNoticeShown(demoOn, config.isPaired(), inPairing || settingsOverPairing)) {
         DemoNotice(
             leave = { api?.leaveDemo() ?: throw ApiError.noHubPaired() },
