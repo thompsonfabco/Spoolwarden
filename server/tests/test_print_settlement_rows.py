@@ -427,6 +427,17 @@ def test_a_print_the_hub_lost_before_its_amounts_were_stored_is_settled_when_it_
     assert sm.sent == ONCE and _found() == ["None", "None", "settlement_interrupted"]
 
 
+def test_a_print_with_an_id_whose_earlier_entries_are_gone_asks(printer, sm, tmp_path):
+    """The same id says the same print, but without its entries nobody can say whether its grams came off."""
+    r = printer()
+    r.print_job(job=CLOUD)
+    for month in _last(tmp_path).parent.glob("2*.xml"):
+        month.unlink()
+    r = _connect(r, printer, "restart", CLOUD)
+    _end(r)
+    assert sm.sent == ONCE and [e.get("why") for e in usage.entries(SERIAL, 7)] == ["print_repeated"] * 2
+
+
 def test_a_stop_before_the_plan_is_stored_leaves_the_print_to_be_settled(printer, sm, monkeypatch):
     """The note says `settled` only after the plan is on disk, so the printer's next report of it is settled."""
     class Stop(BaseException):

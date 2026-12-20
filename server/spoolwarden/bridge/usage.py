@@ -1738,15 +1738,15 @@ def _plan_settlement(
 def _apply_settlement_plan(
     serial: str, p, name: str, outcome: str, plan: list[tuple],
     smap, spools: dict[str, list[dict]], spool_error: str | None,
-    sm, observe: bool, kept: dict | None = None, job: dict | None = None,
+    sm, observe: bool, kept: dict | None = None, job: dict | None = None, again: bool = False,
 ) -> tuple[list[dict], bool]:
     """Turn the plan into rows with their final entry ids, store them, then deduct. `kept`: the print as it was stored
-    when it ended. `job`: with what `_remember_spools` noted when the print had to wait. The caller holds
-    `inventory._LOCK`."""
+    when it ended. `job`: with what `_remember_spools` noted when the print had to wait. `again`:
+    it may be the last print reported again, so the owner is asked. The caller holds `inventory._LOCK`."""
     if kept is None:
         kept = settlement.begin(serial, {'subtask': name, 'outcome': outcome}, 100.0)
         try:
-            return _apply_settlement_plan(serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe, kept, job)
+            return _apply_settlement_plan(serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe, kept, job, again)
         finally:
             settlement.finished(kept)
     from .. import usage_cost
@@ -1789,7 +1789,7 @@ def _apply_settlement_plan(
         settlement.make_row(kept, {**entry, **observation(spool), **price},
                             send=bool(spool) and not observe and not entry.get('error'),
                             used_before=(spool or {}).get('used_weight'), material=fil.get('material'),
-                            why=settlement.REPEATED if (job or {}).get('again') else why)
+                            why=settlement.REPEATED if again else why)
     return settlement.run_plan(serial, kept, sm)
 
 
@@ -1883,13 +1883,16 @@ def settle_kept(serial: str, job: dict, sm, kept: dict) -> list[dict]:
         settlement.finished(kept)
 
 
-def _was_lost(serial: str, print_id: str | None) -> bool:
-    """The earlier report of a print left nothing that was or will be taken off: the Hub stopped before its amounts were
-    stored. Deductions are stored before they are sent, so a print without an entry had none."""
-    if not print_id:
-        return False
-    rows = [e for e in _read(serial)[0] if e.get('print_id') == print_id]
-    return all(e.get('error') == INTERRUPTED for e in rows)
+def _again(serial: str, job: dict) -> str | None:
+    """What `last_print` said about the print, held against the entries of the earlier report. When the Hub stopped before
+    it knew what that one used, nothing was taken off yet and this report is settled. Without any entry (the Hub lost it
+    from memory, or a file is damaged) nobody can say, so not even the same id decides."""
+    if not job.get('again'):
+        return None
+    found = [e.get('error') for e in _read(serial)[0] if e.get('print_id') == job.get('earlier')] if job.get('earlier') else []
+    if not found:
+        return last_print.UNSURE
+    return None if all(error == INTERRUPTED for error in found) else job['again']
 
 
 def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dict]:
@@ -1906,9 +1909,8 @@ def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dic
                                    'material': None, 'vendor': None, 'name': None, 'color_hex': None,
                                    'printer_name': pname, 'outcome': outcome, 'error': error})
         return settlement.run_plan(serial, kept, sm)[0]
-    if job.get('again') and _was_lost(serial, job.get('earlier')):
-        job['again'] = None             # nothing was taken off for it yet
-    if job.get('again') == last_print.SAME:
+    again = _again(serial, job)
+    if again == last_print.SAME:
         return fail(settlement.REPEATED)
     if p is None or not name:
         return fail('file_not_found')
@@ -1961,7 +1963,7 @@ def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dic
                 log.warning("usage: printer %s: cannot list spools: %s", serial, e)
                 spool_error = 'spoolman_unreachable'
         out, deducted = _apply_settlement_plan(
-            serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe, kept, job,
+            serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe, kept, job, bool(again),
         )
     log.info("usage: printer %s: job %r settled from %s (%d entries%s)", serial, name, path, len(out),
              ', observe mode' if observe else '')
