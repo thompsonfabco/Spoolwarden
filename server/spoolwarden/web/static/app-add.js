@@ -1,7 +1,7 @@
 // Add spools tab: photos + Label Reader, search/hand entry, draft persistence, preview, and submit.
 import { AI, HISTORY, SEALED, SW, act, answer, api, clear, disabled, failed, h, hubBack, hubGroup, isHubGone, needsHub, openHere, refreshStorage, resultLine, whereAndWhy } from "./app-core.js";
 import { buildAddCard } from "./app-add-card.js";
-import { ADD_DRAFT, ADD_FIND_LIMIT, ADD_LABEL, ADD_MAX_PHOTOS, ADD_NEW, ADD_PAGE, ADD_RATED, ADD_SENT, duplicateProduct, intakeDefaults, newIntakeItem, addHex, addSummary, ageText, cleanDraft, cleanSent, colourFact, drawFoundSummary, invalid, isObj, missing, newSaveId, openPhotoSheet, shrinkPhoto, wire, wrong } from "./app-add-helpers.js";
+import { ADD_ADDED, ADD_ADDED_MAX, ADD_DRAFT, ADD_FIND_LIMIT, ADD_LABEL, ADD_MAX_PHOTOS, ADD_NEW, ADD_PAGE, ADD_RATED, ADD_SENT, duplicateProduct, intakeDefaults, newIntakeItem, addHex, addSummary, ageText, cleanDraft, cleanSent, colourFact, drawFoundSummary, invalid, isObj, keyed, keysOf, missing, newSaveId, openPhotoSheet, shrinkPhoto, wire, wrong } from "./app-add-helpers.js";
 import { readShare } from "./app-recent-helpers.js";
 
 const draftStore = {
@@ -22,6 +22,7 @@ export function addTab() {
   let rev = 0, started = 0, changedAt = 0, pending = null, keeping = true, wrote = false, saveTimer = 0, nextId = 1, memo = null;
   let vendorTare = new Map(), rows = [], more = false, page = 1, findStamp = 0, foundAt = 0, pendingFind = false;
   const cards = new Map(), deferred = [];
+  let slot = ADD_DRAFT;      // where this tab keeps its cards: ADD_NEW from the time a draft was on offer until it is restored or discarded
   let offered = null, open = null;      // the last preview's word on save ids; the Add that was sent and has no answer yet
 
   const lines = h("div", { class: "add__notes" }), draftBox = h("div", { class: "add__draft" }), openBox = h("div", { class: "add__open" }), addedBox = h("div", { class: "add__added" });
@@ -37,7 +38,7 @@ export function addTab() {
   const adopt = (it, read) => {
     const levels = it.confidence_levels || {};
     delete it.confidence_levels; delete it.confidence_filled;
-    return Object.assign(it, { _id: it._id || nextId++, _levels: { ...levels }, _est: [...(it.estimates || [])], _fill: {}, _text: {}, _problems: {},
+    return Object.assign(it, { _id: it._id || nextId++, _key: newSaveId(), _levels: { ...levels }, _est: [...(it.estimates || [])], _fill: {}, _text: {}, _problems: {},
       _open: undefined, _read: !!read, _edited: false, _fact: colourFact(it) });
   };
   async function call(path, opts) {
@@ -61,17 +62,24 @@ export function addTab() {
     if (n > 0) { a.append(h("span", { class: "nav__badge", "aria-hidden": "true", textContent: String(n) })); a.setAttribute("aria-label", SW.t("nav_add_waiting", { count: n })); }
     else a.removeAttribute("aria-label");
   }
+  const addedKeys = () => { const keys = draftStore.get(ADD_ADDED); return new Set(Array.isArray(keys) ? keys : []); };
+  // A stored draft without the cards that any tab has added, or null
+  function unsent(stored) {
+    const d = cleanDraft(stored), done = addedKeys(); if (!d) return null;
+    const left = d.items.filter((it) => !done.has(it._key));
+    return left.length || !d.items.length ? { ...d, items: left } : null;
+  }
   function save() {
     clearTimeout(saveTimer); if (!keeping) return;
-    const slot = pending ? ADD_NEW : ADD_DRAFT;
-    if (!items.length && !noteField._control.value.trim()) { if (wrote) draftStore.drop(slot); paintBadge(); return; }
+    const done = addedKeys(), kept = items.filter((it) => !done.has(it._key));      // a card that another tab has added may still be shown here
+    if (!kept.length && !noteField._control.value.trim()) { if (wrote) draftStore.drop(slot); paintBadge(); return; }
     started = started || Date.now(); changedAt = Date.now();
-    const ok = draftStore.put(JSON.stringify({ v: 1, tab: tabId, started, changed: changedAt, items, note: noteField._control.value, readId, tag, found }), slot);
-    if (ok && !pending) draftStore.drop(ADD_NEW);
+    const ok = draftStore.put(JSON.stringify({ v: 1, tab: tabId, started, changed: changedAt, items: kept, note: noteField._control.value, readId, tag, found }), slot);
+    if (ok && slot === ADD_DRAFT) draftStore.drop(ADD_NEW);
     wrote = wrote || ok; noStorage(!ok); paintBadge();
   }
   const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(save, 400); };
-  const clearDraft = () => { started = 0; if (keeping) draftStore.drop(pending ? ADD_NEW : ADD_DRAFT); paintBadge(); };
+  const clearDraft = () => { started = 0; if (keeping) draftStore.drop(slot); paintBadge(); };
   function drawDraft() {
     draftBox.replaceChildren();
     if (!pending) return;
@@ -79,10 +87,11 @@ export function addTab() {
       actions: [SW.btn(SW.t("common_restore_them"), { cls: "btn--primary", run: restore }), SW.btn(SW.t("common_discard"), { run: discard })] }));
   }
   function restore() {
-    if (working === "add" || !pending) return;
-    const d = pending; pending = null; draftBox.replaceChildren(); const mine = items; items = [];
-    for (const raw of d.items || []) if (raw._save !== open?.id) delete raw._save;
-    for (const raw of d.items || []) items.push(Object.assign(raw, { _id: nextId++, _problems: {}, _levels: isObj(raw._levels) ? raw._levels : {}, _fill: isObj(raw._fill) ? raw._fill : {}, _text: isObj(raw._text) ? raw._text : {}, _est: Array.isArray(raw._est) ? raw._est : Array.isArray(raw.estimates) ? raw.estimates : [] }));
+    if (working === "add") return;
+    dropOffered(); if (!pending) return;
+    const d = pending; pending = null; slot = ADD_DRAFT; draftBox.replaceChildren(); const mine = items; items = [];
+    for (const raw of d.items || []) { if (open?.keys.includes(raw._key)) raw._save = open.id; else if (raw._save !== open?.id) delete raw._save; }
+    for (const raw of d.items || []) items.push(Object.assign(raw, { _id: nextId++, _back: true, _problems: {}, _levels: isObj(raw._levels) ? raw._levels : {}, _fill: isObj(raw._fill) ? raw._fill : {}, _text: isObj(raw._text) ? raw._text : {}, _est: Array.isArray(raw._est) ? raw._est : Array.isArray(raw.estimates) ? raw.estimates : [] }));
     items.push(...mine);
     listBox.replaceChildren(...items.map((it) => (cards.get(it._id) || addCard(it)).el));
     if (d.note && !noteField._control.value.includes(d.note)) noteField._control.value = [d.note, noteField._control.value].filter(Boolean).join("\n");
@@ -97,7 +106,7 @@ export function addTab() {
     const ok = await SW.ask({ kind: "destructive", title: SW.t("home_draft_discard_title"), text: SW.t("add_draft_discard_body", { count: heldOf(pending.items || []) }),
       confirm: SW.t("common_discard"), cancel: SW.t("common_keep"), open: openHere, opener: e && e.currentTarget });
     if (!ok) return;
-    pending = null; draftStore.drop(); draftBox.replaceChildren(); paintBadge();
+    pending = null; slot = ADD_DRAFT; draftStore.drop(); draftBox.replaceChildren(); paintBadge();
     SW.toast(SW.t("add_draft_discarded"));
     if (items.length || noteField._control.value) save();
   }
@@ -112,7 +121,7 @@ export function addTab() {
   function openNew(body) {
     const id = newSaveId();
     for (const it of items) it._save = id;
-    open = { v: 1, id, count: spoolsOf(), body: { save_replay_v1: { ...body, save_id: id, save_sender: offered.save_sender } } };
+    open = { v: 1, id, count: spoolsOf(), keys: items.flatMap(keysOf), body: { save_replay_v1: { ...body, save_id: id, save_sender: offered.save_sender } } };
     save(); noStorage(!draftStore.put(JSON.stringify(open), ADD_SENT)); drawOpen();
   }
   function closeOpen(id) {
@@ -122,21 +131,34 @@ export function addTab() {
     drawOpen(); save();
   }
   // The spools of this Add are saved: their cards go from every stored draft too, also from that of another tab or a closed one
-  function dropSaved(id) {
-    for (const slot of [ADD_DRAFT, ADD_NEW]) {
-      const d = draftStore.get(slot), all = isObj(d) && Array.isArray(d.items) ? d.items : [], left = all.filter((it) => it?._save !== id);
+  function dropSaved(id, keys) {
+    draftStore.put(JSON.stringify([...addedKeys(), ...keys].slice(-ADD_ADDED_MAX)), ADD_ADDED);
+    const isAdded = (it) => keys.includes(it._key) || (!!id && it._save === id);
+    for (const place of [ADD_DRAFT, ADD_NEW]) {
+      const d = draftStore.get(place), all = keyed(d), left = all.filter((it) => !isAdded(it));
       if (left.length === all.length) continue;
-      if (left.length) draftStore.put(JSON.stringify({ ...d, items: left }), slot); else draftStore.drop(slot);
+      if (left.length) draftStore.put(JSON.stringify({ ...d, items: left }), place); else draftStore.drop(place);
     }
-    if (!pending || !pending.items.some((it) => it._save === id)) return;
-    pending.items = pending.items.filter((it) => it._save !== id);
-    if (!pending.items.length) pending = null;
+    dropOffered(isAdded);
+  }
+  // The draft on offer loses the cards that were added since it was read
+  function dropOffered(isAdded = () => false) {
+    if (!pending) return;
+    const done = addedKeys(), left = pending.items.filter((it) => !done.has(it._key) && !isAdded(it));
+    if (left.length === pending.items.length) return;
+    pending = left.length ? { ...pending, items: left } : null;
     drawDraft(); paintBadge();
+  }
+  // Did another tab only take added cards out of a draft? Then this tab goes on keeping its own
+  function onlyAdded(e) {
+    const keys = (text) => { try { return keyed(JSON.parse(text)).map((it) => it._key); } catch { return []; } };
+    const was = keys(e.oldValue), now = keys(e.newValue), done = addedKeys();
+    return now.length < was.length && now.every((k) => was.includes(k)) && was.every((k) => now.includes(k) || done.has(k));
   }
   // The draft on offer has cards of an Add that waits in another tab: when that tab changes the draft, the offer follows
   function followDraft() {
     if (!pending || !pending.items.some((it) => it._save)) return;
-    pending = cleanDraft(draftStore.get()); drawDraft(); paintBadge();
+    pending = unsent(draftStore.get()); drawDraft(); paintBadge();
   }
   async function discardOpen(e) {
     if (working || !open) return;
@@ -147,6 +169,8 @@ export function addTab() {
 
   function changed(it) {
     rev++;
+    // Changed after it was restored, or after another tab added it: no longer the card that the other tab has
+    if (it && (it._back || addedKeys().has(it._key))) { it._was = keysOf(it); it._key = newSaveId(); it._back = false; }
     if (previewed) { if (working !== "add") { previewBox.replaceChildren(); memo = null; } edited = it ? it._id : null; }
     else if (working && it) edited = it._id;
     previewed = false; problemsShown = false; changedAt = Date.now();
@@ -372,7 +396,7 @@ export function addTab() {
     const mine = addGroup(dry ? SW.t("add_preview_title") : SW.t("common_add"), dry ? h("p", { class: "add__sub muted", textContent: SW.t("add_preview_nothing_saved") }) : null, ans.el), sent = rev;
     previewBox.replaceChildren(mine);
     for (const part of [inputs, foundBox, listGroup, draftBox, openBox]) part.inert = !dry;
-    const n = again ? again.count : spoolsOf(), sentItems = items.filter((it) => !again || it._save === again.id);
+    const n = again ? again.count : spoolsOf(), sentItems = items.filter((it) => !again || it._save === again.id || again.keys.includes(it._key));
     try {
       await act(ans, dry ? SW.t("add_preview_checking") : SW.t("add_preview_adding"), async () => {
         let res;
@@ -404,7 +428,7 @@ export function addTab() {
         const ids = res.spool_ids || [], made = new Set((res.items || []).filter((r) => r.filament === "new").map((r, i) => r.filament_id ?? "row" + i)).size;      // new products, not rows: rows of one new product share its id
         previewBox.replaceChildren(); addedBox.replaceChildren(mine);
         mine.querySelector(".group__title").textContent = SW.t("add_done_title"); mine.querySelector(".add__sub")?.remove();
-        if (save) dropSaved(save.id);
+        dropSaved(save?.id, [...(save ? save.keys : []), ...sentItems.flatMap(keysOf)]);
         if (!save || sentItems.length) everything(sentItems);
         if (save) closeOpen(save.id);
         refreshStorage(); SW.toast(SW.t("add_added_toast", { count: ids.length || n }));
@@ -429,7 +453,8 @@ export function addTab() {
   const el = h("section", { class: "add hidden" }, intro, lines, openBox, draftBox, addedBox, inputs, foundBox, listGroup, previewBox, bar);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") save(); });
   window.addEventListener("pagehide", save);
-  window.addEventListener("storage", (e) => { if ((e.key !== ADD_DRAFT && e.key !== ADD_NEW) || e.storageArea !== localStorage || !keeping) return; keeping = false; lines.append(Object.assign(addLine("warn", SW.t("add_draft_other_tab")), { className: "add__line add__other" })); });
+  window.addEventListener("storage", (e) => { if ((e.key !== ADD_DRAFT && e.key !== ADD_NEW) || e.storageArea !== localStorage || !keeping || onlyAdded(e)) return; keeping = false; lines.append(Object.assign(addLine("warn", SW.t("add_draft_other_tab")), { className: "add__line add__other" })); });
+  window.addEventListener("storage", (e) => { if (e.key === ADD_ADDED && e.storageArea === localStorage) dropOffered(); });
   window.addEventListener("storage", (e) => { if ([ADD_DRAFT, ADD_SENT].includes(e.key) && e.storageArea === localStorage) followDraft(); });
   window.addEventListener("storage", (e) => {      // an Add of another tab; this tab's own one waits for its own answer
     if (e.key !== ADD_SENT || e.storageArea !== localStorage || working || items.some((it) => it._save)) return;
@@ -438,13 +463,14 @@ export function addTab() {
   window.addEventListener("online", () => { if (hubDown) { hubDown = false; paintBar(); } });
   hubBack.push(() => { if (pendingFind) { searchField._cancel(); find(searchField._control.value.trim()); } if (hubDown) { clearTimeout(hubTimer); hubDown = false; paintBar(); } });
   if (!draftStore.works()) noStorage(true);
-  const stored = draftStore.get(); pending = cleanDraft(stored);
+  const stored = draftStore.get(); pending = unsent(stored);
   if (!pending && !(isObj(stored) && stored.v === 1 && Array.isArray(stored.items) && stored.items.length)) draftStore.drop();
-  const extra = cleanDraft(draftStore.get(ADD_NEW));
+  const extra = unsent(draftStore.get(ADD_NEW));
   if (extra) {
     pending = pending ? { ...pending, items: [...pending.items, ...extra.items], note: [pending.note, extra.note].filter(Boolean).join("\n"), changed: extra.changed || pending.changed, found: extra.found || pending.found, readId: extra.readId || pending.readId, tag: extra.tag || pending.tag } : extra;
     if (draftStore.put(JSON.stringify(pending))) draftStore.drop(ADD_NEW);
   } else draftStore.drop(ADD_NEW);
+  if (pending) slot = ADD_NEW;
   open = cleanSent(draftStore.get(ADD_SENT));
   drawDraft(); drawOpen(); drawPhotos(); drawList(); paintBar(); setTimeout(paintBadge, 0);
   return { el, duplicate(record) {

@@ -5,6 +5,7 @@ import { sharing } from "./app-recent-helpers.js";
 export const ADD_MAX_PHOTOS = 8, ADD_PAGE = 50, ADD_FIND_LIMIT = 60;
 export const ADD_DRAFT = "spoolwarden.draft.add", ADD_NEW = "spoolwarden.draft.add-new";
 export const ADD_SENT = "spoolwarden.draft.add-sent"; // the Add that was sent and has no answer yet, exactly as it was sent
+export const ADD_ADDED = "spoolwarden.draft.added", ADD_ADDED_MAX = 1000; // the keys of the cards that were added, the newest last, and how many are kept
 export const ADD_RATED = "vendor name material color_hex net tare density nozzle bed price_per_kg".split(" ");
 export const COL = ADD_RATED[3];
 export const ADD_LABEL = {
@@ -146,9 +147,15 @@ function tidy(it) {
   return out;
 }
 
+// The cards of a stored draft, each with a key; a draft of an older page has none, so its place in that draft is the key
+export const keyed = (d) => (isObj(d) && Array.isArray(d.items) ? d.items.filter(isObj) : [])
+  .map((it, i) => ({ ...it, _key: typeof it._key === "string" ? it._key : [d.tab, d.started, it._id, i].join(".") }));
+// The keys an added card takes out of the drafts: its own and those it had before it was changed in a second tab
+export const keysOf = (it) => [it._key, ...(Array.isArray(it._was) ? it._was : [])];
+
 export function cleanDraft(d) {
   if (!isObj(d) || d.v !== 1 || !Array.isArray(d.items)) return null;
-  const its = d.items.filter(isObj).map(tidy), note = typeof d.note === "string" ? d.note : "";
+  const its = keyed(d).map(tidy), note = typeof d.note === "string" ? d.note : "";
   if (!its.length && !note.trim()) return null;
   const f = isObj(d.found) ? d.found : null, list = (v) => (Array.isArray(v) ? v : []), sum = f && isObj(f.summary) ? f.summary : null;
   return { ...d, items: its, note, readId: typeof d.readId === "string" ? d.readId : null, tag: isObj(d.tag) ? d.tag : null,
@@ -160,7 +167,7 @@ export function cleanDraft(d) {
 
 // The stored Add without an answer, or null
 export const cleanSent = (d) => (isObj(d) && typeof d.id === "string" && isObj(d.body) && isObj(d.body.save_replay_v1)
-  && d.body.save_replay_v1.save_id === d.id ? d : null);
+  && d.body.save_replay_v1.save_id === d.id ? { ...d, keys: Array.isArray(d.keys) ? d.keys : [] } : null);
 
 // A random UUID; `randomUUID` is missing on a page without TLS
 export function newSaveId() {
