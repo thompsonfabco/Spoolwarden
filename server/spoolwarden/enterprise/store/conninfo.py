@@ -5,6 +5,7 @@ import logging
 import os
 import threading
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -360,6 +361,13 @@ def _database_xml_credential() -> Path | None:
     folder = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
     credential = Path(folder) / DATABASE_XML_CREDENTIAL if folder else None
     return credential if credential is not None and credential.is_file() else None
+
+
+def inventory_credential_lines(name: str, source: str, source_exists: Callable[[str], bool]) -> list[str]:
+    """The unit lines that load one inventory credential with its "missing" default; none without a source file."""
+    if not source_exists(source):
+        return []
+    return [f"LoadCredential={name}:{source}", f"SetCredential={name}:{MISSING_CREDENTIAL}"]
 
 
 def _is_missing_credential(path: Path) -> bool:

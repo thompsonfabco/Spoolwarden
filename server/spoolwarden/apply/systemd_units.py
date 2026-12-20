@@ -362,11 +362,11 @@ def inventory_db_dropin_text(*, local: bool, source_exists: Callable[[str], bool
 
     No Wants= or After= on the cluster: the inventory uses its own file until the move to PostgreSQL and starts
     without a database."""
-    from ..enterprise.store import cluster, conninfo, remote
+    from ..enterprise.store import cluster, conninfo
 
     text = "[Service]\n" + ("SupplementaryGroups=spoolwarden-db\n" if local else "") + "LimitCORE=0\n"
-    lines = remote.inventory_credential_lines(conninfo.DATABASE_XML_CREDENTIAL, str(cluster.database_xml_path()),
-                                              source_exists)
+    lines = conninfo.inventory_credential_lines(conninfo.DATABASE_XML_CREDENTIAL, str(cluster.database_xml_path()),
+                                                source_exists)
     text += "".join(f"{line}\n" for line in lines)
     _check_unit_text(text)
     return text

@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from .conninfo import MISSING_CREDENTIAL
+from .conninfo import inventory_credential_lines
 from .errors import RoleCheckError
 
 MIN_SERVER_VERSION_NUM = 160000
@@ -703,13 +703,6 @@ def render_inventory_dropins(cfg: dict[str, Any], units: Iterable[str],
     text = _check_unit_text("\n".join(lines) + "\n")
     systemd_dir = Path(str(server.get("systemd_dir") or DEFAULT_SYSTEMD_DIR))
     return {systemd_dir / f"{unit}.d" / DROPIN_FILENAME: text for unit in units}
-
-
-def inventory_credential_lines(name: str, source: str, source_exists: Callable[[str], bool]) -> list[str]:
-    """The unit lines that load one inventory credential with its "missing" default; none without a source file."""
-    if not source_exists(source):
-        return []
-    return [f"LoadCredential={name}:{source}", f"SetCredential={name}:{MISSING_CREDENTIAL}"]
 
 
 DATASTORE_CHECK_UNIT = "spoolwarden-datastore-check.service"   # the root mode check oneshot
