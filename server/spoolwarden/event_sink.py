@@ -450,13 +450,19 @@ def emit(kind: str, subject, data: dict | None = None, *, actor=None, **kw):
     return _write(kind, subject, actor, data, kw)
 
 
-def emit_once(kind: str, subject, data: dict, *, field: str, since_at: str, first: bool) -> bool:
+def is_recorded(kind: str) -> bool:
+    """Whether the settings have events of this kind recorded now."""
+    return _should_audit(kind)
+
+
+def emit_once(kind: str, subject, data: dict, *, field: str, since_at: str, first: bool, actor=None, at=None) -> bool:
     """Report an event that must be neither missing nor double; `data[field]` names it. True: it is stored, or no store
     keeps such events. False: not known now, ask again later with `first` false. `first`: no event was reported for it
     before, so the store is not searched. An unreadable store, or events still waiting in the Enterprise database's
-    spool, answer nothing, so nothing is reported again."""
+    spool, answer nothing, so nothing is reported again. `actor` and `at` (a datetime): who did it and when, for an event
+    that is reported after its request ended."""
     if not isinstance(_sink, StoreSink) or not _should_audit(kind):
-        emit(kind, subject, data)
+        emit(kind, subject, data, actor=actor)
         return True
     if not first:
         try:
@@ -465,7 +471,7 @@ def emit_once(kind: str, subject, data: dict, *, field: str, since_at: str, firs
         except Exception as exc:  # noqa: BLE001 - unknown, so nothing is written
             log.warning("cannot look up event %s of %s: %s", kind, data[field], exc)
             return False
-    return emit(kind, subject, data) is not None
+    return emit(kind, subject, data, actor=actor, **({} if at is None else {"now": at})) is not None
 
 
 def _is_stored(store, kind: str, field: str, value: str, since_at: str) -> bool:
@@ -508,6 +514,12 @@ def spool_data(kind: str, **values):
 def emit_spool(kind: str, spool: dict | None, spool_id=None, *, undo_of: int | None = None, **values) -> dict | None:
     """A spool event (`spool.moved` ...): the values are `spool`, `before_*` and `after_*` (None ones are left out),
     and the request's `batch`."""
+    subject, data = spool_event(kind, spool, spool_id, **values)
+    return emit(kind, subject, data, **({"undo_of": undo_of} if undo_of is not None else {}))
+
+
+def spool_event(kind: str, spool: dict | None, spool_id=None, **values) -> tuple[dict, dict]:
+    """(subject, data) of a spool event, for a caller that keeps it and reports it later."""
     from .inventory_identity import observation
 
     s = spool_subject(spool, spool_id)
@@ -515,8 +527,7 @@ def emit_spool(kind: str, spool: dict | None, spool_id=None, *, undo_of: int | N
     data = {"spool": s["id"], **observation(spool), **extra, **{k: v for k, v in values.items() if v is not None}}
     if current_batch():
         data["batch"] = current_batch()
-    kw = {"undo_of": undo_of} if undo_of is not None else {}
-    return emit(kind, s, data, **kw)
+    return s, data
 
 
 class RunBook:

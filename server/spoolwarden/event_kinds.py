@@ -43,6 +43,7 @@ _SPOOL_CHANGE = ("spool", "before_location", "after_location", "before_grams", "
                  "before_home",       # its home then ("" when it came from no place), so that undo restores the mark exactly
                  "inventory_authority", "spool_registered",  # Identity of the observed inventory record.
                  "batch",      # batch: all spool events of one request
+                 "save",       # "<save>:<number>" of a spool made by a save that is finished once (inventory.save_replay)
                  # what opening a spool by linking its tag changed, so an undo can put it back
                  "before_first_used", "before_comment", "took_tag_from")
 # Every print.* event of one print run and its usage.recorded carry `run`; Klipper ones also `printer_job`.

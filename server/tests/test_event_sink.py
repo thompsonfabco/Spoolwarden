@@ -86,3 +86,22 @@ def test_the_store_sink_gives_the_next_id_and_the_conditions(tmp_path):
     s.write("storage.low", {"type": "hub"}, {"type": "hub"}, {"percent": 90}, severity="warn")
     assert s.next_id() == 2 and s.is_raised("storage-low") and len(s.conditions()) == 1
     assert s.write("no.such.kind", {"type": "hub"}) is None            # refused by the store, logged, not raised
+
+
+def test_an_event_reported_later_keeps_who_did_it_and_when_and_is_written_once(tmp_path):
+    import datetime
+    store = EventStore(tmp_path / "events")
+    event_sink.set_sink(event_sink.StoreSink(store))
+    at = datetime.datetime(2026, 12, 1, 10, 0, tzinfo=datetime.timezone.utc)
+    subject, data = event_sink.spool_event("spool.added", {"id": 7, "filament": {"name": "Grey"}}, 7, after_location="Shelf")
+    data["save"] = "s:0"
+
+    def report(first):
+        return event_sink.emit_once("spool.added", subject, data, field="save", since_at="2026-11-30T10:00:00Z", first=first,
+                                    actor={"type": "user", "id": "u1", "name": "Someone"}, at=at)
+    assert report(True) and report(False)
+    event, = store.read()["events"]
+    assert (event["at"], event["actor"]["id"], event["data"]) == (
+        "2026-12-01T10:00:00Z", "u1", {"spool": "7", "after_location": "Shelf", "save": "s:0"})
+    data["save"] = "s:1"
+    assert report(False) and len(store.read()["events"]) == 2
