@@ -7,6 +7,8 @@
 @media (min-width: 601px) {
   .shell { background: linear-gradient(to left, var(--border) var(--hairline), var(--surface) 0) 0 / clamp(var(--rail), var(--rail) + 4.75rem - 76px, 25vw) 100% no-repeat; }
 }
+/* the looks without a rail (--rail is 0) paint no strip, whatever the text size */
+:root:is([data-look="palette"], [data-look="panes"]) .shell { background: none; }
 /* the top bar on phones: the product name above the Hub name, without the slash */
 .topbar__hub .skeleton__line { width: calc(var(--s7) * 2); height: var(--s3); }
 @media (max-width: 600px) {
