@@ -45,7 +45,8 @@ layout leaves your data in place. Moving it requires a separate migration.
 On the Hub, read the reason and suggested fix in Checks. On a remote station, use the authenticated
 `/api/health` endpoint. Its `datastore` object includes `mode`, `state` and, when available, `generation`.
 For `maintenance` or `refused`, the Hub returns HTTP 503 with `reason`, `message` and `action`.
-If the Hub cannot read its sign-in policy, it can return 503 before the health check runs.
+If the Hub cannot read its sign-in policy (damaged, blank or missing), it can return 503 before the health check runs.
+Its message names the repair: `sudo spoolwarden enterprise policy repair` (see "Repair a damaged policy").
 
 Public `GET /api/ready` returns HTTP 200 with `ready` and `mode` or HTTP 503 with `reason` and `action` added. In `ENTERPRISE_PG` it verifies the database binding.
 
@@ -89,7 +90,8 @@ Never edit `/etc/spoolwarden-authority/datastore-mode.xml` or remove a `.moved-t
 force a different mode.
 
 **If settings are lost**, a split installation with `database.xml` still uses the database sign-in policy.
-If the policy cannot be read, protected requests fail with 503. This also affects a Hub where Enterprise was
+If the policy cannot be read, protected requests fail with 503 (`ent_db_unavailable`, whose message names
+`sudo spoolwarden enterprise policy repair`). This also affects a Hub where Enterprise was
 tried and later disabled. A readable setting that explicitly turns Enterprise off keeps its existing behaviour
 in `LEGACY_SPLIT`. After migration, emergency access is limited to the local root CLI or console on the Hub.
 Neither emergency login nor network recovery grants unauthenticated remote access in `ENTERPRISE_PG`.
@@ -264,6 +266,25 @@ second factor while policy requires one (`auth.second_factor_required`), `ctx.be
 - **In HTTP surfaces:** a single allow-list in `enterprise/auth/restrictions.py` permits only the password-change, factor-enrolment and sign-out routes until every restriction clears.
 
 ### `admins_local_only`: administrators through SSO or LDAP
+
+### Repair a damaged policy
+
+A policy document that is damaged, blank or only an empty `<enterprise-policy/>` is never read as the defaults:
+sign-in, the Hub page and the API answer 503 (`ent_db_unavailable`) until it is repaired. On the Hub, as an administrator with root:
+
+```
+sudo spoolwarden enterprise policy repair
+```
+
+- The command writes a **new whole document** as a new version; earlier versions are never edited or deleted.
+- That document is the newest earlier version that still reads, restored as it was. When none reads, it is the
+  defaults with the sign-in toggles of the damaged row kept and the **admin IP allow-list on**: the one in
+  `--allow-list CIDRS` (comma separated), else the last known one (`network-lkg.xml`). A range that matches every
+  address is refused. With no allow-list known and none given, the command stops and changes nothing; restore a
+  backup (`sudo spoolwarden enterprise db restore DUMP`) or give `--allow-list`.
+- It says which document it wrote and leaves an `enterprise.policy_changed` audit event (`setting` `policy`,
+  `state` `repaired`). A policy that reads is left alone ("nothing was changed").
+- It runs only as root on the Hub itself (the helper's database role is root's only), and asks first unless `-y`.
 
 The policy toggle `admins_local_only` controls whether federated (LDAP, SAML, OIDC, SCIM) accounts may hold
 administrator-class roles. Change it on the Hub page (Enterprise > Overview & Toggles) or with
@@ -688,6 +709,7 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 | `enterprise db upgrade [--drop-old]` | Upgrades the local PostgreSQL cluster major version via `pg_upgradecluster` |
 | `enterprise db rotate-context-key` | Rotates the HMAC key in `ctx.key` |
 | `enterprise db dba-script` | Prints the role script for the administrator of a remote database; it can be run again after an update |
+| `enterprise policy repair [--allow-list CIDRS] [-y]` | Writes a new whole policy when the stored one is damaged or blank (root, on the Hub) |
 | `enterprise policy set admins_local_only on\|off` | Enables or disables local-only administrator enforcement |
 | `enterprise audit export` | Exports the audit trail and hash-chain columns (works even when Enterprise is off) |
 | `enterprise audit verify [--anchors FILE]` | Verifies the whole kept hash chain against the chain heads the SIEM received in FILE (every `siem.anchor` event the SIEM holds, or `head_id`/`head_hash` with the SIEM's time). Prefer `received_at`, the SIEM's own receipt time (when present only it is used), over `at`, the time in the forwarded event; a time later than the verification time plus one day, or earlier than the time of an anchor with a lower id, is not used. Exit 0: verified; exit 1: any mismatch. The SIEM's anchors and their times are the authority: a prune counts only once an anchor covers it, and may have removed an anchored event only if, by the SIEM's time, that anchor was older than the retention period. **Without `--anchors` the command still exits 0 for a consistent chain but warns that the start of the chain is unproven** (the oldest events, or the whole trail, could have been removed with a forged prune). Checking a partial export (`audit export --since`) on its own can report a false failure at an `audit.chain_merge` whose base event lies before the export; this command checks the whole trail and has no such false failure |
