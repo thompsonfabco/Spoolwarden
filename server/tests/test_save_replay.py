@@ -406,6 +406,29 @@ def test_a_link_without_an_answer_is_finished_later(rig, hook, by):
     assert len(rig.events("spool.opened")) == 1
 
 
+def test_the_tag_of_an_unfinished_save_is_for_nobody_else(rig):
+    other, = inventory.add_spools(rig.client, [item(count=1, name="Another")], RULES, dry=False).spool_ids
+
+    def lost(method, path, body):
+        if method == "PATCH" and (body or {}).get("extra", {}).get("nfc_id"):
+            raise NO_ANSWER
+    rig.client.before = lost
+    sid, = rig.refused(save_replay.SavePending, items=ONE, uid=UID).spool_ids
+    rig.client.before = _quiet
+    before = rig.spools()
+    for take in (lambda: inventory.link_tag(rig.client, other, UID, force=True, dry=False),
+                 lambda: inventory.add_and_link(rig.client, ONE, RULES, False, UID),
+                 lambda: rig.save(ONE, UID, save_id=OTHER_ID)):
+        with pytest.raises(inventory.TagReserved):
+            take()
+    assert rig.spools() == before
+    assert save_replay.recover(rig.client) is False
+    assert tags.stored(rig.client.get(f"spool/{sid}")) == tags.normalize_uid(UID)
+    with pytest.raises(inventory.TagConflict) as taken:       # now it is the first save's spool that has it
+        inventory.link_tag(rig.client, other, UID, force=False, dry=False)
+    assert taken.value.reason == "tag_on_other_spool"
+
+
 # ---------------------------------------------------------------- another inventory, a closed one, an old one
 
 def test_a_snapshot_from_before_the_save_is_not_filled_again(rig):
