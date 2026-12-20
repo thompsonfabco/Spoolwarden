@@ -12,7 +12,7 @@ watched state goes ACTIVE -> FINISH/FAILED once per job) and on the start before
 report its last print once more after a reconnect or a restart of the Hub. `task_id` alone does not decide: LAN, SD-card
 and touchscreen prints, and our calibration job, all report "0", and a reprint may reuse an id. A print without a start
 that was seen, of the same file as the last settled one, is not settled again when the id is the same (`print_repeated`,
-one entry, nothing written); without an id the owner is asked. Our own calibration job
+one entry, nothing written); without an id, or where the id does not decide, the owner is asked. Our own calibration job
 (`fk-calib-*`) is never settled and logs nothing.
 
 Settling (on a worker thread): the job's 3MF is fetched from the printer's SD card over FTPS by name,

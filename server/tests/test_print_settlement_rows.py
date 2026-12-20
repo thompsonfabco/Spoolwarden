@@ -371,14 +371,18 @@ def test_a_print_that_is_reported_again_on_a_live_connection_is_not_taken_off_ag
 
 
 @pytest.mark.parametrize("job", [NO_ID, CLOUD], ids=["no id", "the same id"])
-@pytest.mark.parametrize("start", [["IDLE", "RUNNING"], ["PREPARE", "RUNNING"], ["SLICING", "PREPARE", "RUNNING"]], ids="-".join)
+@pytest.mark.parametrize("start", [["IDLE", "RUNNING"], ["PREPARE", "RUNNING"], ["SLICING", "PREPARE", "RUNNING"],
+                                   ["IDLE", "PREPARE", "RUNNING"], ["PREPARE", "IDLE", "RUNNING"]], ids="-".join)
 def test_a_second_print_of_the_same_file_is_settled_when_its_start_was_seen(printer, sm, job, start):
     r = printer()
     r.print_job(job=job)
     for state in start:
         r.push(dict(job, gcode_state=state))
     _end(r)
-    assert sm.sent == ONCE * 2 and _found() == ["None"] * 4
+    if job is CLOUD and start == ["IDLE", "RUNNING"]:   # only an idle printer is no proof when the id is the same
+        assert sm.sent == ONCE and _found() == ["None", "None", usage.UNCERTAIN, usage.UNCERTAIN]
+        _answer(False, sm)
+    assert sorted(sm.sent) == sorted(ONCE * 2) and _found() == ["None"] * 4
 
 
 @pytest.mark.parametrize("how", ["reconnect", "restart"])
@@ -413,9 +417,9 @@ def test_a_hub_that_is_away_between_any_two_moments_of_two_prints(printer, sm, h
         r.push(says(state))
     r.settled()
     prints = (gone >= 1 or back == 0) + (gone == 7 or back <= 6)    # whose end was heard
-    unknown = gone == 1 and back in (4, 5, 6)                       # from the first one's end into the second one
+    unknown = gone in ((1, 2) if job is CLOUD else (1,)) and back in (4, 5, 6)   # from the first one's end into the second one
     assert sm.sent == ONCE * (prints - unknown)
-    doubt = [] if not unknown else ["print_repeated"] if job is CLOUD else [usage.UNCERTAIN] * 2
+    doubt = [] if not unknown else ["print_repeated"] if job is CLOUD and gone == 1 else [usage.UNCERTAIN] * 2
     assert _found() == sorted(["None"] * 2 * (prints - unknown) + doubt)
 
 
@@ -510,8 +514,8 @@ def test_a_damaged_note_of_the_last_print_asks_once_and_is_replaced(printer, sm,
     note = json.loads(_last(tmp_path).read_text())
     assert usage.ENTRY_ID.fullmatch(note.pop("print_id"))
     assert note == {"job": "bracket_v3", "plate": "1", "task_id": "771234", "subtask_id": "991", "settled": True,
-                    "earlier": [""], "unsure": True}            # one that nobody knows
-    r.push({"gcode_state": "IDLE"})
+                    "earlier": [""], "unsure": True, "idle": False}     # one that nobody knows
+    r.push({"gcode_state": "PREPARE"})
     r.print_job(job=CLOUD)
     assert sm.sent == ONCE * 2
     r.close()
@@ -602,6 +606,58 @@ def test_a_print_whose_second_report_ends_in_an_error_is_not_taken_off_again(pri
     assert sm.sent == ONCE and _totals() == (1, 31.52)
     _answer(True, sm)
     assert sm.sent == ONCE and _totals() == (1, 31.52)
+
+
+GAPS = ["end", "idle", "idle later"]  # the Hub is away after the end; after it heard IDLE; it hears IDLE when it is back
+
+
+def _after(gap, r, printer, sm, monkeypatch, how, job, why=None):
+    """The next report of `job`, after this gap."""
+    if gap == "idle":
+        r.push({"gcode_state": "IDLE"})
+    if gap == "idle later":
+        r = _connect(r, printer, how, dict(job, gcode_state="IDLE"))
+    return _reported(r, printer, sm, monkeypatch, how, job, why)
+
+
+@pytest.mark.parametrize("job", [NO_ID, CLOUD], ids=["no id", "id"])
+@pytest.mark.parametrize("how", ["reconnect", "restart"])
+@pytest.mark.parametrize("one", GAPS)
+@pytest.mark.parametrize("two", GAPS)
+@pytest.mark.parametrize("why", [None, *TROUBLE, "settlement_interrupted"])
+def test_three_reports_of_one_print_are_never_taken_off_twice_without_an_answer(printer, sm, monkeypatch, job, how, one, two, why):
+    """The orders above with a third report, and each error in the middle one. Without an id, a report after an idle
+    printer is a print of its own: then the last settled report is the one that must not come off twice."""
+    r = printer()
+    r.print_job(job=job)
+    r = _after(one, r, printer, sm, monkeypatch, how, job, why)
+    new = job is NO_ID and one != "end"         # the second report is a print of its own
+    sent = 1 + (new and why is None)
+    assert sm.sent == ONCE * sent
+    r = _after(two, r, printer, sm, monkeypatch, how, job)
+    asked = [e["why"] for e in usage.entries(SERIAL, 7) if "attempt" in e]
+    if job is NO_ID and two != "end":           # so is the third one
+        assert sm.sent == ONCE * (sent + 1)
+    elif new and why is not None:               # it is the second one, for which nothing was taken off
+        known = why not in ("spoolman_unreachable", "settlement_interrupted")   # which spools it had
+        assert sm.sent == ONCE * (sent + known) and asked == ([] if known else ["other_spool"] * 2)
+    else:
+        assert sm.sent == ONCE * sent
+        is_same = job is CLOUD and one == two == "end"
+        assert asked[:2] == ([] if is_same else ["print_repeated"] * 2)
+    before = list(sm.sent)
+    _answer(True, sm)
+    assert sm.sent == before
+
+
+def test_a_print_with_an_id_after_a_damaged_note_and_an_idle_printer_asks(printer, sm, tmp_path):
+    r = printer()
+    r.print_job(job=CLOUD)
+    r.close()
+    _last(tmp_path).write_text("{")
+    r = _connect(printer(IDLE), printer, "restart", CLOUD)
+    _end(r)
+    assert sm.sent == ONCE and _found() == ["None", "None", usage.UNCERTAIN, usage.UNCERTAIN]
 
 
 @pytest.mark.parametrize("why", ["printer_unreachable", "settlement_interrupted"])
