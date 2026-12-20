@@ -288,3 +288,24 @@ def test_hub_pages_do_not_scroll_sideways(hub, lang, tmp_path):  # noqa: F811
 @pytest.mark.parametrize("lang", ["en", "de"])
 def test_web_pages_do_not_scroll_sideways(web, lang, tmp_path):
     check_sideways(web, lang, tmp_path)
+
+
+# Browser driver steps: change the look and the window width in turn and log every error the page reports
+OBSERVER_STEPS = r"""
+export default async function run(page) {
+  const { looks, widths } = JSON.parse(page.arg);
+  await page.waitFor("document.querySelectorAll('.shell > .nav .nav__item').length > 3", "the navigation");
+  await page.eval(`window.__errors = []; addEventListener("error", (e) => window.__errors.push(String(e.message))); true`);
+  for (const look of looks) for (const width of widths) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.eval(`SW.setLook("${look}"); new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => ok(true), 100))))`);
+  }
+  page.log({ errors: await page.eval("window.__errors") });
+}
+"""
+
+
+@pytest.mark.browser_audit
+def test_changing_the_look_raises_no_resize_observer_notice(hub, tmp_path):  # noqa: F811
+    log = drive(hub, OBSERVER_STEPS, {"looks": LOOKS * 2, "widths": [601, 1024]}, tmp_path)
+    assert log == [{"errors": []}], log
