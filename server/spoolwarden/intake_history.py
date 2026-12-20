@@ -250,14 +250,17 @@ def stash_read(read_id: str, images: list[bytes], result: dict, hint: str = "", 
 # ---------------------------------------------------------------- a save becomes a record
 
 def record_save(saved: list[dict], *, source: str, device: str | None = None, read_id: str | None = None,
-                tag: str | None = None, weight: float | None = None) -> str | None:
+                tag: str | None = None, weight: float | None = None, save_key: str | None = None,
+                at: str | None = None) -> str | None:
     """A record for a save that wrote spools. `saved`: [{values: <the item as added>, spool_ids, filament_id}] in the
-    add's order (inventory.AddResult.saved). None when retention is 0 or nothing was written. Datastore refusals propagate."""
+    add's order (inventory.AddResult.saved). None when retention is 0 or nothing was written. Datastore refusals propagate.
+    `save_key`: the save has one record under a fixed id, however often this is asked; its errors propagate, so that the
+    caller asks again. `at`: when the spools were saved, if not now."""
     try:
         saved = [s for s in saved if isinstance(s, dict) and s.get("spool_ids")]
         if not saved or keep() == 0:
             return None
-        rid = secrets.token_hex(6)
+        rid = secrets.token_hex(6) if save_key is None else _fixed_id(save_key)
         d = _guard_record(_dir(rid))
         from . import share_queue
         share_queue._guard_path(rid)
@@ -266,8 +269,14 @@ def record_save(saved: list[dict], *, source: str, device: str | None = None, re
             share_queue._guard_path(rid)
             if p is not None and not _guard_pending(p).is_dir():
                 p = None
+            if save_key is not None and d.is_dir():
+                _complete(d, save_key)
+                _follow_up(rid)
+                return rid
             # Keep partial photos private. A refusal must never remove an existing record or its seal.
-            stage = d.with_name(".record-" + secrets.token_urlsafe(16))
+            stage = d.with_name(".record-" + (secrets.token_urlsafe(16) if save_key is None else rid))
+            if save_key is not None:
+                safe_fs.rmtree(stage)           # a stop left it; only this save uses the name
             if stage.exists():
                 raise FileExistsError(stage)
             make_state_dir(stage)
@@ -282,7 +291,7 @@ def record_save(saved: list[dict], *, source: str, device: str | None = None, re
                         share_queue._guard_path(rid)
                         _write_atomic(stage / f"photo{i}.jpg", data, 0o600, state_owned=True)
                     read = statexml.read(_guard_pending(p) / "read.json", mode=0o600)
-                rec = {"id": rid, "at": _now(), "source": source if source in SOURCES else "phone",
+                rec = {"id": rid, "at": at or _now(), "source": source if source in SOURCES else "phone",
                        "device": (device or "")[:80], "state": "detected", "read_id": read_id if read else None,
                        "read": ({"items": read.get("items") or [], "hint": read.get("hint") or "",
                                  "engine": read.get("engine"),
@@ -292,7 +301,7 @@ def record_save(saved: list[dict], *, source: str, device: str | None = None, re
                        "saved": [{"item": i, "values": {k: s["values"].get(k) for k in FIELDS},
                                   "spool_ids": [int(x) for x in s["spool_ids"]], "filament_id": s.get("filament_id")}
                                  for i, s in enumerate(saved)],
-                       "revisions": [], "proposals": {}}
+                       "revisions": [], "proposals": {}, **({} if save_key is None else {"save": save_key})}
                 share_queue._guard_path(rid)
                 _write_record(stage, rec)
                 if p is not None:
@@ -307,16 +316,38 @@ def record_save(saved: list[dict], *, source: str, device: str | None = None, re
             _write_atomic(d / "made", str(time.time()).encode("utf-8"), 0o644, state_owned=True)
             if p is not None:
                 shutil.rmtree(_guard_pending(p), ignore_errors=True)
-        _after_save("retention", prune)
         log.info("intake history: record %s (%s, %d spool(s))", rid, rec["source"],
                  sum(len(s["spool_ids"]) for s in rec["saved"]))
-        _after_save("sharing", _share, rid)   # a field changed before Add: Share corrections (after the save)
+        _follow_up(rid)
         return rid
     except datastore_mode.DatastoreRefused:
         raise
     except Exception:  # noqa: BLE001 - the spools were written; a missing record must not fail the save
+        if save_key is not None:
+            raise
         log.exception("intake history: cannot record a save")
         return None
+
+
+def _fixed_id(save_key: str) -> str:
+    return hashlib.sha256(f"history:{save_key}".encode()).hexdigest()[:12]
+
+
+def _complete(d: Path, save_key: str) -> None:
+    """Finish the record an earlier try of this save made: its marker. The read it was made from goes with PENDING_TTL."""
+    try:
+        owner = _load(d.name).get("save")
+    except HistoryError:            # damaged since: there is no second one for the save
+        return
+    if owner != save_key:
+        raise ValueError(f"the history record {d.name} belongs to another save")
+    if not (d / "made").exists():
+        _write_atomic(d / "made", str(time.time()).encode("utf-8"), 0o644, state_owned=True)
+
+
+def _follow_up(rid: str) -> None:
+    _after_save("retention", prune)
+    _after_save("sharing", _share, rid)   # a field changed before Add: Share corrections (after the save)
 
 
 def _after_save(operation, fn, *args):

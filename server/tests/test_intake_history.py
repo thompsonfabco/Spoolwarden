@@ -587,3 +587,59 @@ def test_record_locks_reject_invalid_ids_and_prune_removes_deleted_locks(sm, mon
     monkeypatch.setattr(intake_history, "keep", lambda cfg=None: 1)
     gone = intake_history.prune()
     assert len(gone) == 1 and gone[0] not in intake_history._RECORD_LOCKS
+
+
+# ---------------------------------------------------------------- a save with an id
+
+def _keyed(saved, key="save-1", **more):
+    return intake_history.record_save(saved, source="phone", save_key=key, **more)
+
+
+def test_a_save_with_an_id_has_one_record_however_often_it_is_asked(sm):
+    res = read(sm)
+    r, _ = add(sm, read_id=None)
+    before = len(intake_history._ids_newest_first())
+    rid = _keyed(r.saved, read_id=res["read_id"], at="2026-12-01T10:00:00+00:00")
+    rec = intake_history._load(rid)
+    assert rec["at"] == "2026-12-01T10:00:00+00:00" and len(intake_history._photos(intake_history._dir(rid))) == 2
+    assert _keyed(r.saved, read_id=res["read_id"]) == rid and intake_history._load(rid) == rec
+    assert len(intake_history._ids_newest_first()) == before + 1 and _keyed(r.saved, key="save-2") != rid
+
+
+@pytest.mark.parametrize("stop", ["photo", "record", "publish", "marker"])
+def test_a_record_that_was_interrupted_is_finished(sm, monkeypatch, stop):
+    res = read(sm)
+    r, _ = add(sm, read_id=None)
+    before = len(intake_history._ids_newest_first())
+
+    class Stop(BaseException):
+        """The process ends here: nothing of it is cleaned up."""
+
+    def halt(*_args, **_kw):
+        raise Stop
+    with monkeypatch.context() as cut:
+        cut.setattr(intake_history.safe_fs, "rmtree", lambda path: None)
+        if stop == "record":
+            cut.setattr(intake_history, "_write_record", halt)
+        elif stop == "publish":
+            cut.setattr(intake_history.safe_fs, "rename", halt)
+        else:
+            write, name = intake_history._write_atomic, {"photo": "photo2.jpg", "marker": "made"}[stop]
+            cut.setattr(intake_history, "_write_atomic", lambda path, *a, **kw: halt() if path.name == name else write(path, *a, **kw))
+        with pytest.raises(Stop):
+            _keyed(r.saved, read_id=res["read_id"])
+    rid = _keyed(r.saved, read_id=res["read_id"])
+    assert len(intake_history._photos(intake_history._dir(rid))) == 2 and (intake_history._dir(rid) / "made").is_file()
+    assert len(intake_history._ids_newest_first()) == before + 1
+    assert [p.name for p in intake_history._root().iterdir() if p.name.startswith(".record-")] == []
+
+
+def test_a_save_with_an_id_says_that_its_record_failed(sm, monkeypatch):
+    r, _ = add(sm)
+
+    def fail(*_args, **_kw):
+        raise OSError("a full disk")
+    monkeypatch.setattr(intake_history, "_write_record", fail)
+    with pytest.raises(OSError):
+        _keyed(r.saved)
+    assert intake_history.record_save(r.saved, source="phone") is None       # without an id the save goes on, as before
