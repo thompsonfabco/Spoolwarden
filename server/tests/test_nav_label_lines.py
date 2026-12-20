@@ -20,7 +20,7 @@ DRIVER = Path(__file__).resolve().parents[2] / "tests" / "hub_drive.mjs"  # the 
 LANGUAGES = ["en", "de", "ru"]  # the languages the product ships
 LOOKS = ["console", "workbench", "palette", "panes"]  # every look of the pages
 WIDTHS = [601, 700, 1024, 1280]  # both sides of each layout change above the phone width
-SIZES = [100, 200]  # text size in percent of the browser's default
+SIZES = [100, 150, 200]  # text size in percent of the browser's default
 RAIL = {"console": 76, "workbench": 88}  # the rail's token width in px, of the looks that have a rail
 
 # Browser driver steps: load the page in one language, then log one row per label for every look, width and text size
@@ -175,9 +175,11 @@ def check_labels(app, url, lang, tmp_path):
         wrong += [(view["look"], view["width"], view["size"], row["text"], why) for row in view["labels"] for why in problems(row)]
         if view["look"] in RAIL and (view["look"] == "console" or view["width"] < 1025 or app == "Web"):
             rail, token = view["labels"][0]["rail"], RAIL[view["look"]]
-            want = token if view["size"] == 100 else min(token + 76, view["width"] / 4)      # the rail grows with the text, up to a quarter of the window
+            want = min(token + 4.75 * 16 * view["size"] / 100 - 76, view["width"] / 4) if view["size"] > 100 else token      # the rail grows with the text, up to a quarter of the window
             assert abs(rail - want) <= 1, (view["look"], view["width"], view["size"], rail, want)
             assert app == "Web" or abs(view["painted"] - want) <= 1, (view["look"], view["width"], view["size"], view["painted"], want)
+        if view["look"] not in RAIL:      # a look without a rail paints no strip behind the page, at any text size
+            assert not view["painted"], (view["look"], view["width"], view["size"], view["painted"])
     assert not wrong, f"{len(wrong)} of {sum(len(v['labels']) for v in views)} labels: {wrong}"
 
 
