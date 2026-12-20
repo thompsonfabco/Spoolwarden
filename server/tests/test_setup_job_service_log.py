@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -184,6 +185,35 @@ def test_a_slow_or_failing_redaction_does_not_hold_up_the_next_job(env, monkeypa
     assert time.monotonic() - begun < 2
     assert not helper_jobs.kept_log("backup").exists() and not [*helper_jobs.run_dir().glob("*.tmp")]
     assert setup_helper.run_job("check", _say("a check")) == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the limit uses a signal that Windows does not have")
+def test_the_limit_leaves_no_lock_taken(env, monkeypatch):  # noqa: F811
+    """The known values are read under the locks of the registry and the settings. When that takes longer than the limit, the
+    new job does not wait for it, and the lock is given back all the same."""
+    lock = threading.Lock()
+
+    def slow():
+        lock.acquire()
+        time.sleep(helper_jobs.KEEP_SECONDS + 0.5)      # a stop in here is one between taking a lock and the `with` that frees it
+        lock.release()
+        return []
+    write_log(setup_helper.header("backup") + "\na backup\n==> finished (exit 0)\n")
+    monkeypatch.setattr(redact, "known_values", slow)
+    begun = time.monotonic()
+    helper_jobs._keep_log()
+    assert time.monotonic() - begun < helper_jobs.KEEP_SECONDS + 0.4
+    assert not helper_jobs.kept_log("backup").exists()
+    assert lock.acquire(timeout=5), "the lock stays taken"
+
+
+def test_the_known_values_are_read_once_and_hidden_in_the_kept_log(env, monkeypatch):  # noqa: F811
+    asked = []
+    monkeypatch.setattr(redact, "known_values", lambda *a: asked.append(1) or ["workshop-seven"])
+    write_log(setup_helper.header("backup") + "\nat workshop-seven\n==> finished (exit 0)\n")
+    helper_jobs._keep_log()
+    kept = helper_jobs.kept_log("backup").read_text(encoding="utf-8")
+    assert asked == [1] and "finished" in kept and "workshop-seven" not in kept
 
 
 @pytest.mark.parametrize("damage", ["write", "read"])

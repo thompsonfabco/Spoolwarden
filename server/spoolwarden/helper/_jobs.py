@@ -130,11 +130,11 @@ def whole_lines(text: str, most: int = JOURNAL_MAX) -> str:
     return (tail.partition(b"\n")[2] or tail).decode("utf-8", "ignore")
 
 
-def redacted_log() -> tuple[str | None, str, bool]:
+def redacted_log(known: list[str] | None = None) -> tuple[str | None, str, bool]:
     """(the job, its text, whether its start was left out) of the log that is there now, redacted as the page's job strip shows
     it (setup_console/jobs.py), without the line that names its run and without a last line that is still being written.
     Of a long log only the last LOG_READ bytes are read. The patterns need the start of what they hide, so what could belong
-    to a secret whose start was cut off goes too."""
+    to a secret whose start was cut off goes too. `known`: the values of `redact.known_values`, when the caller has them."""
     from spoolwarden import redact
     try:
         with open(job_log(), "rb") as fh:
@@ -149,10 +149,10 @@ def redacted_log() -> tuple[str | None, str, bool]:
     text = data[:data.rfind(b"\n") + 1].decode("utf-8", "replace")
     if start:
         # The cut line goes before the redaction. What follows it goes after: that line can itself be the start of a secret.
-        text = redact.text(text.partition("\n")[2])
+        text = redact.text(text.partition("\n")[2], known)
         text = text[_AFTER_CUT.match(text).end():]
     else:
-        text = redact.text(re.sub(r"\A([^\n]*\n)==> run [0-9a-f]{32}\r?\n", r"\1", text))
+        text = redact.text(re.sub(r"\A([^\n]*\n)==> run [0-9a-f]{32}\r?\n", r"\1", text), known)
     return job_name_of(first.decode("utf-8", "replace")), text, start > 0
 
 
@@ -182,13 +182,29 @@ def _at_most(seconds: float):
             signal.setitimer(signal.ITIMER_REAL, max(left - (time.monotonic() - begun), 0.001), every)
 
 
+def _known_values(seconds: float) -> list[str]:
+    """`redact.known_values`, or _TookTooLong after `seconds`. It takes the locks of the registry and of the settings, and a
+    stop in the middle could leave one of them taken. So it runs in a thread of its own, which ends by itself."""
+    from spoolwarden import redact
+    found: list[list[str]] = []
+    reader = threading.Thread(target=lambda: found.append(redact.known_values()), name="known-values", daemon=True)
+    reader.start()
+    reader.join(seconds)
+    if not found:
+        raise _TookTooLong
+    return found[0]
+
+
 def _keep_log() -> None:
-    """Put the log that is there aside under its job's name. A job never fails over it, and waits KEEP_SECONDS at most."""
+    """Put the log that is there aside under its job's name. A job never fails over it, and waits KEEP_SECONDS at most for
+    what can take long: the known values and the redaction."""
+    ends = time.monotonic() + KEEP_SECONDS
     try:
-        with _at_most(KEEP_SECONDS):
-            name, text, _ = redacted_log()
-            if name:
-                setup_code._write(kept_log(name), whole_lines(text).encode("utf-8"), 0o600, None)
+        known = _known_values(KEEP_SECONDS)
+        with _at_most(max(ends - time.monotonic(), 0.001)):       # nothing in here takes a lock
+            name, text, _ = redacted_log(known)
+        if name:
+            setup_code._write(kept_log(name), whole_lines(text).encode("utf-8"), 0o600, None)
     except (Exception, _TookTooLong) as e:  # noqa: BLE001 - the new job matters more than the old log
         log.warning("setup: the log of the job before was not kept (%s)", type(e).__name__)
 
