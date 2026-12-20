@@ -68,7 +68,8 @@ class Kept:
 
 _active: set[str] = set()  # print ids this process is settling now: recovery leaves them alone
 _kept: dict[str, Kept] = {}  # the prints that are only in memory by print id, in the order they ended
-_active_lock = threading.Lock()  # guards _active and _kept
+_storing: dict[str, Kept] = {}  # kept prints that this process has stored and carries out now, so the list still has them
+_active_lock = threading.Lock()  # guards _active, _kept and _storing
 
 
 # ---------------------------------------------------------------- the plan file
@@ -249,9 +250,11 @@ def keep(serial: str, plan: dict, why, job: dict | None = None) -> None:
 
 
 def _release(plan: dict) -> None:
-    """The plan is on disk now."""
+    """The plan is on disk now. Until its settling ends the list still shows it from here (`waiting`)."""
     with _active_lock:
         was = _kept.pop(plan['print_id'], None)
+        if was is not None and plan.get('rows') and plan['print_id'] in _active:
+            _storing[plan['print_id']] = was
     if was is not None:
         usage._forget(was.path)
 
@@ -293,6 +296,7 @@ def finished(plan: dict) -> None:
     """This process no longer settles the print: from here on its file says what is left."""
     with _active_lock:
         _active.discard(plan['print_id'])
+        _storing.pop(plan['print_id'], None)
 
 
 def _is_active(plan: dict) -> bool:
@@ -679,8 +683,21 @@ def _unsaved(entry: dict) -> dict:
     return {**{k: v for k, v in entry.items() if k not in PRICE_FIELDS}, 'error': usage.UNSAVED}
 
 
+def _going_on(row: dict) -> dict:
+    """The row of a print that is being carried out now: until its outcome is in the month file it waits, and nobody can
+    answer it."""
+    if row['logged'] or row['state'] == NOTED:
+        return row['entry']
+    return {**{k: v for k, v in row['entry'].items() if k not in PRICE_FIELDS}, 'error': usage.UNCERTAIN}
+
+
 def waiting(serial: str) -> list[dict]:
-    """The entries of the prints that are only in memory and of the printer's open plans; those already in the month file
-    have the same ids."""
-    kept = [] if demo.is_on() else [_unsaved(entry) for k in _all_kept() if k.serial == serial for entry in _entries(k.plan)]
-    return kept + [shown(row) for plan in _plans(serial) if _is_open(plan) for row in plan['rows']]
+    """The entries of the prints that are only in memory, of those among them that are being carried out now, and of the
+    printer's open plans; those already in the month file have the same ids."""
+    found = []
+    if not demo.is_on():
+        with _active_lock:  # both at once: a print moves from the one to the other
+            kept, storing = list(_kept.values()), list(_storing.values())
+        found = [_unsaved(entry) for k in kept if k.serial == serial for entry in _entries(k.plan)]
+        found += [_going_on(row) for k in storing if k.serial == serial for row in k.plan['rows']]
+    return found + [shown(row) for plan in _plans(serial) if _is_open(plan) for row in plan['rows']]

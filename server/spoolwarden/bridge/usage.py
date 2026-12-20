@@ -1055,6 +1055,7 @@ def _read(serial: str, since: str | None = None) -> tuple[list[dict], dict[str, 
     """(entry records oldest first, {undone entry id: undo time}) of the printer's month files from `since` ("2026-11")
     on (all of them when None)."""
     _sync_note(serial)
+    unsettled = settlement.waiting(serial)  # before the files: a row that becomes final meanwhile is in one of them at least
     try:
         old = _migrate(serial)
     except _ImportConflict:
@@ -1090,8 +1091,10 @@ def _read(serial: str, since: str | None = None) -> tuple[list[dict], dict[str, 
             undone.pop(str(rec['undo_failed']), None)
         else:
             include(rec)
-    for rec in settlement.waiting(serial):  # deductions without a final outcome yet
-        include(rec)
+    settled = {rec.get('print_id') for rec in out}
+    for rec in unsettled:                   # deductions without a final outcome yet
+        if rec['id'] != rec.get('print_id') or rec['id'] not in settled:    # a print's one entry until its amounts are known
+            include(rec)
     return out, undone
 
 
