@@ -326,6 +326,20 @@ def test_a_damaged_policy_stays_closed_and_says_so(web, caplog, document):
     assert "the stored Enterprise policy cannot be read" in caplog.text
 
 
+@pytest.mark.parametrize("document", ["", " ", "\n\t \n"], ids=["empty", "blank", "lines"])
+def test_a_blank_policy_does_not_turn_the_allow_list_off(web, document):
+    web.set_policy(network={"admin_allowlist": [PROXY + "/32"]})
+    admin = web.sign_in("administrator")
+    with _unit(web) as unit:
+        assert _ask(unit, "GET", READ, admin).status_code == 403
+        web.set_policy(network={"admin_allowlist": []})         # cleared on purpose: a whole document is saved
+        assert _ask(unit, "GET", READ, admin).status_code == 200
+        web.set_policy(network={"admin_allowlist": [PROXY + "/32"]})
+        web.damage_policy(document)
+        reply = _ask(unit, "GET", READ, admin)
+        assert (reply.status_code, reply.json()["error"]) == (503, "ent_db_unavailable")
+
+
 def test_an_audit_right_that_cannot_be_read_hides_the_security_events(web, monkeypatch):
     web.add_role("shelf_audit", {"analytics": rbac.RO}, {"enterprise.audit": rbac.RO})
     token = web.sign_in("shelf_audit")

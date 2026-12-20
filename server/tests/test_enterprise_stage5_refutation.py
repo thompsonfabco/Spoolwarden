@@ -228,6 +228,24 @@ def test_load_policy_and_helper_pg_load_policy_fail_closed_when_document_empty(m
         helper_tx._pg_load_policy(tx=fake_tx)
 
 
+@pytest.mark.parametrize("document", ["", " ", "\n\t \n"], ids=["empty", "blank", "lines"])
+def test_a_blank_document_is_missing_and_not_the_default_policy(monkeypatch, document):
+    from spoolwarden.enterprise.store.repos import policy as policy_repo
+
+    fake_tx = SimpleNamespace(kind="helper", read_only=True)
+    stored = SimpleNamespace(document=document, admins_local_only=True)
+    monkeypatch.setattr(policy_repo, "current", lambda tx: stored)
+    monkeypatch.setattr(helper_tx, "_repos", lambda: SimpleNamespace(policy=policy_repo))
+    for load in (policy.load_policy, helper_tx._pg_load_policy):
+        with pytest.raises(StoreUnavailable, match="policy document missing"):
+            load(tx=fake_tx)
+    with pytest.raises(policy.PolicyError):
+        policy._parse_xml(document)
+    saved = policy._render_xml(policy._normalize_policy({}))    # what a save without any setting stores
+    stored.document = saved.decode("utf-8")
+    assert policy.load_policy(tx=fake_tx, apply_break_glass=False)["network"]["admin_allowlist"] == []
+
+
 # ---------------------------------------------------------------------------
 # 5. break_glass.is_active() overlay when DB is down
 # ---------------------------------------------------------------------------

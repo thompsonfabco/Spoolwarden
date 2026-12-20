@@ -184,7 +184,7 @@ def _pg_load_policy(tx=None) -> dict:
             doc = _repos().policy.current(rtx)
     else:
         doc = _repos().policy.current(tx)
-    if doc is None or not doc.document:
+    if doc is None or not doc.document.strip():
         raise store_errors.StoreUnavailable("policy document missing", reason="policy_missing")
     pol = policy._parse_xml(doc.document.encode("utf-8"))
     pol.setdefault("toggles", {})["admins_local_only"] = bool(doc.admins_local_only)

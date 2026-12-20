@@ -143,7 +143,7 @@ def load_policy(*, tx: Any = None, apply_break_glass: bool = True, allow_empty: 
             with store.get("service").read.task("status") as rtx:
                 rec = policy_repo.current(rtx)
 
-    if rec is None or not rec.document:
+    if rec is None or not rec.document.strip():
         if not allow_empty:
             raise StoreUnavailable("policy document missing", reason="policy_missing")
         pol = copy.deepcopy(DEFAULTS)

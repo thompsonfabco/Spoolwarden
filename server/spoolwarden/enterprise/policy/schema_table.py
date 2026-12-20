@@ -528,8 +528,8 @@ def _parse_group_rules_xml(parent: ET.Element) -> list[dict[str, str]]:
 
 def _parse_xml(raw: bytes | str) -> dict:
     raw_bytes = raw.encode("utf-8") if isinstance(raw, str) else raw
-    if not raw_bytes.strip():
-        return copy.deepcopy(DEFAULTS)
+    if not raw_bytes.strip():       # every save writes a whole document, also one with nothing but defaults
+        raise PolicyError("The enterprise policy document is blank")
     try:
         root = DET.fromstring(raw_bytes)
     except (DefusedXmlException, ET.ParseError, LookupError, ValueError) as exc:     # the last two: the encoding it names
