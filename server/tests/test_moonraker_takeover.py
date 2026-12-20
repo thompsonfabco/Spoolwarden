@@ -139,7 +139,7 @@ def test_a_listener_that_fails_after_native_answers_never_restores_the_old_sourc
     assert "saved" not in seen and "aside" not in seen
     assert not [a for a in seen if isinstance(a, tuple) and migration.SOURCE_UNIT in a]
     assert ("disable", "--now", NATIVE_UNIT) not in seen
-    assert seen.index(("start", takeover.UNIT)) < seen.index(("start", migration.HUB))
+    assert seen.index(("restart", takeover.UNIT)) < seen.index(("start", migration.HUB))
 
 
 def test_a_native_health_failure_restores_the_old_source_with_the_listener_never_started(monkeypatch):

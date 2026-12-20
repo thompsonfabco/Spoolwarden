@@ -683,7 +683,7 @@ def test_a_migration_does_not_arm_a_program_that_took_the_port(root_side, monkey
 
         def systemctl(*args):
             ran.append(args)
-            if args == ("start", takeover.UNIT):
+            if args == ("restart", takeover.UNIT):
                 start()
 
         monkeypatch.setattr(migration, "_systemctl", systemctl)

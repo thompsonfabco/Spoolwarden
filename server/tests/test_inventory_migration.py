@@ -572,12 +572,13 @@ def test_a_managed_source_is_off_before_the_listener_starts_on_its_port(cut, nat
                 step=lambda s: None)
     source_off = events.index(("disable", "--now", mig.SOURCE_UNIT))
     assert source_off < events.index(("save", "native"))
-    assert ("start", mig.takeover.UNIT) not in events                      # the cutover never starts the listener
+    assert ("start", mig.takeover.UNIT) not in events and ("restart", mig.takeover.UNIT) not in events      # the cutover never starts the listener
     monkeypatch.setattr(mig, "_wait_native", lambda: events.append("native answered"))
     monkeypatch.setattr(mig, "_wait_takeover", lambda: events.append("listener answered"))
     monkeypatch.setattr(mig.takeover, "require_port_owner", lambda *, serving=False: events.append(("port checked", serving)))
     mig.finish(raw, ["hub.service"], policy, lambda s: None, reenable_source=True)
-    listener_on = events.index(("start", mig.takeover.UNIT))
+    listener_on = events.index(("restart", mig.takeover.UNIT))      # restarted: one that ran from before an update has no secret of this start
+    assert ("start", mig.takeover.UNIT) not in events
     assert source_off < events.index("native answered") < events.index(("port checked", False)) < listener_on
     assert listener_on < events.index("listener answered") < events.index(("port checked", True)) < events.index(("enable", mig.takeover.UNIT))
     assert not [e for e in events[source_off + 1:] if isinstance(e, tuple) and mig.SOURCE_UNIT in e]

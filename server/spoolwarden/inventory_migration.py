@@ -1621,7 +1621,7 @@ def finish(raw: dict, units: list[str], policy: takeover.Policy | None, step, *,
     try:
         if policy is not None:
             takeover.require_port_owner()
-            _systemctl("start", takeover.UNIT)
+            _systemctl("restart", takeover.UNIT)       # restart, not start: a unit that runs from before an update has no secret of this start
             _wait_takeover()
             takeover.require_port_owner(serving=True)      # the answer alone does not say who gave it
             _systemctl("enable", takeover.UNIT)
