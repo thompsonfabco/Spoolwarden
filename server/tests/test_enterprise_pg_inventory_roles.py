@@ -244,13 +244,14 @@ def _remote_layout(pg_cluster, tmp_path, monkeypatch, script):
     root = sw_pg.pg_data_root("inv", tmp_path)
     data = root / "pgdata"
     sock = Path(tempfile.mkdtemp(prefix="swinv-"))          # short: a socket path has 108 bytes at most
-    port, host = _free_tcp_port(), "pg.remote.test"
+    host = "pg.remote.test"
     pki = _generate_tls_pki(tmp_path / "pki", host, [_REMOTE_ROLES[key] for key in remote.LOGIN_ROLE_KEYS])
     creds = tmp_path / "creds"
     creds.mkdir(mode=0o700)
     for key in remote.LOGIN_ROLE_KEYS:
         for suffix in ("crt", "key"):
             shutil.copy(pki[f"{_REMOTE_ROLES[key]}_{suffix}"], creds / f"{key}.{suffix}")
+    port = _free_tcp_port()         # after the slow key generation, so that it stays free until the server takes it
     cfg = _valid_cfg(host=host, hostaddr="127.0.0.1", port=port, sslrootcert=str(pki["ca"]), client_cidr="127.0.0.1/32",
                      roles=dict(_REMOTE_ROLES))
     new_script = remote.render_dba_script(cfg)
