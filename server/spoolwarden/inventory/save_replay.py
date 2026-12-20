@@ -631,13 +631,19 @@ def tidy() -> None:
 
 def give_up(number: str) -> bool:
     """End an unfinished save for good, as a person asks in Checks: its spools stay as they are, nothing more is made or
-    told, and its tag is free. `number`: the start of its key, as Checks gives it. False: there is no such save."""
+    told, and its tag is free. `number`: the start of its key, as Checks gives it. False: there is no such save, or it got
+    through meanwhile. The history and the activity of spools that are all made are dropped only when they still cannot be
+    written now and Checks shows the save for that."""
     key = next((k for k in records.keys() if k.startswith(number)), None) if len(number) >= records.SHOWN else None
     if key is None:
         return False
+    try:
+        finish(key)
+    except Exception as e:  # noqa: BLE001 - what cannot be finished is what a person gives up
+        log.warning("save %s cannot be finished before it is given up: %s", key[:12], e)
     with _LOCK, _FINISH:
         rec = records.load(key)
-        if rec is None or rec["phase"] == records.CLOSED:
+        if rec is None or rec["phase"] == records.CLOSED or (rec["phase"] == records.MADE and rec["looks"] < records.LOOKS):
             return False
         _close(rec, GIVEN_UP if rec["phase"] == records.PLANNED else rec["outcome"])
     log.warning("save %s is given up with %d of %d spools", key[:12], len(rec["rows"]), rec["total"])

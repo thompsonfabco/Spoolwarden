@@ -784,6 +784,32 @@ def test_a_save_that_cannot_go_on_is_shown_with_its_reason_and_can_be_given_up(r
     assert len(inventory.add_and_link(rig.client, ONE, RULES, False, UID).spool_ids) == 1       # the tag is free
 
 
+@pytest.mark.parametrize("trouble", [None, "for a moment"])
+def test_giving_up_a_save_that_just_got_through_keeps_its_history(rig, monkeypatch, trouble):
+    """The person sees it in Checks and presses Give up after the keeper linked the tag and before it wrote the rest."""
+    rig.client.before = _no_link
+    rig.refused(save_replay.SavePending, items=ONE, uid=UID)
+    for _ in range(records.LOOKS):
+        save_replay.recover(rig.client)
+    row, _tag = _waiting()
+    rig.client.before = _quiet
+    finish, said = save_replay.finish, []
+
+    def pressed(key, **kw):                 # the person is faster than what follows the save
+        monkeypatch.setattr(save_replay, "finish", finish)
+        with monkeypatch.context() as broken:
+            if trouble:
+                _break_events(broken)
+            said.append(save_replay.give_up(row.action.partition(":")[2]))
+        return finish(key, **kw)
+    monkeypatch.setattr(save_replay, "finish", pressed)
+    save_replay.recover(rig.client)
+    assert said == [False]
+    assert save_replay.recover(rig.client) is False and _waiting() == []
+    rig.check(spools=1)
+    assert len(rig.events("spool.opened")) == 1
+
+
 def test_a_save_that_gets_through_is_no_longer_shown(rig):
     rig.client.before = _no_link
     rig.refused(save_replay.SavePending, items=ONE, uid=UID)
