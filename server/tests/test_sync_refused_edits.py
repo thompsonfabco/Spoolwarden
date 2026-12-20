@@ -126,6 +126,7 @@ VALUE = ["233"]                         # to this
 LABEL = "SV08 MAX no."                  # the printers' name in the presets, before their number
 FULL = 170                              # printers: 510 Orca Slicer presets
 LONG = "Sovol SV08 MAX " + "in the long row " * 7 + "no."      # with this name their report is over the older 64 KB limit
+LONG_NAMES = pytest.mark.skipif(os.name == "nt", reason="a preset file of 150 characters under the test folder is over the 260-character path limit of Windows")   # the tests whose presets carry LONG
 
 
 class Hub:
@@ -301,6 +302,7 @@ def _bambu_parent(hub, pc) -> None:
     phone._request("PATCH", f"/api/profiles/lines/{LID}", b'{"bambu_parent": "Generic PLA"}', "application/json")
 
 
+@LONG_NAMES
 @pytest.mark.parametrize("both", [False, True], ids=["orca", "both"])
 def test_large_library(start, both):
     hub, pc = start(False, both, FULL, LONG)
@@ -321,6 +323,7 @@ def test_large_library(start, both):
     assert pc.read(f"SUNLU PLA+ 2.0 @{LONG} {FULL} 0.4") and pc.read(edited)[KEY] == VALUE
 
 
+@LONG_NAMES
 def test_large_library_with_an_older_hub(start):
     """Its limit refuses the report of both slicers, so it knows neither install: edits in both stay."""
     hub, pc = start(True, True, 1)
