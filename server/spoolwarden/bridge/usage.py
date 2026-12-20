@@ -1757,7 +1757,8 @@ def _apply_settlement_plan(
     sm, observe: bool, kept: dict | None = None, job: dict | None = None, again: bool = False,
 ) -> tuple[list[dict], bool]:
     """Turn the plan into rows with their final entry ids, store them, then deduct. `kept`: the print as it was stored
-    when it ended. `job`: with what `_remember_spools` noted when the print had to wait. `again`:
+    when it ended. `job`: with what `_remember_spools` noted when the print had to wait, or (`repeat`) when nothing was
+    written for its first report. `again`:
     it may be the last print reported again, so the owner is asked. The caller holds `inventory._LOCK`."""
     if kept is None:
         kept = settlement.begin(serial, {'subtask': name, 'outcome': outcome}, 100.0)
@@ -1775,7 +1776,10 @@ def _apply_settlement_plan(
             places = [status.location(pname, x) for x in (label, old) if x]
             here = [x for place in places for x in spools.get(place, [])]
             if job is not None and 'loaded' in job and not spool_error:
-                here, why, gone = _spool_of_end(here, [place[len(pname):] for place in places], job['loaded'], spools)
+                now = here
+                here, why, gone = _spool_of_end(now, [place[len(pname):] for place in places], job['loaded'], spools)
+                if job.get('repeat') and len(here) != 1 and len(now) == 1:      # none or another one at the first report
+                    here, why, gone = now, settlement.OTHER_SPOOL, False
         spool = here[0] if len(here) == 1 else None
         fil = (spool.get('filament') or {}) if spool else {}
         raw_color = fil.get('color_hex') or f.get('color') or ''
@@ -1813,27 +1817,32 @@ def _apply_settlement_plan(
 
 def _remember_spools(serial: str, job: dict, sm) -> None:
     """Before a print whose amounts are not known has to wait: note in `job['loaded']` which spools are in the printer's
-    slots now, by location without the printer's name. None when that cannot be read. Only the first wait notes them."""
+    slots now. Only the first wait notes them."""
+    if 'loaded' in job:
+        return
+    job['loaded'] = spools_in(serial, sm)
+
+
+def spools_in(serial: str, sm) -> dict | None:
+    """The spools in the printer's slots now, by location without the printer's name; None when that cannot be read."""
     from .. import inventory
     from ..inventory_identity import observation
 
-    if 'loaded' in job:
-        return
-    job['loaded'] = None
     if demo.is_on():                        # the demo's spools are not this printer's
-        return
+        return None
     try:
         p = registry.load().get(serial)
         if p is None:
-            return
+            return None
         pname = registry.display_name(p)
         with inventory._LOCK:
             slots = registry.usage_slot_locations(p, inventory_provider(sm).list_spools() or [], sm)
-        job['loaded'] = {place[len(pname):]: [{**observation(x), 'id': x.get('id'), 'used_weight': x.get('used_weight')}
-                                              for x in here]
-                         for place, here in slots.items() if place.startswith(pname)}
+        return {place[len(pname):]: [{**observation(x), 'id': x.get('id'), 'used_weight': x.get('used_weight')}
+                                     for x in here]
+                for place, here in slots.items() if place.startswith(pname)}
     except Exception as exc:  # noqa: BLE001 - then the owner is asked
         log.warning("usage: printer %s: cannot note the spools in its slots: %s", serial, exc)
+        return None
 
 
 def spools_of_end(job: dict | None) -> list[dict]:
@@ -1878,7 +1887,10 @@ def settle_kept(serial: str, job: dict, sm, kept: dict) -> list[dict]:
     try:
         _guard_record(serial, {})
         try:
-            return _settle_kept(serial, job, kept['pct'], sm, kept)
+            out = _settle_kept(serial, job, kept['pct'], sm, kept)
+            if out and all(_wrote_nothing(e.get('error')) for e in out):
+                _remember_first(serial, job, kept, sm)
+            return out
         except settlement.CANNOT_STORE:
             raise
         except Exception:
@@ -1890,6 +1902,7 @@ def settle_kept(serial: str, job: dict, sm, kept: dict) -> list[dict]:
                 return []
             log.exception("usage: printer %s: settling %s failed", serial, kept['job'])
             kept.pop('rows', None)
+            _remember_first(serial, job, kept, sm)
             return settlement.give_up(serial, kept)
     except settlement.CANNOT_STORE as exc:
         if 'planned' not in kept:
@@ -1901,17 +1914,30 @@ def settle_kept(serial: str, job: dict, sm, kept: dict) -> list[dict]:
         settlement.finished(kept)
 
 
+def _remember_first(serial: str, job: dict, kept: dict, sm) -> None:
+    """Nothing was written for this print. If the printer reports it again, only the same spools are charged unasked."""
+    if not job.get('again'):
+        last_print.remember(serial, kept['print_id'], job['loaded'] if 'loaded' in job else spools_in(serial, sm))
+
+
+def _wrote_nothing(error: str | None) -> bool:
+    """An entry with this error says for sure that its print took nothing off. One without an error is complete, also
+    without a spool or in observe mode: the print is in the list."""
+    return error not in (None, UNCERTAIN, UNSAVED, settlement.REPEATED, SpoolChanged.code)
+
+
 def _again(serial: str, job: dict) -> str | None:
     """What `last_print` said about the print, held against the entries of every earlier report that may be of it. When
     each of them says that nothing was written, this report is settled. When one has no entry (the Hub lost it from memory,
-    or a file is damaged) nobody can say, so not even the same id decides. `job`: the ended job or its plan."""
+    or a file is damaged) nobody can say, so not even the same id decides; nor when the spool was replaced before the
+    owner's answer. `job`: the ended job or its plan."""
     if not job.get('again'):
         return None
     earlier = job.get('earlier') or ['']
     found = {(e.get('print_id'), e.get('error')) for e in _read(serial)[0] if e.get('print_id') in earlier}
-    # an entry without an error is complete, also one without a spool or in observe mode: the print is in the list
-    counts = (None, UNCERTAIN, UNSAVED, settlement.REPEATED)
-    if any(error in counts for _, error in found):
+    if any(error == SpoolChanged.code for _, error in found):
+        return last_print.UNSURE
+    if not all(_wrote_nothing(error) for _, error in found):
         return job['again']
     return last_print.UNSURE if set(earlier) - {print_id for print_id, _ in found} else None
 
@@ -1925,6 +1951,8 @@ def _settle_kept(serial: str, job: dict, pct: float, sm, kept: dict) -> list[dic
     outcome = job.get('outcome') if job.get('outcome') in OUTCOMES else 'unknown'
 
     again = _again(serial, job)
+    if job.get('again') and not again:      # nothing was written for any report before this one
+        job = {**job, 'repeat': True, 'loaded': last_print.spools(serial, job['earlier'][0])}
 
     def fail(error: str) -> list[dict]:
         log.warning("usage: printer %s: job %r not settled: %s", serial, name, error)

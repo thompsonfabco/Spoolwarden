@@ -14,7 +14,8 @@ note keeps that, also over a restart. A print without one is either the last one
 or restart, or a second one that started while nobody listened. With the same id it is the same print (`SAME`), with two
 ids it is another. Without an id another file or plate is another print, and else nobody can say (`UNSURE`), also when
 one of the two reports names no plate. A report that may be a repeat does not replace the reports before it: the note has
-the `print_id` of each, because what one of them took off counts for all."""
+the `print_id` of each, because what one of them took off counts for all. When the first one took nothing off, the note
+also has the spools that were in the printer then (`remember`): a later report may find others there."""
 from __future__ import annotations
 
 import logging
@@ -44,6 +45,19 @@ def save(serial: str) -> None:
         note.save()
 
 
+def remember(serial: str, print_id: str, spools: dict | None) -> None:
+    """Keep which spools the printer had when nothing was written for the first report of its last print."""
+    note = _notes.get(_file(serial))
+    if note is not None and spools is not None:
+        note.remember(print_id, spools)
+
+
+def spools(serial: str, print_id: str) -> dict | None:
+    """What `remember` kept for this first report; None when nobody knows."""
+    note = _notes.get(_file(serial))
+    return note.spools(print_id) if note is not None else None
+
+
 def _file(serial: str) -> Path:
     return usage._dir(serial) / usage.DIR / FILE
 
@@ -55,13 +69,13 @@ def identity(report: dict, job: dict) -> dict:
 
 
 class LastPrint:
-    """One printer's last print. The tracker serializes its calls; only `save` comes from another thread."""
+    """One printer's last print. The tracker serializes its calls; `save`, `remember` and `spools` come from another thread."""
 
     def __init__(self, serial: str):
         self._path = _file(serial)
         self._serial = serial
         self._lock = threading.RLock()  # guards what follows
-        self._known: dict | None = None  # its identity with `settled`, the `print_id` it was settled under and the `earlier` ones
+        self._known: dict | None = None  # its identity with `settled`, the `print_id` it was settled under, the `earlier` ones and `spools`
         self._is_read = False  # the file was read, or what it says is out of date
         self._is_saved = True  # the file says what `_known` says
         self._said: str | None = None  # the trouble with the file that was logged last
@@ -103,10 +117,29 @@ class LastPrint:
     def _note(self, what: dict, settled: bool, print_id: str = '', earlier: list[str] | None = None) -> None:
         known = {**what, 'settled': settled, 'print_id': print_id, 'earlier': earlier or []}
         with self._lock:
+            if earlier and self._is_read and self._known is not None and 'spools' in self._known:
+                known['spools'] = self._known['spools']
             if known == self._known and self._is_read:
                 return
             self._known, self._is_read, self._is_saved = known, True, False
         self.refresh()
+
+    def remember(self, print_id: str, spools: dict) -> None:
+        with self._lock:
+            if not self._is_first(print_id) or 'spools' in self._known:
+                return
+            self._known, self._is_saved = {**self._known, 'spools': spools}, False
+        self.refresh()
+
+    def spools(self, print_id: str) -> dict | None:
+        with self._lock:
+            return self._known.get('spools') if self._is_first(print_id) else None
+
+    def _is_first(self, print_id: str) -> bool:
+        """The last print, as far as the note goes back, begins with this report."""
+        known = self._known
+        return bool(print_id and self._is_read and known and known['settled']
+                    and [*known['earlier'], known['print_id']][0] == print_id)
 
     def running(self, what: dict, first: bool, before: str | None, state: str) -> None:
         """The printer says `what` runs. `first`: in the first report of a connection; `before`: the state before it."""
@@ -149,7 +182,13 @@ class LastPrint:
 def _is_sound(known) -> bool:
     return (isinstance(known, dict) and type(known.get('settled')) is bool
             and all(isinstance(known.get(k), str) for k in ('job', 'print_id', *IDS)) and isinstance(known.get('plate'), (str, type(None)))
-            and is_ids(known.get('earlier')))
+            and is_ids(known.get('earlier')) and _are_spools(known.get('spools', {})))
+
+
+def _are_spools(value) -> bool:
+    """Spools by their place, as `usage.spools_in` gives them."""
+    return (isinstance(value, dict) and all(isinstance(here, list) for here in value.values())
+            and all(isinstance(x, dict) and 'used_weight' in x for here in value.values() for x in here))
 
 
 def is_ids(value) -> bool:

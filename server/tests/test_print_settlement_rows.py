@@ -496,8 +496,9 @@ def test_a_damaged_note_of_the_last_print_asks_once_and_is_replaced(printer, sm,
 
 
 @pytest.mark.parametrize("job", [NO_ID, CLOUD], ids=["no id", "id"])
-def test_a_print_the_hub_lost_before_its_amounts_were_stored_is_settled_when_it_is_reported_again(printer, sm, monkeypatch, job):
-    """The note says `settled`, but the Hub stopped before it knew the amounts: nothing was taken off, so this report counts."""
+def test_a_print_the_hub_lost_before_its_amounts_were_stored_asks_when_it_is_reported_again(printer, sm, monkeypatch, job):
+    """The note says `settled`, but the Hub stopped before it knew the amounts: nothing was taken off, so this report counts.
+    Another spool may be in the slot by then, so the owner is asked."""
     class Stop(BaseException):
         pass
 
@@ -512,7 +513,10 @@ def test_a_print_the_hub_lost_before_its_amounts_were_stored_is_settled_when_it_
     r.settled()
     assert _found() == ["settlement_interrupted"]
     _end(r)
-    assert sm.sent == ONCE and _found() == ["None", "None", "settlement_interrupted"]
+    asked = [e.get("why") for e in usage.entries(SERIAL, 7) if "attempt" in e]
+    assert sm.sent == [] and asked == ["other_spool"] * 2       # nobody noted which spools it had
+    _answer(False, sm)
+    assert sm.sent == ONCE[::-1] and _found() == ["None", "None", "settlement_interrupted"]
 
 
 def _nothing_written(why, monkeypatch, sm):
@@ -610,7 +614,57 @@ def test_a_print_for_which_nothing_was_written_is_settled_when_it_is_reported_ag
     assert set(first) == {why} and sm.sent == []
     r = _connect(r, printer, "reconnect", job)
     _end(r)
-    assert sm.sent == ONCE and _found() == sorted(["None", "None", *first])
+    if why == "spoolman_unreachable":           # nobody could see which spools it had
+        assert sm.sent == [] and _found() == sorted([usage.UNCERTAIN] * 2 + first)
+        _answer(False, sm)
+    assert sorted(sm.sent) == sorted(ONCE) and _found() == sorted(["None", "None", *first])
+
+
+REPLACED = {**CHANGES,  # those, and a spool whose place in the inventory another one took
+            "another spool with the same number": lambda sm: sm.change(A, registered="2026-12-01T00:00:00+00:00")}
+
+
+@pytest.mark.parametrize("job", [NO_ID, CLOUD], ids=["no id", "id"])
+@pytest.mark.parametrize("how", ["reconnect", "restart"])
+@pytest.mark.parametrize("why", ["no_mapping", "printer_unreachable", "settlement_failed"])
+@pytest.mark.parametrize("change", REPLACED)
+def test_a_print_reported_again_asks_when_its_spool_is_not_as_it_was_at_the_first_report(printer, sm, monkeypatch, job, how, why, change):
+    r = printer()
+    r = _reported(r, printer, sm, monkeypatch, "reconnect", job, why)
+    REPLACED[change](sm)
+    r = _reported(r, printer, sm, monkeypatch, how, job)
+    assert sm.sent == [(B, 9.6)] and _errors()["A2"] == (A, usage.UNCERTAIN, "other_spool")
+    r = _reported(r, printer, sm, monkeypatch, how, job)        # and the next report takes nothing off either
+    assert sm.sent == [(B, 9.6)]
+
+
+@pytest.mark.parametrize("how", ["reconnect", "restart"])
+def test_a_spool_put_into_the_empty_slot_after_the_first_report_is_not_charged_unasked(printer, sm, monkeypatch, how):
+    sm.change(A, location="Shelf")
+    r = _reported(printer(), printer, sm, monkeypatch, "reconnect", CLOUD, "printer_unreachable")
+    sm.change(OTHER, location=status.location(NAME, "A2"))
+    r = _reported(r, printer, sm, monkeypatch, how, CLOUD)
+    assert sm.sent == [(B, 9.6)] and _errors()["A2"] == (OTHER, usage.UNCERTAIN, "other_spool")
+
+
+@pytest.mark.parametrize("job", [NO_ID, CLOUD], ids=["no id", "id"])
+@pytest.mark.parametrize("how", ["reconnect", "restart"])
+def test_a_print_whose_spool_was_replaced_before_the_answer_asks_when_it_is_reported_again(printer, sm, monkeypatch, job, how):
+    def lost(method, path, body=None, real=sm._request):
+        if path.endswith("/use"):
+            raise InventoryError("timeout", unsure=True)
+        return real(method, path, body)
+    r = printer()
+    with monkeypatch.context() as away:
+        away.setattr(sm, "_request", lost)
+        r.print_job(job=job)
+    for sid in (A, B):
+        sm.change(sid, registered="2026-12-01T00:00:00+00:00")
+    _answer(False, sm)
+    assert _found() == ["spool_changed"] * 2
+    for _ in range(2):
+        r = _reported(r, printer, sm, monkeypatch, how, job)
+        assert sm.sent == [] and {e["why"] for e in usage.entries(SERIAL, 7) if "attempt" in e} == {"print_repeated"}
 
 
 def test_a_print_of_which_one_spool_was_taken_off_is_not_settled_again(printer, sm):
