@@ -263,6 +263,16 @@ def test_nobody_but_the_web_unit_of_this_computer_may_use_the_two_routes(hub, ri
     assert _save(here, path, web).status_code == 401 and len(rig.spools()) == count
 
 
+@pytest.mark.parametrize("name,value", [("X-Forwarded-For", "127.0.0.1"), ("Forwarded", "for=127.0.0.1"), ("X-Real-IP", "127.0.0.1"),
+                                        ("x-forwarded-for", "")])
+@pytest.mark.parametrize("path", [path for _, path in api.WEB_SAVE_ROUTES])
+def test_a_request_that_a_program_passed_on_is_refused(hub, rig, path, name, value):  # noqa: F811
+    web, here = _web_token(rig), _door(hub)
+    refused = _save(here, path, web, **{name: value})
+    assert refused.status_code == 403 and REFUSED in refused.json()["message"] and rig.spools() == []
+    assert _save(here, path, web).status_code != 403            # the same without the header
+
+
 def test_the_web_units_key_opens_no_other_route_than_before(hub, rig):  # noqa: F811
     door, head = _door(hub), _head(_web_token(rig))
     known = {*api.WEB_ROUTES, *api.WEB_SAVE_ROUTES}

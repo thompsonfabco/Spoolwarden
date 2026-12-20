@@ -581,13 +581,17 @@ def _home_web_may(method: str, path: str) -> bool:
     return (method, path) in _HOME_WEB_ROUTE_SET
 
 
+FORWARD_HEADERS = ("x-forwarded-for", "forwarded", "x-real-ip")  # a program that passes a request on adds one of these
+
+
 def _web_save_may(request: Request, device: str) -> bool:
     """The separate web page service, asking from this computer with its own pairing, may have the Hub add and open spools
     while that service is switched on and the Hub has no sign-in. With a sign-in the person's right decides, and that
-    service then writes as it always did."""
+    service then writes as it always did. It asks directly, so a request that was passed on is not its own."""
     if (request.method, request.scope["path"]) not in WEB_SAVE_ROUTES:
         return False
     return (datastore_mode.read_mode().mode == datastore_mode.HOME and not _auth_on() and _own_address(request) is not None
+            and not any(name in request.headers for name in FORWARD_HEADERS)
             and not request.headers.get(READER_HEADER) and _device_kind(device, "web") == "web"
             and "web" in modules.enabled(config.load()))
 
