@@ -6734,7 +6734,7 @@
   "inv_bring_in_title": "Bring in data",
   "inv_klipper_on": "On: Klipper printers can report their usage to this Hub.",
   "inv_klipper_off": "Off.",
-  "inv_klipper_port_taken": "Another program is using port 7912 on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.",
+  "inv_klipper_port_taken": "Another program is using the Klipper compatibility port on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.",
   "inv_admin_only": "Only an administrator can do this: use the Hub console.",
   "inv_vendor_name": "Vendor name",
   "inv_save": "Save",

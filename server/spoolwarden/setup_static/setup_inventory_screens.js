@@ -43,7 +43,7 @@ const WORDS = {
   inv_klipper_write: "Set it on the printer for me",
   inv_klipper_edits: "Allow spool edits from printer web pages",
   inv_klipper_started: "The change is running.",
-  inv_klipper_port_taken: "Another program is using port 7912 on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.",
+  inv_klipper_port_taken: "Another program is using the Klipper compatibility port on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.",
   inv_fields_title: "Field definitions",
   inv_fields_key: "Key",
   inv_fields_name: "Name",

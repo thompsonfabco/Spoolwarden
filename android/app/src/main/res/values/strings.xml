@@ -8359,7 +8359,7 @@
     <string name="inv_bring_in_title">Bring in data</string>
     <string name="inv_klipper_on">On: Klipper printers can report their usage to this Hub.</string>
     <string name="inv_klipper_off">Off.</string>
-    <string name="inv_klipper_port_taken">Another program is using port 7912 on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.</string>
+    <string name="inv_klipper_port_taken">Another program is using the Klipper compatibility port on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.</string>
     <string name="inv_admin_only">Only an administrator can do this: use the Hub console.</string>
     <string name="inv_vendor_name">Vendor name</string>
     <string name="inv_save">Save</string>

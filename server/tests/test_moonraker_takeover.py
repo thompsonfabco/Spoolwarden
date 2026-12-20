@@ -385,7 +385,7 @@ def listener(monkeypatch):
 def test_enable_refuses_while_another_process_holds_the_port(listener, monkeypatch):
     _resolver(monkeypatch, {"a.test": ["192.168.50.18"]})
     listener.printers, listener.look = {"a": _klipper("a", "a.test")}, FOREIGN
-    with pytest.raises(takeover.TakeoverError, match=r"Another program is using port 7912 \(nginx, process 12\)"):
+    with pytest.raises(takeover.TakeoverError, match=rf"Another program is using port {PORT} \(nginx, process 12\)"):
         takeover.enable(LAN_CFG, ["a"], write_printer_config=False)
     assert listener.actions == [] and listener.saved == []
 

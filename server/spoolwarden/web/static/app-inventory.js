@@ -84,7 +84,7 @@ function klipperBlock(state) {
   if (!l) return null;
   const taken = l.on && l.port_holder === "other";     // the switch is on, but the printers reach another program
   return group(ft("inv_klipper_title", "Klipper compatibility"),
-    taken ? note("warn", ft("inv_klipper_port_taken", "Another program is using port 7912 on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again."))
+    taken ? note("warn", ft("inv_klipper_port_taken", "Another program is using the Klipper compatibility port on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again."))
       : h("p", {}, l.on ? ft("inv_klipper_on", "On: Klipper printers can report their usage to this Hub.") : ft("inv_klipper_off", "Off.")),
     h("p", {}, handoff(state, "klipper", ft("inv_open_console", "Open in the Hub console"))));
 }

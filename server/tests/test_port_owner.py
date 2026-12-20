@@ -1,4 +1,4 @@
-"""Port 7912 is armed only when the listener's own unit holds it (AX-10): what answers on the port proves nothing. The
+"""The listener port is armed only when the listener's own unit holds it (AX-10): what answers on the port proves nothing. The
 kernel's tables are a made tree here; the cases with a running systemd are in the report of this change."""
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ def test_one_foreign_socket_next_to_the_units_own_is_refused(proc, mine, strange
     proc.process(41, STRANGER_GROUP, 501, name="nginx")
     for serving in (False, True):
         error = _refused(serving=serving)
-        assert error.reason == "foreign" and "Another program is using port 7912 (nginx, process 41)." in str(error)
+        assert error.reason == "foreign" and f"Another program is using port {takeover.PORT} (nginx, process 41)." in str(error)
 
 
 @POSIX

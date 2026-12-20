@@ -475,13 +475,14 @@ def test_an_unarmed_listener_is_its_own_row_unless_the_unfinished_card_says_it(e
 
 def test_a_foreign_program_on_the_klipper_port_is_a_failed_row(env, monkeypatch, tmp_path):  # noqa: F811
     """The printers reach that program, so the row that says the port is open to them is not shown."""
+    from spoolwarden import moonraker_takeover as takeover
     taken = SimpleNamespace(**{**vars(ON), "port_holder": "other"})
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()      # each run of the fakes makes its own old-data folder
     rows = _rows(monkeypatch, tmp_path / "a", listener=taken)
     r = rows["printers.klipper-port-taken"]
-    assert r.state == status.FAIL and r.text == "Another program is using the Klipper compatibility port 7912"
-    assert "ss -ltnp 'sport = :7912'" in r.fix and r.fix.endswith(" features apply") and "printers.klipper-port" not in rows
+    assert r.state == status.FAIL and r.text == f"Another program is using the Klipper compatibility port {takeover.PORT}"
+    assert f"ss -ltnp 'sport = :{takeover.PORT}'" in r.fix and r.fix.endswith(" features apply") and "printers.klipper-port" not in rows
     assert "printers.klipper-port-taken" not in _rows(monkeypatch, tmp_path / "b", listener=ON)
 
 

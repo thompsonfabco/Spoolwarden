@@ -6734,7 +6734,7 @@
   "inv_bring_in_title": "Daten übernehmen",
   "inv_klipper_on": "Ein: Klipper-Drucker können ihren Verbrauch an diesen Hub melden.",
   "inv_klipper_off": "Aus.",
-  "inv_klipper_port_taken": "Ein anderes Programm benutzt Port 7912 auf diesem Hub, daher können Klipper-Drucker ihren Verbrauch hier nicht melden. Beenden Sie dieses Programm und schalten Sie die Kompatibilität dann wieder ein.",
+  "inv_klipper_port_taken": "Ein anderes Programm benutzt den Klipper-Kompatibilitätsport auf diesem Hub, daher können Klipper-Drucker ihren Verbrauch hier nicht melden. Beenden Sie dieses Programm und schalten Sie die Kompatibilität dann wieder ein.",
   "inv_admin_only": "Das kann nur ein Administrator: Nutzen Sie die Hub-Konsole.",
   "inv_vendor_name": "Herstellername",
   "inv_save": "Speichern",
