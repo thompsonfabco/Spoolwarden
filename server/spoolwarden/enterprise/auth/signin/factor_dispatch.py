@@ -104,11 +104,14 @@ def _spool_store_state(down: bool, reason: str) -> None:
     import os
 
     try:
-        from .... import config, modules
+        from .... import events
         from ...store import audit_spool
 
-        if "enterprise" not in modules.enabled(config.load()):
-            return  # with the module off nothing is written
+        try:
+            if not events.enterprise_log():
+                return  # with the module off nothing is written
+        except events.EventStoreUnknown:
+            pass  # damaged settings: the event waits in the spool like every other one
 
         root = getattr(os, "geteuid", lambda: -1)() == 0
         audit_spool.spool_event(

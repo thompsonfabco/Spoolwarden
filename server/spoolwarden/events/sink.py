@@ -22,6 +22,7 @@ from .schema import (
     WAIT_MAX,
     ZERO_HASH,
     EventError,
+    EventStoreUnknown,
     _is_root,
     _same,
     _since_dt,
@@ -36,6 +37,7 @@ _pg_cond = threading.Condition()
 
 
 _USE_PG_LAST: list[bool] = []      # this process's last answer, kept for a settings read that fails
+_USE_PG_MODE: list[str] = []       # the database mode that answer was given in; in LEGACY_SPLIT no other mode's answer counts
 
 
 def _use_pg() -> bool:
@@ -48,8 +50,15 @@ def _use_pg() -> bool:
     The database mode is read first, outside that fallback: ENTERPRISE_PG always means PostgreSQL;
     RECOVERY_REQUIRED or a MIGRATING record raises DatastoreRefused, forgets the remembered answer, and no event is
     spooled for it (event_sink.write passes the refusal on)."""
-    if demo.is_on():
-        return False
+    return False if demo.is_on() else enterprise_log()
+
+
+def enterprise_log() -> bool:
+    """`_use_pg` without the demo: True when this installation's events belong in the Enterprise log.
+
+    In LEGACY_SPLIT they do, unless readable settings turn Enterprise off. Lost settings (none, or none that name the
+    modules: the rule of datastore_mode.enterprise_auth_forced) turn nothing off: this process's last readable answer
+    stands, and without one it is the Enterprise log. Settings that cannot be read raise EventStoreUnknown there."""
     from .. import datastore_mode, modules
     state = datastore_mode.read_mode()
     if state.mode in (datastore_mode.RECOVERY_REQUIRED, datastore_mode.MIGRATING):
@@ -60,12 +69,22 @@ def _use_pg() -> bool:
     if state.mode == datastore_mode.ENTERPRISE_PG:
         _USE_PG_LAST[:] = [True]
         return True
+    split = state.mode == datastore_mode.LEGACY_SPLIT
+    if _USE_PG_MODE != [state.mode]:
+        if split:
+            _USE_PG_LAST.clear()            # an answer given as HOME says nothing about this installation now
+        _USE_PG_MODE[:] = [state.mode]
     try:
-        on = "enterprise" in modules.enabled(config.load())
+        cfg = config.load()
+        if split and ("modules" not in cfg or datastore_mode.modules_damaged(cfg)):
+            return _USE_PG_LAST[-1] if _USE_PG_LAST else True
+        on = "enterprise" in modules.enabled(cfg)
     except Exception as exc:  # noqa: BLE001 - any failure to read the settings
         if _USE_PG_LAST:
             log.warning("the settings could not be read (%s); events stay in the store this process used", exc)
             return _USE_PG_LAST[-1]
+        if split:
+            raise EventStoreUnknown(f"the settings could not be read ({exc}), and this installation is not HOME") from exc
         try:
             configured = safe_fs.lstat(config.paths().etc / "enterprise" / "database.xml") is not None
         except OSError:
@@ -242,7 +261,9 @@ class PgEventStore:
     def _prepare(self, kind, subject, actor, data, severity, key, now, undo_of=None) -> dict:
         return EventStore._prepare(EventStore(), kind, subject, actor, data, severity, key, now, undo_of)
 
-    def _pg_commit(self, ev: dict) -> dict:
+    def _pg_commit(self, ev: dict, *, spool: bool = True) -> dict:
+        """Store `ev`. When the database does not answer, a copy waits in the audit spool and the error is raised;
+        `spool=False` for a caller that keeps the event itself and sends it again (it would arrive twice)."""
         from .. import iso_time
         from ..enterprise.store import audit_spool
         from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
@@ -298,6 +319,8 @@ class PgEventStore:
             from .. import datastore_mode
             if getattr(exc, "reason", None) in datastore_mode.REASONS:
                 raise                           # a mode or identity refusal: no spool fallback
+            if not spool:
+                raise
             try:
                 audit_spool.spool_event(
                     kind=ev["kind"],
@@ -325,6 +348,7 @@ class PgEventStore:
         return self._pg_commit(ev)
 
     def write_many(self, items: list[dict]) -> list[int]:
+        """Store a hand-over. The web unit keeps it until it is confirmed, so nothing of it is spooled here."""
         evs = []
         for i, it in enumerate(items):
             try:
@@ -339,7 +363,7 @@ class PgEventStore:
         ids = []
         for ev in evs:
             known = held.get(_same(ev))
-            ids.append(known if known is not None else self._pg_commit(ev)["id"])
+            ids.append(known if known is not None else self._pg_commit(ev, spool=False)["id"])
         return ids
 
     def chain_head(self) -> dict:
@@ -644,7 +668,11 @@ def write(kind: str, subject, actor, data: dict | None = None, **kw) -> dict:
 
 
 def write_many(items: list[dict]) -> list[int]:
-    return store().write_many(items)
+    try:
+        st = store()
+    except EventStoreUnknown:
+        st = PgEventStore()     # refused as a bad event, the hand-over would be set aside for good by the web unit
+    return st.write_many(items)
 
 
 def read(since: int = 0, limit: int = LIMIT_DEFAULT, kinds=None, wait: float = 0, *, since_at=None,

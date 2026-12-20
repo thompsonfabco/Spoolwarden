@@ -93,6 +93,11 @@ class EventError(ValueError):
     """The call is not valid: an unknown kind, a value the kind does not have, a bad subject or actor."""
 
 
+class EventStoreUnknown(EventError):
+    """The Hub settings cannot be read on an installation that is not HOME, so its event store is not chosen. The
+    event waits in the audit spool; it never goes to the file store."""
+
+
 def _text(v) -> str:
     return _BAD_CHARS.sub(" ", str(v))               # XML 1.0 cannot hold a control character; one would make the
                                                       # month unreadable for good

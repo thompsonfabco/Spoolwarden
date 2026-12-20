@@ -14,7 +14,7 @@ import ssl
 import pytest
 
 from spoolwarden import __main__ as kit_main
-from spoolwarden import apply, config, events, helper as setup_helper
+from spoolwarden import apply, config, datastore_mode, events, helper as setup_helper
 from spoolwarden.events import sink as events_sink
 from spoolwarden.helper import tx as helper_tx
 from spoolwarden.enterprise import policy
@@ -130,6 +130,9 @@ def test_a_process_that_never_read_the_settings_refuses_rather_than_guess(dirs, 
     with pytest.raises(events.EventError):
         events._use_pg()
     (config.paths().etc / "enterprise" / "database.xml").unlink()
+    with pytest.raises(events.EventStoreUnknown):             # the record says LEGACY_SPLIT: never the file store
+        events._use_pg()
+    monkeypatch.setattr(datastore_mode, "read_mode", lambda: datastore_mode.ModeState(datastore_mode.HOME))
     assert events._use_pg() is False                          # the base install: the file store, as always
 
 
