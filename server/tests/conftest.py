@@ -62,6 +62,17 @@ def _restore_app_logger():
         log.handlers[:], log.level, log.propagate = handlers, level, propagate
 
 
+@pytest.fixture(autouse=True)
+def _no_prints_of_another_test():
+    """The bridge keeps prints it cannot store in memory, for the life of the process. Each test starts without those of
+    the tests before it."""
+    yield
+    for module, names in (("settlement", ("_active", "_kept", "_storing")), ("last_print", ("_notes",))):
+        loaded = sys.modules.get("spoolwarden.bridge." + module)
+        for name in names if loaded else ():
+            getattr(loaded, name).clear()
+
+
 @pytest.fixture
 def mountable(monkeypatch):
     """The demo may be switched on (`demo.MOUNTABLE` is False in the product until the seal's leak lists are empty): a
