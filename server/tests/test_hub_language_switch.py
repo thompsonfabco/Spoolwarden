@@ -381,3 +381,25 @@ def test_a_browser_that_keeps_no_cookies_is_told_that_the_choice_has_no_effect(h
     assert out["start"] == "" and "cookies" in out["chosen"]["want"], out
     assert out["chosen"]["note"] == out["refreshed"] == out["chosen"]["want"] and not out["chosen"]["reload"], out      # Reload now would change nothing
     assert out["back"] == "", out
+
+
+# page script: two quick choices whose answers arrive in the wrong order, in both directions
+WRONG_ORDER = PICKER + """
+const held = () => window.__hold["GET /setup/api/languages"];
+const twice = async (first, second) => {
+  window.__hold["GET /setup/api/languages"] = [];
+  choose(first); await until(() => held().length === 1, "the first question");
+  choose(second); await until(() => held().length === 2, "the second question");
+  const [one, two] = held();
+  two(); await sleep(500);
+  one(); await sleep(700);
+  delete window.__hold["GET /setup/api/languages"];
+  return note();
+};
+return { english: await twice("de", "en"), german: await twice("en", "de"), picker: pick().value };
+"""
+
+
+def test_an_older_answer_that_arrives_last_does_not_change_the_message(hub, tmp_path):
+    out = driver.drive(hub, tmp_path, "wrong_order", WRONG_ORDER, ARM)
+    assert out["english"] == "" and "loaded again" in out["german"] and out["picker"] == "de", out

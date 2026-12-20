@@ -106,7 +106,7 @@ const SET_LANG_KEY = "spoolwarden.language";
 let setLangSeen = null;
 let setLangRefused = false;      // the browser did not keep the cookie of the last choice, so the Hub never gets it
 let setLangAsked = null;      // the stored choice the last question to the Hub was made with: another choice (a second tab) asks again
-let setLangAsking = null;      // the question that still waits for its answer
+let setLangAsking = null;      // the newest question that still waits for its answer; an older answer counts for nothing
 let setLangRenote = () => {};      // draws the message of the present Appearance group again, after every answer of the Hub
 const setLangStored = () => { try { return localStorage.getItem(SET_LANG_KEY) || ""; } catch { return ""; } };
 const setLangKeep = (code) => {
@@ -133,10 +133,10 @@ export async function setLangApply(fresh) {
   if (own && !document.cookie.includes("spoolwarden_lang=")) setLangKeep(own);      // a stored choice whose cookie is gone: the Hub must get it again
   if (fresh || own !== setLangAsked || (!setLangSeen && !setLangAsking)) {
     setLangAsked = own;
-    const ask = setLangAsking = api("languages").then((d) => { setLangSeen = d; setLangRenote(); },
-      (e) => { setLangAsked = null; throw e; }).finally(() => { if (setLangAsking === ask) setLangAsking = null; });
+    const ask = setLangAsking = api("languages").then((d) => { if (setLangAsking === ask) { setLangSeen = d; setLangRenote(); } },
+      (e) => { if (setLangAsking === ask) { setLangAsked = null; throw e; } }).finally(() => { if (setLangAsking === ask) setLangAsking = null; });
   }
-  await setLangAsking;
+  while (setLangAsking) await setLangAsking;      // a newer question may follow while this one waits
   return setLangSeen;
 }
 globalThis.setLangApply = setLangApply;
@@ -248,9 +248,10 @@ function setLangChoice() {
       value: have.some((l) => l.code === setLangStored()) ? setLangStored() : "", optional: false,
       options: [{ value: "", label: setT("settings_language_auto") }, ...have.map((l) => ({ value: l.code, label: setLangName(l) }))] });
     pick._control.addEventListener("change", async () => {
-      setLangKeep(pick._control.value);
-      const one = have.find((l) => l.code === pick._control.value);
+      const code = pick._control.value, one = have.find((l) => l.code === code);
+      setLangKeep(code);
       await setLangApply().catch(() => {});      // deliberate: the Hub says what the choice gives; when it cannot be read the message waits for the next answer
+      if (code !== setLangStored() && code !== pick._control.value) return;      // another choice followed: its own answer speaks
       setLangNote(res, one ? one.name : setT("settings_language_auto"));
     });
     holder.replaceChildren(pick, res);
