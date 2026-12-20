@@ -186,7 +186,7 @@ def test_fields_list_and_set(capsys, inv):
 
 
 def test_fields_set_reports_a_refusal(capsys, inv):
-    inv.error = ni6_fakes.refusal("POST", "field/spool/x", 400, "type change")
+    inv.error = ni6_fakes.refusal("POST", "field/spool/x", 400, {"message": "type change"})
     rc, _, err = run(capsys, ["inventory", "fields", "set", "spool", "x", "--name", "X"])
     assert rc == 1 and "not saved" in err
 

@@ -272,11 +272,11 @@ def test_rh002_delegated_users_rw_cannot_clear_must_change_password(enterprise_e
 # ---------------------------------------------------------------- RH-003 & RH-017
 
 
-def test_rh003_rh017_break_glass_hub_routes_preserve_lockout_and_overview_survives_pg_down(
+def test_rh003_rh017_break_glass_hub_routes_preserve_lockout_and_overview_refuses_pg_down(
     enterprise_env, monkeypatch
 ):
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    _multiuser()
+    _multiuser(multiuser_login=False)  # test lockout with an explicit code-based policy.
     break_glass.set_login_off(reason="administrators locked out", actor="pytest")
 
     _, client = _make_page_and_client()
@@ -297,11 +297,11 @@ def test_rh003_rh017_break_glass_hub_routes_preserve_lockout_and_overview_surviv
 
     monkeypatch.setattr(policy, "load_policy", lambda *a, **kw: (_ for _ in ()).throw(store_errors.StoreUnavailable("pg down")))
     monkeypatch.setattr(policy, "get_toggles", lambda *a, **kw: (_ for _ in ()).throw(store_errors.StoreUnavailable("pg down")))
+    monkeypatch.setitem(setup_page._proxy_cache, "until", 0.0)
     r_ov = client.get("/setup/api/enterprise/overview", headers={"X-Setup-Code": CODE})
-    assert r_ov.status_code == 200, r_ov.text
-    ov = r_ov.json()
-    assert ov["db_unavailable"] is True
-    assert ov["database"]["break_glass"] is True
+    assert r_ov.status_code == 503, r_ov.text
+    assert r_ov.json()["code"] == "ent_db_unavailable"
+    assert "pg down" not in r_ov.text
 
 
 # ---------------------------------------------------------------- RH-004
@@ -431,7 +431,7 @@ def test_rh008_service_account_create_code_only_refused_during_break_glass(enter
     break_glass.set_login_off(reason="locked out", actor="pytest")
 
     r = _call("enterprise_service_account_op", code=CODE, action="create", name="ci-bot", role="viewer")
-    assert r.get("ok") is False and r["status"] in (400, 401), r
+    assert r.get("ok") is False and r["status"] == 401, r
     assert service_accounts.list_service_accounts() == []
 
 
@@ -457,7 +457,7 @@ def test_rh009_setup_css_503_on_store_unavailable_and_proxy_cache_invalidated_on
     assert client.get("/setup").status_code == 503
 
     break_glass.set_login_off(reason="pg down", actor="pytest")
-    assert client.get("/setup").status_code == 200
+    assert client.get("/setup").status_code == 503  # no HTTP outage exception.
 
     break_glass.clear(actor="pytest")
     assert client.get("/setup").status_code == 503
@@ -571,7 +571,7 @@ def test_ri001_federated_and_client_admin_overview_and_sealed_code_not_burned(en
 def test_ri002_state_and_users_wrong_code_propagate_403_and_429(enterprise_env, mode):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     if mode == "break_glass":
-        _multiuser()
+        _multiuser(multiuser_login=False)  # exercise code lockout with a lingering file.
         break_glass.set_login_off(reason="locked out", actor="pytest")
     else:
         pol = policy.load_policy()
@@ -1099,9 +1099,9 @@ def test_ri007_real_pg_stop_break_glass_routes_and_sanitized_503(enterprise_env,
     try:
         for ep in ("overview", "sso", "certs", "siem", "network"):
             r = client.get(f"/setup/api/enterprise/{ep}", headers={"X-Setup-Code": CODE})
-            assert r.status_code == 200, (ep, r.text)
-            if ep == "certs":
-                assert r.json().get("cert") is not None, r.json()
+            assert r.status_code == 503, (ep, r.text)
+            assert r.json().get("message") == setup_page._db_unavailable_banner(), (ep, r.json())
+            assert ".s.PGSQL" not in r.text
 
         r_sess = client.get("/setup/api/enterprise/sessions", headers={"X-Setup-Code": CODE})
         assert r_sess.status_code == 503, r_sess.text
@@ -1125,7 +1125,7 @@ def test_ri007_real_pg_stop_break_glass_routes_and_sanitized_503(enterprise_env,
 
         for static_path in ("/setup/shared/tokens.css", "/setup/shared/strings.js"):
             r = client.get(static_path)
-            assert r.status_code == 200, (static_path, r.status_code)
+            assert r.status_code == 503, (static_path, r.status_code)
     finally:
         pg_cluster.start()
         store_pkg.reset_for_tests()

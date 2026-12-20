@@ -11,8 +11,10 @@ from __future__ import annotations
 
 from fnmatch import fnmatch
 
-BROWSER_LANE = (
+BROWSER_LANE = (      # file name patterns of the tests that run on the browser workers
     "test_hub_*.py",
+    "test_datastore_residual_readers.py",
+    "test_rows_preview_errors.py",
     "test_w00_setup_state.py",
     "test_alerts_ui.py",
     "test_menu_ui.py",

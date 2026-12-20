@@ -195,6 +195,8 @@ def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
     no_secrets = {
         "filament-kit-backup.service": "PostgreSQL dump via sw_backup: no master key needed",
         "filament-kit-build.service": "profiles build as the kit user: no enterprise secret",
+        "spoolwarden-datastore-check.service": "the database mode check (root): reads the record and probes "
+                                                "read-only; no master key needed",
         "filament-kit-db-maint.service": "PostgreSQL maintenance timer (root): no master key needed",
         "filament-kit-egress.service": "egress rewrite (root, no User=): the CA bundle its OIDC discovery reads is "
                                        "decrypted by root itself with systemd-creds, as the root command line",
@@ -544,7 +546,7 @@ PATHLIB_NAMES = {"Path": "names and types; its file methods are refused below by
 # relative imports (module-level and in functions): the project's modules backup.py may name
 PROJECT_IMPORTS = {"API_VERSION", "__version__", "backup_crypt", "config", "demo", "event_sink", "events", "modules",
                    "nofollow", "output", "release", "safe_fs", "backup_io", "apply", "siem", "conninfo", "sessions",
-                   "get_providers"}
+                   "get_providers", "datastore_mode"}
 _VERIFY_MOD_NAME = "verifier" if (Path(backup.__file__).parent / "verifier.py").is_file() else "verify"
 BACKUP_MODULES = {"archive", "policy", "restore_flow", "retention", _VERIFY_MOD_NAME}
 WRAPPERS = {"bio", "safe_fs", "nofollow"}
@@ -575,7 +577,7 @@ ATTRIBUTES = {
             "StatResult", "SubElement", "TarError", "TarInfo", "ZIP_DEFLATED", "ZipInfo", "ask_hidden", "chmod_folder",
             # a zip restore keeps this Hub's audit spools (read and written back by descriptor) and says when it
             # could not keep an active break-glass
-            "read_dir_files", "carry_dir_files", "break_glass_dropped",
+            "read_dir_files", "carry_dir_files", "break_glass_dropped", "audit_restore_guard", "_RestoreSlot",
             # Fixed Hub locks, archive member mapping, restored epoch rotation, and isolated dump sidecar check.
             "inventory_snapshot", "telemetry_snapshot", "inventory_epoch_member", "rotate_restored_inventory",
             "enterprise_archive_status", "disarm_restored_webhooks", "disarm_webhook_copy",
@@ -594,6 +596,8 @@ ATTRIBUTES = {
             "xattrs_fd", "zip_writer"},
     "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "load", "paths"},
     "conninfo": {"database_xml_path"},
+    # the store guard reads the mode record and checks for a seal; it opens no store and writes nothing
+    "datastore_mode": {"guard_store", "DatastoreRefused", "REASONS"},
     "demo": {"NOT_IN_DEMO", "is_on"},
     "event_sink": {"current_actor", "emit_stored"},
     "events": {"EventError", "carry", "last_id"},

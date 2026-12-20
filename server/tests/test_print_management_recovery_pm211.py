@@ -478,6 +478,30 @@ def test_at012_backup_during_unresolved_send_and_missing_blob_restores_isolated_
     with store.get("service").write.user(fresh_digest, expected_user_id=uid) as (tx, _):
         enq_stage = production_dispatch.enqueue(tx, attempt2_id, "stage", 1, uuid4(), post_epoch)
         assert enq_stage["outcome"] == "ok", enq_stage
+    # Exercise the real reservation release and its outstanding-mass trigger.
+    owner.execute(
+        "INSERT INTO production.spool_guard(authority_id, spool_id, registration_marker) "
+        "VALUES ('at012', '7', 'birth')"
+    )
+    owner.execute(
+        "INSERT INTO production.material_reservation("
+        "attempt_id, owner_id, project_key, channel, authority_id, spool_id, registration_marker, "
+        "authority_generation, mapping_revision, source_revision, remaining_lower_g, reserved_g, expires_at, state) "
+        "VALUES (%s, %s, '', 0, 'at012', '7', 'birth', 1, 1, 'source-v1', 100, 15, now() + interval '1 hour', 'held')",
+        (attempt2_id, uid),
+    )
+
+    def commitments():
+        return owner.execute(
+            "SELECT a.state, a.no_start_proven, c.state, r.state, g.outstanding_g "
+            "FROM production.attempt a JOIN production.execution_claim c USING (attempt_id) "
+            "JOIN production.material_reservation r USING (attempt_id) "
+            "JOIN production.spool_guard g ON (g.authority_id,g.spool_id,g.registration_marker) "
+            "= (r.authority_id,r.spool_id,r.registration_marker) WHERE a.attempt_id=%s",
+            (attempt2_id,),
+        ).fetchall()
+
+    assert commitments() == [("not_started", False, "active", "held", 15)]
     stage_port = SimpleNamespace(
         inspect_preflight=lambda *a, **kw: {"configuration_digest": _CONFIG_DIGEST, "print_stats": {"state": "standby"}},
         stage=lambda *a, **kw: sent.append("unexpected_stage"),
@@ -492,6 +516,7 @@ def test_at012_backup_during_unresolved_send_and_missing_blob_restores_isolated_
         "SELECT state FROM production.command_intent WHERE command_id=%s",
         (enq_stage["command_id"],),
     ).fetchone()[0] == "rejected"
+    assert commitments() == [("cancelled", True, "released", "released", 0)]
     assert sent == []
     owner.execute(
         "UPDATE production.artifact_blob_hold SET resolved_at=NULL, resolved_by=NULL, evidence=NULL WHERE digest=%s",
@@ -499,8 +524,6 @@ def test_at012_backup_during_unresolved_send_and_missing_blob_restores_isolated_
     )
 
     # pause and cancel still succeed when the artifact blob is held.
-    owner.execute("UPDATE production.execution_claim SET state='released' WHERE attempt_id=%s", (attempt2_id,))
-    owner.execute("UPDATE production.material_reservation SET state='released' WHERE attempt_id=%s", (attempt2_id,))
     owner.execute(
         "UPDATE production.artifact_blob_hold SET resolved_at=now(), resolved_by='test', evidence='temp' WHERE digest=%s",
         (digest,),

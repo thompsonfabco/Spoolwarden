@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden import backup, config, inventory_migration as mig
+from spoolwarden import backup, config, hostlayout, inventory_migration as mig
 from spoolwarden.helper import ops_backup, ops_system
 from test_backup import kit  # noqa: F401  (a Hub's folders with a native inventory)
 from test_inventory_migration import _spoolman_db, jobs, native  # noqa: F401  (a native Hub with the job start recorded)
@@ -36,13 +36,15 @@ def sandbox():
         store = folders["store"]
         open_folders = []
         for path in sorted(_read_write_paths()):
-            if path.startswith("/etc"):
+            if path == hostlayout.ETC_DIR:
                 open_folders.append(folders["etc"])
-            elif path.startswith("/var/backups"):
+            elif path == "/etc/spoolwarden-authority":
+                open_folders.append(folders["etc"].with_name("spoolwarden-authority"))
+            elif path == hostlayout.BACKUPS_DIR:
                 open_folders.append(folders["backups"])
             else:       # a path under /var/lib would let the root helper write a folder the Hub user owns: do not add one
                 pytest.fail(f"the helper unit lists a new writable path: {path}")
-        assert len(open_folders) == 2, "the helper may write exactly its settings folder and the root-only backups folder"
+        assert len(open_folders) == 3, "the helper may write only settings, authority and root-only backups"
         for fake in open_folders:
             fake.mkdir(parents=True, exist_ok=True)
         for fake in [*folders.values(), store.parent]:

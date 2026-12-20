@@ -30,20 +30,49 @@ return { after };
 """  # page script: the database banner, the database back, Try now; the requests the page sends besides the probe
 
 ARM_STACK = """
+window.__edges = [];
+window.__pending = new Set();
+window.__edge = (what, id, status) => {
+  if (window.__edges.length < 60) window.__edges.push([Math.round(performance.now()), what, id, status,
+    window.__pending.size, document.querySelectorAll(".offline-banner").length, document.querySelectorAll(".ent-db-banner").length]);
+};
+const originalFetch = window.fetch;
+window.fetch = function (...args) {
+  const p = originalFetch.apply(this, args);
+  const id = window.__calls.length;
+  const call = window.__calls[id - 1];
+  if (call.key.startsWith("GET /intake/api/")) {
+    window.__pending.add(id);
+    window.__edge(call.key.split("/")[3], id, call.answer);
+    const settle = status => { window.__pending.delete(id); window.__edge("settled", id, status); };
+    p.then(r => settle(r.status), () => settle("rejected"));
+  }
+  return p;
+};
+new MutationObserver(records => {
+  for (const r of records) for (const key of ["addedNodes", "removedNodes"]) {
+    for (const node of r[key]) if (node.nodeType === 1 && node.matches(".offline-banner,.ent-db-banner"))
+      window.__edge(key, 0, node.matches(".offline-banner") ? "offline" : "db");
+  }
+}).observe(document, { childList: true, subtree: true });
 window.__mode = "up";
 window.__fake["GET /intake/api/vendors"] = () => (window.__mode === "down" ? { reject: true } : null);
 window.__fake["GET /intake/api/storage"] = () => (window.__mode === "db" ? { status: 503, json: { error: "ent_db_unavailable", message: "The database is down." } } : null);
 """  # transport controls: the Hub is out of reach, then it answers a request with its database error
 
 DRIVE_STACK = """
-await until(() => $(".add__bar"), "the Add spools screen");
+try {
+await until(() => $(".add__bar") && !window.__pending.size, "the Add spools screen and settled startup requests");
+window.__edge("arm", 0, "down");
 window.__mode = "down";
 api("vendors").catch(() => {});
 await until(() => $(".offline-banner"), "the offline banner");
+window.__edge("confirmed", 0, "offline");
 window.__mode = "db";
 await api("storage").catch(() => {});
 await sleep(800);
-return { offline: $$(".offline-banner").length, db: $$(".ent-db-banner").length };
+return { edges: window.__edges, offline: $$(".offline-banner").length, db: $$(".ent-db-banner").length };
+} catch (e) { throw new Error(e.message + " | edges=" + JSON.stringify(window.__edges)); }
 """  # page script: the offline banner, then a database error answer; the banners the page shows
 
 @pytest.mark.parametrize("served_web", ["waiting"], indirect=True)
@@ -55,5 +84,7 @@ def test_the_screen_reads_its_data_again_when_the_database_is_back(served_web, t
 @pytest.mark.parametrize("served_web", ["waiting"], indirect=True)
 def test_a_database_error_does_not_stack_on_the_offline_banner(served_web, tmp_path):
     out = drive_web(served_web.url, tmp_path, DRIVE_STACK, ARM_STACK)
+    edges = out.pop("edges")
+    print("BANNER TRACE", edges)
     assert out == {"offline": 0, "db": 1}, out
 

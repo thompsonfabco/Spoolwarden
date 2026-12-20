@@ -402,6 +402,45 @@ def test_lane_data_and_rename(both, kl, manager):
     assert (registry.load()[kl.serial].host, registry.load()[kl.serial].port) == ("h2d.local", 7130)
 
 
+def test_setup_rename_reports_the_locked_outcome(both, kl, manager, caplog):
+    caplog.set_level(logging.INFO, logger="spoolwarden")
+    c = client(both)
+    path = f"printers/{kl.serial}/rename"
+    assert post(c, path, {"name": "Bench"}, code=None).status_code == 403
+    assert registry.load()[kl.serial].name == "Workshop"
+    for _ in range(2):
+        response = post(c, path, {"name": "Bench"})
+        assert response.status_code == 200 and response.json() == {"ok": True}
+    assert manager.synced == 2
+    assert caplog.text.count(f"printer {kl.serial} renamed from") == 1
+    assert caplog.text.count(f"printer {kl.serial} name unchanged from") == 1
+
+
+def test_setup_collision_repeat_is_unchanged(both, kl, caplog):
+    caplog.set_level(logging.INFO, logger="spoolwarden")
+    _bambu()
+    c = client(both)
+    for _ in range(2):
+        assert post(c, f"printers/{kl.serial}/rename", {"name": "H2D"}).status_code == 200
+    assert registry.load()[kl.serial].name == "H2D 2"
+    assert caplog.text.count(f"printer {kl.serial} renamed from") == 1
+    assert caplog.text.count(f"printer {kl.serial} name unchanged from") == 1
+
+
+def test_setup_rename_refusal_never_reports_success(both, kl, manager, caplog, monkeypatch):
+    caplog.set_level(logging.INFO, logger="spoolwarden")
+
+    def blocked(*args, **kwargs):
+        raise registry.RenameBlocked("Unfinished rename")
+
+    monkeypatch.setattr(registry, "rename_with_result", blocked)
+    response = post(client(both), f"printers/{kl.serial}/rename", {"name": "Bench"})
+    assert response.status_code == 409 and response.json()["field"] == "name"
+    assert manager.synced == 0 and registry.load()[kl.serial].name == "Workshop"
+    assert f"printer {kl.serial} renamed" not in caplog.text
+    assert f"printer {kl.serial} name unchanged" not in caplog.text
+
+
 def test_controls_are_for_their_own_family(both, kl):
     _bambu()
     c = client(both)

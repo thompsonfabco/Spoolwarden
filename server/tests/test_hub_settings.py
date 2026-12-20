@@ -113,6 +113,80 @@ return out;
     assert page["cancelled"] == "dirty"
 
 
+def test_storage_second_save_survives_the_first_saves_quiet_readback(hub, tmp_path):
+    """Release the real readback after the replacement has handled another submission."""
+    page = _drive(hub, tmp_path, PRELUDE + """
+await loaded();
+await unlock();
+const original = $("#set-storage"), events = [], posts = [];
+const receipt = () => $("#set-storage > .group__foot .result");
+const message = () => text($(".result__text", receipt()));
+let release, waiting = false;
+const gate = new Promise(resolve => { release = resolve; });
+const send = window.fetch.bind(window);
+window.fetch = async (url, opts) => {
+  if (url !== "/setup/api/settings/storage") return send(url, opts);
+  const method = opts.method, refresh = method === "GET" && $("#set-storage") !== original;
+  events.push(method);
+  const response = await send(url, opts);
+  events.push(method + " " + response.status);
+  if (method === "POST") posts.push(response.status);
+  if (refresh) { waiting = true; await gate; }
+  return response;
+};
+for (const name of ["click", "submit"]) {
+  document.addEventListener(name, e => {
+    if (e.target.matches(name === "click" ? "#set-storage [type=submit]" : "#set-storage"))
+      events.push(name + ($("#set-storage") === original ? " original" : " replacement"));
+  }, true);
+}
+await until(() => $('[aria-label^="Move Rack 1 "]:not([aria-disabled="true"])'), "movable rack");
+$('[aria-label^="Move Rack 1 "]:not([aria-disabled="true"])').click();
+await until(() => original.dataset.state === "dirty", "dirty Storage");
+$("#set-storage [type=submit]").click();
+await until(() => waiting && message(), "saved replacement and pending readback");
+const replacement = $("#set-storage"), saved = message(), clean = replacement.dataset.state || null;
+const second = $("#set-storage [type=submit]");
+const busy = second.getAttribute("aria-busy") === "true";
+second.click();
+const immediate = receipt().dataset.state;
+release();
+await until(() => $("#set-storage") !== replacement && message(), "readback replacement receipt");
+return {events, posts, saved, clean, busy, immediate, final: message(), state: receipt().dataset.state};
+""")
+    print("Storage readback", page, flush=True)
+    assert page["saved"] == T("settings_storage_saved") and page["clean"] is None
+    assert not page["busy"] and page["posts"] == [200]
+    assert [e for e in page["events"] if e.startswith(("click", "submit"))] == [
+        "click original", "submit original", "click replacement", "submit replacement"]
+    assert page["immediate"] == "neutral"
+    assert page["final"] == T("common_nothing_changed")
+    assert page["state"] == "neutral"
+
+
+def test_general_saves_both_changed_keys_in_one_request(hub, monkeypatch, tmp_path):
+    seen = []
+    real = setup_helper.OPS["general_group"]
+    monkeypatch.setitem(setup_helper.OPS, "general_group", lambda req: (seen.append(dict(req["values"])), real(req))[1])
+    monkeypatch.setitem(setup_helper.OPS, "general", lambda req: seen.append(req["key"]))
+    page = _drive(hub, tmp_path, PRELUDE + """
+await loaded();
+await unlock();
+const original = $("#set-general");
+const level = original.elements.log_level.value === "warning" ? "info" : "warning";
+type(original, "server_name", "Garage hub");
+type(original, "log_level", level);
+original.requestSubmit();
+await until(() => $("#set-general") !== original && text($("#set-general .group__foot .result__text")), "grouped save");
+const refreshed = $("#set-general");
+return {level, name: refreshed.elements.server_name.value, saved: refreshed.elements.log_level.value,
+        dirty: refreshed.dataset.state === "dirty", receipt: $(".group__foot .result", refreshed).dataset.state};
+""")
+    assert seen == [{"server_name": "Garage hub", "log_level": page["level"]}]
+    assert page["name"] == "Garage hub" and page["saved"] == page["level"]
+    assert not page["dirty"] and page["receipt"] == "ok"
+
+
 def test_a_refused_key_shows_its_reason_at_its_own_field_and_changes_nothing(hub, monkeypatch, tmp_path):
     seen: list = []
     real = setup_helper.OPS["general_group"]

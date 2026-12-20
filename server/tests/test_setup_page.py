@@ -696,7 +696,7 @@ def test_helper_unit_files_keep_it_closed():
     assert "SocketMode=0660" in sock and "SocketGroup=filament-kit" in sock and "Accept=yes" in sock
     svc = (systemd / "filament-kit-setup@.service").read_text(encoding="utf-8")
     assert "StandardInput=socket" in svc and "ProtectSystem=strict" in svc
-    assert ("ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit\n" in svc
+    assert ("ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit -/etc/spoolwarden-authority\n" in svc
             and "-m spoolwarden.helper\n" in svc)
     run = (systemd / "filament-kit-setup-job@.service").read_text(encoding="utf-8")
     assert "helper job-run %i" in run
@@ -809,7 +809,7 @@ def test_helper_client_over_a_real_socket_like_systemd_accept(env, tmp_path):
     boot = f"import sys; sys.path.insert(0, {package_root!r}); "
     as_shipped = [sys.executable, "-I", "-c", boot +
                   "import runpy; runpy.run_module('spoolwarden.helper', run_name='__main__', alter_sys=True)"]
-    this_uid = [sys.executable, "-I", "-c", boot + "import os; from spoolwarden import helper as h; "
+    this_uid = [sys.executable, "-I", "-c", boot + f"sys.path.insert(0, {str(Path(__file__).resolve().parent / 'datastore_harness')!r}); import spoolwarden_record_hook; spoolwarden_record_hook.install(); import os; from spoolwarden import helper as h; "
                 "from spoolwarden.helper import protocol as p; "
                 "p._allowed_uids = lambda: {0, os.getuid()}; sys.exit(h.main([]))"]
 
@@ -963,7 +963,7 @@ def test_r3_helper_unit_is_hardened():
                  "ProtectKernelLogs=yes", "ProtectControlGroups=yes", "PrivateDevices=yes", "RestrictNamespaces=yes",
                  "RestrictSUIDSGID=yes", "LockPersonality=yes", "MemoryDenyWriteExecute=yes", "UMask=0077",
                  "IPAddressDeny=any", "NoNewPrivileges=yes", "ProtectSystem=strict",
-                 "ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit"):
+                 "ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit -/etc/spoolwarden-authority"):
         assert line + "\n" in svc, line
 
 

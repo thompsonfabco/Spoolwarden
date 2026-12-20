@@ -361,7 +361,7 @@ def _unit_settings() -> dict[str, str]:
 
 def test_the_helper_unit_may_write_where_a_restore_pins_the_upload():
     paths = _unit_settings()["ReadWritePaths"].split()
-    assert paths == ["/etc/filament-kit", "-/var/backups/filament-kit"]      # never a folder the server owns
+    assert paths == ["/etc/filament-kit", "-/var/backups/filament-kit", "-/etc/spoolwarden-authority"]
     install = (Path(__file__).resolve().parents[2] / "install" / "install.sh").read_text(encoding="utf-8")
     assert "install -d -m 700 -o root -g root /var/backups/filament-kit" in install     # so the "-" path exists
 
@@ -391,7 +391,10 @@ def test_pin_upload_works_in_the_helper_units_own_sandbox(tmp_path, monkeypatch)
         z = backup.create()
         shutil.copyfile(z, S / "restore-upload" / "backup.zip")
         unit = _unit_settings()
-        mapped = {"/etc/filament-kit": str(E), "-/var/backups/filament-kit": f"-{K}"}
+        authority = tmp_path / "authority"
+        authority.mkdir(mode=0o700)
+        mapped = {"/etc/filament-kit": str(E), "-/var/backups/filament-kit": f"-{K}",
+                  "-/etc/spoolwarden-authority": f"-{authority}"}
         props = []
         for key in SANDBOX_KEYS:
             if key in unit:

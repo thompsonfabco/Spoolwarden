@@ -58,7 +58,7 @@ REMOVED = {"spoolman.service"}
 SHIPPED = [n for n in V068 if n not in REMOVED]  # the v0.6.8 units this release still ships, so the upgrade replaces them
 
 # Units added after v0.6.8 (they have no old name to replace).
-ADDED = {"filament-kit-inventory.service", "filament-kit-moonraker-inventory.service", "filament-kit-egress.service", "filament-kit-egress.timer",
+ADDED = {"spoolwarden-datastore-check.service", "filament-kit-inventory.service", "filament-kit-moonraker-inventory.service", "filament-kit-egress.service", "filament-kit-egress.timer",
          "filament-kit-db-maint.service", "filament-kit-db-maint.timer",
          "filament-kit-ldap-sync.service", "filament-kit-ldap-sync.timer",
          "filament-kit-station-ota.path", "filament-kit-station-ota.service"}
@@ -135,7 +135,11 @@ def test_the_line_is_printed_once_at_the_end_and_decided_before_the_new_command_
     text = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
     assert text.count("renamed_note\n") + text.count("renamed_note;") == 2  # restore early-exit + normal end path
     assert text.index("if from_old_name /usr/local/bin") < text.index('install -m 755 "$RES/spoolwarden-cli.sh"')
-    assert text.index('if [ "$OLD_NAME" -eq 1 ]; then renamed_note; fi') < text.index("exec /usr/local/bin/spoolwarden modules apply")
+    notice = 'if [ "$OLD_NAME" -eq 1 ]; then renamed_note; fi'
+    restore, normal = text.split("# ---------- 4. install mode", 1)
+    restore = restore.split("# ---------- restore:", 1)[1]
+    assert restore.index(notice) < restore.index("request_phase restore")
+    assert normal.index(notice) < normal.index("request_phase guided") < normal.index("request_phase modules")
 
 
 def test_the_installer_and_backup_messages_use_the_ruled_names():

@@ -328,7 +328,73 @@ def test_install_sh_reads_and_owns_both_forms():
     t = _text("install/install.sh")
     assert 'config.xml" ] || [ -f "$SAVED_DIR/config.json"' in t            # the first-install test
     assert "for cf in config.xml config.json; do" in t and 'chmod 640 "$SAVED_DIR/$cf"' in t
-    assert "config.load_raw()" in t and "ElementTree" not in t        # the Hub's Python reads the XML
+    _check_installer_readers(t)
+
+
+def _check_installer_readers(t):
+    """Only the pre-install datastore-mode check may parse XML outside the Hub."""
+    import ast
+
+    before, owner = t.split("<<'PY_OWNER' || :\n")
+    owner, after = owner.split("\nPY_OWNER\n")
+    assert "allow = (config.load_raw().get('station') or {}).get('allow') or []" in before
+    assert "cfg = config.load_raw()" in after
+    assert "ElementTree" not in before + after
+    assert t.count("ElementTree") == t.count("xml.etree") == 1
+    assert "config.xml" not in owner and "config.json" not in owner
+
+    # Follow the actual owner argument into the sole mode reader, not the settings directory.
+    assert t.count("AUTHORITY_DIR=") == 1 and "\nAUTHORITY_DIR=/etc/spoolwarden-authority\n" in before
+    assert 'exec /usr/bin/python3 -I -S -c "$owner" "$0" "$snapshot" "$AUTHORITY_DIR" "$ETC" "$@"' in after
+    assert "script, snapshot, authority, etc, *arguments = sys.argv[1:]" in owner
+    tree = ast.parse(owner)
+    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
+    reader, = [f for f in functions if f.name == "current_record"]
+    guard, = [f for f in functions if f.name == "refuse_migration"]
+
+    def stores(scope, name):
+        return sum(isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store)
+                   for n in ast.walk(scope))
+
+    assert stores(tree, "authority") == 1 and stores(reader, "path") == 0
+    assert stores(reader, "record_fd") == stores(reader, "data") == stores(reader, "chunk") == 1
+    assert stores(guard, "data") == 1
+    assert [ast.unparse(n) for n in ast.walk(reader) if isinstance(n, ast.Assign)
+            and any(isinstance(x, ast.Name) and x.id in {"record_fd", "data", "chunk"} for x in n.targets)] == [
+        "record_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)",
+        "data = bytearray()", "chunk = os.read(record_fd, limit + 1 - len(data))",
+    ]
+    assert [ast.unparse(n) for n in ast.walk(reader) if isinstance(n, ast.Attribute)
+            and isinstance(n.value, ast.Name) and n.value.id == "data"] == ["data.extend"]
+    assert "data.extend(chunk)" in ast.unparse(reader)
+    assert sorted(ast.unparse(n) for n in ast.walk(reader) if isinstance(n, ast.Return)) == [
+        "return None", "return bytes(data)",
+    ]
+    assert ast.unparse(guard.body[0]) == "import xml.etree.ElementTree as ET"
+    assert [ast.unparse(n) for n in ast.walk(guard) if isinstance(n, ast.Assign)
+            and any(isinstance(x, ast.Name) and x.id in {"data", "root"} for x in n.targets)] == [
+        "data = current_record(authority + '/datastore-mode.xml')", "root = ET.fromstring(data)",
+    ]
+    assert sorted(ast.unparse(n) for n in ast.walk(guard) if isinstance(n, ast.Attribute)
+                  and isinstance(n.value, ast.Name) and n.value.id == "ET") == ["ET.ParseError", "ET.fromstring"]
+    assert sum(isinstance(n, ast.Name) and n.id == "ET" for n in ast.walk(tree)) == 2
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("cfg = config.load_raw()", "cfg = ET.parse('config.xml')"),
+    ("allow = (config.load_raw()", "allow = (config.load()"),
+    ("cfg = config.load_raw()", "import xml.etree.ElementTree as Other\ncfg = config.load_raw()"),
+    ('authority + "/datastore-mode.xml"', 'etc + "/config.xml"'),
+    ('authority + "/datastore-mode.xml"', 'etc + "/datastore-mode.xml"'),
+    ("os.open(path,", "os.open(etc + '/other.xml',"),
+    ("root = ET.fromstring(data)", "root = ET.parse(data)"),
+    ("root = ET.fromstring(data)", "root = ET.fromstring(data)\n        ET.fromstring(data)"),
+])
+def test_installer_reader_guard_rejects_scope_drift(old, new):
+    script = _text("install/install.sh")
+    assert script.count(old) == 1
+    with pytest.raises(AssertionError):
+        _check_installer_readers(script.replace(old, new))
 
 
 def test_the_cli_script_reads_the_xml_state_then_the_json_one():

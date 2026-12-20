@@ -151,3 +151,120 @@ def test_signed_in_station_operator_cannot_elevate_with_code(overview):
     token, _ = enterprise_seal.mint_test_session(operator, mfa_satisfied=True, seal=True)
     hub.cookies.set(sessions.SESSION_COOKIE, token)
     _warning(hub.post(PATH, json={"code": CODE}), COUNT)
+
+
+@pytest.mark.parametrize("store", ["C17", "C18"])
+@pytest.mark.parametrize("surface", ["locked", "whole", "summary"])
+@pytest.mark.parametrize("outdated", [True, False])
+def test_warm_device_checks_follow_refusal_and_recovery(overview, monkeypatch, store, surface, outdated):
+    from spoolwarden import datastore_mode as dm
+
+    hub, page = overview
+    devices = device_tab.rows()
+    collecting = []
+    sealed = False
+    guard = dm.guard_store
+
+    def check(code, *args, **kwargs):
+        if sealed and code == store:
+            raise dm.DatastoreRefused("sealed_source", "/private/reader-secret")
+        return guard(code, *args, **kwargs)
+
+    def collect(*args):
+        collecting.append(True)
+        rows = [status.Row(status.OK, "Other check", key="other")]
+        if warning := status.device_warning():
+            rows.append(warning)
+        return rows
+
+    def read():
+        return hub.post(PATH, json={"code": CODE}) if surface == "whole" else hub.get(PATH)
+
+    monkeypatch.setattr(dm, "guard_store", check)
+    monkeypatch.setattr(status, "collect", collect)
+    monkeypatch.setattr(device_tab, "rows", lambda: devices if outdated else [])
+    page.overview_cache.ttl = 60
+    before = read()
+    assert before.status_code == 200
+    assert len(before.json()["rows"]) == 1 + int(outdated)
+    assert ("Orchard" in before.text) == (outdated and surface == "whole")
+    _private(str(page.overview_cache.value))
+
+    sealed = True
+    if surface == "summary":
+        monkeypatch.setattr(page, "_state_body", lambda **kw: {
+            "devices": [], "readers": {"list": []}, "printers": {"list": []}, "mode": "custom",
+        })
+        assert page._state()["summaries"]["overview"] == "1 need a look"
+    else:
+        response = read()
+        assert response.status_code == 200
+        _private(response.text)
+        assert response.json()["rows"] == page.overview_cache.value
+    assert len(collecting) == 1
+    other, failed = page.overview_cache.value
+    assert other["key"] == "other"
+    _assert_device_refusal(failed)
+    sealed = False
+    outdated = True
+    recovered = hub.post(PATH, json={"code": CODE})
+    assert recovered.status_code == 200 and NAMED in recovered.text
+    assert recovered.json()["rows"][1]["device_names"] == ["Orchard phone", "Desk reader"]
+    assert len(collecting) == 2
+    _private(str(page.overview_cache.value))
+    assert page.overview_cache.value[1]["text"] == COUNT
+    assert page.overview_cache.value[1]["device_count"] == 2
+    assert "device_names" not in page.overview_cache.value[1]
+    _private(hub.get(PATH).text)
+
+
+def _assert_device_refusal(row):
+    from spoolwarden import datastore_mode as dm
+
+    assert set(row) == {"key", "state", "text", "fix", "action", "group"}
+    assert row["key"] == "devices.out-of-date" and row["group"] == "Devices"
+    assert row["state"] == status.FAIL and "sealed_source" in row["text"]
+    assert row["fix"] == dm.ACTIONS["sealed_source"]
+    assert "reader-secret" not in str(row)
+    _private(str(row))
+
+
+@pytest.mark.parametrize("store", ["C17", "C18"])
+@pytest.mark.parametrize("during", ["count", "names"])
+def test_refusal_during_collection_is_never_enriched(overview, monkeypatch, store, during):
+    from spoolwarden import datastore_mode as dm
+
+    hub, page = overview
+    warning = status.device_warning
+    guard = dm.guard_store
+    calls = []
+    refused = []
+
+    def check(code, *args, **kwargs):
+        if code == store and not refused and len(calls) == 1 + int(during == "names"):
+            refused.append(code)
+            raise dm.DatastoreRefused("sealed_source", "/private/reader-secret")
+        return guard(code, *args, **kwargs)
+
+    def guarded(**kwargs):
+        calls.append(kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(dm, "guard_store", check)
+            return warning(**kwargs)
+
+    def collect(*args):
+        try:
+            return [status.device_warning()]
+        except dm.DatastoreRefused as exc:
+            return [status._refusal_row(exc, "devices.out-of-date", "Devices")]
+
+    monkeypatch.setattr(status, "collect", collect)
+    monkeypatch.setattr(status, "device_warning", guarded)
+    response = hub.post(PATH, json={"code": CODE})
+    assert response.status_code == 200
+    row, = response.json()["rows"]
+    _assert_device_refusal(row)
+    assert refused == [store] and len(calls) == 1 + int(during == "names")
+    _private(str(page.overview_cache.value))
+    _warning(hub.post(PATH, json={"code": CODE}), NAMED)
+    assert calls[-2:] == [{}, {"paired": True, "readers": True}]

@@ -393,9 +393,10 @@ def test_cli_modules_units(capsys):
               "filament-kit-station-ota.path", "filament-kit-station-ota.service",
               "filament-kit-egress.timer", "filament-kit-egress.service",     # Enterprise's hourly egress refresh
               "filament-kit-db-maint.timer", "filament-kit-db-maint.service",   # Enterprise's database upkeep
-              "filament-kit-ldap-sync.timer", "filament-kit-ldap-sync.service"):  # Enterprise's root LDAP pass
+              "filament-kit-ldap-sync.timer", "filament-kit-ldap-sync.service",  # Enterprise's root LDAP pass
+              "spoolwarden-datastore-check.service"):   # the database mode check, no module's
         assert u in units
-    assert len(units) == len(set(units)) == 26
+    assert len(units) == len(set(units)) == 27
 
 
 def test_cli_modules_apply_dry(tmp_path, monkeypatch, capsys):
@@ -518,9 +519,15 @@ def test_http_probes_return_false_on_http_exception(monkeypatch):
     import http.client
 
     for exc in (http.client.BadStatusLine("bad"), http.client.IncompleteRead(b"part")):
+        attempts = []
+
         def _raise(*args, _exc=exc, **kwargs):
+            attempts.append(_exc)
             raise _exc
 
         monkeypatch.setattr(apply_executor.urllib.request, "urlopen", _raise)
+        monkeypatch.setattr(apply_executor.urllib.request.OpenerDirector, "open", _raise)
         assert apply_executor._http_ok("http://127.0.0.1:8710/api/health") is False
+        assert attempts == [exc]
         assert apply_executor._https_local_ok("https://127.0.0.1:8710/api/health") is False
+        assert attempts == [exc, exc]

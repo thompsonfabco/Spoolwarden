@@ -8,9 +8,9 @@
 // Prints one JSON object: { flow, width, hash, title, h1, events, errors, ...flow facts }. Exit 0 when the run itself worked
 // (the facts are for the test to judge), 2 when it did not (no browser, a call timed out), 3 when the browser cannot run here.
 import { spawn } from "node:child_process";
-import { endOwnBrowser } from "./aut5_browser_end.mjs";
+import { START_MS, announcedPort, endOwnBrowser, endRun } from "./aut5_browser_end.mjs";
 import { connectToPage } from "./aut5_run.mjs";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -51,12 +51,8 @@ async function main() {
   process.once("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
   try {
-    let port;
-    for (let i = 0; i < 300 && !port && browserExit === null; i++) {
-      await sleep(100);
-      try { port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ }
-    }
-    if (!port) { console.error(`AUT-5: the browser could not start (${exe})\n${browserErr.trim()}`); return 3; }
+    const port = await announcedPort(proc, START_MS);
+    if (!port) { console.error(`AUT-5: the browser could not start (${exe}; ${browserExit === null ? `no DevTools port after ${START_MS} ms` : "it exited: " + browserExit})\n${browserErr.trim()}`); return 3; }
     const { ws } = await connectToPage(port);      // asks for the page again until it is there, and opens the socket twice
     let id = 0, origin = "";
     const waiting = new Map(), errors = [];
@@ -214,4 +210,4 @@ async function main() {
   }
 }
 
-main().then((code) => { process.exitCode = code; }, (e) => { console.error("AUT-5:", e.message); process.exitCode = 2; });
+main().then(endRun, (e) => { console.error("AUT-5:", e.message); endRun(2); });

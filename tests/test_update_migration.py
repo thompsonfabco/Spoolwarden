@@ -871,11 +871,17 @@ def harness(box):
         f = box.mroot / "0.8.0" / "install.sh"
         f.parent.mkdir(parents=True, exist_ok=True)
         funcs = "\n".join([_function("tell", "add_trust"), _function("pf_check", "migrate_phase"),
-                           _function("migrate_phase", "# `--migrate`, the terminal side"),
+                           _function("migrate_phase", "# `--migrate-steps` after"),
+                           _function("migrate_finish", "# Service accounts need"),
+                           _function("preparation_done", "# Only these parsed values"),
                            _function("migrate_kill_tree", "# `--migrate-run`, the unit"),
                            _function("migrate_run", "# `--migrate-steps` before"),
-                           _function("migrate_before_install", "# `--migrate-steps` after"),
-                           _function("migrate_finish", "MODE=\"\"\n")])
+                           _function("migrate_before_install", "MODE=\"\"\n")])
+        owner = INSTALL_SH.read_text(encoding="utf-8")
+        flags = box.root / "migration_flags.py"      # the owner's own check of the flags the shell side asks for
+        flags.write_text("import sys" + "".join(
+            chr(10) + owner[owner.index(f"def {name}("):owner.index(f"def {after}(")]
+            for name, after in (("require", "prctl"), ("migration_flags", "named"))) + "migration_flags(sys.argv[1:])\n")
         f.write_text(f'''#!/bin/bash
 set -euo pipefail
 say() {{ printf '\\n==> %s\\n' "$*"; }}
@@ -886,6 +892,16 @@ SAVED_ETC="$SPOOLWARDEN_ETC"; STATE_DIR="$SPOOLWARDEN_STATE"; OPT_DIR="$SPOOLWAR
 MIGRATE_ROOT="$SPOOLWARDEN_MIGRATE_ROOT"; MIGRATE_LOG="$SPOOLWARDEN_MIGRATE_LOG"
 HUB_CLI="$BOX_ROOT/bin/hubcli"; VENV="$BOX_ROOT/venv"
 MIGRATE_FLAGS=({os.environ.get("HARNESS_FLAGS", "")})
+INSTALL_ROLE=early
+request_phase() {{             # the installer's owner, which runs the named command of a phase (test_datastore_wiring.py runs the real one)
+    local phase=$1; shift
+    case $phase in
+        switch) "{sys.executable}" -I "{flags}" "$@" && "$HUB_CLI" update-migrate run "$@" || exit 1 ;;
+        apply) "$HUB_CLI" modules apply || exit 1 ;;
+        finished|complete) echo "phase $phase" >> "$BOX_LOG" ;;
+        *) die "unexpected phase $phase" ;;
+    esac
+}}
 {funcs}
 {body}
 ''')
@@ -947,6 +963,7 @@ def test_wrapper_success_ends_on_the_finished_line_and_removes_its_folder(box, h
     write_settings(box.etc, backend="native", modules={"server": True})
     p, log = _wrapper(box, harness, phase=6, rc=0)
     assert p.returncode == 0 and log[-1].startswith("Migration finished") and log[0] == "earlier run"
+    assert "phase complete" in calls(box)                   # the owner is told, so that it lets the lock go
     assert not (box.mroot / "0.8.0").exists()
 
 
@@ -1044,8 +1061,8 @@ def test_phase_4_is_written_just_before_the_first_step_that_replaces_program_fil
     """a failure in `apt-get` (the dpkg lock) or `pip install --upgrade pip` happens with the 0.7.7 program untouched, so
     the failure rule must still see a phase below 4: it starts the stopped units again and says that nothing was changed."""
     text = INSTALL_SH.read_text(encoding="utf-8")
-    before = text[text.index("migrate_before_install() {"):text.index("# `--migrate-steps` after")]
-    assert "migrate_phase 4" not in before
+    before = text[text.index("migrate_before_install() {"):text.index('\nMODE=""\n')]
+    assert "migrate_phase 3" in before and "migrate_phase 4" not in before
     main = text[text.index("[ \"$MIGRATE\" -ne 3 ] || migrate_before_install"):]
     at = main.index('[ "$MIGRATE" -ne 3 ] || migrate_phase 4')
     for earlier in ('apt-get -o DPkg::Lock::Timeout="$DPKG_LOCK_TIMEOUT" update', 'install -y python3-venv curl'):
@@ -1165,7 +1182,7 @@ def test_steps_after_the_install_check_again_then_run_apply_then_clear_the_state
         assert p.returncode == 0, p.stderr
         log = calls(box)
         assert "check" in log[0] and "--after-install" in log[0] and f"--trust-cert {HEX}" in log[0]
-        assert log[1:] == [f"cli update-migrate run --import-anyway --trust-cert {HEX}", "cli modules apply", "cli update-migrate finish"]
+        assert log[1:] == [f"cli update-migrate run --import-anyway --trust-cert {HEX}", "cli modules apply", "cli update-migrate finish", "phase finished"]
         assert (box.mroot / "0.8.0" / ".phase").read_text().strip() == "6"
         box.log.unlink()
         p = subprocess.run([BASH, str(f)], capture_output=True, text=True, timeout=60, env={**box.env, "BOX_RUN_RC": "1"})
@@ -1180,7 +1197,12 @@ def test_steps_after_the_install_check_again_then_run_apply_then_clear_the_state
 def server_env(tmp_path, monkeypatch):
     """The server package against throwaway folders, with NI-5's importer interfaces replaced by fakes."""
     um = pytest.importorskip("spoolwarden.update_migration", reason="the server package needs its dependencies here")
-    from spoolwarden import config, inventory_migration, updates, work_admission
+    from spoolwarden import config, datastore_mode as dm, inventory_migration, updates, work_admission
+    # The root suite does not inherit the server suite's temporary HOME authority.
+    record = tmp_path / dm.RECORD_NAME
+    record.write_bytes(dm.render(dm.Record(mode=dm.HOME, changed_at="2026-01-01T00:00:00Z", release="test")))
+    monkeypatch.setattr(dm, "record_path", lambda: record)
+    dm.forget_cache()
     for n in ("etc", "state", "bk", "opt"):
         (tmp_path / n).mkdir()
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))

@@ -28,4 +28,13 @@ const gone = (p) => new Promise((res) => (p.exitCode !== null || p.signalCode !=
   expect("ends a running browser", ended === true && died, `ended=${ended}`);
   try { p.kill(); } catch { /* gone */ }
 }
+{   // a tree kill that does nothing (taskkill over its limit): the browser itself is ended all the same, once
+  const p = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" });
+  await new Promise((r) => p.once("spawn", r));
+  let calls = 0;
+  const first = endOwnBrowser(p, () => { calls++; }), second = endOwnBrowser(p, () => { calls++; });
+  const died = await Promise.race([gone(p).then(() => true), new Promise((r) => setTimeout(() => r(false), 5000))]);
+  expect("ends the browser when the tree kill fails", first && !second && calls === 1 && died, `first=${first} second=${second} calls=${calls} died=${died}`);
+  try { process.kill(p.pid); } catch { /* gone */ }
+}
 process.exit(failed ? 1 : 0);

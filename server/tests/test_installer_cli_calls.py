@@ -3,8 +3,11 @@
 Both classes are read off the real sources (the scripts and the command specs), so a new call or a new root command
 that nothing registers or routes fails here without a container.
 """
+import ast
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -25,12 +28,38 @@ def _paths() -> set[tuple[str, ...]]:
     return {tuple(s.path) for s in cli._all_specs()}
 
 
+def _owner_calls(text):
+    """Read both named child calls and terminal exec argv from the embedded Python."""
+    source = text.split("<<'PY_OWNER' || :\n", 1)[1].split("\nPY_OWNER\n", 1)[0]
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "named":
+            argv = node.args[1]
+            assert isinstance(argv, ast.List), "unscanned named command"
+            parts = argv.elts
+        elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "argv" for t in node.targets):
+            argv = node.value
+            assert isinstance(argv, ast.List) and isinstance(argv.elts[0], ast.Name) and argv.elts[0].id == "cli"
+            parts = argv.elts[1:]
+        else:
+            continue
+        words = []
+        for part in parts:
+            if not isinstance(part, ast.Constant) or not isinstance(part.value, str) or part.value.startswith("-"):
+                break
+            words.append(part.value)
+        assert words, f"unscanned installer command at owner line {node.lineno}"
+        yield f"install.sh: owner line {node.lineno}", tuple(words)
+
+
 def _calls() -> list[tuple[str, tuple[str, ...]]]:
     out = []
     for script in SCRIPTS:
         if not script.is_file():
             continue
-        for line in script.read_text(encoding="utf-8").splitlines():
+        text = script.read_text(encoding="utf-8")
+        if script.name == "install.sh":
+            out.extend(_owner_calls(text))
+        for line in text.splitlines():
             if line.lstrip().startswith("#"):
                 continue
             for m in CALL.finditer(line):
@@ -52,6 +81,96 @@ def test_every_command_an_installer_script_calls_is_registered(where, words):
     # the longest leading run of words that is a command; the rest are arguments
     found = [words[:n] for n in range(len(words), 0, -1) if words[:n] in known]
     assert found, f"{where}: the CLI has no command {' '.join(words)}"
+
+
+def test_installer_owner_and_shell_calls_stay_visible():
+    text = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
+    commands = sorted(words for _, words in _owner_calls(text))
+    assert set(commands) <= _paths()
+    assert commands == [
+        ("modules", "apply"), ("modules", "apply"), ("restore",), ("update-migrate", "run"),
+    ]
+    shell = {words for where, words in _calls() if where.startswith("install.sh:") and "owner line" not in where}
+    assert {("backup", "create"), ("update-migrate", "recover"), ("update-migrate", "failing"),
+            ("update-migrate", "finish"), ("library", "adopt"), ("datastore", "establish")} <= shell
+    assert 'cli = "/usr/local/bin/spoolwarden"' in text
+    assert 'hub = os.environ.get("SPOOLWARDEN_CLI") or cli' in text
+    assert "subprocess.Popen([hub, *args]" in text
+    assert "os.execv(cli, argv)" in text
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or not BASH, reason="Linux installer owner and Bash")
+@pytest.mark.parametrize("case", ["restore", "protected", "modules", "guided", "migration"])
+def test_installer_request_order_and_exec_identity(tmp_path, case):
+    """Keep real owner dispatch and rename sites with inert preparation, preflight and CLI."""
+    text = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
+    prefix = text[:text.index("prepare_install() {")]
+    prefix = prefix.replace("/etc/spoolwarden-authority", "$PWD").replace("ETC=/etc/filament-kit", "ETC=$PWD")
+    owner = text[text.index("# BEGIN INSTALLER OWNER"):text.index("# Earlier versions bundled")]
+    assert owner.count('cli = "/usr/local/bin/spoolwarden"') == 1
+    owner = owner.replace('cli = "/usr/local/bin/spoolwarden"', 'cli = "./record"')
+    restore = text[text.index("# ---------- restore:"):text.index("# ---------- 4. install mode")]
+    tail = text[text.rindex('if [ "$OLD_NAME" -eq 1 ]; then renamed_note; fi'):]
+    record = tmp_path / "record"
+    record.write_text(r"""#!/bin/bash
+set -eu
+printf 'exec %s\n' "$BASHPID"
+printf 'arg <%s>\n' "$@"
+printf 'guided <%s>\n' "${FK_GUIDED:-}"
+""", encoding="utf-8")
+    record.chmod(0o700)
+    # Trace the existing request function before its real write and blocking acknowledgement.
+    prefix = prefix.replace("request_phase() {", 'request_phase() {\n    printf \'request <%s>\\n\' "$@"')
+    body = prefix + r"""
+pf_check() { [[ $# == 1 && $1 == --after-install ]]; }
+prepare_install() {
+    for field in "${INSTALL_FIELDS[@]}"; do printf -v "$field" '%s' ""; done
+    SELF_DIR=$PWD OLD_NAME=1 GUIDED=0 MIGRATE=0 HUB_CLI=./record
+    MIGRATE_FLAGS=()
+    case "$CASE" in
+        restore) RESTORE="$PWD/old backup.zip" ;;
+        protected) RESTORE="$PWD/old backup.enc" PASSWORD_FILE="$PWD/password file" ;;
+        guided) GUIDED=1 ;;
+        migration) MIGRATE=3; MIGRATE_FLAGS=(--import-anyway --repoint-printers) ;;
+    esac
+}
+""" + owner + restore + tail
+    assert "/usr/local/bin/spoolwarden" not in owner
+    assert "AUTHORITY_DIR=$PWD" in prefix
+    script = tmp_path / "installer with spaces.sh"
+    script.write_text(body, encoding="utf-8")
+    with subprocess.Popen([BASH, script.name], cwd=tmp_path, env={"CASE": case, "PATH": "/usr/bin:/bin"},
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            raise
+    assert proc.returncode == 0 and not stderr, (stdout, stderr)
+    notice = "filament-kit is now called Spoolwarden. The command is spoolwarden; filament-kit still works for now."
+    lines = [line for line in stdout.splitlines() if line and not line.startswith("==> ")]
+    assert lines[:2] == ["request <gate>", notice]
+    if case == "migration":
+        children = [int(line.split()[1]) for line in lines if line.startswith("exec ")]
+        assert len(children) == 3 and proc.pid not in children
+        assert lines[2:] == [
+            "request <switch>", "request <--import-anyway>", "request <--repoint-printers>",
+            f"exec {children[0]}", "arg <update-migrate>", "arg <run>", "arg <--import-anyway>",
+            "arg <--repoint-printers>", "guided <>", "request <apply>", f"exec {children[1]}",
+            "arg <modules>", "arg <apply>", "guided <>", f"exec {children[2]}",
+            "arg <update-migrate>", "arg <finish>", "guided <>", "request <finished>",
+        ]
+    elif case in ("restore", "protected"):
+        backup = str(tmp_path / ("old backup.enc" if case == "protected" else "old backup.zip"))
+        password = [str(tmp_path / "password file")] if case == "protected" else []
+        request = ["restore", backup, *password]
+        argv = ["restore", "--yes", *(["--password-file", *password] if password else []), backup]
+        assert lines[2:] == [*(f"request <{s}>" for s in request), f"exec {proc.pid}",
+                             *(f"arg <{s}>" for s in argv), "guided <>"]
+    else:
+        guided = "1" if case == "guided" else ""
+        assert lines[2:] == [f"request <{case}>", f"exec {proc.pid}", "arg <modules>", "arg <apply>",
+                             f"guided <{guided}>"]
 
 
 def _root_paths() -> list[tuple[str, ...]]:

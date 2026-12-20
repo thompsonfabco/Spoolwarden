@@ -96,7 +96,8 @@ def test_unit_files_are_exactly_the_install_folder():
 
 
 def test_unit_files_all_start_with_the_prefix_and_none_is_spoolman():
-    assert [u for u in hl.UNIT_FILES if not u.startswith(hl.UNIT_PREFIX)] == []
+    assert hl.DATASTORE_CHECK_UNIT == "spoolwarden-datastore-check.service"
+    assert [u for u in hl.UNIT_FILES if not u.startswith(hl.UNIT_PREFIX)] == [hl.DATASTORE_CHECK_UNIT]
     assert not any("spoolman" in u for u in hl.UNIT_FILES)
     assert not (UNIT_DIR / "spoolman.service").exists()
 
@@ -150,5 +151,6 @@ def test_dropin_paths_match_the_code():
 
 def test_the_module_has_only_v1_names():
     values = [v for k, v in vars(hl).items() if k.isupper() and isinstance(v, str)]
-    assert values and all("spoolwarden" not in v or v in (hl.CLI_PATH, hl.INVENTORY_USER, hl.INVENTORY_STATE_DIR)
-                          for v in values)
+    # The new datastore check has no previously installed unit name to preserve.
+    allowed = (hl.CLI_PATH, hl.INVENTORY_USER, hl.INVENTORY_STATE_DIR, hl.DATASTORE_CHECK_UNIT)
+    assert values and all("spoolwarden" not in v or v in allowed for v in values)

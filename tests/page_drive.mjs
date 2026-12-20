@@ -9,7 +9,7 @@
 // --font-dir (or AUT5_FONT_DIR) loads the DejaVu files of that folder as the page's fonts, as tests/aut5_run.mjs does: the
 // wider letters of a Linux machine, on any machine.
 import { spawn } from "node:child_process";
-import { endOwnBrowser } from "./aut5_browser_end.mjs";
+import { announcedPort, endOwnBrowser, endRun } from "./aut5_browser_end.mjs";
 import { connectToPage } from "./aut5_run.mjs";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -73,12 +73,7 @@ async function main() {
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
   try {
     const startMs = Number(args["start-timeout"] || process.env.AUT5_START_MS || 30000);
-    let port = directPort;
-    const portDeadline = performance.now() + startMs;
-    while (!port && performance.now() < portDeadline && browserExit === null) {
-      await sleep(50);
-      try { port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ }
-    }
+    const port = directPort || await announcedPort(proc, startMs);
     if (!port) {
       console.error(`AUT-5: the browser could not start (${exe}; ${browserExit === null ? `no DevTools port after ${startMs} ms` : "it exited: " + browserExit})\n${browserErr.trim().split("\n").slice(-8).join("\n")}`);
       return 3;
@@ -164,4 +159,4 @@ async function main() {
   }
 }
 
-main().then((code) => { process.exitCode = code; }, (e) => { console.error("AUT-5:", e.message); process.exitCode = 2; });
+main().then(endRun, (e) => { console.error("AUT-5:", e.message); endRun(2); });

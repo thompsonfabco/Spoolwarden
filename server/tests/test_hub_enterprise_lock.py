@@ -53,15 +53,14 @@ def _start_enterprise_hub(mode: str):
     else:
         _multiuser(mfa_require_admins=False, mfa_require_all_local=False)
     tok = ""
-    if mode == "unsealed_rc6":
+    # the legacy file cannot replace an authenticated session.
+    if mode in ("unsealed_rc6", "break_glass"):
         tok, _ = enterprise_seal.mint_test_session(
             users.get_user(boss["id"]), kind="browser", auth_method="local", seal=False
         )
-    elif mode == "break_glass":
+    if mode == "break_glass":
         break_glass.set_login_off(reason="locked out", actor="pytest")
-    elif mode == "non_multiuser":
-        pass
-    else:
+    elif mode not in ("non_multiuser", "unsealed_rc6"):
         raise ValueError(f"unknown mode: {mode}")
 
     port = [0]
@@ -89,7 +88,22 @@ async function until(look, what) {
     if (v) return v;
     await sleep(100);
   }
-  throw new Error("waited for " + what + "; the page shows: " + document.querySelector("main").innerText.slice(0, 300));
+  // Never dump a sign-in form, input values, query string or page text.
+  const nav = performance.getEntriesByType("navigation")[0];
+  const panel = document.querySelector(".ent__panel");
+  const selected = document.querySelector('input[name="ent-subtab"]:checked');
+  throw new Error("waited for " + what + "; " + JSON.stringify({
+    ready: document.readyState, status: nav?.responseStatus, setup: location.pathname === "/setup",
+    main: !!document.querySelector("main"), shell: !!globalThis.SW, panel: !!panel,
+    selected: selected && ["users","overview","sso","certs","activity"].includes(selected.value)
+      ? selected.value : null,
+    skeleton: !!panel?.querySelector(".skeleton__line"),
+    busy: !!document.querySelector('main [aria-busy="true"]:not(button)'),
+    banner: !!panel?.querySelector(".banner--info button"), card: !!panel?.querySelector("section.card"),
+    rp: !!document.querySelector('input[name="webauthn_rp_id"]'),
+    failedResources: performance.getEntriesByType("resource").filter(e => e.responseStatus >= 400)
+      .map(e => e.responseStatus).slice(-8)
+  }));
 }
 const $ = (s, root = document) => root.querySelector(s);
 const text = (el) => (el ? el.textContent.trim().replace(/\\s+/g, " ") : null);
@@ -255,7 +269,7 @@ const relocked = {
 return { lockedTabs, unlocked, relockedUsers, unlockedOverview, unlockedCerts, relocked };
 """
         ).replace("__ENT_CODE__", ENT_CODE).replace(
-            "__ALL_LOCKED__", "true" if mode in ("break_glass", "non_multiuser") else "false"
+            "__ALL_LOCKED__", "true" if mode == "non_multiuser" else "false"
         )
         out = _drive(running.url + "/setup", tmp_path, script)
     finally:
@@ -265,7 +279,7 @@ return { lockedTabs, unlocked, relockedUsers, unlockedOverview, unlockedCerts, r
         assert info["lockState"] == "locked", (tab, info)
         assert info["skeletons"] == 0, (tab, info)
         assert info["busy"] == 0, (tab, info)
-        if mode in ("break_glass", "non_multiuser") or tab in ("users", "overview", "certs"):
+        if mode == "non_multiuser" or tab in ("users", "overview", "certs"):
             assert info["hasBanner"] is True, (tab, info)
             assert info["bannerText"] == T("lock_hidden_note"), (tab, info)
             assert info["unlockBtn"] is True, (tab, info)
@@ -311,7 +325,8 @@ def test_enterprise_stale_wrong_code_refresh_recovers_to_locked(enterprise_env, 
             PRELUDE
             + """
 location.hash = "#enterprise/users";
-await until(() => $(".ent__panel .banner--info button"), "initial locked users");
+await until(() => $('input[name="ent-subtab"][value="users"]:checked') &&
+  $(".ent__panel .banner--info button"), "initial locked users");
 SW.setLock("unlocked", { code: "00000000" });
 await refresh();
 await until(

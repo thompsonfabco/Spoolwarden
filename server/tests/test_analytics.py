@@ -133,13 +133,28 @@ def test_bambu_by_month_and_unknown_outcome(monkeypatch):
     assert m["top_material"] == "PLA"
 
 
-def test_klipper_enriched_fields_by_month_and_13_month_retention():
+def _months_before(now: dt.datetime, months: int) -> dt.datetime:
+    """Noon of the same day `months` calendar months earlier; days 29 to 31 become 28, which every month has."""
+    year, month = divmod(now.year * 12 + now.month - 1 - months, 12)
+    return now.replace(year=year, month=month + 1, day=min(now.day, 28), hour=12, minute=0, second=0, microsecond=0)
+
+
+@pytest.mark.parametrize("clock", [
+    None,       # the present
+    "2026-12-31T23:59:59", "2027-01-01T00:00:00", "2027-01-31T12:00:00", "2027-02-28T12:00:00",
+    "2027-03-31T23:59:59", "2028-02-29T12:00:00",
+])
+def test_klipper_enriched_fields_by_month_and_13_month_retention(clock, monkeypatch):
+    today = dt.datetime.fromisoformat(clock).replace(tzinfo=dt.timezone.utc) if clock else dt.datetime.now(dt.timezone.utc)
+    if clock:
+        monkeypatch.setattr(kusage.time, "time", today.timestamp)
     pid = "sv08-max"
     registry.upsert(registry.Printer(serial=pid, host="10.0.0.3", access_code="", name="SV08 Max",
                                      family="klipper"))
-    now = dt.datetime(2026, 11, 15, 12, 0, tzinfo=dt.timezone.utc).timestamp()
-    old_14m = dt.datetime(2025, 9, 1, 12, 0, tzinfo=dt.timezone.utc).timestamp()
-    keep_12m = dt.datetime(2025, 11, 20, 12, 0, tzinfo=dt.timezone.utc).timestamp()
+    last_year = _months_before(today, 12)       # the kept entry's date
+    now = today.timestamp()
+    old_14m = _months_before(today, 14).timestamp()
+    keep_12m = last_year.timestamp()
 
     # Pre-seed an entry older than 13 months and one within 13 months
     kusage._write(pid, [
@@ -182,7 +197,7 @@ def test_klipper_enriched_fields_by_month_and_13_month_retention():
     assert kept["outcome"] == "cancelled"
 
     monthly = kusage.entries(pid, 500, by="month")
-    assert [m["month"] for m in monthly["months"]] == ["2026-11", "2025-11"]
+    assert [m["month"] for m in monthly["months"]] == [f"{today:%Y-%m}", f"{last_year:%Y-%m}"]
 
 
 def test_klipper_retains_over_2000_entries_within_13_months(monkeypatch):

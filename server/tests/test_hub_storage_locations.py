@@ -52,7 +52,12 @@ const menuLabels = async (name) => {
 };
 const moveBtn = (name, dir) => $(`[aria-label="Move ${name} ${dir}"]`);
 const dirty = () => ({ form: $("#set-storage").dataset.state || null, link: shown($('.subnav__link[data-id="storage"] .subnav__dirty')), foot: shown($("#set-storage .group__dirty")) });
-const settled = () => sleep(700);                         // the preview of the unsaved list answers after a short wait
+const settled = () => sleep(700);                         // long enough for a quiet read that may replace the list
+// the panel and the notices show the unsaved list once the Hub has answered the preview of exactly that list
+const readApi = globalThis.api;
+let previewOf = null;                                    // the list of the last answered preview, as the page sent it
+globalThis.api = async (...a) => { const r = await readApi(...a); if (a[0] === "settings/storage/preview") previewOf = JSON.stringify(a[1].locations); return r; };
+const previewed = () => until(() => previewOf === $('#set-storage input[name="locations"]').value, "the preview of the unsaved list");
 const ready = async () => {
   await loaded();
   location.hash = "#settings/storage";
@@ -197,7 +202,7 @@ out.dryBox = { ...cells("Dry box"), badges: badges("Dry box"), takes: undefined 
 out.dryBoxTakes = cells("Dry box").takes;
 out.focus = document.activeElement.getAttribute("aria-label");
 out.dirtyAfterAdd = dirty();
-await settled();
+await previewed();
 out.panelAfterAdd = panel();
 out.summary = text($('.settings__row[data-id="storage"] .settings__state'));
 
@@ -229,7 +234,7 @@ $("input[name=overflow]", f).click();
 setField(f, "limit", "30");
 await submit(f);
 await until(() => !form(), "the editor to close");
-await settled();
+await previewed();
 out.noticeAfter = shown($("#set-storage .banner[data-notice=\"default_overflow_no_limit\"]"));
 """)
     assert page["addTitle"] == T("storage_add_location") and page["addButton"] == T("storage_add_submit") and page["typeStart"] == "bulk"
@@ -291,7 +296,7 @@ def test_move_default_overflow_sealed_and_remove_change_the_unsaved_list_with_ke
 // Move: the pressed button keeps its focus, the ends cannot move, the panel follows
 const up = moveBtn("Rack 2", "up");
 up.focus(); up.click(); await sleep(150);
-await settled();
+await previewed();
 out.moved = { names: names(), focus: document.activeElement === up, panel: panel()[0], dirty: dirty() };
 up.click(); await sleep(150);
 out.movedTwice = names();
@@ -309,7 +314,7 @@ await menuItem("Dry shelf", "Make default overflow");
 out.afterDefault = { shelf: badges("Dry shelf"), overflow: badges("Overflow") };
 await menuItem("Rack 1", "Sealed spools go here");
 out.afterSealed = { rack: badges("Rack 1"), stock: badges("Sealed stock") };
-await settled();
+await previewed();
 out.panelAfter = panel();
 // Remove: a dialog with the count; the focus goes to the row that took its place
 $('[aria-haspopup="menu"]', rowOf("Rack 2")).click();
@@ -344,7 +349,7 @@ $('[aria-haspopup="menu"]', rowOf("Overflow")).click();
 dlg = await until(() => $("dialog[open]"), "the remove question");
 $('[data-action="confirm"]', dlg).click();
 await until(() => !$("dialog[open]"), "the question to close"); await sleep(150);
-await settled();
+await previewed();
 out.final = { names: names(), panel: panel(), dirty: dirty() };
 """)
     assert page["moved"]["names"] == ["Sealed stock", "Rack 2", "Rack 1", "Storage box (containers)", "Overflow", "Dry shelf"] and page["moved"]["focus"] is True
@@ -777,3 +782,284 @@ out.checkDisabled = $("#csv-import-locations .actions .btn:not(.btn--ghost):not(
 """)
     assert page["err"] == T("hub_csv_too_large")
     assert page["checkDisabled"] is True
+
+
+# Delay the actual preview response after the mounted route has answered. Keep save and job traffic real.
+PREVIEW_BARRIER = CHECK_STORAGE_SAVE + r"""
+let release;
+out.posts = 0; out.answers = [];
+const errors = () => rowEls().filter(r => text($(".storage__errors",r))).map(r => [r.dataset.id,text($(".storage__errors",r))]);
+const draft = () => JSON.parse($("#set-storage").elements.locations.value).find(x=>x.id==="loc-2");
+globalThis.api = async (url, body, ...args) => {
+  if (url === path && body) out.posts++;
+  const r = await read(url,body,...args);
+  if (url === path+"/preview") {
+    out.answers.push({ok:r.ok,errors:r.errors});
+    if (out.answers.length === 1) {
+      await new Promise(resolve => {release=resolve;});
+      out.released=true;
+    }
+  }
+  return r;
+};
+const change = async (name,n) => {
+  const f = await openEdit(name);
+  setField(f,"name","Case"); setField(f,"count",String(n)); await submit(f);
+  await until(()=>!form(),"editor closed");
+};
+await change("Box",3);
+await until(()=>release,"first preview arrived");
+const resume = async () => {release(); await until(()=>out.released,"response delivered"); await settled();};
+"""
+
+
+@pytest.fixture
+def preview_inventory(stock, monkeypatch):
+    from test_storage_plan_compat import Inventory
+
+    storage.save(Storage([Location("Peer",limit=9),Location("Box",CONTAINERS,count=3,fill=ANY),
+                          Location("Sealed",sealed=True),Location("Overflow",overflow=True,default_overflow=True)]))
+    sm = Inventory(["Box 01"]*21 + ["Case 04"])
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.Spoolman",lambda *a,**kw:sm)
+    return sm
+
+
+@pytest.mark.parametrize("width", [1280,390])
+def test_preview_capacity_on_row_and_count_before_one_corrected_save(hub, tmp_path, preview_inventory, width):
+    sm = preview_inventory
+    page = _drive_storage(hub,tmp_path,PREVIEW_BARRIER + r"""
+const anchor = $(".btn:not(.btn--icon)",rowOf("Case"));
+anchor.focus();
+await resume();
+out.focus = document.activeElement === anchor;
+out.before = [errors(),dirty().form,draft().count,out.posts];
+const advice = $(".storage__errors",rowOf("Case"));
+out.visible = shown(advice) && advice.innerText.includes("Case 04");
+out.live = !!advice.querySelector('[role=status],[aria-live=polite]') || advice.getAttribute("role")==="status";
+const f = await openEdit("Case"), c = f.elements.count;
+out.field = err(f,"count");
+out.associated = c.getAttribute("aria-invalid")==="true" &&
+  c.getAttribute("aria-describedby").split(" ").some(id=>text(document.getElementById(id))?.includes("Case 04"));
+setField(f,"count","4");
+out.clear = err(f,"count")===null && c.getAttribute("aria-invalid")!=="true";
+await submit(f);
+await until(()=>!form() && out.answers.length===2,"corrected preview");
+await settled();
+out.corrected = [errors(),dirty().form,draft().count,out.posts];
+save();
+await until(()=>$("#set-storage > .group__foot .result[data-state=ok]"), "save receipt");
+await settled();
+out.saved = text($("#set-storage > .group__foot .result"));
+out.fresh = (await read(path)).locations[1];
+""",width=width)
+    print("capacity",width,page)
+    storage._cache = None
+    row = storage.load().by_name("Case")
+    assert (row.id,row.count,row.container_prefix()) == ("loc-2",4,"Case ")
+    assert len(sm.moves)==len(set(sm.moves))==21 and sm.spools[-1]["location"]=="Case 04"
+    assert page["posts"]==1 and page["fresh"]["count"]==4 and page["fresh"]["id"]=="loc-2"
+    assert page["visible"] and page["focus"] and page["live"] and page["associated"]
+    error, = page["answers"][0]["errors"]
+    assert error["id"]=="loc-2" and error["field"]=="count" and page["answers"][1]["ok"]
+    assert page["before"][1:]==["dirty",3,0] and page["corrected"]==[[],"dirty",4,0]
+    (ident,message), = page["before"][0]
+    assert ident=="loc-2" and page["clear"]
+    for value in (message,page["field"]):
+        assert T("storage_field_count") in value and error["error"] in value and error["fix"] in value
+
+
+@pytest.mark.parametrize("action",["draft","edit","move","undo","save","lock","jump","hash"])
+def test_old_capacity_preview_cannot_replace_newer_feedback(hub,tmp_path,preview_inventory,action):
+    original = storage._file().read_bytes()
+    page = _drive_storage(hub,tmp_path,PREVIEW_BARRIER + 'const action="'+action+'";\n' + r"""
+if(action==="edit"){
+  await change("Case",4);
+  await until(()=>out.answers.length===2,"newer response");
+} else if(action==="draft"){
+  const f=await openEdit("Case");
+  setField(f,"count","4"); f.elements.count.focus();
+} else if(action==="move"){
+  moveBtn("Case","up").click();
+  await until(()=>out.answers.length===2,"reordered response");
+  await settled();
+  out.first = names()[0];
+} else if(action==="undo"){
+  $('#set-storage [data-action="undo-changes"]').click();
+  await until(()=>names().includes("Box"),"undo");
+} else if(action==="save"){
+  const input = $("#set-storage").elements.locations;
+  const invalid=JSON.parse(input.value);
+  invalid[1].name=invalid[0].name;
+  input.value=JSON.stringify(invalid);
+  input.dispatchEvent(new Event("change",{bubbles:true}));
+  save();
+  await until(()=>form() && err(form(),"name"),"save refusal");
+  out.server=err(form(),"name");
+} else if(action==="lock"){
+  SW.setLock("locked"); await unlock();
+} else if(action==="jump"){
+  $('.subnav__link[data-id="general"]').click();
+  out.jump=location.hash==="#settings/general";
+} else {
+  location.hash="#settings/general";
+  await until(()=>location.hash==="#settings/general","new group");
+  await settled();
+}
+out.before=errors();
+await resume();
+out.after=errors();
+out.current=draft();
+out.dirty=dirty().form;
+if(action==="draft") out.focus=form().elements.count===document.activeElement && !err(form(),"count");
+if(action==="save") out.serverAfter=err(form(),"name");
+""")
+    print("boundary",action,page)
+    assert storage._file().read_bytes()==original and not preview_inventory.moves
+    assert page["posts"]==int(action=="save") and page["answers"][0]["errors"][0]["id"]=="loc-2"
+    assert page["before"]==page["after"]
+    if action=="move":
+        assert page["first"]=="Case" and page["after"][0][0]=="loc-2" and len(page["after"])==1
+    elif action=="save":
+        assert page["server"]==page["serverAfter"] and page["server"] in page["after"][0][1]
+    else:
+        assert not page["after"]
+    if action=="edit":
+        assert page["current"]["count"]==4 and page["dirty"]=="dirty"
+    if action=="draft":
+        assert page["focus"]
+    if action=="jump":
+        assert page["jump"]
+
+
+# A rename of more than 20 spools is a real job of the Hub. The page's read of the list after that job is held once.
+RENAME_JOB = CHECK_STORAGE_SAVE + r"""
+let release, done = false, held = false;
+globalThis.api = async (url, body, ...args) => {
+  const r = await read(url, body, ...args);
+  if (url === path && body) out.job = r.saved === false;
+  if (url === path + "/job") done = r.state === "done";
+  if (url === path && !body && done && !held) {
+    held = true;
+    await new Promise(resolve => { release = resolve; });
+  }
+  return r;
+};
+const footer = () => $("#set-storage > .group__foot .result");
+const reload = () => [...document.querySelectorAll("#set-storage .btn")].find(b => text(b) === "__RELOAD__");
+const f = await openEdit("Rack 1");
+setField(f, "name", "PLA rack 1");
+await submit(f);
+await until(() => !form(), "the new name");
+"""
+
+
+@pytest.fixture
+def many_spools(stock, monkeypatch):
+    """45 spools at Rack 1, so that renaming it is a job; no job of another test is left over."""
+    from spoolwarden import storage_api
+    from test_storage_api import FakeSm, spools
+
+    sm = FakeSm(spools(*["Rack 1"] * 45))
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.configured_client", lambda *a, **k: sm)
+    monkeypatch.setattr(storage_api, "_job", None)
+    return sm
+
+
+def _rename_script(body):
+    return (RENAME_JOB + body).replace("__RELOAD__", T("restart_reload"))
+
+
+def test_a_finished_rename_job_is_saved_when_the_section_was_left(hub, tmp_path, many_spools):
+    page = _drive_storage(hub, tmp_path, _rename_script(r"""
+const old = $("#set-storage");
+save();
+await until(() => release, "the read after the job");
+location.hash = "#settings/general";
+await settled();
+release();
+await until(() => $("#set-storage") !== old || footer().dataset.state === "bad", "the end of the save");
+await settled();
+out.state = footer().dataset.state || null;
+out.said = text(footer());
+location.hash = "#settings/storage";
+await settled();
+out.names = names(); out.dirty = dirty().form;
+const g = await openEdit("Dry shelf");
+setField(g, "limit", "14");
+await submit(g);
+await until(() => !form(), "the second edit");
+globalThis.api = async (url, body, ...args) => {
+  if (url !== path || !body) return read(url, body, ...args);
+  try { const r = await read(url, body, ...args); out.second = r.saved; return r; } catch (e) { out.second = e.status; throw e; }
+};
+save();
+await until(() => out.second !== undefined, "the second save");
+"""))
+    assert page["job"] is True and all(s["location"] == "PLA rack 1" for s in many_spools.spools)
+    assert page["state"] != "bad" and "Superseded" not in (page["said"] or ""), page
+    assert page["names"][1] == "PLA rack 1" and page["dirty"] is None
+    assert page["second"] is True, "the second save was refused as a conflict with the page's own first save"
+    storage._cache = None
+    assert storage.load().by_name("Dry shelf").limit == 14
+
+
+def test_a_finished_rename_job_is_no_failure_while_an_editor_is_open(hub, tmp_path, many_spools):
+    page = _drive_storage(hub, tmp_path, _rename_script(r"""
+save();
+await until(() => release, "the read after the job");
+const g = await openEdit("Dry shelf");
+setField(g, "limit", "14");
+release();
+await until(() => shown(reload()) || footer().dataset.state === "bad", "the end of the save");
+await settled();
+out.state = footer().dataset.state || null;
+out.said = text(footer());
+out.reload = shown(reload());
+out.draft = form() && form().elements.limit.value;
+"""))
+    assert page["job"] is True and all(s["location"] == "PLA rack 1" for s in many_spools.spools)
+    assert page["state"] != "bad" and "Superseded" not in (page["said"] or ""), page
+    assert page["reload"] and page["draft"] == "14", "the open editor is lost, or nothing offers the saved list"
+    # what Reload the page does: the page is read again, and the next save has the list of the first one as its base
+    again = _drive_storage(hub, tmp_path, CHECK_STORAGE_SAVE + r"""
+out.names = names();
+const f = await openEdit("Dry shelf");
+setField(f, "limit", "14");
+await submit(f);
+await until(() => !form(), "the second edit");
+save();
+await until(() => $('#set-storage > .group__foot .result[data-state]'), "the second save");
+out.state = $("#set-storage > .group__foot .result").dataset.state;
+""")
+    assert again["names"][1] == "PLA rack 1" and again["state"] == "ok"
+    storage._cache = None
+    assert storage.load().by_name("Dry shelf").limit == 14
+
+
+@pytest.mark.parametrize("kind", ["refused", "failed"])
+def test_a_rename_job_that_did_not_finish_says_why(hub, tmp_path, many_spools, kind):
+    from spoolwarden import datastore_mode
+    from spoolwarden.inventory_client import InventoryError
+
+    refusal = datastore_mode.DatastoreRefused("sealed_source", "/private/store")
+
+    def stop(path, body):
+        raise refusal if kind == "refused" else InventoryError("down", 500)
+
+    many_spools.patch = stop
+    page = _drive_storage(hub, tmp_path, _rename_script(r"""
+save();
+await until(() => footer().dataset.state === "bad", "the failed job");
+await settled();
+out.state = footer().dataset.state;
+out.said = text(footer());
+out.dirty = dirty().form;
+"""))
+    assert page["job"] is True and page["state"] == "bad" and page["dirty"] == "dirty"
+    assert "/private/store" not in page["said"]
+    if kind == "refused":
+        assert refusal.reason in page["said"] and refusal.action in page["said"]
+    else:
+        assert "The inventory service may be down." in page["said"]
+    storage._cache = None
+    assert storage.load().by_name("Rack 1"), "the list changed although the job did not finish"

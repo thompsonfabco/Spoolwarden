@@ -195,6 +195,7 @@ await settle(() => toasts().some((t) => t.startsWith("Returned")), "the Returned
 out.toast = toasts().find((t) => t.startsWith("Returned"));
 out.undo = $$(".toast .btn").map(text);
 await settle(() => rows().length === 2, "the row to leave the filter");
+await settle(() => chips()[3] === "Checked out (2)", "the count of the chip after the return");
 out.afterChips = chips();
 returnBtn(C).click();
 await settle(() => toasts().includes("Returned to Rack 1."), "the toast of the spool with no home");
@@ -202,6 +203,7 @@ returnBtn(B).click();
 await settle(() => toasts().includes("Returned to Rack 2."), "the toast of B");
 await settle(() => !rows().length && $(".empty"), "the empty state");
 out.empty = text($(".empty"));
+await settle(() => chips()[3] === "Checked out (0)", "the count of the chip after the last return");
 out.finalChips = chips();
 """.replace("__A__", str(made["A"])).replace("__B__", str(made["B"])).replace("__C__", str(made["C"])).replace("__D__", str(made["D"])))
     assert page["chips"] == [T("common_sealed"), T("spool_state_opened"), "In a printer", "Checked out (3)", "Running low", "Reorder"]    # design order: the design, Hub page

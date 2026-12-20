@@ -77,6 +77,6 @@ return { gap: $("h1").getBoundingClientRect().top - head.getBoundingClientRect()
 def test_logs_service_select_ends_a_long_name_in_an_ellipsis(hub_change, tmp_path):
     page = _page_drive(hub_change, tmp_path, PRELUDE + """
 await open("logs");
-return { overflow: getComputedStyle($("main select")).textOverflow };
+return { overflow: getComputedStyle(await until(() => $("main select"), "the service select")).textOverflow };
 """, width=320)
     assert page["overflow"] == "ellipsis"

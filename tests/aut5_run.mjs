@@ -33,7 +33,7 @@
 // (its last error lines are printed). The browser is driven over the DevTools protocol with Node's own
 // WebSocket (Node 22 or later): no npm package.
 import { spawn } from "node:child_process";
-import { endOwnBrowser } from "./aut5_browser_end.mjs";
+import { announcedPort, endOwnBrowser, endRun } from "./aut5_browser_end.mjs";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -198,13 +198,10 @@ async function main() {
   process.once("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
   try {
-    let port;
-    for (let i = 0; i < 300 && !port && browserExit === null; i++) {
-      await sleep(100);
-      try { port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ }
-    }
+    const startMs = Number(process.env.AUT5_START_MS || 30000);      // how long the browser may take to start (as in page_drive.mjs)
+    const port = await announcedPort(proc, startMs);
     if (!port) {      // exit 3: this machine's browser cannot run headless here (the tests skip on it unless required)
-      console.error(`AUT-5: the browser could not start (${exe}; ${browserExit === null ? "no DevTools port after 30 s"
+      console.error(`AUT-5: the browser could not start (${exe}; ${browserExit === null ? `no DevTools port after ${startMs} ms`
         : "it exited: " + browserExit})\n${browserErr.trim().split("\n").slice(-8).join("\n")}`);
       return 3;
     }
@@ -333,4 +330,4 @@ async function main() {
   }
 }
 
-if (IS_MAIN) main().then((code) => { process.exitCode = code; }, (e) => { console.error("AUT-5:", e.message); process.exitCode = 2; });
+if (IS_MAIN) main().then(endRun, (e) => { console.error("AUT-5:", e.message); endRun(2); });

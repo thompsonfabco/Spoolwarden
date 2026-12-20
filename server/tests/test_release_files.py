@@ -255,7 +255,10 @@ def test_release_ships_no_ops_export_script():
 
 def test_install_hands_over_to_modules_apply():
     text = _read("install/install.sh")
-    assert "exec /usr/local/bin/spoolwarden modules apply" in text
+    assert 'cli = "/usr/local/bin/spoolwarden"' in text
+    assert 'if (( GUIDED )); then request_phase guided; else request_phase modules; fi' in text
+    assert text.index("request_phase gate") < text.index("request_phase modules")
+    assert text.index('argv = [cli, "modules", "apply"]') < text.index("os.execv(cli, argv)")
     assert "--mode" in text
     assert "Install mode: 1) server 2) station 3) all-in-one 4) custom [1]" in text
     assert "Server address (name or IP): " in text
@@ -565,7 +568,10 @@ def test_install_set_is_collected_and_station_address_feeds_server_addr(tmp_path
     a = text.index("# --set KEY=VALUE")
     b = text.index("# Checked before anything is installed")
     script = ('die() { echo "error: $*" >&2; exit 1; }\nusage() { exit 2; }\nbad_addr() { return 1; }\n'
-              + text[a:b] + 'echo "MODE=$MODE SERVER=$SERVER_ADDR"; printf "%s\n" "$SETS"\n')
+              # The parser now lives inside prepare_install. End the function
+              # before any install work and run its real argument handling.
+              + text[a:b] + '}\nprepare_install "$@"\n'
+              + 'echo "MODE=$MODE SERVER=$SERVER_ADDR"; printf "%s\n" "$SETS"\n')
     f = tmp_path / "args.sh"
     f.write_text(script, newline="\n")
     import subprocess
@@ -1386,12 +1392,13 @@ def test_install_restore_prints_once_only_rename_notice_and_uses_features_wordin
     script = (
         fns + "\nOLD_NAME=0\nif from_old_name bin; then OLD_NAME=1; fi\n"
         "RESTORE=/tmp/b.zip\n"
-        + restore_block.replace("/usr/local/bin/spoolwarden", "echo")
+        + 'request_phase() { printf "request <%s> <%s>\\n" "$1" "$2"; }\n'
+        + restore_block
     )
     r = subprocess.run([_bash(), "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     assert r.stdout.count("filament-kit is now called Spoolwarden. The command is spoolwarden; filament-kit still works for now.") == 1
-    assert "restore --yes /tmp/b.zip" in r.stdout
+    assert r.stdout.rstrip().endswith("request <restore> </tmp/b.zip>")
 
 
 def test_android_workflow_checks_nonzero_test_count_and_uploads_results():

@@ -20,7 +20,7 @@ KIND = "enterprise.db_config_missing"
 
 
 @pytest.fixture
-def no_db_xml(tmp_path, monkeypatch):
+def no_db_xml(tmp_path, monkeypatch, provision_audit_parent):
     """Enterprise on, FK_ETC without database.xml, and every way out of the process recorded instead of taken."""
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
@@ -29,6 +29,7 @@ def no_db_xml(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("FK_DRILL_TMP", str(tmp_path / "drill"))
     (tmp_path / "drill").mkdir()
+    provision_audit_parent()
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     assert not conninfo.database_xml_path().exists()
 

@@ -9,7 +9,8 @@ Two guards:
    root guard: inside `if <root check>:` (or the `else` of `if not <root check>:`), the matching branch of a
    `... if <root check> else ...`, or after `require_root(...)` / `if not <root check>: raise|return` earlier in
    the same block. A root check calls `_is_root`, `root_process` or `os.geteuid`; `in_helper_context` (the local
-   factor providers' own guard) counts for the early exit form.
+   factor providers' own guard) counts for the early exit form. The audit spool has one separately checked
+   root-source arm. Its dispatch convention relies on trusted callers.
 2. Against PostgreSQL with the production peer login and `pg_ident` map (`pg_ident_db`): the test process plays
    the kit server's OS user, the helper's roles are refused to it, and service-process paths fail closed before
    they would ask for them.
@@ -66,8 +67,6 @@ ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
     ("enterprise/secrets_store.py", "finish_key_rotation"): "callers: rotate_all_secrets, the root "
                                                             "`rotate-master-key`, and the root key switches "
                                                             "(use_credential, use_key_file, install_kek)",
-    ("enterprise/store/audit_spool.py", "drain"): "the helper role only for source='root', which only the root "
-                                                  "maintenance run passes (health/pg_checks.py); the root spool is root's",
     ("enterprise/store/health/pg_checks.py", "_cleanup_expired_rows"): "the root maintenance run (`db maintain`, timer)",
     ("enterprise/store/health/pg_checks.py", "_emit_maintenance_event"): "the root maintenance run (`db maintain`, timer)",
     ("enterprise/auth/providers/password.py", "_verify_in_helper"): "called only after `in_helper_context()` "
@@ -156,6 +155,55 @@ def _helper_constants(tree: ast.AST) -> list[ast.Constant]:
     return found
 
 
+SPOOL = "enterprise/store/audit_spool.py"
+
+
+def _spool_helper_arm(tree: ast.Module) -> ast.Constant:
+    """Allow only the root arm reached by forwarding the validated source through the restore gate."""
+    functions = {fn.name: fn for fn in tree.body if isinstance(fn, ast.FunctionDef)}
+    public = functions["drain"]
+    locked = functions["_drain_locked"]
+    service = functions["drain_service_spool"]
+    assert [ast.unparse(n.value) for n in tree.body if isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "_VALID_SOURCES" for t in n.targets)] == ["('root', 'service')"]
+    assert ast.unparse(public.args.kw_defaults[0]) == "'service'"
+    check = public.body[1]  # first statement after the docstring
+    assert isinstance(check, ast.If) and ast.unparse(check.test) == "source not in _VALID_SOURCES"
+    assert isinstance(check.body[0], ast.Raise)
+    for fn in (public, locked):
+        assert not any(isinstance(n, ast.Name) and n.id == "source" and isinstance(n.ctx, ast.Store)
+                       for n in ast.walk(fn))
+
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+    forwards = [n for n in calls if n.func.id == "_drain_locked"]
+    assert len(forwards) == 1 and forwards[0] in ast.walk(public)
+    assert ast.unparse(forwards[0]) == "_drain_locked(source)"
+    assert [ast.unparse(n) for n in calls if n.func.id == "drain" and n in ast.walk(service)] == [
+        "drain(source='service')"]
+
+    opens = [n for n in ast.walk(locked) if isinstance(n, ast.Call) and ast.unparse(n.func) == "get_store"]
+    assert len(opens) == 1 and ast.unparse(opens[0]) == "get_store('helper' if source == 'root' else 'service')"
+    arm = opens[0].args[0].body
+    assert not _helper_constants(public) and _helper_constants(locked) == [arm]
+    return arm
+
+
+@pytest.mark.parametrize("before, after", [
+    ('"helper" if source == "root" else "service"', '"helper"'),
+    ('"helper" if source == "root" else "service"', '"service" if source == "root" else "helper"'),
+    ('store = get_store(', 'get_store("helper")\n        store = get_store('),
+    ('return drain(source="service")', 'return drain(source="root")'),
+    ("return _drain_locked(source)", 'return _drain_locked("root")'),
+    ("if source not in _VALID_SOURCES:", "if False:"),
+])
+def test_spool_rejects_changed_role_or_dispatch(before, after):
+    source = (PKG / SPOOL).read_text(encoding="utf-8")
+    assert before in source
+    changed = ast.parse(source.replace(before, after))
+    with pytest.raises(AssertionError):
+        _spool_helper_arm(changed)
+
+
 def _parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
     out: dict[ast.AST, ast.AST] = {}
     for parent in ast.walk(tree):
@@ -234,12 +282,13 @@ def test_service_reachable_code_never_opens_the_helper_role_unguarded():
         if rel in ROOT_ONLY_MODULES:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        spool_arm = _spool_helper_arm(tree) if rel == SPOOL else None
         consts = _helper_constants(tree)
         if not consts:
             continue
         parents = _parents(tree)
         for const in consts:
-            if _guarded(const, parents):
+            if const is spool_arm or _guarded(const, parents):
                 continue
             funcs = _enclosing_functions(const, parents)
             if any((rel, fn) in ROOT_ONLY_FUNCTIONS for fn in funcs):

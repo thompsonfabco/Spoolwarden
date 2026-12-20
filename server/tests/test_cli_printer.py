@@ -724,6 +724,54 @@ def test_rename(capsys):
     assert doc(run(capsys, "printer", "rename", X1, "Shop", "--json")[1]) == {"ok": True, "serial": X1, "name": "Shop"}
 
 
+def test_rename_unchanged_preserves_command_success(capsys):
+    seed()
+    assert run(capsys, "printer", "rename", X1, "Workshop X1") == (0, "Unchanged.\n", "")
+    rc, out, err = run(capsys, "printer", "rename", X1, "Workshop X1", "--json")
+    assert rc == 0 and err == ""
+    assert doc(out) == {"ok": True, "serial": X1, "name": "Workshop X1"}
+
+
+def test_rename_command_reports_resolved_collision(capsys):
+    seed()
+    assert run(capsys, "printer", "rename", X1, "Study A1 mini") == (
+        0, "Renamed Workshop X1 to Study A1 mini 2.\n", "")
+    assert run(capsys, "printer", "rename", X1, "Study A1 mini") == (0, "Unchanged.\n", "")
+    assert registry.load()[X1].name == "Study A1 mini 2"
+
+
+def test_rename_command_uses_locked_result_after_a_concurrent_change(capsys, monkeypatch):
+    seed()
+    rename = registry.rename_with_result
+
+    def change_first(*args, **kwargs):
+        rename(X1, "Bench")
+        return rename(*args, **kwargs)
+
+    monkeypatch.setattr(registry, "rename_with_result", change_first)
+    assert run(capsys, "printer", "rename", X1, "Workshop X1") == (
+        0, "Renamed Bench to Workshop X1.\n", "")
+
+
+def test_rename_command_finishes_pending_work_at_the_same_name(capsys, monkeypatch):
+    from spoolwarden import inventory_identity
+    from test_api_printer_edit import Spools
+
+    seed()
+    hub = context._Hub(None)
+    current = "Workshop X1"
+    target = registry._slot_prefix(current) + "A1"
+    inventory = Spools((target,))
+    hub.page.inventory_client = inventory
+    monkeypatch.setattr(context, "_hub", lambda: hub)
+    monkeypatch.setattr(inventory_identity, "client_authority", lambda _: None)
+    intent = registry._rename_path()
+    intent.write_text(json.dumps({"serial": X1, "old": "Bench", "new": current, "authority": None,
+                                  "moves": [[1, registry._slot_prefix("Bench") + "A1", target]]}))
+    assert run(capsys, "printer", "rename", X1, current) == (0, "Rename completed for Workshop X1.\n", "")
+    assert not intent.exists() and not inventory.writes
+
+
 def test_rename_to_nothing_or_too_long_is_the_hubs_refusal(capsys):
     seed()
     rc, out, err = run(capsys, "printer", "rename", "workshop", "x" * 65)

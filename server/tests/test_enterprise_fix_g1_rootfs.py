@@ -794,3 +794,38 @@ def test_x01_hitting_the_open_folder_limit_logs_where_the_walk_stopped(kit, capl
     stopped = [r.getMessage() for r in caplog.records if "var/lib/filament-kit/d/d" in r.getMessage()
                and ("not listed" in r.getMessage() or "not walked" in r.getMessage())]
     assert stopped, "the walk stopped at the open-folder limit without a warning naming the folder"
+
+
+
+def test_x01_retirement_bounds_descriptors_and_leaves_link_targets(tmp_path, monkeypatch):
+    from spoolwarden import backup_io as bio
+
+    retired = tmp_path / "retiring"
+    retired.mkdir()
+    _nest(retired, ["d"] * 128, "leaf")
+    _nest(retired, ["sibling", "d"], "leaf")
+    victim = tmp_path / "outside"
+    victim.mkdir()
+    (victim / "keep").write_bytes(b"keep")
+    (retired / "d" / "link").symlink_to(victim, target_is_directory=True)
+    opened = safe_fs.open_dir_at
+    descriptors = set()
+    ascents = []
+
+    def observe(parent, name, seen, where):
+        fd = opened(parent, name, seen, where)
+        descriptors.add(fd)
+        if name == "..":
+            ascents.append(name)
+        return fd
+
+    monkeypatch.setattr(safe_fs, "open_dir_at", observe)
+    parent = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        bio._remove_restore_tree(parent, retired.name, lambda: None)
+    finally:
+        os.close(parent)
+    assert len(ascents) == 130
+    assert len(descriptors) <= 3
+    assert not retired.exists()
+    assert (victim / "keep").read_bytes() == b"keep"

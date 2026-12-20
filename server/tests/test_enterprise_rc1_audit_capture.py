@@ -29,7 +29,7 @@ SCIM_TOKEN = "scim-token-rc1"
 
 
 @pytest.fixture
-def ent(pg_store, tmp_path, monkeypatch):
+def ent(pg_store, tmp_path, monkeypatch, provision_audit_parent):
     """Enterprise on over the test database, the helper reached in-process, a baseline policy saved."""
     for name in ("state", "opt"):
         d = tmp_path / name
@@ -38,6 +38,7 @@ def ent(pg_store, tmp_path, monkeypatch):
     etc = Path(os.environ["FK_ETC"])            # where pg_db wrote database.xml (root maintenance reads it)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
+    provision_audit_parent()
     pairing.make_cert("fkhost", [], etc)
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     setup_code.write(CODE)
@@ -135,6 +136,43 @@ def _partitions(pg_role_conn) -> set[str]:
 
 def _month_name(dt: datetime) -> str:
     return f"event_y{dt.year:04d}m{dt.month:02d}"
+
+
+def test_maintenance_defers_root_spool_while_restore_holds_gate(ent, monkeypatch):
+    from spoolwarden.enterprise.store.health import pg_checks
+
+    monkeypatch.setattr(pg_checks, "_monthly_drill_due", lambda conn, now: False)
+    folder = audit_spool.spool_dir("root")
+
+    def contents():
+        return {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+
+    def replayed():
+        return [e.values.get("state") for e in _events(ent, "enterprise.break_glass")
+                if e.values.get("spooled") == "1"]
+
+    now = datetime.now(timezone.utc)
+    for offset, state in enumerate(("on", "off")):
+        audit_spool.spool_event(
+            kind="enterprise.break_glass", severity="warn",
+            subject={"type": "hub", "id": "break_glass", "name": "break-glass"},
+            actor={"type": "cli", "id": "root", "name": "root"},
+            data={"state": state}, at=now - timedelta(seconds=10 - offset), source="root",
+        )
+    assert audit_spool.backlog_count(source="root") == 2
+    before = contents()
+    with audit_spool.restore_guard():
+        busy = health.run_maintenance()
+        assert any(e.values.get("action") == "maintain" for e in _events(ent, "enterprise.db_state"))
+        assert (busy.spool_drained, busy.spool_broken) == (0, 0)
+        assert contents() == before
+        assert not replayed()
+
+    released = health.run_maintenance()
+    assert (released.spool_drained, released.spool_broken) == (2, 0)
+    assert audit_spool.backlog_count(source="root") == 0
+    assert audit_spool.refused_count(source="root") == 0
+    assert sorted(replayed()) == ["off", "on"]
 
 
 def test_refused_root_spool_file_is_set_aside_and_maintenance_goes_on(ent, pg_db, pg_role_conn):

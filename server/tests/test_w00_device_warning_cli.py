@@ -49,3 +49,41 @@ def test_human_status_does_not_add_a_missing_check(phones, capsys, monkeypatch):
     rc, out, _ = run(capsys, ["status"])
     assert rc == 0
     assert "WorkshopPhone" not in out
+
+
+@pytest.mark.parametrize("store", ["C17", "C18"])
+def test_device_guard_refusal_preserves_other_status_rows(phones, capsys, monkeypatch, store):
+    from spoolwarden import datastore_mode as dm
+
+    guard = dm.guard_store
+
+    def check(code, *args, **kwargs):
+        if code == store:
+            raise dm.DatastoreRefused("sealed_source", "/private/reader-secret")
+        return guard(code, *args, **kwargs)
+
+    monkeypatch.setattr(dm, "guard_store", check)
+    monkeypatch.setattr(device_tab, "rows", lambda: pytest.fail("read after refusal"))
+    with pytest.raises(dm.DatastoreRefused, match=".+"):
+        status.device_warning(paired=True)
+    rc, out, err = run(capsys, ["status", "--json"])
+    assert rc == 1
+    rows = doc(out)["rows"]
+    row, = (r for r in rows if r["key"] == "devices.out-of-date")
+    assert row["group"] == "Devices" and row["state"] == status.FAIL
+    assert "sealed_source" in row["text"] and row["fix"] == dm.ACTIONS["sealed_source"]
+    assert any(r["key"] == "hub.display-name" for r in rows)
+    assert any(r["key"] == "label-reader.reads-today" for r in rows)
+    assert "reader-secret" not in out + err and "WorkshopPhone" not in out
+    rc, out, err = run(capsys, ["status"])
+    assert rc == 1 and "sealed_source" in out
+    assert "reader-secret" not in out + err and "WorkshopPhone" not in out
+
+
+def test_ordinary_device_error_remains_optional(phones, monkeypatch):
+    def unavailable():
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(device_tab, "rows", unavailable)
+    assert status._outdated_devices() == 0
+    assert status.device_warning(paired=True, readers=True) is None

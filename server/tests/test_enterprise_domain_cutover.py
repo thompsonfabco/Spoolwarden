@@ -329,13 +329,13 @@ def test_admins_local_only_all_five_checks():
         )
 
 
-def test_break_glass_overlay_applied_on_public_policy(monkeypatch):
+def test_break_glass_file_ignored_on_public_policy(monkeypatch):
     from spoolwarden.enterprise.store import break_glass
 
     monkeypatch.setattr(
         break_glass,
-        "overlay_toggles",
-        lambda tg: {**tg, "multiuser_login": False},
+        "read_state",  # use the actual gate with a lingering marker.
+        lambda: {"login": "off", "network": "open"},
     )
     fake_read = MagicMock()
     from spoolwarden.enterprise.store.repos import policy as policy_repo
@@ -346,7 +346,7 @@ def test_break_glass_overlay_applied_on_public_policy(monkeypatch):
         lambda r: PublicPolicyRow(3, frozenset({"multiuser_login", "local_accounts"}), True, True),
     )
     pub = policy.public_policy(read=fake_read)
-    assert "multiuser_login" not in pub.toggles_on
+    assert "multiuser_login" in pub.toggles_on
     assert "local_accounts" in pub.toggles_on
     assert pub.admins_local_only is True
     assert pub.active_admin_exists is True

@@ -623,7 +623,8 @@ def test_rf022_break_glass_with_the_store_down_still_requires_client_certificate
     _store_down(monkeypatch)
     opts = main_mod.serve_options(config.load(), tmp_path)
     assert opts.get("ssl_cert_reqs") == ssl.CERT_REQUIRED
-    assert policy.get_toggles()["multiuser_login"] is False                     # login is still overlaid off
+    with pytest.raises(StoreUnavailable):  # root-terminal recovery only.
+        policy.get_toggles()
 
 
 def test_rf022_the_last_known_allow_list_and_proxies_hold_through_an_outage(env, monkeypatch):
@@ -633,12 +634,14 @@ def test_rf022_the_last_known_allow_list_and_proxies_hold_through_an_outage(env,
                                   "trusted_proxies": ["10.0.0.0/8"]}
     break_glass.set_login_off(reason="test", actor="pytest")
     _store_down(monkeypatch)
-    assert setup_page._load_admin_allowlist() == ["10.9.0.0/16"]
+    with pytest.raises(StoreUnavailable):
+        setup_page._load_admin_allowlist()
+    assert network_lkg.fallback()["admin_allowlist"] == ["10.9.0.0/16"]
     setup_page._proxy_cache["until"] = 0.0
     assert setup_page.SetupPage._effective_client_ip(_req("10.0.0.5", x_forwarded_for="203.0.113.50")) == "203.0.113.50"
 
 
-def test_rf022_network_open_is_root_s_audited_off_switch(env, monkeypatch):
+def test_rf022_network_open_refuses_and_legacy_file_cannot_relax_network_controls(env, monkeypatch):
     from spoolwarden.enterprise.store import network_lkg
     from spoolwarden.enterprise import db_cli
     from spoolwarden.enterprise.store.repos import events as event_repos
@@ -646,9 +649,12 @@ def test_rf022_network_open_is_root_s_audited_off_switch(env, monkeypatch):
     _set_policy(network={"admin_allowlist": ["10.9.0.0/16"]})
     (config.paths().etc / "enterprise" / "mtls_ca.pem").write_text("x")
     args = SimpleNamespace(yes=True, network_open=True, break_glass_cmd=None)
-    assert db_cli._cmd_break_glass_network_open(args, confirm=lambda *a, **k: None, err_line=print) == 0
-    assert break_glass.network_open() is True and break_glass.is_active() is True
-    assert network_lkg.fallback() == {"mtls_enabled": False, "admin_allowlist": [], "trusted_proxies": []}
+    assert db_cli._cmd_break_glass_network_open(args, confirm=lambda *a, **k: None, err_line=print) == 1
+    assert not break_glass.break_glass_path().exists()
+    # an old override remains auditable and removable, but cannot change the network policy.
+    break_glass.set_login_off(reason="network_open", actor="pytest", network_open=True)
+    assert break_glass.network_open() is False and break_glass.is_active() is False
+    assert network_lkg.fallback() == {"mtls_enabled": False, "admin_allowlist": ["10.9.0.0/16"], "trusted_proxies": []}
     with get_store("helper").read.helper() as tx:
         evs = [e for e in event_repos.read(tx, limit=50) if e.kind == "enterprise.break_glass"]
     assert any(e.values.get("network") == "open" for e in evs), evs

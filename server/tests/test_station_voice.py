@@ -231,7 +231,8 @@ def test_install_sh_keeps_the_voice_and_leaves_the_fetch_to_modules_apply():
     text = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
     assert 'rm -rf "$OPT/resources"' not in text and "! -name voice" in text  # an upgrade keeps the voice
     assert "spoolwarden.station.voice" not in text and '"${WHEEL}[station-tts]"' not in text  # apply's step
-    assert "exec /usr/local/bin/spoolwarden modules apply" in text
+    assert 'if (( GUIDED )); then request_phase guided; else request_phase modules; fi' in text
+    assert text.index('argv = [cli, "modules", "apply"]') < text.index("os.execv(cli, argv)")
     assert 'station-tts = ["piper-tts==1.8.0"]' in (ROOT / "server" / "pyproject.toml").read_text(encoding="utf-8")
 
 

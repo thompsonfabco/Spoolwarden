@@ -5,7 +5,7 @@
 //   node tests/flash_walk.mjs <page url> <control file> <setup code> [<screenshot folder>]
 // The control file ({"boards": n, "jobfail": bool}) is how the test's fake Hub is told what is plugged in and how its job ends.
 import { spawn } from "node:child_process";
-import { endOwnBrowser } from "./aut5_browser_end.mjs";
+import { START_MS, announcedPort, endOwnBrowser } from "./aut5_browser_end.mjs";
 import { connectToPage } from "./aut5_run.mjs";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,7 +24,7 @@ const exe = env.AUT5_BROWSER || [...roots.flatMap((r) => [`${r}\\Microsoft\\Edge
 if (!exe) { console.error("AUT-5: no Chrome, Edge or Chromium found (set AUT5_BROWSER)"); process.exit(2); }
 const profile = mkdtempSync(join(tmpdir(), "aut5-flash-"));
 const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
-const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu", ...linux, "about:blank"], { stdio: "ignore", env: { ...process.env, TMPDIR: profile } });  // the headless browser; its temp folders go in its profile
+const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu", ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: profile } });  // the headless browser; its temp folders go in its profile
 const cleanup = () => { endOwnBrowser(proc); try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* held */ } };
 process.once("exit", cleanup);
 for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
@@ -81,9 +81,10 @@ export class ESPLoader { constructor(o) {} async main() { await new Promise((r) 
   async after() {} }
 `;
 
-let cdpPort;
-for (let i = 0; i < 300 && !cdpPort && proc.exitCode === null && proc.signalCode === null; i++) { await sleep(100); try { cdpPort = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ } }
-if (!cdpPort) { console.error("AUT-5: the browser could not start"); process.exit(3); }
+let browserErr = "";      // the browser's last lines: the pipe has to be read for as long as it runs
+proc.stderr.on("data", (d) => { browserErr = (browserErr + d).slice(-1500); });
+const cdpPort = await announcedPort(proc, START_MS);
+if (!cdpPort) { console.error(`AUT-5: the browser could not start (${proc.exitCode === null && proc.signalCode === null ? `no DevTools port after ${START_MS} ms` : "it exited"})\n${browserErr.trim()}`); process.exit(3); }
 // The page target opened by this walk's browser: asked for again until it is there, and the socket opened twice.
 const { ws } = await connectToPage(cdpPort);
 let id = 0;

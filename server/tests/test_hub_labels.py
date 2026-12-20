@@ -121,7 +121,7 @@ $(".spools-selbar .spools-print").click();
 out.printed = labelsAsked();
 out.lastId = lastId;
 chip("low").click();
-await sleep(900);
+await settle(() => rows().map((r) => r.dataset.id).join() === "5,6", "the two rows of the filter");
 out.afterFilter = { rows: rows().map((r) => Number(r.dataset.id)), bar: shown($(".spools-selbar")), on: rows().filter((r) => $(".spools-pick", r).checked).length, header: $(".spools-pickall").checked };
 // the filtered list: the header checkbox and Print labels give exactly the rows shown
 $(".spools-pickall").click();

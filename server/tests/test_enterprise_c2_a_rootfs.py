@@ -1108,7 +1108,7 @@ def test_f107_the_backup_unit_is_read_only_but_for_what_it_writes():
     assert d["ProtectSystem"] == "strict" and d["ProtectHome"] == "yes"
     paths = d["ReadWritePaths"].split()
     assert paths == ["/var/backups/filament-kit", "-/var/lib/filament-kit", "-/var/lib/spoolwarden-inventory",
-                     "-/etc/filament-kit/enterprise/audit-spool"]       # RTA-X0183: root's audit spool, root-owned
+                     "-/etc/filament-kit/enterprise/audit-spool", "-/etc/spoolwarden-authority"]
     assert not any(p.lstrip("-").startswith("/var/lib/filament-kit/") for p in paths)   # never below the state folder
     assert d["PrivateTmp"] == "yes" and d["NoNewPrivileges"] == "yes"
 
@@ -1456,6 +1456,10 @@ OTHER_SITES: dict[tuple[str, str, str], int] = {
     ('backup_io.py', 'replace', 'os.replace'): 1,
     ('backup_io.py', 'replace_folder', 'os.replace'): 1,
     ('backup_io.py', 'rmtree', 'shutil.rmtree'): 1,
+    # Restore-only exclusive sibling moves and retirement. Plain path operations are Windows-only.
+    ('backup_io.py', '_rename_restore', 'os.rename'): 1,
+    ('backup_io.py', '_RestoreSlot.prepare', 'os.mkdir'): 1,
+    ('backup_io.py', '_remove_restore_tree', 'shutil.rmtree'): 1,
     ('backup_io.py', 'scratch_dir', 'tempfile.TemporaryDirectory'): 1,
     ('backup_io.py', 'sqlite_ro', 'sqlite3.connect'): 1,
     ('backup_io.py', 'sqlite_scratch', 'sqlite3.connect'): 1,
@@ -1889,6 +1893,8 @@ PG_MODULE_REASONS: dict[str, str] = {
     "usage_cost.py": "service-owned cost settings folder for the selected reporting currency",
     "webhooks.py": "service-owned SQLite subscription state and outbound delivery queue",
     "work_admission.py": "local service writer and maintenance lock, with private owner permissions",
+    "datastore_mode.py": "the database mode record and locks in the authority folder (root's, "
+                         "0755, written by root only, O_NOFOLLOW opens); every other process only reads the record",
     "enterprise/store/health/__init__.py": READ,
     "enterprise/store/health/pg_checks.py": READ + " (bundled manifest.xml and backups dir probe)",
     "enterprise/store/health/probes.py": READ + " (database.xml, restore-pending.xml, and disk usage probe)",
@@ -1974,6 +1980,8 @@ AREA_WRAPPERS = {   # package functions a scope module may call that touch the f
     ("pairing", "make_state_dir"): "as root each part made through its parent's descriptor (safe_fs.open_dir_of)",
     ("inventory", "seed"): "the demo's sample, written only by demo.start(), which refuses first (MOUNTABLE False)",
     ("printers", "seed_usage"): "the demo's sample, written only by demo.start(), which refuses first (MOUNTABLE False)",
+    ("datastore_mode", "read_mode"): "reads only: stat and read of root's own mode record at a fixed root-owned path "
+                                     "(4.2); the event selector writes nothing through it",
 }
 OWN_OBJECTS = {"safe_fs", "nofollow"}
 

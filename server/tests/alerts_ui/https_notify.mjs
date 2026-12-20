@@ -12,7 +12,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { endOwnBrowser } from "../../../tests/aut5_browser_end.mjs";
+import { START_MS, announcedPort, endOwnBrowser, endRun } from "../../../tests/aut5_browser_end.mjs";
 
 process.exitCode = 2;
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => a.startsWith("--") ? [...acc, [a.slice(2), all[i + 1]]] : acc, []));
@@ -40,9 +40,8 @@ proc.on("error", (e) => { gone = e.code || e.message; });
 const cleanup = () => { endOwnBrowser(proc); server.close(); try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* held */ } };
 process.once("exit", cleanup);
 try {
-  let port;
-  for (let i = 0; i < 300 && !port && gone === null; i++) { await sleep(100); try { port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ } }
-  if (!port) { console.error(`AUT-5: the browser could not start (${exe}; ${gone === null ? "no DevTools port after 30 s" : "it exited: " + gone})\n${err.trim().split("\n").slice(-6).join("\n")}`); process.exit(3); }
+  const port = await announcedPort(proc, START_MS);
+  if (!port) { console.error(`AUT-5: the browser could not start (${exe}; ${gone === null ? `no DevTools port after ${START_MS} ms` : "it exited: " + gone})\n${err.trim().split("\n").slice(-6).join("\n")}`); process.exit(3); }
   const connect = async (url) => {
     const ws = new WebSocket(url);
     await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("could not reach the browser")); });
@@ -83,5 +82,5 @@ try {
   await ev("try { window.__note.close(); } catch (e) {} 'closed'");
   console.log(JSON.stringify(out));
   browser("Browser.close");
-  process.exitCode = 0;
 } finally { cleanup(); }
+endRun(0);

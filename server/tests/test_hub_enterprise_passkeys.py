@@ -244,7 +244,8 @@ const ADMIN_PW = "__ADMIN_PW__";
 
 // 1. Navigate to Enterprise -> Overview/Policy and configure WebAuthn (rp_id=localhost, allowed_origins=[ORIGIN])
 location.hash = "#enterprise/overview";
-const rpInput = await until(() => $('input[name="webauthn_rp_id"]'), "webauthn_rp_id input");
+const rpInput = await until(() => $('input[name="ent-subtab"][value="overview"]:checked') &&
+  $('.ent__panel input[name="webauthn_rp_id"]'), "overview webauthn_rp_id input");
 const origInput = await until(() => $('textarea[name="webauthn_allowed_origins"]'), "webauthn_allowed_origins textarea");
 rpInput.value = "localhost";
 rpInput.dispatchEvent(new Event("input", { bubbles: true }));

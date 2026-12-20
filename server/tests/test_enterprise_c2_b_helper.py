@@ -140,7 +140,7 @@ def test_f063_padded_role_create_makes_no_administrator_class_role():
 
 def test_f063_padded_set_password_with_the_code_skips_no_second_factor_guard():
     """_code_only_limits compared the raw action: `"set_password "` with the code reset an MFA account's password."""
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+    # use first-admin bootstrap to exercise the code-only guards.
     target = users.create_user("carol", "operator", password=MGR_PW)
     enterprise_seal.enrol_totp(target["id"])
     _multiuser()
@@ -764,7 +764,7 @@ def test_e11_console_enrolment_and_sign_in_through_the_helper():
 
 def test_a4_code_only_guard_reads_roots_marker_not_the_kit_store():
     """Code-only set_password guard reads authoritative PostgreSQL identity.credential (no kit-writable XML)."""
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+    # use first-admin bootstrap to exercise the code-only guards.
     target = users.create_user("carol", "operator", password=MGR_PW)
     enterprise_seal.enrol_totp(target["id"])
     _multiuser()
@@ -854,7 +854,7 @@ def test_f090_service_account_owner_is_the_caller_not_the_request():
 
 
 def test_f090_code_made_service_account_without_an_owner_is_refused():
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+    # use first-admin bootstrap to exercise the code-only guards.
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
     r = _call("enterprise_service_account_op", action="create", name="orphan", role="viewer", code=CODE)
@@ -1080,7 +1080,7 @@ def test_r1_a3_unsealed_record_drops_every_seal_with_seals_drop():
 
 def test_r1_a4_code_only_guard_reads_the_pg_credential_table():
     """_code_only_limits reads authoritative PostgreSQL identity.credential; kit cannot clear MFA state."""
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+    # use first-admin bootstrap to exercise the code-only guards.
     target = users.create_user("carol", "operator", password=MGR_PW)
     enterprise_seal.enrol_totp(target["id"])
     _multiuser()

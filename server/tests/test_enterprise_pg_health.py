@@ -118,8 +118,8 @@ def test_all_11_enterprise_db_check_states_match_contract_strings(
     r_bg = health._row_from_snapshot(_base_snapshot(break_glass=True))
     assert r_bg == {
         "state": "warn",
-        "text": "Enterprise break-glass override is active (login enforcement paused)",
-        "fix": "Clear break-glass once access is restored: sudo spoolwarden enterprise break-glass clear",
+        "text": "The legacy break-glass file is ignored. Sign-in is unchanged.",
+        "fix": "Remove the ignored file: sudo spoolwarden enterprise break-glass clear",
         "key": "hub.enterprise-db",
     }
 
@@ -194,10 +194,12 @@ def test_all_11_enterprise_db_check_states_match_contract_strings(
 
 def test_status_row_maps_store_exceptions_and_marker_files(
     env_paths: dict[str, Path],
+    provision_audit_parent,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import spoolwarden.enterprise.store as store_mod
 
+    provision_audit_parent()
     # Unreachable store -> StoreUnavailable
     monkeypatch.setattr(store_mod, "get", lambda proc="service": (_ for _ in ()).throw(StoreUnavailable("down")))
     r1 = health.status_row()
@@ -345,8 +347,8 @@ def test_status_enterprise_db_rows_wired_when_enterprise_on(
         "status_row",
         lambda: {
             "state": "warn",
-            "text": "Enterprise break-glass override is active (login enforcement paused)",
-            "fix": "Clear break-glass once access is restored: sudo spoolwarden enterprise break-glass clear",
+            "text": "The legacy break-glass file is ignored. Sign-in is unchanged.",
+            "fix": "Remove the ignored file: sudo spoolwarden enterprise break-glass clear",
             "key": "hub.enterprise-db",
         },
     )

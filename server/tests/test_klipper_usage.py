@@ -35,8 +35,10 @@ def env(tmp_path, monkeypatch):
 
 
 def history_job(**kw):
+    """The newest job of the recorded history, ended an hour ago: the log drops jobs older than 13 months."""
     jobs = json.loads((DATA / "SV08-MAX" / "history.json").read_text())["jobs"]
-    return {**jobs[0], **kw}
+    ended = time.time() - 3600      # the job's end; its length stays as recorded
+    return {**jobs[0], "start_time": ended - jobs[0]["total_duration"], "end_time": ended, **kw}
 
 
 def test_record_and_entries():
@@ -68,11 +70,13 @@ def test_a_stopped_job_without_lengths_has_no_grams():
 
 def test_real_timestamps_keep_full_precision():
     # a 6-significant-digit format turned both times of a 23-minute print into the same 10-digit number
-    job = {**history_job(), "job_id": "000099", "start_time": 1767270001.917, "end_time": 1767271379.388,
+    day_ago = int(time.time()) - 86400      # whole seconds, so that the fractions below are the ones written
+    started, ended = day_ago + 0.917, day_ago + 1377 + 0.388        # the print's two times
+    job = {**history_job(), "job_id": "000099", "start_time": started, "end_time": ended,
            "filament_used": 4321.123456789012}
     kusage.record("p", job, None)
     got = kusage.entries("p", 36500)[0]
-    assert got["started"] == 1767270001.917 and got["ended"] == 1767271379.388
+    assert got["started"] == started and got["ended"] == ended
     assert got["filament_mm"] == 4321.123456789012
 
 

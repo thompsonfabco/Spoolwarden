@@ -777,3 +777,66 @@ def test_container_name_clash_is_in_notices_and_locations_cli_note(fk_env, capsy
     assert locations_cli.cmd_list(lambda: FakeSm([])) == 0
     out, err = capsys.readouterr()
     assert "Note: Rack 01: Same name as a container in Rack." in err
+
+
+@pytest.mark.parametrize("binding", ["authority", "registered", "legacy", "none"])
+def test_restarted_storage_job_poll(saved, binding):
+    import subprocess
+    import sys
+
+    plan = {"renames": [["Rack 1", "Annex", False]], "spools": [[1, "Rack 1", "Annex"]]}
+    if binding in ("authority", "registered"):
+        plan["registered"] = {1: "2026-10-01T12:00:00Z"}
+    if binding == "authority":
+        plan["authority"] = "a" * 64
+    if binding != "none":
+        storage.set_rename_plan(plan)
+    original = storage._file().read_bytes()
+    epochs = config.paths().state / "inventory-epochs"
+    assert not epochs.exists()
+    child = """
+import json, sys
+from unittest.mock import patch
+sys.path.insert(0, "tests")
+from test_setup_page import AWAY, Helper, client, make
+from spoolwarden import inventory, storage_api
+app = make([], Helper())
+path = "/setup/api/settings/storage/job"
+assert storage_api._job is None
+with patch("spoolwarden.inventory_identity.dataset_id", side_effect=AssertionError), \\
+     patch("spoolwarden.setup_console.storage_tab.configured_client", side_effect=AssertionError), \\
+     patch.object(inventory, "pending_rename", wraps=inventory.pending_rename) as pending:
+    assert client(app, AWAY).get(path).status_code == 403
+    assert not pending.called
+    hub = client(app)
+    responses = [hub.get(path) for _ in range(2)]
+    assert all(r.status_code == 200 for r in responses)
+    assert responses[0].json() == responses[1].json()
+    assert pending.call_count == 2 and storage_api._job is None
+    print(json.dumps(responses[0].json()))
+"""
+    result = subprocess.run([sys.executable, "-c", child], cwd=Path(__file__).resolve().parents[1],
+                            check=True, text=True, stdout=subprocess.PIPE, timeout=30)
+    state = json.loads(result.stdout.splitlines()[-1])
+    print(binding, state)
+    assert not epochs.exists() and storage._file().read_bytes() == original
+    expected = None
+    if binding == "legacy":
+        expected = storage_api.UNFINISHED
+    elif binding != "none":
+        expected = (f"Error: {storage_api.say('storage_error_rename_unfinished')}\n"
+                    f"Fix: {storage_api.say('storage_fix_review_inventory')}")
+    assert state == {"state": "none" if binding == "none" else "failed", "step": None,
+                     "progress": None, "text": "", "error": expected}
+
+
+@pytest.mark.parametrize("state", ["running", "done", "failed"])
+def test_storage_poll_keeps_in_memory_job(hub, state, monkeypatch):
+    job = {"state": state, "step": None, "progress": 0.5, "text": "", "error": None}
+    if state == "failed":
+        job.update(error="refused", code="datastore_refused", reason="unavailable", action="Inspect the store.")
+    monkeypatch.setattr(storage_api, "_job", job)
+    monkeypatch.setattr(inventory, "pending_rename", lambda: pytest.fail("unexpected plan read"))
+    for _ in range(2):
+        response = hub.get("/setup/api/settings/storage/job")
+        assert response.status_code == 200 and response.json() == job

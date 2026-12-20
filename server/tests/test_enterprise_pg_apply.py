@@ -445,7 +445,9 @@ PG_DROPCLUSTER_LINES = {
     ("enterprise/store/cluster.py",
      "f\"If it is not needed, you can remove it with: sudo pg_dropcluster --stop {c['major']} {c['name']}\""),
     ("uninstall.sh", "if command -v pg_dropcluster >/dev/null 2>&1; then"),
-    ("uninstall.sh", 'pg_dropcluster --stop "$v" spoolwarden || true'),
+    ("uninstall.sh", 'pg_dropcluster --stop "$1" spoolwarden || true      # what is left says whether it worked, not its status'),
+    ("uninstall.sh", "if ! command -v pg_dropcluster >/dev/null 2>&1 || ! command -v pg_conftool >/dev/null 2>&1; then"),
+    ("uninstall.sh", 'by_hand=${missing:-"When its data is deleted, run: pg_dropcluster $1 spoolwarden"}'),
 }
 
 
@@ -667,7 +669,8 @@ def test_db_maint_service_and_timer_and_egress_hardening():
     assert svc["PrivateTmp"] == "yes"
     assert svc["LimitCORE"] == "0"
     rw_paths = svc["ReadWritePaths"].split()
-    assert "/etc/filament-kit" in rw_paths
+    assert rw_paths == ["/etc/filament-kit", "-/var/backups/filament-kit", "-/var/lib/filament-kit",
+                        "-/etc/spoolwarden-authority"]
     assert not any(p.lstrip("-").startswith("/var/lib/filament-kit/") for p in rw_paths)
 
     tmr = _unit("filament-kit-db-maint.timer")

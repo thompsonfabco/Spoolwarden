@@ -73,7 +73,7 @@ KEEP | server/spoolwarden/api/middleware.py | \bfk(?:a|s|cam)_|"fk_" | 0 | K4 | 
 KEEP | server/spoolwarden/plugins/print_management/gateway/media_relay.py | \bfk(?:a|s|cam)_|"fk_" | 0 | K4 | issued token prefixes
 KEEP | server/spoolwarden/station_requests.py | filament-kit station pairing | 2 | K5 | pairing domain strings, hashed on both ends
 KEEP | server/spoolwarden/backup_crypt.py | FKENC1 | 0 | K6 | encrypted backup magic
-KEEP | server/spoolwarden/backup/archive.py | filament-kit-backup|(?:etc|var/lib)/filament-kit | 6 | K6 | old backup names and roots restore forever
+KEEP | server/spoolwarden/backup/archive.py | filament-kit-backup|(?:etc|var/lib)/filament-kit | 7 | K6 | old backup names and roots restore forever
 KEEP | server/spoolwarden/backup/policy.py | filament-kit-backup|(?:etc|var/lib)/filament-kit | 18 | K6 | old backup names and roots restore forever
 KEEP | server/spoolwarden/backup/verifier.py | filament-kit-backup|etc/filament-kit | 4 | K6 | old backup names and roots restore forever
 KEEP | reader/lib/reader_core/src/ota_digest.h | fk-reader-ota | 2 | K7 | installed readers: OTA signing domain
@@ -154,6 +154,44 @@ KEEP | server/spoolwarden/cli/cmd_inventory.py | (?i)spoolman|7912|/api/v1/ | 8 
 KEEP | tools/e2e/fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 16 | S9 | pinned fixture Spoolman v0.27.0, import source for e2e only, removed after each run
 KEEP | tools/e2e/scenarios_import.py | (?i)spoolman|7912|/api/v1/ | 15 | S9 | e2e scenarios V5, V7, V8: imports from the fixture Spoolman
 KEEP | tools/e2e/test_fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 13 | S9 | tests of the fixture Spoolman and of the import scenarios' refusal rule
+KEEP | server/tests/at02/compat_cases.py | ^[ \t]*response = client\.get\("/api/v1/spool/1"\)\r?$ | 1 | S3 | Spoolman-compatible wire path for inventory spool lookup
+KEEP | server/tests/at02/mode_cases.py | ^[ \t]*r = client\.get\("/api/v1/spool/1"\)\r?$ | 1 | S3 | Spoolman-compatible wire path for inventory spool lookup
+KEEP | server/tests/at02/mode_cases.py | ^[ \t]*demo\.start\(spoolman=SimpleNamespace\(get=lambda path: \[\]\), registry_load=lambda: \{\}\)\r?$ | 1 | S3 | Required keyword-only argument to the demo API
+KEEP | server/tests/test_datastore_deferred.py | ^[ \t]*assert "/private/store" not in caplog\.text and "Spoolman could not follow" not in caplog\.text\r?$ | 1 | S3 | Exact historical diagnostic whose absence is asserted
+KEEP | server/tests/test_datastore_deferred_retries.py | ^[ \t]*@pytest\.mark\.parametrize\("name", \["inventory-spools", "spoolman-spools", "spoolman-filaments"\]\)\r?$ | 1 | S3 | Published export key or download URL
+KEEP | server/tests/test_datastore_deferred_retries.py | ^[ \t]*rc = cli\.main\(\["--json", "export", "spoolman-spools"\], sm_factory=lambda: sm\)\r?$ | 1 | S3 | Published export key or download URL
+KEEP | server/tests/test_datastore_deferred_retries.py | ^[ \t]*monkeypatch\.setattr\(history_tab, "_spoolman", lambda page: sm\)\r?$ | 1 | S3 | Existing setup console client factory monkeypatch
+KEEP | server/tests/test_datastore_deferred_retries.py | ^[ \t]*response = client\(app\)\.get\("/setup/api/export/spoolman-spools\.csv", headers=\{"X-Setup-Code": CODE\}\)\r?$ | 1 | S3 | Published export key or download URL
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*from test_inventory_migration import spoolman_zip  # noqa: F401  \(a whole-Hub backup with a real Spoolman database\)\r?$ | 1 | S4 | Existing backup fixture registration and lookup
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*e\.mp\.setattr\(inventory_backends, "names_spoolman", lambda raw: False\)\r?$ | 1 | S4 | Existing inventory selection predicate monkeypatch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*_stop\(e\.mp, restore_flow\.bio, "put_spoolman_db"\)\r?$ | 2 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*_stop\(e\.mp, restore_flow\.bio, "plain_put_spoolman_db"\)\r?$ | 2 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*return \(prep, lambda e, _: restore_flow\._put_spoolman_db\(None, e\.target, SimpleNamespace\(mode=0o600\), native=True\),\r?$ | 1 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*_stop\(e\.mp, archive, "_spoolman_pin"\)\r?$ | 1 | S4 | Existing source pinning hook monkeypatch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*return \(prep, lambda e, _: archive\._spoolman_copy\(None, e\.tmp\), \["I01"\], lambda e, _: True\)\r?$ | 1 | S4 | Existing archive copy entry point or writer ID
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*"backup\.restore_flow\._put_spoolman_db": _c_restore_inventory_db,\r?$ | 1 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*"backup\.archive\._spoolman_copy": _c_copy_inventory,\r?$ | 1 | S4 | Existing archive copy entry point or writer ID
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*env\.mp\.setattr\(restore_flow\.bio, "put_spoolman_db", lambda \*a, \*\*k: None\)\r?$ | 1 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*env\.mp\.setattr\(restore_flow\.bio, "plain_put_spoolman_db", lambda \*a, \*\*k: None\)\r?$ | 1 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*restore_flow\._put_spoolman_db\(None, env\.tmp / "spoolman\.db", SimpleNamespace\(mode=0o600\), native=False\)\r?$ | 1 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*real = restore_flow\._put_spoolman_db\r?$ | 2 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*env\.mp\.setattr\(inventory_backends, "names_spoolman", lambda raw: False\)\r?$ | 1 | S4 | Existing inventory selection predicate monkeypatch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*return request\.getfixturevalue\("spoolman_zip"\)\r?$ | 1 | S4 | Existing backup fixture registration and lookup
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*@pytest\.mark\.parametrize\("copy", \[archive\._spoolman_copy, archive\._meta_copy\]\)\r?$ | 1 | S4 | Existing archive copy entry point or writer ID
+KEEP | server/tests/test_datastore_guard_s0.py | ^[ \t]*return InventoryError\("spoolman GET /spool -> 503", status=503, body=body\)\r?$ | 1 | S3 | Exact simulated upstream HTTP error
+KEEP | server/tests/test_datastore_guard_s0.py | ^[ \t]*assert status == 502 and body\["error"\] == "spoolman_error"\r?$ | 1 | S3 | Exact upstream API error asserted independently of production
+KEEP | server/tests/test_datastore_guard_s0.py | ^[ \t]*raise AddFailed\(f"spoolman failed part-way: \{c\}", AddResult\(spool_ids=\[7, 8\]\)\) from c\r?$ | 1 | S3 | Exact partial write failure detail
+KEEP | server/tests/test_datastore_refusal_from.py | ^[ \t]*assert body\["error"\] == "spoolman_error"\r?$ | 1 | S3 | Exact upstream API error asserted independently of production
+KEEP | server/tests/test_datastore_residual_rename.py | ^[ \t]*monkeypatch\.setattr\("spoolwarden\.setup_console\.storage_tab\.Spoolman", lambda url: sm\)\r?$ | 1 | S3 | Existing setup console client factory monkeypatch
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*_seal\(mig\.backup\.spoolman_db\(\)\)\r?$ | 3 | S4 | Existing source database path helper or its monkeypatch
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*monkeypatch\.setattr\(mig, "_spoolman_pin", _forbidden\)\r?$ | 3 | S4 | Existing source pinning hook monkeypatch
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*monkeypatch\.setattr\(config, "load", lambda: \{"inventory_backend": "spoolman", "spoolman_url": mig\.SOURCE_URL\}\)\r?$ | 1 | S4 | Existing source URL field in a compatibility settings object
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*monkeypatch\.setattr\(archive, "spoolman_db", lambda: tmp_path / "source\.db"\)\r?$ | 1 | S4 | Existing source database path helper or its monkeypatch
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*monkeypatch\.setattr\(archive, "_spoolman_pin", _forbidden\)\r?$ | 1 | S4 | Existing source pinning hook monkeypatch
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*path, copy = \{OLD\["inventory_backend"\]: \(archive\.spoolman_db\(\), archive\._spoolman_copy\),\r?$ | 1 | S4 | Existing archive copy entry point or writer ID
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*target = scratch / \("flat\.db" if flatten else "spoolman\.db"\)\r?$ | 1 | S4 | Exact incoming backup filename
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*copy = scratch / "spoolman\.db"\r?$ | 1 | S4 | Exact incoming backup filename
+KEEP | server/tests/test_hub_datastore_residual_setup.py | ^[ \t]*out\.outage = !!\$\('#set-storage \[data-notice="spoolman_unreachable"\]'\);\r?$ | 1 | S3 | Exact UI notice selector for the ordinary outage case
 
 # Work-package ownership of raising a COUNT (the gate reads these from the merge base).
 OWNS | B0 | N1 | server/
@@ -252,6 +290,16 @@ OWNS | NI-13 | N7 | get.sh
 OWNS | NI-13 | N7 | server/spoolwarden/update_migration.py
 OWNS | NI-13 | N7 | server/spoolwarden/cli/cmd_update_migrate.py
 OWNS | NI-13 | N7 | tests/test_update_migration.py
+OWNS | NI-15 | N7 | server/tests/at02/compat_cases.py
+OWNS | NI-15 | N7 | server/tests/at02/mode_cases.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_deferred.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_deferred_retries.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_guard_g3.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_guard_s0.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_refusal_from.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_residual_rename.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_restore_sources.py
+OWNS | NI-15 | N7 | server/tests/test_hub_datastore_residual_setup.py
 
 # COUNT lines: generated by `tools/check_old_names.py --baseline`, lowered by `--tighten`
 COUNT | N1 |  | 16
@@ -282,7 +330,7 @@ COUNT | N1 | get.sh | 5
 COUNT | N4 | get.sh | 46
 COUNT | N7 | get.sh | 0
 COUNT | N1 | install/ | 84
-COUNT | N4 | install/ | 38
+COUNT | N4 | install/ | 41
 COUNT | N6 | install/ | 36
 COUNT | N7 | install/ | 27
 COUNT | N7 | install/install.sh | 4
@@ -306,7 +354,7 @@ COUNT | N7 | server/ | 0
 COUNT | N1 | server/spoolwarden/ | 331
 COUNT | N2 | server/spoolwarden/ | 5
 COUNT | N3 | server/spoolwarden/ | 0
-COUNT | N4 | server/spoolwarden/ | 96
+COUNT | N4 | server/spoolwarden/ | 97
 COUNT | N5 | server/spoolwarden/ | 29
 COUNT | N6 | server/spoolwarden/ | 404
 COUNT | N7 | server/spoolwarden/ | 499
@@ -327,13 +375,23 @@ COUNT | N7 | server/spoolwarden/setup_static/ | 20
 COUNT | N7 | server/spoolwarden/shared_static/strings.js | 50
 COUNT | N7 | server/spoolwarden/update_migration.py | 0
 COUNT | N7 | server/spoolwarden/web/ | 41
-COUNT | N1 | server/tests/ | 837
+COUNT | N1 | server/tests/ | 843
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 0
 COUNT | N4 | server/tests/ | 1008
-COUNT | N5 | server/tests/ | 42
+COUNT | N5 | server/tests/ | 46
 COUNT | N6 | server/tests/ | 296
-COUNT | N7 | server/tests/ | 1912
+COUNT | N7 | server/tests/ | 1949
+COUNT | N7 | server/tests/at02/compat_cases.py | 0
+COUNT | N7 | server/tests/at02/mode_cases.py | 0
+COUNT | N7 | server/tests/test_datastore_deferred.py | 0
+COUNT | N7 | server/tests/test_datastore_deferred_retries.py | 0
+COUNT | N7 | server/tests/test_datastore_guard_g3.py | 0
+COUNT | N7 | server/tests/test_datastore_guard_s0.py | 0
+COUNT | N7 | server/tests/test_datastore_refusal_from.py | 0
+COUNT | N7 | server/tests/test_datastore_residual_rename.py | 0
+COUNT | N7 | server/tests/test_datastore_restore_sources.py | 0
+COUNT | N7 | server/tests/test_hub_datastore_residual_setup.py | 0
 COUNT | N7 | server/tests/test_inventory_capture.py | 5
 COUNT | N7 | server/tests/test_inventory_migration.py | 0
 COUNT | N7 | server/tests/test_moonraker_takeover.py | 0

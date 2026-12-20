@@ -954,8 +954,13 @@ def test_scripts():
     assert "spoolwarden.backup keep-days" in text and "-mtime +$((KEEP - 1))" in text
     inst = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
     assert '--restore) [ $# -ge 2 ] || usage; RESTORE="$2"' in inst
-    assert 'exec /usr/local/bin/spoolwarden restore --yes "$RESTORE"' in inst
-    assert inst.index("restore --yes") < inst.index("# ---------- 4. install mode")
+    restore = inst[inst.index("# ---------- restore:"):inst.index("# ---------- 4. install mode")]
+    assert 'if [ -n "${PASSWORD_FILE:-}" ]; then' in restore
+    assert 'request_phase restore "$RESTORE" "$PASSWORD_FILE"\n' in restore
+    assert 'request_phase restore "$RESTORE"\n' in restore
+    owner = inst.split('if terminal[0] == "restore":', 1)[1]
+    assert 'password = ["--password-file", terminal[2]] if len(terminal) == 3 else []' in owner
+    assert owner.index('argv = [cli, "restore", "--yes", *password, terminal[1]]') < owner.index("os.execv(cli, argv)")
     wrap = (ROOT / "install" / "spoolwarden-cli.sh").read_text(encoding="utf-8")
     assert '    backup | restore) run_as_root "$@" ;;' in wrap
 

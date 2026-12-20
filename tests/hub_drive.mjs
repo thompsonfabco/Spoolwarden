@@ -9,7 +9,7 @@
 // typing are real input events at the element's centre, so an element that is covered or too small is not clicked. Output
 // on stdout: {ok: true, log: [...]}; exit 0 passed, 1 the steps failed or the page did not open, 2 the run itself failed, 3 no browser could start here.
 import { spawn } from "node:child_process";
-import { endOwnBrowser } from "./aut5_browser_end.mjs";
+import { START_MS, announcedPort, endOwnBrowser, endRun } from "./aut5_browser_end.mjs";
 import { connectToPage } from "./aut5_run.mjs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -66,12 +66,8 @@ async function main() {
   process.once("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
   try {
-    let port;
-    for (let i = 0; i < 300 && !port && gone === null; i++) {
-      await sleep(100);
-      try { port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ }
-    }
-    if (!port) { console.error(`the browser could not start (${exe}; ${gone === null ? "no DevTools port after 30 s" : "it exited: " + gone})\n${err.trim()}`); return 3; }
+    const port = await announcedPort(proc, START_MS);
+    if (!port) { console.error(`the browser could not start (${exe}; ${gone === null ? `no DevTools port after ${START_MS} ms` : "it exited: " + gone})\n${err.trim()}`); return 3; }
     const { ws } = await connectToPage(port);      // asks for the page again until it is there, and opens the socket twice
     let id = 0, api_last = "start";
     const waiting = new Map(), errors = [], log = [];
@@ -181,4 +177,4 @@ async function launch() {
   for (let attempt = 0; attempt < 3 && (code === 3 || code === 4); attempt++) { if (attempt) await sleep(2000); code = await main(); }
   return code === 4 ? 1 : code;      // a page that never opened is a failure; only a browser that cannot start is exit 3 (a skip unless AUT5_REQUIRED=1)
 }
-launch().then((code) => { process.exitCode = code; }, (e) => { console.error("drive:", e.message); process.exitCode = 2; });
+launch().then(endRun, (e) => { console.error("drive:", e.message); endRun(2); });

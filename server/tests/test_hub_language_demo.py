@@ -55,6 +55,8 @@ const open = async () => { $('[data-action="language-more"]').click(); await unt
 const rows = () => Object.fromEntries($$("dialog[open] .settings__lang-row").map((r) => [r.dataset.code, [text($(".settings__name", r)), text($(".muted", r)), $$(".status", r).map(text), $$("button", r).map((b) => text(b))]]));
 const result = () => text($("dialog[open] .result__text"));
 const close = async () => { $("dialog[open] [data-action='confirm']").click(); await sleep(150); };
+// the result is said first; the list is then read again and drawn with the row's other button
+const redrawn = (code, button) => until(() => { const r = rows()[code]; return r && r[3].join() === button; }, "the row of " + code + " with " + button);
 $('[data-action="language-more"]').click();
 out.loading = $$("dialog[open] .skeleton__item").length;
 await until(() => $("dialog[open] .settings__lang-row"), "the rows");
@@ -62,6 +64,7 @@ out.title = text($("dialog[open] .dialog__title"));
 out.rows = rows();
 $('dialog[open] [data-action="language-install-ru"]').click();
 await until(() => (result() || "").includes("installed"), "the install result");
+await redrawn("ru", "Remove");
 out.installed = [result(), (await calls("languages/ru/install")).length, rows().ru];
 await close();
 await stub({ hub: "de" });
@@ -74,6 +77,7 @@ await stub({ hub: "en" });
 await open();
 $('dialog[open] [data-action="language-remove-de"]').click();
 await until(() => (result() || "").includes("removed"), "the removal");
+await redrawn("de", "Install");
 out.removed = [result(), (await calls("languages/de/remove")).length, rows().de];
 await close();
 await stub({ install_error: "The pack has no strings. Check the file." });
@@ -168,8 +172,7 @@ window.SW_TEXT = saved;
 def test_appearance_language_is_automatic_kept_in_this_browser_and_sets_the_pages_lang(lang_stub, tmp_path):
     page = go(lang_stub, tmp_path, r"""
 location.hash = "#settings/appearance";
-await until(() => $('[name="appearance.language"]'), "the Language choice");
-await sleep(500);
+await until(() => $('[name="appearance.language"] option[value="de"]'), "the Hub's languages in the Language choice");
 const pick = () => $('[name="appearance.language"]');
 out.options = [...pick().options].map((o) => [o.value, o.textContent]);
 out.hint = text($(".field__hint", pick().closest(".field")));

@@ -646,6 +646,19 @@ def test_registry_lifecycle(isolated_registry):
         isolated_registry.get("dummy_first")
 
 
+def test_a_second_provider_under_a_registered_id_is_refused_and_the_first_stays(isolated_registry):
+    first, second = (_DummyProvider("dummy_first", kind=Kind.KNOWLEDGE, roles=frozenset({"first"}),
+                                    credential_type="dummy_first_cred") for _ in range(2))
+    isolated_registry.register(first)
+    isolated_registry.register(first)          # the same provider again changes nothing
+    with pytest.raises(ValueError, match="dummy_first"):
+        isolated_registry.register(second)
+    assert isolated_registry.all_providers() == (first,) and isolated_registry.get("dummy_first") is first
+    isolated_registry.unregister("dummy_first")
+    isolated_registry.register(second)         # the id is free again
+    assert isolated_registry.get("dummy_first") is second
+
+
 def test_helper_client_transport_events_and_refusal_mapping(monkeypatch: pytest.MonkeyPatch):
     captured_reqs: list[dict[str, Any]] = []
     forwarded_events: list[dict[str, Any]] = []
