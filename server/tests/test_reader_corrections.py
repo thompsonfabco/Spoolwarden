@@ -186,7 +186,7 @@ def test_the_package_is_the_readers_exact_zip_as_an_attachment(hub):
     assert r.headers["content-disposition"].endswith('.zip"')
     z = zipfile.ZipFile(io.BytesIO(r.content))
     assert f"{a}_0.jpg" in z.namelist() and z.read(f"{a}_0.jpg") == JPEG
-    assert r.content == local_reader.feedback_bundle(config.load())          # byte for byte what the reader gives
+    assert r.content == data["bundle_sent"]                                  # byte for byte what the reader gave
 
 
 def test_the_package_of_nothing_is_refused_and_a_big_one_is_too_large(hub, monkeypatch):

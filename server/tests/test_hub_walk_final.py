@@ -67,7 +67,7 @@ def test_updates_title_is_at_the_top_of_its_header(hub_change, tmp_path):
     page = _page_drive(hub_change, tmp_path, PRELUDE + """
 await open("updates");
 SW.setLock("unlocked", { code: "__CODE__" });
-await sleep(500); await settle();
+await until(() => $(".page-head__actions"), "the Check now button"); await settle();
 const head = $(".page-head");
 return { gap: $("h1").getBoundingClientRect().top - head.getBoundingClientRect().top, actions: !!$(".page-head__actions") };
 """)

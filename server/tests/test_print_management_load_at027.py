@@ -204,8 +204,12 @@ def _seed_scoped_environment(db, tmp_path):
     return users, blobs
 
 
-def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp_path, monkeypatch, host):
-    """AT-027: 10/50/100/250 simulated printers + 20 scoped users, faults, dispatch, and 404 checks."""
+@pytest.mark.parametrize("measure", ["time", "memory"])
+def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp_path, monkeypatch, host, measure):
+    """AT-027: 10/50/100/250 simulated printers + 20 scoped users, faults, dispatch, and 404 checks.
+
+    The same load runs twice: memory tracing makes the sweeps about three to seven times slower, so the times are measured
+    without it."""
     with pg_store["helper"].write.helper() as tx:
         policy.save_policy(policy.load_policy(tx=tx, apply_break_glass=False), tx=tx)
 
@@ -272,8 +276,9 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
             )
         reports.add_printers(batch_ids)
 
-    tracemalloc.start()
-    mem_before, _ = tracemalloc.get_traced_memory()
+    if measure == "memory":
+        tracemalloc.start()
+    mem_before, _ = tracemalloc.get_traced_memory()      # (0, 0) when nothing is traced
     db_size_before = db.execute("SELECT pg_database_size(current_database())").fetchone()[0]
 
     registered = 0
@@ -292,9 +297,9 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
                 producer.tick()
             samples.append(time.perf_counter() - t0)
         tier_latencies[tier] = (_percentile(samples, 50), _percentile(samples, 95))
-        # Target 100-printer sweep p95 must stay under 5.0 s (1.0 s nominal + headroom for active tracemalloc + parallel xdist CPU contention; observed 2.41 s under tracemalloc);
+        # Target 100-printer sweep p95 must stay under 5.0 s (1.0 s nominal + headroom for parallel xdist CPU contention);
         # 250-printer exploratory must not evict sources.
-        if tier <= 100:
+        if measure == "time" and tier <= 100:
             assert tier_latencies[tier][1] < 5.0, (tier, tier_latencies[tier])
         assert len(broker._sources) == tier
 
@@ -383,7 +388,8 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
         asyncio.run(_run_20_users())
         api_p50 = _percentile(api_latencies, 50)
         api_p95 = _percentile(api_latencies, 95)
-        assert api_p95 < 5.0, (api_p50, api_p95)  # 20-coroutine single-process ASGITransport serialization under active tracemalloc + parallel xdist contention
+        if measure == "time":
+            assert api_p95 < 5.0, (api_p50, api_p95)  # 20-coroutine single-process ASGITransport serialization under parallel xdist contention
         assert sum(broker._subscribers.values()) == 0
 
         # Verify zero dropped critical private_event rows via bounded cursor pagination.
@@ -538,7 +544,9 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
     )
 
     mem_after, _ = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
+    if measure == "memory":
+        assert mem_after > 0      # the tracing was on to the end
+        tracemalloc.stop()
     db_size_after = db.execute("SELECT pg_database_size(current_database())").fetchone()[0]
 
     # Assert bounded memory delta (< 64 MiB), bounded DB size growth (< 64 MiB), and bounded broker queues.

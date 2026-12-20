@@ -201,7 +201,8 @@ def app(data: dict) -> Starlette:
             for e in data["queue"]:
                 for n, j in enumerate(e["jpegs"]):
                     z.writestr(f"{e['id']}_{n}.jpg", j)
-        return Response(buf.getvalue(), media_type="application/zip")
+        data["bundle_sent"] = buf.getvalue()      # a ZIP holds the time it was built, so a second one can differ
+        return Response(data["bundle_sent"], media_type="application/zip")
 
     async def feedback_image(request: Request):
         if (r := _gate(request)):
