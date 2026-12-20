@@ -141,6 +141,8 @@ function readerTile() {
   const cloud = S.cloud_reads;
   const t = S.reader_install_pending
     ? tile(SW.t("common_label_reader"), "#settings/label-reader", SW.t("features_reader_not_installed"), SW.t("features_reader_finish"), false)
+    : cloud.available === false
+    ? tile(SW.t("common_label_reader"), "#settings/label-reader", cloud.message, cloud.action, !S.anthropic.ai_intake)
     : tile(SW.t("common_label_reader"), "#settings/label-reader", SW.t("overview_tile_reader_value", { used: cloud.used, limit: cloud.limit }),
       SW.t("overview_tile_reader_line"), !S.anthropic.ai_intake);
   later(corrSaved().then(async (on) => {

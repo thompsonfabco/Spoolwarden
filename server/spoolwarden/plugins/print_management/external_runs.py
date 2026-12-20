@@ -6,7 +6,7 @@ import logging
 import math
 from uuid import uuid4
 
-from ... import config, demo
+from ... import config, datastore_mode, demo
 from ...bridge import usage
 from ...bridge.klipper import usage as klipper_usage
 from ...enterprise import store
@@ -91,6 +91,7 @@ class ExternalRuns:
             return
         if self.session is None:
             self.session = uuid4().hex
+        blocked = None
         for pid, generation, epoch in rows:
             try:
                 if pid not in enrollments:
@@ -104,7 +105,9 @@ class ExternalRuns:
                 if sample.connectivity != "unsupported":
                     try:
                         references, following = _references(sample.family, pid, self.offsets.get(pid, 0))
-                    except (usage.UsageError, OSError, ValueError):
+                    except (usage.UsageError, OSError, ValueError) as exc:
+                        if datastore_mode.refusal_from(exc) is not None:
+                            raise
                         log.warning("print management usage reader unavailable")
                 with writer.task(_TASK) as tx:
                     production_runs.record(tx, pid, epoch, self.session, sample, references, enrollment,
@@ -126,9 +129,17 @@ class ExternalRuns:
                     self.offsets[pid] = following
                 else:
                     self.offsets.pop(pid, None)
-            except (SupersededObservation, ModuleError, store.StoreError, usage.UsageError, OSError, ValueError):
+            except Exception as exc:  # noqa: BLE001 - preserve wrapped inventory refusals too
+                refused = datastore_mode.refusal_from(exc)
+                if refused is not None:
+                    blocked = blocked or refused
+                    continue
+                if not isinstance(exc, (SupersededObservation, ModuleError, store.StoreError, usage.UsageError, OSError, ValueError)):
+                    raise
                 log.warning("print management observation could not be recorded")
         self.after = rows[-1][0] if len(rows) == 32 else ""
+        if blocked is not None:
+            raise blocked  # Report once through the watcher without starving other printers.
 
     def reset(self):
         if self.session is not None:

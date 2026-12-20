@@ -177,7 +177,11 @@ class Tools:
     def _through_hub(self) -> bool:
         """The connector's spool writes go through the Hub (api.ENTERPRISE_WEB_ROUTES) when this unit writes through
         the kit API and the Enterprise module is on; otherwise it writes Spoolman itself, as before."""
-        return self.kit_writes and "enterprise" in modules.enabled(self.cfg())
+        if not self.kit_writes:
+            return False
+        from .. import datastore_mode
+        # Read the mode first so damaged settings cannot divert a write away from the Hub's RBAC.
+        return datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(self.cfg())
 
     def _drop_lines_of_existing(self, items: list) -> list:
         have = {(str((f.get("vendor") or {}).get("name") or "").lower(), str(f.get("name") or "").lower())
@@ -355,12 +359,20 @@ def _spool_view(s: dict) -> dict:
 
 def error_text(e: BaseException) -> str | None:
     """The text a caller may see for a deliberate refusal; None for a crash (logged, not shown)."""
+    from .. import datastore_mode
+    if isinstance(e, slots.SlotError) and e.http == 503 and e.code == datastore_mode.REFUSAL_CODE:
+        return str(e)  # The Hub client already rendered the safe reason, action and any spools added by the Hub.
+    refused = datastore_mode.refusal_from(e)    # a database mode refusal: its sentence and the action (NV13)
+    if refused is not None:
+        text = f"{datastore_mode.REASONS.get(refused.reason, refused.reason)} {refused.action}".strip()
+        partial = getattr(e, "partial", None)   # an add that stopped part-way: the spools it already made
+        return f"{text} (spools already added: {partial.spool_ids})" if partial is not None else text
     if isinstance(e, TagConflict):
         return f"{e} (force moves it; ask the user first)" if e.reason == "tag_on_other_spool" else str(e)
     if isinstance(e, AddFailed):
         return f"{e} (spools already added: {e.partial.spool_ids})"
     if isinstance(e, SpoolmanError):
-        return "The inventory is not reachable" if e.status is None else str(e)
+        return "The inventory is not reachable" if e.status is None else e.shown
     if isinstance(e, ProfileError):
         return e.message
     if isinstance(e, demo.DemoError):    # a stop of the demo ("Not in the demo.")

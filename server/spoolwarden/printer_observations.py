@@ -5,12 +5,19 @@ import datetime as dt
 import hashlib
 from collections import defaultdict
 
-from . import config, demo, operational_state, operating_report, workshop_digest
+from . import config, datastore_mode, demo, operational_state, operating_report, workshop_digest
 
 CADENCE = 60  # Minimum seconds between persisted connection observations for a printer.
 MAX_GAP = 120  # Status samples farther apart cannot establish an observed interval.
 RETENTION = 90 * 86400  # Retained observed seconds per printer.
 STATES = ("busy", "idle", "offline", "online", "fault")  # Online alone does not establish utilization.
+
+
+def _guarded_path(pid):
+    path = _path(pid)
+    datastore_mode.guard_store("O26", path.parent)
+    datastore_mode.guard_store("O26", path)
+    return path
 
 
 def _path(pid):
@@ -19,7 +26,7 @@ def _path(pid):
 
 
 def intervals(pid):
-    return operational_state.read(_path(pid), {"version": 1, "intervals": []})["intervals"]
+    return operational_state.read(_guarded_path(pid), {"version": 1, "intervals": []})["intervals"]
 
 
 class Recorder:
@@ -27,6 +34,14 @@ class Recorder:
         self.last = {}  # Continuity starts with the first sample after a process restart.
 
     def observe(self, pid, online, state, mono, wall):
+        try:
+            self._observe(pid, online, state, mono, wall)
+        except datastore_mode.DatastoreRefused:
+            # Refusal before admission or during publication breaks this printer's continuity.
+            self.last.pop(pid, None)
+            raise
+
+    def _observe(self, pid, online, state, mono, wall):
         if demo.is_on():
             return
         kind = ("offline" if online is False else "busy" if online and state in ("RUNNING", "PAUSE")
@@ -34,13 +49,14 @@ class Recorder:
         prev = self.last.get(pid)
         if prev and prev[0] == kind and 0 <= mono - prev[1] < CADENCE:
             return
+        _guarded_path(pid)
         self.last[pid] = (kind, mono, wall)
         if not prev or not kind or prev[0] != kind:
             return
         elapsed = mono - prev[1]
         if not 0 < elapsed <= MAX_GAP or abs(wall - prev[2] - elapsed) > 2 or wall <= prev[2]:
             return
-        saved = operational_state.read(_path(pid), {"version": 1, "intervals": []})
+        saved = operational_state.read(_guarded_path(pid), {"version": 1, "intervals": []})
         rows = [r for r in saved["intervals"] if r[1] >= wall - RETENTION]
         if rows and rows[-1][1] > prev[2]:
             return
@@ -51,7 +67,7 @@ class Recorder:
         saved["intervals"] = rows[-32000:]
         if kind == "busy":
             saved["busy_seconds"] = saved.get("busy_seconds", 0) + (wall - prev[2])
-        operational_state.write(_path(pid), saved)
+        operational_state.write(_guarded_path(pid), saved)
 
 
 def scoped_intervals(pid, start, end, decision):

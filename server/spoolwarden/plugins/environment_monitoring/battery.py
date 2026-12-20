@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import time
 
-from ... import config, demo, events, event_sink, modules, operational_state
+from ... import config, datastore_mode, demo, events, event_sink, modules, operational_state
 from ...telemetry_history import snapshot_lock
 from ...telemetry_ingress import IngressDenied
 from . import observations
@@ -32,7 +32,9 @@ def _window(value):
 
 def present(binding, *, now=None):
     now = time.time() if now is None else now
-    state = operational_state.read(_path(), {}).get(binding["device"], {})
+    path = _path()
+    datastore_mode.guard_store("O11", path)
+    state = operational_state.read(path, {}).get(binding["device"], {})
     policy = binding.get("battery")
     if not policy or state.get("epoch") != binding["epoch"] or state.get("policy") != policy:
         return {"status": "unknown", "reported_at": None, "last_low_at": None}
@@ -63,7 +65,7 @@ def ingest(device, payload, *, now=None):
         if reported < observations.parse_utc(binding["effective_at"]).timestamp():
             raise ValueError("Detector report predates its configuration")
         path = _path()
-        with snapshot_lock(path):
+        with snapshot_lock(path, code="O11"):
             rows = operational_state.read(path, {})
             row = rows.get(device, {})
             if row.get("epoch") != binding["epoch"] or row.get("policy") != policy:
@@ -71,6 +73,7 @@ def ingest(device, payload, *, now=None):
             if row.get("pending"):
                 _publish(row["pending"])
                 row.pop("pending")
+                datastore_mode.guard_store("O11", path)
                 operational_state.write(path, rows)
             if seq <= row.get("sequence", -1) or reported < row.get("reported_at", 0):
                 return 0
@@ -79,10 +82,12 @@ def ingest(device, payload, *, now=None):
             if low and not row.get("low"):
                 update["pending"] = hashlib.sha256(f"{device}:{binding['epoch']}:{seq}".encode()).hexdigest()[:32]
             rows[device] = update
+            datastore_mode.guard_store("O11", path)
             operational_state.write(path, rows)
             if update.get("pending"):
                 _publish(update["pending"])
                 update.pop("pending")
+                datastore_mode.guard_store("O11", path)
                 operational_state.write(path, rows)
             return 1
 

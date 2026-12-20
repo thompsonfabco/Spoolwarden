@@ -7,7 +7,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
-from . import alert_delivery, alerts, analytics, config, demo, events, operating_report as reports, operational_state
+from . import alert_delivery, alerts, analytics, config, datastore_mode, demo, events, operating_report as reports, operational_state
 
 _LOCK = threading.Lock()  # Serialize maintenance checks and the Settings writer in the Hub.
 
@@ -20,6 +20,7 @@ def settings(who, values=None, now=None):
     now = time.time() if now is None else now
     owner = hashlib.sha256(who.encode()).hexdigest()
     with _LOCK:
+        datastore_mode.guard_store("O23", path())
         state = operational_state.read(path(), {"version": 1, "users": {}})
         if state.get("version") != 1:
             raise ValueError("Unknown digest schedule version.")
@@ -37,15 +38,20 @@ def settings(who, values=None, now=None):
                 prior = users.get(owner, {})
                 if prior.get("cadence") != cadence or prior.get("quiet") != quiet:
                     users[owner] = {"cadence": cadence, "quiet": quiet, "since": now}
+            datastore_mode.guard_store("O23", path())
             operational_state.write(path(), state)
         return dict(users.get(owner, {"cadence": "off"}))
 
 
 def tick(now=None):
-    if not path().exists() or demo.is_on():
+    if demo.is_on():
+        return
+    datastore_mode.guard_store("O23", path())
+    if not path().exists():
         return
     now = time.time() if now is None else now
     with _LOCK:
+        datastore_mode.guard_store("O23", path())
         state = operational_state.read(path(), {"version": 1, "users": {}})
         changed = False
         for spec in state["users"].values():
@@ -64,6 +70,7 @@ def tick(now=None):
             spec.update(period=end.isoformat(), start=start.isoformat())
             changed = True
         if changed:
+            datastore_mode.guard_store("O23", path())
             operational_state.write(path(), state)
 
 
@@ -111,6 +118,7 @@ def view(who, decision, now=None):
     # Publish a durable inbox reference only after this recipient's authorized projection succeeded.
     # Reopening the same card reprojects live permissions without creating another inbox entry.
     with _LOCK:
+        datastore_mode.guard_store("O23", path())
         state = operational_state.read(path(), {"version": 1, "users": {}})
         owner = hashlib.sha256(who.encode()).hexdigest()
         live = state["users"].get(owner)
@@ -119,6 +127,7 @@ def view(who, decision, now=None):
         ref = hashlib.sha256(f'{owner}:hub:{spec["cadence"]}:{spec["quiet"]["zone"]}:{spec["period"]}'.encode()).hexdigest()
         if live.get("inbox") != ref:
             live["inbox"] = ref
+            datastore_mode.guard_store("O23", path())
             operational_state.write(path(), state)
         result["channel"] = "hub"
         result["id"] = ref

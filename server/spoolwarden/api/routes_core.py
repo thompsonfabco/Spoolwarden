@@ -31,8 +31,11 @@ def _number(q, name: str, kind=int):
 
 def info_body(ctx, request: Request | None = None) -> dict:
     from .. import demo, languages
-    c = config.load()
-    client = _client_ctx(request, client_type="api", surface="api") if request is not None and "enterprise" in ctx.on else None
+    from ..setup_page.proxy import auth_settings
+    from .. import enterprise
+    c = auth_settings()
+    auth = enterprise.auth_enabled(on="enterprise" in ctx.on)
+    client = _client_ctx(request, client_type="api", surface="api") if request is not None and auth else None
     return {
         "name": c["server_name"],
         "version": __version__,
@@ -50,6 +53,13 @@ def info_body(ctx, request: Request | None = None) -> dict:
 async def info(request: Request):
     ctx = get_ctx(request)
     return JSONResponse(await run_in_threadpool(info_body, ctx, request))
+
+
+async def ready(request: Request):
+    from .. import readiness
+
+    body = await run_in_threadpool(readiness.probe)
+    return JSONResponse(body, status_code=200 if body["ready"] else 503, headers={"Cache-Control": "no-store"})
 
 
 async def hub_get(request: Request):
@@ -91,8 +101,20 @@ async def health_get(request: Request):
     if days not in (7, 30):
         raise BadRequest("days must be 7 or 30", "days")
 
+    from .. import datastore_mode
+    mode = datastore_mode.health_fields()
+    if mode["state"] != "ok":       # MIGRATING and RECOVERY_REQUIRED answer 503 with the reason
+        # Use the same snapshot for both parts of the response, even during a mode change.
+        fields = {key: mode[key] for key in ("reason", "mode", "action", "message")}
+        code = datastore_mode.REFUSAL_CODE
+        return JSONResponse({"error": code, "code": code, **fields, "datastore": mode}, 503,
+                            headers={"Cache-Control": "no-store"})
+
     def view():     # the checks read config and probe services: both run in the worker thread, not on the event loop
-        return health.health_view(days=days, current_checks=_current_checks())
+        out = health.health_view(days=days, current_checks=_current_checks())
+        if isinstance(out, dict):
+            out["datastore"] = mode     # the mode (and the reason when not healthy) on /api/health
+        return out
 
     return JSONResponse(await run_in_threadpool(view))
 
@@ -130,6 +152,7 @@ async def http_error(request: Request, exc: HTTPException):
 
 ROUTES = (
     route("GET", "/api/info", info, auth_policy="public"),
+    route("GET", "/api/ready", ready, auth_policy="public"),
     route("GET", "/api/hub", hub_get),
     route("GET", "/api/health", health_get),
     route("GET", "/api/analytics", analytics_get),

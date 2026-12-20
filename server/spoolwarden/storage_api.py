@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections import Counter
 
-from . import inventory, placement, storage
+from . import datastore_mode, event_sink, inventory, placement, storage
+from .inventory_port import inventory_provider, peek_bound_spools
 from .spoolman import SpoolmanError
 from .storage import BULK, CONTAINERS, MATERIALS, Location, Problem, Storage
 
@@ -28,9 +30,10 @@ JOB_STEPS_ABOVE = inventory.RENAME_BATCH       # up to this many renamed spools:
 class StorageRefused(ValueError):
     """The list was not saved. `status` is 400 (the list or change is wrong), 409 (a rename is running) or 502."""
 
-    def __init__(self, message: str, errors: list[dict], status: int = 400):
+    def __init__(self, message: str, errors: list[dict], status: int = 400, *, inventory_reason: str | None = None):
         super().__init__(message)
         self.errors, self.status = errors, status
+        self.inventory_reason = inventory_reason
 
 
 # ---------------------------------------------------------------- the messages the server sends
@@ -39,6 +42,8 @@ class StorageRefused(ValueError):
 # exactly the same text, first letter included (test_the_storage_messages_are_the_catalogue_texts keeps them equal), so
 # a client that wants the text in another language finds it by the key. {name} holes are filled by `say`.
 MESSAGES = {
+    "guide_inventory": "Check that the configured inventory address matches the inventory service. Review its service log for startup or connection errors.",
+    "restart_reload": "Reload the page",
     "storage_error_list_shape": "Send the whole list as locations.",
     "storage_fix_list_shape": "Send {locations: [...]}, every location in fill order.",
     "storage_error_row_object": "Each location must be an object.",
@@ -62,6 +67,9 @@ MESSAGES = {
     "storage_fix_remove_default_overflow": "Mark another overflow location as the default, then remove {name}.",
     "storage_error_remove_sealed": "Choose another location for sealed spools first.",
     "storage_fix_remove_sealed": "Mark another Bulk storage location for sealed spools, then remove {name}.",
+    "storage_error_inventory_identity": "The Hub could not verify the inventory or the affected spools.",
+    "storage_error_inventory_mismatch": "The inventory or a spool no longer matches the recorded rename.",
+    "storage_fix_review_inventory": "Ask an administrator to compare the original inventory and spool records with the current locations before saving. Keep the unfinished rename for review.",
     "storage_error_rename_unfinished": "A rename of storage locations is not finished.",
     "storage_fix_rename_unfinished": "Save the storage locations again; the Hub finishes the rename first.",
     "storage_error_resume_failed": "The unfinished rename of storage locations could not be finished ({reason}).",
@@ -129,45 +137,87 @@ def view(st: Storage, taken) -> dict:
             "everything_else": placement.order(st), "notices": notices(st), "counts_unavailable": taken is None}
 
 
-def _apply_plan(st: Storage, plan: dict) -> Storage:
-    """`st` with the renames of a recorded plan applied to the names (and prefixes) they were planned for, all at once
-    (a swap swaps). The list is only written after its spools were renamed, so while a plan is pending the saved list
-    still has the old names: this is the list the unfinished save was making. An existing set's prefix only follows its
-    name, so a containers rename also renames the set when its prefix was its name plus a space."""
-    out = storage.copy_of(st)
-    for x in out.locations:
-        for old, new, containers in plan["renames"]:
-            if not containers and x.type == BULK and x.name == old:
-                x.name = new
-            elif containers and x.type == CONTAINERS and x.container_prefix() == old:
-                if x.name + " " == old:
-                    x.name = new.rstrip()
-                x.prefix = new
-            else:
-                continue
-            break
-    return out
-
-
 def _base() -> Storage:
     """The list a page or a save works on: the saved list, with the unfinished rename (if any) applied, so a person
     never has to retype it and a save does not rename the places back."""
-    st = storage.current()
-    plan = inventory.pending_rename()
-    return _apply_plan(st, plan) if plan is not None else st
+    st = storage.peek()
+    return storage.apply_plan(st, st.rename_plan) if st.rename_plan is not None else st
 
 
-def taken_or_unknown(sm):
+def _bound(plan):
+    return plan is not None and ("authority" in plan or "registered" in plan)
+
+
+def _read_positions(sm, plan):
+    rows = peek_bound_spools(sm, plan) if _bound(plan) else inventory_provider(sm).list_spools()
+    return {sp["id"]: sp.get("location") for sp in rows}
+
+
+def _project_positions(positions, plan):
+    """Only a spool still at its recorded source moves. Never follow a destination through a chain."""
+    for sid, source, dest in plan["spools"]:
+        if positions.get(sid) == source:
+            positions[sid] = dest
+
+
+def taken_or_unknown(sm, *, plan=None, positions=None, physical=False):
     """The spools per location, or None when Spoolman does not answer: the list is the Hub's own data and is still
     shown, the counts are unknown (a Spoolman that is down is not an empty one)."""
     try:
+        if plan is not None and positions is not None:
+            positions.update({s["id"]: s.get("location") for s in inventory_provider(sm).list_spools()})
+            # A recorded arrival at B from A cannot constrain the outgoing B row in a swap.
+            # The locked plan check applies its count to A using the exact recorded destination.
+            moved = {(sid, new) for sid, _, new in plan["spools"]}
+            return Counter(text for sid, text in positions.items() if text and (sid, text) not in moved)
+        if plan is not None:
+            # The displayed list already has the pending names. Count arrivals as well as outstanding moves.
+            here = _read_positions(sm, plan)
+            if not physical:
+                _project_positions(here, plan)
+            return Counter(text for text in here.values() if text)
         return inventory._used_locations(sm)
-    except SpoolmanError:
+    except SpoolmanError as exc:
+        refused = datastore_mode.refusal_from(exc)
+        if refused is not None:
+            raise refused from None
         return None
 
 
+def _inventory_reason(exc: storage.InventoryChanged) -> str:
+    return "mismatch" if isinstance(exc, storage.InventoryMismatch) else "unverified"
+
+
+def _read_view(sm, st: Storage | None, *, allow_refusal: bool) -> dict:
+    # An explicit list describes physical locations, even if it carries a pending plan.
+    physical = st is not None
+    plan = st.rename_plan if physical and _bound(st.rename_plan) else None
+    if st is None:
+        st = _base()
+        plan = st.rename_plan
+    try:
+        taken = taken_or_unknown(sm, plan=plan, physical=physical) if plan is not None else taken_or_unknown(sm)
+    except storage.InventoryChanged as exc:
+        kind = _inventory_reason(exc)
+        reason = "storage_error_inventory_mismatch" if kind == "mismatch" else "storage_error_inventory_identity"
+        return {**view(st, None), "counts_refusal": {
+            "code": "inventory_identity", "inventory_reason": kind, "message": say(reason),
+            "reason": say("storage_error_rename_unfinished"), "action": say("storage_fix_review_inventory"),
+        }}
+    except datastore_mode.DatastoreRefused as exc:
+        if not allow_refusal:
+            raise
+        return {**view(st, None), "counts_refusal": datastore_mode.refusal_fields(exc)}
+    return view(st, taken)
+
+
 def current_view(sm, st: Storage | None = None) -> dict:
-    return view(st or _base(), taken_or_unknown(sm))
+    return _read_view(sm, st, allow_refusal=False)
+
+
+def display_view(sm, st: Storage | None = None) -> dict:
+    """Keep the list visible when only its counts are refused, including after a successful save."""
+    return _read_view(sm, st, allow_refusal=True)
 
 
 # ---------------------------------------------------------------- reading a submitted list
@@ -300,7 +350,7 @@ def problems_of(before: Storage, after: Storage, shape: list[Problem], taken) ->
     refusals about a removed role replace the general "exactly one" line of validate for the same field."""
     changes = check_change(before, after, taken)
     roles = {p.field for p in changes if p.row is None}
-    found = [*shape, *(p for p in storage.validate(after.locations) if not (p.row is None and p.field in roles)),
+    found = [*shape, *(p for p in storage.validate(after.locations, before.locations) if not (p.row is None and p.field in roles)),
              *changes]
     seen, out = set(), []
     for p in found:
@@ -323,14 +373,50 @@ def _refusal(problems: list[Problem], after: Storage) -> StorageRefused:
     return StorageRefused(f"{problems[0].error} {say('storage_nothing_saved')}", errors_of(problems, after))
 
 
+def _capacity_problem(exc: storage.ContainerFull, row: int | None) -> Problem:
+    return Problem(row, "count", say("storage_error_container_in_use", name=exc.text, least=exc.number),
+                   say("storage_fix_containers_in_use", count=exc.count, least=exc.number))
+
+
 def preview(sm, body) -> dict:
     """The view of an unsaved list with its `errors` (empty = it could be saved): the panel "Where a new spool goes",
     the how-full of each row and the notices, before anything is written. Writes nothing, renames nothing."""
-    before = _base()
-    taken = inventory._used_locations(sm)
+    snapshot = storage.peek()
+    pending = snapshot.rename_plan
+    before = storage.apply_plan(snapshot, pending) if pending else snapshot
+    try:
+        positions = _read_positions(sm, pending)
+    except storage.InventoryChanged as exc:
+        raise StorageRefused(_inventory_message(True, False, exc), [], 409, inventory_reason=_inventory_reason(exc)) from None
     after, shape = parse(body, before)
-    problems = problems_of(before, after, shape, taken)
     renames = storage.renames(before, after)
+    capacity = None
+    mismatch = False
+    if pending:
+        try:
+            storage.check_move_counts(snapshot, before, pending, positions)
+        except storage.ContainerFull as exc:
+            capacity = exc
+        except storage.StorageChanged:
+            mismatch = True
+        # Save finishes recorded moves before validating the new draft. Project only outstanding moves.
+        _project_positions(positions, pending)
+    taken = Counter(text for text in positions.values() if text)
+    problems = problems_of(before, after, shape, taken)
+    if mismatch:
+        problems.append(Problem(None, "base_locations", say("storage_nothing_saved"), say("restart_reload")))
+    if not problems and not capacity and renames:
+        plan = {"renames": [[r.old, r.new, r.containers] for r in renames],
+                "spools": [[sid, source, new] for sid, source in positions.items()
+                           if (new := inventory._renamed(source or "", renames)) is not None]}
+        try:
+            storage.check_move_counts(before, after, plan, positions)
+        except storage.ContainerFull as exc:
+            capacity = exc
+    if capacity:
+        row = next((i for i, loc in enumerate(after.locations) if loc.id == capacity.ident), None)
+        if not any(p.field == "count" and p.row == row for p in problems):
+            problems.append(_capacity_problem(capacity, row))
     return {"ok": not problems, "dry_run": True, **view(after, taken), "errors": errors_of(problems, after),
             "renames": [{"from": r.label[0], "to": r.label[1]} for r in renames]}
 
@@ -343,12 +429,17 @@ _job: dict | None = None
 
 def job_state() -> dict:
     """The rename job of the last save that needed one: {state: none | running | done | failed, step, progress,
-    text, error}. `step` is {index, count, text} of the newest batch; `progress` runs 0 to 1."""
+    text, error}. A datastore refusal adds the public refusal fields. `step` is {index, count, text} of the newest
+    batch; `progress` runs 0 to 1."""
     if _job:
         return dict(_job)
-    if inventory.pending_rename() is not None:      # a rename left half-done (failed, or the Hub restarted)
-        return {"state": "failed", "step": None, "progress": None, "text": "",
-                "error": UNFINISHED}
+    plan = inventory.pending_rename()
+    if plan is not None:
+        error = UNFINISHED
+        if "authority" in plan or "registered" in plan:
+            # After restart the saved plan alone cannot establish why the job stopped.
+            error = f"Error: {say('storage_error_rename_unfinished')}\nFix: {say('storage_fix_review_inventory')}"
+        return {"state": "failed", "step": None, "progress": None, "text": "", "error": error}
     return {"state": "none", "step": None, "progress": None, "text": "", "error": None}
 
 
@@ -358,18 +449,18 @@ def _steps_for(sm, items) -> int:
     return 0 if n <= JOB_STEPS_ABOVE else -(-n // inventory.RENAME_BATCH)
 
 
-def _finish_recorded(sm, step) -> dict:
+def _finish_recorded(sm, step, before: Storage, made: Storage) -> dict:
     """Finish the rename a failed save recorded, from the plan alone (no names asked), then write the list it was
     making. A failure (Spoolman down) keeps the plan and refuses with Error and Fix; the next save tries again."""
-    plan = inventory.pending_rename()
     try:
-        done = inventory.rename_locations(sm, [], step=step)
+        done = inventory.rename_locations(sm, [], step=step, publication=(before, made))
     except SpoolmanError as e:
+        refused = datastore_mode.refusal_from(e)
+        if refused is not None:
+            raise refused from None
         why = str(e) if e.status is not None else say("storage_error_spoolman_unreachable")
         raise StorageRefused(f"Error: {say('storage_error_resume_failed', reason=why)}\n"
                              f"Fix: {say('storage_fix_resume_failed')}", [], 502) from None
-    made = _apply_plan(storage.current(), plan)
-    storage.save(made, before=made)
     log.info("storage locations: unfinished rename finished; %s", done["text"])
     return done
 
@@ -377,23 +468,25 @@ def _finish_recorded(sm, step) -> dict:
 def _write(sm, before: Storage, after: Storage, items, step=None) -> dict:
     """Rename the spools of the renamed locations, then write the list. A rename that fails part-way leaves the list
     as it was and the plan stays recorded (`inventory.pending_rename`); the next save finishes it first."""
-    done = inventory.rename_locations(sm, items, step=step)
     after.converted = False            # the person has seen the list and saved it: the converted notice is spent
-    storage.save(after)
+    done = inventory.rename_locations(sm, items, step=step, publication=(before, after))
     log.info("storage locations saved: %d locations%s", len(after.locations), f"; {done['text']}" if done["text"] else "")
     return done
 
 
-def _save_all(sm, body, step=None, resumed: bool = False) -> dict:
+def _save_all(sm, body, before: Storage, step=None, *, on_resumed=None) -> dict:
     """The work of one save: finish the recorded rename (if any), then validate and apply the submitted list on the
     list as it now is saved. Answers {updated, text}: the sentences of every rename done, the resumed one first."""
     texts, updated = [], 0
-    if inventory.pending_rename() is not None:
-        done = _finish_recorded(sm, step)
+    resumed = before.rename_pending
+    if resumed:
+        made = storage.apply_plan(before, before.rename_plan)
+        done = _finish_recorded(sm, step, before, made)
+        if on_resumed is not None:
+            on_resumed()
         texts.append(done["text"])
         updated += done["updated"]
-        resumed = True
-    before = storage.current()
+        before = made
     taken = inventory._used_locations(sm)
     after, shape = parse(body, before)
     problems = problems_of(before, after, shape, taken)
@@ -418,8 +511,40 @@ def _check_baseline(before: Storage, rows) -> None:
         type(row[k]) is not type(saved[k]) or row[k] != saved[k]
         for row, saved in zip(rows, current) for k in keys
     ):
-        message = say("storage_nothing_saved")
-        raise StorageRefused(message, [{"field": "base_locations", "row": None, "error": message}], 409)
+        raise _conflict()
+
+
+def _inventory_message(pending: bool | None, resumed: bool, failure: storage.InventoryChanged) -> str:
+    reason = say("storage_error_inventory_identity")
+    if pending:
+        if isinstance(failure, storage.InventoryMismatch):
+            reason = say("storage_error_inventory_mismatch")
+        reason += " " + say("storage_error_rename_unfinished")
+        return f"Error: {reason}\nFix: {say('storage_fix_review_inventory')}"
+    if pending is False:
+        reason += " " + (say("storage_nothing_more_saved") if resumed else say("storage_nothing_saved"))
+    return f"Error: {reason}\nFix: {say('guide_inventory')}"
+
+
+def _pending_after_conflict(before: Storage, resumed: bool) -> bool | None:
+    """The binding check can fail before a plan is written or after moves have begun."""
+    try:
+        current = storage.peek()
+        pending = current.rename_pending
+        if not pending and not resumed and storage.to_xml(current) != storage.to_xml(before):
+            pending = None  # A concurrent writer changed the list. Do not infer what was saved.
+    except storage.StorageError:
+        pending = None
+    return pending
+
+
+def inventory_conflict(before: Storage, failure: storage.InventoryChanged, *, resumed: bool = False) -> str:
+    return _inventory_message(_pending_after_conflict(before, resumed), resumed, failure)
+
+
+def _conflict() -> StorageRefused:
+    message = say("storage_nothing_saved")
+    return StorageRefused(message, [{"field": "base_locations", "row": None, "error": message}], 409)
 
 
 def save(sm, body) -> dict:
@@ -433,9 +558,16 @@ def save(sm, body) -> dict:
     if not _lock.acquire(blocking=False):
         raise StorageRefused(say("storage_error_busy"), [], 409)
     release = True
+    resumed = False
+
+    def completed_prior() -> None:
+        nonlocal resumed
+        resumed = True
+
     try:
-        plan = inventory.pending_rename()
-        before = _base()
+        snapshot = storage.peek()
+        plan = snapshot.rename_plan
+        before = storage.apply_plan(snapshot, plan) if plan is not None else snapshot
         if isinstance(body, dict) and "base_locations" in body:
             _check_baseline(before, body["base_locations"])
         after, shape = parse(body, before)
@@ -447,6 +579,7 @@ def save(sm, body) -> dict:
         items = storage.renames(before, after)
         steps += _steps_for(sm, items) if items else 0
         if steps:
+            actor = event_sink.current_actor()
             _job = {"state": "running", "step": None, "progress": 0.0, "text": "", "error": None, "steps": steps}
 
             def run() -> None:
@@ -458,20 +591,63 @@ def save(sm, body) -> dict:
                     _job.update(step={"index": n[0], "count": steps, "text": text},
                                 progress=min(1.0, (n[0] - 1) / steps))
                 try:
-                    done = _save_all(sm, body, step, plan is not None)
+                    with event_sink.acting(actor):
+                        done = _save_all(sm, body, snapshot, step, on_resumed=completed_prior)
                     _job.update(state="done", progress=1.0, text=done["text"])
                 except Exception as e:  # noqa: BLE001 - the page gets the reason, the log the trace
-                    log.exception("storage rename job")
-                    _job.update(state="failed", error=str(e) or type(e).__name__)
+                    refused = datastore_mode.refusal_from(e)
+                    pending = None
+                    if refused is None and isinstance(e, storage.StorageChanged):
+                        try:
+                            if isinstance(e, storage.InventoryChanged):
+                                pending = _pending_after_conflict(snapshot, resumed)
+                            else:
+                                pending = inventory.pending_rename() is not None
+                        except (storage.StorageError, datastore_mode.DatastoreRefused) as read_error:
+                            refused = datastore_mode.refusal_from(read_error)
+                    if refused is not None:
+                        fields = datastore_mode.refusal_fields(refused)
+                        error = f"{fields['message']} ({fields['reason']}). {fields['action']}"
+                        log.warning("storage rename job refused: %s", refused.reason)
+                        _job.update(state="failed", error=error, **fields)
+                    elif isinstance(e, storage.InventoryChanged):
+                        _job.update(state="failed", error=_inventory_message(pending, resumed, e))
+                    elif isinstance(e, storage.StorageChanged):
+                        message = say("storage_nothing_more_saved" if resumed else "storage_nothing_saved")
+                        if pending:
+                            error = UNFINISHED
+                        elif isinstance(e, storage.ContainerFull):
+                            problem = _capacity_problem(e, None)
+                            error = f"Error: {problem.error} {message}\nFix: {problem.fix}"
+                        else:
+                            error = f"Error: {message}\nFix: {say('restart_reload')}"
+                        _job.update(state="failed", error=error)
+                    elif isinstance(e, StorageRefused) and e.errors:
+                        # The pending rename finished, but the newly submitted list failed validation.
+                        problem = e.errors[0]
+                        error = f"Error: {problem['error']} {say('storage_nothing_more_saved')}"
+                        if problem.get("fix"):
+                            error += f"\nFix: {problem['fix']}"
+                        _job.update(state="failed", error=error)
+                    else:
+                        log.exception("storage rename job")
+                        error = UNFINISHED
+                        if isinstance(e, SpoolmanError) or (isinstance(e, StorageRefused) and e.status == 502):
+                            error = f"Error: The inventory service may be down.\nFix: {say('storage_fix_resume_failed')}"
+                        _job.update(state="failed", error=error)
                 finally:
                     _lock.release()
             threading.Thread(target=run, name="storage-rename", daemon=True).start()
             release = False
             return {"ok": True, "saved": False, "job": {"steps": steps}}
         _job = None                    # an older job's end is not this save's state
-        done = _save_all(sm, body, None, plan is not None)
+        done = _save_all(sm, body, snapshot, on_resumed=completed_prior)
         return {"ok": True, "saved": True, "text": done["text"], "updated": done["updated"],
-                **current_view(sm, storage.current())}
+                **display_view(sm, storage.current())}
+    except storage.InventoryChanged as failure:
+        raise StorageRefused(inventory_conflict(snapshot, failure, resumed=resumed), [], 409) from None
+    except storage.StorageChanged:
+        raise _conflict() from None
     finally:
         if release:
             _lock.release()

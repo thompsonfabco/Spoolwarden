@@ -19,9 +19,10 @@ def currency(value):
 
 def inventory_currency(authority, value=None):
     """A declared price currency belongs to a specific selected inventory dataset."""
-    from . import config, demo, events
+    from . import config, datastore_mode, demo, events
     name = "cost-currency-" + hashlib.sha256(authority.encode()).hexdigest() + ".json"
     path = demo.where(config.paths().state / name, name)
+    datastore_mode.guard_store("M21", path, backend="file")
     if value is None:
         try:
             data = json.loads(events._read_bytes(path))

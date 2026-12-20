@@ -30,7 +30,7 @@ from xml.sax.saxutils import quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from . import config, locks, pairing
+from . import config, datastore_mode, locks, pairing
 
 log = logging.getLogger("spoolwarden.firstrun")
 
@@ -84,6 +84,7 @@ def _from_xml(data: bytes) -> FirstRun:
 def _read() -> FirstRun | None:
     """The file as written, None when there is none. Raises OSError or ValueError for one that cannot be read."""
     f = _file()
+    datastore_mode.guard_store("M12", f, backend="file")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(f, flags)
@@ -106,13 +107,14 @@ def load() -> FirstRun:
     that was installed before it, and a broken file changes nothing else)."""
     try:
         return _read() or FirstRun()
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, datastore_mode.DatastoreRefused) as e:
         log.warning("first-run file not read, the Getting started panel stays hidden: %s", e)
         return FirstRun()
 
 
 def _write(st: FirstRun) -> None:
     f = _file()
+    datastore_mode.guard_store("M12", f, backend="file")
     try:
         if stat.S_ISLNK(os.lstat(f).st_mode):
             raise OSError(errno.ELOOP, f"{f.name} is a symbolic link")
@@ -125,6 +127,7 @@ def _write(st: FirstRun) -> None:
 def _change(update, create: bool = False) -> bool:
     """Read, let `update(state)` return the new one (or None for no change), write: under the lock. False when nothing
     was written because the file cannot be used or the write failed; never raises."""
+    datastore_mode.guard_store("M12", _file(), backend="file")
     try:
         with _LOCK:
             try:
@@ -147,6 +150,7 @@ def install_first(answered=()) -> bool:
     """The installer's first install: make the file with the panel shown and the steps the installer asked marked. A
     file that is already there is not touched (a re-run is not a first install)."""
     marks = frozenset(w for w in answered if w in MARKS)
+    datastore_mode.guard_store("M12", _file(), backend="file")
     try:
         with _LOCK:
             if _file().exists() or os.path.islink(_file()):

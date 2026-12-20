@@ -7,7 +7,7 @@ import datetime as dt
 import time
 from typing import Any
 
-from . import alerts, analytics, shopping_list
+from . import alerts, analytics, datastore_mode, shopping_list
 from .inventory_visibility import public_row
 from .inventory_client import InventoryClient
 
@@ -25,6 +25,8 @@ def _load_orders() -> list[dict]:
         return []
     try:
         items = loader()
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001 - missing or unreadable orders.json must not break reorder
         return []
     return [o for o in items if isinstance(o, dict)] if isinstance(items, list) else []
@@ -34,6 +36,8 @@ def _collect_usage(days: float) -> list[tuple[str, str, dict]]:
     """Collect usage entries over the last `days` days, returning `[]` if logs are unavailable."""
     try:
         return analytics._collect_entries(days, None)
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001 - missing state dir or logs must not break reorder
         return []
 

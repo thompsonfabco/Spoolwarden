@@ -7,7 +7,7 @@ import json
 import sqlite3
 import statistics
 
-from .. import config, demo, pairing
+from .. import config, datastore_mode, demo, pairing
 from .advice import _product_key, amount
 from .recalls import _text
 
@@ -15,6 +15,7 @@ from .recalls import _text
 def _db():
     name = "inventory-observations.sqlite3"
     path = demo.where(config.paths().state / name, name)
+    datastore_mode.guard_store("I03", path)  # before the folder, the open and the table creation
     pairing.make_state_dir(path.parent)
     db = sqlite3.connect(path)
     db.execute("CREATE TABLE IF NOT EXISTS tare_v1 (authority TEXT, spool INTEGER, registered TEXT, "

@@ -189,7 +189,7 @@ def cmd_fields_set(entity: str, key: str, name: str, order: int | None, field_ty
     try:
         _client().post(f"field/{entity}/{key}", body)
     except SpoolmanError as e:
-        output.error(f"the field was not saved: {e}")
+        output.error(f"the field was not saved: {e.said or e}")
         return output.FAILED
     context._hub_audit(f"{entity} field {key} saved")
     output.emit({"ok": True})
@@ -204,7 +204,7 @@ def cmd_set_currency(code: str) -> int:
     try:
         _client().post("setting/currency", {"value": json.dumps(code.upper())})
     except SpoolmanError as e:
-        output.error(f"the currency was not saved: {e}")
+        output.error(f"the currency was not saved: {e.said or e}")
         return output.FAILED
     context._hub_audit("currency changed")
     output.emit({"ok": True, "currency": code.upper()})
@@ -223,7 +223,7 @@ def cmd_vendor_edit(vendor_id: int, name: str | None, comment: str | None) -> in
     try:
         _client().patch(f"vendor/{vendor_id}", body)
     except SpoolmanError as e:
-        output.error("no such vendor." if e.status == 404 else f"the vendor was not changed: {e}")
+        output.error("no such vendor." if e.status == 404 else f"the vendor was not changed: {e.said or e}")
         return output.FAILED
     context._hub_audit(f"vendor {vendor_id} changed")
     output.emit({"ok": True})

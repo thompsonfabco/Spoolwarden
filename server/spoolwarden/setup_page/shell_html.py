@@ -10,7 +10,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 
-from .. import config, languages, qr, shared_files
+from .. import config, datastore_mode, languages, qr, shared_files
 from ..web.slots import CLI_DEVICE, INTAKE_DEVICE
 
 STATIC = Path(__file__).resolve().parent.parent / "setup_static"
@@ -53,9 +53,17 @@ PRINTER_PORT = 8883
 BUILT_IN_DEVICES = (INTAKE_DEVICE, CLI_DEVICE)
 
 
-def _present(name: str) -> bool:
+def _present(name: str, *, strict: bool = False) -> bool:
+    """Optional indicators can be unavailable. Writes and preview need the precise refusal."""
     try:
-        return (config.paths().etc / name).stat().st_size > 0
+        path = config.paths().etc / name
+        if name in ("anthropic_key", "local_intake_token"):
+            datastore_mode.guard_store("S08" if name == "anthropic_key" else "S09", path)
+        return path.stat().st_size > 0
+    except datastore_mode.DatastoreRefused:
+        if strict:
+            raise
+        return False
     except OSError:
         return False
 
@@ -132,6 +140,9 @@ async def serve_strings_asset(request: Request) -> Response:
         return Response(status_code=404)
     try:
         data = await anyio.to_thread.run_sync(languages.strings_js, code)
+    except datastore_mode.DatastoreRefused as exc:
+        from .auth_gate import _store_error_json  # auth_gate imports this module's headers
+        return _store_error_json(exc)
     except languages.LanguageError:
         return Response(status_code=404)
     return Response(

@@ -313,12 +313,18 @@ def _printer_do(p, letter: str) -> bool:
         if new:
             try:
                 sm = configured_client(config.load()) if p.family == "bambu" and p.configured else None
-                registry.rename(serial, new, inventory_client=sm)
+                result = registry.rename_with_result(serial, new, inventory_client=sm)
             except registry.RenameBlocked as e:
                 output.error(str(e))
             else:
-                actual = registry.display_name(registry.load()[serial])
-                output.out(f"Renamed {name} to {actual}.")
+                if result is None:
+                    output.error("Printer no longer found.")
+                elif not result.changed:
+                    output.out("Unchanged.")
+                elif result.previous == result.current:
+                    output.out(f"Rename completed for {result.current}.")
+                else:
+                    output.out(f"Renamed {result.previous} to {result.current}.")
         else:
             output.out("Unchanged.")
     elif letter == "e":

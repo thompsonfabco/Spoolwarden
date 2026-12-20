@@ -19,7 +19,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from .. import audit_read, config, demo, event_kinds, event_sink, http_body, modules, pairing
+from .. import audit_read, config, datastore_mode, demo, event_kinds, event_sink, http_body, modules, pairing
 from ..bridge import auto_slot, camera, family, loading, mapping, usage
 from ..bridge.connection import PrinterOffline, UnknownPrinter
 from ..bridge.slottest import NoStatus, PrinterBusy
@@ -86,6 +86,12 @@ def _db_unavailable_message() -> str:
     )
 
 
+def _db_unavailable_response() -> JSONResponse:
+    """503 `ent_db_unavailable`, with the reason, the mode and the action when the Hub settings are lost too."""
+    return _err(503, "ent_db_unavailable", _db_unavailable_message(), code="ent_db_unavailable",
+                **datastore_mode.db_unavailable_fields())
+
+
 def _admins_local_only_message() -> str:
     from ..station.page import catalogue_text
 
@@ -113,7 +119,7 @@ def _store_error_response(e: Exception) -> JSONResponse | None:
     except ImportError:
         HelperRefused = ()  # type: ignore[assignment]
     if (StoreUnavailable and isinstance(e, StoreUnavailable)) or (RoleCheckError and isinstance(e, RoleCheckError)):
-        resp = _err(503, "ent_db_unavailable", _db_unavailable_message(), code="ent_db_unavailable")
+        resp = _db_unavailable_response()
         resp.headers["Retry-After"] = "30"
         resp.headers["Cache-Control"] = "no-store"
         return resp
@@ -132,8 +138,9 @@ def _store_error_response(e: Exception) -> JSONResponse | None:
     if HelperRefused and isinstance(e, HelperRefused):
         if e.status == 503:
             code = e.code or "ent_db_unavailable"
-            msg = _db_unavailable_message() if code == "ent_db_unavailable" else (e.error or "service unavailable")
-            return _err(503, code, msg, code=code)
+            if code == "ent_db_unavailable":
+                return _db_unavailable_response()
+            return _err(503, code, e.error or "service unavailable", code=code)
         extra = dict(e.extra)
         code = e.code or ("rate_limited" if e.status == 429 else "forbidden")
         resp = _err(e.status, code, e.error or code, code=code, **extra)
@@ -211,7 +218,26 @@ def _bridge_error(e: Exception) -> JSONResponse | None:
     return None
 
 
+def _datastore_refusal_response(e: Exception) -> JSONResponse | None:
+    """A database mode refusal (raised here, or the native inventory service's 503 that carries one): 503 with its
+    reason and action, never 500 or 502. The detail goes to the log only."""
+    refused = datastore_mode.refusal_from(e)
+    if refused is None:
+        return None
+    log.warning("datastore refusal: %s (%s)", refused.reason, refused.detail)
+    fields = datastore_mode.refusal_fields(refused)
+    partial = getattr(e, "partial", None)       # an add that stopped part-way keeps the spools it already made
+    extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}
+    resp = _err(503, fields["code"], fields["message"], reason=fields["reason"], mode=fields["mode"],
+                action=fields["action"], **extra)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 def _to_response(e: Exception) -> JSONResponse:
+    refused = _datastore_refusal_response(e)
+    if refused is not None:
+        return refused
     mapped = _store_error_response(e)
     if mapped is not None:
         return mapped
@@ -247,7 +273,7 @@ def _to_response(e: Exception) -> JSONResponse:
                         "The inventory does not answer; check the Hub's inventory service: sudo spoolwarden status")
         if e.status == 404:
             return _err(404, "not_found", _not_found_text(e))
-        return _err(502, "spoolman_error", str(e))
+        return _err(502, "spoolman_error", e.shown)
     bridge = _bridge_error(e)
     if bridge is not None:
         return bridge
@@ -316,6 +342,7 @@ def _emit_store_refusal(request: Request, e: Exception) -> None:
 
 
 def _handle(fn):
+    @datastore_mode.one_settings_reading
     @functools.wraps(fn)
     async def wrapper(request: Request):
         try:
@@ -415,6 +442,7 @@ _WEB_ONLY_PATH_SET = frozenset(WEB_ONLY_PATHS)
 
 VIEWER_ROUTES = (
     ("GET", "/api/info"),
+    ("GET", "/api/ready"),
     ("GET", "/api/hub"),
     ("GET", "/api/voice"),
     ("GET", "/api/events"),
@@ -473,7 +501,9 @@ def _device_name(device: str | None) -> str:
         return ""
     try:
         return next((d.get("name") or device for d in pairing.devices() if d.get("id") == device), device)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if datastore_mode.refusal_from(exc) is not None:
+            raise
         return device
 
 
@@ -483,7 +513,9 @@ _ORIG_DEVICE_NAME = _device_name
 def _is_intake_device(device: str) -> bool:
     try:
         return any(d["id"] == device and d["name"] == INTAKE_DEVICE for d in pairing.devices())
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if datastore_mode.refusal_from(exc) is not None:
+            raise
         return False
 
 
@@ -502,6 +534,14 @@ def _actor_name(actor: dict, device: str) -> str:
     return name
 
 
+def _auth_on() -> bool:
+    """Whether a sign-in or authorization gate applies Enterprise rules, read per request: the database mode decides
+    in ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED and in LEGACY_SPLIT with the settings lost, the module flag
+    otherwise (see enterprise.auth_enabled)."""
+    from .. import enterprise
+    return enterprise.auth_enabled()
+
+
 def _enterprise_on() -> bool:
     try:
         return "enterprise" in modules.enabled(config.load())
@@ -515,7 +555,7 @@ def _web_may(method: str, path: str) -> bool:
 
 def _enterprise_web_may(method: str, path: str) -> bool:
     patterns = _ENTERPRISE_WEB_MATCH.get(method)
-    return bool(patterns and any(rx.fullmatch(path) for rx in patterns) and "enterprise" in modules.enabled(config.load()))
+    return bool(patterns and any(rx.fullmatch(path) for rx in patterns) and _auth_on())
 
 
 def _home_web_may(method: str, path: str) -> bool:
@@ -553,8 +593,10 @@ def _web_printer_changes_ok(device: str) -> bool:
 
 
 def _enterprise_info(cfg: dict, on: frozenset[str], client=None) -> dict:
-    """Enterprise auth capabilities for ``GET /api/info``."""
-    if "enterprise" not in on:
+    """Enterprise auth capabilities for ``GET /api/info``. `on` is the startup set; the database mode can force
+    sign-in per request."""
+    from .. import enterprise as _ent
+    if not _ent.auth_enabled(on="enterprise" in on):
         return {"enabled": False, "login_required": False, "methods": []}
     from ..enterprise import policy as ent_policy
     from ..enterprise import store as ent_store
@@ -623,13 +665,14 @@ def _principal_from_session(sess: dict, perms: dict[str, int]):
 
 def _verify_enterprise_token(token: str, *, touch: bool = True) -> tuple[dict | None, object | None, str | None]:
     """Verify an Enterprise user Bearer token."""
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on():
         return None, None, None
     from .. import enterprise
 
     sess = enterprise.sessions.validate_session(token) if touch else enterprise.sessions.validate_session(token, touch=False)
     if sess is None:
         return None, None, "session_expired" if token.startswith(("fks_", "fk_")) else "unauthorized"
+    datastore_mode.refuse_damaged_modules()
     role_id = str(sess.get("role") or "")
     perms = enterprise.rbac.effective_permissions(role_id)
     principal = _principal_from_session(sess, perms)
@@ -665,7 +708,7 @@ def _check_service_account_token(token: str, client_ip: str) -> tuple[dict | Non
     (the store refused it and the Hub could not read the caller's address, so no address list could match), or
     `rejected` (the store's one check refused it: unknown, inactive or revoked, expired, disabled, owner gone or role
     too wide, or an address outside the account's list are not told apart there)."""
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on():
         return None, None, "enterprise_off"
     from .. import enterprise
     from ..enterprise.auth.types import Principal, inet_or_none
@@ -680,6 +723,7 @@ def _check_service_account_token(token: str, client_ip: str) -> tuple[dict | Non
     sa = sa_mod.verify_token(token, client_ip=caller_ip or "")
     if sa is None:
         return None, None, "rejected" if caller_ip else "rejected_no_address"
+    datastore_mode.refuse_damaged_modules()
     role_id = str(sa.get("role") or "")
     perms = enterprise.rbac.effective_permissions(role_id) if role_id else {}
     principal = Principal.from_service_account(str(sa["id"]), role_id, perms)
@@ -765,7 +809,7 @@ def _device_kind(device: str | None, scope: str | None) -> str:
 
 
 def _legacy_device_tokens_disabled(device: str | None = None, scope: str | None = None) -> bool:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on():
         return False
     from .. import enterprise
     from ..enterprise.store import break_glass
@@ -786,7 +830,7 @@ READER_HEADER = "x-spoolwarden-reader"
 
 
 def _device_caller(device: str, scope: str | None, reader: str = "") -> tuple[dict | None, object | None]:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on():
         return None, None
     from .. import enterprise
     from ..enterprise import store as ent_store
@@ -855,11 +899,35 @@ def _web_unit_hop_address(request: Request, *, client_type: str = "") -> str | N
     got = pairing.authorize(tok)
     if got is None or got[1] != "web" or _device_kind(got[0], got[1]) != "web":
         return None
-    return SetupPage._effective_client_ip(request, peer_trusted=True)
+    return _client_address(request, peer_trusted=True)
+
+
+def _need_settings() -> None:
+    """Refuse a device API gate while the Hub settings are damaged: with the outage when the database policy cannot be
+    read either, else 503 `recovery_required`."""
+    from ..setup_page.auth_gate import _is_store_unavailable
+    from ..setup_page.proxy import policy_read_state, sign_in_gate
+
+    if not datastore_mode.enterprise_auth_forced():
+        return
+    damaged = sign_in_gate()[1]
+    if damaged is None:
+        return
+    problem, _glass = policy_read_state()
+    raise problem if problem is not None and _is_store_unavailable(problem) else damaged
+
+
+def _client_address(request: Request, **kw) -> str:
+    """The caller's address for a device API gate (SetupPage._effective_client_ip), refused while the settings are damaged."""
+    from ..setup_page import SetupPage
+
+    ip = SetupPage._effective_client_ip(request, **kw)
+    _need_settings()
+    return ip
 
 
 def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on():
         return None
     from .. import enterprise
     from ..setup_page import SetupPage
@@ -878,6 +946,7 @@ def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
         if not allowed:
             return _err(403, "admin_ip_denied", "admin IP not allowed")
         return None
+    _need_settings()
     if not SetupPage._admin_ip_allowed(request, allowlist):
         return _err(403, "admin_ip_denied", "admin IP not allowed")
     return None
@@ -929,9 +998,8 @@ def _feed_caller(request: Request) -> "audit_read.Caller | None":
     if isinstance(tok, str) and tok and getattr(request.state, "user", None) is not None:
         if tok.startswith("fka_"):
             from ..enterprise import service_accounts
-            from ..setup_page import SetupPage
 
-            ip = service_accounts._normalize_client_ip(SetupPage._effective_client_ip(request))
+            ip = service_accounts._normalize_client_ip(_client_address(request))
             return audit_read.caller("service_account", tok, ip)
         return audit_read.caller("user", tok)
     rc = getattr(request.state, "rbac_caller", None)
@@ -962,7 +1030,7 @@ def _security_alerts_denied(request: Request, body) -> JSONResponse | None:
     from .. import alerts_api
 
     caller = getattr(request.state, "rbac_caller", None)
-    if caller is None or "enterprise" not in modules.enabled(config.load()):
+    if caller is None or not _auth_on():
         return None
     try:
         keys = alerts_api.security_changes(body)
@@ -1001,7 +1069,7 @@ _PC_LOGIN = "pc_login_required"  # A proved PC still needs a separately authoriz
 
 
 def _pc_multiuser() -> bool:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not _auth_on():
         return False
     from .. import enterprise
     from ..enterprise.store import break_glass
@@ -1119,36 +1187,51 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 async def _handle_device_auth(request: Request, fn, device: str, scope: str, path: str):
-    denied_scope = await _check_device_scope(request, device, scope, path)
-    if denied_scope is not None:
-        return denied_scope
-    caller, dev_principal = await run_in_threadpool(
-        _device_caller, device, scope, request.headers.get(READER_HEADER, "").strip()[:64]
-    )
-    authz_caller = {**caller, "scope": scope, "paired": True} if caller is not None else {"type": "device", "id": device, "scope": scope, "paired": True}
-    denied_authz = await _check_custom_authz(authz_caller, denied_status=403)
-    if denied_authz is not None:
-        return denied_authz
-    if caller is not None:
-        from .. import enterprise
+    try:
+        denied_scope = await _check_device_scope(request, device, scope, path)
+        if denied_scope is not None:
+            return denied_scope
+        caller, dev_principal = await run_in_threadpool(
+            _device_caller, device, scope, request.headers.get(READER_HEADER, "").strip()[:64]
+        )
+        authz_caller = {**caller, "scope": scope, "paired": True} if caller is not None else {"type": "device", "id": device, "scope": scope, "paired": True}
+        denied_authz = await _check_custom_authz(authz_caller, denied_status=403)
+        if denied_authz is not None:
+            return denied_authz
+        if caller is not None:
+            from .. import enterprise
 
-        if await run_in_threadpool(enterprise.rbac.is_admin_role, caller["role"]):
-            if f"{caller['kind']}_role" in enterprise.policy.NO_ADMIN_DEVICE_ROLE_KEYS:
-                await run_in_threadpool(
-                    _emit_auth_denied, path, request.method, "non_admin_device_role", {"type": "device", "id": device}
-                )
-                return _err(403, "forbidden", "this device's role is administrator-class, which its kind may not hold")
-            denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
-            if denied_ip is not None:
-                return denied_ip
-        denied = await run_in_threadpool(_rbac_denied, caller, request.method, path)
-        # Forgetting this authenticated pairing does not administer other devices.
-        self_unpair = request.method == "DELETE" and path == "/api/pair" and denied == "devices.paired"
-        if denied is not None and not self_unpair:
-            await run_in_threadpool(_emit_auth_denied, path, request.method, denied, {"type": "device", "id": device})
-            return _err(403, "forbidden", f"permission denied: {denied} required")
-        request.state.rbac_caller = caller
-        request.state.principal = dev_principal
+            if await run_in_threadpool(enterprise.rbac.is_admin_role, caller["role"]):
+                if f"{caller['kind']}_role" in enterprise.policy.NO_ADMIN_DEVICE_ROLE_KEYS:
+                    await run_in_threadpool(
+                        _emit_auth_denied, path, request.method, "non_admin_device_role", {"type": "device", "id": device}
+                    )
+                    return _err(403, "forbidden", "this device's role is administrator-class, which its kind may not hold")
+                denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
+                if denied_ip is not None:
+                    return denied_ip
+            denied = await run_in_threadpool(_rbac_denied, caller, request.method, path)
+            # Forgetting this authenticated pairing does not administer other devices.
+            self_unpair = request.method == "DELETE" and path == "/api/pair" and denied == "devices.paired"
+            if denied is not None and not self_unpair:
+                await run_in_threadpool(_emit_auth_denied, path, request.method, denied, {"type": "device", "id": device})
+                return _err(403, "forbidden", f"permission denied: {denied} required")
+            request.state.rbac_caller = caller
+            request.state.principal = dev_principal
+    except Exception as exc:
+        # A paired device can hit the policy store before health_get. Keep the recovery action
+        # if the missing mode record forced that lookup on a Hub with no Enterprise database.
+        if path == "/api/health" and request.method in ("GET", "HEAD"):
+            from ..enterprise.store.errors import StoreUnavailable
+            if isinstance(exc, (StoreUnavailable, datastore_mode.DatastoreRefused)):
+                mode = await run_in_threadpool(datastore_mode.health_fields)
+                if mode["state"] != "ok":
+                    code = datastore_mode.REFUSAL_CODE
+                    response = _err(503, code, mode["message"], code=code, mode=mode["mode"], reason=mode["reason"],
+                                    action=mode["action"], datastore=mode)
+                    response.headers["Cache-Control"] = "no-store"
+                    return response
+        raise
     request.state.device = device
     # Only the native paired-token path establishes this identity. User,
     # service account and custom provider callers cannot impersonate it.
@@ -1164,9 +1247,8 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
 async def _handle_service_account_auth(request: Request, fn, raw_tok: str, path: str, *, pc_sync: bool = False):
     from .. import enterprise
     from ..enterprise.auth import signin
-    from ..setup_page import SetupPage
 
-    client_ip = await run_in_threadpool(SetupPage._effective_client_ip, request)
+    client_ip = await run_in_threadpool(_client_address, request)
     sa, sa_principal, reason = await run_in_threadpool(_check_service_account_token, raw_tok, client_ip)
     if sa is None:
         # RTA-X0176 (decision 3A): the cause goes to the log and the audit event only; every caller gets v0.8.2's answer.
@@ -1280,7 +1362,7 @@ async def _handle_provider_auth(request: Request, fn, caller: dict, path: str, *
     cid = str(caller.get("id") or "")
     role = str(caller.get("role") or "")
     principal = caller.get("principal")
-    ent_on = "enterprise" in modules.enabled(config.load())
+    ent_on = _auth_on()
     if (principal is not None and getattr(principal, "admin_class", False)) or (
         ent_on and role and await run_in_threadpool(enterprise.rbac.is_admin_role, role)
     ):
@@ -1328,8 +1410,12 @@ async def _handle_provider_auth(request: Request, fn, caller: dict, path: str, *
         return await fn(request)
 
 
-def _authed(fn):
-    @functools.wraps(fn)
+def _authed(handler):
+    async def fn(request: Request):
+        await run_in_threadpool(datastore_mode.refuse_damaged_modules)
+        return await handler(request)
+
+    @functools.wraps(handler)
     async def wrapper(request: Request):
         providers = get_providers()
         path = request.scope["path"]
@@ -1342,7 +1428,7 @@ def _authed(fn):
                 if denied_authz is not None:
                     return denied_authz
                 provider_sync = pc_sync or (
-                    sync_route and caller.get("type") != "device" and "enterprise" in modules.enabled(config.load())
+                    sync_route and caller.get("type") != "device" and _auth_on()
                 )
                 return await _handle_provider_auth(request, fn, caller, path, pc_sync=provider_sync)
         header = request.headers.get("authorization", "")
@@ -1364,6 +1450,7 @@ def _authed(fn):
                     denied = await _pc_device_denied(got)
                     if denied is not None:
                         return denied
+                    await run_in_threadpool(datastore_mode.refuse_damaged_modules)
                     return JSONResponse({"you": got[0], "login_required": True}, headers={"Cache-Control": "no-store"})
                 return _pc_login()
             return await _handle_device_auth(request, fn, got[0], got[1], path)

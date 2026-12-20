@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .. import config, envnames, helper, hostlayout, modules, pairing
+from .. import config, datastore_mode, envnames, helper, hostlayout, lan, pairing
 from ..enterprise import policy
 
 log = logging.getLogger(__name__)
@@ -30,6 +30,12 @@ class Refused(Exception):
     def __init__(self, status: int, message: str, **extra):
         super().__init__(message)
         self.status, self.message, self.extra = status, message, extra
+
+    def response_error(self) -> str:
+        if self.status == 503 and self.extra.get("code") == datastore_mode.REFUSAL_CODE:
+            from .auth_gate import _root_recovery_hint
+            return self.message + _root_recovery_hint()
+        return self.message
 
 
 class HelperClient:
@@ -99,15 +105,51 @@ class HelperClient:
             }
 
 
-def _break_glass_active_now() -> bool:
-    if "enterprise" not in modules.enabled(config.load()):
+def auth_settings() -> dict:
+    """The settings for a reader of their values: a mode refusal comes first, and damaged settings are refused, never
+    replaced by defaults. A sign-in gate uses `sign_in_gate`, so the database policy decides before the settings."""
+    return datastore_mode.read_settings(config.load)
+
+
+def sign_in_gate() -> tuple[bool, Exception | None]:
+    """Whether a sign-in gate applies Enterprise rules, and the refusal for damaged settings (enterprise.sign_in_gate)."""
+    from .. import enterprise
+    return enterprise.sign_in_gate(config.load)
+
+
+def home_nets() -> tuple[list, Exception | None]:
+    """The home network ranges, and the refusal when the settings that hold them are damaged. The ranges are then the
+    usual ones, only to let a home caller reach the sign-in check; nobody passes that gate."""
+    try:
+        cfg, damaged = auth_settings(), None
+    except datastore_mode.DatastoreRefused as exc:
+        cfg, damaged = config.DEFAULTS, exc
+    return lan.parse_lan((cfg.get("web") or {}).get("lan") or ()), damaged
+
+
+def _break_glass_active_now(auth_on: bool | None = None) -> bool:
+    # Only a root terminal is local for recovery. A proxy can send HTTP from loopback.
+    if auth_on is None:
+        auth_on = sign_in_gate()[0]
+    if not auth_on:
         return False
     from ..enterprise.store import break_glass
     return bool(break_glass.is_active())
 
 
+def proxy_nets(cidrs) -> tuple:
+    """The networks of a policy's `trusted_proxies`; an entry that is not a network is left out."""
+    nets = []
+    for cidr in cidrs:
+        try:
+            nets.append(ipaddress.ip_network(str(cidr).strip(), strict=False))
+        except ValueError:
+            continue
+    return tuple(nets)
+
+
 def _read_network_state() -> tuple[tuple | None, tuple[BaseException | None, bool]]:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not sign_in_gate()[0]:
         return (), (None, False)
     from ..enterprise.store import break_glass, network_lkg
     from ..enterprise.store.errors import StoreUnavailable
@@ -126,31 +168,26 @@ def _read_network_state() -> tuple[tuple | None, tuple[BaseException | None, boo
             log.warning("trusted proxies could not be read: %s", exc)
     if raw is None:
         return None, problem
-    nets = []
-    for cidr in raw:
-        try:
-            nets.append(ipaddress.ip_network(str(cidr).strip(), strict=False))
-        except ValueError:
-            continue
-    return tuple(nets), problem
+    return proxy_nets(raw), problem
 
 
 def trusted_proxy_nets(*, refresh: bool = True) -> tuple | None:
     now = time.monotonic()
     gen = policy.network_generation()
-    glass = _break_glass_active_now()
-    if (now < _proxy_cache["until"] and gen == _proxy_cache["gen"] and glass == _proxy_cache.get("glass")) or not refresh:
-        return _proxy_cache["nets"]
+    auth_on = sign_in_gate()[0]
+    scope = (datastore_mode.read_mode().mode, auth_on)
+    glass = _break_glass_active_now(auth_on)
+    same_scope = scope == _proxy_cache.get("scope")
+    if same_scope and glass == _proxy_cache.get("glass") and gen == _proxy_cache["gen"]:
+        if not refresh or now < _proxy_cache["until"]:
+            return _proxy_cache["nets"]
+    if not refresh:
+        return None
     nets, problem = _read_network_state()
-    if nets is None:
+    if nets is None and same_scope:
         nets = _proxy_cache["last"]
-    else:
-        _proxy_cache["last"] = nets
-    _proxy_cache["nets"] = nets
-    _proxy_cache["probe"] = problem
-    _proxy_cache["gen"] = gen
-    _proxy_cache["glass"] = glass
-    _proxy_cache["until"] = now + TRUSTED_PROXY_TTL_S
+    _proxy_cache.update(last=nets, scope=scope, nets=nets, probe=problem, gen=gen, glass=glass,
+                        until=now + TRUSTED_PROXY_TTL_S)
     return nets
 
 
@@ -236,7 +273,7 @@ def resolves_here(name: str, now: float | None = None) -> bool:
 def extra_hosts() -> set[str]:
     try:
         names = (config.load().get("setup") or {}).get("hosts") or []
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         return set()
     return {n.lower() for n in names if isinstance(n, str)}
 

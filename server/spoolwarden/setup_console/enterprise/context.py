@@ -16,7 +16,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from ... import config, demo, event_sink, modules, newnames, pairing, redact
+from ... import datastore_mode, demo, event_sink, newnames, pairing, redact
 from ...enterprise import ldap_auth, login_gate, pending_cap, policy, rbac, sessions, users
 
 log = logging.getLogger(__name__)
@@ -68,14 +68,6 @@ def _admins_local_only_text() -> str:
     return catalogue_text(
         "ent_auth_admins_local_only_denied",
         "Administrator accounts must sign in with a local account.",
-    )
-
-
-def _db_unavailable_text() -> str:
-    from ...station.page import catalogue_text
-    return catalogue_text(
-        "ent_db_unavailable_banner",
-        "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
     )
 
 
@@ -610,6 +602,8 @@ class EnterpriseRouteCtx:
         """`sign_in`: a sign-in surface, which checks the store (`signin.store_check`) before it answers and answers
         503 `ent_db_unavailable` while the store is down; `page_route`: a browser opens it, so a browser gets the
         503 as a plain page."""
+        from ...setup_page.auth_gate import db_unavailable_body
+        from ...setup_page.proxy import auth_settings, sign_in_gate
         from ...setup_page import (
             BAD_HOST,
             DB_UNAVAILABLE_HEADERS,
@@ -621,6 +615,7 @@ class EnterpriseRouteCtx:
         )
         page = self.page
 
+        @datastore_mode.one_settings_reading
         async def route(request: Request):
             try:
                 if request.url.path.startswith("/api/"):
@@ -640,8 +635,8 @@ class EnterpriseRouteCtx:
                     return JSONResponse({"error": BAD_HOST}, 403)
                 if check_origin and request.method in ("POST", "DELETE") and not page._origin_ok(request):
                     return JSONResponse({"error": "bad origin"}, 403)
-                cfg = await anyio.to_thread.run_sync(config.load)
-                if "enterprise" not in modules.enabled(cfg):
+                ent_on, _damaged = await anyio.to_thread.run_sync(sign_in_gate)
+                if not ent_on:
                     return JSONResponse({"error": "enterprise_disabled"}, 404)
                 request.state.store_break_glass = False
                 if sign_in:
@@ -690,15 +685,12 @@ class EnterpriseRouteCtx:
                                     403,
                                     headers={"Cache-Control": "no-store"},
                                 )
+                await anyio.to_thread.run_sync(auth_settings)   # the route needs the settings: damaged ones refuse here
                 return await fn(request)
             except Refused as e:
                 if e.status == 503 and e.extra.get("code") == "ent_db_unavailable":
-                    return JSONResponse(
-                        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": e.message or _db_unavailable_text()},
-                        503,
-                        headers=DB_UNAVAILABLE_HEADERS,
-                    )
-                return JSONResponse({"error": e.message, **e.extra}, e.status, headers={"Cache-Control": "no-store"})
+                    return JSONResponse(db_unavailable_body(), 503, headers=DB_UNAVAILABLE_HEADERS)
+                return JSONResponse({"error": e.response_error(), **e.extra}, e.status, headers={"Cache-Control": "no-store"})
             except demo.DemoError as e:
                 return JSONResponse({"error": e.message, "code": e.code}, 409)
             except KeyError as e:
@@ -829,12 +821,12 @@ class EnterpriseRouteCtx:
         if state == "REFUSED":
             status = int(outcome.http_status or 401)
             code = outcome.error_code or ("ent_db_unavailable" if status == 503 else "invalid_credentials")
+            if status == 503 and getattr(outcome, "datastore_refusal", None):
+                from ...setup_page.auth_gate import _helper_refusal_json
+                return _helper_refusal_json(outcome.datastore_refusal)
             if status == 503 or code == "ent_db_unavailable":
-                return JSONResponse(
-                    {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_text()},
-                    503,
-                    headers={"Cache-Control": "no-store"},
-                )
+                from ...setup_page.auth_gate import db_unavailable_body
+                return JSONResponse(db_unavailable_body(), 503, headers={"Cache-Control": "no-store"})
             if code == "admins_local_only":
                 return JSONResponse(
                     {"error": "admins_local_only", "code": "admins_local_only", "message": _admins_local_only_text()},

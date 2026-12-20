@@ -10,6 +10,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from .. import datastore_mode
 from ..core.plugins import HubPlugin, HubTabSpec, RouteSpec, discover_plugins
 
 log = logging.getLogger(__name__)
@@ -226,8 +227,8 @@ def plugin_static_routes(
     plugins: dict[str, HubPlugin] | None = None,
 ) -> list[Route]:
     """Expose `/setup/plugins/<name>/{path:path}` for plugins that declare a `static_dir`."""
-    from .proxy import trusted_proxy_nets
-    from .auth_gate import _is_store_unavailable
+    from .proxy import auth_settings, trusted_proxy_nets
+    from .auth_gate import _is_store_unavailable, _store_error_json, asset_unavailable
 
     found = plugins if plugins is not None else _safe_discover()
     routes: list[Route] = []
@@ -238,13 +239,19 @@ def plugin_static_routes(
             continue
         base_dir = Path(plugin.static_dir).resolve()
 
+        @datastore_mode.one_settings_reading
         async def _serve_plugin_asset(request: Request, _base: Path = base_dir) -> Response:
             try:
                 await anyio.to_thread.run_sync(trusted_proxy_nets)
                 lan_ok = page._lan(request)
+                if lan_ok:
+                    auth_settings()     # a file needs no session, so damaged settings refuse here
             except Exception as exc:  # noqa: BLE001
                 if _is_store_unavailable(exc):
-                    return Response(status_code=503)
+                    return asset_unavailable(exc)
+                mapped = _store_error_json(exc)
+                if mapped is not None:
+                    return mapped
                 raise
             if not lan_ok:
                 return Response(status_code=403)

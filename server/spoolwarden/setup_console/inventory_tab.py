@@ -61,26 +61,29 @@ def _client():
 
 
 def routes(page) -> list[tuple]:
+    from ..inventory.admin import REFUSED
     from ..setup_page import Refused
     from ..spoolman import SpoolmanError
+    from .spools_tab import inventory_refusal
 
     def run(fn, *a):
         """Run a call to the inventory service; its refusals become the page's."""
         try:
             return fn(*a)
         except SpoolmanError as e:
-            body = {}
             if e.status == 409:
-                try:
-                    body = json.loads(str(e).split(": ", 1)[1])
-                except (IndexError, ValueError):
-                    body = {}
-                raise Refused(409, "a record still uses it", code="in_use", used_by=body.get("used_by")) from None
+                used = e.body.get("used_by") if isinstance(e.body, dict) else None
+                used = used if isinstance(used, int) and not isinstance(used, bool) else None
+                raise Refused(409, "a record still uses it", code="in_use", used_by=used) from None
             if e.status == 404:
                 raise Refused(404, "no such record", code="not_found") from None
-            if e.status == 400:
-                raise Refused(400, str(e).split(": ", 1)[-1], code="bad_field") from None
-            raise Refused(502, "the inventory is not reachable") from None
+            if e.status in REFUSED:
+                raise Refused(400, e.said or "the inventory did not accept that change", code="bad_field") from None
+            refused = inventory_refusal(e)      # a database mode refusal keeps its reason and action
+            if refused is not None:
+                raise refused from None
+            raise Refused(502, "the inventory is not reachable" if e.status is None
+                          else e.said or "the inventory could not do that") from None
 
     def entity(request) -> str:
         e = request.path_params["entity"]

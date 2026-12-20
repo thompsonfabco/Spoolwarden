@@ -32,9 +32,9 @@ from urllib.parse import urlparse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse
+from starlette.responses import JSONResponse, PlainTextResponse
 
-from .. import __version__, config, event_sink
+from .. import __version__, config, datastore_mode, event_sink
 from ..spoolman import Spoolman
 from . import auth, event_outbox, mcp_tools, slots
 from .intake import IntakeApp
@@ -91,6 +91,50 @@ def _inventory_client(cfg, kit, transport):
     return sm
 
 
+def _oauth_guard(app, store: auth.Store):
+    """Inside the LAN and root-path checks, outside the SDK's OAuth and bearer handlers."""
+    from .. import datastore_mode
+
+    async def wrapped(scope, receive, send):
+        path = scope.get("path", "").removeprefix(scope.get("root_path", "")).rstrip("/")
+        if scope["type"] != "http" or path not in ("/register", "/authorize", "/token", "/revoke", "/mcp"):
+            await app(scope, receive, send)
+            return
+
+        refusals = []
+        token = auth.request_refusals.set(refusals)
+        started = False
+
+        async def forward(message):
+            nonlocal started
+            # Some SDK handlers catch provider errors and build a redirect or a generic error response.
+            if refusals and not started:
+                return
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            try:
+                store.guard()
+                await app(scope, receive, forward)
+            except Exception as exc:
+                refused = datastore_mode.refusal_from(exc)
+                if started or (not refusals and refused is None):
+                    raise
+                if not refusals:
+                    refusals.append(refused)
+            if refusals and not started:
+                fields = datastore_mode.refusal_fields(refusals[0])
+                response = JSONResponse({"error": fields["code"], **fields}, 503,
+                                        headers={"Cache-Control": "no-store"})
+                await response(scope, receive, send)
+        finally:
+            auth.request_refusals.reset(token)
+
+    return wrapped
+
+
 def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=None, store: auth.Store | None = None,
               lockout: auth.Lockout | None = None, tools: mcp_tools.Tools | None = None, kit_api=None,
               handover: event_outbox.Handover | None = None):
@@ -110,9 +154,6 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
                     auth=auth.auth_settings(public))
     mcp_tools.register(mcp, tools)
 
-    async def health(request: Request):
-        return PlainTextResponse("ok")
-
     routes = [*auth.login_routes(store, public, passphrase_file(), lan_cidrs=lan, lockout=lockout,
                                  admin_required=enterprise_login_required,
                                  admin_check=functools.partial(hub_admin_approval, lambda: tools.kit())),
@@ -124,6 +165,7 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
             as_phone(r.endpoint) if r.path.startswith("/intake/api/") and "POST" in (r.methods or ()) else r.endpoint)
     app = mcp.streamable_http_app(transport_security=transport_security(public))
     handover = handover if handover is not None else event_outbox.Handover(kit_api)
+    app.add_middleware(_oauth_guard, store=store)
     with_handover(app, handover)
     return auth.lan_only(with_root_path(app, urlparse(public).path.rstrip("/")), lan)
 
@@ -136,6 +178,21 @@ def _is_store_unavailable(exc: BaseException) -> bool:
         return False
 
 
+async def health(request: Request):
+    """The web unit's /health: the body stays exactly "ok" (cli/context.py reads it strictly); the database mode rides
+    in headers."""
+    from .. import datastore_mode
+    try:
+        mode = datastore_mode.health_fields()
+    except Exception:  # noqa: BLE001 - the mode could not be read: say so in the header, keep the body
+        mode = {"mode": "unknown", "state": "refused", "reason": "record_unreadable"}
+    headers = {"X-Spoolwarden-Datastore-Mode": mode["mode"], "X-Spoolwarden-Datastore-State": mode["state"]}
+    if mode.get("reason"):
+        headers["X-Spoolwarden-Datastore-Reason"] = mode["reason"]
+    return PlainTextResponse("ok", headers=headers)
+
+
+@datastore_mode.one_settings_reading
 def enterprise_login_required() -> bool:
     """The Enterprise module's multi-user login is on: approving a connector then needs an administrator.
 
@@ -143,11 +200,12 @@ def enterprise_login_required() -> bool:
     `RestorePendingError` propagate so `/login` returns HTTP 503 `ent_db_unavailable` and OAuth fails closed.
     Break-glass never turns login off here: the web unit does not read that switch (revision 5 §10.1, §10.2).
     """
-    from .. import modules
-    if "enterprise" not in modules.enabled(config.load()):
+    from .. import enterprise
+    if not enterprise.auth_enabled():    # the database mode can force it, whatever the settings say
         return False
     from ..enterprise import store
     row = store.get("web").read.public_policy()
+    datastore_mode.refuse_damaged_modules()
     return "multiuser_login" in row.toggles_on
 
 
@@ -167,6 +225,11 @@ def _ask_approver(kit_factory, body: dict) -> dict | None:
                                                          "Authorization": f"Bearer {kit._token()}"})
     try:
         r = slots._http_json(req, 5, kit._ctx())
+    except urllib.error.HTTPError as exc:
+        # Approval must release the lockout attempt on outage. Grant rechecks still fail closed.
+        if exc.code == 503 and not body.get("recheck"):
+            raise
+        return None
     except (urllib.error.URLError, OSError, ValueError):
         return None
     return r if isinstance(r, dict) and r.get("approver") is True else None
@@ -193,10 +256,19 @@ def hub_approval(kit_factory, user_id: str, approved_at: float, token: str) -> s
 
 
 def _approval_error_key(exc: urllib.error.HTTPError) -> str:
+    from .. import datastore_mode
+
     try:
-        refused = json.loads(exc.read() or b"{}").get("error")
+        body = json.loads(exc.read() or b"{}")
+        refused = body.get("code") or body.get("error")
     except (ValueError, AttributeError):
         refused = None
+    if exc.code == 503 and refused == datastore_mode.REFUSAL_CODE:
+        reason, action = body.get("reason"), body.get("action")
+        if isinstance(reason, str) and reason in datastore_mode.REASONS:
+            raise datastore_mode.DatastoreRefused(
+                reason, mode=str(body.get("mode") or ""), action=action if isinstance(action, str) else None
+            ) from exc
     if exc.code == 503 or refused == "ent_db_unavailable":
         return "ent_db_unavailable_banner"
     if refused == "admins_local_only":
@@ -263,7 +335,7 @@ def hub_admin_approval(kit_factory, username: str, password: str, code: str, cli
         except Exception as exc:  # noqa: BLE001
             if _is_store_unavailable(exc):
                 return "ent_db_unavailable_banner"
-            raise
+            raise   # a DatastoreRefused: web/auth.py answers 503 with its reason and action
         if status is None:
             return "signin_admin_wrong"
         is_admin, restricted, row_uid = status

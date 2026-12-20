@@ -14,7 +14,7 @@ import time
 import uuid
 from sys import float_info
 
-from . import config, demo, operational_state, printer_observations
+from . import config, datastore_mode, demo, operational_state, printer_observations
 from . import printer_care_baseline as baseline
 
 _LOCK = threading.Lock()  # Serialize edits and idempotency receipts for the Hub-owned records.
@@ -23,13 +23,20 @@ DOWNTIME = ("service", "mechanical", "material", "operator", "network", "unknown
 FAILURES = ("adhesion", "feed", "mechanical", "material", "thermal", "operator", "cancelled", "unknown")  # Operator taxonomy.
 
 
+def _guarded_path(pid):
+    path = _path(pid)
+    datastore_mode.guard_store("O25", path.parent)
+    datastore_mode.guard_store("O25", path)
+    return path
+
+
 def _path(pid):
     name = hashlib.sha256(pid.encode()).hexdigest() + ".json"
     return demo.where(config.paths().state / "printer-care" / name, "printer-care/" + name)
 
 
 def _read(pid):
-    state = operational_state.read(_path(pid), {"version": 1, "printer": pid, "schedules": {}, "completions": [],
+    state = operational_state.read(_guarded_path(pid), {"version": 1, "printer": pid, "schedules": {}, "completions": [],
                                                "downtime": [], "failures": {}, "capability": {}, "receipts": {},
                                                "meters": {}})
     if state.get("version") != 1 or state.get("printer") != pid:
@@ -137,14 +144,14 @@ def _observe(state, unit, sample, source, now, *, incremental=False):
 def refresh(pid, now):
     """Increment observed lifetime counters from retained transaction IDs and disjoint witnessed print intervals."""
     from . import analytics, enterprise, operating_report
-    if enterprise.is_enabled() or demo.is_on() or not _path(pid).exists():
+    if enterprise.is_enabled() or demo.is_on() or not _guarded_path(pid).exists():
         return
     with _LOCK:
         state = _read(pid)
         if not state["schedules"]:
             return
         changed = False
-        source = operational_state.read(printer_observations._path(pid), {})
+        source = operational_state.read(printer_observations._guarded_path(pid), {})
         hours = state["meters"].get("hours", {})
         if "busy_seconds" in source and hours.get("source", "watcher") == "watcher":
             sample = source["busy_seconds"] / 3600
@@ -175,14 +182,31 @@ def refresh(pid, now):
                 state["usage_ids"] = known
                 changed = True
         if changed:
-            operational_state.write(_path(pid), state)
+            # Recheck the observation source in case it was sealed during accounting.
+            printer_observations._guarded_path(pid)
+            operational_state.write(_guarded_path(pid), state)
 
 
 def due_check():
     from .bridge import registry
+    first_refusal = None
     for pid, printer in registry.load().items():
-        if printer.configured and _path(pid).exists():
-            refresh(pid, time.time())
+        if not printer.configured:
+            continue
+        try:
+            if _guarded_path(pid).exists():
+                refresh(pid, time.time())
+        except Exception as exc:
+            refusal = datastore_mode.refusal_from(exc)
+            if refusal is None:
+                raise
+            if first_refusal is None:
+                first_refusal = refusal
+            reason = refusal.reason if refusal.reason in datastore_mode.REASONS else "unknown"
+            logging.getLogger(__name__).warning("printers.service-due refused printer=%s reason=%s",
+                                                hashlib.sha256(pid.encode()).hexdigest()[:12], reason)
+    if first_refusal is not None:
+        raise first_refusal
 
 
 def _schedule_view(state, task, now):
@@ -325,5 +349,5 @@ def apply(pid, model, actor, data, evidence=None, now=None):
         else:
             raise ValueError("Unknown maintenance action.")
         state["receipts"][ref] = [action, actor, fingerprint]
-        operational_state.write(_path(pid), state)
+        operational_state.write(_guarded_path(pid), state)
         return view(pid, now)

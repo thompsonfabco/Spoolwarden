@@ -10,9 +10,9 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from ... import __version__, config, event_sink, shared_files
+from ... import __version__, config, datastore_mode, event_sink, shared_files
 from .. import pages
-from ..slots import SlotError
+from ..slots import SlotError, _datastore_error
 from .state import (
     ACCEPT_BODY_CAP,
     EXPORT_MAX,
@@ -290,7 +290,17 @@ class IntakeRoutesMixin:
         return config.look(self.tools.cfg())
 
     def _manifest(self, appearance: str) -> JSONResponse:
-        surface, bg = self.colours[self._look()][appearance]
+
+        state = datastore_mode.read_mode()
+        if not state.ok:
+            return self._datastore_refusal_json(state.refusal())
+        try:
+            look = self._look()
+        except datastore_mode.DatastoreRefused as exc:
+            return self._datastore_refusal_json(exc)
+        except (OSError, ValueError, AttributeError):
+            return self._datastore_refusal_json(datastore_mode.settings_refusal(state.mode))
+        surface, bg = self.colours[look][appearance]
         return JSONResponse(
             {
                 "name": self.app_name,
@@ -317,6 +327,12 @@ class IntakeRoutesMixin:
     @staticmethod
     def _kit_refusal(e) -> JSONResponse:
         st = e.http
+        if isinstance(e, SlotError) and e.is_datastore_refusal:
+            body = e.body if isinstance(e.body, dict) else {}
+            refused = _datastore_error({**body, "code": datastore_mode.REFUSAL_CODE})
+            if refused is not None:
+                return JSONResponse({**refused.body, "message": str(refused)}, 503,
+                                    headers={"Cache-Control": "no-store"})
         answered = isinstance(st, int) and 400 <= st < 600 and st != 401
         extra = {"field": e.field} if getattr(e, "field", None) else {}
         used = (getattr(e, "body", None) or {}).get("used_by")

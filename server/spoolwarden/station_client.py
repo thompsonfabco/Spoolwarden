@@ -249,8 +249,11 @@ def _pins_path():
 
 
 def _read_pins() -> dict[tuple[str, str], str]:
+    from . import datastore_mode
+    path = _pins_path()
+    datastore_mode.guard_store("C21", path, backend="file")
     try:
-        root = ET.fromstring(_pins_path().read_bytes())
+        root = ET.fromstring(path.read_bytes())
     except (OSError, ET.ParseError):
         return {}
     return {(e.get("kind") or "", e.get("key") or ""): (e.get("fp") or "").lower() for e in root.iter("pin")}
@@ -265,7 +268,9 @@ def pin_get(kind: str, key: str) -> str | None:
 def pin_set(kind: str, key: str, fp: str | None) -> None:
     """Keep `fp` for (`kind`, `key`), replacing the one there; None drops it (the owner saved the address again).
     State data: XML, written whole and owned like the state folder's other files."""
-    from . import pairing
+    from . import datastore_mode, pairing
+    path = _pins_path()
+    datastore_mode.guard_store("C21", path, backend="file")
     with pairing._locked():
         pins = _read_pins()
         if fp:
@@ -275,8 +280,9 @@ def pin_set(kind: str, key: str, fp: str | None) -> None:
         root = ET.Element("pins")
         for (k, key_), f in sorted(pins.items()):
             ET.SubElement(root, "pin", kind=k, key=key_, fp=f)
-        _pins_path().parent.mkdir(parents=True, exist_ok=True)
-        pairing._write_atomic(_pins_path(), ET.tostring(root, encoding="utf-8", xml_declaration=True), 0o600,
+        datastore_mode.guard_store("C21", path, backend="file")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pairing._write_atomic(path, ET.tostring(root, encoding="utf-8", xml_declaration=True), 0o600,
                               state_owned=True)
 
 
@@ -494,6 +500,7 @@ def proof_key(*, pinned: bool = True) -> bytes | None:
     which is what the pairing record keeps (`hash`). None when there is no such pairing or there are two."""
     from . import pairing
     from .station import page
+    pairing._guard_lists("devices.json")
     try:
         with pairing._locked():
             found = [d for d in pairing._load_devices() if d.get("claimed") is not None

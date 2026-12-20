@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import copy
 
-from .. import alerts_api, config, library, locations_cli, modules, output, storage, storage_api, voice_cli
+from .. import alerts_api, config, datastore_mode, library, locations_cli, modules, output, storage, storage_api, voice_cli
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman, SpoolmanError
 from ..inventory_backends import configured_client
 from . import context
-from .common import GroupMissing, _Ended, _Remove, _changes_word, _cli_text, _lower_first
+from .common import KEY_FILE, GroupMissing, _Ended, _Remove, _changes_word, _cli_text, _lower_first
 from .config_items import _APPLY_KEYS, _ITEMS, _set_path
 
 
@@ -59,16 +59,26 @@ class _ConfigSaveMixin:
         renamed = ""
         if "storage" in self.staged:
             try:
-                renamed = self.storage_editor().save_rows(self.staged["storage"]).get("text", "")
-            except (storage_api.StorageRefused, storage.StorageError, ValueError, SpoolmanError, OSError) as e:
-                self.ui.error(f"nothing was saved: {locations_cli.reason(e).rstrip('.')}. Your changes are still here.")
+                saved = self.storage_editor().save_rows(self.staged["storage"])
+            except (datastore_mode.DatastoreRefused, storage_api.StorageRefused, storage.StorageError,
+                    ValueError, SpoolmanError, OSError) as e:
+                refused = datastore_mode.refusal_from(e)
+                if refused is not None:
+                    self.ui.error(f"Storage update stopped ({refused.reason}). {refused.action.rstrip('.')}. "
+                                  "Your changes are still here. Check the locations, then retry the save.")
+                else:
+                    self.ui.error(f"nothing was saved: {locations_cli.reason(e).rstrip('.')}. Your changes are still here.")
                 return "", False
             del self.staged["storage"]
+            renamed = saved.get("text", "")
+            if saved.get("counts_refusal"):
+                self.ui.say(locations_cli.counts_problem(saved["counts_refusal"]))
         return renamed, True
 
     def _apply_share_corrections_change(self, new: dict, share_want: bool, share_delete: bool) -> None:
         from .. import local_reader, share_corrections as sc
 
+        n_del = 0
         with self.ui.suspended():
             if not share_want:
                 waiting_n = sc.state(new).get("count") or 0
@@ -84,8 +94,26 @@ class _ConfigSaveMixin:
                     output.out(output.fill(_cli_text(key), count=waiting_n))
             try:
                 sc.apply(new, say=output.out)
+            except sc.AppliedButUnverified as exc:
+                fields = datastore_mode.refusal_fields(exc)
+                progress = f"{n_del} waiting corrections were deleted. " if n_del else ""
+                self.ui.error(f"{progress}The reader was set, but verification failed. "
+                              f"{fields['message']} ({exc.reason}). {exc.action}")
+                self.rc = self.rc or output.FAILED
+            except datastore_mode.DatastoreRefused as exc:
+                if n_del:
+                    raise sc.DeleteRefused(exc, n_del, n_del) from exc
+                raise
             except sc.ShareError as e:
                 self.ui.error(str(e))
+
+    def _secret_refused(self, exc: datastore_mode.DatastoreRefused, done: list[str]) -> None:
+        from .. import share_corrections as sc
+        fields = datastore_mode.refusal_fields(exc)
+        progress = exc.progress() + " " if isinstance(exc, sc.DeleteRefused) else ""
+        kept = f" Already written: {', '.join(_ITEMS[i].label for i in done)}." if done else ""
+        self.ui.error(f"{progress}{fields['message']} ({exc.reason}). {exc.action}{kept} Your changes are still here.")
+        self.rc = self.rc or output.FAILED
 
     def save(self) -> None:
         if not self.staged:
@@ -105,6 +133,17 @@ class _ConfigSaveMixin:
         saved = [_lower_first(_ITEMS[i].label) for i in self.staged]
         restarts = any(_ITEMS[i].restarts for i in self.staged)
         applies = any(_ITEMS[i].key in _APPLY_KEYS for i in self.staged)
+        # Refuse before persisting even unrelated settings, then check again after the save.
+        try:
+            if "apikey" in self.staged:
+                datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
+            if "share_corrections" in self.staged:
+                # Switching sharing off can still contact an installed reader after its feature was disabled.
+                from .. import local_reader
+                datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+        except datastore_mode.DatastoreRefused as exc:
+            self._secret_refused(exc, [])
+            return
         renamed, ok = self._save_sidecar_stores()
         if not ok:
             return
@@ -116,11 +155,22 @@ class _ConfigSaveMixin:
         done: list[str] = []
         try:
             self.write_secrets(done)
+        except datastore_mode.DatastoreRefused as exc:
+            config.save(now)
+            self._secret_refused(exc, done)
+            return
         except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
             config.save(now)
             kept = f" ({', '.join(_ITEMS[i].label for i in done)} had already been written)" if done else ""
             self.ui.error(f"not everything was saved: {str(e).rstrip('.')}. The settings are as before{kept}. Your changes are still here.")
             return
+        if "share_corrections" in self.staged:
+            try:
+                self._apply_share_corrections_change(new, bool(self.staged["share_corrections"]), self._delete_waiting)
+            except datastore_mode.DatastoreRefused as exc:
+                config.save(now)
+                self._secret_refused(exc, done)
+                return
         if "printer_edits" in self.staged:
             from ..helper import ops_storage
             from ..helper.protocol import Refused
@@ -129,12 +179,8 @@ class _ConfigSaveMixin:
             except Refused as e:
                 self.ui.error(str(e))
                 self.rc = self.rc or output.FAILED
-        share_changed = "share_corrections" in self.staged
-        share_want, share_delete = bool(self.staged.get("share_corrections")), self._delete_waiting
         self.cfg, self.staged, self._delete_waiting = new, {}, False
         self.ui.say(f"Saved {_changes_word(len(saved))}: {', '.join(saved)}.")
-        if share_changed:
-            self._apply_share_corrections_change(new, share_want, share_delete)
         if renamed:
             self.ui.say(renamed)
         if applies or restarts:
@@ -177,6 +223,7 @@ class _ConfigSaveMixin:
             context.write_passphrase(s["passphrase"])
             done.append("passphrase")
         if "apikey" in s:
+            datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
             if s["apikey"] is _Remove:
                 context.remove_key()
             else:

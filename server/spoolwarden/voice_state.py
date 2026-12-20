@@ -26,7 +26,7 @@ from xml.sax.saxutils import quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from . import config, locks, pairing
+from . import config, datastore_mode, locks, pairing
 from .profiles import statexml
 
 log = logging.getLogger("spoolwarden.voice_state")
@@ -174,6 +174,7 @@ def _from_xml(data: bytes) -> dict:
 def _read() -> dict | None:
     """The attributes as written, None when there is no file. Raises OSError or ValueError for one that cannot be read."""
     f = _file()
+    datastore_mode.guard_store("M22", f, backend="file")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(f, flags)
@@ -232,6 +233,7 @@ def _to_xml(got: dict) -> str:
 
 def _write(got: dict) -> None:
     f = _file()
+    datastore_mode.guard_store("M22", f, backend="file")
     try:
         if stat.S_ISLNK(os.lstat(f).st_mode):
             raise OSError(errno.ELOOP, f"{f.name} is a symbolic link")
@@ -246,6 +248,7 @@ def _set_aside() -> None:
     over. A symbolic link is not moved: `_write` refuses it. A passing read error (OSError: a lock, a permission blip)
     does not move a good file: it is raised, `save` writes nothing and says False."""
     f = _file()
+    datastore_mode.guard_store("M22", f, backend="file")
     try:
         if stat.S_ISLNK(os.lstat(f).st_mode):
             return
@@ -262,6 +265,7 @@ def save(new: dict, cfg: dict) -> bool:
     """Write `new` (already checked, `check`) over what the file holds, the other values kept. A file that cannot be read
     is kept aside as `voice.xml.unreadable` first, never overwritten. False when the file could not be written (a
     symbolic link, no room, no right); never raises."""
+    datastore_mode.guard_store("M22", _file(), backend="file")
     try:
         with _LOCK:
             _set_aside()

@@ -22,7 +22,7 @@ from xml.sax.saxutils import quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from . import config, locks, pairing
+from . import config, datastore_mode, locks, pairing
 from .envnames import env_for_old
 
 log = logging.getLogger("spoolwarden.languages")
@@ -146,6 +146,7 @@ def _state_file() -> Path:
 def _read_state() -> tuple[str, set[str]]:
     """Return `(hub, removed)` from `state/languages.xml`, falling back to `('en', set())`."""
     f = _state_file()
+    datastore_mode.guard_store("M16", f, backend="file")
     try:
         data = _read_xml_nofollow(f, limit=65536)
     except (OSError, ValueError) as e:
@@ -168,6 +169,7 @@ def _read_state() -> tuple[str, set[str]]:
 
 def _write_state(hub: str, removed: set[str]) -> None:
     f = _state_file()
+    datastore_mode.guard_store("M16", f, backend="file")
     try:
         if stat.S_ISLNK(os.lstat(f).st_mode):
             raise OSError(errno.ELOOP, f"{f.name} is a symbolic link")
@@ -224,6 +226,9 @@ def hub_code() -> str | None:
     read (an older Hub's answer: the apps keep their own choice)."""
     try:
         code = status().get("hub")
+    except datastore_mode.DatastoreRefused as e:
+        log.warning("cannot read the Hub language: %s", e)
+        return None
     except Exception:  # noqa: BLE001 - one unreadable file must not take the info answer down
         log.warning("cannot read the Hub language", exc_info=True)
         return None
@@ -247,6 +252,7 @@ def set_hub_language(code: str) -> dict:
     if entry is None:
         raise LanguageError(404, "language_not_found", f"Unknown language: {code}")
 
+    datastore_mode.guard_store("M16", _state_file(), backend="file")
     with _LOCK:
         _, removed = _read_state()
         installed = (code == "en") or (_has_pack_file(entry) and code not in removed)
@@ -268,6 +274,7 @@ def install_language(code: str) -> dict:
     if code != "en" and not _has_pack_file(entry):
         raise LanguageError(404, "language_file_missing", f"Language pack file for {code} is missing")
 
+    datastore_mode.guard_store("M16", _state_file(), backend="file")
     with _LOCK:
         hub, removed = _read_state()
         removed.discard(code)
@@ -287,6 +294,7 @@ def remove_language(code: str) -> dict:
     if entry is None:
         raise LanguageError(404, "language_not_found", f"Unknown language: {code}")
 
+    datastore_mode.guard_store("M16", _state_file(), backend="file")
     with _LOCK:
         hub, removed = _read_state()
         if code == hub:
@@ -357,7 +365,11 @@ def language_for(request) -> str:
     if want == "en" or (want in ("", "auto") and accepted[:1] and accepted[0].split("-")[0] == "en"):
         return "en"
 
-    st = status()
+    try:
+        st = status()
+    except datastore_mode.DatastoreRefused as e:
+        log.warning("cannot read the Hub language: %s", e)
+        return "en"
     have = {
         item["code"].lower(): item["code"]
         for item in st.get("languages", [])

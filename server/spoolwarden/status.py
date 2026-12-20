@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, config, demo, hostlayout, modules, output, pairing, remote
+from . import address_texts, config, datastore_mode, demo, hostlayout, modules, output, pairing, remote
 from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"
@@ -236,6 +236,9 @@ def _hardware_rows() -> Iterator[Row]:
     try:
         hw = hardware.load()
     except Exception as e:  # noqa: BLE001 - status reports, it does not crash
+        if (refused := datastore_mode.refusal_from(e)) is not None:
+            yield _refusal_row(refused, "printers.hardware-data")
+            return
         yield Row(FAIL, f"printer hardware data could not be loaded ({type(e).__name__}: {e})",
                   key="printers.hardware-data")
         return
@@ -254,6 +257,9 @@ def _klipper_hardware_rows(module) -> Iterator[Row]:
     try:
         hw = module.load()
     except Exception as e:  # noqa: BLE001 - status reports, it does not crash
+        if (refused := datastore_mode.refusal_from(e)) is not None:
+            yield _refusal_row(refused, "printers.klipper-hardware-data")
+            return
         yield Row(FAIL, f"Klipper hardware data could not be loaded ({type(e).__name__}: {e})",
                   key="printers.klipper-hardware-data")
         return
@@ -293,8 +299,13 @@ def _library_rows() -> Iterator[Row]:
 
 
 def _library_safe() -> Iterator[Row]:
+    from . import datastore_mode
     try:
         yield from library_rows()
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        yield Row(FAIL, f"Filament Catalog: {fields['message']} ({exc.reason})", fields["action"],
+                  group="Filament Catalog", key="filament-catalog.unreadable")
     except Exception as e:  # noqa: BLE001 - status reports, it does not crash
         yield Row(INFO, f"Filament Catalog: could not be read ({e.__class__.__name__}: {e})", group="Filament Catalog",
                   key="filament-catalog.unreadable")
@@ -305,11 +316,16 @@ def profile_rows() -> Iterator[Row]:
 
 
 def _profile_rows() -> Iterator[Row]:
-    from . import cli
+    from . import cli, datastore_mode
     from .profiles import builds
     yield from _library_safe()
     try:
         st = builds.status()
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        yield Row(FAIL, f"Slicer presets: {fields['message']} ({exc.reason})", fields["action"],
+                  key="slicer-presets.build")
+        return
     except Exception as e:  # noqa: BLE001
         yield Row(FAIL, f"Slicer presets: status could not be read ({e.__class__.__name__}: {e})",
                   "sudo journalctl -u filament-kit-build -n 50", key="slicer-presets.build")
@@ -365,8 +381,26 @@ def _key_rows(client_factory, live_key: bool) -> Iterator[Row]:
     yield from _in("Label Reader", _key_lines(client_factory, live_key))
 
 
+class RefusalRow(Row):
+    """Distinguish unavailable checks without adding public status fields."""
+
+
+def _refusal_row(exc, key: str, group: str = "") -> Row:
+    fields = datastore_mode.refusal_fields(exc)
+    return RefusalRow(FAIL, f"{fields['message']} ({exc.reason})", fields["action"], group=group, key=key)
+
+
 def _key_lines(client_factory, live_key: bool) -> Iterator[Row]:
+    try:
+        yield from _key_check(client_factory, live_key)
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "label-reader.anthropic-key")
+
+
+def _key_check(client_factory, live_key: bool) -> Iterator[Row]:
     from . import cli
+    if not live_key or not demo.is_on():
+        datastore_mode.guard_store("S08", config.paths().etc / cli.KEY_FILE)
     if not live_key:        # a look at the page spends no call: the Check button in Settings does that
         key = config.paths().etc / cli.KEY_FILE
         try:
@@ -390,6 +424,27 @@ def _key_lines(client_factory, live_key: bool) -> Iterator[Row]:
                   + "  (option 4) or check internet access", key="label-reader.anthropic-key")
 
 
+def guard_device_warning() -> None:
+    from . import reader_tokens
+    datastore_mode.guard_store("C17", reader_tokens.token_file())
+    datastore_mode.guard_store("C18", reader_tokens.seen_file())
+
+
+def _outdated_rows() -> list[dict]:
+    try:
+        from .setup_console import device_tab
+        guard_device_warning()
+        return [r for r in device_tab.rows() if r.get("out_of_date")]
+    except datastore_mode.DatastoreRefused:
+        raise
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _outdated_devices() -> int:
+    return len(_outdated_rows())
+
+
 class DeviceWarning(Row):
     """Overview uses the original values. Keep them out of the status JSON fields."""
 
@@ -406,11 +461,7 @@ class DeviceWarning(Row):
 
 def device_warning(*, paired: bool = False, readers: bool = False) -> Row | None:
     """Keep names out of shared status, reports and alert history by default."""
-    try:
-        from .setup_console import device_tab
-        outdated = [r for r in device_tab.rows() if r.get("out_of_date")]
-    except Exception:  # noqa: BLE001
-        return None
+    outdated = _outdated_rows()
     if not outdated:
         return None
     names = []
@@ -449,6 +500,8 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             yield Row(OK if ok else FAIL, f"Spoolwarden API {'answering' if ok else 'not answering'} at {url}",
                       f"sudo journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')} -n 50", group="Hub", key="hub.api")
 
+    yield from datastore_rows()
+    yield from _ignored_emergency_files()
     if "server" in on:
         yield from inventory_rows(cfg, on)
     if "enterprise" in on and "server" in on:
@@ -483,11 +536,28 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
 
     if "server" in on:
         yield Row(INFO, f"display name: {cfg['server_name']}", group="Hub", key="hub.display-name")
-        yield Row(INFO, f"paired devices: {len(pairing.devices())}", group="Devices", key="devices.paired")
-        if warning := device_warning(paired=device_names, readers=device_names):
-            yield warning
-        yield Row(INFO, f"reads used today: {cli._reads_today()} of {cfg['reads_per_day']}", group="Label Reader",
-                  key="label-reader.reads-today")
+        try:
+            paired = len(pairing.devices())
+        except Exception as exc:
+            if (refused := datastore_mode.refusal_from(exc)) is None:
+                raise
+            yield _refusal_row(refused, "devices.paired", "Devices")
+        else:
+            yield Row(INFO, f"paired devices: {paired}", group="Devices", key="devices.paired")
+        try:
+            if warning := device_warning(paired=device_names, readers=device_names):
+                yield warning
+        except datastore_mode.DatastoreRefused as exc:
+            yield _refusal_row(exc, "devices.out-of-date", "Devices")
+        try:
+            reads = cli._reads_today()
+        except Exception as exc:
+            if (refused := datastore_mode.refusal_from(exc)) is None:
+                raise
+            yield _refusal_row(refused, "label-reader.reads-today", "Label Reader")
+        else:
+            yield Row(INFO, f"reads used today: {reads} of {cfg['reads_per_day']}", group="Label Reader",
+                      key="label-reader.reads-today")
     if "printers" in on:
         yield from hardware_rows()
     if "presets" in on:
@@ -507,10 +577,13 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
     try:
         version = configured_client(cfg, default=cli.Spoolman).ping()
         yield Row(OK, f"inventory service answering (v{version})", group="Hub", key="hub.inventory")
-    except cli.SpoolmanError as e:
+    except (cli.SpoolmanError, datastore_mode.DatastoreRefused) as e:
         from .inventory_backends import NATIVE_UNIT
-        yield Row(FAIL, f"inventory service not answering: {e}", f"sudo systemctl start {NATIVE_UNIT}",
-                  group="Hub", key="hub.inventory")
+        if (denied := datastore_mode.refusal_from(e)) is not None:
+            yield _refusal_row(denied, "hub.inventory", "Hub")
+        else:
+            yield Row(FAIL, f"inventory service not answering: {e}", f"sudo systemctl start {NATIVE_UNIT}",
+                      group="Hub", key="hub.inventory")
     except ValueError as e:     # a config that still names the old backend: the client refuses; the unfinished-update row says why
         refused = str(e)
     closed = inv.fail_closed(cfg)
@@ -593,22 +666,32 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
     """The Hub group's rows of events and alerts: the Hub's disk ("Storage: 41 GB free of 117 GB
     (65 % used)", needs a look past a limit, fix "Show storage use"), the note "Running low: <n> spools" (none when
     nothing is low), and one row when alerts.xml could not be read or saved. The same rows are the Overview's."""
-    from . import alerts, alerts_api
+    from . import alerts, alerts_api, datastore_mode
     say = alerts_api.say
-    bad = alerts.problem()
+    try:
+        bad = alerts.problem()
+        worst = alerts.worst(alerts.filesystems())
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.alerts-settings")
+        bad = worst = None
     if bad:
         kind, reason = bad
         yield Row(FAIL, say(f"status_alerts_{'unsaved' if kind == 'unsaved' else 'unreadable'}", reason=reason),
                   say(f"status_alerts_{'unsaved' if kind == 'unsaved' else 'unreadable'}_fix"), group="Hub",
                   key="hub.alerts-settings")
-    worst = alerts.worst(alerts.filesystems())
     if worst is not None:
         yield Row(OK if worst["state"] == "ok" else FAIL,
                   say("storage_use_row", free=alerts_api.size_text(worst["free"]),
                       total=alerts_api.size_text(worst["total"]), percent=alerts_api.number(worst["percent_used"])),
                   "" if worst["state"] == "ok" else say("storage_use_fix"), action="" if worst["state"] == "ok"
                   else "storage_use", group="Hub", key="hub.storage")
-    low = low_spools(cfg)
+    try:
+        low = low_spools(cfg)
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.running-low")
+        return
     if low:
         yield Row(INFO, say("status_running_low", count=low), say("status_running_low_fix"), group="Hub",
                   key="hub.running-low")
@@ -631,6 +714,10 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
         return
     if not st["forwarding"]:
         return
+    refused = st.get("datastore_refused")
+    if refused:                              # the database mode refuses the event store: say why, and what clears it
+        yield Row(FAIL, refused["message"], refused["action"] or "", group="Hub", key="hub.siem-forwarding")
+        return
     say = alerts_api.say
     if st["failing"]:
         yield Row(FAIL, say("check_siem_failing", count=st["failures"], waiting=st["waiting"]),
@@ -647,6 +734,64 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
         yield Row(FAIL, say("check_siem_no_tls"), say("check_siem_no_tls_fix"), group="Hub", key="hub.siem-tls")
 
 
+def _ignored_emergency_files() -> Iterator[Row]:
+    """Report obsolete overrides independently of database availability and the Enterprise module flag."""
+    from . import safe_fs
+
+    folder = config.paths().etc / "enterprise"
+    ignored = []
+    for name in ("break-glass.xml", "setup_code_fallback"):
+        path = folder / name
+        try:
+            if safe_fs.lstat(path) is None:
+                continue
+        except OSError:
+            continue  # An inaccessible directory does not prove a file is present.
+        if name == "setup_code_fallback":
+            try:
+                # The supported off command can leave a disabled switch. Never display file contents.
+                if safe_fs.is_file(path) and safe_fs.read_bytes(path, max_bytes=64).strip().lower() == b"off":
+                    continue
+            except OSError:
+                pass  # An unreadable switch still cannot grant access.
+        ignored.append(name)
+    if ignored:
+        yield Row(FAIL, "Emergency sign-in files ignored: " + ", ".join(ignored),
+                  "At a root terminal on the Hub, run sudo spoolwarden enterprise reset-password <username> "
+                  "or, if no administrator exists, sudo spoolwarden enterprise create-admin <username>.",
+                  group="Hub", key="hub.ignored-emergency-files")
+
+
+def datastore_rows() -> Iterator[Row]:
+    """The database mode's Checks row (`hub.datastore-mode`), shown whether or not the Enterprise module
+    is on: the mode and the generation; when not healthy the reason and the one action that helps ("maintenance" in
+    MIGRATING)."""
+    from . import datastore_mode
+    try:
+        f = datastore_mode.health_fields()
+    except Exception as exc:  # noqa: BLE001 - a status view never fails because one row could not be built
+        yield Row(FAIL, f"database mode could not be read: {exc.__class__.__name__}", "sudo spoolwarden datastore verify",
+                  group="Hub", key="hub.datastore-mode")
+        return
+    warning = ""
+    if f["mode"] == datastore_mode.ENTERPRISE_PG:
+        try:
+            from .enterprise.store.datastore_epoch import epoch_warning
+            warning = epoch_warning()
+        except Exception:  # noqa: BLE001 - keep the mode when the separate backup check fails
+            warning = "could not check the backup epoch"
+    gen = f" (generation {f['generation']})" if f.get("generation") else ""
+    text = f"database mode: {f['mode']}{gen}"
+    if f["state"] != "ok":
+        if f["state"] == "maintenance":
+            text += " (maintenance)"
+        text += f": {f['reason']}: {f['message']}"
+    if warning:
+        text += f", {warning}"
+    fix = f.get("action") or ("run sudo spoolwarden datastore verify and check the Hub log" if warning else "")
+    yield Row(FAIL if warning or f["state"] != "ok" else OK, text, fix, group="Hub", key="hub.datastore-mode")
+
+
 def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
     """With the Enterprise module on: the PostgreSQL store's Checks row (`hub.enterprise-db`), filed under Hub.
     Nothing is imported or yielded while the Enterprise module is off."""
@@ -656,8 +801,14 @@ def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
     try:
         from .enterprise.store import health
         row = health.status_row()
-    except Exception:  # noqa: BLE001 - a status view never fails because one row could not be built
+    except Exception as exc:  # noqa: BLE001 - a status view never fails because one row could not be built
         from .station.page import say
+        from . import datastore_mode
+        refused = datastore_mode.refusal_from(exc)
+        if refused is not None:             # the database mode refused: the row names that reason and its action
+            fields = datastore_mode.refusal_fields(refused)
+            yield Row(FAIL, fields["message"], fields["action"] or "", group="Hub", key="hub.enterprise-db")
+            return
         yield Row(FAIL, say("ent_db_unavailable_banner"),
                   say("ent_db_check_unreachable_fix", command="spoolwarden"),
                   group="Hub", key="hub.enterprise-db")
@@ -693,9 +844,12 @@ def _oauth_state(old: Path) -> dict:
     """The OAuth store's data: oauth.xml, else the old oauth.json. Only reads (the hashed tokens stay 0600: the
     one-time move is the store's own). FileNotFoundError when neither exists."""
     from .profiles import statexml
+    xml = statexml.xml_path(old)
+    datastore_mode.guard_store("C29", xml)
     try:
-        raw = statexml.xml_path(old).read_bytes()
+        raw = xml.read_bytes()
     except FileNotFoundError:
+        datastore_mode.guard_store("C29", xml)
         return json.loads(old.read_text(encoding="utf-8"))
     return statexml.loads(raw, statexml.tag_of(old))
 
@@ -704,7 +858,16 @@ def numbers(cfg: dict | None = None) -> dict:
     """What `status --json` carries beside the rows: `storage` is the answer of GET api/storage-use,
     `running_low` the number of spools running low (null when the events cannot be read)."""
     from . import alerts_api
-    return {"storage": alerts_api.storage_view(), "running_low": low_spools(cfg)}
+    # The Checks rows explain a refusal. Keep independent numbers and never substitute zero.
+    result = {}
+    for key, read in (("storage", alerts_api.storage_view), ("running_low", lambda: low_spools(cfg))):
+        try:
+            result[key] = read()
+        except Exception as exc:
+            if datastore_mode.refusal_from(exc) is None:
+                raise
+            result[key] = None
+    return result
 
 
 def local_reader_rows(cfg: dict | None = None) -> Iterator[Row]:
@@ -722,7 +885,15 @@ def _local_reader_rows(cfg: dict | None = None) -> Iterator[Row]:
     if demo.is_on():
         yield Row(INFO, demo.NOT_IN_DEMO, key="label-reader.local")      # no reader is asked in the demo
         return
-    h = local_reader.health(cfg)
+    try:
+        datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+        h = local_reader.health(cfg)
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "label-reader.local")
+        return
+    if h.get("code") == datastore_mode.REFUSAL_CODE:
+        yield Row(FAIL, f"{h['message']} ({h['reason']})", h["action"], key="label-reader.local")
+        return
     if not h["ok"] and getting_started.reader_install_pending(cfg):     # switched on, nothing installed here
         _addr_say = address_texts.say
         yield Row(FAIL, _addr_say("reader_not_installed"), output.fill(
@@ -746,7 +917,11 @@ def _local_reader_rows(cfg: dict | None = None) -> Iterator[Row]:
     yield Row(INFO, "label reading: " + (", then ".join(names[r] for r in order) if order else "off"),
               key="label-reader.order")
     from . import cli, share_corrections
-    sc_st = share_corrections.state(cfg, h)
+    try:
+        sc_st = share_corrections.state(cfg, h)
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "label-reader.share-corrections")
+        return
     sc_count = sc_st.get("count") or 0
     if sc_st.get("saved"):
         yield Row(INFO, output.fill(cli._cli_text("cli_status_share_corrections_on"), count=sc_count),
@@ -795,6 +970,8 @@ def web_rows(cfg: dict | None = None) -> Iterator[Row]:
         now = time.time()
         live = sum(1 for v in (d.get("refresh") or {}).values() if (v.get("expires_at") or 0) > now)
         yield Row(DETAIL, f"connectors: {len(d.get('clients') or {})} registered, {live} signed in", key="web.connectors")
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "web.connectors")
     except FileNotFoundError:
         yield Row(DETAIL, "connectors: none signed in yet", key="web.connectors")
     except PermissionError:

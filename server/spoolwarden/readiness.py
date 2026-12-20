@@ -1,0 +1,50 @@
+"""Public Hub readiness without opening a store or consulting the caller's session."""
+from __future__ import annotations
+
+import logging
+from threading import Lock
+from time import monotonic
+
+from . import datastore_mode as dm
+
+_log = logging.getLogger(__name__)  # Server-side probe diagnostics.
+_probe_lock = Lock()  # Share one PostgreSQL probe across concurrent callers.
+_cache: tuple[dm.Record, float, dict[str, str | bool]] | None = None  # Binding, expiry and last public result.
+
+
+def probe() -> dict[str, str | bool]:
+    """Only report the mode, readiness and safe recovery instructions."""
+    global _cache
+    with _probe_lock:
+        state = dm.read_mode()
+        if not state.ok or state.mode != dm.ENTERPRISE_PG:
+            _cache = None
+            if not state.ok:
+                return {"ready": False, "mode": state.mode, "reason": state.reason, "action": state.action}
+            return {"ready": True, "mode": state.mode}
+
+        # read_mode reuses the same record object only while the file is unchanged.
+        if _cache is not None and _cache[0] is state.record and monotonic() < _cache[1]:
+            return _cache[2].copy()
+        result = _probe_database()
+        if state.record is not None:
+            _cache = (state.record, monotonic() + 2, result.copy())
+        return result
+
+
+def _probe_database() -> dict[str, str | bool]:
+    mode = dm.ENTERPRISE_PG
+    try:
+        from .enterprise.store import datastore_probe
+
+        datastore_probe.check_service_binding()
+    except dm.DatastoreRefused as exc:
+        if exc.reason in ("cutover_unreadable", "stale_dataset"):
+            return {"ready": False, "mode": mode, "reason": exc.reason, "action": dm.ACTIONS[exc.reason]}
+        return {"ready": False, "mode": mode, "reason": "database_binding_mismatch",
+                "action": dm.ACTIONS["identity_mismatch"]}
+    except Exception as exc:  # Driver errors may contain connection details.
+        _log.warning("Database readiness probe failed (%s)", type(exc).__name__)
+        return {"ready": False, "mode": mode, "reason": "database_unreachable",
+                "action": "check the database connection and run `sudo spoolwarden datastore verify`"}
+    return {"ready": True, "mode": mode}

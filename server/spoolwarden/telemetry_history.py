@@ -18,7 +18,7 @@ from pathlib import Path
 import threading
 import time
 
-from . import config, demo, operational_state, telemetry_pages, telemetry_projection_pages
+from . import config, datastore_mode, demo, operational_state, telemetry_pages, telemetry_projection_pages
 from .telemetry import checked_sample
 
 FILE = "telemetry-history.json"
@@ -29,12 +29,13 @@ _SNAPSHOT_LOCK = threading.RLock()  # Coordination across Hub API and setup view
 
 
 @contextmanager
-def snapshot_lock(index_path):
+def snapshot_lock(index_path, *, code="O07"):
     """Hold across backup capture or writer publication of this index and its immutable pages."""
     from .events.sqlite_backend import _FileLock
     from . import pairing
 
     path = Path(index_path)
+    datastore_mode.guard_store(code, path)
     pairing.make_state_dir(path.parent)
     def give(fd):
         if getattr(os, "geteuid", lambda: -1)() == 0:
@@ -42,6 +43,7 @@ def snapshot_lock(index_path):
             os.fchown(fd, owner.st_uid, owner.st_gid)
     lock = path.with_name("." + path.name + ".snapshot-lock")
     with _SNAPSHOT_LOCK, _FileLock(lock, needed=True, give=give):
+        datastore_mode.guard_store(code, path)
         yield
 
 
@@ -62,6 +64,7 @@ class TelemetryHistory:
         return self.path if self.path is not None else demo.where(config.paths().state / FILE, FILE)
 
     def _snapshot(self, path):
+        datastore_mode.guard_store("O07", path)
         return operational_state.read(path, {"version": 1, "samples": []})
 
     def _index(self, path):
@@ -103,9 +106,10 @@ class TelemetryHistory:
                 snapshot = self._snapshot(path)
                 pages, tail = telemetry_pages.unpack(snapshot)
                 days = self._days(snapshot, now)
+                telemetry_projection_pages.check_retirement(path, snapshot.get("observation_days", {}), days)
                 telemetry_pages.publish(path, pages, self._recent(tail, now) + rows, self.capacity,
                                         cursors=snapshot.get("observation_cursors"), rollups=days)
-                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days)
+                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days, committed=True)
         return len(rows)
 
     def _days(self, snapshot, now):
@@ -145,11 +149,14 @@ class TelemetryHistory:
                 cursors[source] = [epoch, sequence]
                 pages, tail = telemetry_pages.unpack(snapshot)
                 days = self._days(snapshot, now)
+                telemetry_projection_pages.check_retirement(path, snapshot.get("observation_days", {}), days)
                 bucket = days.setdefault(str(int(now // 86400)), {}).setdefault(source, {
                     "metric": metric, "samples": 0, "valid": 0, "minimum": None, "maximum": None,
                     "first_received": now, "last_received": now})
+                write_projection = None
                 if retain_projection:
-                    telemetry_projection_pages.append(path, str(int(now // 86400)), source, bucket, row["observation"])
+                    write_projection = telemetry_projection_pages.prepare_append(
+                        path, str(int(now // 86400)), source, bucket, row["observation"])
                 bucket["samples"] += 1
                 bucket["last_received"] = now
                 corrected = aggregate_value
@@ -158,8 +165,8 @@ class TelemetryHistory:
                     bucket["maximum"] = corrected if not bucket["valid"] else max(corrected, bucket["maximum"])
                     bucket["valid"] += 1
                 telemetry_pages.publish(path, pages, self._recent(tail, now) + [row], self.capacity,
-                                        cursors=cursors, rollups=days)
-                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days)
+                                        cursors=cursors, rollups=days, write_projection=write_projection)
+                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days, committed=True)
         return 1
 
     def record(self, metric, source, value):
@@ -288,6 +295,7 @@ class TelemetryHistory:
     def prune(self):
         with self._lock:
             path = self._path()
+            datastore_mode.guard_store("O07", path)
             if not path.exists():
                 return
             with snapshot_lock(path):
@@ -296,12 +304,16 @@ class TelemetryHistory:
                 cursors = snapshot.get("observation_cursors")
                 compact = {"version": 1, "samples": rows}
                 days = self._days(snapshot, time.time())
+                telemetry_projection_pages.check_retirement(path, snapshot.get("observation_days", {}), days)
+                for slot in range(telemetry_pages.SLOTS):
+                    telemetry_pages.guarded_page(path, slot)
                 if days:
                     compact["observation_days"] = days
                 if cursors:
                     compact["observation_cursors"] = cursors
+                datastore_mode.guard_store("O07", path)
                 operational_state.write(path, compact)
                 operational_state.safe_fs.fsync_dir(path.parent)
                 # Also collect orphan pages left by an interrupted publication.
-                telemetry_pages.discard(path, range(telemetry_pages.SLOTS))
-                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days)
+                telemetry_pages.discard(path, range(telemetry_pages.SLOTS), committed=True)
+                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days, committed=True)

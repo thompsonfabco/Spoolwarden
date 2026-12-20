@@ -85,6 +85,8 @@ class IntakeUploadMixin:
         try:
             return self.kit.get("/api/intake/orders").get("orders")
         except SlotError as e:
+            if e.is_datastore_refusal:
+                raise
             log.warning("orders: the kit server did not give the order history: %s", e)
             return []
 
@@ -155,9 +157,15 @@ class IntakeUploadMixin:
             saved = out.pop("saved", [])
             tag = out.pop("tag", None)
             if not out.get("dry") and self.history:
-                from ... import intake_history
+                from ... import datastore_mode, intake_history
 
-                hid = intake_history.record_save(saved, source="web", device="phone web app", read_id=read_id, tag=tag)
+                try:
+                    hid = intake_history.record_save(saved, source="web", device="phone web app", read_id=read_id, tag=tag)
+                except Exception as exc:  # noqa: BLE001 - preserve the completed write on a wrapped refusal too
+                    if datastore_mode.refusal_from(exc) is None:
+                        raise
+                    partial = inventory.AddResult(spool_ids=out["spool_ids"])
+                    raise inventory.AddFailed("the spools were added but intake history was refused", partial) from exc
                 if hid:
                     out["history_id"] = hid
             return out

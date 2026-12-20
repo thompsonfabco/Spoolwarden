@@ -95,6 +95,22 @@ class Policy:
                 self.policy_action(armed=False, printer_edits=printer_edits)]
 
 
+def check_listener_credential() -> None:
+    """Root pre-start check for the client list handed to the listener by systemd.
+
+    The listener cannot enter the settings folder to see the seal next to the original.
+    Check that source on every start, including restarts with an existing drop-in.
+    """
+    from . import datastore_mode, inventory_api_clients
+
+    if inventory_api_clients.listener_path() is None:
+        return
+    try:
+        datastore_mode.guard_store("I06", inventory_api_clients.path(), backend="file")
+    except datastore_mode.DatastoreRefused as exc:
+        raise SystemExit(f"{exc.reason}: {exc}. {exc.action}") from None
+
+
 def dropin_text(policy: Policy | None, api_clients=None) -> str:
     """The listener's systemd IPAddressAllow drop-in: localhost, the policy's printers (/32) and the client list's
     addresses and networks (plan 3.3: written from both lists)."""

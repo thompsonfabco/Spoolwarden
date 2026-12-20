@@ -12,7 +12,7 @@ import logging
 import re
 from typing import Callable
 
-from . import demo
+from . import datastore_mode, demo
 from .core.registry import ContributionRegistry
 
 log = logging.getLogger(__name__)
@@ -50,13 +50,20 @@ def poll(registry, history):
     if history is None or demo.is_on():
         return 0
     count = 0
+    blocked = None
     for reader in registry.values():
         try:
             readings = reader.read()
             if not isinstance(readings, (list, tuple)) or len(readings) > MAX_READINGS:
                 raise ValueError("invalid hardware readings")
             count += history.record_many([(reader.metric, source, value) for source, value in readings], real_only=True)
-        except Exception:
+        except Exception as exc:
+            refused = datastore_mode.refusal_from(exc)
+            if refused is not None:
+                blocked = blocked or refused
+                continue
             # Do not leak credentials, identifiers or native payloads from a failed reader.
             log.warning("hardware reader failed: %s", reader.key)
+    if blocked is not None:
+        raise blocked  # Let the loop report the pause after polling the other readers.
     return count

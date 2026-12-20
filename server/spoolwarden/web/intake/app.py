@@ -11,11 +11,12 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from ... import demo, event_sink, hubport, lan, modules, pairing, shared_files, storage
+from ... import datastore_mode, demo, event_sink, hubport, lan, modules, pairing, shared_files, storage
 from ...intake import CapReached, ReadError
 from .. import mcp_tools, pages, printers_app
 from ..errors import TapChanged
 from ..mcp_tools import Tools
+from ..slots import SlotError
 from .routes import IntakeRoutesMixin
 from .state import (
     HEADERS,
@@ -218,12 +219,19 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         return await http_body.read_json_object(request, cap)
 
     def _handle_api_exception(self, request: Request, exc: Exception) -> JSONResponse:
+        from ... import datastore_mode
+        if isinstance(exc, SlotError) and exc.is_datastore_refusal:
+            return self._kit_refusal(exc)
+        refused = datastore_mode.refusal_from(exc)    # a database mode refusal: 503 with its reason (NV13)
+        if refused is not None:
+            log.warning("intake %s: datastore refusal: %s (%s)", request.url.path, refused.reason, refused.detail)
+            return self._datastore_refusal_json(refused, exc)
         if isinstance(exc, CapReached):
             return JSONResponse({"error": str(exc)}, 429)
         if isinstance(exc, ReadError):
             return JSONResponse({"error": exc.message, "read_id": exc.read_id}, 502)
         if self._is_store_unavailable(exc):
-            return self._db_unavailable_json()
+            return self._db_unavailable_json(exc)
         from ... import http_body
 
         if isinstance(exc, http_body.BodyTooLarge):
@@ -247,6 +255,7 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         return JSONResponse(payload, status)
 
     def api(self, fn):
+        @datastore_mode.one_settings_reading
         async def route(request: Request):
             if not self._lan(request):
                 return JSONResponse({"error": "home network only"}, 403)
@@ -257,13 +266,14 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
                 pub = await anyio.to_thread.run_sync(self._public_policy)
             except Exception as exc:  # noqa: BLE001
                 if self._is_store_unavailable(exc):
-                    return self._db_unavailable_json()
+                    return self._db_unavailable_json(exc)   # a mode refusal too: 503 with its reason (NV13)
                 raise
             if pub is not None and "multiuser_login" in pub.toggles_on:
                 user, denied = await self._authorize_api_user(request)
                 if denied is not None:
                     return denied
             try:
+                await anyio.to_thread.run_sync(self._need_settings)
                 if user is not None:
                     with event_sink.acting({"type": "user", "id": user["id"], "name": user["username"]}):
                         res = await fn(request)

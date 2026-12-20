@@ -6,7 +6,7 @@ import re
 import threading
 import uuid
 
-from ... import config, demo, operational_state
+from ... import config, datastore_mode, demo, operational_state
 from ...iso_time import parse_utc, utc_now
 from .manual import SessionConflict
 from .metrics import METRIC
@@ -31,7 +31,15 @@ def _text(value, field):
 
 
 def _bindings():
-    return operational_state.read(_state(), {})
+    path = _state()
+    datastore_mode.guard_store("O10", path)
+    return operational_state.read(path, {})
+
+
+def _write_bindings(data):
+    path = _state()
+    datastore_mode.guard_store("O10", path)
+    operational_state.write(path, data)
 
 
 def station_enrollment(device):
@@ -75,7 +83,7 @@ def _station_hello_enrollment(device, version):
         if prior["firmware"] != version:
             revision = len(versions) + 1
             versions.append({**prior, "firmware": version, "revision": revision, "effective_at": utc_now().isoformat()})
-            operational_state.write(_state(), data)
+            _write_bindings(data)
             actor = {"type": "device", "id": device}
             event_sink.emit("settings.changed", actor, {
                 "group": "environment_monitoring",
@@ -167,7 +175,7 @@ def enroll(device, scope, body, paired_ids, *, now=None):
             if all(prior.get(k) == v for k, v in row.items() if k not in ("revision", "effective_at")):
                 return prior
         versions.append(row)
-        operational_state.write(_state(), data)
+        _write_bindings(data)
         return row
 
 
@@ -186,7 +194,7 @@ def transfer(device, epoch, revision, target, actor):
         row = {**prior, "scope": "user:" + target, "epoch": str(uuid.uuid4()),
                "revision": revision + 1, "effective_at": utc_now().isoformat()}
         versions.append(row)
-        operational_state.write(_state(), data)
+        _write_bindings(data)
         event_sink.emit("settings.changed", {"type": "device", "id": device}, {
             "group": "environment_monitoring",
             "changes": f"Sensor transfer workshop -> {row['scope']}, revision {revision} -> {row['revision']}",

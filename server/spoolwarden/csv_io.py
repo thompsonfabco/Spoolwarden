@@ -25,19 +25,22 @@ from spoolwarden.inventory_port import inventory_provider
 
 import csv
 import datetime
+import http.client
 import io
+import json
 import logging
 import re
 import urllib.error
 import urllib.request
 from typing import Any
 
-from . import alerts_api, config, demo, events, hostaddr, intake_history, inventory, storage, storage_api
+from . import alerts_api, config, datastore_mode, demo, events, hostaddr, intake_history, inventory, storage, storage_api
 from .alerts_api import say
 from .bridge import registry, usage as bambu_usage
 from .bridge.klipper import usage as klipper_usage
 from .profiles import lines as lines_mod
 from .profiles.errors import ProfileError
+from .inventory_client import log_refusal, refusal_body, refusal_text
 from .spoolman import Spoolman, SpoolmanError
 from .station.page import say as catalogue_say
 
@@ -160,26 +163,22 @@ def _export_usage(*, days: float = 30, printer: str | None = None, printers_mgr:
         pname = registry.display_name(p)
         fam = getattr(p, "family", "bambu")
         entries: list[dict] = []
-        if printers_mgr is not None and fam == "klipper" and getattr(printers_mgr, "klipper", None) is not None:
-            try:
+        try:
+            if printers_mgr is not None and fam == "klipper" and getattr(printers_mgr, "klipper", None) is not None:
                 entries = printers_mgr.klipper.usage(p.serial, days_val)
-            except Exception:
-                entries = []
-        elif fam == "klipper":
-            try:
+            elif fam == "klipper":
                 entries = klipper_usage.entries(p.serial, days=days_val)
-            except Exception:
-                entries = []
-        elif fam == "bambu":
-            try:
+            elif fam == "bambu":
                 entries = bambu_usage.entries(p.serial, days=days_val)
-            except Exception:
-                entries = []
-        elif fam in readers.keys():
-            try:
+            elif fam in readers.keys():
                 entries = readers.get(fam)(p.serial, days_val)
-            except Exception:
-                entries = []
+        except datastore_mode.DatastoreRefused:
+            raise
+        except Exception as exc:
+            refused = datastore_mode.refusal_from(exc)
+            if refused is not None:
+                raise refused from None
+            entries = []
 
         for e in entries:
             at = e.get("at") or ""
@@ -257,6 +256,8 @@ def _export_recent() -> str:
     for rid in intake_history._ids_newest_first():
         try:
             rec = intake_history._load(rid)
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:
             continue
         revs = len(rec.get("revisions") or [])
@@ -386,7 +387,10 @@ def _slots_from_locations(sm: Spoolman | None) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     try:
         spools = inventory_provider(sm).list_spools() or []
-    except SpoolmanError:
+    except SpoolmanError as exc:
+        refused = datastore_mode.refusal_from(exc)
+        if refused is not None:
+            raise refused from None
         raise CsvError(catalogue_say("common_spoolman_unreachable"), status=502, code="spoolman_unreachable") from None
     for s in spools:
         where = ctx.slot_of(s.get("location")) if isinstance(s, dict) and not s.get("archived") else None
@@ -409,7 +413,12 @@ def _export_printers(*, printers_mgr: Any = None, sm: Spoolman | None = None) ->
         if p.configured and printers_mgr is not None:
             try:
                 st = printers_mgr.status(p.serial)
-            except Exception:
+            except datastore_mode.DatastoreRefused:
+                raise
+            except Exception as exc:
+                refused = datastore_mode.refusal_from(exc)
+                if refused is not None:
+                    raise refused from None
                 st = None
         elif p.configured:
             st = {"ams": [{"slots": held.get(p.serial, [])}]}
@@ -454,6 +463,9 @@ def _export_spoolman(kind: str, sm: Spoolman | None) -> str:
         try:
             exported = sm.export_csv(kind)
         except SpoolmanError as e:
+            refused = datastore_mode.refusal_from(e)
+            if refused is not None:
+                raise refused from None
             if e.status in (404, 405, 501):
                 raise SpoolmanExportUnavailable() from None
             raise
@@ -467,9 +479,21 @@ def _export_spoolman(kind: str, sm: Spoolman | None) -> str:
     except urllib.error.HTTPError as e:
         if e.code in (404, 405, 501):
             raise SpoolmanExportUnavailable() from e
-        detail = e.read().decode(errors="replace")[:300]
-        raise SpoolmanError(f"spoolman GET export/{kind} -> {e.code}: {detail}", status=e.code) from e
-    except (urllib.error.URLError, OSError) as e:
+        sent = refusal_body(e, 4000)
+        detail = sent.decode(errors="replace")
+        if e.code == 503:
+            try:
+                body = json.loads(detail)
+            except (ValueError, RecursionError):
+                body = None
+            if isinstance(body, dict):
+                refused = datastore_mode.refusal_from(SpoolmanError("inventory export unavailable", status=503, body=body))
+                if refused is not None:
+                    raise refused from None
+        failed = SpoolmanError(refusal_text("GET", f"export/{kind}", e.code), status=e.code)
+        log_refusal(failed, len(sent))
+        raise failed from e
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
         raise SpoolmanError("spoolman_unreachable", status=None) from e
 
     text = raw.decode("utf-8-sig", errors="replace")
@@ -777,7 +801,10 @@ def import_locations(
     if "name" not in rows_raw[0]:
         raise CsvError(say("csv_not_readable"))
 
-    before_st = before if before is not None else storage.current()
+    try:
+        before_st = before if before is not None else (storage.current() if dry_run else storage.peek())
+    except storage.Unreadable:
+        raise CsvError(storage_api.say("storage_nothing_saved"), status=409, code="storage_changed") from None
     merged = storage.copy_of(before_st)
 
     results: list[dict[str, Any]] = []
@@ -848,7 +875,9 @@ def import_locations(
         results.append({"n": idx, "ok": True, "problems": [], "line": desc})
 
     val_problems = storage.validate(merged.locations, before_st.locations)
-    taken = storage_api.taken_or_unknown(sm) if sm is not None else None     # None: no spools to hold the change to
+    positions = {}
+    taken = (storage_api.taken_or_unknown(sm, plan=before_st.rename_plan, positions=positions)
+             if sm is not None else None)
     if taken is not None:
         val_problems = [*val_problems, *storage_api.check_change(before_st, merged, taken)]
     for vp in val_problems:
@@ -874,14 +903,23 @@ def import_locations(
             )
             raise CsvError(first_msg, status=400, code="invalid_locations")
         renamed = storage.renames(before_st, merged)
-        if renamed and sm is not None:
-            if taken is None:                      # the spools of a renamed set cannot follow while the inventory is down
-                raise CsvError(storage_api.say("storage_error_spoolman_unreachable"), status=502, code="spoolman_unreachable")
-            if inventory.pending_rename() is not None:
-                raise CsvError(f"{storage_api.say('storage_error_rename_unfinished')} "
-                               f"{storage_api.say('storage_fix_rename_unfinished')}", status=409, code="rename_unfinished")
-            inventory.rename_locations(sm, renamed)
-        storage.save(merged, before=before_st)
+        if renamed and before_st.rename_pending:
+            bound = before_st.rename_plan.keys() & {"authority", "registered"}
+            fix = storage_api.say("storage_fix_review_inventory") if bound else storage_api.say("storage_fix_rename_unfinished")
+            raise CsvError(f"{storage_api.say('storage_error_rename_unfinished')} {fix}",
+                           status=409, code="rename_unfinished")
+        try:
+            if renamed and sm is not None:
+                if taken is None:
+                    raise CsvError(storage_api.say("storage_error_spoolman_unreachable"), status=502,
+                                   code="spoolman_unreachable")
+                inventory.rename_locations(sm, renamed, publication=(before_st, merged))
+            else:
+                storage.save(merged, before=before_st, expected=before_st, positions=positions)
+        except storage.InventoryChanged as failure:
+            raise CsvError(storage_api.inventory_conflict(before_st, failure), status=409, code="storage_changed") from None
+        except (storage.StorageChanged, storage.Unreadable):
+            raise CsvError(storage_api.say("storage_nothing_saved"), status=409, code="storage_changed") from None
 
     return {
         "rows": results,

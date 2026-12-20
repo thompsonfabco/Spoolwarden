@@ -25,7 +25,7 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from . import hardware, layout, registry, status, tlspin
-from .. import demo
+from .. import datastore_mode, demo
 from ..inventory_client import InventoryError
 from ..inventory_port import inventory_provider
 
@@ -569,6 +569,7 @@ class Manager:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._listeners: list[Callable] = []
+        self._sync_refusal: tuple[str, str] | None = None  # Log each registry refusal once until recovery.
 
     def add_listener(self, fn: Callable[[str, dict, bool], None]) -> None:
         """Call `fn(serial, report, first)` after every report from any printer, on that printer's MQTT thread
@@ -613,14 +614,29 @@ class Manager:
         for conn in stale:  # a slow disconnect must not block state reads and commands for other printers
             conn.stop()
 
+    def _try_sync(self) -> bool:
+        try:
+            self.sync()
+        except datastore_mode.DatastoreRefused as exc:
+            refusal = (exc.reason, exc.action)
+            if self._sync_refusal != refusal:
+                log.warning("printer manager: registry sync paused: %s %s", *refusal)
+                self._sync_refusal = refusal
+            return False
+        if self._sync_refusal is not None:
+            log.info("printer manager: registry sync resumed")
+            self._sync_refusal = None
+        return True
+
     def start(self, interval: float = 15) -> None:
         """Sync now, then every `interval` s (picks up CLI edits) and nudge quiet printers with a pushall."""
-        self.sync()
+        self._try_sync()
 
         def run():
             while not self._stop.wait(interval):
                 try:
-                    self.sync()
+                    if not self._try_sync():
+                        continue
                     with self._lock:
                         conns = list(self._conns.values())
                     for conn in conns:
@@ -673,6 +689,9 @@ class Manager:
                 try:
                     self._spools = inventory_provider(self._sm).list_spools() or []
                 except (InventoryError, ValueError) as e:     # ValueError: the inventory changed during the read
+                    refused = datastore_mode.refusal_from(e)
+                    if refused is not None:
+                        raise refused from None
                     log.warning("inventory: cannot list spools for printer slots: %s", e)
                 self._spools_at = time.monotonic()
             return self._spools

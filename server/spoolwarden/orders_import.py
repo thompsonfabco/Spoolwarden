@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 from .core.registry import ContributionRegistry
 
-from . import config, pairing
+from . import config, datastore_mode, pairing
 
 FILE = "orders.json"
 LOCK = "orders.lock"
@@ -340,6 +340,7 @@ def parse_orders(raw: str | bytes, fmt: str = "auto", *, parsers: ContributionRe
 def load_orders() -> list[dict[str, Any]]:
     """Load saved orders from `<state>/orders.json`. Returns `[]` if none are saved yet."""
     path = orders_path()
+    datastore_mode.guard_store("S12", path)
     if not path.is_file():
         return []
     try:
@@ -355,16 +356,21 @@ def load_orders() -> list[dict[str, Any]]:
 
 def _save_orders_locked(orders: list[dict[str, Any]]) -> None:
     path = orders_path()
+    datastore_mode.guard_store("S12", path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = (json.dumps(orders, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    datastore_mode.guard_store("S12", path)
     pairing._write_atomic(path, payload, 0o600, state_owned=True)
 
 
 def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False) -> dict[str, Any]:
     """Parse and persist orders to `<state>/orders.json`, deduplicating by order `id`."""
     parsed = parse_orders(raw, fmt=fmt)
+    datastore_mode.guard_store("S12", orders_path())
     orders_path().parent.mkdir(parents=True, exist_ok=True)
+    datastore_mode.guard_store("S12", orders_path())
     with pairing.open_lock(_lock_path()):
+        datastore_mode.guard_store("S12", orders_path())
         existing = [] if replace else load_orders()
         seen = {str(o.get("id")) for o in existing if o.get("id")}
         added = 0

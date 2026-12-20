@@ -6,13 +6,19 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .. import config, output, steps
+from .. import config, datastore_mode, output, steps
 from ..core.constants import Timeouts
 from . import context
 from .cmd_station import _port_check
 from .common import _err_line
 
 _STATION_SERVICE = "filament-kit-station.service"
+
+
+def _token_store(reader_tokens):
+    """Recheck token access after prompts, USB work or a failed flash."""
+    datastore_mode.guard_store("C17", reader_tokens.token_file())
+    return reader_tokens.TokenStore()
 
 
 def _port_hint(who) -> str:
@@ -272,7 +278,7 @@ def _finish_usb_flash(a, rs, rf, reader_tokens, ask, ask_secret, run, job, port,
     tid = None
     if token is None:
         try:
-            tid, token = reader_tokens.TokenStore().issue(a.name or "printer-station")
+            tid, token = _token_store(reader_tokens).issue(a.name or "printer-station")
         except reader_tokens.TokenFileError as e:
             _err_line(f"{e}; nothing was changed")
             return 1
@@ -283,7 +289,7 @@ def _finish_usb_flash(a, rs, rf, reader_tokens, ask, ask_secret, run, job, port,
         result = rf.setup(port, settings, reflash=bool(getattr(a, "reflash", False)), run=run, step=job.next)
     if not result.ok:
         if tid:
-            reader_tokens.TokenStore().revoke(tid)
+            _token_store(reader_tokens).revoke(tid)
         _err_line(f"{result.message}" + ("; the new token was removed" if tid else ""))
         return 1
     print(result.message)

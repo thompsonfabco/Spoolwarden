@@ -9,8 +9,38 @@ from dataclasses import asdict
 
 import anyio
 
-from .. import __version__, config, redact, status, updates
+from .. import __version__, config, datastore_mode, redact, status, updates
 from . import jobs
+
+
+_DEVICE_KEY = "devices.out-of-date"
+
+
+class _Refused(dict):
+    """Private cache provenance. The public fields match an ordinary warning."""
+
+
+def _refusal(page, rows, exc):
+    # Never reuse this base after recovery, even if it previously said all clear.
+    safe = _Refused(asdict(status._refusal_row(exc, _DEVICE_KEY, "Devices")))
+    result = [r for r in rows if r["key"] != _DEVICE_KEY] + [safe]
+    if page.overview_cache.value is rows:
+        page.overview_cache.value = result
+    return result
+
+
+def _checked(page, rows):
+    try:
+        status.guard_device_warning()
+    except datastore_mode.DatastoreRefused as exc:
+        return _refusal(page, rows, exc)
+    return rows
+
+
+def summary_rows(page):
+    cache = getattr(page, "overview_cache", None)
+    rows = cache.value if cache else None
+    return _checked(page, rows) if rows is not None else None
 
 
 def _overview_row(row: status.Row, *, include_names: bool = False) -> dict:
@@ -24,8 +54,14 @@ def _overview_row(row: status.Row, *, include_names: bool = False) -> dict:
 
 def _rows(page, station_pairing: str | None) -> list[dict]:
     def run() -> list[dict]:
-        return [_overview_row(r) for r in status.collect(config.load(), page.client_factory, station_pairing)]
-    return page.overview_cache.get(station_pairing, run)
+        return [_Refused(asdict(r)) if r.key == _DEVICE_KEY and isinstance(r, status.RefusalRow) else _overview_row(r)
+                for r in status.collect(config.load(), page.client_factory, station_pairing)]
+
+    cache = page.overview_cache
+    if any(isinstance(r, _Refused) for r in getattr(cache, "value", None) or ()):
+        # Recollect before allowing names after a refusal.
+        cache.clear()
+    return _checked(page, cache.get(station_pairing, run))
 
 
 def _device_access(page, state, verified_admin) -> tuple[bool, bool]:
@@ -46,14 +82,17 @@ def _device_access(page, state, verified_admin) -> tuple[bool, bool]:
 
 def answer(page, whole: bool, station_pairing: str | None = None, state=None, verified_admin=False) -> dict:
     rows = _rows(page, station_pairing)
-    if whole and state is not None and any(r["key"] == "devices.out-of-date" for r in rows):
+    if whole and state is not None and any(r["key"] == _DEVICE_KEY and "device_count" in r for r in rows):
         paired, readers = _device_access(page, state, verified_admin)
         if paired or readers:
             # Never put names into the shared cache, even on an unlocked request.
-            warning = status.device_warning(paired=paired, readers=readers)
-            if warning:
-                named = _overview_row(warning, include_names=True)
-                rows = [named if r["key"] == warning.key else r for r in rows]
+            try:
+                warning = status.device_warning(paired=paired, readers=readers)
+            except datastore_mode.DatastoreRefused as exc:
+                rows = _refusal(page, rows, exc)
+            else:
+                rows = [_overview_row(warning, include_names=True) if "device_count" in r else r
+                        for r in rows if warning or r["key"] != _DEVICE_KEY]
     if not whole:
         known = redact.known_values()
         rows = [{**r, "text": redact.text(r["text"], known), "fix": redact.text(r["fix"], known)} for r in rows]

@@ -25,6 +25,7 @@ at or under the running-low weight of Settings > Alerts) when the kit's own view
 from __future__ import annotations
 
 from spoolwarden.inventory_backends import configured_client
+from spoolwarden.inventory_client import InventoryError
 from spoolwarden.inventory_identity import authority_id
 from spoolwarden.inventory_port import inventory_provider
 
@@ -35,7 +36,7 @@ from urllib.parse import urlparse
 
 import anyio
 
-from .. import alerts, config, inventory, reorder, shopping_list, storage, tagsources, tags
+from .. import alerts, config, datastore_mode, inventory, reorder, shopping_list, storage, tagsources, tags
 from ..bridge import registry, status
 from ..spoolman import Spoolman, SpoolmanError
 
@@ -98,7 +99,7 @@ def _last_use(spool: dict, authority: str) -> dict | None:
     """The newest usage entry that names the spool, over every printer's log (the logs the kit keeps for undo)."""
     from ..bridge import usage
     from .. import enterprise, spool_passport
-    if enterprise.is_enabled():
+    if enterprise.auth_enabled():
         return None
     best = None
     try:
@@ -111,6 +112,20 @@ def _last_use(spool: dict, authority: str) -> dict | None:
     except Exception:  # noqa: BLE001 - the log is a convenience: a spool without it still shows
         return None
     return {"at": best[0].get("at"), "printer": best[1], "grams": best[0].get("grams")} if best else None
+
+
+def inventory_refusal(e: InventoryError):
+    """The native inventory service's database mode refusal as the page's Refused(503) with its reason and action
+    (never 502); None for any other inventory error."""
+    from ..setup_page import Refused
+    refused = datastore_mode.refusal_from(e)
+    if refused is None:
+        return None
+    fields = datastore_mode.refusal_fields(refused)
+    partial = getattr(e, "partial", None)       # an AddFailed wrapping the refusal keeps the spools it already made
+    extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}
+    return Refused(503, fields["message"], code=fields["code"], reason=fields["reason"], mode=fields["mode"],
+                   action=fields["action"], **extra)
 
 
 def routes(page) -> list[tuple]:
@@ -134,7 +149,15 @@ def routes(page) -> list[tuple]:
         except SpoolmanError as e:
             if e.status == 404:
                 raise Refused(404, "no such spool") from None
-            raise Refused(502, "The inventory is not reachable" if e.status is None else str(e)) from None
+            refused = inventory_refusal(e)
+            if refused is not None:
+                raise refused from None
+            raise Refused(502, "The inventory is not reachable" if e.status is None else e.shown) from None
+        except Exception as e:  # noqa: BLE001 - only a database mode refusal (direct or AddFailed-wrapped) is mapped
+            refused = inventory_refusal(e)
+            if refused is not None:
+                raise refused from None
+            raise
 
     def low_g() -> float:
         return alerts.load()["running_low_g"]
@@ -265,7 +288,7 @@ def routes(page) -> list[tuple]:
     async def get_passport(request, body):
         from .. import audit_read, demo, enterprise, spool_passport
 
-        enterprise_on = enterprise.is_enabled()
+        enterprise_on = enterprise.auth_enabled()
         user = getattr(request.state, "enterprise_user", None)
         if enterprise_on and user is not None and not await anyio.to_thread.run_sync(
                 page._rbac_allowed, user, "GET", "/setup/api/activity"):

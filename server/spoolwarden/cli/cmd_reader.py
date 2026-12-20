@@ -24,11 +24,11 @@ def cmd_reader(action: str, name: str | None = None, ref: str | None = None, yes
     """Manage Tag Reader tokens (``new-token``, ``list``, ``revoke``)."""
     from .. import reader_tokens
 
-    store = reader_tokens.TokenStore()
     if action in ("token", "revoke") and not context._is_root():
         return output.need_sudo(
             context._sudo_command(f"sudo spoolwarden tag-reader {'new-token' if action == 'token' else action}")
         )
+    store = reader_usb._token_store(reader_tokens)
     try:
         if action == "token":
             tid, tok = store.issue(name)
@@ -59,7 +59,7 @@ def cmd_reader(action: str, name: str | None = None, ref: str | None = None, yes
             )
             if stop is not None:
                 return stop
-            if store.revoke(tid):
+            if reader_usb._token_store(reader_tokens).revoke(tid):
                 context._hub_audit(f"reader token {tid} revoked")
                 output.emit({"ok": True, "id": tid})
                 output.result(f"Revoked the token {tid}.")
@@ -144,7 +144,7 @@ def _write_secrets_out(a, rs, reader_tokens, text: str, who, tid: str | None, fl
             os.chown(out, int(sudo_uid), int(sudo_gid))
     except OSError as e:
         if tid:
-            reader_tokens.TokenStore().revoke(tid)
+            reader_usb._token_store(reader_tokens).revoke(tid)
         _err_line(f"cannot write {out} ({e.strerror or e})" + ("; the new token was removed" if tid else ""))
         return 1
     print(f"Wrote {out} (mode 600). It holds the token and the Wi-Fi password: delete it once the reader is flashed.")
@@ -166,7 +166,7 @@ def _flash_pio_source(a, rs, reader_tokens, text: str, port: str | None, pio, wh
     if rc != 0:
         dropped = bool(tid) and not a.out
         if dropped:
-            reader_tokens.TokenStore().revoke(tid)
+            reader_usb._token_store(reader_tokens).revoke(tid)
         _err_line(
             f"{busy}" if busy else f"the build or flash failed (PlatformIO exit {rc})"
             + ("; the new token was removed, since nothing holds it" if dropped else "")
@@ -205,7 +205,7 @@ def _setup_source_or_out(a, rs, reader_tokens, ask, ask_secret, *, flashing: boo
     tid = None
     if token is None:
         try:
-            tid, token = reader_tokens.TokenStore().issue(a.name or "reader")
+            tid, token = reader_usb._token_store(reader_tokens).issue(a.name or "reader")
         except reader_tokens.TokenFileError as e:
             _err_line(f"{e}; nothing was changed")
             return 1

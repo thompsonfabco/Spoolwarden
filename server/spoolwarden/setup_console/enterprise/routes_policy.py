@@ -172,6 +172,9 @@ async def set_toggles(ctx: EnterpriseRouteCtx, request: Request, body: dict):
             raise Refused(400, "toggles must map names to true or false", field="toggles")
     if pol_arg is not None and not isinstance(pol_arg, dict):
         raise Refused(400, "policy must be an object", field="policy")
+    for asked in (toggles, (pol_arg or {}).get("toggles")):
+        if isinstance(asked, dict) and not asked.keys() <= policy.POLICY_KEYS["toggles"].keys():
+            raise Refused(400, "toggles names a switch this Hub does not have", field="toggles")
     for k, v in sections_arg.items():
         if not isinstance(v, dict):
             raise Refused(400, f"{k} must be an object", field=k)

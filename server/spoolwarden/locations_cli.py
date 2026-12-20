@@ -2,8 +2,7 @@
 
 Both change the list the way the Hub page does: the whole list goes through `storage_api.save` (the same checks, the
 same refusals, the same rename of the spools, the same job for a rename of more than 20 spools), so a refusal reads the
-same everywhere. `--json` is `storage_api.current_view`: one function behind GET api/storage, the web app's twin and
-this command.
+same everywhere. `--json` includes the Hub's locations even when the inventory refuses their counts.
 
     run(args, sm_factory)    the `locations` command
     StorageEditor            the screens of Settings > Storage locations (a numbered list; a number edits)
@@ -16,7 +15,7 @@ import copy
 import time
 from collections import Counter
 
-from . import config, inventory, menu_ui, output, storage, storage_api
+from . import config, datastore_mode, inventory, menu_ui, output, storage, storage_api
 from .inventory_client import InventoryClient, InventoryError
 from .storage import ANY, BULK, CONTAINERS, MATERIALS, NONE, Location
 
@@ -80,8 +79,13 @@ def summary(rows: list[dict]) -> str:
     return text("cli_storage_summary", count=len(rows), limit=limited)
 
 
-def row_line(row: dict, rows: list[dict]) -> str:
-    return output.sym("sep").join(x for x in (how_full(row), takes(row), marks(row, rows)) if x)
+def row_line(row: dict, rows: list[dict], *, counts_refused: bool = False) -> str:
+    count = "Refused" if counts_refused else how_full(row)
+    return output.sym("sep").join(x for x in (count, takes(row), marks(row, rows)) if x)
+
+
+def counts_problem(refusal: dict) -> str:
+    return f"Spool counts refused ({refusal['reason']}). {refusal['action']}"
 
 
 def type_word(kind: str, short: bool = False) -> str:
@@ -94,7 +98,9 @@ def notes(view: dict) -> None:
     """The `Note:` lines of a list (the default overflow without a limit; the converted notice)."""
     for n in view.get("notices", []):
         output.note(n["text"])
-    if view.get("counts_unavailable"):
+    if view.get("counts_refusal"):
+        output.note(counts_problem(view["counts_refusal"]))
+    elif view.get("counts_unavailable"):
         output.note(text("common_spoolman_unreachable"))
 
 
@@ -149,11 +155,11 @@ def _need_root(sub: str, argv_tail: str) -> int | None:
 
 
 def _view(sm) -> dict:
-    return storage_api.current_view(sm)
+    return storage_api.display_view(sm)
 
 
 def cmd_list(sm_factory) -> int:
-    """`locations`: the list in fill order; `--json` is the answer of GET api/storage."""
+    """`locations`: the list in fill order, with a diagnostic if counts are refused."""
     try:
         view = _view(_sm(sm_factory))
     except InventoryError as e:
@@ -167,7 +173,8 @@ def cmd_list(sm_factory) -> int:
     output.out(summary(rows))
     output.out_lines(output.table(
         ["Pos", "Name", "Type", "How full", "Takes", "Marks"],
-        [[r["position"], r["name"], type_word(r["type"], True), how_full(r, True), takes(r), marks(r, rows)]
+        [[r["position"], r["name"], type_word(r["type"], True),
+          "Refused" if view.get("counts_refusal") else how_full(r, True), takes(r), marks(r, rows)]
          for r in rows], long=1, right=(0,)))
     output.out()
     notes(view)
@@ -208,10 +215,23 @@ class _Plan:
         return self.before.used(loc, self.taken) if loc is not None else storage.counts_of(self.taken).get(row["name"], 0)
 
 
+def _save_refused(exc: datastore_mode.DatastoreRefused) -> int:
+    """Report a refusal without assuming how far a pending rename progressed."""
+    fields = datastore_mode.refusal_fields(exc)
+    message = f"Storage update stopped. {fields['message']} ({exc.reason})"
+    fix = f"{exc.action.rstrip('.')}. Check the locations, then retry the same command."
+    output.error(message, fix)
+    output.emit({"ok": False, "error": message, "fix": fix, **fields})
+    return output.FAILED
+
+
 def _open_plan(sm_factory) -> "_Plan | int":
     try:
         return _Plan(_sm(sm_factory))
-    except InventoryError as e:
+    except (datastore_mode.DatastoreRefused, InventoryError) as e:
+        denial = datastore_mode.refusal_from(e)
+        if denial is not None:
+            return _save_refused(denial)
         output.error(f"The inventory did not answer: {e}", "check that the Hub and the inventory service are running, then try again.")
         return output.FAILED
 
@@ -233,6 +253,8 @@ def _wait_for_job(sm, steps: int) -> dict:
                 seen = step["index"]
                 w.step(seen, step["count"])
             if state["state"] != "running":
+                if state["state"] == "failed" and state.get("code") == datastore_mode.REFUSAL_CODE:
+                    raise datastore_mode.DatastoreRefused(state["reason"], mode=state["mode"], action=state["action"])
                 return state
             time.sleep(0.05)
 
@@ -253,7 +275,7 @@ def _save(plan: _Plan, rows: list[dict], result: str, *, json_extra: dict | None
                                  "run the same command again; it finishes where it stopped.")
                 output.error(what, fix)
                 return output.FAILED
-            out = {"saved": True, "text": state.get("text", ""), **storage_api.current_view(sm)}
+            out = {"saved": True, "text": state.get("text", ""), **storage_api.display_view(sm)}
     except storage_api.StorageRefused as e:
         return refused(e)
     except storage.StorageError as e:
@@ -262,14 +284,18 @@ def _save(plan: _Plan, rows: list[dict], result: str, *, json_extra: dict | None
     except ValueError as e:                  # inventory.RenamePending and the like: Error and Fix lines in the text
         output.error(*error_text(str(e)))
         return output.FAILED
-    except InventoryError as e:
+    except (datastore_mode.DatastoreRefused, InventoryError) as e:
+        denial = datastore_mode.refusal_from(e)
+        if denial is not None:
+            return _save_refused(denial)
         output.error(f"The inventory did not answer: {e}. Nothing more was changed.",
                      "run the same command again; it finishes where it stopped.")
         return output.FAILED
     from . import cli
     cli._hub_audit("storage locations changed")
     output.emit({"ok": True, **(json_extra or {}), **{k: out[k] for k in ("locations", "order_by_material",
-                                                                          "everything_else", "notices") if k in out}})
+                                                                          "everything_else", "notices",
+                                                                          "counts_refusal") if k in out}})
     if out.get("text"):
         output.result(out["text"])
     if not (renames and out.get("text")):
@@ -416,9 +442,12 @@ def cmd_remove(a, sm_factory) -> int:
     return _save(plan, rows, f"Removed {row['name']}.")
 
 
-def remove_question(name: str, spools: int) -> str:
+def remove_question(name: str, spools: int | None) -> str:
     """The Hub page's question: `Remove Rack 2? 3 spools are recorded there. They keep that location ...`."""
-    body = text("storage_remove_body", count=spools) if spools else text("storage_remove_body_none")
+    if spools is None:
+        body = text("storage_remove_body_unknown")
+    else:
+        body = text("storage_remove_body", count=spools) if spools else text("storage_remove_body_none")
     return f"{text('storage_remove_title', name=name)} {body}"
 
 
@@ -520,6 +549,7 @@ class StorageEditor:
         self.before = storage_api._base()
         self._spools, self._taken = None, Counter()
         self.offline = None
+        self.counts_refusal = None  # Safe diagnostic retained until the next explicit save or reload.
         self.base = copy.deepcopy(self.before.describe(Counter()))
 
     def spools(self):
@@ -531,8 +561,13 @@ class StorageEditor:
                 try:
                     self._spools = (self.sm_factory or default_spoolman)()
                     self._taken = inventory._used_locations(self._spools)
-                except (InventoryError, OSError, KeyError) as e:
-                    self._spools, self._taken, self.offline = False, Counter(), str(e)
+                except (datastore_mode.DatastoreRefused, InventoryError, OSError, KeyError) as e:
+                    self._spools, self._taken = False, Counter()
+                    refused = datastore_mode.refusal_from(e)
+                    if refused is not None:
+                        self.counts_refusal = datastore_mode.refusal_fields(refused)
+                    else:
+                        self.offline = str(e)
         return self._spools or None
 
     @property
@@ -586,12 +621,14 @@ class StorageEditor:
     # ----- screens
     def list_screen(self) -> menu_ui.Screen:
         rows = self.view_rows()
-        screen_rows = [menu_ui.Row(r["name"], row_line(r, rows),
+        screen_rows = [menu_ui.Row(r["name"], row_line(r, rows, counts_refused=bool(self.counts_refusal)),
                                    note="Enter to change this location; a adds, m moves, r removes.") for r in rows]
         after = []
         for n in storage_api.notices(storage_of(self.rows, self.before)):
             after.append(f"Note: {n['text']}")
-        if self.offline:
+        if self.counts_refusal:
+            after.append(counts_problem(self.counts_refusal))
+        elif self.offline:
             after.append(f"Note: the inventory did not answer ({self.offline}), so how full the places are is not shown.")
         return menu_ui.Screen("storage", "Settings > Storage locations", screen_rows,
                               actions=(("a", "add"), ("m", "move"), ("r", "remove")),
@@ -625,7 +662,9 @@ class StorageEditor:
         return menu_ui.Screen(f"storage-{i}", r["name"], shown, save="" if self.owner.embedded else "save",
                               leave="back", changes=len(self.owner.staged)), fields
 
-    def spools_in(self, r: dict) -> int:
+    def spools_in(self, r: dict) -> int | None:
+        if self.spools() is None:
+            return None
         return self.before.used(storage_of([r], self.before).locations[0], self.taken)
 
     @staticmethod
@@ -894,7 +933,13 @@ class StorageEditor:
     def save_rows(self, rows: list[dict]):
         """What `s` does with the staged list: the same save as the Hub page. Returns the answer, or raises the
         refusal / Spoolman error for the owner to word."""
+        if self.counts_refusal:
+            # A refusal is not a usable inventory snapshot. Retry before validating a save.
+            self._spools = self.counts_refusal = None
         sm = self.spools()
+        if self.counts_refusal:
+            fields = self.counts_refusal
+            raise datastore_mode.DatastoreRefused(fields["reason"], mode=fields["mode"], action=fields["action"])
         if sm is None:
             raise InventoryError(self.offline or "no answer", 0)
         out = storage_api.save(sm, {"locations": rows, "base_locations": self.base})
@@ -903,7 +948,7 @@ class StorageEditor:
                 state = _wait_for_job(sm, out["job"]["steps"])
             if state["state"] != "done":
                 raise ValueError(state.get("error") or "the rename did not finish.")
-            out = {"saved": True, "text": state.get("text", "")}
+            out = {"saved": True, "text": state.get("text", ""), **storage_api.display_view(sm)}
         self.load()
         return out
 

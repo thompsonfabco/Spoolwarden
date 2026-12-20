@@ -20,7 +20,7 @@ import logging
 import re
 import subprocess
 
-from . import __version__, config, modules, redact
+from . import __version__, config, datastore_mode, modules, redact
 
 log = logging.getLogger(__name__)
 
@@ -91,9 +91,18 @@ def older(version, than) -> bool:
     return a + (0,) * (n - len(a)) < b + (0,) * (n - len(b))
 
 
-def _safe(what: str, fn, default):
+def _safe(what: str, fn, default, *, failures=None, group="Hub"):
     try:
         return fn()
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        if failures is not None:
+            row = {"group": group, "state": "look", "text": f"{fields['message']} ({exc.reason})",
+                   "fix": fields["action"]}
+            if row not in failures:
+                failures.append(row)
+        log.warning("hub view: cannot read %s (%s). %s", what, exc.reason, fields["action"])
+        return default
     except Exception:  # noqa: BLE001 - one source must not take the answer down
         log.warning("hub view: cannot read %s", what, exc_info=True)
         return default
@@ -160,20 +169,26 @@ def last_backup() -> str | None:
     return iso(last)
 
 
-def reader(cfg: dict) -> dict:
+def reader(cfg: dict, *, failures=None) -> dict:
     """{engine, key_set}: which label reader answers first ("local", "cloud" or "off") and whether the Anthropic key is
     set. Never the key."""
     from . import cli, intake
     order = intake.reader_order(cfg)
-    try:
-        key_set = (config.paths().etc / cli.KEY_FILE).stat().st_size > 0
-    except OSError:
-        key_set = False
+
+    def key_present():
+        path = config.paths().etc / cli.KEY_FILE
+        datastore_mode.guard_store("S08", path)
+        try:
+            return path.stat().st_size > 0
+        except OSError:
+            return False
+
+    key_set = _safe("the label reader key", key_present, False, failures=failures, group="Label Reader")
     return {"engine": order[0] if order else "off", "key_set": key_set}
 
 
 def devices(cfg: dict, this_device: str | None = None, hub_version: str | None = None, paired: list | None = None,
-            readers: list | None = None) -> list[dict]:
+            readers: list | None = None, *, failures=None) -> list[dict]:
     """Names, kind, version and last seen of what is paired, and the Tag Readers: no ids, no addresses.
 
     `paired` is `pairing.devices()` (each row may also carry `kind` and `version` where the pairing keeps them);
@@ -192,7 +207,15 @@ def devices(cfg: dict, this_device: str | None = None, hub_version: str | None =
         rows.append({"name": redact.text(str(d.get("name") or ""), redact.known_values(cfg)), "kind": kind,
                      **({"version": version} if version else {}), "last_seen": iso(d.get("last_seen")),
                      "out_of_date": bool(late or d.get("out_of_date") is True), "this": d.get("id") == this_device})
-    for r in readers if readers is not None else reader_tokens.readers():
+
+    def tag_readers():
+        datastore_mode.guard_store("C17", reader_tokens.token_file())
+        datastore_mode.guard_store("C18", reader_tokens.seen_file())
+        return reader_tokens.readers()
+
+    if readers is None:
+        readers = _safe("the tag readers", tag_readers, [], failures=failures, group="Devices")
+    for r in readers:
         rows.append({"name": r["name"], "kind": "reader", **({"version": str(r["build"])} if r.get("build") else {}),
                      "last_seen": iso(r.get("last_seen")), "out_of_date": bool(r.get("out_of_date")), "this": False})
     return rows
@@ -252,8 +275,12 @@ def build(cfg: dict | None = None, *, host: str | None = None, this_device: str 
     last = _safe("the last backup", last_backup, None)
     out["backup"] = {**({"last_at": last} if last else {}),
                      "nightly": _safe("the backup timer", lambda: nightly_enabled(cfg), False)}
-    out["reader"] = _safe("the label reader", lambda: reader(cfg), {"engine": "off", "key_set": False})
-    out["devices"] = _safe("the devices", lambda: devices(cfg, this_device, out["version"], paired, readers), [])
+    out["reader"] = _safe("the label reader", lambda: reader(cfg, failures=out["checks"]),
+                          {"engine": "off", "key_set": False},
+                          failures=out["checks"], group="Label Reader")
+    out["devices"] = _safe("the devices", lambda: devices(cfg, this_device, out["version"], paired, readers,
+                                                                 failures=out["checks"]), [],
+                           failures=out["checks"], group="Devices")
     out["records_kept"] = records_kept(cfg)
     out["console"] = {"screens": dict(CONSOLE_SCREENS)}
     from . import demo, languages

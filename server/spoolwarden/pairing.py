@@ -1,6 +1,7 @@
 """Phone pairing: self-signed cert, pairing tokens/codes, device registry."""
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import errno
 import hashlib
@@ -84,6 +85,7 @@ class Pairing:
     code: str
     expires: float
     qr: str
+    device_id: str = ""  # issued device id for durable station-claim tracking
 
 
 def fingerprint(cert_pem: bytes) -> str:
@@ -350,9 +352,12 @@ def short_hostname() -> str:
 
 def hub_id() -> str:
     """Stable random identifier for this Hub, persisted in state as XML (never an owner name or hostname)."""
+    from . import datastore_mode
     from .profiles import statexml
+    f = config.paths().state / "pairing_hub_id.xml"
+    datastore_mode.guard_store("C12", f, backend="file")
     with _locked():
-        f = config.paths().state / "pairing_hub_id.xml"
+        datastore_mode.guard_store("C12", f, backend="file")
         names = (f,)
         _refuse_links(names)
         data = statexml.read(f, tag="hub", mode=0o600, state_owned=True)
@@ -360,6 +365,7 @@ def hub_id() -> str:
         if isinstance(data, dict) and isinstance(data.get("id"), str) and data["id"]:
             return data["id"]
         hid = uuid.uuid4().hex
+        datastore_mode.guard_store("C12", f, backend="file")
         config.paths().state.mkdir(parents=True, exist_ok=True)
         statexml.write(f, {"id": hid}, 0o600, tag="hub", state_owned=True)
         return hid
@@ -407,12 +413,39 @@ def _old_json(obj: list) -> bytes:
     return json.dumps(obj, indent=2).encode("utf-8")
 
 
+_STORE_CODES = {                    # GL guard code per pairing/station state list file
+    "devices.json": "C13",
+    "pending.json": "C14",
+    "spent.json": "C14",
+    "pc-sync-bindings.json": "C16",
+    "station-requests.json": "C15",
+}
+
+
+def _guard_list(name: str) -> Path:
+    """Guard a state list file by its XML store path before any read, write, or directory creation."""
+    from . import datastore_mode
+    from .profiles import statexml
+    f = config.paths().state / name
+    code = _STORE_CODES.get(name)
+    if code is None:
+        raise ValueError(f"unknown pairing store {name!r}")
+    datastore_mode.guard_store(code, statexml.xml_path(f), backend="file")
+    return f
+
+
+def _guard_lists(*names: str) -> None:
+    """Guard one or more state list stores before acquiring _locked() or creating state directories."""
+    for name in names:
+        _guard_list(name)
+
+
 def _read(name: str) -> list:
     """A state list file (`devices.json`, `pending.json`, `spent.json`, `station-requests.json`), given by its JSON name:
     its XML form when there is one, else the JSON form (moved to XML on the way); a JSON that an older release
     changed after this code wrote it wins once."""
     from .profiles import statexml
-    f = config.paths().state / name
+    f = _guard_list(name)
     # never through a link: root (modules apply) reads these too, in a folder the service user owns
     names = (f, statexml.xml_path(f), f.with_name(f.name + ".sha256"))
     _refuse_links(names)
@@ -440,9 +473,9 @@ def _write(name: str, obj: list) -> None:
     shape as v0.6.2, a hash beside it): `update --rollback` keeps the pairings and the open codes. An older
     release's change to the JSON wins once on the next read."""
     from .profiles import statexml
-    state = config.paths().state
-    state.mkdir(parents=True, exist_ok=True)
-    statexml.write_list(state / name, obj, 0o600, state_owned=True, old_format=_old_json)
+    f = _guard_list(name)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    statexml.write_list(f, obj, 0o600, state_owned=True, old_format=_old_json)
 
 
 def _hash(token: str) -> str:
@@ -487,6 +520,7 @@ def issue(device_hint: str = "", role: str | None = None, scope: str | None = No
     """A new pairing for a device named `device_hint`. `scope` ("station") limits its token to that scope's routes; it is
     given here, never read from the name. `role` marks what the device is for routes that serve only
     one kind of device ("web": the web unit's pairing, made by `modules apply` as root; see role_of)."""
+    _guard_lists("devices.json", "pending.json", "spent.json")
     cert = config.paths().etc / "cert.pem"
     try:
         cert_pem = cert.read_bytes()
@@ -532,22 +566,33 @@ def issue(device_hint: str = "", role: str | None = None, scope: str | None = No
         {"h": f"{short_hostname()}.local", "p": port, "t": token, "fp": fp, "ip": local_ips()},
         doseq=True,
     )
-    return Pairing(token=token, code=code, expires=expires, qr=f"fkit://pair?{query}")
+    return Pairing(token=token, code=code, expires=expires, qr=f"fkit://pair?{query}", device_id=device_id)
 
 
-def redeem_code(code: str) -> str:
+def redeem_code(code: str | Pairing) -> str:
+    """Redeem a submitted code or the Hub's own just-issued station pairing."""
+    issued = code if isinstance(code, Pairing) else None
+    if issued is not None:
+        code = issued.code
+    _guard_lists("pending.json", "spent.json", "devices.json")
     with _locked():
         now = time.time()
         allp = _read("pending.json")
+        raw_spent = _read("spent.json")
         expired_codes = [p["code"] for p in allp if p["expires"] <= now]
         if expired_codes:
             log.debug("pairing code expired: count=%d", len(expired_codes))
         pending = [p for p in allp if p["expires"] > now]
-        spent = _spent_add(_spent_read(now), expired_codes, now)
+        spent = _spent_add([e for e in raw_spent if e["at"] > now - SPENT_KEEP], expired_codes, now)
+        _guard_lists("pending.json", "spent.json", "devices.json")
         well_formed = isinstance(code, str) and re.fullmatch(r"[0-9]{6}", code)
         match = None
         if well_formed:
             match = next((p for p in pending if hmac.compare_digest(p["code"], code)), None)
+        if issued is not None and (match is None or match["device"] != issued.device_id):
+            # The Hub already issued this code. A competing decision may have retired it
+            # or it may now belong to somebody else. Neither case is a public guess.
+            raise CodeSpent("station pairing code no longer active")
         if match is None:
             # A wrong guess counts against every live code; at the limit a code is dropped.
             for p in pending:
@@ -563,24 +608,69 @@ def redeem_code(code: str) -> str:
                 raise CodeSpent("pairing code expired or already used")
             log.debug("pairing code rejected: reason=invalid")
             raise PairingError("invalid, expired or locked pairing code")
+        devs = _load_devices()
+        target = next((d for d in devs if d["id"] == match["device"]), None)
+        if target is None:
+            log.debug("pairing code rejected: device_id=%s reason=device_missing", match["device"])
+            raise PairingError("device for this code no longer exists")
+        match_copy = copy.deepcopy(match)
+        orig_target = {k: target.get(k) for k in ("hash", "paired", "claimed", "last_seen")}
+        code_hash = _hash(match["code"])
         pending.remove(match)
         _write("pending.json", pending)
         _write("spent.json", _spent_add(spent, [match["code"]], now))
-        devs = _load_devices()
         token = _new_token()
-        for d in devs:
-            if d["id"] == match["device"]:
-                d["hash"] = _hash(token)
-                d["paired"] = d["claimed"] = d["last_seen"] = now
-                _write("devices.json", devs)
-                kind = device_type(d) or d.get("role") or "phone"
-                log.debug("pairing code verified: device_id=%s kind=%s", d["id"], kind)
-                emit_args = ("device.paired", {"type": "device", "id": d["id"], "name": d.get("name", "")}, {"kind": kind})
-                break
-        else:
-            log.debug("pairing code rejected: device_id=%s reason=device_missing", match["device"])
-            raise PairingError("device for this code no longer exists")
-    event_sink.emit(*emit_args)
+        token_hash = _hash(token)
+        target["hash"] = token_hash
+        target["paired"] = target["claimed"] = target["last_seen"] = now
+        _write("devices.json", devs)
+        kind = device_type(target) or target.get("role") or "phone"
+        log.debug("pairing code verified: device_id=%s kind=%s", target["id"], kind)
+        emit_args = ("device.paired", {"type": "device", "id": target["id"], "name": target.get("name", "")}, {"kind": kind})
+    try:
+        event_sink.emit(*emit_args)
+    except Exception as exc:
+        from . import datastore_mode
+        if isinstance(exc, datastore_mode.DatastoreRefused):
+            try:
+                with _locked():
+                    _guard_lists("pending.json", "spent.json", "devices.json")
+                    cur_devs = _read("devices.json")
+                    cur_target = next((d for d in cur_devs if d.get("id") == match_copy["device"]), None)
+                    # A concurrent revocation or token change wins. Its code must stay spent.
+                    if cur_target is None or not hmac.compare_digest(str(cur_target.get("hash", "")), token_hash):
+                        raise
+                    cur_pending = _read("pending.json")
+                    if not any(
+                        isinstance(p, dict)
+                        and p.get("device") == match_copy["device"]
+                        and hmac.compare_digest(str(p.get("code", "")), match_copy["code"])
+                        for p in cur_pending
+                    ):
+                        cur_pending.append(match_copy)
+                        _write("pending.json", cur_pending)
+
+                    cur_spent = _read("spent.json")
+                    removed_spent = False
+                    kept_spent = []
+                    for entry in cur_spent:
+                        if (
+                            not removed_spent
+                            and isinstance(entry, dict)
+                            and hmac.compare_digest(str(entry.get("hash", "")), code_hash)
+                            and entry.get("at") == now
+                        ):
+                            removed_spent = True
+                            continue
+                        kept_spent.append(entry)
+                    if removed_spent:
+                        _write("spent.json", kept_spent)
+
+                    cur_target.update(orig_target)
+                    _write("devices.json", cur_devs)
+            except datastore_mode.DatastoreRefused:
+                pass
+        raise
     return token
 
 
@@ -608,6 +698,7 @@ def authorize(token: str, client: str | None = None) -> tuple[str, str | None] |
     parsed_client = parse_client_header(client)
     emit_args = None
     result = None
+    _guard_lists("devices.json")
     with _locked():
         devs = _load_devices()
         for d in devs:
@@ -622,6 +713,7 @@ def authorize(token: str, client: str | None = None) -> tuple[str, str | None] |
                         d["kind"], d["version"] = ckind, cver
                         dirty = True
                 if d.get("claimed") is None:
+                    _guard_lists("pending.json", "spent.json", "devices.json")
                     d["claimed"] = d["paired"] = d["last_seen"] = now
                     allp = _read("pending.json")
                     pend = [p for p in allp if p["device"] != d["id"]]
@@ -670,6 +762,7 @@ def remember_pc_sync_binding(session_id: str, device_id: str) -> None:
         return
     digest = _hash(session_id)
     now = time.time()
+    _guard_lists(_PC_SYNC_BINDINGS, "devices.json")
     with _locked():
         if not any(d["id"] == device_id and d.get("claimed") is not None for d in _load_devices()):
             return
@@ -693,6 +786,7 @@ def pc_sync_binding(session_id: str, legacy_owner: str | None) -> tuple[str, str
     if not session_id:
         return None
     digest = _hash(session_id)
+    _guard_lists(_PC_SYNC_BINDINGS, "devices.json")
     with _locked():
         binding = next((row for row in _pc_sync_bindings(time.time()) if row["session"] == digest), None)
         if not binding or not binding.get("device"):
@@ -711,10 +805,24 @@ def check(token: str) -> str | None:
     return got[0] if got else None
 
 
-def revoke(device_id: str) -> bool:
+def revoke(device_id: str, *, cancel_pending: bool = False) -> bool:
     to_emit = []
+    _guard_lists("devices.json")
+    if cancel_pending:
+        _guard_lists("pending.json", "spent.json")
     with _locked():
         devs = _load_devices()
+        if cancel_pending:
+            # A competing station decision can win between issue and redeem. Retire its
+            # predecessor's code under the same lock, including on a cleanup retry.
+            pending = _read("pending.json")
+            codes = [p["code"] for p in pending if p["device"] == device_id]
+            if codes:
+                now = time.time()
+                spent = _spent_read(now)
+                _guard_lists("devices.json", "pending.json", "spent.json")
+                _write("spent.json", _spent_add(spent, codes, now))
+                _write("pending.json", [p for p in pending if p["device"] != device_id])
         gone = [d for d in devs if d["id"] == device_id]
         kept = [d for d in devs if d["id"] != device_id]
         if len(kept) == len(devs):
@@ -742,6 +850,7 @@ HA_CONTROL_ROLE = "ha-control"  # opt-in Home Assistant integration pairing with
 
 def role_of(device_id: str) -> str | None:
     """The `role` of a paired device's record (None: none set, or no such device)."""
+    _guard_lists("devices.json")
     with _locked():
         for d in _load_devices():
             if d.get("id") == device_id:
@@ -753,6 +862,7 @@ def role_of(device_id: str) -> str | None:
 def set_role_by_name(name: str, role: str) -> int:
     """Give `role` to every device named `name` that has none (the upgrade of pairings made before roles
     existed). Returns how many changed."""
+    _guard_lists("devices.json")
     with _locked():
         devs = _load_devices()
         n = 0
@@ -776,6 +886,7 @@ def device_type(d: dict) -> str | None:
 
 
 def devices(*, include_capabilities: bool = False) -> list[dict]:
+    _guard_lists("devices.json")
     with _locked():
         rows = [
             {**{k: d[k] for k in ("id", "name", "paired", "last_seen")}, "type": device_type(d),
@@ -814,6 +925,7 @@ def record_station_hello(device_id: str, fp, port, version, plain=None) -> bool:
         return False
     if not re.fullmatch(r"[0-9a-f]{64}", fp) or not 1 <= port <= 65535 or len(version) > 40 or not version.isprintable():
         return False
+    _guard_lists("devices.json")
     with _locked():
         devs = _load_devices()
         for d in devs:
@@ -834,6 +946,7 @@ def _record_plain(device_id: str, port, version: str, reason: str) -> bool:
         return False
     if not 1 <= port <= 65535 or len(version) > 40 or not version.isprintable():
         return False
+    _guard_lists("devices.json")
     with _locked():
         devs = _load_devices()
         for d in devs:
@@ -848,6 +961,7 @@ def _record_plain(device_id: str, port, version: str, reason: str) -> bool:
 
 def station_plain_reason() -> str | None:
     """Why the Weigh Station that said hello last has no certificate (`plain` of its hello), else None."""
+    _guard_lists("devices.json")
     with _locked():
         found = [d for d in _load_devices() if d.get("claimed") is not None and device_type(d) == "station" and d.get("plain_reason")]
     return max(found, key=lambda x: x.get("hello_at") or 0)["plain_reason"] if found else None
@@ -857,6 +971,7 @@ def station_info() -> dict | None:
     """`{"fp", "port", "version", "hello_at"}` for the Weigh Station pairing that said hello with a certificate, else
     None (no station paired, or only an older one that sends no fingerprint: plain HTTP). Raises AmbiguousStation when
     two pairings have one: the Hub has a single station address (unpair the one that is gone)."""
+    _guard_lists("devices.json")
     with _locked():
         found = [d for d in _load_devices() if d.get("claimed") is not None and device_type(d) == "station" and d.get("fp")]
     if not found:

@@ -1,16 +1,26 @@
 // The Settings section's Storage locations group.
 import { h, api, needCode, theCode, hubText } from "./setup_core.js";
 import { hubCanExport } from "./setup_history.js";
-import { setGroup, wireGroup } from "./setup_settings_ui.js";
+import { callLoadGroup, setGroup } from "./setup_settings_ui.js";
 import { stCsvItem, stOpenCsvImport } from "./setup_storage_csv.js";
 
 const SW = globalThis.SW;
 
+// A completed write belongs to the view and lock session that submitted it.
+let view = 0;
+export function invalidateStorageSave() {
+  ++view;
+  const result = document.querySelector('#set-storage > .group__foot .result[data-state="ok"]');
+  if (result) SW.result(result, null);
+}
+globalThis.addEventListener("hashchange", invalidateStorageSave);
+document.addEventListener("sw:lock", (e) => { if (e.detail === "locked") invalidateStorageSave(); });
+
 export async function loadStorage() {
-  const form = document.getElementById("set-storage");
+  const form = document.getElementById("set-storage"), started = view;
   const fresh = await api("settings/storage");
   // A newer save or import may have mounted a clean form while this quiet read was in flight.
-  if (form && form !== document.getElementById("set-storage")) throw new Error("Superseded storage read");
+  if (form && (form !== document.getElementById("set-storage") || started !== view || form.querySelector(".storage__form"))) throw new Error("Superseded storage read");
   return fresh;
 }
 const previewStorage = (list) => api("settings/storage/preview", { locations: list });
@@ -21,8 +31,16 @@ async function saveStorage(list, baseline) {
   if (r.saved !== false) return r;
   for (let polls = 0; polls < ST_JOB_POLLS; polls++) {
     await new Promise((done) => setTimeout(done, 600));
-    const j = await api("settings/storage/job");
+    let j;
+    try { j = await api("settings/storage/job"); } catch (e) {
+      // The shared transport rejects job replies with an error even when polling succeeded.
+      if (e.locked || e.data?.state !== "failed" || e.data.code !== "datastore_refused") throw e;
+      j = e.data;
+    }
     if (j.state === "done") return { ...(await api("settings/storage")), text: j.text || "" };
+    if (j.state === "failed" && j.code === "datastore_refused") {
+      throw new Error([j.message, j.reason, j.action].filter(Boolean).join(" "));
+    }
     if (j.state === "failed" || j.state === "none") throw new Error(j.error || j.text || SW.t("common_hub_no_answer"));
   }
   throw new Error(SW.t("storage_job_waited"));
@@ -46,6 +64,14 @@ const stNames = (list) => new Intl.ListFormat(document.documentElement.lang || "
 const stRelabel = (b, label) => { b.setAttribute("aria-label", label); const tip = b.querySelector(".tooltip"); if (tip) tip.textContent = label; };
 const STORAGE_NOTICES = { converted: ["info", "storage_notice_converted"], default_overflow_no_limit: ["warn", "storage_notice_default_overflow_no_limit"] };
 
+function inventoryReview(kind) {
+  if (kind !== "unverified" && kind !== "mismatch") return null;
+  const message = kind === "mismatch" ? SW.t("storage_error_inventory_mismatch") : SW.t("storage_error_inventory_identity");
+  return { message, reason: SW.t("storage_error_rename_unfinished"), action: SW.t("storage_fix_review_inventory") };
+}
+
+const refusalText = ({ message, reason, action }) => [message, reason, action].filter(Boolean).join(" ");
+
 function paintPanelNodes(panel, notices, panelData) {
   const join = SW.t("storage_panel_join");
   panel.replaceChildren(...[...(panelData.order_by_material || []).map((m) => SW.t("storage_panel_line", { material: m.material, places: m.locations.join(join) })),
@@ -55,7 +81,13 @@ function paintPanelNodes(panel, notices, panelData) {
     b.dataset.notice = n.code;
     return b;
   });
-  if (panelData.counts_unavailable) {
+  if (panelData.counts_refusal) {
+    const refusal = inventoryReview(panelData.counts_refusal.inventory_reason) ?? panelData.counts_refusal;
+    const b = SW.banner({ kind: "bad", inline: true, late: true, title: SW.t("status_failed"),
+      text: refusalText(refusal) });
+    b.dataset.notice = "datastore_refused";
+    list.push(b);
+  } else if (panelData.counts_unavailable) {
     const b = SW.banner({ kind: "warn", inline: true, text: SW.t("common_spoolman_unreachable") });
     b.dataset.notice = "spoolman_unreachable";
     list.push(b);
@@ -129,7 +161,7 @@ export function storageGroup({ st }) {
   const baseline = JSON.stringify(stPayload(rows));
   const reload = SW.btn(SW.t("restart_reload"), { run: () => location.reload() });
   reload.hidden = true;
-  let newKeys = 0, lastReply = null, panelData = st, previewing = 0, timer = 0;
+  let newKeys = 0, panelData = st, previewing = 0, timer = 0;
   const items = new Map();
   const input = h("input", { type: "hidden", name: "locations", value: baseline });
   Object.defineProperty(input, "labels", { value: [] });
@@ -162,7 +194,7 @@ export function storageGroup({ st }) {
   const rowOf = (key) => rows.find((r) => r._key === key);
   const build = (row) => {
     const v = { pos: h("span", { class: "storage__pos mono" }), name: h("span", { class: "coll__title-text storage__name" }), type: h("span", { class: "coll__sub storage__type" }),
-      clash: h("span", { class: "storage__clash" }), badges: h("span", { class: "storage__badges" }), errors: h("span", { class: "storage__errors" }), full: h("span", { class: "storage__text" }), takes: h("span", { class: "storage__text" }) };
+      clash: h("span", { class: "storage__clash" }), badges: h("span", { class: "storage__badges" }), errors: h("span", { class: "storage__errors", role: "status" }), full: h("span", { class: "storage__text" }), takes: h("span", { class: "storage__text" }) };
     v.edit = SW.btn(SW.t("common_edit"), { run: (e) => openEditor(rowOf(row._key), e.currentTarget) });
     v.up = SW.iconBtn("chevron", "", { cls: "storage__move storage__move--up", run: () => move(row._key, -1) });
     v.down = SW.iconBtn("chevron", "", { cls: "storage__move storage__move--down", run: () => move(row._key, 1) });
@@ -190,8 +222,9 @@ export function storageGroup({ st }) {
     v.clash.replaceChildren(...(clash ? [SW.status("needs_look", { small: true, text: SW.t("storage_warn_container_name", { set: clash.set }) })] : []));
     v.badges.replaceChildren(...[row.overflow ? "storage_badge_overflow" : null, row.default_overflow ? "storage_badge_default_overflow" : null,
       row.sealed ? "storage_badge_sealed" : null].filter(Boolean).map((k) => SW.status("note", { small: true, text: SW.t(k) })));
-    v.full.textContent = stFull(row);
-    if (row.used === null) v.full.title = SW.t("common_spoolman_unreachable"); else v.full.removeAttribute("title");
+    v.full.textContent = panelData.counts_refusal ? SW.t("status_failed") : stFull(row);
+    if (panelData.counts_refusal) v.full.title = inventoryReview(panelData.counts_refusal.inventory_reason)?.message ?? panelData.counts_refusal.message;
+    else if (row.used === null) v.full.title = SW.t("common_spoolman_unreachable"); else v.full.removeAttribute("title");
     v.takes.textContent = stTakesText(row);
     v.edit.setAttribute("aria-label", SW.t("settings_storage_edit_name", { name: row.name }));
     stRelabel(v.up, SW.t("storage_move_up", { name: row.name })); stRelabel(v.down, SW.t("storage_move_down", { name: row.name }));
@@ -207,12 +240,31 @@ export function storageGroup({ st }) {
     if (want.some((w, i) => w !== have[i])) for (const w of want) place(w);
     paintPanelNodes(panel, notices, panelData);
   };
+  const cancelPreview = () => { clearTimeout(timer); ++previewing; };
   const preview = () => {
-    clearTimeout(timer); const n = ++previewing;
+    cancelPreview();
+    const n = previewing, started = view;
+    const current = () => n === previewing && started === view && el === document.getElementById("set-storage");
     timer = setTimeout(async () => {
-      try { const r = await previewStorage(stPayload(rows)); if (n === previewing) { panelData = r; paintPanelNodes(panel, notices, panelData); } } catch (e) {
-        if (n !== previewing) return;
-        const b = SW.banner({ kind: "warn", inline: true, text: SW.t("storage_preview_failed", { reason: hubText(e.message) }) });      // the numbers above stay as they were; the page says so
+      if (!current()) return;
+      try {
+        const r = await previewStorage(stPayload(rows));
+        if (!current()) return;
+        panelData = { ...r, counts_refusal: panelData.counts_refusal };
+        paintPanelNodes(panel, notices, panelData);
+        for (const problem of r.errors || []) {
+          if (problem.field !== "count" || !problem.id) continue;
+          const row = rows.find(x => x.id === problem.id);
+          const item = row && items.get(row._key);
+          if (!item) continue;
+          const message = [SW.t("storage_field_count"), problem.error, problem.fix].filter(Boolean).join(" ");
+          item.errors.append(h("span", { class: "field__error", "data-preview-count": "", textContent: message }));
+        }
+      } catch (e) {
+        if (!current()) return;
+        const review = e.status === 409 && inventoryReview(e.data?.inventory_reason);
+        const reason = review ? refusalText(review) : hubText(e.message);
+        const b = SW.banner({ kind: "warn", inline: true, text: SW.t("storage_preview_failed", { reason }) });
         b.dataset.notice = "preview_failed";
         notices.append(b);
       }
@@ -249,6 +301,10 @@ export function storageGroup({ st }) {
     const host = isNew ? h("div", { class: "coll__item", role: "rowgroup", "data-id": "new" }) : items.get(key).el;
     host.append(drow); if (isNew) table.append(host);
     const { val, typeNow, fillNow, materialsNow, check } = makeEditorChecks(form, cur, () => rows.filter((r) => r !== row));
+    const advice = row && items.get(key).errors.querySelector("[data-preview-count]");
+    if (advice) SW.fieldError(f.count, advice.textContent);
+    form.addEventListener("input", cancelPreview);
+    form.addEventListener("change", cancelPreview);
     const pick0 = (value) => form.querySelector(`input[name="fill"][value="${value}"]`);
     const sync = () => {
       const containers = typeNow() === "containers", anyOff = !containers && val("overflow").checked;
@@ -300,16 +356,19 @@ export function storageGroup({ st }) {
       reload.hidden = false;
       return;
     }
-    clearTimeout(timer);
-    ++previewing;
+    cancelPreview();
     const next = storageGroup({ st: fresh });
     const focused = el.contains(document.activeElement);
     el.replaceWith(next);
     next.dispatchEvent(new CustomEvent("sw:dirty", { bubbles: true, detail: false }));
     if (focused) next.querySelector(".group__title").focus({ preventScroll: true });
+    return next;
   }
-  const o = { send: null, done: () => [SW.t("settings_storage_saved"), lastReply && lastReply.text].filter(Boolean).join(" ") };
-  o.send = async (_key, value) => {
+  let refresh;
+  async function send(_key, value) {
+    cancelPreview();
+    const submitted = view;
+    refresh = null;
     let reply;
     try { reply = await saveStorage(JSON.parse(value), baseline); } catch (e) {
       if (e.locked) throw e;
@@ -327,12 +386,39 @@ export function storageGroup({ st }) {
       e.text = () => hubText(e.message);
       throw e;
     }
-    adopt(reply, value);
-    lastReply = reply;
+    // The shared form finishes on the old footer. Acknowledge the actual
+    // replacement now, even if the subsequent read cannot refresh counts.
+    // Keep committed IDs and the baseline even after a lock or navigation invalidates the receipt.
+    const next = adopt(reply, value);
+    if (next && submitted === view) {
+      const message = [SW.t("settings_storage_saved"), reply.text].filter(Boolean).join(" ");
+      SW.result(next.querySelector(".group__foot .result"), "ok", message);
+      const current = () => submitted === view && next === document.getElementById("set-storage")
+        && next.dataset.state !== "dirty" && !next.querySelector(".storage__form");
+      refresh = () => {
+        if (current()) callLoadGroup("storage", { quiet: true, fresh: true, current, result: ["ok", message] });
+      };
+    }
     return reply;
+  }
+  const g = SW.formGroup(el, { title: SW.t("settings_group_storage"), send, onSaved(saved) {
+    if (!saved.length) return;
+    if (refresh) refresh();
+    else SW.result(el.querySelector(":scope > .group__foot .result"), null);
+  } }), undone = g.reset;
+  const save = g.save;
+  let saving = false;
+  g.save = async () => {
+    if (saving) return;
+    saving = true;
+    try { return await save(); } finally { saving = false; }
   };
-  const g = wireGroup(el, "storage", o), undone = g.reset;
+  input.addEventListener("change", () => {
+    const result = el.querySelector(':scope > .group__foot .result[data-state="ok"]');
+    if (result) SW.result(result, null);
+  });
   g.reset = () => {
+    cancelPreview();
     undone();
     rows = (JSON.parse(input.value) || []).map((p) => {
       const was = st.locations.find((l) => l.id === p.id);

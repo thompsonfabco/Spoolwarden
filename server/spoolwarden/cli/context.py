@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
-from .. import apply, config, demo, envnames, hostlayout, modules, output, pairing, secret_input, steps
+from .. import apply, config, datastore_mode, demo, envnames, hostlayout, modules, output, pairing, secret_input, steps
 from .. import status as status_rows
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman
@@ -342,6 +342,7 @@ def check_key(client_factory=None) -> tuple[bool, str]:
     if demo.is_on():
         return False, demo.NOT_IN_DEMO
     keyfile = config.paths().etc / KEY_FILE
+    datastore_mode.guard_store("S08", keyfile)
     try:
         key = keyfile.read_text(encoding="utf-8").strip()
     except OSError:
@@ -359,6 +360,7 @@ def check_key(client_factory=None) -> tuple[bool, str]:
 def remove_key() -> bool:
     """Remove the stored Anthropic key (root); False when there was none."""
     dest = config.paths().etc / KEY_FILE
+    datastore_mode.guard_store("S08", dest)
     try:
         dest.unlink()
         return True
@@ -368,6 +370,7 @@ def remove_key() -> bool:
 
 def write_key(key: str) -> Path:
     dest = config.paths().etc / KEY_FILE
+    datastore_mode.guard_store("S08", dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".tmp")
     data = (key.strip() + "\n").encode("utf-8")
@@ -388,6 +391,7 @@ def write_key(key: str) -> Path:
                 except (LookupError, OSError):
                     pass
         config.grant_web_read(tmp)
+        datastore_mode.guard_store("S08", dest)
         os.replace(tmp, dest)
     except BaseException:
         if tmp.exists():
@@ -443,6 +447,7 @@ def _run_apply(*, pairing: bool = True) -> int:
     """Plan, execute and finish for the saved config."""
     if not _require_root():
         return output.NEEDS_SUDO
+    from .. import datastore_mode
     cfg = config.load()
     try:
         actions = apply.plan(cfg)
@@ -450,6 +455,16 @@ def _run_apply(*, pairing: bool = True) -> int:
         _err_line(str(e))
         return 1
     on = modules.enabled(cfg)
+    if "enterprise" not in on:
+        state = datastore_mode.read_mode()
+        if modules.enterprise_disable_blocked(state):
+            if state.mode == datastore_mode.ENTERPRISE_PG:
+                output.note("Warning: Enterprise is off in the saved settings. PostgreSQL remains the active database. "
+                            "Use the uninstall flow to turn Enterprise off after the move to PostgreSQL.")
+            else:
+                output.note("Warning: Enterprise is off in the saved settings. Skipping database shutdown "
+                            f"({state.reason}). {state.action}")
+            actions = [a for a in actions if not (a.kind == "enterprise_db" and a.arg == "off")]
     print(f"Setup: {_SETUP_WORDS[modules.mode_of(on)]} ({_titles(n for n in modules.MODULES if n in on)}).")
     for a in actions:
         if a.kind == "install_file" and a.arg[0] == apply.DROPIN:
@@ -487,8 +502,9 @@ def _run_apply(*, pairing: bool = True) -> int:
     return 0
 
 
-def _plan_error(cfg: dict) -> str | None:
+def _plan_error(cfg: dict, saved: dict | None = None) -> str | None:
     try:
+        modules.check_enterprise_disable(cfg, saved)
         apply.plan(cfg)
     except modules.ModuleError as e:
         return str(e)

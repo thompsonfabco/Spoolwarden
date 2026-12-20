@@ -22,7 +22,7 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 
-from ... import config, event_sink, pairing, usage_cost
+from ... import config, datastore_mode, event_sink, pairing, usage_cost
 from .. import registry, xmlfile
 from ..family import KLIPPER_ENTRY
 from .moonraker import MoonrakerError, NotFound, _host_part
@@ -68,9 +68,11 @@ def _num(v):
 
 
 def _read(pid: str) -> list[dict]:
+    path = _file(pid)
+    datastore_mode.guard_store("I28", path)
     try:
         from defusedxml.ElementTree import fromstring
-        root = fromstring(_file(pid).read_bytes(), forbid_dtd=True, forbid_entities=True, forbid_external=True)
+        root = fromstring(path.read_bytes(), forbid_dtd=True, forbid_entities=True, forbid_external=True)
     except FileNotFoundError:
         return []
     except Exception as e:  # noqa: BLE001 - a broken file: start a new log rather than fail the status
@@ -115,11 +117,22 @@ def _write(pid: str, entries: list[dict]) -> None:
                 attrs[name] = xmlfile.clean(str(e[k]))
         ET.SubElement(root, "entry", attrs)
     ET.indent(root)
+    data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     f = _file(pid)
+    datastore_mode.guard_store("I28", f)
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_name(f.name + ".tmp")
-    tmp.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
-    tmp.replace(f)
+    datastore_mode.guard_store("I28", f)
+    tmp.write_bytes(data)
+    try:
+        datastore_mode.guard_store("I28", f)
+        tmp.replace(f)
+    except datastore_mode.DatastoreRefused:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            log.warning("klipper usage: could not remove the temporary log for %s", pid)
+        raise
 
 
 def job_spool_id(job: dict, fallback: int | None) -> int | None:
@@ -131,6 +144,7 @@ def job_spool_id(job: dict, fallback: int | None) -> int | None:
 
 def record(pid: str, job: dict, spool_id, *, spool: dict | None = None, origin: dict | None = None) -> dict:
     """Append Moonraker's history `job` (once per job id) and return the entry."""
+    datastore_mode.guard_store("I28", _file(pid))
     meta = job.get("metadata") or {}
     jid = str(job.get("job_id") or "")
     spool_id = job_spool_id(job, spool_id)
@@ -178,6 +192,7 @@ def record(pid: str, job: dict, spool_id, *, spool: dict | None = None, origin: 
 
 def entries(pid: str, days: float, *, by: str | None = None, evidence=False) -> list[dict] | dict:
     """Entries of the last `days` days, newest first (or `{months: [...]}` when `by='month'`), shaped like the Bambu usage log's."""
+    datastore_mode.guard_store("I28", _file(pid))
     since = time.time() - days * 86400
     with _lock:
         got = _read(pid)

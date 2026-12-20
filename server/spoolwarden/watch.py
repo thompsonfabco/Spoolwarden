@@ -25,7 +25,7 @@ import math
 import threading
 import time
 
-from . import alerts, config, event_sink
+from . import alerts, config, datastore_mode, event_sink
 from .bridge import registry, status
 from .bridge.usage import CALIB_PREFIXES
 
@@ -63,6 +63,24 @@ class _Printer:
         self.offline_since: float | None = None
 
 
+def _attempt(paused, name, fn, *args):
+    """Keep independent work running and log only changes to a store's refusal."""
+    try:
+        value = fn(*args)
+    except Exception as exc:
+        refused = datastore_mode.refusal_from(exc)
+        if refused is None:
+            raise
+        state = (refused.reason, refused.action)
+        if paused.get(name) != state:
+            log.warning("watcher: %s paused (%s): %s", name, *state)
+            paused[name] = state
+        return None
+    if paused.pop(name, None) is not None:
+        log.info("watcher: %s resumed", name)
+    return value
+
+
 class Watcher:
     """Turns what the printers report into events. `sink` (default: the sink in force) takes them; `mapping_busy(id)`
     says the kit's own slot mapping runs on a printer (its jobs write no event)."""
@@ -80,6 +98,7 @@ class Watcher:
         from .printer_observations import Recorder
         self._observations = Recorder()  # Retained connection and print-state intervals for this watcher.
         self._extension_seen = set()  # reset after disconnect; never infer unseen job transitions
+        self._paused = {}  # Last refusal per periodic job, cleared when the job recovers.
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -162,9 +181,8 @@ class Watcher:
         if not isinstance(report.get("gcode_state"), str):
             return
         try:
-            self._step(serial, self.bambu_view(report), first,
-                       lambda: self.bambu_view(self._bambu.wait_report(serial, lambda r: True, 0) or report),
-                       bambu=True)
+            _attempt(self._paused, f"report {serial}", self._step, serial, self.bambu_view(report), first,
+                     lambda: self.bambu_view(self._bambu.wait_report(serial, lambda r: True, 0) or report), True)
         except Exception:  # noqa: BLE001 - never break the printer's report thread
             log.exception("watcher: report of %s", serial)
 
@@ -186,7 +204,7 @@ class Watcher:
         """The KlipperFamily's listener: `status` (a delta arrived) and `job_ended` matter."""
         if event not in ("status", "job_ended") or self._klipper is None:
             return
-        try:
+        def handle():
             v = self._klipper.live(pid, slot=False)
             if v is None:
                 return
@@ -197,6 +215,9 @@ class Watcher:
             elif v["state"] in KLIPPER_ONLINE:
                 self._step(pid, self.klipper_view(v), False,
                            lambda: self.klipper_view(self._klipper.live(pid) or v))
+
+        try:
+            _attempt(self._paused, f"klipper {pid}", handle)
         except Exception:  # noqa: BLE001
             log.exception("watcher: klipper %s", pid)
 
@@ -217,7 +238,6 @@ class Watcher:
         with self._lock:
             p = self._p.setdefault(pid, _Printer())
             prev, new = p.state, obs["state"]
-            p.state = new
             p.observed_at = self._clock()
             p.observed_fault = bool(obs.get("error") or obs.get("hms"))
             if obs["job"]:
@@ -225,6 +245,7 @@ class Watcher:
             if new in ACTIVE and obs.get("percent"):
                 p.percent = obs["percent"]
             if prev is None or first:                         # first sight: learn, write nothing
+                p.state = new
                 p.errors = (set(obs["hms"]) | ({obs["error"]} if obs["error"] else set())) if bambu else set()
                 if new != "PAUSE" and self.sink.is_raised(f"print-paused:{pid}"):
                     self._clear(pid, f"print-paused:{pid}")
@@ -233,10 +254,14 @@ class Watcher:
                 return
             if not self._skip(pid, obs["job"]):
                 if p.pending and prev == new == "PAUSE":          # the stage or sensor that says why may just have come
-                    self._decide(pid, final=False, obs=obs)
+                    self._decide(pid, final=p.timer is None, obs=obs)
                 self._transition(pid, p, prev, new, obs, reader)
+                # A refused transition can retry. A later error event must not repeat a completed transition.
+                p.state = new
                 if bambu:
                     self._errors(pid, p, obs)
+            else:
+                p.state = new
             if new not in ACTIVE and p.pending:
                 self._cancel_pause(p)
 
@@ -252,6 +277,7 @@ class Watcher:
                 p.started_at = time.time()
                 self._write("print.started", pid, {"job": p.job, "printer": pid, "run": run})
         elif new == "PAUSE" and prev == "RUNNING":
+            p.state = new  # A pending pause has its own retry path.
             p.pending = True
             if not self._decide(pid, final=False, obs=obs):
                 p.timer = threading.Timer(self.settle, self._decide, (pid, True, None, reader))
@@ -283,15 +309,23 @@ class Watcher:
             p.timer = None
 
     def _decide(self, pid: str, final: bool, obs: dict | None = None, reader=None) -> bool:
-        """Write the pause's event when its reason is clear (or `final`). True when written."""
+        """Keep a refused pause pending for the next report, timer or flush."""
+        return bool(_attempt(self._paused, f"pause {pid}", self._write_pause, pid, final, obs, reader))
+
+    def _write_pause(self, pid, final, obs, reader) -> bool:
         with self._lock:
             p = self._p.get(pid)
             if p is None or not p.pending or p.state != "PAUSE":
                 return False
+            if final and p.timer is not None:
+                p.timer.cancel()
+                p.timer = None  # If refused, the next pause report is already due for a final decision.
             if obs is None:
                 try:
                     obs = reader() if reader else None
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    if datastore_mode.refusal_from(exc) is not None:
+                        raise
                     log.exception("watcher: reading %s for its pause", pid)
                     obs = None
                 if obs is None:
@@ -301,10 +335,9 @@ class Watcher:
             kind, data = self._reason(obs, final)
             if kind is None:
                 return False
-            p.pending = False
-            p.timer = None
             data.update(job=obs["job"] or p.job, percent=obs["percent"], run=self._run(pid, p.job))
             self._write(kind, pid, data)
+            self._cancel_pause(p)
             return True
 
     @staticmethod
@@ -333,12 +366,14 @@ class Watcher:
         """printer.error for each error code that was not there before (HMS codes and the print error)."""
         now = {**obs["hms"], **({obs["error"]: obs.get("stage") or ""} if obs["error"] else {})}
         at = self._clock()
+        # Remember cleared codes and each completed alert even if a later write is refused.
+        p.errors.intersection_update(now)
+        p.told = {c: t for c, t in p.told.items() if at - t < ERROR_REPEAT}
         for code, text in now.items():
-            if code not in p.errors and at - p.told.get(code, -ERROR_REPEAT) >= ERROR_REPEAT:
+            if code not in p.errors and code not in p.told:
                 self._write("printer.error", pid, {"code": code, "text": text})
                 p.told[code] = at
-        p.errors = set(now)
-        p.told = {c: t for c, t in p.told.items() if at - t < ERROR_REPEAT}
+            p.errors.add(code)
 
     # ---- do the printers answer
     def _online(self, pid: str, family: str) -> bool | None:
@@ -377,12 +412,19 @@ class Watcher:
 
     def poll(self) -> None:
         """Write printer.offline / printer.online, and clear what a removed printer left raised."""
+        _attempt(self._paused, "printer poll", self._poll_printers)
+        if self._production_ingest is not None:
+            _attempt(self._paused, "production ingest", self._production_ingest.tick)
+
+    def _poll_printers(self):
         printers = {s: p for s, p in registry.load().items() if p.configured}
         now = self._clock()
         with self._lock:
             from . import work_admission
             admission = {}
-            requested = work_admission.request_time() if self._thread is not None and printers else 0
+            requested = 0
+            if self._thread is not None and printers:
+                requested = _attempt(self._paused, "admission request", work_admission.request_time) or 0
             for pid, pr in printers.items():
                 on = self._online(pid, pr.family)
                 if pr.family not in ("bambu", "klipper"):
@@ -393,7 +435,8 @@ class Watcher:
                     phase = status.state if fresh else None
                     if fresh and phase not in ACTIVE and getattr(status, "observed_fault", False):
                         phase = "ERROR"
-                    self._observations.observe(pid, on, phase, now, time.time())
+                    _attempt(self._paused, f"observation {pid}", self._observations.observe,
+                             pid, on, phase, now, time.time())
                     source = work_admission.source(pid)
                     if pr.family == "bambu" and requested > source.get("observed", 0) and on is True:
                         self._bambu.request_pushall(pid)
@@ -419,11 +462,9 @@ class Watcher:
                         self._write("printer.offline", pid)
                         p.online, p.offline_told = False, True
             if printers and self._thread is not None and requested:
-                work_admission.publish(admission, time.time())
+                _attempt(self._paused, "admission publish", work_admission.publish, admission, time.time())
             self._extension_seen.intersection_update(printers)
             self._forget_removed(printers)
-        if self._production_ingest is not None:
-            self._production_ingest.tick()
 
     def _forget_removed(self, printers: dict) -> None:
         """A removed printer: its raised conditions are cleared at once (`subject_removed`), its state forgotten."""
@@ -666,6 +707,7 @@ class Loop:
         self.hardware_readers = None  # trusted module polling registry
         self.maintenance = None  # trusted periodic feature tasks
         self.production_health = None  # Optional health publisher on installations without printer families.
+        self._paused = {}  # Last refusal per periodic job, cleared when the job recovers.
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -705,7 +747,7 @@ class Loop:
                  ("maintenance", lambda: self.maintenance.tick() if self.maintenance else None)]
         for name, step in steps:
             try:
-                step()
+                _attempt(self._paused, name, step)
             except Exception:  # noqa: BLE001 - one step must not stop the rest
                 log.exception("the 5-minute round: %s failed", name)
 
@@ -738,10 +780,10 @@ class Loop:
         now = self._clock()
         if self._last_prune is not None and now - self._last_prune < PRUNE_EVERY:
             return
-        self._last_prune = now
         events.prune(keep_days_now(config.load()))
         if self.telemetry is not None:
             self.telemetry.prune()
+        self._last_prune = now
 
 
 def keep_days_now(cfg: dict) -> int:

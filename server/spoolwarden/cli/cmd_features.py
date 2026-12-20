@@ -1,7 +1,7 @@
 """Features (modules) CLI commands: list, menu, on/off, setup, apply, units."""
 from __future__ import annotations
 
-from .. import address_cli, apply, config, demo, modules, output
+from .. import address_cli, apply, config, demo, hostlayout, modules, output
 from ..backup import policy as backup_policy
 from ..inventory_backends import NATIVE_UNIT
 from ..moonraker_takeover import UNIT as MOONRAKER_UNIT
@@ -26,7 +26,7 @@ from .registry import ArgSpec, CommandSpec
 def cmd_modules_units() -> int:
     """Every unit of every module, with companion services (uninstall.sh reads this)."""
     units = [u for mod in modules.MODULES.values() for unit in mod.units for u in apply._unit_files(unit)]
-    units.extend((NATIVE_UNIT, MOONRAKER_UNIT))
+    units.extend((NATIVE_UNIT, MOONRAKER_UNIT, hostlayout.DATASTORE_CHECK_UNIT))   # installed whatever the modules
     output.emit({"units": units})
     for u in units:
         print(u)

@@ -12,6 +12,8 @@ import urllib.request
 from typing import Any
 
 log = logging.getLogger(__name__)      # this module's logger
+SAID_CHARS = 512        # the longest sentence of the service that may reach a caller (as a refusal's action)
+CHANGE_REFUSED = (400, 405, 409, 422, 503)      # statuses with which the service refuses a change (503: maintenance)
 
 EXTRA_FIELDS: list[tuple[str, str, str]] = [      # (entity, key, type) of the extra fields the Hub keeps on its records
     ("spool", "nfc_id", "text"),
@@ -46,9 +48,33 @@ def _object(text: str) -> dict:
     """The JSON object in a refusal's text, or {} when it is not one."""
     try:
         data = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def refusal_text(method: str, path: str, status: int | None) -> str:
+    """The text of an HTTP refusal: the request and the status only. The service's own body never joins it, because the
+    callers show this text to a phone, a page or the command line."""
+    return f"spoolman {method} {path} -> {status}"
+
+
+def refusal_body(answer: urllib.error.HTTPError, limit: int | None = None) -> bytes:
+    """What the service sent with a refusal, at most `limit` bytes; empty when it broke off, because the status is known
+    all the same."""
+    try:
+        return answer.read(limit)
+    except (http.client.HTTPException, OSError):
+        return b""
+
+
+def log_refusal(error: "InventoryError", size: int) -> None:
+    """Log a refusal: the request, the status and the size of its body, never the body, which may hold a secret in a form
+    no pattern knows. A missing record, a record in use and a valid database mode refusal are ordinary answers, so they
+    stay at debug level."""
+    from . import datastore_mode
+    ordinary = error.status in (404, 409) or datastore_mode.refusal_from(error) is not None
+    log.log(logging.DEBUG if ordinary else logging.WARNING, "%s (%d bytes)", error, size)
 
 
 class InventoryError(Exception):
@@ -56,6 +82,25 @@ class InventoryError(Exception):
         super().__init__(message)
         self.status = status          # the HTTP status of the refusal, None when the service did not answer
         self.body = body or {}        # the refusal's JSON object (e.g. `used_by` of a 409), empty when it had none
+        self.change = True            # the client sets False for a read: only a refused change has a sentence to show
+
+    @property
+    def said(self) -> str:
+        """The service's own sentence for a refused change (`message`, or the one `detail` entry of a 422) when it is one
+        printable line of a fair length, else "". A 503 with a `code` speaks of the database mode, which has its own path."""
+        body = self.body if isinstance(self.body, dict) else {}
+        if not self.change or self.status not in CHANGE_REFUSED or (self.status == 503 and "code" in body):
+            return ""
+        text, detail = body.get("message"), body.get("detail")
+        if text is None and isinstance(detail, list) and len(detail) == 1 and isinstance(detail[0], dict):
+            text = detail[0].get("msg")
+        fair = isinstance(text, str) and len(text) <= SAID_CHARS and text.isprintable()
+        return text.strip() if fair else ""
+
+    @property
+    def shown(self) -> str:
+        """The text for a person: the request and the status, and the service's sentence when it has one to show."""
+        return f"{self}: {self.said}" if self.said else str(self)
 
 
 class InventoryClient:
@@ -81,8 +126,12 @@ class InventoryClient:
                 raw = resp.read()
         except urllib.error.HTTPError as e:
             log.debug("spoolman %s %s -> %d (%.1fms)", method, path, e.code, (time.monotonic() - t0) * 1000)
-            detail = e.read().decode(errors="replace")[:500]
-            raise InventoryError(f"spoolman {method} {path} -> {e.code}: {detail}", status=e.code, body=_object(detail)) from e
+            sent = refusal_body(e)
+            detail = sent.decode(errors="replace")[:4000]   # room for a whole database mode refusal, or the longest sentence
+            refused = InventoryError(refusal_text(method, path, e.code), status=e.code, body=_object(detail))
+            refused.change = method != "GET"
+            log_refusal(refused, len(sent))
+            raise refused from e
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             log.debug("spoolman %s %s -> error=%s (%.1fms)", method, path, type(e).__name__, (time.monotonic() - t0) * 1000)
             raise InventoryError("spoolman_unreachable", status=None) from e

@@ -12,7 +12,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from .. import __version__, config, demo, getting_started, helper, hostaddr, hubport, lan, languages, modules, pairing, reader_tokens, setup_code, shared_files, trusted
+from .. import __version__, config, datastore_mode, demo, getting_started, helper, hostaddr, hubport, lan, languages, modules, pairing, reader_tokens, setup_code, shared_files, trusted
 from ..bridge import family as printer_family, onboarding, registry
 from ..bridge.klipper.moonraker import Moonraker, MoonrakerError, NotFound, Offline, Unauthorized
 from ..enterprise import policy, rbac, sessions
@@ -29,11 +29,15 @@ from .auth_gate import (
     _is_store_unavailable,
     _principal_from_session_dict,
     _public_policy,
+    _root_recovery_hint,
     _setup_code_principal,
     _store_error_json,
     _toggles_from_public,
+    asset_unavailable,
     check_admin_allowlist,
     current_setup_code_grant,
+    db_unavailable_body,
+    db_unavailable_page_text,
     is_admin_allowlist_path,
     run_under_setup_code_grant,
     GrantRefused,
@@ -45,9 +49,13 @@ from .proxy import (
     Refused,
     _load_admin_allowlist,
     allowed_hosts,
+    auth_settings,
     bad_host_text,
+    home_nets,
     host_ok,
     policy_read_state,
+    sign_in_gate,
+    proxy_nets,
     trusted_proxy_nets,
 )
 from .shell_html import (
@@ -85,6 +93,19 @@ _SUMMARY_READ_PERMISSIONS = {  # Minimum read permissions for live values in the
     "logs": ("system.logs",),
     "enterprise": ("enterprise.sso",),
 }
+
+
+def _reader_warning(exc: datastore_mode.DatastoreRefused) -> str:
+    """Keep the page usable without exposing a path from the refusal detail."""
+    fields = datastore_mode.refusal_fields(exc)
+    return f"{fields['message']} ({fields['reason']}). {fields['action']}"
+
+
+def _auth_on(cfg: dict) -> bool:
+    """A sign-in gate applies Enterprise rules: the module flag in `cfg`, or the database mode per request. This includes
+    ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED, and LEGACY_SPLIT with the settings lost."""
+    from .. import enterprise
+    return enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg))
 
 
 def _store_reply_events(reply):
@@ -208,7 +229,9 @@ class SetupPage:
         return request.client.host if request.client else ""
 
     @classmethod
-    def _effective_client_ip(cls, request: Request, *, peer_trusted: bool = False) -> str:
+    def _effective_client_ip(cls, request: Request, *, peer_trusted: bool = False, proxies: list | None = None) -> str:
+        """The caller's address behind the trusted proxies: the policy's as this Hub process reads them, or `proxies`,
+        the policy's as another process read them with its own database role."""
         ip = cls._ip(request)
         try:
             addr = ipaddress.ip_address(ip)
@@ -218,7 +241,7 @@ class SetupPage:
             addr = addr.ipv4_mapped
         has_list = hasattr(getattr(request, "headers", None), "getlist")
         xff = ",".join(request.headers.getlist("x-forwarded-for")) if has_list else ""
-        known = trusted_proxy_nets()
+        known = trusted_proxy_nets() if proxies is None else proxy_nets(proxies)
         if known is None and not peer_trusted and xff:
             return ""
         trusted_nets = list(known or ())
@@ -237,7 +260,8 @@ class SetupPage:
                     return str(cand)
             return ""
         headers = getattr(request, "headers", None) or {}
-        if addr.is_loopback and "x-forwarded-for" in headers and "x-spoolwarden-web-unit" not in headers:
+        # only the Hub notes a forwarding loopback peer: the web unit always has the kit's own router in front of it
+        if proxies is None and addr.is_loopback and "x-forwarded-for" in headers and "x-spoolwarden-web-unit" not in headers:
             from ..enterprise import forwarded
             forwarded.note(str(addr))
         return str(addr)
@@ -254,12 +278,12 @@ class SetupPage:
         return "loopback" if addr.is_loopback else ip
 
     @classmethod
-    def _admin_ip_allowed(cls, request: Request, allowlist: list | None) -> bool:
+    def _admin_ip_allowed(cls, request: Request, allowlist: list | None, *, proxies: list | None = None) -> bool:
         if allowlist is None:
             return False
         if not allowlist:
             return True
-        ip = cls._effective_client_ip(request)
+        ip = cls._effective_client_ip(request, proxies=proxies)
         try:
             addr = ipaddress.ip_address(ip)
         except ValueError:
@@ -275,23 +299,34 @@ class SetupPage:
         return False
 
     def _lan(self, request: Request) -> bool:
-        cfg = config.load()
-        nets = lan.parse_lan((cfg.get("web") or {}).get("lan") or ())
-        if "enterprise" not in modules.enabled(cfg):
+        """Whether the caller is on the home network. With damaged settings a home caller gets True, so that the sign-in
+        check can answer: a route with no such check calls `auth_settings()` next, which refuses."""
+        nets, damaged = home_nets()
+        if not sign_in_gate()[0]:
             return lan.is_lan(self._ip(request), nets)
         problem, glass = policy_read_state()
         if problem is not None:
+            if datastore_mode.refusal_from(problem) is not None:
+                raise problem
             if _is_store_unavailable(problem):
                 from ..enterprise.store.errors import StoreUnavailable
                 if isinstance(problem, StoreUnavailable) and glass:
                     return lan.is_lan(self._effective_client_ip(request), nets)
                 raise problem
+            if damaged is not None:
+                raise damaged
             log.warning("setup: the Enterprise policy cannot be read; refusing as not on the home network")
             return False
-        return lan.is_lan(self._effective_client_ip(request), nets)
+        home = lan.is_lan(self._effective_client_ip(request), nets)
+        if not home and damaged is not None:
+            raise damaged           # the owner's own ranges are in the damaged file
+        return home
 
     def _host_ok(self, request: Request) -> bool:
-        return host_ok(request, self.hosts)
+        ok = host_ok(request, self.hosts)
+        if not ok:
+            auth_settings()         # the owner's own names for the page are in the settings: damaged ones refuse
+        return ok
 
     def _origin_ok(self, request: Request) -> bool:
         origin, host = request.headers.get("origin"), request.headers.get("host", "")
@@ -409,8 +444,7 @@ class SetupPage:
         propagate_explicit_refusal: bool = False,
         allow_explicit_in_enterprise: bool = True,
     ) -> bool:
-        cfg = await anyio.to_thread.run_sync(config.load)
-        ent_on = "enterprise" in modules.enabled(cfg)
+        ent_on, _damaged = await anyio.to_thread.run_sync(sign_in_gate)
         pub = await anyio.to_thread.run_sync(_public_policy) if ent_on else None
         toggles = _toggles_from_public(pub) if pub is not None else {}
         multiuser = ent_on and bool(toggles.get("multiuser_login"))
@@ -613,8 +647,7 @@ class SetupPage:
             return JSONResponse({"error": HOME_ONLY}, 403)
         if not self._host_ok(request):
             return JSONResponse({"error": bad_host_text()}, 403)
-        cfg = await anyio.to_thread.run_sync(config.load)
-        ent_on = "enterprise" in modules.enabled(cfg)
+        ent_on, damaged = await anyio.to_thread.run_sync(sign_in_gate)
         request.state.enterprise_on = ent_on
         path = request.scope["path"]
         if ent_on and is_admin_allowlist_path(path, request.method):
@@ -625,6 +658,8 @@ class SetupPage:
         toggles = _toggles_from_public(pub) if pub is not None else {}
         multiuser = ent_on and bool(toggles.get("multiuser_login"))
         request.state.multiuser_login = multiuser
+        if damaged is not None and not multiuser:
+            raise damaged
         code_fallback = (
             await anyio.to_thread.run_sync(_fallback_effective_from_public, pub, toggles)
             if multiuser and pub is not None
@@ -673,6 +708,8 @@ class SetupPage:
             )
             if denied is not None:
                 return denied
+            if damaged is not None:
+                raise damaged
         if request.method in _MUTATING_METHODS:
             body = {"code": request.headers.get("x-setup-code", "")} if raw else await self._body(request, limit=body_limit)
         if signed_in:
@@ -680,7 +717,11 @@ class SetupPage:
         if multiuser and not is_auth_route and not is_state_get:
             if not code_fallback:
                 return JSONResponse({"error": "login_required", "login_required": True}, 401)
-            if request.method in _MUTATING_METHODS and write:
+            by_body = request.method in _MUTATING_METHODS and write
+            code = body.get("code") if by_body else request.headers.get("x-setup-code", "")
+            if damaged is not None and isinstance(code, str) and code.strip():
+                raise damaged       # before the code is checked: nobody gets further with damaged settings
+            if by_body:
                 if write == "helper":
                     if not isinstance(body.get("code"), str) or not body["code"].strip():
                         raise Refused(403, NEED_CODE, field="code")
@@ -698,6 +739,8 @@ class SetupPage:
                     _setup_code_principal, bool(getattr(request.state, "setup_code_admin_level", True))
                 )
         else:
+            if damaged is not None:
+                raise damaged
             if ent_on and is_enterprise_get and not await self._is_unlocked(request, propagate_explicit_refusal=True):
                 resp = JSONResponse({"error": NEED_CODE, "field": "code"}, 401)
                 if getattr(request.state, "clear_trust", False):
@@ -717,9 +760,13 @@ class SetupPage:
         return body, token, user
 
     def guard(self, fn, write: bool | str = False, raw: bool = False, body_limit: int | None = None):
+        @datastore_mode.one_settings_reading
         async def route(request: Request):
-            await anyio.to_thread.run_sync(trusted_proxy_nets)
-            client_tok = _CLIENT.set(self._client_key(request))
+            try:
+                await anyio.to_thread.run_sync(trusted_proxy_nets)
+                client_tok = _CLIENT.set(self._client_key(request))
+            except datastore_mode.DatastoreRefused as exc:
+                return _store_error_json(exc)
             session_tok = _ENTERPRISE_SESSION.set("")
             grant_tok = _SETUP_CODE_GRANT.set("")
             unlock_tok = _UNLOCK_CODE.set("")
@@ -754,12 +801,10 @@ class SetupPage:
                 return resp
             except Refused as e:
                 if e.status == 503 and e.extra.get("code") == "ent_db_unavailable":
-                    return JSONResponse(
-                        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner()},
-                        503,
-                        headers={"Cache-Control": "no-store"},
-                    )
-                resp = JSONResponse({"error": e.message, **e.extra}, e.status)
+                    return JSONResponse(db_unavailable_body(), 503, headers={"Cache-Control": "no-store"})
+                resp = JSONResponse({"error": e.response_error(), **e.extra}, e.status)
+                if e.status == 503:                 # a refusal (database mode, outage) is never cached
+                    resp.headers["Cache-Control"] = "no-store"
                 if e.extra.get("trust_gone"):
                     self._clear_trust(resp)
                 return resp
@@ -794,6 +839,8 @@ class SetupPage:
             if fh is not None:
                 fh.close()
             extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field", "code") + _STEP_UP_KEYS if k in r}
+            if r.get("code") == datastore_mode.REFUSAL_CODE:
+                extra.update({k: r[k] for k in ("reason", "mode", "action") if k in r})
             raise Refused(int(r.get("status") or 500), str(r.get("error") or "the setup helper refused"), **extra)
         return r, fh
 
@@ -821,35 +868,49 @@ class SetupPage:
         await anyio.to_thread.run_sync(_store_reply_events, r)
         if not r.get("ok"):
             extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field", "errors", "code") + _STEP_UP_KEYS if k in r}
+            if r.get("code") == datastore_mode.REFUSAL_CODE:
+                extra.update({k: r[k] for k in ("reason", "mode", "action") if k in r})
             raise Refused(int(r.get("status") or 500), str(r.get("error") or "the setup helper refused"), **extra)
         return r
 
     # ---------- the page ----------
+    @datastore_mode.one_settings_reading
     async def page(self, request: Request):
         import html as _html
         try:
             await anyio.to_thread.run_sync(trusted_proxy_nets)
             lan_ok = self._lan(request)
+            if not lan_ok:
+                return HTMLResponse(f"<!doctype html><p>{HOME_ONLY}.</p>", 403, headers=HEADERS)
+            if not self._host_ok(request):
+                return HTMLResponse(f"<!doctype html><p>{_html.escape(bad_host_text())}</p>", 403, headers=HEADERS)
+            cfg = auth_settings()
+            lang = await anyio.to_thread.run_sync(languages.language_for, request)
         except Exception as exc:  # noqa: BLE001
+            refused = datastore_mode.refusal_from(exc)
+            if refused is not None:
+                fields = datastore_mode.refusal_fields(refused)
+                text = f"{fields['message']} {fields['action']}{_root_recovery_hint()}"
+                return HTMLResponse(f"<!doctype html><p>{_html.escape(text)}</p>", 503,
+                                    headers={**HEADERS, "Cache-Control": "no-store"})
             if _is_store_unavailable(exc):
-                return HTMLResponse(f"<!doctype html><p>{_html.escape(_db_unavailable_banner())}</p>", 503, headers=HEADERS)
+                return HTMLResponse(f"<!doctype html><p>{_html.escape(db_unavailable_page_text())}</p>", 503, headers=HEADERS)
             raise
-        if not lan_ok:
-            return HTMLResponse(f"<!doctype html><p>{HOME_ONLY}.</p>", 403, headers=HEADERS)
-        if not self._host_ok(request):
-            return HTMLResponse(f"<!doctype html><p>{_html.escape(bad_host_text())}</p>", 403, headers=HEADERS)
-        cfg = config.load()
-        lang = await anyio.to_thread.run_sync(languages.language_for, request)
         plugin_css, plugin_scripts = plugin_asset_urls()
         return render_page_html(cfg, self.shared, lang, plugin_css=plugin_css, plugin_scripts=plugin_scripts)
 
+    @datastore_mode.one_settings_reading
     async def asset(self, request: Request):
         try:
             await anyio.to_thread.run_sync(trusted_proxy_nets)
             lan_ok = self._lan(request)
+            if lan_ok:
+                auth_settings()     # a file needs no session, so damaged settings refuse here
         except Exception as exc:  # noqa: BLE001
+            if datastore_mode.refusal_from(exc) is not None:
+                return _store_error_json(exc)
             if _is_store_unavailable(exc):
-                return Response(status_code=503)
+                return asset_unavailable(exc)
             raise
         if not lan_ok:
             return Response(status_code=403)
@@ -860,29 +921,42 @@ class SetupPage:
             headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
         )
 
+    @datastore_mode.one_settings_reading
     async def shared_asset(self, request: Request):
         try:
             await anyio.to_thread.run_sync(trusted_proxy_nets)
             lan_ok = self._lan(request)
+            if lan_ok:
+                auth_settings()     # a file needs no session, so damaged settings refuse here
         except Exception as exc:  # noqa: BLE001
+            if datastore_mode.refusal_from(exc) is not None:
+                return _store_error_json(exc)
             if _is_store_unavailable(exc):
-                return Response(status_code=503)
+                return asset_unavailable(exc)
             raise
         if not lan_ok:
             return Response(status_code=403)
         return shared_files.response(self.shared, request.path_params["name"])
 
+    @datastore_mode.one_settings_reading
     async def strings_asset(self, request: Request):
         try:
             await anyio.to_thread.run_sync(trusted_proxy_nets)
             lan_ok = self._lan(request)
+            if lan_ok:
+                auth_settings()     # a file needs no session, so damaged settings refuse here
         except Exception as exc:  # noqa: BLE001
+            if datastore_mode.refusal_from(exc) is not None:
+                return _store_error_json(exc)
             if _is_store_unavailable(exc):
-                return Response(status_code=503)
+                return asset_unavailable(exc)
             raise
         if not lan_ok or not self._host_ok(request):
             return Response(status_code=403)
-        return await serve_strings_asset(request)
+        try:
+            return await serve_strings_asset(request)
+        except datastore_mode.DatastoreRefused as exc:
+            return _store_error_json(exc)
 
     # ---------- reads ----------
     def _printer_rows(self, *, unlocked: bool = True) -> list[dict]:
@@ -927,9 +1001,9 @@ class SetupPage:
 
     def _state_body(self, *, unlocked: bool = True, user: dict | None = None) -> dict:
         from .. import cli
-        cfg = config.load()
+        cfg = auth_settings()
         on = modules.enabled(cfg)
-        ent_on = "enterprise" in on
+        ent_on = _auth_on(cfg)
         pub = _public_policy() if ent_on else None
         toggles = _toggles_from_public(pub) if pub is not None else {}
         multiuser = ent_on and bool(toggles.get("multiuser_login"))
@@ -956,6 +1030,8 @@ class SetupPage:
             if not rbac_filter or rbac.allows(role_id, "devices.readers", rbac.RO):
                 try:
                     readers, readers_error = reader_tokens.TokenStore().list(), None
+                except datastore_mode.DatastoreRefused as exc:
+                    readers, readers_error = [], _reader_warning(exc)
                 except reader_tokens.TokenFileError as e:
                     readers, readers_error = [], str(e)
             else:
@@ -973,6 +1049,13 @@ class SetupPage:
         from ..setup_console import jobs
         settings_visible = not restricted and (permissions is None or permissions.get("system.settings", rbac.NA) >= rbac.RO)
         inventory_visible = not restricted and (permissions is None or permissions.get("spools.inventory", rbac.NA) >= rbac.RO)
+        cloud_reads = {"used": 0, "limit": 0}
+        if inventory_visible:
+            try:
+                cloud_reads = {"used": cli._reads_today(), "limit": cfg["reads_per_day"]}
+            except datastore_mode.DatastoreRefused as exc:
+                cloud_reads = {"used": None, "limit": cfg["reads_per_day"], "available": False,
+                               **datastore_mode.refusal_fields(exc)}
         return {
             "server_name": cfg["server_name"],
             "address": setup_code.page_url(cfg),
@@ -1009,7 +1092,7 @@ class SetupPage:
             "passphrase": {"set": settings_visible and _present(cli.WEB_PASSPHRASE), "web": "web" in on},
             "reader_install_pending": getting_started.reader_install_pending(cfg),
             "history": self.history,
-            "local_intake_token": {"set": _present("local_intake_token"), "on": "local_intake" in on},
+            "local_intake_token": {"set": settings_visible and _present("local_intake_token"), "on": "local_intake" in on},
             "printers": {
                 "on": bool(self.families),
                 "bambu": "bambu" in self.families,
@@ -1026,7 +1109,7 @@ class SetupPage:
             "station": {"url": station_url},
             "apply": jobs.view(0, with_text=False),
             "backup": {"last": backup_last},
-            "cloud_reads": {"used": cli._reads_today(), "limit": cfg["reads_per_day"]} if inventory_visible else {"used": 0, "limit": 0},
+            "cloud_reads": cloud_reads,
             **demo.state(),
             "demo_available": demo.available(on, page_route=self.demo_route, inventory=self.inventory_client),
         }
@@ -1048,14 +1131,14 @@ class SetupPage:
         ]
 
     def _state(self, *, unlocked: bool = True, user: dict | None = None) -> dict:
-        from ..setup_console import summaries
+        from ..setup_console import overview, summaries
         out = self._state_body(unlocked=unlocked, user=user)
         if (out.get("enterprise") or {}).get("restricted"):
             # the held-back reply (sign-in page, restricted session) shows no live line: the Recent one is the newest
             # intake record's spool id and time, the others count printers, devices and checks
             out["summaries"] = dict.fromkeys(summaries.SECTIONS)
             return out
-        out["summaries"] = summaries.build(out, getattr(self, "overview_cache", None) and self.overview_cache.value)
+        out["summaries"] = summaries.build(out, overview.summary_rows(self))
         permissions = (out.get("enterprise") or {}).get("permissions")
         if permissions is not None:
             for section, actions in _SUMMARY_READ_PERMISSIONS.items():
@@ -1086,9 +1169,13 @@ class SetupPage:
                 "code": "server_module",
             }
         chosen, notes = modules.toggle(on, name)
-        if "ai_intake" in chosen - on and not _present("anthropic_key"):   # RTA-X0224: warned, not refused
-            notes = [*notes, "No Anthropic API key is set: Cloud reads no labels until you set one in Settings, "
-                             "Label Reader."]
+        if "ai_intake" in chosen - on:   # RTA-X0224: warned, not refused
+            try:
+                if not _present("anthropic_key", strict=True):
+                    notes = [*notes, "No Anthropic API key is set: Cloud reads no labels until you set one in Settings, "
+                                     "Label Reader."]
+            except datastore_mode.DatastoreRefused as exc:
+                notes = [*notes, _reader_warning(exc)]
         conflict = hubport.remote_conflict(cfg) if name == "remote" and name in chosen else None
         if conflict:
             return {"name": name, "on": False, "notes": [], "after": sorted(on), "needs": [], "refused": conflict, "code": "remote_443"}
@@ -1118,7 +1205,7 @@ class SetupPage:
         return {"ok": True}
 
     async def key_set(self, request: Request, body: dict):
-        had = _present("anthropic_key")
+        had = _present("anthropic_key", strict=True)
         await self._helper({"op": "key_set", "code": body.get("code", ""), "key": body.get("key")})
         self.audit(request, "anthropic key replaced" if had else "anthropic key set")
         return {"ok": True, "set": True}
@@ -1297,7 +1384,7 @@ class SetupPage:
         return {"ok": True, "set": True}
 
     async def local_intake_token(self, request: Request, body: dict):
-        had = _present("local_intake_token")
+        had = _present("local_intake_token", strict=True)
         await self._helper({"op": "local_intake_token_set", "code": body.get("code", ""), "token": body.get("token")})
         self.audit(request, "local reader token replaced" if had else "local reader token set")
         return {"ok": True, "set": True}

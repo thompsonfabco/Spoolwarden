@@ -63,7 +63,7 @@ def set_field(sm, name: str, key: str, body: dict) -> list[dict]:
         sm.post(f"field/{name}/{key}", send)
     except InventoryError as e:
         if e.status in REFUSED:
-            raise Refused("bad_field", str(_body(e).get("message") or "the field cannot be changed that way")) from None
+            raise Refused("bad_field", e.said or "the field cannot be changed that way") from None
         raise
     return sm.get(f"field/{name}")
 
@@ -95,7 +95,7 @@ def set_currency(sm, code) -> str:
         sm.post("setting/currency", {"value": json.dumps(code)})
     except InventoryError as e:
         if e.status in REFUSED:
-            raise Refused("bad_currency", str(_body(e).get("message") or "that currency is not accepted")) from None
+            raise Refused("bad_currency", e.said or "that currency is not accepted") from None
         raise
     return code
 
@@ -124,6 +124,6 @@ def delete(sm, kind: str, record_id: int) -> None:
             raise NotFound(f"no {kind} {record_id}") from None
         if e.status == 409:
             used = _body(e).get("used_by")
-            raise InUse(str(_body(e).get("message") or f"this {kind} is still used"),
+            raise InUse(e.said or f"this {kind} is still used",
                         used if isinstance(used, int) and not isinstance(used, bool) else 0) from None
         raise

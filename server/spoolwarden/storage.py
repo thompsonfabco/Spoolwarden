@@ -21,7 +21,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import config, demo, locks, safe_fs
+from . import config, datastore_mode, demo, iso_time, locks, safe_fs
 
 log = logging.getLogger("spoolwarden.storage")
 
@@ -308,9 +308,19 @@ def to_xml(st: Storage) -> str:
     if st.rename_plan is not None:
         plan = ET.SubElement(root, "rename")
         for old, new, containers in st.rename_plan["renames"]:
-            ET.SubElement(plan, "item", {"old": old, "new": new, **({"containers": "yes"} if containers else {})})
+            item = ET.SubElement(plan, "item", {"old": old, "new": new, **({"containers": "yes"} if containers else {})})
+            if containers and "containers" in st.rename_plan:
+                ident, name = st.rename_plan["containers"][old]
+                item.set("location-id", ident)
+                item.set("display-name", name)
+                if old in st.rename_plan.get("counts", {}):
+                    item.set("target-count", str(st.rename_plan["counts"][old]))
+        if "authority" in st.rename_plan:
+            plan.set("inventory-authority", st.rename_plan["authority"])
         for sid, old, new in st.rename_plan["spools"]:
-            ET.SubElement(plan, "spool", {"id": str(sid), "old": old, "new": new})
+            spool = ET.SubElement(plan, "spool", {"id": str(sid), "old": old, "new": new})
+            if "registered" in st.rename_plan:
+                spool.set("registered", st.rename_plan["registered"][sid])
     ET.indent(root, space="  ")
     return ET.tostring(root, encoding="unicode") + "\n"
 
@@ -335,7 +345,26 @@ def from_xml(text: str) -> Storage:
                                     for i in el.findall("item")],
                         "spools": [[int(i.get("id")), i.get("old", ""), i.get("new", "")]
                                    for i in el.findall("spool")]}
-            except (TypeError, ValueError):
+                if "inventory-authority" in el.attrib:
+                    plan["authority"] = el.get("inventory-authority")
+                if any("registered" in spool.attrib for spool in el.findall("spool")):
+                    plan["registered"] = {int(spool.get("id")): spool.get("registered") for spool in el.findall("spool")}
+                check_rename_identity(plan)
+                intent = {}
+                for item in el.findall("item"):
+                    if item.attrib.keys() & {"location-id", "display-name", "target-count"}:
+                        ident, name, old = item.get("location-id"), item.get("display-name"), item.get("old")
+                        if item.get("containers") != "yes" or not ident or not name or old in intent:
+                            raise ValueError
+                        intent[old] = [ident, name]
+                        if "target-count" in item.attrib:
+                            raw = item.get("target-count")
+                            if not re.fullmatch(r"[1-9][0-9]{0,2}", raw):
+                                raise ValueError
+                            plan.setdefault("counts", {})[old] = int(raw)
+                if intent:
+                    plan["containers"] = intent
+            except (TypeError, ValueError, InventoryChanged):
                 raise unreadable("the rename plan is not valid") from None
             continue
         if el.tag != "location":
@@ -359,6 +388,11 @@ def from_xml(text: str) -> Storage:
     if problems:
         raise Unreadable(problems, problems[0].error.rstrip("."))
     st = Storage(locs, nxt, root.get("converted") == "yes", plan)
+    if plan and "containers" in plan:
+        try:
+            apply_plan(st, plan)
+        except StorageChanged:
+            raise unreadable("the container rename intent does not match the list") from None
     st.next_id = max(st.next_id, max((int(_ID.match(x.id).group(1)) for x in locs if x.id), default=0) + 1)
     return st
 
@@ -398,6 +432,7 @@ def load() -> Storage | None:
     changed (the command line, as root, may have written it)."""
     global _cache
     f = _file()
+    datastore_mode.guard_store("I08", f, backend="file")
     try:
         fd = safe_fs.open_read(f, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))   # as root through the folder (E16)
     except FileNotFoundError:
@@ -437,19 +472,230 @@ def _state_for_write() -> tuple[Storage | None, bool]:
         return None, True
 
 
-def save(st: Storage, before: Storage | None = None) -> None:
+class StorageChanged(Exception):
+    """A different list or rename plan was saved while this request was running."""
+
+
+class InventoryChanged(StorageChanged):
+    """The original inventory or one of its spools could not be verified."""
+
+
+class InventoryMismatch(InventoryChanged):
+    """Recorded and observed identity are both available and differ."""
+
+
+def check_rename_authority(origin: object) -> None:
+    if not isinstance(origin, str) or not re.fullmatch(r"[a-f0-9]{64}", origin):
+        raise InventoryChanged()
+
+
+def check_rename_registration(value: object) -> None:
+    if not isinstance(value, str):
+        raise InventoryChanged()
+    try:
+        stamp = iso_time.parse_utc(value)
+    except OverflowError as exc:
+        raise InventoryChanged() from exc
+    if stamp is None or not _line(value):
+        raise InventoryChanged()
+
+
+def check_rename_identity(plan: dict) -> None:
+    """Older plans have no identity fields. A partial binding is never a legacy plan."""
+    if "authority" in plan:
+        check_rename_authority(plan["authority"])
+    elif "registered" not in plan:
+        return
+    registrations = plan.get("registered", {})
+    if not registrations or len(registrations) != len(plan["spools"]):
+        raise InventoryChanged()
+    for sid, _, _ in plan["spools"]:
+        check_rename_registration(registrations.get(sid))
+
+
+def _check_snapshot(disk: Storage | None, expected: Storage) -> None:
+    if disk is None:
+        if expected.rename_pending:
+            raise StorageChanged()
+        disk = migrate(config.load())
+    # Compare the persisted representation, including implicit container prefixes and the exact spool plan.
+    if to_xml(disk) != to_xml(expected):
+        raise StorageChanged()
+
+
+def record_container_intent(before: Storage, after: Storage, plan: dict) -> None:
+    """Prefix edits and display renames can have identical spool moves."""
+    original = {x.id: x for x in before.locations if x.id}
+    intent = {}
+    for target in after.locations:
+        row = original.get(target.id)
+        if row and row.type == target.type == CONTAINERS and row.container_prefix() != target.container_prefix():
+            intent[row.container_prefix()] = [row.id, target.name]
+            if target.count > row.count:
+                # Recovery must be able to finish even when the original count is too small.
+                plan.setdefault("counts", {})[row.container_prefix()] = target.count
+    if intent:
+        plan["containers"] = intent
+        apply_plan(before, plan)  # reject ambiguous sources before recording the first move
+
+
+def apply_plan(st: Storage, plan: dict) -> Storage:
+    """Project each source once. Only legacy plans infer a display name from a prefix."""
+    out = copy_of(st)
+    intent = plan.get("containers")
+    remaining = dict(intent or {})
+    if intent is not None and Counter(remaining.keys()) != Counter(old for old, _, c in plan["renames"] if c):
+        raise StorageChanged()
+    for x in out.locations:
+        for old, new, containers in plan["renames"]:
+            if not containers and x.type == BULK and x.name == old:
+                x.name = new
+            elif containers and x.type == CONTAINERS and x.container_prefix() == old:
+                if intent is not None:
+                    ident, name = remaining.pop(old, (None, None))
+                    if not ident or ident != x.id:
+                        raise StorageChanged()
+                    x.name = name
+                    # A compatible edit may already have increased capacity further.
+                    x.count = max(x.count, plan.get("counts", {}).get(old, x.count))
+                elif x.name + " " == old:
+                    x.name = new.rstrip()
+                x.prefix = new
+            else:
+                continue
+            break
+    if remaining or (intent is not None and validate(out.locations, st.locations)):
+        raise StorageChanged()
+    return out
+
+
+class ContainerFull(StorageChanged):
+    """An occupied number lies beyond the proposed count during a rename."""
+
+    def __init__(self, row: Location, text: str, number: int):
+        super().__init__()
+        self.ident, self.count = row.id, row.count
+        self.text, self.number = text, number
+
+
+def check_move_counts(before: Storage, after: Storage, plan: dict, positions: dict) -> None:
+    """Bind each numbered move to its original row, including spools already at the new prefix."""
+    final = {row.id: row for row in after.locations if row.id}
+    # A spool matching its recorded move belongs to just that move, even in a swap. Other live
+    # spools still constrain the set under either prefix. Missing inventory never erases intent.
+    moves = {sid: (old, new) for sid, old, new in plan["spools"]}
+    if len(moves) != len(plan["spools"]):
+        raise StorageChanged()
+    matched = set()
+    bulk = {(old, new) for old, new, containers in plan["renames"] if not containers}
+    other = {text for sid, text in positions.items() if text and text not in moves.get(sid, ())}
+    for row in before.locations:
+        target = final.get(row.id)
+        if row.type != CONTAINERS or not target or target.type != CONTAINERS:
+            continue
+        old, new = row.container_prefix(), target.container_prefix()
+        if old == new:
+            continue
+        highest = (0, "")
+        for sid, (source, dest) in moves.items():
+            if len(source) >= len(old) + 2 and is_container_name(row, source) and dest == new + source[len(old):]:
+                matched.add(sid)
+                highest = max(highest, (int(dest[len(new):]), dest))
+        for candidate in (row, target):
+            for text in other:
+                if is_container_name(candidate, text):
+                    highest = max(highest, (int(text[len(candidate.container_prefix()):]), text))
+        if highest[0] > target.count:
+            raise ContainerFull(target, highest[1], highest[0])
+    if any(sid not in matched and move not in bulk for sid, move in moves.items()):
+        raise StorageChanged()
+
+
+def _check_pending_edit(disk: Storage, edited: Storage, positions: dict) -> None:
+    """A list edit alongside a pending move must still allow the owner to finish it."""
+    plan = disk.rename_plan
+    projected = apply_plan(edited, plan)
+    if validate(projected.locations, edited.locations):
+        raise StorageChanged()
+    # Bind the moves to the original rows. A matching set of names alone could swap the IDs.
+    planned = Counter(Rename(*item) for item in plan["renames"])
+    if Counter(renames(edited, projected)) != planned:
+        raise StorageChanged()
+    sources = {(move.old, move.containers) for move in planned}
+
+    def bindings(st: Storage) -> dict:
+        rows = {}
+        for row in st.locations:
+            containers = row.type == CONTAINERS
+            source = row.container_prefix() if containers else row.name
+            if (source, containers) in sources:
+                rows[row.id] = (source, containers)
+        return rows
+
+    for prefix, minimum in plan.get("counts", {}).items():
+        ident, _ = plan["containers"][prefix]
+        prior = next(x.count for x in disk.locations if x.id == ident)
+        if any(x.id == ident and x.count != prior and x.count < minimum for x in edited.locations):
+            raise StorageChanged()
+    if bindings(disk) != bindings(edited):
+        raise StorageChanged()
+    check_move_counts(edited, projected, plan, positions)
+
+
+def _check_publication(expected: Storage, proposed: Storage, positions: dict) -> None:
+    """Both the submitted list and the recoverable projection must admit the same moves."""
+    plan = expected.rename_plan
+    planned = Counter(Rename(*item) for item in plan["renames"])
+    if not planned or Counter(renames(expected, proposed)) != planned:
+        raise StorageChanged()
+    final = {x.id: x for x in proposed.locations if x.id}
+    for old, new, containers in plan["renames"]:
+        if containers and "containers" in plan:
+            ident, name = plan["containers"][old]
+            row = final.get(ident)
+            if not row or row.type != CONTAINERS or (row.name, row.container_prefix()) != (name, new):
+                raise StorageChanged()
+            if row.count < plan.get("counts", {}).get(old, 0):
+                raise StorageChanged()
+    check_move_counts(expected, proposed, plan, positions)
+
+
+def check_resume(expected: Storage, proposed: Storage, positions: dict) -> None:
+    """Recheck both lists with fresh positions before moving the first spool."""
+    with _LOCK:
+        disk = load()
+        _check_snapshot(disk, expected)
+        _check_pending_edit(disk, expected, positions)
+        _check_publication(expected, proposed, positions)
+
+
+def save(st: Storage, before: Storage | None = None, *, expected: Storage | None = None,
+         finish_rename: bool = False, positions: dict | None = None) -> None:
     """Validate, give every row without an id one, and write storage.xml atomically under the cross-process lock.
     A clash of names that the saved file (or `before`) already has is not refused again, a new one is. A file that
-    cannot be read is kept as storage.xml.unreadable. A write that fails raises StorageError (Error and Fix), never
-    the OSError."""
+    cannot be read is kept as storage.xml.unreadable on ordinary saves. An expected snapshot requires readable,
+    matching state. Only the caller finishing a rename can retire its matching plan. A write that fails
+    raises StorageError (Error and Fix), never the OSError."""
     global _save_failed
+    datastore_mode.guard_store("I08", _file(), backend="file")
     try:
         with _LOCK:
-            disk, unreadable = _state_for_write()
+            if expected is None:
+                disk, unreadable = _state_for_write()
+            else:
+                disk, unreadable = load(), False
+                _check_snapshot(disk, expected)
             if before is None:
                 before = disk
             check(st.locations, before.locations if before else None)
-            if disk is not None:
+            if finish_rename:
+                if expected is None or not expected.rename_pending:
+                    raise StorageChanged()
+                _check_publication(expected, st, positions or {})
+                st.rename_plan = None
+            elif disk is not None:
+                if disk.rename_pending:
+                    _check_pending_edit(disk, st, positions or {})
                 st.rename_plan = disk.rename_plan       # a list saved from rows never drops an unfinished plan
             _write(st, unreadable)
     except OSError as e:
@@ -471,6 +717,7 @@ def _write_root(st: Storage, f: Path, keep_unreadable: bool) -> None:
     """`_write` as root: the state folder is walked from its trusted root and the temporary file is made, owned,
     set aside and renamed through its descriptor (safe_fs), so no link or hard link the service user put in its
     folders is followed. A link at storage.xml is refused, as `_write` refuses it."""
+    datastore_mode.guard_store("I08", f, backend="file")
     dfd = safe_fs.open_dir_of(f.parent, create=True)
     tmp, kept = "", f.name + ".unreadable"
     made = moved = False
@@ -528,6 +775,7 @@ def _write(st: Storage, keep_unreadable: bool = False) -> None:
         if x.id is None:
             x.id = st.new_id()
     f = _file()
+    datastore_mode.guard_store("I08", f, backend="file")
     if _root_safe():        # root: through descriptors from the trusted root, as the other state writers (X-02)
         _write_root(st, f, keep_unreadable)
         _cache = None
@@ -611,6 +859,11 @@ def checks_row(hub_running: bool = False) -> dict | None:
     try:
         if load() is not None:
             return None
+    except datastore_mode.DatastoreRefused as e:
+        fields = datastore_mode.refusal_fields(e)
+        reason = fields["message"].rstrip(".")
+        return {"group": "Hub", "state": "Needs a look", "text": SAVE_FAILED.format(reason=reason),
+                "fix": fields["action"]}
     except Unreadable as e:
         return {"group": "Hub", "state": "Needs a look", "text": READ_FAILED.format(reason=e.reason),
                 "fix": FIX_NOT_READ.format(file=f)}
@@ -628,16 +881,28 @@ def rename_plan() -> dict | None:
     return st.rename_plan if st is not None else None
 
 
-def set_rename_plan(plan: dict | None) -> None:
+def set_rename_plan(plan: dict | None, *, expected: Storage | None = None, finishing: dict | None = None,
+                    proposed: Storage | None = None, positions: dict | None = None) -> None:
     """Record (or clear, None) the plan of a rename job in storage.xml, the same atomic write as the list (a failed
     write raises StorageError)."""
     try:
+        datastore_mode.guard_store("I08", _file(), backend="file")
         with _LOCK:
-            st, unreadable = _state_for_write()
+            st = load()
+            if expected is not None:
+                _check_snapshot(st, expected)
+            if finishing is not None and (st is None or st.rename_plan != finishing):
+                raise StorageChanged()
+            if plan is not None and st is not None and st.rename_pending:
+                raise StorageChanged()
             if st is None:
                 st = migrate(config.load())
             st.rename_plan = plan
-            _write(st, unreadable)
+            if proposed is not None:
+                check(proposed.locations, st.locations)
+                _check_pending_edit(st, st, positions)
+                _check_publication(st, proposed, positions)
+            _write(st)
     except OSError as e:
         raise _not_saved(e) from None
 
@@ -650,6 +915,7 @@ def migrate_at_start() -> None:
     global _save_failed
     _save_failed = None
     try:
+        datastore_mode.guard_store("I08", _file(), backend="file")
         with _LOCK:
             try:
                 st = load()
@@ -664,6 +930,10 @@ def migrate_at_start() -> None:
             save(st, before=st)                  # the migration never fails on a clash it carries over
             if st.converted:
                 log.warning(NOTICE)
+    except datastore_mode.DatastoreRefused as e:
+        fields = datastore_mode.refusal_fields(e)
+        _save_failed = fields["message"].rstrip(".")
+        _log_once(logging.WARNING, f"{SAVE_FAILED.format(reason=_save_failed)} {fields['action']}")
     except (OSError, StorageError, ValueError) as e:
         _save_failed = _save_failed or _reason(e)         # a refused save has set it already (the bare cause)
         _log_once(logging.ERROR, f"{SAVE_FAILED.format(reason=_save_failed)} The Hub places spools with the list "

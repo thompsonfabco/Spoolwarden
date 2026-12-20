@@ -19,7 +19,7 @@ from spoolwarden.inventory_backends import configured_client
 
 import anyio
 
-from .. import config, demo, storage, storage_api
+from .. import config, datastore_mode, demo, storage, storage_api
 from ..spoolman import Spoolman, SpoolmanError
 
 
@@ -33,14 +33,18 @@ def routes(page) -> list[tuple]:
         try:
             return fn(*a)
         except storage_api.StorageRefused as e:
-            raise Refused(e.status, str(e), errors=e.errors) from None
+            extra = {"inventory_reason": e.inventory_reason} if e.inventory_reason is not None else {}
+            raise Refused(e.status, str(e), errors=e.errors, **extra) from None
         except storage.StorageError as e:
             raise Refused(500, str(e).replace("\n", " ")) from None
         except SpoolmanError as e:
+            refused = datastore_mode.refusal_from(e)
+            if refused is not None:
+                raise refused from None
             raise Refused(502, storage_api.say("storage_error_spoolman_unreachable") if e.status is None else str(e)) from None
 
     def read() -> dict:
-        return storage_api.current_view(sm())
+        return storage_api.display_view(sm())
 
     async def get(request, body):
         return await anyio.to_thread.run_sync(run, read)

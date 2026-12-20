@@ -8,7 +8,7 @@ import json
 import secrets
 import threading
 
-from . import config, demo, locks, pairing, safe_fs
+from . import config, datastore_mode, demo, locks, pairing, safe_fs
 from .inventory_backends import validate_selection
 
 
@@ -53,18 +53,30 @@ def _epoch(path):
 
 
 def _new_epoch(path):
+    datastore_mode.guard_store("I05", path)  # before the generation file is written
     value = secrets.token_hex(32)
     with _EPOCH_IO:
         pairing._write_atomic(path, value.encode("ascii"), 0o600, state_owned=True)
     return value
 
 
-def dataset_id(backend: str, url: str, demo_mode: bool) -> str:
-    path = _epoch_path(backend, url, demo_mode)
+def peek_dataset_id(backend: str, url: str, demo_mode: bool) -> str | None:
+    """Read existing identity only. Never initialize an absent generation."""
+    return _read_generation(_epoch_path(backend, url, demo_mode), demo_mode)
+
+
+def _read_generation(path, demo_mode):
+    datastore_mode.guard_store("I05", path)  # before reading the generation
     value = _epoch(path)
     if value is None and demo_mode:
         seed = demo.inventory_generation()
         return hashlib.sha256((path.name + ":" + seed).encode()).hexdigest()
+    return value
+
+
+def dataset_id(backend: str, url: str, demo_mode: bool) -> str:
+    path = _epoch_path(backend, url, demo_mode)
+    value = _read_generation(path, demo_mode)
     if value is None:
         pairing.make_state_dir(path.parent)
         with _LOCK:
@@ -78,6 +90,7 @@ def rotate(cfg, expected=None):
     validate_selection(cfg)
     demo_mode = demo.is_on()
     path = _epoch_path(cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"], demo_mode)
+    datastore_mode.guard_store("I05", path)  # before the folder and the new generation
     pairing.make_state_dir(path.parent)
     lock = locks.ProcessLock(lambda: demo.folder() / "inventory-generation.lock") if demo_mode else _LOCK
     with (nullcontext() if demo_mode else inventory._LOCK), lock:

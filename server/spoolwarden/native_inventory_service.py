@@ -29,7 +29,7 @@ from starlette.routing import Route, WebSocketRoute
 
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
                                  verify_snapshot)
-from . import http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover, tags
+from . import datastore_mode, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover, tags
 from .inventory_client import InventoryError
 from .spoolman import EXTRA_FIELDS, SpoolmanError
 
@@ -162,6 +162,9 @@ def clients_from_file(path):
         now = time.monotonic()
         if now - seen[0] >= SWITCH_TTL:
             seen[:] = [now, inventory_api_clients.EMPTY if path is None else inventory_api_clients.read(path)]
+        elif path is not None:
+            # Cache the parsed list but never the decision to serve it.
+            datastore_mode.guard_store("I06", path, backend="file")
         return seen[1]
 
     return read
@@ -301,6 +304,17 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
     printer_sockets: set = set()    # the open spool sockets of policy printers (they may use the reserved slots)
     log = logging.getLogger("uvicorn.error")
 
+    def guard():
+        """The database mode allows the store (I01): before every open, read or write."""
+        datastore_mode.guard_store("I01", database)
+
+    def refused(exc, headers=None):
+        """A mode refusal as 503 with its reason (refusal_fields only, so the Hub's clip keeps it whole); the detail,
+        which names paths, goes to the log."""
+        log.warning("Inventory refused by the database mode: %s; %s", exc, exc.action)
+        return JSONResponse(datastore_mode.refusal_fields(exc), status_code=503,
+                            headers={**(headers or {}), "Cache-Control": "no-store"})
+
     def standing(connection, *, nfc=False):
         """(status, is a registered printer, client role) of a peer on the listener; 200 when it may be served."""
         if (nfc or legacy_policy is not None) and "origin" in connection.headers:
@@ -336,6 +350,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         return count < 240
 
     def read_nfc_identity(uid):
+        guard()
         with closing(sqlite3.connect(path_uri + "?mode=ro", uri=True, timeout=2)) as db:
             return NativeInventory(db).nfc_identity(uid)
 
@@ -358,12 +373,15 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return JSONResponse(result, headers=headers)
         except ValueError:
             return JSONResponse({"message": "invalid tag UID"}, status_code=422, headers=headers)
+        except datastore_mode.DatastoreRefused as exc:
+            return refused(exc, headers)
         except SpoolmanError as exc:
             return JSONResponse({"message": str(exc)}, status_code=exc.status or 503, headers=headers)
         except sqlite3.Error:
             return JSONResponse({"message": "inventory database unavailable"}, status_code=503, headers=headers)
 
     def probe():
+        guard()
         with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
             db.execute("SELECT s.id FROM spool s JOIN filament f ON f.id=s.filament_id LIMIT 1").fetchone()
 
@@ -373,12 +391,15 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         try:
             takeover.read_admission(legacy_policy)
             await run_in_threadpool(probe)
+        except datastore_mode.DatastoreRefused as exc:
+            return refused(exc)
         except (OSError, ValueError, sqlite3.Error):
             return JSONResponse({"message": "not ready"}, status_code=503)
         return JSONResponse({"name": takeover.NAME})
 
     def meta_call(use, *, write=False, fallback=None):
         """Run `use(db)` on the meta file; `fallback()` answers a read when the file is absent (an older store)."""
+        datastore_mode.guard_store("I02", meta_path)
         if not meta_path.exists():
             if write or fallback is None:
                 raise SpoolmanError("inventory meta file is missing", 503)
@@ -446,6 +467,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         method = request.method
         if method == "HEAD":
             method = "GET"
+        guard()
         with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
             inventory = NativeInventory(db)
             if len(operation) == 2 and operation[0] == "export" and operation[1] in ("spools", "filaments"):
@@ -509,6 +531,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
     def dispatch_admitted(request, body):
         if request.method in ("GET", "HEAD"):
             return dispatch(request, body)
+        guard()     # before the admission lease, whose lock file is made in the store's folder
         from . import work_admission
         try:
             with work_admission.lease(work_admission.inventory_lock(database)):
@@ -551,6 +574,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         first = operation[0]
         if first in ("field", "setting"):
             return client_meta(operation, method, body), []
+        guard()
         with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
             inventory = NativeInventory(db, compat=True)
             if first == "health":
@@ -626,6 +650,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
     def client_dispatch_admitted(method, operation, query, body):
         if method == "GET":
             return client_dispatch(method, operation, query, body)
+        guard()     # before the admission lease, whose lock file is made in the store's folder
         from . import work_admission
         try:
             with work_admission.lease(work_admission.inventory_lock(database)):
@@ -680,12 +705,17 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 log.info("Inventory write accepted: peer=%s %s %s", request.client.host, method, "/".join(operation))
             await publish(events)
             return answer if isinstance(answer, Response) else JSONResponse(answer)
+        except datastore_mode.DatastoreRefused as exc:
+            return refused(exc)
         except (InventoryError, http_body.BodyTooLarge, http_body.BadBody, ValueError, TypeError, OverflowError,
                 sqlite3.Error) as exc:
             return client_failure(exc)
 
     async def endpoint(request):
-        status, printer, role = standing(request)
+        try:
+            status, printer, role = standing(request)
+        except datastore_mode.DatastoreRefused as exc:
+            return JSONResponse(datastore_mode.refusal_fields(exc), status_code=503)
         if status != 200:
             return JSONResponse({"message": "printer not allowed or inventory not ready"}, status_code=status)
         if legacy:
@@ -696,7 +726,10 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             host = request.client.host if request.client is not None else None
             # A registered printer writes as a client only through an entry for its exact address (R6-S1): a network
             # entry that covers it gives reads.
-            writes = (clients_now().exact_role(host) if printer else role) == inventory_api_clients.READ_WRITE
+            try:
+                writes = (clients_now().exact_role(host) if printer else role) == inventory_api_clients.READ_WRITE
+            except datastore_mode.DatastoreRefused as exc:
+                return JSONResponse(datastore_mode.refusal_fields(exc), status_code=503)
             if role is not None and (method == "GET" or writes):
                 return await client_endpoint(request, method, operation)
             if role is not None and method != "GET" and client_route(method, operation) == "none":
@@ -729,6 +762,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if moonraker_only and not legacy:
                 return JSONResponse({"id": result["id"]})
             return result if isinstance(result, Response) else JSONResponse(result)
+        except datastore_mode.DatastoreRefused as exc:
+            return refused(exc)
         except SpoolmanError as exc:
             return JSONResponse({"message": str(exc)}, status_code=exc.status or 503)
         except http_body.BodyTooLarge:
@@ -742,7 +777,11 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         async def serve(socket):
             # Moonraker gates extrusion reporting on the spool connection; clients follow every kind through it.
             # Events come from writes made through this listener.
-            status, printer, _ = standing(socket)
+            try:
+                status, printer, _ = standing(socket)
+            except datastore_mode.DatastoreRefused:
+                await socket.close(code=1013)
+                return
             host = socket.client.host if socket.client is not None else None
             held = [s for group in listeners.values() for s in group]
             # One address holds few sockets, and the last slots are for printers' spool sockets (a printer reports
@@ -794,7 +833,10 @@ def _legacy_app(routes, lifespan=None):
 
 def init_empty(database: Path, meta: Path) -> None:
     """Create whichever of the empty store and the meta file is missing; check the one that exists.
-    ValueError, OSError or sqlite3.Error when a file is there but is not a valid one."""
+    ValueError, OSError or sqlite3.Error when a file is there but is not a valid one. DatastoreRefused, before either
+    file is read or written, when the database mode refuses the store (I01, I02; W48)."""
+    datastore_mode.guard_store("I01", database)
+    datastore_mode.guard_store("I02", meta)
     for path, create, check in ((database, create_empty, _check_store), (meta, inventory_meta.create, _check_meta)):
         if path.exists():
             check(path)
@@ -803,6 +845,7 @@ def init_empty(database: Path, meta: Path) -> None:
 
 
 def _check_store(path):
+    datastore_mode.guard_store("I01", path)
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
         try:
             verify_snapshot(db)
@@ -837,6 +880,10 @@ def main():
     if args.init_empty:
         try:
             init_empty(args.db, args.meta or args.db.with_name(inventory_meta.PATH.name))
+        except datastore_mode.DatastoreRefused as exc:
+            print(f"cannot initialize the inventory: {datastore_mode.REASONS.get(exc.reason, exc.reason)} "
+                  f"(reason {exc.reason}); {exc.action}", file=sys.stderr)
+            sys.exit(1)
         except (ValueError, OSError, sqlite3.Error) as exc:
             print(f"cannot initialize the inventory: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}",
                   file=sys.stderr)

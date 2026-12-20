@@ -93,3 +93,73 @@ def inventory_provider(client) -> InventoryProvider:
     if all(callable(getattr(type(client), name, None)) for name in methods):
         return client
     return SpoolmanInventory(client)
+
+
+def peek_bound_spools(client, plan: dict) -> list[dict]:
+    """Observe a bound list rename for display or preview without establishing a new identity."""
+    from . import demo, storage
+    from .inventory_identity import ObservedSpool, peek_dataset_id
+
+    provider = inventory_provider(client)
+    transport = provider.client if isinstance(provider, SpoolmanInventory) else provider
+
+    def selection():
+        # A paired reader can initialize identity on the other Hub. It has no peek contract.
+        if "paired_inventory_authority" in getattr(transport, "__dict__", {}):
+            raise storage.InventoryChanged()
+        backend = getattr(transport, "inventory_backend_key", None)
+        if backend is None:
+            return None, None, demo.is_on()
+        if not isinstance(backend, str) or not backend or not isinstance(transport.base_url, str) or not transport.base_url:
+            raise storage.InventoryChanged()
+        return backend, transport.base_url, demo.is_on()
+
+    try:
+        storage.check_rename_identity(plan)
+        registrations = plan.get("registered")
+        if not isinstance(registrations, dict) or not registrations or any(type(k) is not int for k in registrations):
+            raise storage.InventoryChanged()
+        ids = [key for key, _, _ in plan["spools"]]
+        if any(type(key) is not int for key in ids) or set(ids) != registrations.keys():
+            raise storage.InventoryChanged()
+        expected = plan.get("authority")
+        start = selection()
+        if (start[0] is None) != (expected is None):
+            raise storage.InventoryChanged()
+
+        def verify():
+            if expected is not None:
+                actual = peek_dataset_id(*start)
+                storage.check_rename_authority(actual)
+                if actual != expected:
+                    raise storage.InventoryMismatch()
+
+        verify()
+        # The normal adapter initializes an absent generation, even during a list request.
+        rows = transport.get("spool") if isinstance(provider, SpoolmanInventory) else provider.list_spools()
+        if selection() != start:
+            raise storage.InventoryChanged()
+        verify()
+        seen = set()
+        result = []
+        for row in rows:
+            sid = row.get("id") if isinstance(row, dict) else None
+            if type(sid) is not int or sid in seen:
+                raise storage.InventoryChanged()
+            seen.add(sid)
+            if isinstance(row, ObservedSpool):
+                storage.check_rename_authority(row.authority)
+                if expected is None or row.authority != expected:
+                    raise storage.InventoryChanged()
+            elif expected is not None and not isinstance(provider, SpoolmanInventory):
+                raise storage.InventoryChanged()
+            if sid in registrations:
+                storage.check_rename_registration(row.get("registered"))
+                if row["registered"] != registrations[sid]:
+                    raise storage.InventoryMismatch()
+            result.append(ObservedSpool(row, expected) if expected is not None else row)
+        if not seen.issuperset(registrations):
+            raise storage.InventoryChanged()
+        return result
+    except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
+        raise storage.InventoryChanged() from exc

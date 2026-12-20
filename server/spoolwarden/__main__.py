@@ -9,7 +9,7 @@ import anyio.to_thread
 import uvicorn
 from uvicorn.main import STARTUP_FAILURE
 
-from . import config, demo, event_sink, logging_cfg, modules, watch
+from . import config, datastore_mode, demo, event_sink, logging_cfg, modules, watch
 from .api import create_app
 from .bridge import camera, discovery, family, mapping, registry, usage
 from .bridge.connection import Manager
@@ -24,6 +24,17 @@ log = logging.getLogger(__name__)
 
 CONNECTED = {"connected", "needs_developer_mode"}  # Manager states with a live MQTT session
 REGISTRY_ERROR_EVERY = 60.0  # seconds between log lines about an unreadable printer registry
+
+
+def recover_mapping(mapper) -> None:
+    """Check for pending slot snapshots at Hub start. A database mode refusal is logged with its reason and action
+    and the Hub still starts (diagnostics stay reachable); any other failure is logged as before."""
+    try:
+        mapper.recover_pending()
+    except datastore_mode.DatastoreRefused as e:
+        log.warning("mapping: pending slot snapshots not checked: %s; %s", e, e.action)
+    except Exception:
+        log.exception("mapping: cannot check for pending slot snapshots")
 
 
 def discovery_callback(manager):
@@ -61,10 +72,13 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
     @asynccontextmanager
     async def lifespan(app):
         from . import webhooks
+        from .enterprise.store.datastore_epoch import EpochWorker
+        epoch_worker = EpochWorker()
         webhook_stop = webhooks.start()
         listener = None
         started = []
         try:
+            epoch_worker.start()
             if manager is not None:
                 if not demo.is_on():          # no listening on the network in the demo
                     try:
@@ -84,15 +98,12 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
             if enterprise_scheduler is not None:
                 enterprise_scheduler.start()
             if mapper is not None:
-                try:
-                    mapper.recover_pending()
-                except Exception:
-                    log.exception("mapping: cannot check for pending slot snapshots")
+                recover_mapping(mapper)
             yield
         finally:
             webhook_stop.set()
             try:
-                for events_part in (enterprise_scheduler, loop, watcher):
+                for events_part in (epoch_worker, enterprise_scheduler, loop, watcher):
                     if events_part is not None:
                         await anyio.to_thread.run_sync(events_part.stop)
                 if mapper is not None:

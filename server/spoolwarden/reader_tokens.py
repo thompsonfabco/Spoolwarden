@@ -23,7 +23,7 @@ from xml.sax.saxutils import quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from . import config, demo, locks, pairing
+from . import config, datastore_mode, demo, locks, pairing
 
 log = logging.getLogger(__name__)
 
@@ -104,6 +104,13 @@ def render_tokens(tokens: list[dict], next_id: int = 1) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _guard_reader_store(code: str, canonical: Path, actual: Path) -> None:
+    """An alternate location must respect both the original store seal and its own."""
+    datastore_mode.guard_store(code, canonical)
+    if actual != canonical:
+        datastore_mode.guard_store(code, actual)
+
+
 class TokenStore:
     """The reader tokens (hashed). `check` re-reads the file when it changed (the CLI writes it as root)."""
 
@@ -115,8 +122,12 @@ class TokenStore:
         self._tokens: list[dict] = []
         self.errors: list[str] = []
 
+    def _guard(self) -> None:
+        _guard_reader_store("C17", token_file(), self.path)
+
     def _read(self) -> tuple[list[dict], int]:
         """Strict read for a change: ([], 1) when there is no file, TokenFileError when it does not validate."""
+        self._guard()
         try:
             # never through a link: root (the CLI) writes this file in a folder the kit server's user owns
             with os.fdopen(os.open(self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb") as f:
@@ -130,6 +141,7 @@ class TokenStore:
         return parse_tokens(data, str(self.path))
 
     def _refresh(self) -> None:
+        self._guard()
         try:
             st = os.stat(self.path)
             stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
@@ -139,17 +151,18 @@ class TokenStore:
             stamp = ("unreadable", time.time())
         if stamp == self._stamp and stamp is not None:
             return
-        self._stamp = stamp
         try:
             self._tokens, self.errors = self._read()[0], []
         except TokenFileError as e:
             self._tokens, self.errors = [], e.errors        # fail closed
             log.error("reader tokens refused (no reader is accepted until fixed): %s", e)
+        self._stamp = stamp
 
     def check(self, token: str | None) -> bool:
         if not token or not isinstance(token, str):
             return False
         digest = _hash(token)
+        self._guard()
         with self._lock:
             self._refresh()
             hashes = [t["sha256"] for t in self._tokens]
@@ -163,6 +176,7 @@ class TokenStore:
         if not token or not isinstance(token, str):
             return None
         digest = _hash(token)
+        self._guard()
         with self._lock:
             self._refresh()
             rows = [(t["id"], t["sha256"]) for t in self._tokens]
@@ -173,18 +187,23 @@ class TokenStore:
         return found
 
     def list(self) -> list[dict]:
+        self._guard()
         with self._lock:
             return [{k: t[k] for k in ("id", "name", "created")} for t in self._read()[0]]
 
     def _write(self, tokens: list[dict], next_id: int) -> None:
+        self._guard()
         pairing.make_state_dir(self.path.parent)
-        pairing._write_atomic(self.path, render_tokens(tokens, next_id), 0o644, state_owned=True)
+        data = render_tokens(tokens, next_id)
+        self._guard()
+        pairing._write_atomic(self.path, data, 0o644, state_owned=True)
 
     def issue(self, name: str | None = None) -> tuple[str, str]:
         """A new token: (id, token). The token is returned once and only its sha256 is written. Not in the demo (a Tag
         Reader is a device to flash and its token would outlive the demo): `TokenFileError` with the demo's sentence."""
         if demo.is_on():
             raise TokenFileError([demo.NOT_IN_DEMO])
+        self._guard()
         with self._flock, self._lock:
             tokens, n = self._read()
             if len(tokens) >= MAX_TOKENS:
@@ -200,6 +219,7 @@ class TokenStore:
         """Remove the token with that id (or the only one with that name). Not in the demo, as `issue`."""
         if demo.is_on():
             raise TokenFileError([demo.NOT_IN_DEMO])
+        self._guard()
         with self._flock, self._lock:
             tokens, n = self._read()
             hit = [t for t in tokens if t["id"] == ref] or [t for t in tokens if t["name"] == ref]
@@ -297,6 +317,9 @@ def flush(buffer: SeenBuffer, recorder=None) -> bool:
         return False
     try:
         (recorder or record_seen)(batch)
+    except datastore_mode.DatastoreRefused as e:
+        log.info("reader-seen: kept for the next call (%s). %s", e.reason, e.action)
+        return False
     except Exception as e:  # noqa: BLE001 - the reader's own request must not fail for this
         log.info("reader-seen: could not record (%s); kept for the next call", type(e).__name__)
         return False
@@ -325,7 +348,11 @@ class SeenStore:
     def __init__(self, path: Path | None = None):
         self.path = Path(path) if path else seen_file()
 
+    def _guard(self) -> None:
+        _guard_reader_store("C18", seen_file(), self.path)
+
     def read(self) -> dict[str, dict]:
+        self._guard()
         try:
             with os.fdopen(os.open(self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb") as f:
                 data = f.read(MAX_FILE + 1)
@@ -360,6 +387,7 @@ class SeenStore:
     def merge(self, updates: dict[str, dict], known: set[str] | None = None) -> None:
         """Keep the newest `last_seen` per id (and its build; an update with no build keeps the one known). Ids not in
         `known` (revoked tokens) are dropped. OSError when the file cannot be written."""
+        self._guard()
         with _seen_lock(self.path):
             rows = self.read()
             for tid, u in updates.items():
@@ -373,8 +401,11 @@ class SeenStore:
                     rows[tid]["build"] = u["build"]
             if known is not None:
                 rows = {t: r for t, r in rows.items() if t in known}
+            self._guard()
             pairing.make_state_dir(self.path.parent)
-            pairing._write_atomic(self.path, self._render(rows), 0o644, state_owned=True)
+            data = self._render(rows)
+            self._guard()
+            pairing._write_atomic(self.path, data, 0o644, state_owned=True)
 
 
 class SeenError(ValueError):

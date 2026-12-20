@@ -24,6 +24,12 @@ from .router import route
 from .routes_core import _number
 
 
+def _ent_auth(on) -> bool:
+    """Enterprise audit scope applies: the startup module set, or the database mode per request."""
+    from .. import enterprise
+    return enterprise.auth_enabled(on="enterprise" in on)
+
+
 async def events_get(request: Request):
     ctx = get_ctx(request)
     q = request.query_params
@@ -52,7 +58,7 @@ async def events_get(request: Request):
     actor = (q.get("actor") or "").strip() or None
     decision = audit_read.decide(
         getattr(request.state, "user", None),
-        module_on="enterprise" in ctx.on,
+        module_on=_ent_auth(ctx.on),   # the mode can force it
         caller=await run_in_threadpool(_feed_caller, request),
     )
     out = await run_in_threadpool(

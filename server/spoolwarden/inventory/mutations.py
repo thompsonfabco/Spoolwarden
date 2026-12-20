@@ -14,6 +14,7 @@ def _pkg_fn(name: str, default):
     return getattr(pkg, name, default) if pkg is not None else default
 
 from .. import event_sink, placement, storage, tags
+from ..datastore_mode import DatastoreRefused
 from ..profiles import builds, lines as lines_mod
 from ..profiles.errors import ProfileError
 from ..spoolman import Spoolman, SpoolmanError
@@ -151,34 +152,39 @@ def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict,
     if not parents_checked:
         _check_parents(items)                   # before _LOCK: it may wait on the build's live.lock
     result = AddResult(dry=dry)
-    with event_sink.held(), _LOCK:
-        try:
-            placed = placement.place([{**it, "_i": i} for i, it in enumerate(items)], _used_locations(sm), rules)
-        except placement.NoFreeContainer as e:        # a set named as the location, every container taken
-            raise ItemsInvalid(str(e), [{"item": e.index, "field": "location", "message": str(e)}]) from None
-        vendors = {str(v["name"]).lower(): v for v in inventory_provider(sm).list_vendors()}
-        products = inventory_provider(sm).list_filaments()
-        fils = {(str((f.get("vendor") or {}).get("name", "")).lower(), str(f["name"]).lower()): f for f in products}
-        pinned = _pinned_products(placed, products)
-        exact = {**pinned, **_duplicate_products(sm, placed, products)}
-        for it in placed:
-            _default_weights(it, exact.get(it["_i"]), fils, vendors)
-        # re-check gross against the tare that will really be used (an existing filament's, else the item's)
-        tares = {k: f.get("spool_weight") for k, f in fils.items()}
-        for it in placed:
-            key = (it["vendor"].lower(), it["name"].lower())
-            tares.setdefault(key, it["tare"])
-            product = exact.get(it["_i"])
-            tare = (product.get("spool_weight") if product else tares[key]) or it["tare"]
-            if it.get("gross") is not None and it["gross"] <= tare:
-                msg = (f"{it['vendor']} {it['name']}: gross {it['gross']} g is not above the spool "
-                       f"weight {tare} g used for this filament")
-                raise ItemsInvalid(msg, [{"item": it.get("_i"), "field": "gross", "message": msg}])
-        try:
-            with event_sink.batch_scope():          # the spool.added events of this request share one batch
-                _write_items(sm, placed, vendors, fils, result, dry, exact)
-        except (SpoolmanError, RuntimeError) as e:  # RuntimeError: a written spool did not read back
-            raise AddFailed(f"spoolman failed part-way: {e}", result) from e
+    try:
+        with event_sink.held(), _LOCK:
+            try:
+                placed = placement.place([{**it, "_i": i} for i, it in enumerate(items)], _used_locations(sm), rules)
+            except placement.NoFreeContainer as e:        # a set named as the location, every container taken
+                raise ItemsInvalid(str(e), [{"item": e.index, "field": "location", "message": str(e)}]) from None
+            vendors = {str(v["name"]).lower(): v for v in inventory_provider(sm).list_vendors()}
+            products = inventory_provider(sm).list_filaments()
+            fils = {(str((f.get("vendor") or {}).get("name", "")).lower(), str(f["name"]).lower()): f for f in products}
+            pinned = _pinned_products(placed, products)
+            exact = {**pinned, **_duplicate_products(sm, placed, products)}
+            for it in placed:
+                _default_weights(it, exact.get(it["_i"]), fils, vendors)
+            # re-check gross against the tare that will really be used (an existing filament's, else the item's)
+            tares = {k: f.get("spool_weight") for k, f in fils.items()}
+            for it in placed:
+                key = (it["vendor"].lower(), it["name"].lower())
+                tares.setdefault(key, it["tare"])
+                product = exact.get(it["_i"])
+                tare = (product.get("spool_weight") if product else tares[key]) or it["tare"]
+                if it.get("gross") is not None and it["gross"] <= tare:
+                    msg = (f"{it['vendor']} {it['name']}: gross {it['gross']} g is not above the spool "
+                           f"weight {tare} g used for this filament")
+                    raise ItemsInvalid(msg, [{"item": it.get("_i"), "field": "gross", "message": msg}])
+            try:
+                with event_sink.batch_scope():          # the spool.added events of this request share one batch
+                    _write_items(sm, placed, vendors, fils, result, dry, exact)
+            except (SpoolmanError, RuntimeError, DatastoreRefused) as e:  # RuntimeError: a written spool did not read
+                raise AddFailed(f"spoolman failed part-way: {e}", result) from e    # back; a refusal keeps the spool ids
+    except DatastoreRefused as e:   # the held events, written after the block, were refused:
+        if result.spool_ids:        # the spools exist; report them so a retry does not add them twice
+            raise AddFailed(f"the spools were added but their events were refused: {e}", result) from e
+        raise
     return result
 
 
@@ -407,7 +413,7 @@ def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dic
             else:
                 try:
                     _pkg_fn("link_tag", link_tag)(sm, result.spool_ids[0], uid, force=False, dry=False, keep_sealed=keep_sealed)
-                except (SpoolmanError, RuntimeError) as e:  # the spool exists; report it so a retry doesn't
+                except (SpoolmanError, RuntimeError, DatastoreRefused) as e:  # the spool exists; so a retry doesn't
                     record = result.added                  # duplicate it, and it joins its line all the same
                     raise AddFailed(f"spool {result.spool_ids[0]} was added but linking tag {uid} failed: {e}",
                                     result) from e
@@ -740,30 +746,119 @@ def rename_steps(sm: Spoolman | InventoryProvider, items: list) -> int:
     return 0 if n <= RENAME_BATCH else math.ceil(n / RENAME_BATCH)
 
 
-def rename_locations(sm: Spoolman | InventoryProvider, items: list, *, step=None) -> dict:
+def _rename_rows(sm) -> dict:
+    """Keep observation metadata until the complete plan has been checked."""
+    try:
+        rows = inventory_provider(sm).list_spools()
+    except (ValueError, TypeError, OSError) as exc:
+        raise storage.InventoryChanged() from exc
+    found = {}
+    for row in rows:
+        sid = row.get("id") if isinstance(row, dict) else None
+        if type(sid) is not int or sid in found:
+            raise storage.InventoryChanged()
+        found[sid] = row
+    return found
+
+
+def _move_identity(sm, rows: dict, ids: list[int]) -> dict:
+    """Only a transport or an observed spool can attest a generation."""
+    from ..inventory_identity import ObservedSpool, client_authority
+
+    if not ids:
+        return {}
+    selected = isinstance(getattr(sm, "inventory_backend_key", None), str)
+    paired = "paired_inventory_authority" in getattr(sm, "__dict__", {})
+    if paired and not callable(sm.paired_inventory_authority):
+        raise storage.InventoryChanged()
+    tagged = any(isinstance(row, ObservedSpool) for row in rows.values())
+    evidence = {}
+    if selected or paired or tagged:
+        try:
+            authority = client_authority(sm) if selected or paired else rows[ids[0]].authority
+        except (KeyError, ValueError, OSError, AttributeError, TypeError) as exc:
+            raise storage.InventoryChanged() from exc
+        if not authority:
+            raise storage.InventoryChanged()
+        if selected or tagged:
+            for sid in ids:
+                row = rows.get(sid)
+                if not isinstance(row, ObservedSpool) or getattr(row, "authority", None) != authority:
+                    raise storage.InventoryChanged()
+        evidence["authority"] = authority
+    registered = {sid: rows.get(sid, {}).get("registered") for sid in ids}
+    if evidence or any(value is not None for value in registered.values()):
+        evidence["registered"] = registered
+    return evidence
+
+
+def _check_move_identity(sm, plan: dict, rows: dict, sid: int | None = None) -> None:
+    ids = [sid] if sid is not None else [key for key, _, _ in plan["spools"]]
+    evidence = _move_identity(sm, rows, ids)
+    authority = evidence.get("authority")
+    if authority != plan.get("authority"):
+        if not authority or not plan.get("authority"):
+            raise storage.InventoryChanged()
+        storage.check_rename_authority(authority)
+        raise storage.InventoryMismatch()
+    if "registered" in plan:
+        for key in ids:
+            observed = evidence.get("registered", {}).get(key)
+            if observed != plan["registered"][key]:
+                storage.check_rename_registration(observed)
+                raise storage.InventoryMismatch()
+
+
+def rename_locations(sm: Spoolman | InventoryProvider, items: list, *, step=None,
+                     publication: tuple[storage.Storage, storage.Storage] | None = None) -> dict:
     """Move the spools stored under renamed locations (`storage.renames`) to the new names, under `_LOCK` so no add
     places a spool meanwhile. The plan (which spool goes from which text to which) is worked out ONCE and recorded
     before the first spool changes (in storage.xml, `<rename>`: `storage.rename_pending` tells);
     a job that failed half-way is finished by calling this again with the same items (or none): only the spools
     still at their recorded old text move, so a swap or a chain of renames never moves a spool twice. Another
     rename while one is unfinished raises RenamePending. More than RENAME_BATCH spools: `step(text)` is called
-    once per batch (the sentence holds no name). Returns {"updated": n, "text": "Renamed A to B. 18 spools updated."}."""
+    once per batch (the sentence holds no name). List owners pass the original and final lists as publication,
+    so only publishing the new names clears the plan. Returns {"updated": n, "text": "Renamed A to B. 18 spools updated."}."""
     with event_sink.held(), _LOCK:
-        plan = pending_rename()
+        if publication is not None:
+            before, after = publication
+            plan = before.rename_plan
+        else:
+            plan = pending_rename()
+        resuming = plan is not None
         if plan is None:
             if not items:
+                if publication is not None:
+                    storage.save(after, before=before, expected=before)
                 return {"updated": 0, "text": ""}
+            rows = _rename_rows(sm)
+            positions = {sid: row.get("location") for sid, row in rows.items()}
             plan = {"renames": _keys(items),
-                    "spools": [[sp["id"], sp.get("location"), new] for sp in inventory_provider(sm).list_spools()
-                               if (new := _renamed(sp.get("location") or "", items)) is not None]}
-            storage.set_rename_plan(plan)
-        elif items and _keys(items) != plan["renames"]:
+                    "spools": [[sid, source, new] for sid, source in positions.items()
+                               if (new := _renamed(source or "", items)) is not None]}
+            if publication is not None:
+                plan.update(_move_identity(sm, rows, [sid for sid, _, _ in plan["spools"]]))
+                storage.check_rename_identity(plan)
+                storage.record_container_intent(before, after, plan)
+                storage.set_rename_plan(plan, expected=before, proposed=after, positions=positions)
+            else:
+                storage.set_rename_plan(plan)
+        elif (publication is None and plan.keys() & {"containers", "authority", "registered"}) or (
+                items and _keys(items) != plan["renames"]):
             raise RenamePending()
-        return _run_plan(sm, plan, step)
+        return _run_plan(sm, plan, step, publication, resuming)
 
 
-def _run_plan(sm: Spoolman | InventoryProvider, plan: dict, step) -> dict:
-    here = {sp["id"]: sp.get("location") for sp in inventory_provider(sm).list_spools()}
+def _run_plan(sm: Spoolman | InventoryProvider, plan: dict, step, publication, resuming: bool) -> dict:
+    rows = _rename_rows(sm)
+    here = {sid: row.get("location") for sid, row in rows.items()}
+    if resuming or publication is not None:
+        _check_move_identity(sm, plan, rows)
+    if publication is not None:
+        before, after = publication
+        expected = storage.copy_of(before)
+        expected.rename_plan = plan
+        storage.check_resume(expected, after, here)
     todo = [(sid, new) for sid, old, new in plan["spools"] if here.get(sid) == old]
     # a spool at its recorded new text is done; one moved by hand or gone since the plan was made is left alone
     updated = len(todo) + sum(1 for sid, old, new in plan["spools"] if here.get(sid) == new and old != new)
@@ -771,9 +866,27 @@ def _run_plan(sm: Spoolman | InventoryProvider, plan: dict, step) -> dict:
         if step is not None and len(todo) > RENAME_BATCH:
             step(f"Updating spools {start + 1} to {min(start + RENAME_BATCH, len(todo))} of {len(todo)}")
         for sid, new in todo[start:start + RENAME_BATCH]:
-            inventory_provider(sm).update_spool(sid, {"location": new})
+            provider = inventory_provider(sm)
+            if "registered" in plan:
+                try:
+                    row = provider.get_spool(sid)
+                except (SpoolmanError, ValueError, TypeError, OSError) as exc:
+                    if isinstance(exc, SpoolmanError) and exc.status != 404:
+                        raise
+                    raise storage.InventoryChanged() from exc
+                if (not isinstance(row, dict) or type(row.get("id")) is not int or
+                        row["id"] != sid or row.get("location") != here[sid]):
+                    raise storage.InventoryChanged()
+                _check_move_identity(sm, plan, {sid: row}, sid)
+            provider.update_spool(sid, {"location": new})
     items = [storage.Rename(o, n, c) for o, n, c in plan["renames"]]
-    storage.set_rename_plan(None)
+    if publication is None:
+        storage.set_rename_plan(None, finishing=plan)
+    else:
+        rows = _rename_rows(sm)
+        _check_move_identity(sm, plan, rows)
+        current = {sid: row.get("location") for sid, row in rows.items()}
+        storage.save(after, before=before, expected=expected, finish_rename=True, positions=current)
     for r in items:                          # one event per rename, not one spool.moved per spool
         n = sum(1 for _sid, old, new in plan["spools"] if _renamed(old or "", [r]) == new)
         event_sink.emit("location.renamed", {"type": "location", "id": r.new, "name": r.new},

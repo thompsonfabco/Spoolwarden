@@ -6,10 +6,15 @@ import math
 import threading
 from datetime import date, timedelta
 
-from ... import config, demo, operational_state
+from ... import config, datastore_mode, demo, operational_state
 from ...iso_time import parse_utc, utc_now
 
 _LOCK = threading.RLock()  # Protect revision checks and atomic snapshots in the Hub process.
+
+
+def _guard(path):
+    datastore_mode.guard_store("O13", path.parent)
+    datastore_mode.guard_store("O13", path)
 
 
 def path_for(scope, authority):
@@ -39,6 +44,7 @@ def _date(text, now):
 
 
 def _load(path):
+    _guard(path)
     return operational_state.read(path, {"revision": 0, "thresholds": [], "desiccant": []})
 
 
@@ -126,5 +132,6 @@ def change(path, body, *, now=None):
         else:
             raise ValueError("Unknown policy operation")
         data["revision"] = version
+        _guard(path)
         operational_state.write(path, data)
         return _view(data, now.date())

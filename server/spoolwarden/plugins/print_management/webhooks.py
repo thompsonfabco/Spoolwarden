@@ -22,6 +22,7 @@ from typing import Any, Callable
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from ... import config
+from ...datastore_mode import DatastoreRefused, guard_store
 from ...enterprise import egress
 
 API_VERSION = "1"  # Wire version header for signed webhook deliveries.
@@ -152,6 +153,7 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
 
 def _load_or_create_key() -> bytes:
     path = _key_path()
+    guard_store("O43", path, backend="file")
     if path.exists():
         try:
             raw = path.read_bytes().strip()
@@ -194,6 +196,7 @@ def _default_state() -> dict[str, Any]:
 
 def _load_state() -> dict[str, Any]:
     path = _store_path()
+    guard_store("O42", path, backend="file")
     if not path.exists():
         return _default_state()
     try:
@@ -216,8 +219,10 @@ def _load_state() -> dict[str, Any]:
 
 
 def _save_state(state: dict[str, Any]) -> None:
+    path = _store_path()
+    guard_store("O42", path, backend="file")
     payload = json.dumps(state, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    _atomic_write_bytes(_store_path(), payload)
+    _atomic_write_bytes(path, payload)
 
 
 def _assert_public_address(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
@@ -732,6 +737,8 @@ def _send_one(
             code, err = int(res[0]), str(res[1] or "")
         else:
             code, err = int(res), ""
+    except DatastoreRefused:
+        raise
     except Exception as exc:  # noqa: BLE001 - delivery transport failures become bounded retries
         return False, 0, _redact_string(str(exc))[:160]
     if 200 <= code < 300:

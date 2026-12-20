@@ -11,7 +11,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
-from .. import config, demo, modules, setup_code, trusted
+from .. import config, datastore_mode, demo, modules, setup_code, trusted
 from ..enterprise import policy, rbac, sessions
 from .proxy import Refused, _load_admin_allowlist
 from .shell_html import HEADERS
@@ -33,12 +33,45 @@ def current_setup_code_grant() -> str:
     return _SETUP_CODE_GRANT.get()
 
 
+def _root_recovery_hint() -> str:
+    """Keep the network refusal separate from the command the owner can run on the Hub."""
+    from .. import enterprise
+    try:
+        if not enterprise.auth_enabled():
+            return ""
+    except (OSError, ValueError, AttributeError):
+        # A settings error must not mask the original storage refusal.
+        return ""
+    return (" Emergency access requires a root terminal on the Hub. "
+            "At its keyboard or over SSH, run sudo spoolwarden datastore verify. "
+            "Once the database is available, recover access with sudo spoolwarden enterprise reset-password <username> "
+            "or, if no administrator exists, sudo spoolwarden enterprise create-admin <username>.")
+
+
 def _db_unavailable_banner() -> str:
     from ..station.page import catalogue_text
     return catalogue_text(
         "ent_db_unavailable_banner",
         "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
-    )
+    ) + _root_recovery_hint()
+
+
+def db_unavailable_page_text() -> str:
+    """The banner as a page shows it: with the reason and the action when the Hub settings are lost too."""
+    return datastore_mode.db_unavailable_text(_db_unavailable_banner())
+
+
+def db_unavailable_body() -> dict[str, str]:
+    """The JSON body of every 503 `ent_db_unavailable` of the setup page and console."""
+    return {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner(),
+            **datastore_mode.db_unavailable_fields()}
+
+
+def asset_unavailable(exc: BaseException) -> Response:
+    """The 503 of a static file while the network policy cannot be read: no body, unless the settings are lost too."""
+    if datastore_mode.db_unavailable_fields():
+        return _store_error_json(exc) or Response(status_code=503)
+    return Response(status_code=503)
 
 
 def db_unavailable_reply(request: Request, *, page: bool = False) -> Response:
@@ -46,15 +79,11 @@ def db_unavailable_reply(request: Request, *, page: bool = False) -> Response:
         return HTMLResponse(
             "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'><title>Sign in</title></head>"
-            f"<body><main><p>{html.escape(_db_unavailable_banner())}</p></main></body></html>",
+            f"<body><main><p>{html.escape(db_unavailable_page_text())}</p></main></body></html>",
             503,
             headers={**HEADERS, **DB_UNAVAILABLE_HEADERS},
         )
-    return JSONResponse(
-        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner()},
-        503,
-        headers=DB_UNAVAILABLE_HEADERS,
-    )
+    return JSONResponse(db_unavailable_body(), 503, headers=DB_UNAVAILABLE_HEADERS)
 
 
 def _grant_denied_text() -> str:
@@ -73,7 +102,24 @@ def _is_store_unavailable(exc: BaseException) -> bool:
         return False
 
 
+def _helper_refusal_json(fields: dict[str, str]) -> JSONResponse:
+    return JSONResponse({"error": fields["code"], **fields, "message": fields["message"] + _root_recovery_hint()},
+                        503, headers={"Cache-Control": "no-store"})
+
+
 def _store_error_json(exc: BaseException) -> JSONResponse | None:
+    refused = datastore_mode.refusal_from(exc)     # a database mode refusal: 503 with its reason
+    if refused is not None:
+        log.warning("setup page: datastore refusal: %s (%s)", refused.reason, refused.detail)
+        from ..share_corrections import DeleteRefused
+        fields = datastore_mode.refusal_fields(refused)
+        partial = getattr(exc, "partial", None)  # an add that stopped part-way keeps the spools it already made
+        extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}
+        if isinstance(refused, DeleteRefused):
+            fields["message"] = f"{refused.progress()} The setting was not changed. {fields['message']}"
+            extra.update(deleted=refused.done, waiting=refused.total - refused.done, changed=False)
+        return JSONResponse({"error": fields["message"] + _root_recovery_hint(), **fields, **extra}, 503,
+                            headers={"Cache-Control": "no-store"})
     try:
         from ..enterprise.store.errors import PermissionDenied, RoleCheckError, SchemaIncompatibleError, StoreUnavailable
     except ImportError:
@@ -83,11 +129,7 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
     except ImportError:
         HelperRefused = ()  # type: ignore[assignment]
     if (StoreUnavailable and isinstance(exc, StoreUnavailable)) or (RoleCheckError and isinstance(exc, RoleCheckError)):
-        return JSONResponse(
-            {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner()},
-            503,
-            headers=DB_UNAVAILABLE_HEADERS,
-        )
+        return JSONResponse(db_unavailable_body(), 503, headers=DB_UNAVAILABLE_HEADERS)
     if SchemaIncompatibleError and isinstance(exc, SchemaIncompatibleError):
         return JSONResponse(
             {"error": "schema_incompatible", "code": "schema_incompatible", "message": str(exc) or "schema_incompatible"},
@@ -102,8 +144,13 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
         )
     if HelperRefused and isinstance(exc, HelperRefused):
         if exc.status == 503:
+            fields = exc.datastore_fields()
+            if fields is not None:
+                return _helper_refusal_json(fields)
             code = exc.code or "ent_db_unavailable"
-            msg = _db_unavailable_banner() if code == "ent_db_unavailable" else (exc.error or "service unavailable")
+            if code == "ent_db_unavailable":
+                return JSONResponse(db_unavailable_body(), 503, headers={"Cache-Control": "no-store"})
+            msg = exc.error or "service unavailable"
             return JSONResponse({"error": code, "code": code, "message": msg}, 503, headers={"Cache-Control": "no-store"})
         extra = dict(exc.extra)
         headers = {"Cache-Control": "no-store"}
@@ -147,8 +194,7 @@ def _fallback_effective_from_public(pub, toggles: dict[str, bool]) -> bool:
         return False
     if not bool(pub.active_admin_exists):
         return True
-    glass = policy.setup_code_fallback_break_glass()
-    return policy.SETUP_CODE_FALLBACK_AFTER_ADMIN if glass is None else bool(glass)
+    return policy.SETUP_CODE_FALLBACK_AFTER_ADMIN
 
 
 def _principal_from_session_dict(sess: dict, perms: dict[str, int]):

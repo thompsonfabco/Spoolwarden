@@ -28,7 +28,7 @@ import queue
 import threading
 import time
 
-from ... import event_sink, inventory, profiles
+from ... import datastore_mode, event_sink, inventory, profiles
 from ...spoolman import SpoolmanError
 from .. import loading, registry, status as bstatus
 from ..connection import PrinterOffline
@@ -55,6 +55,14 @@ def _patch(s: dict, loc: str) -> dict:
     else:
         prev, since = cur, inventory._now()
     return {"location": loc, "extra": {**(s.get("extra") or {}), **inventory.prev_extra(prev, since)}}
+
+
+def _log_refusal(exc: Exception, pid: str, operation: str) -> bool:
+    refused = datastore_mode.refusal_from(exc)
+    if refused is None:
+        return False
+    log.warning("klipper %s: %s refused (%s). %s", pid, operation, refused.reason, refused.action)
+    return True
 
 
 class LoadsMixin:
@@ -103,8 +111,9 @@ class LoadsMixin:
     def _record_job_safe(self, pid: str) -> None:
         try:
             self._record_job(pid)
-        except Exception:  # noqa: BLE001 - a usage entry is a record only: log and go on
-            log.exception("klipper %s: cannot record the finished job", pid)
+        except Exception as exc:  # noqa: BLE001 - a usage entry is a record only: log and go on
+            if not _log_refusal(exc, pid, "record finished job"):
+                log.exception("klipper %s: cannot record the finished job", pid)
 
     def _follow_run(self) -> None:
         while True:
@@ -123,8 +132,9 @@ class LoadsMixin:
                     self._follow_check(p)
                 except PrinterOffline:
                     log.info("klipper follow %s: the printer went offline; the reconcile at connect catches up", p)
-                except Exception:  # noqa: BLE001 - Spoolman down etc.: the next update tries again
-                    log.exception("klipper follow %s failed", p)
+                except Exception as exc:  # noqa: BLE001 - Spoolman down etc.: the next update tries again
+                    if not _log_refusal(exc, p, "follow"):
+                        log.exception("klipper follow %s failed", p)
 
     def _current(self, pid: str) -> dict[str, int | None]:
         return {s.label: s.spool_id for u in self.slots(pid) for s in u.slots}
@@ -190,8 +200,9 @@ class LoadsMixin:
         from .. import auto_slot
         try:
             auto_slot.spool_placed(spool_id)
-        except Exception:  # noqa: BLE001 - the move is made; a wait left behind expires
-            log.exception("klipper follow: cannot end the waits for spool %s", spool_id)
+        except Exception as exc:  # noqa: BLE001 - the move is made; a wait left behind expires
+            if not _log_refusal(exc, str(spool_id), "end waits for spool"):
+                log.exception("klipper follow: cannot end the waits for spool %s", spool_id)
 
     def _follow_slot(self, pid: str, label: str, spool_id) -> bool:
         """One slot's move; a failure (Spoolman down, a 4xx) is logged and leaves the slot unseen for the next update,
@@ -209,6 +220,8 @@ class LoadsMixin:
             now = self._follow_clock()
             pause = last if now < until else min(last * 2, cap)      # one doubling per pass, however many slots fail
             self._follow_fail[pid] = (now + pause, pause)
+            if _log_refusal(e, pid, "follow slot"):
+                return False
             log.warning("klipper %s %s: Spoolman could not follow (%s); trying again in %g s at the earliest",
                         pid, label, e, pause)
             log.debug("klipper %s %s: follow failure detail", pid, label, exc_info=True)
@@ -468,6 +481,9 @@ class LoadsMixin:
                     told = True
                 except (MoonrakerError, PrinterOffline) as e:
                     log.warning("klipper %s: cannot clear %s on the printer after a return (%s)", pid, label, e)
+                except Exception as exc:
+                    if not _log_refusal(exc, pid, "clear printer after return"):
+                        raise
             if not told:
                 out["printer_notified"] = False
             self.forget_spools()
@@ -476,15 +492,15 @@ class LoadsMixin:
 
     def _publish(self, pid: str) -> None:
         """Write the printer's slots to Moonraker lane_data when its setting says so (lanes.should_publish)."""
-        p, c = registry.load().get(pid), self._conn(pid)
-        if p is None or c is None:
-            return
-        _model, _system, adapter = self.model(pid)
-        if not lanes.should_publish(p, adapter):
-            if adapter.name not in lanes.NEVER:      # `off`, or `auto` that resolves to off: no kit lane stays behind
-                self._retract_lanes(pid, c)
-            return
         try:
+            p, c = registry.load().get(pid), self._conn(pid)
+            if p is None or c is None:
+                return
+            _model, _system, adapter = self.model(pid)
+            if not lanes.should_publish(p, adapter):
+                if adapter.name not in lanes.NEVER:      # `off`, or `auto` that resolves to off: no kit lane stays behind
+                    self._retract_lanes(pid, c)
+                return
             units = self.slots(pid)
             ids = {s.spool_id for u in units for s in u.slots if s.spool_id is not None}
             by_id = {}
@@ -512,7 +528,8 @@ class LoadsMixin:
             if gone:
                 log.info("klipper %s: lane_data %s removed", pid, ", ".join(gone))
         except Exception as e:  # noqa: BLE001 - publishing is a convenience: never fail a load over it
-            log.warning("klipper %s: cannot publish lane_data (%s)", pid, e)
+            if not _log_refusal(e, pid, "publish lane_data"):
+                log.warning("klipper %s: cannot publish lane_data (%s)", pid, e)
 
     def _retract_lanes(self, pid: str, c) -> None:
         """The printer's setting is `off`: take the lanes the kit published out of lane_data (the slicer would read
@@ -545,6 +562,8 @@ class LoadsMixin:
         try:
             ref = profiles.preset_for(filament, model.key, nozzle, family="klipper",
                                       printer_name=registry.display_name(p))
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001 - a broken build must not block a load
             log.exception("klipper %s: preset lookup failed", pid)
             return None
