@@ -21,6 +21,7 @@ from .. import (
     inventory,
     pairing,
     reader_corrections,
+    save_identity,
     setup_page,
     station_flow,
     station_requests,
@@ -28,13 +29,27 @@ from .. import (
 )
 from ..core.constants import BodyLimit
 from ..intake import CapReached, PhotoError, ReadError
+from ..inventory import save_request
+from ..inventory.save_replay import SaveError
 from ..setup_console import voice_tab
 from ..spoolman import Spoolman, SpoolmanError
 from ..station_client import StationUnreachable
 from ..web.slots import INTAKE_DEVICE
 from .context import AppContext, get_ctx
 from .. import demo
-from .middleware import MAX_HINT, BadRequest, _authed, _device_name, _err, _gated, _json, _module_off, _opt, _to_response
+from .middleware import (
+    MAX_HINT,
+    BadRequest,
+    _authed,
+    _device_name,
+    _err,
+    _gated,
+    _json,
+    _module_off,
+    _opt,
+    _to_response,
+    keyed_response,
+)
 from .routes_bridge import _safe
 from .routes_spools import returner
 from .router import mount_routes, route
@@ -159,26 +174,39 @@ async def intake_share_corrections(request: Request):
 
 async def intake_add(request: Request):
     ctx = get_ctx(request)
-    body = await _json(request)
+    body = save_identity.unpack(await _json(request))
     dry = _opt(body, "dry_run", bool, True)
     uid = _opt(body, "tag", str) or None
     read_id = _opt(body, "read_id", str) or None
     device = getattr(request.state, "device", None)
+    keyed = "save_id" in body
 
-    def run():
-        r = inventory.add_and_link(ctx.sm, body.get("items"), ctx.rules(), dry, uid)
-        hid = None
-        if not r.dry:
-            try:
-                hid = intake_history.record_save(r.saved, source="phone", device=_device_name(device), read_id=read_id, tag=uid)
-            except Exception as exc:  # noqa: BLE001 - preserve the completed write on a wrapped refusal too
-                if datastore_mode.refusal_from(exc) is None:
-                    raise
-                raise inventory.AddFailed("the spools were added but intake history was refused", r) from exc
-        return r, hid
+    def run() -> dict:
+        scope = _save_scope(request)
+        if dry:
+            r = inventory.add_and_link(ctx.sm, body.get("items"), ctx.rules(), True, uid)
+            more = save_request.offer(ctx.sm, scope)
+        else:
+            r = save_request.save(ctx.sm, body.get("items"), ctx.rules(), uid, save=save_request.asked(body, scope),
+                                  history={"source": "phone", "device": _device_name(device), "read_id": read_id, "tag": uid})
+            more = save_request.notes(r) | ({"history_id": r.history_id} if r.history_id else {})
+        return {"spool_ids": r.spool_ids, "lines": r.lines, "dry": r.dry, "items": r.items, **more}
 
-    r, hid = await run_in_threadpool(run)
-    return JSONResponse({"spool_ids": r.spool_ids, "lines": r.lines, "dry": r.dry, "items": r.items, **({"history_id": hid} if hid else {})})
+    try:
+        return JSONResponse(await run_in_threadpool(run))
+    except Exception as exc:  # noqa: BLE001 - the client of a save with an id must know whether to keep it
+        reply = keyed_response(exc) if keyed else None
+        if reply is None:
+            raise
+        return reply
+
+
+def _save_scope(request: Request) -> str | None:
+    """The sender a save of this request belongs to; None when nobody is named, who then can have no save id."""
+    try:
+        return save_identity.save_scope(request)
+    except ValueError:
+        return None
 
 
 def _hist(fn):
@@ -281,32 +309,64 @@ def _flow(fn):
     async def endpoint(request: Request):
         try:
             return JSONResponse(await fn(request))
-        except inventory.AddFailed as e:
-            if datastore_mode.refusal_from(e) is None:
+        except Exception as exc:  # noqa: BLE001 - what has no line for the panel is raised again
+            reply = _station_refusal(exc)
+            if reply is None:
                 raise
-            response = _to_response(e)
-            ids = e.partial.spool_ids
-            display = (station_flow.lines(f"Saved #{ids[0]}", "Check the Hub before retrying") if ids else
-                       station_flow.lines("Save refused", "Check the Hub"))
-            return JSONResponse({**json.loads(response.body), "display": display},
-                                status_code=response.status_code, headers={"Cache-Control": "no-store"})
-        except station_flow.FlowError as e:
-            return _err(e.status, e.code, str(e), display=e.display, **e.extra)
-        except CapReached as e:
-            return _err(429, "daily_cap", str(e), display=station_flow.lines("Read limit reached", "use phone"))
-        except SpoolmanError as e:
-            r = _to_response(e)
-            return JSONResponse(
-                {**json.loads(r.body), "display": station_flow.lines("Inventory down", "try again")},
-                status_code=r.status_code,
-            )
+            state = _station_save_state(exc) if getattr(getattr(request, "state", None), "keyed_save", False) else None
+            if state is None:
+                return reply
+            return JSONResponse({**json.loads(reply.body), "save_state": state}, status_code=reply.status_code,
+                                headers={"Cache-Control": "no-store"})
 
     return _authed(endpoint)
 
 
+def _station_refusal(e: Exception) -> JSONResponse | None:
+    """A refusal with its lines for the station's screen; None when it has none."""
+    if isinstance(e, SaveError):
+        status, fields = save_request.refusal(e)
+        return JSONResponse({**fields, "display": station_flow.save_lines(e)}, status_code=status,
+                            headers={"Cache-Control": "no-store"})
+    if isinstance(e, inventory.AddFailed):
+        if datastore_mode.refusal_from(e) is None:
+            return None
+        response = _to_response(e)
+        ids = e.partial.spool_ids
+        display = (station_flow.lines(f"Saved #{ids[0]}", "Check the Hub before retrying") if ids else
+                   station_flow.lines("Save refused", "Check the Hub"))
+        return JSONResponse({**json.loads(response.body), "display": display},
+                            status_code=response.status_code, headers={"Cache-Control": "no-store"})
+    if isinstance(e, station_flow.FlowError):
+        return _err(e.status, e.code, str(e), display=e.display, **e.extra)
+    if isinstance(e, CapReached):
+        return _err(429, "daily_cap", str(e), display=station_flow.lines("Read limit reached", "use phone"))
+    if isinstance(e, SpoolmanError):
+        r = _to_response(e)
+        return JSONResponse({**json.loads(r.body), "display": station_flow.lines("Inventory down", "try again")},
+                            status_code=r.status_code)
+    return None
+
+
+def _station_save_state(e: Exception) -> str | None:
+    """What the station may do with its save; a spool that is there without its tag is linked by the next press."""
+    if isinstance(e, station_flow.FlowError):
+        if e.code == "tag_not_linked":
+            return save_request.OVER
+        return save_request.state_after(e.__cause__) if e.__cause__ is not None else None
+    return save_request.state_after(e)
+
+
 async def station_tag(request: Request):
     ctx = get_ctx(request)
-    return await run_in_threadpool(station_flow.tag_info, ctx.sm, request.path_params["uid"])
+
+    def run() -> dict:
+        reply = station_flow.tag_info(ctx.sm, request.path_params["uid"])
+        if request.query_params.get("save_replay_v1") == "1" and not reply["known"]:
+            reply["save_replay_v1"] = save_request.offer(ctx.sm, save_identity.station_scope(request))["save_replay_v1"]
+        return reply
+
+    return await run_in_threadpool(run)
 
 
 async def station_recognize(request: Request):
@@ -386,10 +446,14 @@ async def station_pair_poll(request: Request):
 
 async def station_save(request: Request):
     ctx = get_ctx(request)
-    body = await _json(request)
-    return await run_in_threadpool(
-        lambda: station_flow.save(ctx.sm, ctx.rules(), body, returner=functools.partial(returner, ctx))
-    )
+    body = save_identity.unpack(await _json(request))
+    request.state.keyed_save = "save_id" in body
+
+    def run() -> dict:
+        keyed = save_request.asked(body, save_identity.station_scope(request))
+        return station_flow.save(ctx.sm, ctx.rules(), body, returner=functools.partial(returner, ctx), keyed=keyed)
+
+    return await run_in_threadpool(run)
 
 
 async def station_return(request: Request):

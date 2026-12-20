@@ -214,13 +214,12 @@ def test_a_proposal_must_be_text(sm):
 
 
 def test_the_add_tool_says_nothing_of_the_history_to_other_callers(sm):
-    """The MCP tool result carries `saved` / `tag` only for the kit's own page."""
+    """The MCP tool result carries no `saved` / `tag`: the kit's own page writes its history in its `save`."""
     from spoolwarden.web import mcp_tools
     tools = mcp_tools.Tools(sm)
     it = {k: v for k, v in ITEM.items() if k not in ("photos", "existing_filament_id", "estimates", "sealed_reason")}
     out = tools.add_spools([it], True)
     assert "saved" not in out and "tag" not in out
-    assert "saved" in tools.add_spools([it], True, with_saved=True)
 
 
 def test_undo_goes_back_one_revision_at_a_time(sm):

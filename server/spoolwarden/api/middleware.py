@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import ipaddress
+import json
 import logging
 import math
 import re
@@ -235,7 +236,20 @@ def _datastore_refusal_response(e: Exception) -> JSONResponse | None:
     return resp
 
 
+def keyed_response(e: Exception) -> JSONResponse | None:
+    """The refusal of a save that carries an id, with what its client may do now (`save_request.state_after`); None for an
+    error that says nothing about the save."""
+    from ..inventory import save_request
+    state = save_request.state_after(e)
+    if state is None:
+        return None
+    reply = _to_response(e)
+    return JSONResponse({**json.loads(reply.body), "save_state": state}, status_code=reply.status_code,
+                        headers={"Cache-Control": "no-store"})
+
+
 def _to_response(e: Exception) -> JSONResponse:
+    from ..inventory.save_replay import SaveError
     refused = _datastore_refusal_response(e)
     if refused is not None:
         return refused
@@ -262,6 +276,10 @@ def _to_response(e: Exception) -> JSONResponse:
         return _err(409, "refund_refused", str(e))
     if isinstance(e, ReadError):
         return _err(404 if e.code == "not_found" else 502, e.code, e.message, read_id=e.read_id)
+    if isinstance(e, SaveError):
+        from ..inventory import save_request
+        status, fields = save_request.refusal(e)
+        return JSONResponse(fields, status_code=status, headers={"Cache-Control": "no-store"})
     if isinstance(e, TagConflict):
         return _err(409, "tag_conflict", str(e), reason=e.reason, other_spool=e.other)
     if isinstance(e, NotCheckedOut):

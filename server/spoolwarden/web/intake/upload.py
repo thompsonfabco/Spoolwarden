@@ -1,6 +1,7 @@
 """Photo upload, label reading, spool write/open/edit, and intake history handlers."""
 from __future__ import annotations
 
+import json
 import logging
 
 import anyio
@@ -9,7 +10,8 @@ from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from ... import config, intake, inventory, modules, storage_api, tagsources
+from ... import config, intake, inventory, modules, save_identity, storage_api, tagsources
+from ...inventory import save_replay, save_request
 from ...inventory_port import inventory_provider
 from ...inventory_identity import ObservedSpool, observation
 from ...spoolman import SpoolmanError
@@ -136,7 +138,7 @@ class IntakeUploadMixin:
         return await anyio.to_thread.run_sync(run)
 
     async def add(self, request: Request):
-        body = await self._body(request)
+        body = save_identity.unpack(await self._body(request))
         items, problems = _parse_add_items(body.get("items") or [])
         if problems:
             raise inventory.ItemsInvalid(problems[0]["message"], problems)
@@ -153,24 +155,31 @@ class IntakeUploadMixin:
             read_id = None
 
         def run() -> dict:
-            out = self.tools.add_spools(items, dry, link, with_saved=True)
-            saved = out.pop("saved", [])
-            tag = out.pop("tag", None)
-            if not out.get("dry") and self.history:
-                from ... import datastore_mode, intake_history
+            if not self.history:        # the web unit: it cannot write the Hub's records of saves
+                if "save_id" in body:
+                    raise save_replay.SaveUnsupported()
+                return {**self.tools.add_spools(items, dry, link), **({"save_replay_v1": False} if dry else {})}
+            scope = getattr(request.state, "save_scope", save_identity.PAGE_SCOPE)
+            if dry:
+                return {**self.tools.add_spools(items, True, link), **save_request.offer(self.tools.sm, scope)}
+            asked, told = save_request.asked(body, scope), {}
 
-                try:
-                    hid = intake_history.record_save(saved, source="web", device="phone web app", read_id=read_id, tag=tag)
-                except Exception as exc:  # noqa: BLE001 - preserve the completed write on a wrapped refusal too
-                    if datastore_mode.refusal_from(exc) is None:
-                        raise
-                    partial = inventory.AddResult(spool_ids=out["spool_ids"])
-                    raise inventory.AddFailed("the spools were added but intake history was refused", partial) from exc
-                if hid:
-                    out["history_id"] = hid
-            return out
+            def save(sm, items, rules, uid, tag_check):
+                r = save_request.save(sm, items, rules, uid, save=asked, tag_check=tag_check, history={
+                    "source": "web", "device": "phone web app", "read_id": read_id, "tag": uid})
+                told.update(save_request.notes(r), **({"history_id": r.history_id} if r.history_id else {}))
+                return r
+            return {**self.tools.add_spools(items, False, link, save=save), **told}
 
-        return await anyio.to_thread.run_sync(run)
+        try:
+            return await anyio.to_thread.run_sync(run)
+        except Exception as exc:  # noqa: BLE001 - the page must know whether to keep a save with an id
+            state = save_request.state_after(exc) if "save_id" in body else None
+            if state is None:
+                raise
+            reply = self._handle_api_exception(request, exc)
+            return JSONResponse({**json.loads(reply.body), "save_state": state}, reply.status_code,
+                                headers={"Cache-Control": "no-store"})
 
     async def tag(self, request: Request):
         def run() -> dict:

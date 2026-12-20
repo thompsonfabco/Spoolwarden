@@ -13,6 +13,8 @@ from starlette.routing import Route
 
 from ... import datastore_mode, demo, event_sink, hubport, lan, modules, pairing, shared_files, storage
 from ...intake import CapReached, ReadError
+from ...inventory import save_request
+from ...inventory.save_replay import SaveError
 from .. import mcp_tools, pages, printers_app
 from ..errors import TapChanged
 from ..mcp_tools import Tools
@@ -227,6 +229,9 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
             from ...setup_page.refusal_log import log_datastore_refusal
             log_datastore_refusal("intake: ", refused)
             return self._datastore_refusal_json(refused, exc)
+        if isinstance(exc, SaveError):
+            status, fields = save_request.refusal(exc)
+            return JSONResponse({**fields, "error": fields["message"], "code": fields["error"]}, status)
         if isinstance(exc, CapReached):
             return JSONResponse({"error": str(exc)}, 429)
         if isinstance(exc, ReadError):
@@ -276,6 +281,7 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
             try:
                 await anyio.to_thread.run_sync(self._need_settings)
                 if user is not None:
+                    request.state.save_scope = f"user:{user['id']}"
                     with event_sink.acting({"type": "user", "id": user["id"], "name": user["username"]}):
                         res = await fn(request)
                 else:

@@ -8205,7 +8205,10 @@
     <string name="save_tag_changed">Another tag is on the reader now. Nothing was saved.</string>
     <string name="save_tag_gone">No tag is on the reader. Nothing was saved.</string>
     <string name="save_tag_silent">The tag reader does not answer. Nothing was saved; your entry is kept.</string>
+    <string name="save_other_sender">This save was sent under another pairing or sign-in. Check the list before you add these spools again.</string>
+    <string name="save_check_list">The inventory did not answer. Check the list before you add the spools again.</string>
     <!-- 1=id -->
+    <string name="save_tag_not_linked">Spool %1$s is saved, but its tag is not linked. Link it on Open spool.</string>
     <!-- 1=count -->
     <string name="check_old_data">%1$d old inventory data items are kept on this machine</string>
     <!-- 1=count -->

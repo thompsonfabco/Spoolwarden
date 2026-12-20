@@ -137,8 +137,8 @@ class Tools:
         return {"matches": len(res), "filaments": rows, "truncated": paging["has_more"], **paging}
 
     def add_spools(self, items: list[dict], dry_run: bool = True, link_tag: str | None = None, *,
-                   new_filaments_only_lines: bool = False, with_saved: bool = False, ai_note: bool = False,
-                   via_hub: bool = False) -> dict:
+                   new_filaments_only_lines: bool = False, ai_note: bool = False, via_hub: bool = False,
+                   save=None) -> dict:
         """Add spools (vendor + name reuse an existing filament). `link_tag` (the web app): the tag a label read
         saw; nothing is added when it is no longer the readers' last tap (checked while the inventory is locked).
         `new_filaments_only_lines` (the MCP path, ): `line` / `bambu_parent` are dropped from items that
@@ -147,7 +147,8 @@ class Tools:
         `ai_note` (the MCP path): a dry run ends with the instruction to call again with dry_run=false, which is
         text for an AI client, so the web app's preview leaves it out.
         `via_hub` (the connector, with `kit_writes` and the Enterprise module on): the add is the Hub's `POST /api/intake/add` with this unit's
-        token, so the Hub's role check for the web unit decides it, not this process writing Spoolman."""
+        token, so the Hub's role check for the web unit decides it, not this process writing Spoolman.
+        `save` (the Hub's own page): writes a real add in the place of `inventory.add_and_link`, with the save's record."""
         notes: list[str] = []
         if new_filaments_only_lines and isinstance(items, list):
             items = self._drop_lines_of_existing(items)
@@ -158,15 +159,15 @@ class Tools:
             return {"output": "\n".join([*(res.get("lines") or []), *notes]), "exit_code": 0,
                     "spool_ids": res.get("spool_ids") or [], "dry": bool(res.get("dry")), "items": res.get("items") or []}
         uid = tags.normalize_uid(str(link_tag)) if link_tag else None
-        r = inventory.add_and_link(self.sm, items, self._rules(), bool(dry_run), uid,
-                                   tag_check=self._still_on_reader(uid) if uid else None)
+        tag_check = self._still_on_reader(uid) if uid else None
+        if save is not None and not dry_run:
+            r = save(self.sm, items, self._rules(), uid, tag_check)
+        else:
+            r = inventory.add_and_link(self.sm, items, self._rules(), bool(dry_run), uid, tag_check=tag_check)
         if r.dry and ai_note:
             notes.append("dry run: nothing written. Show the user, then call again with dry_run=false.")
-        out = {"output": "\n".join(r.lines + notes), "exit_code": 0, "spool_ids": r.spool_ids, "dry": r.dry,
-               "items": r.items}
-        if with_saved:                  # the kit's own page records the save in the intake history
-            out.update(saved=r.saved, tag=uid)
-        return out
+        return {"output": "\n".join(r.lines + notes), "exit_code": 0, "spool_ids": r.spool_ids, "dry": r.dry,
+                "items": r.items}
 
     def _still_on_reader(self, uid: str):
         """The check that a spool's tag is still the readers' last tap: TapChanged with what the person sees."""

@@ -9,8 +9,10 @@ How to extend in 2 steps:
 2. Pass it with the id to `inventory.save_replay.save_once`."""
 from __future__ import annotations
 
+import hashlib
 from uuid import UUID, uuid4
 
+PAGE_SCOPE = "page"  # the Hub's own page without a sign-in: it knows no sender, and the id itself cannot be guessed
 HUB_SCOPE = "hub"  # the sender of the ids the Hub makes itself, for a client that sends none
 
 
@@ -41,6 +43,25 @@ def save_id(value) -> str:
         return str(UUID(value))
     except (ValueError, TypeError, AttributeError):
         raise ValueError("save_id must be a UUID") from None
+
+
+def sender_mark(scope: str) -> str:
+    """What a client keeps beside its id, so that a save sent again under another pairing or sign-in is noticed. It tells
+    nothing about the sender."""
+    return hashlib.sha256(b"save-sender:" + scope.encode()).hexdigest()[:16]
+
+
+def unpack(body: dict) -> dict:
+    """The fields of a request. A save with an id comes whole inside `save_replay_v1`: a Hub that does not know ids then
+    finds nothing to add in it, instead of adding the spools without the id."""
+    if "save_replay_v1" not in body:
+        if "save_id" in body:
+            raise ValueError("a save_id is sent inside save_replay_v1")
+        return body
+    fields = body["save_replay_v1"]
+    if len(body) != 1 or not isinstance(fields, dict) or fields.get("dry_run", False) is not False:
+        raise ValueError("save_replay_v1 must hold one whole save")
+    return {**fields, "save_id": save_id(fields.get("save_id")), "dry_run": False}
 
 
 def hub_save() -> tuple[str, str]:
