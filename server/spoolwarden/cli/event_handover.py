@@ -16,7 +16,7 @@ import logging
 from .. import event_kinds, event_sink, events, output
 from ..station.page import catalogue_text
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)  # keeps the technical cause out of the notice the owner reads
 
 PATH = "/api/events/cli"       # the Hub's route for it
 BATCH = 100                    # events per call (the Hub takes 500)

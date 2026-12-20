@@ -85,7 +85,7 @@ def sink_with(*events) -> event_handover.HandoverSink:
     return sink
 
 
-RENAME = ("printer.changed", {"type": "printer", "id": "SN1", "name": "Annex"}, {"type": "cli"}, {"family": "bambu", "names": "name"})
+RENAME = ("printer.changed", {"type": "printer", "id": "SN1", "name": "Annex"}, {"type": "cli"}, {"family": "bambu", "names": "name"})  # a rename as `sink.write` takes it
 
 
 def test_the_sink_keeps_the_listed_events_in_order_with_their_time_and_origin():
