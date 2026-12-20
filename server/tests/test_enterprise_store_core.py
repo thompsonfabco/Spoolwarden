@@ -669,6 +669,35 @@ def test_self_check_passes_and_enforces_every_refusal(tmp_path: Path) -> None:
     assert exc_new.value.compatible_from == future_version
 
 
+def test_self_check_hands_a_remote_server_to_the_delegate_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check after connecting (§7.5) is the delegate's: its refusal ends the self-check, local mode never asks it."""
+    remote = conninfo.parse_database_xml(
+        '<enterprise-database version="1">'
+        '  <server mode="remote" host="pg1.corp.example" port="5432" dbname="sw" '
+        '          sslmode="verify-full" sslrootcert="/etc/ca.pem" auth="scram-sha-256"/>'
+        "</enterprise-database>"
+    )
+    asked: list[dict[str, Any]] = []   # what each call of the delegate check was given
+
+    def refuse(raw, *, server_version_num=None, server_encoding=None, role_attrs=None):
+        asked.append({"version": server_version_num, "encoding": server_encoding, "attrs": role_attrs})
+        raise RoleCheckError("the delegate check refused this server", check="delegate_test")
+
+    monkeypatch.setattr(conninfo, "_validate_remote_delegate", refuse)
+    marker = tmp_path / "restore-pending.xml"        # absent: no restore is pending
+    role = remote.roles["service_r"]
+    conn = _make_self_check_conn(cur_user=role, sess_user=role, process_role=role)
+    with pytest.raises(RoleCheckError) as refused:
+        pool.run_self_check(conn, remote, "service_r", restore_pending_file=marker)
+    assert refused.value.check == "delegate_test"
+    assert len(asked) == 1 and asked[0]["version"] == 160004 and asked[0]["encoding"] == "UTF8"
+    assert asked[0]["attrs"]["role_key"] == "service_r" and asked[0]["attrs"]["current_user"] == role
+
+    asked.clear()
+    pool.run_self_check(_make_self_check_conn(), _local_cfg(), "service_r", restore_pending_file=marker)
+    assert asked == []                                # a local server is not asked
+
+
 # ---------------------------------------------------------------------------
 # 5. ReadHandle, WriteHandle & Tx commit-time event queue (§8.4)
 # ---------------------------------------------------------------------------
