@@ -38,6 +38,11 @@ class Refused(nofollow.LinkRefused):
     between two steps: nothing was done through it."""
 
 
+def seal_target(path: str | os.PathLike[str]) -> Path:
+    """Resolve a possible symlink for a second seal lookup, never to authorize a write through the link."""
+    return Path(os.path.realpath(path))
+
+
 def supported() -> bool:
     return (os.name != "nt" and bool(NOFOLLOW) and bool(DIRECTORY) and os.open in os.supports_dir_fd
             and os.stat in os.supports_dir_fd)
