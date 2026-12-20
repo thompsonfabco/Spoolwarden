@@ -3,13 +3,16 @@ the daily cap only for cloud reads, and the HTTP client, against the fake reader
 from __future__ import annotations
 
 import base64
+import http.server
+import json
 import logging
 import socket
+import threading
 
 import anthropic
 import pytest
 from fakes.hub_settings import NATIVE
-from fakes import local_reader_fake as lrf
+from fakes import fake_certs, local_reader_fake as lrf
 from fakes.claude_fake import FakeClaude
 from starlette.testclient import TestClient
 
@@ -531,6 +534,66 @@ def test_a_redirect_is_never_followed_with_the_token(sm, tmp_path):
     finally:
         reader.stop()
         elsewhere.stop()
+
+
+class _EarlyReader(http.server.BaseHTTPRequestHandler):
+    """The real reader's order: the token is checked before the body is read, and the connection closes after the answer.
+    With `server.deaf` it closes every connection without an answer."""
+
+    def do_POST(self):
+        self.server.calls.append((self.path, int(self.headers["Content-Length"])))
+        if self.server.deaf:
+            return
+        refused = self.headers.get("Authorization") != "Bearer right"
+        if not refused:
+            self.rfile.read(int(self.headers["Content-Length"]))
+        answer = json.dumps({"error": {"code": "unauthorized" if refused else "no_photos", "message": "x"}}).encode()
+        self.send_response(401 if refused else 400)
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(params=["http", "https"])
+def early_reader(request, tmp_path):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _EarlyReader)
+    if request.param == "https":
+        server.socket = fake_certs.Leaf("reader").server_ctx(tmp_path / "reader-tls").wrap_socket(server.socket, server_side=True)
+    server.url = f"{request.param}://127.0.0.1:{server.server_address[1]}"
+    server.calls, server.deaf = [], False
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    yield server
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+def _send_photo(server, size: int) -> str:
+    """The code of the error a read of one photo of `size` bytes ends with."""
+    setup(server.url, {"server": True, "local_intake": True})
+    with pytest.raises(local_reader.LocalReaderError) as e:
+        local_reader.read(config.load(), [b"x" * size], "", [], [], None)
+    return e.value.code
+
+
+@pytest.mark.parametrize("size", [100, 1_000_000, 2_900_000, 12_000_000])
+def test_a_refused_token_is_named_whatever_the_size_of_the_photo(early_reader, size):
+    (config.paths().etc / local_reader.TOKEN_FILE).write_text("wrong\n")
+    assert _send_photo(early_reader, size) == "unauthorized"
+    assert early_reader.calls[0][0] == "/v1/read" and early_reader.calls[0][1] > size
+    assert early_reader.calls[1:] in ([], [("/v1/read", 2)])            # at most one small question after it
+
+
+def test_a_reader_that_cuts_every_call_off_does_not_answer(early_reader):
+    """No token is blamed for a reader that closes each connection without a word."""
+    (config.paths().etc / local_reader.TOKEN_FILE).write_text("right\n")
+    early_reader.deaf = True
+    assert _send_photo(early_reader, 2_900_000) == "unreachable"
+    assert early_reader.calls[1:] == [("/v1/read", 2)]
 
 
 def test_a_claude_call_that_never_reached_it_gives_its_read_back(sm, fake_reader):

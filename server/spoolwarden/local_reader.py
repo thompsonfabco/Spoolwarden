@@ -45,6 +45,7 @@ import http.client
 import json
 import logging
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -71,7 +72,10 @@ BUNDLE_TIMEOUT = 120
 BUNDLE_CAP = 40 * 1048576        # the reader's own bundle limit is 25 MB; more than this is not a bundle of ours
 SUBMIT_TIMEOUT = 600             # the upload plus the reader's proof of work (a few seconds of CPU, more on a slow box)
 SUBMIT_LOST = 60                 # seconds without an answer during a send until its result counts as unknown
+ASK_AGAIN_TIMEOUT = 5            # seconds for the small question why a reader ended a call before it had the whole body
 ENFORCE_HTTPS = False            # True once the reader serves HTTPS: an http:// address on another machine is then refused
+TEXT_TOKEN = ("the local reader's token is wrong or missing (set it on the setup page or with sudo spoolwarden "
+              "local-intake token)")    # the reader answered 401
 TEXT_NEEDS_HTTPS = "A Label Reader on another machine needs an https address."
 TEXT_NOT_HTTPS_NOTE = "The Label Reader at {address} is not using HTTPS. A later Label Reader version adds it."
 TEXT_NOT_HTTPS_ROW = "The Label Reader at {address} is not using HTTPS."      # with the switch on
@@ -285,6 +289,28 @@ def _opener_for(url: str):
     return urllib.request.build_opener(_NoRedirect, h), h
 
 
+# What a call meets when the reader closes the connection while the body is still on its way
+_CUT_OFF = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLEOFError, ssl.SSLZeroReturnError)
+
+
+def _refuses_token(opener, url: str, headers: dict, timeout: float) -> bool:
+    """Whether the reader refuses the token of a call that it cut off. It checks the token before it reads the body, and
+    its answer is lost when it closes the connection on a large one. A read without photos carries the same token in a
+    body too small for that, and the reader reads nothing for it."""
+    base, found, _rest = url.partition("/v1/")
+    if not found:
+        return False
+    req = urllib.request.Request(f"{base}/v1/read", data=b"{}", method="POST", headers=headers)
+    try:
+        with opener.open(req, timeout=timeout):  # noqa: build-step
+            return False
+    except urllib.error.HTTPError as e:
+        with e:
+            return e.code == 401 or _error_of(e.read() or b"")[0] == "unauthorized"
+    except (urllib.error.URLError, http.client.HTTPException, OSError):
+        return False
+
+
 def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False, method: str | None = None,
              errors: dict | None = None, raw_cap: int | None = None) -> dict | bytes:
     """One call. `method` defaults to GET without a body, POST with one. `errors`: {reader error code or HTTP status:
@@ -330,8 +356,7 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
                 f": {msg}" if msg else "")
             log.warning("local reader %s %s -> HTTP %s (code=%s)", actual_method, url, e.code, code or "-")
             if e.code == 401 or code == "unauthorized":
-                raise LocalReaderError("unauthorized", "the local reader's token is wrong or missing (set it on "
-                                                       "the setup page or with sudo spoolwarden local-intake token)") from None
+                raise LocalReaderError("unauthorized", TEXT_TOKEN) from None
             if code == "unsupported_api_version":
                 raise LocalReaderError("version", "the local reader does not speak this kit's API version: "
                                                   "update the local reader") from None
@@ -357,6 +382,11 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
                 raise LocalReaderError("cert_changed", f"{TEXT_CERT_CHANGED.format(address=urlparse(url).netloc)} "
                                                        f"{TEXT_CERT_FIX}") from None
             log.warning("local reader %s %s failed: %s", actual_method, url, reason)
+            if auth and data and isinstance(reason, _CUT_OFF):
+                datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+                left = min(ASK_AGAIN_TIMEOUT, deadline - time.monotonic())
+                if left > 0 and _refuses_token(opener, url, headers, left):
+                    raise LocalReaderError("unauthorized", TEXT_TOKEN) from None
             raise LocalReaderError("unreachable", f"the local reader at {urlparse(url).netloc} does not answer "
                                                   f"({reason})") from None
     if raw_cap is not None:
