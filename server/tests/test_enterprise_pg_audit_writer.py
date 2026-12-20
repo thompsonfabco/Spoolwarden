@@ -443,11 +443,13 @@ def test_the_chain_head_is_no_start_for_the_chain(pg_store, pg_role_conn, k, wit
     assert not admin_ops.audit_verify(anchors=anchors, helper_store=pg_store["helper"]).ok
 
 
-@pytest.mark.parametrize("partition, with_anchors", [(_OLD_PART, True), ("audit.event_y2026m11", False)])
+@pytest.mark.parametrize("partition, with_anchors", [(_OLD_PART, True), ("last month", False)])
 def test_a_forged_prune_does_not_remove_anchored_or_recent_events(pg_store, pg_role_conn, partition, with_anchors):
     """Ids 1 to 4 deleted (2 and 4 anchored at the SIEM), with a prune_log row and a forged chained audit.pruned dated
     now: a prune appended after the anchors cannot remove anchored ids, and a prune of a partition younger than the
     retention floor is no prune."""
+    if partition == "last month":
+        partition = f"audit.event_{_now().replace(day=1) - timedelta(days=1):y%Ym%m}"
     _five_events(pg_role_conn)
     h = _hashes(pg_role_conn)
     dba = _dba(pg_role_conn)
