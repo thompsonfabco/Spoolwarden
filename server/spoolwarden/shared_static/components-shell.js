@@ -131,7 +131,12 @@ function keepNavFocusVisible(nav, topbar) {
   };
   // A preceding group can grow without resizing the fixed-height rail.
   if (typeof ResizeObserver !== "undefined") {
-    const observer = new ResizeObserver(() => { takeBarFromSide(); fitParts(nav); reveal(); });
+    let queued = false;      // a pass is waiting for the next frame: changes made while the observer reports would loop
+    const observer = new ResizeObserver(() => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; takeBarFromSide(); fitParts(nav); reveal(); });
+    });
     observer.observe(nav);
     for (const group of groups) observer.observe(group);
   }
