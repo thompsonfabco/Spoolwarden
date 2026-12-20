@@ -94,7 +94,36 @@ def _env(work: Path) -> dict:
 
 def _venv(work: Path) -> Path:
     venv = work / "venv"
-    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True, timeout=300)
+    # A cached venv's bin directory may not identify the stdlib for another nested venv.
+    base = Path(sys.base_exec_prefix) / "bin" / f"python{sys.version_info.major}.{sys.version_info.minor}"
+    if not base.is_file():
+        pytest.fail(f"Missing base Python interpreter: {base}")
+    # Use the same CLI entry point before venv.__main__ discards ensurepip's captured output.
+    bootstrap = """
+import subprocess
+import sys
+import sysconfig
+import venv
+expected_version, expected_prefix = sys.argv[1:3]
+del sys.argv[1:3]
+if sys.version.split()[0] != expected_version or sys.base_exec_prefix != expected_prefix:
+    sys.exit(f"Unexpected base Python: {sys.executable} {sys.version.split()[0]} {sys.base_exec_prefix}")
+print(f"Python {sys.version.split()[0]} {sys.executable} stdlib={sysconfig.get_path('stdlib')}")
+try:
+    venv.main()
+except subprocess.CalledProcessError as exc:
+    sys.stderr.buffer.write((exc.output or b"")[-4096:] + b"\\n")
+    sys.exit(str(exc))
+"""
+    result = subprocess.run([str(base), "-c", bootstrap, sys.version.split()[0], sys.base_exec_prefix, str(venv)],
+                            capture_output=True, timeout=300)
+    print(result.stdout[:1024].decode("utf-8", "replace").strip())
+    cfg = venv / "pyvenv.cfg"
+    if cfg.is_file():
+        print(next((line[:512] for line in cfg.read_text(encoding="utf-8").splitlines() if line.startswith("home =")), ""))
+    if result.returncode:
+        detail = result.stderr[-4608:].decode("utf-8", "replace")
+        pytest.fail(f"venv bootstrap failed ({result.returncode}): {detail}")
     return venv
 
 
