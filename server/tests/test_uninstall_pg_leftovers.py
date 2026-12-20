@@ -367,6 +367,20 @@ def test_an_empty_mount_where_no_data_was_seen_stops_the_purge(machine, holds):
     assert (folder / "postgresql.conf").is_file() and (folder / MARKER).is_file()
 
 
+@pytest.mark.parametrize("record", ["sound", "empty"])
+def test_an_empty_folder_is_removed_before_the_drop_by_hand(machine, record):
+    """pg_dropcluster refuses a data folder that belongs to root, as the folder under a mount often does."""
+    folder, data = machine.add("16/spoolwarden"), machine.var / "16/spoolwarden"
+    shutil.rmtree(data)
+    data.mkdir()
+    if record == "empty":
+        (folder / MARKER).write_text("")
+    assert f", remove the empty folder {data} and run: pg_dropcluster 16 spoolwarden" in machine.run(status=1)
+    data.rmdir()
+    subprocess.run(["pg_dropcluster", "--stop", "16", "spoolwarden"], env=machine.env, check=True)
+    assert machine.run().endswith(NOT_FOUND) and tree(machine.etc) == {}
+
+
 def test_an_empty_mount_does_not_stop_the_purge_after_a_failed_one(machine):
     data = machine.tmp / "disk"
     folder = machine.add("16/spoolwarden", data=data)

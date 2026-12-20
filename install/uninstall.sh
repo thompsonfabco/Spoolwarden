@@ -457,6 +457,14 @@ if [ "$PURGE" -eq 1 ]; then
             pg_dropcluster --stop "$1" spoolwarden || true      # what is left says whether it worked, not its status
         fi
     }
+    # pg_fit_by_hand, for pg_drop: makes the words in $by_hand fit $data as it is now.
+    pg_fit_by_hand() {
+        if mountpoint -q -- "$data"; then               # files of others may lie under it
+            by_hand=${by_hand/"$drop"/"unmount $data and purge again"}
+        elif [ -e "$data" ] && pg_empty_folder "$data"; then    # the command refuses a folder of root's, as a mount point often is
+            by_hand=${by_hand/"$drop"/"remove the empty folder $data and $drop"}
+        fi
+    }
     # pg_drop MAJOR: drops that version's spoolwarden cluster. It fails, and says why, unless the data is proven gone: the
     # command also ends with 0 when it could not delete the data, and the data folder may be anywhere.
     pg_drop() {
@@ -479,11 +487,8 @@ if [ "$PURGE" -eq 1 ]; then
                 return 0
             fi
             data=$(pg_conftool -s "$1" spoolwarden show data_directory 2>/dev/null) || data=""
-            if [ -n "$data" ] && mountpoint -q -- "$data"; then
-                by_hand=${by_hand/"$drop"/"unmount $data and purge again"}
-            else
-                by_hand=${by_hand/"$drop"/"$drop. Then purge again"}
-            fi
+            if [ -n "$data" ]; then pg_fit_by_hand; fi
+            by_hand=${by_hand/"$drop"/"$drop. Then purge again"}
             by_hand=${by_hand/When its data is deleted/When that folder is gone or empty}
             pg_left "$1" "its record $conf/$PG_MARKER is empty, is a link or is reached through one, and no data was deleted. Put the real folder and file back in their place, then purge again. If that cannot be done, check its data folder${data:+ $data} by hand. $by_hand"
             return 1
@@ -510,7 +515,7 @@ if [ "$PURGE" -eq 1 ]; then
                 return 1
             fi
             here=$(pg_mount_of "$data")
-            if [ "$here" = "$data" ]; then by_hand=${by_hand/"$drop"/"unmount $data and purge again"}; fi     # files of others may lie under it
+            pg_fit_by_hand
             if [ -n "$(pg_marker_value "$1" settings_gone)" ]; then     # installed again after an earlier purge
                 noted="" gone="" again="settings_gone|inside_mount"
             fi
