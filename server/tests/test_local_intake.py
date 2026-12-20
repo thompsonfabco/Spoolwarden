@@ -9,6 +9,7 @@ import logging
 import socket
 import threading
 import time
+import urllib.request
 
 import anthropic
 import pytest
@@ -603,6 +604,7 @@ class _SlowSecondAnswer(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         size = int(self.headers["Content-Length"])
         self.server.calls.append(size)
+        self.server.paths.append(self.path)
         if size > 100:
             return                                      # closes: the photo is cut off
         mode = self.server.mode
@@ -624,6 +626,8 @@ class _SlowSecondAnswer(http.server.BaseHTTPRequestHandler):
                 self.wfile.flush()
                 if self.server.release.wait(0.7):
                     return
+        elif mode == "redirect":                        # to another host
+            self.wfile.write(b"HTTP/1.0 307 x\r\nLocation: %s\r\nContent-Length: 0\r\n\r\n" % self.server.elsewhere.encode())
         elif mode == "forbidden":                       # not a 401, whatever its code says
             body = json.dumps({"error": {"code": "unauthorized", "message": "x"}}).encode()
             self.wfile.write(head + b"Content-Length: %d\r\n\r\n" % len(body) + body)
@@ -639,7 +643,8 @@ def slow_reader(monkeypatch):
     monkeypatch.setattr(local_reader, "ASK_AGAIN_TIMEOUT", 1.5)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowSecondAnswer)
     server.url = f"http://127.0.0.1:{server.server_address[1]}"
-    server.calls, server.mode, server.status, server.release = [], "complete", 401, threading.Event()
+    server.calls, server.paths, server.mode, server.status, server.release = [], [], "complete", 401, threading.Event()
+    server.elsewhere = ""                       # where the mode "redirect" sends the caller
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     yield server
@@ -674,6 +679,64 @@ def test_the_small_question_has_one_limit_for_all_of_it(slow_reader, status):
 def test_only_a_complete_401_names_the_token(slow_reader):
     assert _first_error(slow_reader, "complete") == "unauthorized"
     assert _first_error(slow_reader, "forbidden") == "unreachable"      # another status, whatever its code says
+
+
+@pytest.fixture
+def addressed(slow_reader, monkeypatch):
+    """`slow_reader` with every connection sent to it whatever the address, the address asked for noted in `.asked`."""
+    asked, real = [], socket.create_connection
+
+    def connect(address, *args, **kwargs):
+        asked.append(address)
+        return real(("127.0.0.1", slow_reader.server_address[1]), *args, **kwargs)
+    monkeypatch.setattr(socket, "create_connection", connect)
+    slow_reader.asked = asked
+    return slow_reader
+
+
+@pytest.mark.parametrize("address, expected", [
+    ("http://[fd00::a1]", ("fd00::a1", 80)),                # no port: the last group is not one
+    ("http://[fd00::1:80]", ("fd00::1:80", 80)),            # looks like an address and a port
+    ("http://[fd00::a1]:8080", ("fd00::a1", 8080)),
+    ("http://192.0.2.7", ("192.0.2.7", 80)),
+    ("http://192.0.2.7:8080", ("192.0.2.7", 8080)),
+    ("http://reader.example", ("reader.example", 80)),
+    ("http://reader.example:8080", ("reader.example", 8080)),
+])
+def test_the_small_question_goes_where_the_first_request_went(addressed, address, expected):
+    addressed.url = address
+    assert _first_error(addressed, "complete") == "unauthorized"
+    assert set(addressed.asked) == {expected}
+    assert addressed.calls[1:] == [2] and addressed.paths == ["/v1/read", "/v1/read"]
+
+
+@pytest.mark.parametrize("excluded", [False, True])
+def test_the_small_question_takes_the_proxy_rules_of_the_first_request(addressed, monkeypatch, excluded):
+    for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:3128")
+    if excluded:
+        monkeypatch.setenv("no_proxy", "reader.example")
+    monkeypatch.setattr(local_reader, "_OPENER", urllib.request.build_opener(local_reader._NoRedirect))
+    addressed.url = "http://reader.example"
+    assert _first_error(addressed, "complete") == "unauthorized"
+    expect = "/v1/read" if excluded else "http://reader.example/v1/read"          # the proxy gets the whole address
+    assert addressed.paths == [expect, expect]
+
+
+def test_a_redirect_of_the_small_question_never_carries_the_token(slow_reader):
+    other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _EarlyReader)
+    other.calls, other.deaf = [], False
+    thread = threading.Thread(target=other.serve_forever)
+    thread.start()
+    try:
+        slow_reader.elsewhere = f"http://127.0.0.1:{other.server_address[1]}/v1/read"
+        assert _first_error(slow_reader, "redirect") == "unreachable"
+        assert other.calls == []
+    finally:
+        other.shutdown()
+        thread.join()
+        other.server_close()
 
 
 def test_a_claude_call_that_never_reached_it_gives_its_read_back(sm, fake_reader):

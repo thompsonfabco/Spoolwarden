@@ -260,17 +260,61 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
+class _Watch:
+    """The sockets of one question that must end by its time, and whether that time has run out."""
+
+    def __init__(self):
+        self.socks: list = []                 # the sockets opened for the question, to be shut when its time runs out
+        self.late = threading.Event()         # set when the time has run out
+
+
+class _Watched:
+    """A connection that hands its socket to `watch` (set by the handler that made it) once it is connected."""
+    watch: _Watch | None = None               # the question's watch
+
+    def connect(self):
+        super().connect()
+        self.watch.socks.append(self.sock)
+
+
+class _WatchedConnection(_Watched, http.client.HTTPConnection):
+    pass
+
+
+class _WatchedPinned(_Watched, station_client.PinnedConnection):
+    pass
+
+
+class _WatchHTTP(urllib.request.HTTPHandler):
+    """http:// through a connection that `watch` can shut."""
+
+    def __init__(self, watch: _Watch):
+        super().__init__()
+        self.watch = watch                    # the question's watch
+
+    def http_open(self, req):
+        def make(host, timeout=None, **_ignored):
+            conn = _WatchedConnection(host, timeout=timeout)
+            conn.watch = self.watch
+            return conn
+        return self.do_open(make, req)
+
+
 class _PinHandler(urllib.request.HTTPSHandler):
     """https:// through a connection pinned to `fp` (station_client.PinnedConnection); with `fp` None the certificate
-    met is left in `seen` for the caller to keep (trust on first use)."""
+    met is left in `seen` for the caller to keep (trust on first use). With a `watch` the socket is also handed to it."""
 
-    def __init__(self, fp: str | None):
+    def __init__(self, fp: str | None, watch: _Watch | None = None):
         super().__init__()
-        self.fp, self.seen, self._conn = fp, None, None
+        self.fp, self.seen, self._conn, self.watch = fp, None, None, watch
 
     def https_open(self, req):
         def make(host, timeout=None, **_ignored):
-            self._conn = station_client.PinnedConnection(host, None, self.fp, timeout)
+            if self.watch is None:
+                self._conn = station_client.PinnedConnection(host, None, self.fp, timeout)
+            else:
+                self._conn = _WatchedPinned(host, None, self.fp, timeout)
+                self._conn.watch = self.watch
             return self._conn
         try:
             return self.do_open(make, req)
@@ -283,11 +327,11 @@ def _origin(url: str) -> str:
     return f"{u.scheme.lower()}://{(u.hostname or '').lower()}:{u.port or (443 if u.scheme.lower() == 'https' else 80)}"
 
 
-def _opener_for(url: str):
-    """(opener, pin handler or None): plain for http, a pinned one for https."""
+def _opener_for(url: str, watch: _Watch | None = None):
+    """(opener, pin handler or None): plain for http, a pinned one for https. With a `watch` the sockets are handed to it."""
     if urlparse(url).scheme.lower() != "https":
-        return _OPENER, None
-    h = _PinHandler(station_client.pin_get(PIN_KIND, _origin(url)))
+        return (_OPENER if watch is None else urllib.request.build_opener(_NoRedirect, _WatchHTTP(watch))), None
+    h = _PinHandler(station_client.pin_get(PIN_KIND, _origin(url)), watch)
     return urllib.request.build_opener(_NoRedirect, h), h
 
 
@@ -295,50 +339,45 @@ def _opener_for(url: str):
 _CUT_OFF = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLEOFError, ssl.SSLZeroReturnError)
 
 
-def _refuses_token(url: str, headers: dict, fp: str | None, timeout: float) -> bool:
+def _refuses_token(url: str, headers: dict, timeout: float) -> bool:
     """Whether the reader refuses the token of a call that it cut off. It checks the token before it reads the body, and
     its answer is lost when it closes the connection on a large one. A read without photos carries the same token in a
-    body too small for that, and the reader reads nothing for it. `timeout` is for the whole question, not for each socket
-    step; no redirect is followed; only a complete 401 is a yes, whatever goes wrong with the answer is a no."""
+    body too small for that, and the reader reads nothing for it. The question goes the way of the first request (the same
+    kind of opener: address, proxy and pin). `timeout` is for the whole question, not for each socket step; no redirect is
+    followed; only a complete 401 is a yes, whatever goes wrong with the answer is a no."""
     base, found, _rest = url.partition("/v1/")
-    u = urlparse(base)
-    if not found or not u.hostname:
+    if not found:
         return False
-    host = f"{u.hostname}:{u.port}" if u.port else u.hostname
-    if u.scheme.lower() == "https":
-        conn = station_client.PinnedConnection(host, None, fp, timeout)
-    else:
-        conn = http.client.HTTPConnection(host, timeout=timeout)
-
-    held: list = []                                  # the socket, which the connection lets go of once it has an answer
-
-    late = threading.Event()                         # set when the limit has run out
+    watch = _Watch()
+    opener, _pin = _opener_for(url, watch)
 
     def give_up():                                   # ends a step that waits past the limit of the whole question
-        late.set()
-        for sock in held:
+        watch.late.set()
+        for sock in watch.socks:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-        conn.close()
 
     timer = threading.Timer(timeout, give_up)
     timer.daemon = True
     timer.start()
+    req = urllib.request.Request(f"{base}/v1/read", data=b"{}", method="POST", headers=headers)
     try:
-        conn.connect()
-        held.append(conn.sock)
-        conn.request("POST", f"{u.path}/v1/read", body=b"{}", headers=headers)
-        resp = conn.getresponse()
-        body = resp.read(ASK_AGAIN_CAP + 1)
-        whole = len(body) <= ASK_AGAIN_CAP and not resp.length and not late.is_set()    # nothing left of the body
-        return whole and resp.status == 401
-    except (http.client.HTTPException, OSError, ValueError):
+        with opener.open(req, timeout=timeout):  # noqa: build-step
+            return False
+    except urllib.error.HTTPError as e:
+        try:
+            with e:
+                body = e.read(ASK_AGAIN_CAP + 1)
+                whole = len(body) <= ASK_AGAIN_CAP and not getattr(e.fp, "length", None) and not watch.late.is_set()
+                return whole and e.code == 401
+        except (http.client.HTTPException, OSError, ValueError):
+            return False
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
         return False
     finally:
         timer.cancel()
-        conn.close()
 
 
 def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False, method: str | None = None,
@@ -415,7 +454,7 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
             if auth and data and isinstance(reason, _CUT_OFF):
                 datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
                 left = min(ASK_AGAIN_TIMEOUT, deadline - time.monotonic())
-                if left > 0 and _refuses_token(url, headers, pin.fp if pin is not None else None, left):
+                if left > 0 and _refuses_token(url, headers, left):
                     raise LocalReaderError("unauthorized", TEXT_TOKEN) from None
             raise LocalReaderError("unreachable", f"the local reader at {urlparse(url).netloc} does not answer "
                                                   f"({reason})") from None
