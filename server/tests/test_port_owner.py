@@ -292,7 +292,7 @@ def test_every_reason_has_a_text_for_the_owner():
     assert set(takeover.PORT_REASON_TEXT) == set(takeover.PORT_REASONS)
     for reason in takeover.PORT_REASONS:
         text = takeover.PortLook("other", reason).text()
-        assert "{" not in text and str(takeover.PORT) in text
+        assert "{" not in text and (str(takeover.PORT) in text or reason == "stopped")     # stopped: the unit's own port went quiet
 
 
 @POSIX
