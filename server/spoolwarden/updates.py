@@ -919,7 +919,7 @@ def _modules_fit(target: str) -> bool:
 def _enterprise_on() -> bool:
     """True when the Enterprise module is enabled in the hub's settings."""
     try:
-        raw = config.load_raw()
+        raw = config.load_bootstrap()
     except (OSError, ValueError):
         return False
     return "enterprise" in modules.enabled(raw)

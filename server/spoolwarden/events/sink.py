@@ -76,7 +76,7 @@ def enterprise_log() -> bool:
             _USE_PG_LAST.clear()            # an answer given as HOME says nothing about this installation now
         _USE_PG_MODE[:] = [state.mode]
     try:
-        cfg = config.load()
+        cfg = config.load_bootstrap()
         if split and ("modules" not in cfg or datastore_mode.modules_damaged(cfg)):
             return _USE_PG_LAST[-1] if _USE_PG_LAST else True
         on = "enterprise" in modules.enabled(cfg)

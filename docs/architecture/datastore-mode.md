@@ -134,6 +134,59 @@ and are not in `PG_FILE_EXCEPTIONS`.
 | Trusted devices | `setup_trusted.xml` | The browsers the setup page trusts, read before any database work. Root only. |
 | Passphrase | `web_passphrase` | The web sign-in passphrase, readable by the Hub. |
 
+### Hub settings: bootstrap files and database
+
+`config.xml` and `config.json` hold the whole of the Hub's settings in `HOME` and `LEGACY_SPLIT`. In `ENTERPRISE_PG`
+they hold only the bootstrap keys below. Every other key is one document, the `settings` row of `ops.hub_document`
+(`config.split_bootstrap`). A key stays in the files when it is read before the database is open, or by a process that
+has no database role.
+
+Keys that stay in the files:
+
+| Key | Read by | Why it stays |
+|---|---|---|
+| `port` | Hub listener, the command line's look at the running Hub, port changes | The listener port. |
+| `log_level` | Every unit at its start | Logging starts before anything else. |
+| `modules` | Every process: whether Enterprise applies and whether its database is used at all | Decides whether the database is opened. |
+| `inventory_backend` | Unit and apply decisions | Inventory selection. |
+| `inventory_url` and its older name | Inventory clients | Inventory selection (one value under two keys, `config._with_inventory_urls`). |
+| `native_moonraker` | The listener takeover and its rollback | Inventory selection, written with it at the move. |
+| `station` (all of it) | The Weigh Station unit | Its user has no database role. |
+| `web.port` | The web unit's listener, the apply | The listener port. |
+
+Keys kept in the database:
+
+| Key | Holds |
+|---|---|
+| `server_name` | Display name of the Hub. |
+| `model`, `reads_per_day` | Label reading model and its daily limit. |
+| `locations`, `placement` | Storage places and the placing rules. |
+| `printers`, `auto_remap` | Printer entries of old layouts and slot re-mapping. |
+| `library` | Profile library address and schedule. |
+| `web.public_url`, `web.push`, `web.lan`, `web.printer_changes` | Web app settings, all but its port. |
+| `remote` | Remote access. |
+| `orders`, `tag_sources`, `slicer_printers`, `presets_orca`, `presets_orca_nozzles` | Orders file, extra tag readers, slicer and preset choices. |
+| `intake`, `local_intake`, `label_reader` | Label intake, the local reader and correction sharing. |
+| `web_instructions`, `appearance` | Page text and the default theme. |
+| `events` | Event retention. |
+| `inventory_printer_edits` | Whether printers may change inventory through the listener. |
+| `backup`, `updates`, `telemetry`, `operational_rules`, `print_management`, `setup` | Settings of those parts. |
+
+A key not named here is kept in the database.
+
+Rules:
+
+- `config.load()` and `load_raw()` give both halves together. A file's value of a database key is not read, so an old
+  file cannot replace a setting or stand in for the database.
+- A database that does not answer raises `moved_store.Unreachable`. It never reads as default settings. An absent
+  `settings` row means no value is stored.
+- `config.load_bootstrap()` is for a caller that needs file keys only and must not wait for the database: in
+  `ENTERPRISE_PG` it gives those keys and nothing else.
+- `config.save()` writes the database row and the files in one call, and commits the row after the files are written.
+- Secrets are not settings; they are in the secret store or in the protected files named above.
+- The web unit reads the row under `web_r`, which sees no other document.
+- Existing file values are not copied into the database by these rules. The move's import does that.
+
 ### Authentication decisions
 
 Evaluate both startup snapshots and per-request reads. In ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED consult database policy (`multiuser_login`) independently of feature settings. A missing policy yields 503 with a reason. Never serve an unauthenticated network request through a recovery override. In unified mode, emergency access is restricted to local root CLI or the console on the Hub. Test the login overlay and the network fallback independently.

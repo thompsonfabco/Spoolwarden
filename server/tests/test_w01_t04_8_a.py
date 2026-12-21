@@ -102,3 +102,26 @@ def test_pg_a_record_in_the_database_is_kept_for_the_waiting_list(moved_pg):
     rid = intake_history.record_save(SAVED, source="cli")
     assert reader_corrections._kept(intake_history._dir(rid))
     assert not reader_corrections._kept(intake_history._dir("0123456789ab"))
+
+
+def test_pg_a_save_keeps_its_id_when_the_database_goes_away_after_it(moved_pg, monkeypatch):
+    def away(*_args, **_kwargs):
+        raise moved_store.Unreachable("no database", reason="test")
+
+    monkeypatch.setattr(intake_history, "prune", away)
+    rid = intake_history.record_save(SAVED, source="cli")
+    assert rid and intake_history.get(rid)["saved"][0]["spool_ids"] == [7]
+
+
+def test_pg_control_characters_are_dropped_as_the_files_drop_them(moved_pg):
+    intake._keep("abc123", [JPEG], "a\x00 hint", None)
+    assert intake._kept_in_database("abc123")[0]["hint"] == "a hint"
+    intake_history.stash_read("read1", [JPEG], {"items": [{"vendor": "Ac\x00me"}]}, "a\x00 hint")
+    rid = intake_history.record_save(SAVED, source="cli", read_id="read1")
+    read = intake_history.get(rid)["read"]
+    assert (read["hint"], read["items"][0]["vendor"]) == ("a hint", "Acme")
+
+
+def test_pg_no_share_state_is_written_for_a_record_that_is_gone(moved_pg):
+    share_queue._write("0123456789ab", {"entries": {"0123456789ab": "e1"}, "failed": None})
+    assert share_queue._read("0123456789ab") == {"entries": {}, "failed": None}
