@@ -184,7 +184,7 @@ COLUMNS = {
     "inventory.setting": "key value",
     "inventory.meta": "key value",
     "inventory.tare_v1": "authority spool registered vendor line construction revision grams uncertainty",
-    "inventory.rating_v1": "authority product entry facts",
+    "inventory.rating_v1": "authority product entry facts added",
     "inventory.write_gate": "singleton_id state holder started expires token",
     "inventory.usage_entry": "source_kind printer_id id month at job file started ended status outcome filament_mm grams "
                              "spool_id slot observe material vendor name color_hex printer_name error inventory_authority "

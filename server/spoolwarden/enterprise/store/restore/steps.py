@@ -209,6 +209,7 @@ _IDENTITY_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("inventory", "filament", "id"),
     ("inventory", "spool", "id"),
     ("inventory", "import_report", "id"),
+    ("inventory", "rating_v1", "added"),
     ("ops", "follow_queue", "id"),
     ("ops", "rule_intent", "seq"),
     ("monitoring", "sample", "id"),
