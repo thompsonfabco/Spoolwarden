@@ -440,6 +440,12 @@
    " | $"
   ]
  },
+ "inventory/import_rows.py::<module>": {
+  "reason": "regular expression: a month",
+  "values": [
+   "\\d{4}-(?:0[1-9]|1[0-2])"
+  ]
+ },
  "inventory/mutations.py::_write_items": {
   "reason": "Spoolman comment separator",
   "values": [
