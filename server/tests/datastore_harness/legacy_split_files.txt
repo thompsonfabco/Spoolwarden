@@ -254,6 +254,7 @@ test_print_management_w4l_prod_pg_row.py
 test_print_management_webhooks.py
 test_print_management_webhooks_rows.py
 test_rename_b3_env.py
+test_restore_ids_and_locks.py
 test_review_fixes_surfaces.py
 test_s1_install_backup_spool.py
 test_s1_install_pg_upgrade_health.py

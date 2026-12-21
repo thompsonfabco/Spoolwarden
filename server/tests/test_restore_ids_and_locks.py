@@ -1,0 +1,97 @@
+"""After a restore no given-out id comes back, and a restore with too few locks is refused before anything is dropped."""
+from __future__ import annotations
+
+import pytest
+
+from spoolwarden.enterprise.store import cluster
+from spoolwarden.enterprise.store.health import summary
+from spoolwarden.enterprise.store.restore import live_state, locks, steps
+
+KEY = "a" * 64  # one inventory selection's digest
+OWNER = "host=/unused dbname=spoolwarden user=sw_owner"  # never dialled: the connection is replaced
+
+
+class Cursor:
+    """Answers each read from a queue and keeps what was written."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)  # what the reads return, in order
+        self.writes: list[tuple] = []  # the parameters of every setval and insert
+
+    def execute(self, query, params=None):
+        text = str(query)
+        if "setval" in text or "INSERT INTO" in text:
+            self.writes.append(tuple(params))
+
+    def fetchone(self):
+        return self.answers.pop(0)
+
+    def fetchall(self):
+        return self.answers.pop(0)
+
+
+@pytest.mark.parametrize("live,expected", [
+    ({("s", "t", "id"): 40}, 40),   # ids above the backup's were given out and deleted or lost
+    ({("s", "t", "id"): 2}, 7),     # the backup is ahead
+    ({}, 7),                        # a table the live database did not have yet
+    (None, 1007),                   # the live ids could not be read
+])
+def test_a_sequence_goes_past_the_live_value(monkeypatch, live, expected):
+    monkeypatch.setattr(steps, "_identity_values", lambda cur: [("s", "t", "id", 7)])
+    cur = Cursor((5,))
+    steps._sync_identity_sequences(cur, live)
+    assert cur.writes == [("s", "t", "id", expected)]
+
+
+@pytest.mark.parametrize("live,expected", [({KEY: 9}, 10), ({KEY: 1}, 4), (None, 1004)])
+def test_a_selection_generation_goes_one_past_the_higher_value(live, expected):
+    cur = Cursor((True,), [(KEY, 3)])
+    steps._raise_selection_generations(cur, live)
+    assert cur.writes == [(KEY, expected)]
+
+
+def test_the_live_state_carries_the_ids_and_an_old_file_says_it_has_none(tmp_path, monkeypatch):
+    monkeypatch.setattr(live_state, "_file_store_last_id", lambda: 0)
+    monkeypatch.setattr(live_state, "_identity_values", lambda cur: [("s", "t", "id", 40)])
+    cur = Cursor((True,), [(KEY, 9)])
+    monkeypatch.setattr(live_state, "_append_given_ids_of_damaged",
+                        lambda root, conninfo: live_state._append_given_ids(root, cur))
+    path = tmp_path / "live.xml"
+    live_state._write_disaster_live_state(path, OWNER)
+    read = live_state._read_live_state(path)
+    assert read["identity_values"] == {("s", "t", "id"): 40} and read["selection_generations"] == {KEY: 9}
+    live_state._write_disaster_live_state(path)
+    read = live_state._read_live_state(path)
+    assert read["identity_values"] is None and read["selection_generations"] is None
+    assert "1000" in steps._ids_gap_text(read["identity_values"])
+
+
+def test_too_few_locks_are_refused_with_the_value_and_what_to_do():
+    assert locks.refusal((256, 16)) == "" and locks.refusal(None) == ""
+    why = locks.refusal((64, 16))
+    assert "64" in why and "256" in why and "postgresql@16-spoolwarden" in why
+
+
+def test_the_start_of_a_restore_refuses(monkeypatch):
+    monkeypatch.setattr(steps, "destination_refusal", lambda **kwargs: "")
+    monkeypatch.setattr(steps, "lock_refusal", lambda **kwargs: "too few locks")
+    with pytest.raises(steps.DestinationRefused, match="too few locks"):
+        steps._require_destination(OWNER)
+
+
+def test_the_database_check_shows_a_note_for_a_low_limit():
+    assert not summary._locks_low({"lock_limit": (256, 16)}) and not summary._locks_low({"lock_limit": None})
+    row = summary._build_locks_low({"lock_limit": (64, 16)})
+    assert row["state"] == "warn" and "64" in row["text"] and row["key"] == summary.LOCKS_LOW_KEY
+
+
+@pytest.mark.parametrize("old_line", ["", "max_locks_per_transaction = 64\n"])
+def test_the_lock_limit_alone_waits_for_the_next_restart(tmp_path, old_line):
+    root = tmp_path / "root"  # stands for the file system's root
+    cluster._apply_managed_config(16, root=root, initial=True, emit_drift=False)
+    conf = cluster.cluster_etc_dir(16, root=root) / "conf.d" / "50-spoolwarden.conf"
+    current = conf.read_bytes()
+    conf.write_bytes(current.replace(b"max_locks_per_transaction = 256\n", old_line.encode()))
+    calls: list = []  # the commands run
+    cluster.reapply_config(major=16, root=root, run=lambda cmd, **kwargs: calls.append(cmd), emit_drift=False)
+    assert conf.read_bytes() == current and calls == []
