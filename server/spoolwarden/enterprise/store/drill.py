@@ -33,6 +33,7 @@ from defusedxml import ElementTree as SafeET
 from ... import moved_store, config, datastore_mode
 from ...envnames import env_for_old
 from . import cluster, restore
+from .restore import leftovers
 from .errors import StoreError
 from .types import DrillResult, RestoreResult
 
@@ -575,6 +576,7 @@ def _drill(
 
     base = _drill_base_dir()
     _remove_earlier_drills(base)
+    leftovers.remove()          # a killed restore's opened backup
     drill_dir = base / f"spoolwarden-drill-{secrets.token_hex(8)}"
     drill_dir.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=False)
 

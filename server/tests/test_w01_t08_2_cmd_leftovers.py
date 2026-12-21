@@ -1,27 +1,79 @@
-"""A restore that was killed leaves its work folder; the next one removes it, and never a running one's."""
+"""A killed restore leaves its work folder (D546): removed by resume, abandon, a new restore and a drill; only a folder
+this program made, never a running one's, and none while a restore can still be resumed."""
 from __future__ import annotations
 
 import os
 
 import pytest
 
+from spoolwarden import datastore_mode as dm
 from spoolwarden.backup import policy
-from spoolwarden.enterprise.store.restore import command
+from spoolwarden.enterprise.store import drill
+from spoolwarden.enterprise.store.restore import command, journal, leftovers
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the database restore runs on Linux only")
 
 
-def test_a_dead_restores_folder_goes_and_a_running_ones_stays(tmp_path, monkeypatch):
+@pytest.fixture
+def parent(tmp_path, monkeypatch):
     monkeypatch.setattr(policy, "_scratch_parent", lambda: tmp_path)
-    dead = tmp_path / ".restore-db-dead"
-    other = tmp_path / "backup-1"
-    for folder in (dead, other):
-        folder.mkdir()
-        (folder / "database.dump").write_bytes(b"x")
-    (tmp_path / ".restore-db-link").symlink_to(other)
-    with command._work_folder() as running:
-        (running / "archive.zip").write_bytes(b"x")
-        command._remove_dead_work()
-        assert not dead.exists()
-        assert (running / "archive.zip").is_file() and (other / "database.dump").is_file()
+    monkeypatch.setattr(journal, "load", lambda *_a, **_k: None)
+    return tmp_path
+
+
+def _left(parent, name, *, mark=True, mode=0o700):
+    folder = parent / name
+    folder.mkdir(mode=0o700)
+    (folder / "database.dump").write_bytes(b"x")
+    if mark:
+        (folder / leftovers.MARK).write_bytes(leftovers._MARK_TEXT)
+    folder.chmod(mode)
+    return folder
+
+
+def test_only_a_dead_run_of_this_program_is_removed(parent):
+    dead = _left(parent, ".restore-db-dead")
+    kept = [_left(parent, ".restore-db-unmarked", mark=False), _left(parent, ".restore-db-open", mode=0o755),
+            _left(parent, "other-name")]
+    target = _left(parent / "other-name", "inner")
+    (parent / ".restore-db-link").symlink_to(target)
+    with leftovers.work_folder() as running:
+        leftovers.remove()
+        assert not dead.exists() and running.is_dir()
+        assert all((folder / "database.dump").is_file() for folder in [*kept, target])
     assert not running.exists()
+
+
+def test_a_resumable_restore_keeps_its_folder_and_check_start_names_it(parent, monkeypatch):
+    dead = _left(parent, ".restore-db-dead")
+    monkeypatch.setattr(journal, "load", lambda *_a, **_k: object())
+    leftovers.remove()
+    assert dead.is_dir()
+    assert str(dead) in dm._restore_leftovers()
+
+
+@pytest.mark.parametrize("action", ["resume", "abandon"])
+def test_the_ending_of_a_restore_removes_the_folder(parent, monkeypatch, action):
+    dead = _left(parent, ".restore-db-dead")
+    monkeypatch.setattr(command, "_unfinished_restore", lambda: None)
+    monkeypatch.setattr(command, "_with_services_stopped", lambda *_a: 0)
+    assert getattr(command, action)(out=lambda _line: None) == 0
+    assert not dead.exists()
+
+
+def test_a_drill_removes_the_folder_before_it_starts(parent, monkeypatch):
+    dead = _left(parent, ".restore-db-dead")
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_a, **_k):
+        raise Stop
+
+    monkeypatch.setattr(drill, "last_result", lambda: None)
+    monkeypatch.setattr(drill, "_drill_base_dir", lambda: parent / "drills")
+    monkeypatch.setattr(drill, "_remove_earlier_drills", lambda _base: None)
+    monkeypatch.setattr(drill.secrets, "token_hex", stop)          # the first step after the clean-up
+    with pytest.raises(Stop):
+        drill._drill(None)
+    assert not dead.exists()

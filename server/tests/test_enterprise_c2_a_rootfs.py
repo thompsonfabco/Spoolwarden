@@ -1921,6 +1921,7 @@ PG_MODULE_REASONS: dict[str, str] = {
                                          "folders through safe_fs and folder descriptors",
     "enterprise/store/restore/journal.py": "the restore journal in the authority folder (root's)",
     "enterprise/store/restore/command.py": ROOTONLY + " (the restore command and its superuser connection)",
+    "enterprise/store/restore/leftovers.py": ROOTONLY + " (the work folder a restore holds, and those killed runs left)",
     "enterprise/store/restore/key_check.py": ROOTONLY + " (master key check of a restore)",
     "enterprise/store/restore/lost_key.py": ROOTONLY + " (restore without the sealed secrets)",
     "enterprise/store/restore/models.py": ROOTONLY + " (restore-pending marker, database.xml, pg binary lookup)",

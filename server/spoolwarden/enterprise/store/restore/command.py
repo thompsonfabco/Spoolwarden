@@ -4,10 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
-import shutil
-import stat
 import subprocess
-import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -19,7 +16,7 @@ from ....backup import policy, restore_flow, verifier
 from .. import conninfo, conversion_freeze
 from ..errors import StoreError
 from ..types import DumpManifest
-from . import bound_run, files, key_check, lost_key
+from . import bound_run, files, key_check, leftovers, lost_key
 from . import journal as restore_journal
 from .journal import Refused
 from .models import _psycopg, parse_dump_manifest
@@ -28,7 +25,6 @@ from .models import _psycopg, parse_dump_manifest
 RESTORE_COMMAND_OPEN = False
 _NOT_FINISHED = "restoring a Hub on PostgreSQL is not finished in this release. Nothing was changed."     # while closed
 _DUMP_MEMBER = "enterprise/spoolwarden.dump"     # the database dump inside a backup
-_WORK_PREFIX = ".restore-db-"        # the start of a restore's work folder name
 _WORD = "restore"                                # typed before a database is restored
 _LOST_WORD = "without secrets"                   # typed before one is restored without its sealed secrets
 _SUPERUSER = "postgres"     # the local cluster's superuser, reached only by peer authentication of its own account
@@ -119,51 +115,6 @@ def database_hub() -> bool:
     record = state.record
     return (record is not None and state.mode == dm.LEGACY_SPLIT and not record.cutover_id
             and conninfo.database_xml_path().is_file())
-
-
-def _held(folder: Path) -> int | None:
-    """An exclusive lock on a work folder itself, as its open descriptor; None when a running restore holds it, or it is
-    not a folder of this account. The lock goes with the process, however it ends."""
-    import fcntl
-    try:
-        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        return None
-    try:
-        if stat.S_ISDIR(os.fstat(fd).st_mode) and os.fstat(fd).st_uid == os.geteuid():
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return fd
-    except OSError:
-        pass
-    os.close(fd)
-    return None
-
-
-def _remove_dead_work() -> None:
-    """A killed restore leaves its work folder, with the opened backup in it: remove every one no process holds."""
-    if os.name == "nt":
-        return
-    parent = policy._scratch_parent() or Path(tempfile.gettempdir())
-    for folder in parent.glob(f"{_WORK_PREFIX}*"):
-        fd = _held(folder)
-        if fd is None:
-            continue
-        try:
-            shutil.rmtree(folder, ignore_errors=True)
-        finally:
-            os.close(fd)
-
-
-@contextlib.contextmanager
-def _work_folder() -> Iterator[Path]:
-    """This run's own work folder, held for as long as it runs and removed afterwards."""
-    with bio.scratch_dir(policy._scratch_parent(), _WORK_PREFIX) as work:
-        fd = None if os.name == "nt" else _held(work)
-        try:
-            yield work
-        finally:
-            if fd is not None:
-                os.close(fd)
 
 
 def _manifest(found: verifier.Manifest) -> DumpManifest | None:
@@ -293,8 +244,8 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
     def action() -> int:
         if demo.is_on() or not database_hub():
             return not_ours(None)
-        _remove_dead_work()
-        with _work_folder() as work:
+        leftovers.remove()
+        with leftovers.work_folder() as work:
             opened_with = None
             job_password = restore_flow._take_job_password(Path(zip_path))
             try:
@@ -346,9 +297,10 @@ def _unfinished_restore() -> None:
 def resume(*, out, run: Callable[[list[str]], int] | None = None) -> int:
     """`restore --resume`: finish a restore that stopped after its load."""
     def action() -> int:
-        _remove_dead_work()
         _unfinished_restore()
-        return _with_services_stopped(lambda: bound_run.resume(connect), run, out)
+        rc = _with_services_stopped(lambda: bound_run.resume(connect), run, out)
+        leftovers.remove()          # the folder of the run that was stopped, now that nothing resumes it
+        return rc
 
     return _reported(action, out)
 
@@ -356,13 +308,14 @@ def resume(*, out, run: Callable[[list[str]], int] | None = None) -> int:
 def abandon(*, out, run: Callable[[list[str]], int] | None = None) -> int:
     """`restore --abandon`: back to what was here before the restore."""
     def action() -> int:
-        _remove_dead_work()
         _unfinished_restore()
 
         def back() -> list[str]:
             bound_run.abandon(connect)
             return ["The restore was abandoned: the Hub is as it was before."]
 
-        return _with_services_stopped(back, run, out)
+        rc = _with_services_stopped(back, run, out)
+        leftovers.remove()
+        return rc
 
     return _reported(action, out)
