@@ -13,6 +13,7 @@ import pytest
 
 from spoolwarden import __version__, backup_io as bio, datastore_mode as dm, safe_fs
 from spoolwarden.backup import policy
+from spoolwarden.enterprise.store import activation_archive
 from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from spoolwarden.import_adapters import core
@@ -100,6 +101,63 @@ def test_a_file_changed_during_the_restore_is_not_discarded(host):
     with pytest.raises(restore_journal.Refused) as refused:
         restore_files.undo(_journal())
     assert refused.value.code == "foreign" and (host.roots[ETC] / "config.xml").read_bytes() == b"other"
+
+
+def test_apply_does_nothing_once_the_re_bind_began(host):
+    _archive(host, {(ETC, "config.xml"): b"new"})
+    restore_files.prepare(_journal("verified"), _manifest(), host.work)
+    restore_files.apply(_journal())
+    (host.roots[ETC] / "config.xml").write_bytes(b"the Hub's own since")    # a stop before `finish`: the state is there
+    restore_files.apply(_journal("rebound"))
+    assert (host.roots[ETC] / "config.xml").read_bytes() == b"the Hub's own since" and host.own.exists()
+
+
+@pytest.mark.parametrize("step, content", [("apply", b"new"), ("undo", b"old")])
+def test_a_changed_file_moved_aside_lets_the_restore_go_on(host, step, content):
+    live = host.roots[ETC] / "config.xml"
+    live.write_bytes(b"old")
+    _archive(host, {(ETC, "config.xml"): b"new"})
+    restore_files.prepare(_journal("verified"), _manifest(), host.work)
+    restore_files.apply(_journal())
+    live.write_bytes(b"other")
+    with pytest.raises(restore_journal.Refused):
+        getattr(restore_files, step)(_journal())
+    live.rename(host.tmp / "aside")
+    getattr(restore_files, step)(_journal())
+    assert live.read_bytes() == content
+
+
+def test_an_abandoned_new_machine_gets_its_archived_stores_back(host, monkeypatch):
+    monkeypatch.setattr(dm, "seal_roots", lambda: tuple(host.roots.values()))
+    monkeypatch.setattr(activation_archive, "ARCHIVE", host.tmp / "archive")
+    events, token = host.roots[STATE] / "events", host.roots[ETC] / "github_token"
+    (events / "sub").mkdir(parents=True)
+    (events / "sub" / "log").write_bytes(b"own")
+    token.write_bytes(b"token")
+    events.chmod(0o750)
+    token.chmod(0o640)
+    _archive(host, {(ETC, "config.xml"): b"new"})
+    restore_files.prepare(_journal("verified", ""), _manifest(), host.work)
+    restore_files.apply(_journal(start=""))
+    assert not events.exists() and not token.exists()
+    restore_files.undo(_journal(start=""))
+    restore_files.undo(_journal(start=""))
+    assert (events / "sub" / "log").read_bytes() == b"own" and token.read_bytes() == b"token"
+    assert events.stat().st_mode & 0o7777 == 0o750 and token.stat().st_mode & 0o7777 == 0o640
+    assert not dm.find_seals() and not (host.roots[ETC] / "config.xml").exists()
+    assert not (host.tmp / "archive" / CUTOVER).exists()
+
+
+def test_a_file_in_a_sealed_place_is_left_out(host, monkeypatch):
+    monkeypatch.setattr(dm, "seal_roots", lambda: tuple(host.roots.values()))
+    (host.roots[STATE] / ("events" + dm.SEAL_SUFFIX)).write_text("id\n")
+    _archive(host, {(STATE, "events/db-high.xml"): b"high", (STATE, "events/sub/log"): b"x"})
+    restore_files.prepare(_journal("verified"), _manifest(), host.work)
+    restore_files.apply(_journal())
+    restore_files.apply(_journal())
+    assert not (host.roots[STATE] / "events").exists()
+    restore_files.undo(_journal())
+    assert not host.own.exists()
 
 
 def test_seals_locks_and_host_files_are_never_written(host):
