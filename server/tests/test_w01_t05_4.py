@@ -215,6 +215,7 @@ def test_registry_code_rolls_back_with_its_event(pg_events, monkeypatch):
 
 def test_pairing_redeem_rolls_back_with_its_event(pg_events, monkeypatch):
     from spoolwarden import pairing
+    pairing.make_cert("localhost", [], config.paths().etc)      # a pairing names the server's certificate
     issued = pairing.issue("phone")
     with monkeypatch.context() as m:
         _fail_after_insert(m)
