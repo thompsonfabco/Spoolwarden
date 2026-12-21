@@ -595,7 +595,7 @@ def run_job(name: str, cmd: list[str] | None = None) -> int:
 
             # Leave the old socket free until the wrapper has completed any rollback.
             try:
-                old_port = hubport.parse_port(config.load().get("port"))
+                old_port = hubport.parse_port(config.load_bootstrap().get("port"))
             except (OSError, ValueError, TypeError):
                 old_port = None
             if old_port == port or (old_port is not None and old_port < 1024 and old_port != 443):

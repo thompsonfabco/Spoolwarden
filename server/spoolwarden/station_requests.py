@@ -54,6 +54,9 @@ class RequestError(Exception):
         self.status, self.code = status, code
 
 
+pairing.keep_writes_on(RequestError)    # ENTERPRISE_PG: a refusal after a write (a claim retired) keeps that write
+
+
 def commitment(secret: str) -> str:
     """What the station sends before it reveals its secret."""
     return hashlib.sha256(f"filament-kit station pairing commit\n{secret}".encode("ascii")).hexdigest()

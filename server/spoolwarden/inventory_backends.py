@@ -80,10 +80,12 @@ def _no_saved_settings(cfg: dict) -> bool:
         return True
     if not all(k in cfg for k in DEFAULTS) or any(k != "server_name" and DEFAULTS.get(k) != v for k, v in cfg.items()):
         return False
-    from . import config
+    from . import config, moved_store
 
     try:
         return not config.load_raw()
+    except moved_store.Unreachable:
+        raise                       # ENTERPRISE_PG: the database does not answer, which is not "no settings"
     except (OSError, ValueError):
         return True  # settings that cannot be read are no settings (the preflight reads them the same way)
 

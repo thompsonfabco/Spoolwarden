@@ -80,7 +80,7 @@ def save(serial: str, kind: str, slots: list[dict], test_colours=()) -> None:
     if f is None:
         tables = _tables()
         doc = tables.clean({k: v for k, v in data.items() if k != "kind"})
-        with moved_store.transaction(f"M08 {serial}") as tx:
+        with moved_store.transaction("M08") as tx:
             tables.SNAPSHOT.put(tx, {"serial": serial, "corrupt": False, "kind": kind, "doc": doc})
         return
     statexml.write(f, data, mode=0o600, old_format=_old_form)      # the release before reads the JSON form
@@ -147,7 +147,7 @@ def pending_serials() -> list[str]:
 def clear(serial: str) -> None:
     f = guarded_path(serial)
     if f is None:
-        with moved_store.transaction(f"M08 {serial}") as tx:
+        with moved_store.transaction("M08") as tx:
             _tables().SNAPSHOT.delete(tx, {"serial": serial})
         return
     statexml.unlink(f)       # both forms: a left-over slottest-snapshot.json would be a pending restore again
@@ -155,7 +155,7 @@ def clear(serial: str) -> None:
 
 def forget(serial: str, ams_id: int, tray_id: int) -> None:
     """Drop one slot from a pending snapshot (it was loaded since); the file goes when no slot is left."""
-    held = moved_store.transaction(f"M08 {serial}") if moved_store.in_database("M08") else contextlib.nullcontext()
+    held = moved_store.transaction("M08") if moved_store.in_database("M08") else contextlib.nullcontext()
     with _forget_lock, held:
         snap = load(serial)
         if snap is None or snap.get("corrupt"):

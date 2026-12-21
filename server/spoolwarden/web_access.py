@@ -38,7 +38,7 @@ import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import acl, config, datastore_mode, nofollow, pairing
+from . import acl, config, datastore_mode, moved_store, nofollow, pairing
 from .profiles import statexml
 
 log = logging.getLogger(__name__)
@@ -68,6 +68,8 @@ def _guard_entry(path: Path) -> None:
     if path.name in ("push.json", "oauth.json"):
         path = path.with_suffix(".xml")
     for code in _MIGRATION_STORES.get(path.name, ()):
+        if code == "C29" and moved_store.in_database(code):    # ENTERPRISE_PG: rows; the old file is not the store
+            continue
         datastore_mode.guard_store(code, path)
 
 
@@ -75,7 +77,8 @@ def guard_migration() -> None:
     """Check both roots before stopping the service or changing permissions, even on a marked upgrade."""
     p = config.paths()
     old = p.state / "web"
-    datastore_mode.guard_store("C17", old / KEEP_IN_STATE[0])
+    if not moved_store.in_database("C17"):      # ENTERPRISE_PG: the tokens are rows; the old file is not the store
+        datastore_mode.guard_store("C17", old / KEEP_IN_STATE[0])
     for name in _MIGRATION_STORES:
         _guard_entry(old / name)
         _guard_entry(p.web / name)
@@ -245,8 +248,10 @@ def migrate(web_uid: int, web_gid: int, chown=None) -> list[str]:
                             continue
                         if _copy(ofd, wfd, name, old / name, p.web / name, web_uid, web_gid, chown):
                             copied.append(name)
-                datastore_mode.guard_store("C17", old / KEEP_IN_STATE[0])
-                tok = nofollow.open_node(KEEP_IN_STATE[0], ofd, old / KEEP_IN_STATE[0], dirs=False)
+                in_db = moved_store.in_database("C17")     # then the old file is left as it is
+                if not in_db:
+                    datastore_mode.guard_store("C17", old / KEEP_IN_STATE[0])
+                tok = None if in_db else nofollow.open_node(KEEP_IN_STATE[0], ofd, old / KEEP_IN_STATE[0], dirs=False)
                 if tok is not None:
                     try:
                         datastore_mode.guard_store("C17", old / KEEP_IN_STATE[0])

@@ -427,7 +427,7 @@ def _import_into_database(parsed: list[dict[str, Any]], replace: bool) -> dict[s
     for idx, rec in enumerate(parsed, start=1):
         if rec["spool_id"] is not None and not -_BIGINT <= rec["spool_id"] < _BIGINT:
             raise OrderImportError(f"Row {idx}: invalid spool_id {rec['spool_id']!r}", code="invalid_row")
-    with moved_store.transaction("S12 orders") as tx:
+    with moved_store.transaction("S12") as tx:
         existing = [] if replace else load_orders()
         merged, added, skipped = _merge(existing, parsed)
         if replace:

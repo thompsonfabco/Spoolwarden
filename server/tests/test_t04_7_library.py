@@ -25,12 +25,6 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
 
 
-@pytest.fixture
-def no_local_entries(monkeypatch):
-    """The owner's entries (C11) are still files, which ENTERPRISE_PG refuses; load() runs here without them."""
-    monkeypatch.setattr(library, "_guard_local", lambda path=None: None)
-
-
 def published(version: int, colour: str):
     """An opener that serves one library version."""
     entry = {"schema_version": 1, "vendor": "SUNLU", "product": "PLA+ 2.0", "material": "PLA", "colors": [colour],
@@ -66,7 +60,7 @@ def stored_versions() -> list:
         return [row[0] for row in tx.cur.fetchall()]
 
 
-def test_pg_update_prune_and_rollback_round_trip(moved_pg, no_local_entries, tmp_path):
+def test_pg_update_prune_and_rollback_round_trip(moved_pg, tmp_path):
     assert library.load().source == "none"
     for version, colour in ((1, "Red"), (2, "Blue"), (3, "Green")):
         result = install(version, colour)
@@ -79,7 +73,7 @@ def test_pg_update_prune_and_rollback_round_trip(moved_pg, no_local_entries, tmp
     assert not (tmp_path / "state" / "library").exists()
 
 
-def test_pg_adopt_installs_into_the_database(moved_pg, no_local_entries, tmp_path):
+def test_pg_adopt_installs_into_the_database(moved_pg, tmp_path):
     src = tmp_path / "old"
     opener = published(4, "Red")
     for name in ("index.json", PATH):
@@ -92,7 +86,7 @@ def test_pg_adopt_installs_into_the_database(moved_pg, no_local_entries, tmp_pat
     assert library.adopt(src) is None
 
 
-def test_pg_a_damaged_entry_is_never_served(moved_pg, no_local_entries):
+def test_pg_a_damaged_entry_is_never_served(moved_pg):
     install(1, "Red")
     with moved_store.write() as tx:
         tx.cur.execute("UPDATE profiles.library_entry SET content = %s", (b"{}",))
@@ -100,7 +94,7 @@ def test_pg_a_damaged_entry_is_never_served(moved_pg, no_local_entries):
         colours()
 
 
-def test_pg_a_damaged_index_is_never_served(moved_pg, no_local_entries):
+def test_pg_a_damaged_index_is_never_served(moved_pg):
     install(1, "Red")
     with moved_store.write() as tx:
         tx.cur.execute("UPDATE profiles.library_version SET index_doc = %s", (b"{}",))
@@ -108,7 +102,7 @@ def test_pg_a_damaged_index_is_never_served(moved_pg, no_local_entries):
         library.load()
 
 
-def test_pg_an_interrupted_update_leaves_the_old_version_current(moved_pg, no_local_entries, monkeypatch):
+def test_pg_an_interrupted_update_leaves_the_old_version_current(moved_pg, monkeypatch):
     install(1, "Red")
 
     def stop(keep, tx=None):

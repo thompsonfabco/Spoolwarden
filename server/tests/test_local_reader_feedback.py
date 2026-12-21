@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import io
 import json
+import socket
+import threading
+import time
 import zipfile
 
 import pytest
@@ -312,3 +315,38 @@ def test_a_1_1_reader_whose_capabilities_name_no_feedback_still_has_the_queue(fa
 def test_the_address_guard_looks_inside_the_body():
     with pytest.raises(ValueError):
         local_reader._check_body({"corrected": {"endpoint": "x"}})
+
+
+# ---------- the question's one time limit ----------
+
+def test_a_proxy_that_drips_its_connect_answer_does_not_outlast_the_limit(monkeypatch):
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    stop = threading.Event()
+
+    def drip():
+        peer, _ = server.accept()
+        with peer:
+            peer.recv(4096)                              # the CONNECT request
+            for byte in b"HTTP/1.1 200 Connection established\r\n":
+                if stop.wait(0.2):                       # each byte is well inside any per-step limit
+                    return
+                try:
+                    peer.sendall(bytes([byte]))
+                except OSError:
+                    return
+
+    thread = threading.Thread(target=drip, daemon=True)
+    thread.start()
+    for name in ("no_proxy", "NO_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("https_proxy", f"http://127.0.0.1:{server.getsockname()[1]}")
+    try:
+        began = time.monotonic()
+        assert local_reader._refuses_token("https://reader.example:8443/v1/x", {}, 1.5) is False
+        assert time.monotonic() - began < 3.0            # the whole drip takes over 7 s
+    finally:
+        stop.set()
+        server.close()
+        thread.join(5)

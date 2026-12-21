@@ -312,8 +312,11 @@ def _tarpit_s(account_fails: int, lock_max: int) -> float:
 
 
 def _lan_ranges() -> list:
+    from ... import moved_store
     try:
         return list((config.load().get("web") or {}).get("lan") or [])
+    except moved_store.Unreachable:
+        raise                   # a database that does not answer is not "no ranges"
     except Exception:  # noqa: BLE001
         return []
 

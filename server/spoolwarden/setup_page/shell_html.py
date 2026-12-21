@@ -56,12 +56,11 @@ BUILT_IN_DEVICES = (INTAKE_DEVICE, CLI_DEVICE)
 def _present(name: str, *, strict: bool = False) -> bool:
     """Optional indicators can be unavailable. Writes and preview need the precise refusal."""
     try:
-        if name in ("anthropic_key", "local_intake_token", "github_token") and moved_store.in_database(
-                {"anthropic_key": "S08", "local_intake_token": "S09", "github_token": "S26"}[name]):
-            from .. import library, local_reader
-            from ..cli import context
-            read = {"anthropic_key": context.read_key, "local_intake_token": local_reader._token, "github_token": library._token}
-            return bool(read[name]())
+        code = {"anthropic_key": "S08", "local_intake_token": "S09", "github_token": "S26"}.get(name)
+        if code and moved_store.in_database(code):      # stored or not: the secret is not opened
+            from ..enterprise.store.repos import intake_state_c
+            with moved_store.reading() as tx:
+                return intake_state_c.has_secret(tx, code)
         path = config.paths().etc / name
         if name in ("anthropic_key", "local_intake_token"):
             datastore_mode.guard_store("S08" if name == "anthropic_key" else "S09", path)

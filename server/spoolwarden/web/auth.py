@@ -69,9 +69,9 @@ def _origin(public_url: str) -> str:
 # ---------- LAN (lan.py: the kit server's /setup page uses the same checks) ----------
 
 from ..lan import IPV6_HINT, Networks, is_lan, over_ipv6, parse_lan  # noqa: E402,F401  (re-exported)
-from .. import datastore_mode, shared_files  # noqa: E402
+from .. import datastore_mode, moved_store, shared_files  # noqa: E402
 from ..profiles import statexml  # noqa: E402
-from . import pages  # noqa: E402
+from . import oauth_hub, pages, slots  # noqa: E402
 
 # the web app's refusal page: its own files only, no form
 REFUSAL_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
@@ -86,6 +86,12 @@ OLD_FORMAT = {}   # v0.6.2 wrote oauth.json with json.dump(d, f): compact, no ne
 request_refusals: ContextVar[list[datastore_mode.DatastoreRefused] | None] = ContextVar("oauth_refusals", default=None)
 
 
+def _note_refusal(exc: datastore_mode.DatastoreRefused) -> None:
+    refusals = request_refusals.get()
+    if refusals is not None and not refusals:
+        refusals.append(exc)
+
+
 class _StoreEdit:
     """Use a class so frozen OAuth errors propagate without a generator rewriting their traceback."""
 
@@ -94,20 +100,31 @@ class _StoreEdit:
 
     def __enter__(self) -> None:
         self.store.lock.acquire()
+        self.owns = False  # this edit read the Hub's state and drops it at its end
         try:
             self.store.guard()
+            if self.store._shared is None and self.store.in_hub():
+                self.store._shared = self.store._hub_read()
+                self.store._base = {k: self.store._shared[k].copy() for k in _KEYS}
+                self.owns = True
             # Snapshot for refusal rollback. Provider operations replace entries rather than mutating them.
             self.data = self.store.d  # The guarded view, also needed for rollback after a late seal.
             self.before = {k: self.data[k].copy() for k in _KEYS}
         except BaseException:
+            self._drop()
             self.store.lock.release()
             raise
+
+    def _drop(self) -> None:
+        if self.owns:
+            self.store._shared = self.store._base = None
 
     def __exit__(self, exc_type, exc, tb) -> None:
         try:
             if isinstance(exc, datastore_mode.DatastoreRefused):
                 self.data.update(self.before)
         finally:
+            self._drop()
             self.store.lock.release()
 
 
@@ -116,10 +133,16 @@ class Store:
     ops oauth.json: clients, codes, access, refresh, used (rotated-out refresh token hashes). `path` is the JSON name
     (`oauth.json`); the XML form is beside it. An old file's "sessions" (the phone web app's sign-ins, gone) is dropped
     on load. The JSON form of an older release is read once when there is no XML form, moved to it, and left as it
-    was (a rollback finds it)."""
+    was (a rollback finds it).
 
-    def __init__(self, path: Path | str):
+    ENTERPRISE_PG with `kit`: the same data is the Hub's (`oauth_hub`), read again for every use and changed entry by
+    entry; the file is not touched."""
+
+    def __init__(self, path: Path | str, kit=None):
         self.path, self.lock = Path(path), threading.RLock()
+        self.hub = oauth_hub.HubState(kit) if kit is not None else None  # the Hub's copy, for ENTERPRISE_PG
+        self._shared: dict[str, dict[str, Any]] | None = None  # the Hub's state while an edit runs
+        self._base: dict[str, dict[str, Any]] | None = None  # that state as it was read, what save() compares with
         self._data: dict[str, dict[str, Any]] | None = None  # Only read OAuth state on first use.
         self.pending: dict[str, dict[str, Any]] = {}  # authorize requests waiting on /login (memory only)
 
@@ -127,6 +150,8 @@ class Store:
     def d(self) -> dict[str, dict[str, Any]]:
         with self.lock:
             self.guard()
+            if self.in_hub():
+                return self._shared if self._shared is not None else self._hub_read()
             if self._data is None:
                 data = self._load()
                 data.pop("sessions", None)
@@ -137,13 +162,53 @@ class Store:
             return self._data
 
     def guard(self) -> None:
+        if self.in_hub():
+            return
         try:
             datastore_mode.guard_store("C29", statexml.xml_path(self.path))
         except datastore_mode.DatastoreRefused as exc:
-            refusals = request_refusals.get()
-            if refusals is not None and not refusals:
-                refusals.append(exc)
+            _note_refusal(exc)
             raise
+
+    def in_hub(self) -> bool:
+        """True when the state is the Hub's (ENTERPRISE_PG); decided again on every call."""
+        if self.hub is None:
+            return False
+        try:
+            return moved_store.in_database("C29")
+        except datastore_mode.DatastoreRefused as exc:
+            _note_refusal(exc)
+            raise
+
+    def _hub_read(self) -> dict[str, dict[str, Any]]:
+        return self.hub.read(_KEYS)
+
+    def _hub_save(self) -> None:
+        """Send what this edit added, replaced and removed. Expired entries are left to the Hub."""
+        if self._shared is None:
+            raise RuntimeError("save() needs edit()")
+        now, data, put, remove = time.time(), self._shared, {}, {}
+
+        def live(kind: str, entry: dict) -> bool:
+            return kind not in _EXPIRING or (entry.get("expires_at") or now + 1) > now
+
+        for k in _KEYS:
+            old = self._base[k]
+            added = {t: v for t, v in data[k].items() if live(k, v) and old.get(t) != v}
+            gone = [t for t, v in old.items() if t not in data[k] and live(k, v)]
+            if added:
+                put[k] = added
+            if gone:
+                remove[k] = gone
+        if not put and not remove:
+            return
+        try:
+            self.hub.change(put, remove)
+        except slots.SlotError as exc:
+            if exc.code == "oauth_used":
+                raise TokenError("invalid_grant", "already used") from None
+            raise
+        self._base = {k: data[k].copy() for k in _KEYS}
 
     def edit(self) -> _StoreEdit:
         """Recheck under the lock and undo refused token changes before another request sees them."""
@@ -187,6 +252,9 @@ class Store:
     def save(self) -> None:
         """Drop expired entries and write atomically; the file is 0600 from the moment it exists."""
         self.guard()
+        if self.in_hub():
+            self._hub_save()
+            return
         now = time.time()
         data = self.d
         updated = data.copy()
@@ -749,6 +817,8 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
         except datastore_mode.DatastoreRefused as exc:
             fields = datastore_mode.refusal_fields(exc)
             return _page([fields["message"], fields["action"]], 503, path=request.url.path)
+        except slots.SlotError as exc:    # the Hub did not take the code: nothing was approved
+            return _page([str(exc)], 503, path=request.url.path)
         store.pending.pop(rid, None)
         return RedirectResponse(construct_redirect_uri(p["redirect_uri"], code=code, state=p.get("state")), 302)
 

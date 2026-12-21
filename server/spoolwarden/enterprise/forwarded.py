@@ -35,7 +35,7 @@ def note(peer: str) -> None:
         return
     try:
         from .. import modules
-        if "enterprise" not in modules.enabled(config.load()):
+        if "enterprise" not in modules.enabled(config.load_bootstrap()):
             return                      # module off: nothing changes (trusted_proxies is an Enterprise setting)
         from . import store
         from .store.repos import ops as ops_repo
@@ -51,7 +51,7 @@ def last_seen() -> datetime | None:
     """When the last such request was noted, or None (none, or the note cannot be read)."""
     try:
         from .. import modules
-        if "enterprise" not in modules.enabled(config.load()):
+        if "enterprise" not in modules.enabled(config.load_bootstrap()):
             return None
         from . import store
         from .store.repos import ops as ops_repo

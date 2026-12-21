@@ -302,7 +302,7 @@ def _host_bound(root: str, rel: str, base_too: bool) -> bool:
 
 def _modules_here() -> list[str]:
     try:
-        return sorted(modules.enabled(config.load()))
+        return sorted(modules.enabled(config.load_bootstrap()))
     except (OSError, ValueError):
         return []
 

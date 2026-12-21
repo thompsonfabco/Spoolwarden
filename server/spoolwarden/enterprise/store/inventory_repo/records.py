@@ -6,7 +6,7 @@ import json
 
 from spoolwarden.inventory.repository import SAVE_MARK, Selection
 
-from . import match, receipts
+from . import intents, match, receipts
 from .gate import write_transaction
 
 _PARENT = {"spool": "filament", "filament": "vendor", "vendor": None}    # the parent kind of each kind
@@ -199,6 +199,18 @@ class PostgresRepository:
                 return create()
         except errors.UniqueViolation:
             return None
+
+    def add_intent(self, intent, spool_id, registered):
+        with self.connection.cursor() as cursor:
+            intents.add(cursor, intent, spool_id, registered)
+
+    def intent(self, installation, *, producer=None, save_id=None, uid=None):
+        with self.connection.cursor() as cursor:
+            return intents.find(cursor, installation, producer=producer, save_id=save_id, uid=uid)
+
+    def end_intent(self, installation, producer, save_id, state):
+        with self.connection.cursor() as cursor:
+            intents.end(cursor, installation, producer, save_id, state)
 
     def spools_of_save(self, save):
         found = []

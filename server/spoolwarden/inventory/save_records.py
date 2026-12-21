@@ -26,6 +26,7 @@ from pathlib import Path
 from .. import config, datastore_mode, demo, inventory_database, pairing, safe_fs
 from ..inventory_identity import client_authority
 from ..profiles import statexml
+from .provider import inventory_provider
 
 log = logging.getLogger(__name__)  # this module's logger
 
@@ -55,6 +56,7 @@ EVENT_STATES = ("due", "unsure", "done", "off")  # unsure: perhaps written; off:
 
 _kept: dict[str, dict] = {}  # records that could not be stored, by key: the memory knows more than the disk
 _guard = threading.Lock()  # guards _kept
+_files = threading.Lock()  # held while a record's two files are written or removed; taken before _guard, never inside it
 
 
 def digest(value) -> str:
@@ -93,15 +95,16 @@ def store(rec: dict) -> None:
     new_folder = not path.parent.is_dir()
     pairing.make_state_dir(path.parent)
     datastore_mode.guard_store(STORE, path)
-    pairing._write_atomic(path, raw, 0o600, state_owned=True)
-    if _reservation(rec) is not None:
-        if not _tag_path(rec["key"]).exists():
-            pairing._write_atomic(_tag_path(rec["key"]), b"", 0o600, state_owned=True)
-    else:
-        _tag_path(rec["key"]).unlink(missing_ok=True)
-    if os.name == "nt":
-        inventory_database.fsync_file(path)
-    else:
+    with _files:     # the record and its .tag file change together: a remove between them would leave a stray .tag
+        pairing._write_atomic(path, raw, 0o600, state_owned=True)
+        if _reservation(rec) is not None:
+            if not _tag_path(rec["key"]).exists():
+                pairing._write_atomic(_tag_path(rec["key"]), b"", 0o600, state_owned=True)
+        else:
+            _tag_path(rec["key"]).unlink(missing_ok=True)
+        if os.name == "nt":      # opens the record again: a remove that meets the open handle fails on Windows
+            inventory_database.fsync_file(path)
+    if os.name != "nt":
         safe_fs.fsync_dir(path.parent)
         if new_folder:
             safe_fs.fsync_dir(path.parent.parent)
@@ -188,16 +191,18 @@ def remove(key: str) -> None:
     with _guard:
         _kept.pop(key, None)
     if path.parent.is_dir():
-        path.unlink(missing_ok=True)
-        _tag_path(key).unlink(missing_ok=True)
+        with _files:
+            path.unlink(missing_ok=True)
+            _tag_path(key).unlink(missing_ok=True)
         safe_fs.fsync_dir(path.parent)
 
 
 def forget_left(key: str) -> None:
     """Remove what a failed first write of the record may have left, so that a save that wrote nothing is no record."""
     try:
-        _path(key).unlink(missing_ok=True)
-        _tag_path(key).unlink(missing_ok=True)
+        with _files:
+            _path(key).unlink(missing_ok=True)
+            _tag_path(key).unlink(missing_ok=True)
     except OSError as e:
         log.warning("the record of save %s, which wrote nothing, cannot be removed: %s", key[:12], e)
 
@@ -319,14 +324,18 @@ def problems() -> tuple[list[Path], list[Path], int, list[dict]]:
 
 def holder(sm, uid: str) -> str | None:
     """The key of the unfinished save that still has to link the tag `uid` in this client's inventory, or None. The caller
-    holds `_LOCK`. Where no records can be (another inventory, the demo, the Enterprise database) there are none."""
+    holds `_LOCK`. Where no records can be (another inventory, the demo) there are none. In the Enterprise database the
+    inventory keeps the pending tags (`save_intent`), and one that does not answer raises."""
     sm = getattr(sm, "client", sm)          # a provider around the client
     if getattr(sm, "inventory_backend_key", None) != "native" or demo.is_on():
         return None
+    if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
+        intent = inventory_provider(sm).save_intent(uid=uid)
+        return None if intent is None else key_of(intent["producer"], intent["save_id"])
     with _guard:
         names = set(_kept)
     names |= {TAG_FILE.fullmatch(n)[1] for n in _names(TAG_FILE)}
-    if not names or datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
+    if not names:
         return None
     wanted = (client_authority(sm), uid)
     return next((key for key in sorted(names) if _reserves(key) == wanted), None)

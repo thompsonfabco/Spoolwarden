@@ -257,7 +257,7 @@ class ReadCap:
         if not isinstance(ticket, str) or not ticket:
             raise RefundRefused("a refund needs the ticket its take returned")
         if _stamps_in_database():
-            with self._lock, moved_store.transaction("S10 reads") as tx:
+            with self._lock, moved_store.transaction("S10") as tx:
                 if _repo().refund_stamp(tx, _hash(ticket), device, time.time() - TICKET_TTL):
                     return
             raise self._no_refund()
@@ -273,7 +273,7 @@ class ReadCap:
         raise self._no_refund()
 
     def _take_in_database(self, device: str | None) -> str:
-        with self._lock, moved_store.transaction("S10 reads") as tx:
+        with self._lock, moved_store.transaction("S10") as tx:
             now = time.time()
             _repo().drop_stamps(tx, now - 86400)
             if _repo().stamps_since(tx, now - 86400) >= self.per_day:
@@ -307,7 +307,6 @@ def load_orders(cfg: dict) -> list[dict] | None:
     if not path or "orders" not in modules.enabled(cfg):
         return None
     try:
-        datastore_mode.guard_store("S12", path)
         items = json.loads(Path(path).read_text(encoding="utf-8"))["items"]
     except (OSError, ValueError, KeyError, TypeError):
         log.warning("orders: %s could not be read", path)
@@ -316,11 +315,11 @@ def load_orders(cfg: dict) -> list[dict] | None:
 
 
 def available_orders(cfg: dict) -> list[dict] | None:
-    """Only offer an orders block for an enabled, present file. Guard even the existence check."""
+    """Only offer an orders block for an enabled, present file. `orders.file` is a client's input file, not a store of
+    the Hub: no datastore guard in any mode."""
     path = (cfg.get("orders") or {}).get("file")
     if not path or "orders" not in modules.enabled(cfg):
         return None
-    datastore_mode.guard_store("S12", path)
     return load_orders(cfg) if Path(path).is_file() else None
 
 
@@ -402,7 +401,7 @@ def _write_new(path: Path, data: bytes) -> None:
 def _sweep_failed() -> None:
     if _failed_in_database():
         if not _web_unit():
-            with moved_store.transaction("S13 failed") as tx:
+            with moved_store.transaction("S13") as tx:
                 _repo().sweep_failed(tx, "hub", time.time() - KEEP_FAILED_SECONDS)
         return
     root = _failed_dir()
@@ -442,7 +441,7 @@ def _kept_meta(d: Path) -> dict:
 def _keep(read_id: str, images: list[bytes], hint: str, tag_uid: str | None) -> None:
     if _failed_in_database():
         if not _web_unit():
-            with moved_store.transaction("S13 failed") as tx:
+            with moved_store.transaction("S13") as tx:
                 _repo().keep_failed(tx, "hub", read_id, images, hint, tag_uid)
         return
     d = _guard_failed(_failed_dir() / read_id)
@@ -458,7 +457,7 @@ def _forget(read_id: str) -> None:
     if _failed_in_database():
         if not _web_unit():
             try:
-                with moved_store.transaction("S13 failed") as tx:
+                with moved_store.transaction("S13") as tx:
                     _repo().forget_failed(tx, "hub", read_id)
             except moved_store.Unreachable as e:     # as a folder that cannot be removed: the sweep takes it later
                 log.warning("a read's kept photos were not removed: %s", e)
@@ -472,7 +471,7 @@ def _api_key() -> str:
     from .cli import context
     try:
         key = context.read_key()
-    except OSError:                      # the database does not answer: not the same as no key
+    except (OSError, ValueError):        # no answer, or the stored key does not open: not the same as no key
         raise ReadError("bad_key", "the Anthropic API key could not be read") from None
     if not key:
         raise ReadError("bad_key", "no Anthropic API key is set on the server")

@@ -293,7 +293,7 @@ def _ask(prompt: str) -> str:
 
 def _server_setup(ex: _Exec, arg: str) -> None:
     """install.sh steps 5-6: first-run questions, key, certificate, avahi file."""
-    from .. import cli, datastore_mode  # cli imports apply; import here, not at module load
+    from .. import cli  # cli imports apply; import here, not at module load
     etc = config.paths().etc
     if "server_name" not in _raw_config() and (not _can_ask() or _guided()):
         # nobody to ask (or Guided Setup: the page asks): keep the default, so a later apply at a keyboard asks no first-run questions
@@ -317,32 +317,13 @@ def _server_setup(ex: _Exec, arg: str) -> None:
             cli._storage_menu(cfg)
         config.save(cfg)
 
-    # PostgreSQL installations have no local Label Reader key to provision or repair.
-    local_key = datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG
     key_file = etc / cli.KEY_FILE
-    if local_key and arg == "key" and _can_ask() and not _guided():
-        datastore_mode.guard_store("S08", key_file)
-        try:
-            missing = key_file.stat().st_size == 0
-        except FileNotFoundError:
-            missing = True
-        if missing:
-            key = secret_input.ask("Anthropic API key (shown as *, Enter to skip): ").strip()
-            datastore_mode.guard_store("S08", key_file)
-            if key:
-                cli.write_key(key)
-                print("Key saved.")
-            else:
-                print("No key entered. Add it later with: sudo spoolwarden config  (Label Reader)")
-            del key
+    if arg == "key" and _can_ask() and not _guided():
+        _ask_label_reader_key(key_file)
     for f in (etc / "config.json", etc / "config.xml"):
         if f.exists():
             _own_by_table(ex, f)
-    if local_key:
-        datastore_mode.guard_store("S08", key_file)
-        if key_file.exists():
-            datastore_mode.guard_store("S08", key_file)
-            _own_by_table(ex, key_file)
+    _own_label_reader_key(ex, key_file)
     enterprise_dir = etc / "enterprise"
     if enterprise_dir.exists():
         _own_by_table(ex, enterprise_dir)
@@ -369,6 +350,41 @@ def _server_setup(ex: _Exec, arg: str) -> None:
     pkg = sys.modules.get(__package__) if __package__ else None
     (getattr(pkg, "write_hub_dropin", None) or write_hub_dropin)(ex, port)
     (getattr(pkg, "write_avahi", None) or write_avahi)(ex, port)
+
+
+def _ask_label_reader_key(key_file: Path) -> None:
+    """Ask for the Anthropic key when the key file is empty or missing (HOME, LEGACY_SPLIT). In ENTERPRISE_PG the key is a
+    sealed row (S08), set through `sudo spoolwarden config`: no file is guarded or looked at and nothing is asked.
+    `context._key_in_database()` is the file's guard in the file modes."""
+    from ..cli import context
+    if context._key_in_database():
+        return
+    try:
+        missing = key_file.stat().st_size == 0
+    except FileNotFoundError:
+        missing = True
+    if not missing:
+        return
+    key = secret_input.ask("Anthropic API key (shown as *, Enter to skip): ").strip()
+    context._key_in_database()      # asked again after the wait: a seal made meanwhile refuses the file
+    if key:
+        from .. import cli  # cli imports apply; import here, not at module load
+        cli.write_key(key)
+        print("Key saved.")
+    else:
+        print("No key entered. Add it later with: sudo spoolwarden config  (Label Reader)")
+    del key
+
+
+def _own_label_reader_key(ex: _Exec, key_file: Path) -> None:
+    """The key file's owner and mode by the table, in HOME and LEGACY_SPLIT only: in ENTERPRISE_PG the key is a row."""
+    from .. import datastore_mode
+    from ..cli import context
+    if context._key_in_database():
+        return
+    if key_file.exists():
+        datastore_mode.guard_store("S08", key_file)
+        _own_by_table(ex, key_file)
 
 
 def _make_demo_lock(ex: _Exec, etc: Path) -> None:
@@ -512,6 +528,10 @@ def _web_state(ex: _Exec) -> None:
         web = pwd.getpwnam(config.WEB_USER)
     except (ImportError, KeyError):
         raise ApplyError(f"the user {config.WEB_USER} does not exist (the user step makes it)") from None
+    from .. import moved_store
+    if moved_store.in_database("C17"):
+        _web_state_database(web)
+        return
     web_access.guard_migration()
     state = config.paths().state
     state.mkdir(parents=True, exist_ok=True)
@@ -530,6 +550,37 @@ def _web_state(ex: _Exec) -> None:
         if refused is not None:
             raise refused
         print(f"the web unit could not be paired with the kit server now ({type(e).__name__}); "
+              "the next `sudo spoolwarden modules apply` tries again")
+    web_access.grant(web.pw_uid, kit.st_uid)
+
+
+def _web_state_database(web) -> None:
+    """web_state in ENTERPRISE_PG (root): the web unit's stores are rows (C17 reader tokens, its pairing C13, its sealed
+    keys), read through its own database role (pg_ident maps its user to web_r; the cluster step writes that map). No
+    store file is copied, guarded or re-owned and the unit is not stopped. What is left: its own folder, the lock files,
+    its pairing (helper_w on devices.paired_device) and its read grants on the settings and database.xml."""
+    from .. import datastore_mode, nofollow, web_access
+    p = config.paths()
+    p.web.mkdir(parents=True, exist_ok=True)
+    wfd = nofollow.open_dir(p.web)
+    try:
+        os.fchown(wfd, web.pw_uid, web.pw_gid)
+        os.fchmod(wfd, 0o750)
+    finally:
+        os.close(wfd)
+    p.state.mkdir(parents=True, exist_ok=True)
+    kit = os.stat(p.state)
+    web_access.shared_files(kit.st_uid, kit.st_gid)
+    try:
+        web_access.mark_web_device()
+        web_access.pair(web.pw_uid, web.pw_gid)
+    except Exception as e:  # noqa: BLE001 - as in _web_state: pairing later is said; a refusal or database error stops
+        refused = datastore_mode.refusal_from(e)
+        if refused is not None:
+            raise refused
+        if isinstance(e, OSError):
+            raise           # moved_store.Unreachable: the database did not answer; never read as "paired"
+        print(f"the web unit could not be paired with the Hub server now ({type(e).__name__}); "
               "the next `sudo spoolwarden modules apply` tries again")
     web_access.grant(web.pw_uid, kit.st_uid)
 
@@ -829,6 +880,8 @@ def _step(ex: _Exec, a: Action) -> None:
         ex.cmd(["systemd-tmpfiles", "--create", arg])
     elif k == "web_state":
         _web_state(ex)
+    elif k == "listener_source":
+        pass    # a mark for bound_actions: the listener actions after it were planned from PostgreSQL (I06)
     elif k == "udev_reload":
         ex.cmd(["udevadm", "control", "--reload"])
         ex.cmd(["udevadm", "trigger", "--subsystem-match=hidraw"])

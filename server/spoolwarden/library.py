@@ -467,7 +467,32 @@ def _guard_release_change() -> None:
     _guard_change_event()
 
 
+def _local_in_database() -> bool:
+    """True when the owner's entries (C11) live in PostgreSQL (profiles.library_local_entry, key `vslug--pslug`)."""
+    from . import moved_store   # lazily, see _in_database
+    return moved_store.in_database("C11")
+
+
+def _local_table():
+    return _table("profiles.library_local_entry", ("entry_id",), json_columns=("body",), touch="updated_at")
+
+
+def _local_rows() -> list[dict]:
+    """The stored entries {entry_id, body, updated_at}, in the order of their files (`<vslug>/<pslug>.json`)."""
+    with _transaction(None) as tx:
+        rows = _local_table().rows(tx)
+    return sorted(rows, key=lambda r: _local_order(r["entry_id"]))
+
+
+def _local_order(entry_id: str) -> tuple[str, str]:
+    """The sort key of entry `vslug--pslug` that its file `<vslug>/<pslug>.json` has."""
+    vslug, pslug = entry_id.split("--", 1)
+    return vslug, pslug + ".json"
+
+
 def _guard_local(path: Path | None = None) -> None:
+    if _local_in_database():    # the check is the store's guard call
+        return
     datastore_mode.guard_store("C11", _local_dir())
     if path is not None:
         datastore_mode.guard_store("C11", path.with_suffix(".xml"))
@@ -715,6 +740,8 @@ def _read_local(path: Path):
 
 def _load_local() -> list[dict]:
     out = []
+    if _local_in_database():    # an entry that does not load is skipped, as a file that does not
+        return [r["body"] for r in _local_rows() if isinstance(r["body"], dict) and not validate(r["body"], local=True)]
     _guard_local()
     root = _local_dir()
     if not root.is_dir():
@@ -775,14 +802,16 @@ def _load_key() -> tuple:
     else:
         _control("current.json")
         _versions()
+        downloaded = (str(_dir()), _stat_key(_dir() / "current.xml"), _stat_key(_dir() / "current.json"))
+    if _local_in_database():
+        return (downloaded, str(BUNDLED), _stat_key(BUNDLED / "index.json"),
+                ("database", tuple((r["entry_id"], r["updated_at"]) for r in _local_rows())))
     _guard_local()
     local = _local_dir()
     files = [f for p in _local_files(local) for f in (p.with_suffix(".xml"), p)] if local.is_dir() else []
     for path in files:
         if path.suffix == ".xml":
             _guard_local(path)
-    if not database:
-        downloaded = (str(_dir()), _stat_key(_dir() / "current.xml"), _stat_key(_dir() / "current.json"))
     return (downloaded, str(BUNDLED), _stat_key(BUNDLED / "index.json"),
             tuple((str(f), _stat_key(f)) for f in files))
 
@@ -828,6 +857,12 @@ def add_local(data: bytes) -> tuple[dict, str]:
     from .profiles import statexml   # lazily, see _read_state
     path = _local_dir() / rel_path(entry).removeprefix("library/")
     with _locked(lambda: _guard_local_change(path)):
+        if _local_in_database():
+            with _transaction(None, write=True) as tx:
+                _local_table().put(tx, {"entry_id": f"{path.parent.name}--{path.stem}", "body": entry})
+            lid = line_id(entry["vendor"], entry["product"])
+            event_sink.emit("catalog.changed", {"type": "hub"}, {"what": "entry_added", "entry": lid})
+            return entry, lid
         # a damaged XML is kept aside as <name>.xml.unreadable; v0.6.2 reads the owner's entries as JSON (the helper's shape)
         statexml.write(path, entry, tag="entry")
     lid = line_id(entry["vendor"], entry["product"])
@@ -983,6 +1018,15 @@ def remove_local(entry_id: str) -> bool:
     path = _local_dir() / vslug / f"{pslug}.json"
     from .profiles import statexml   # lazily, see _read_state
     xp = path.with_suffix(".xml")
+    if _local_in_database():
+        with _locked(lambda: _guard_local_change(path)), _transaction(None, write=True) as tx:
+            row = _local_table().get(tx, entry_id, lock=True)
+            e = None if row is None else row["body"]
+            if not (isinstance(e, dict) and not validate(e, local=True)):
+                return False                    # an entry that does not load is left as it is, as its file
+            _local_table().delete(tx, {"entry_id": entry_id})
+        event_sink.emit("catalog.changed", {"type": "hub"}, {"what": "entry_removed", "entry": entry_id})
+        return True
     with _locked(lambda: _guard_local_change(path)):
         e = _read_local(path)
         damaged = _local_damaged(xp)
@@ -1206,8 +1250,11 @@ def _token() -> str | None:
     """The optional GitHub token (/etc/filament-kit/github_token), only ever sent as a request header."""
     if _token_in_database():
         from . import moved_store
-        with moved_store.reading() as tx:
-            t = (_token_db().secret(tx, "S26") or "").strip()
+        try:
+            with moved_store.reading() as tx:
+                t = (_token_db().secret(tx, "S26") or "").strip()
+        except ValueError:      # stored, but it does not open: never sent as no token
+            raise LibraryError("the stored GitHub token cannot be opened: set it again") from None
         return t if t and t.isprintable() and " " not in t else None
     try:
         t = _token_path().read_text(encoding="utf-8").strip()

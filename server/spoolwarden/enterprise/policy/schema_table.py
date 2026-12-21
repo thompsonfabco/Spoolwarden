@@ -294,9 +294,12 @@ def effective_audit_keep_days(
     """Compute effective Enterprise audit retention (§6.3, D-07):
     `min(events.keep_days, siem.retention_days if > 0)`, raised to floor 365 (with notice) and capped at 3650."""
     if events_keep_days is None:
+        from ... import moved_store
         try:
             cfg = config.load()
             events_keep_days = int((cfg.get("events") or {}).get("keep_days", 400))
+        except moved_store.Unreachable:
+            raise               # a database that does not answer is not the default retention
         except Exception:  # noqa: BLE001
             events_keep_days = 400
     base_days = int(events_keep_days)

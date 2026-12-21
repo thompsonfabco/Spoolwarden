@@ -259,16 +259,35 @@ def _read_pins() -> dict[tuple[str, str], str]:
     return {(e.get("kind") or "", e.get("key") or ""): (e.get("fp") or "").lower() for e in root.iter("pin")}
 
 
+def _pins_table():
+    """C21 in ENTERPRISE_PG: devices.endpoint_pin."""
+    from . import moved_store
+    return moved_store.forms().Records("devices.endpoint_pin", ("kind", "key"), touch="updated_at")
+
+
 def pin_get(kind: str, key: str) -> str | None:
     """The fingerprint kept for (`kind`, `key`): "tag" with the source's address, "reader" with the reader's. None
-    when none is kept."""
+    when none is kept. In ENTERPRISE_PG a database that does not answer raises (moved_store.Unreachable): it is never
+    "no pin", which would re-pin on first use."""
+    from . import moved_store
+    if moved_store.in_database("C21"):
+        with moved_store.read() as tx:
+            row = _pins_table().get(tx, kind, key)
+        return (row["fingerprint"] or "").lower() or None if row is not None else None
     return _read_pins().get((kind, key)) or None
 
 
 def pin_set(kind: str, key: str, fp: str | None) -> None:
     """Keep `fp` for (`kind`, `key`), replacing the one there; None drops it (the owner saved the address again).
     State data: XML, written whole and owned like the state folder's other files."""
-    from . import datastore_mode, pairing
+    from . import datastore_mode, moved_store, pairing
+    if moved_store.in_database("C21"):
+        with moved_store.write() as tx:
+            if fp:
+                _pins_table().put(tx, {"kind": kind, "key": key, "fingerprint": fp.lower()})
+            else:
+                _pins_table().delete(tx, {"kind": kind, "key": key})
+        return
     path = _pins_path()
     datastore_mode.guard_store("C21", path, backend="file")
     with pairing._locked():
@@ -290,8 +309,17 @@ def _station_info() -> dict | None:
     from . import pairing
     try:
         return pairing.station_info()
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        _refuse_unreachable(e)
         return None        # (AmbiguousStation is not caught here: the callers refuse, they never go plain)
+
+
+def _refuse_unreachable(e: BaseException) -> None:
+    """Raise `e` again when it is a database that does not answer (ENTERPRISE_PG): the pairing is unknown then, and
+    the caller refuses rather than going plain or proofless."""
+    from . import moved_store
+    if isinstance(e, moved_store.Unreachable):
+        raise e
 
 
 class StationClient:
@@ -505,7 +533,8 @@ def proof_key(*, pinned: bool = True) -> bytes | None:
         with pairing._locked():
             found = [d for d in pairing._load_devices() if d.get("claimed") is not None
                      and pairing.device_type(d) == "station" and (d.get("fp") or not pinned)]
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        _refuse_unreachable(e)
         return None
     if len(found) != 1 or not re.fullmatch(r"[0-9a-f]{64}", str(found[0].get("hash") or "")):
         return None

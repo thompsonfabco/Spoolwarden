@@ -61,7 +61,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
-from . import config, datastore_mode, demo, inventory, lan, reader_config, reader_tokens, tags
+from . import config, datastore_mode, demo, inventory, lan, moved_store, reader_config, reader_tokens, tags
 from .reader_tokens import (  # noqa: F401
     MAX_FILE,
     MAX_TOKENS,
@@ -422,7 +422,7 @@ class Reader:
             if not self._lan(request):
                 return reply(403, "error", "home network only")
             try:
-                datastore_mode.guard_store("C17", reader_tokens.token_file())
+                reader_tokens.guard_tokens()
                 tid = await run_in_threadpool(self.tokens.identify, request.headers.get("x-auth-token"))
                 if tid is None:
                     return reply(401, "error", "unauthorized: run spoolwarden reader token")
@@ -432,6 +432,9 @@ class Reader:
             except datastore_mode.DatastoreRefused as exc:
                 return JSONResponse({"status": "error", **datastore_mode.refusal_fields(exc)},
                                     status_code=503, headers={"Cache-Control": "no-store"})
+            except moved_store.Unreachable:     # ENTERPRISE_PG: no answer from the database is no token check (not 401)
+                return JSONResponse({"status": "error", "error": "The Hub's database does not answer; try again"},
+                                    status_code=503, headers={"Cache-Control": "no-store", "Retry-After": "30"})
             except slots.SlotError as e:
                 return _kit_error(e)
             except Problem as e:
@@ -487,7 +490,7 @@ class Reader:
         tid = request.state.reader_tid
 
         def build() -> dict:
-            datastore_mode.guard_store("C19", config.paths().state / reader_config.FILE)
+            reader_config.guard()
             eff = reader_config.effective(tid)
             pend = reader_config.pending(tid)
             return {
@@ -512,7 +515,7 @@ class Reader:
         if cmd not in reader_config.COMMANDS:
             return reply(400, "error", "cmd must be 'ota' or 'reboot'")
         tid = request.state.reader_tid
-        datastore_mode.guard_store("C19", config.paths().state / reader_config.FILE)
+        reader_config.guard()
         await run_in_threadpool(reader_config.ack_command, tid, cmd)
         return JSONResponse({"ok": True, "cmd": cmd})
 

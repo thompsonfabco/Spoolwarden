@@ -17,6 +17,7 @@ def hub(monkeypatch):
     monkeypatch.setattr(dm, "read_mode", lambda: state)
     monkeypatch.setattr(readiness, "_probe_database", lambda: {"ready": True, "mode": dm.ENTERPRISE_PG})
     monkeypatch.setattr(readiness, "_cache", None)
+    monkeypatch.setattr(readiness, "_listener_pending", lambda: False)
     monkeypatch.setattr(config, "load", lambda: settings)
     return settings
 

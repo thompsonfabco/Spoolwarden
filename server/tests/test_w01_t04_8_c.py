@@ -2,13 +2,15 @@
 One round trip through each module's own functions and one unreachable case for each."""
 from __future__ import annotations
 
+import base64
 import copy
 
 import pytest
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401
-from spoolwarden import config, firstrun, languages, library, local_reader, moved_store, voice_state
+from spoolwarden import config, firstrun, intake, languages, library, local_reader, moved_store, voice_state
 from spoolwarden.cli import context
+from spoolwarden.enterprise import secrets_store
 from spoolwarden.setup_page import shell_html
 from spoolwarden.web import push
 
@@ -138,3 +140,38 @@ def test_the_setup_page_does_not_read_no_key_without_a_database(moved_unreachabl
     assert shell_html._present("anthropic_key") is False
     with pytest.raises(moved_store.Unreachable):
         shell_html._present("anthropic_key", strict=True)
+
+
+def test_pg_the_web_unit_reads_its_secrets_with_the_web_role_and_the_web_key(moved_pg, monkeypatch, tmp_path):
+    context.write_key("synthetic-key")
+    local_reader.write_token("synthetic-token")
+    made = push.vapid()
+    credentials = tmp_path / "credentials"
+    credentials.mkdir()
+    web_key = secrets_store.derive_web_key(base64.b64decode("A" * 43 + "="))   # of moved_pg's master key
+    (credentials / secrets_store.WEB_CREDENTIAL_NAME).write_bytes(base64.b64encode(web_key))
+    monkeypatch.delenv("SPOOLWARDEN_SECRETS_KEY")
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(credentials))
+    monkeypatch.setattr(moved_store, "_NAMED", None)
+    moved_store.name_process("web")     # as web/__main__.py does at the unit's start
+    with moved_store.reading() as tx:
+        tx.cur.execute("SELECT current_user")
+        assert tx.cur.fetchone()[0] == "sw_web_r"
+    assert context.read_key() == "synthetic-key"
+    assert local_reader._token() == "synthetic-token"
+    assert push.vapid() == made
+
+
+def test_pg_a_secret_that_does_not_open_is_set_and_unreadable_not_absent(moved_pg, monkeypatch):
+    context.write_key("synthetic-key")
+    local_reader.write_token("synthetic-token")
+    library.write_token("synthetic-token")
+    monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", base64.b64encode(b"\x01" * 32).decode("ascii"))   # another key
+    assert context.key_stored()
+    assert all(shell_html._present(name, strict=True) for name in ("anthropic_key", "local_intake_token", "github_token"))
+    assert context.check_key() == (False, "Anthropic key not read: the stored key cannot be opened")
+    with pytest.raises(intake.ReadError) as got:
+        intake._api_key()
+    assert got.value.code == "bad_key" and "could not be read" in str(got.value)
+    with pytest.raises(library.LibraryError):
+        library._token()

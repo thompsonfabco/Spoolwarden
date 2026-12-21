@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .. import config, datastore_mode, output, steps
+from .. import config, output, steps
 from ..core.constants import Timeouts
 from . import context
 from .cmd_station import _port_check
@@ -17,7 +17,7 @@ _STATION_SERVICE = "filament-kit-station.service"
 
 def _token_store(reader_tokens):
     """Recheck token access after prompts, USB work or a failed flash."""
-    datastore_mode.guard_store("C17", reader_tokens.token_file())
+    reader_tokens.guard_tokens()
     return reader_tokens.TokenStore()
 
 

@@ -8,7 +8,7 @@
 .spools-chips { display: flex; flex-wrap: wrap; gap: var(--s2); padding-bottom: var(--s1); }
 .spools-chip[aria-pressed="true"] { border-color: var(--accent-text); background: var(--accent-soft); color: var(--accent-text); }
 /* the collection: Select, Expand, Colour, Number, Spool, Material, Left, Where, State; the tablet drops Where into the expansion */
-.coll--spools { grid-template-columns: auto auto auto max-content minmax(0, 2fr) minmax(0, 1fr) minmax(calc(var(--s7) * 2), max-content) minmax(0, 1.4fr) minmax(0, 1.4fr); }
+.coll--spools { grid-template-columns: auto auto auto max-content minmax(min-content, 2fr) minmax(min-content, 1fr) minmax(calc(var(--s7) * 2), max-content) minmax(min-content, 1.4fr) minmax(min-content, 1.4fr); }
 .coll--spools .coll__cell[data-col="state"] { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
 .coll--spools .coll__cell[data-col="state"] > .coll__sub { flex: 1 1 100%; }
 /* Panes lists the rows in a narrow pane: the state keeps a block of its own and wraps to the next line instead of squeezing */
@@ -50,14 +50,14 @@
 .spools-act__row > .field { flex: 1 1 calc(var(--s7) * 3); min-width: 0; }
 .detail .spools-act .btn { white-space: normal; text-align: left; }
 @media (max-width: 1024px) {
-  .coll--spools { grid-template-columns: auto auto auto max-content minmax(0, 2fr) minmax(0, 1fr) minmax(calc(var(--s7) * 2), max-content) minmax(0, 1.4fr); }
+  .coll--spools { grid-template-columns: auto auto auto max-content minmax(min-content, 2fr) minmax(min-content, 1fr) minmax(calc(var(--s7) * 2), max-content) minmax(min-content, 1.4fr); }
 }
 /* the Console table where its own width is narrow (a tablet at 601 to about 700 px, or beside a pane): the Material column goes into the expansion (the
    detail lists it) and the cells use less padding, so the table fits and the spool's name keeps room. The width is the list's, not the screen's. */
 .spools-listbox { container-type: inline-size; }
 @media (min-width: 601px) {
   @container (max-width: 38rem) {
-    :root[data-look="console"] .coll--spools { grid-template-columns: auto auto auto max-content minmax(calc(var(--s7) * 2), 2fr) minmax(calc(var(--s7) * 1.5), max-content) minmax(0, 1.4fr); }
+    :root[data-look="console"] .coll--spools { grid-template-columns: auto auto auto max-content minmax(calc(var(--s7) * 2), 2fr) minmax(calc(var(--s7) * 1.5), max-content) minmax(min-content, 1.4fr); }
     :root[data-look="console"] .coll--spools .coll__cell[data-col="material"] { display: none; }
     :root[data-look="console"] .coll--spools .coll__cell { padding-inline: var(--s2); }
   }

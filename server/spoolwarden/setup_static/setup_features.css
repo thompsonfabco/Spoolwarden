@@ -23,12 +23,12 @@
   color:var(--muted);font-size:var(--fs-xs);font-weight:var(--fw-label);line-height:var(--lh-title);white-space:nowrap}
 .coll__name{font-weight:var(--fw-title);color:var(--text);margin-right:var(--s1)}
 /* the collection: the line under the name stands in for "What it does" and "Needs" where those columns are not shown */
-.coll--features{grid-template-columns:minmax(0,1.6fr) max-content minmax(0,2.4fr) minmax(0,1.2fr) max-content}
+.coll--features{grid-template-columns:minmax(0,1.6fr) minmax(min-content,max-content) minmax(0,2.4fr) minmax(0,1.2fr) minmax(min-content,max-content)}
 .coll--features .coll__sub{display:none}
 .coll--features .coll__head .coll__cell{display:flex;align-items:center}
 .coll--features .coll__cell[data-col="needs"] .muted{font-size:var(--fs-s)}
 @media (max-width:1024px){
-  .coll--features{grid-template-columns:minmax(0,1fr) max-content max-content}
+  .coll--features{grid-template-columns:minmax(0,1fr) minmax(min-content,max-content) minmax(min-content,max-content)}
   .coll--features .coll__cell[data-col="what"]{display:none}
   .coll--features .coll__sub{display:block}
 }
