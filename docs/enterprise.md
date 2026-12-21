@@ -277,10 +277,10 @@ sudo spoolwarden enterprise policy repair
 ```
 
 - The command writes a **new whole document** as a new version; earlier versions are never edited or deleted.
-- That document is the newest earlier version that still reads, with its settings as they were except the toggles: the sign-in
-  toggles in force (those of the damaged row, which the database keeps enforcing) stay as they are, not the version's
-  own. When none reads, it is the
-  defaults with the same toggles kept and the **admin IP allow-list on**: the one in
+- That document is the newest earlier version that still reads, with its settings as they were except the toggles: **all** toggles
+  in force (those of the damaged row, which the database keeps enforcing: sign-in, MFA, SIEM, audit and the rest) stay
+  as they are, not the version's own. When none reads, it is the
+  defaults with the same toggles in force kept and the **admin IP allow-list on**: the one in
   `--allow-list CIDRS` (comma separated), else the last known one (`network-lkg.xml`). A range that matches every
   address is refused. With no allow-list known and none given, the command stops and changes nothing; restore a
   backup (`sudo spoolwarden enterprise db restore DUMP`) or give `--allow-list`.
