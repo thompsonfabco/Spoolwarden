@@ -215,3 +215,18 @@ def test_pg_the_service_role_reads_a_root_secret_and_cannot_change_it(moved_pg, 
         tx.cur.execute("DELETE FROM ops.sealed_secret WHERE store = %s", (code,))
         assert tx.cur.rowcount == 0
     assert _sealed_value(code) == made
+
+
+def test_pg_setting_a_secret_again_works_over_a_row_that_does_not_open(moved_pg, monkeypatch):
+    with _as_root():
+        context.write_key("synthetic-key")
+        local_reader.write_token("synthetic-token")
+        library.write_token("synthetic-token")
+    monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", base64.b64encode(b"\x01" * 32).decode("ascii"))   # another key
+    with _as_root():
+        context.write_key("other-key")
+        local_reader.write_token("other-token")
+        library.write_token("other-token")
+    assert context.read_key() == "other-key"
+    assert local_reader._token() == "other-token"
+    assert library._token() == "other-token"
