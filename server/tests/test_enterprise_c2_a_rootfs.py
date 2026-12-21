@@ -1239,6 +1239,8 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("enterprise/secrets_store.py", "commit_new_kek", "os.replace"): (1, ETC),
     ("enterprise/secrets_store.py", "credentials_supported", "shutil.which"): (2, NOFILE),
     ("enterprise/secrets_store.py", "install_kek", ".unlink"): (1, ETC + " (master.key.new)"),
+    ("enterprise/secrets_store.py", "refresh_web_key", "os.unlink"): (1, "the other key mode's copy of the web key "
+                                                                       "(etc or the credstore, both root's)"),
     ("enterprise/secrets_store.py", "use_key_file", "os.unlink"): (1, "the systemd credential in /etc/credstore.encrypted "
                                                                       "(root's, outside every service folder)"),
     ("enterprise/sessions.py", "_SealsLock.__enter__", ".mkdir"): (1, ETC),

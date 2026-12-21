@@ -21,6 +21,7 @@ from .live_state import (
     _capture_live_state,
     _file_store_last_id,
     _identity_values,
+    _raise_saved_ids,
     _read_live_state,
     _write_disaster_live_state,
 )
@@ -228,11 +229,15 @@ _IDENTITY_COLUMNS: tuple[tuple[str, str, str], ...] = (
 ID_GAP = 1000  # how far new ids jump when the live database's own could not be read
 
 
-def _sync_identity_sequences(cur: Any, live_ids: dict[tuple[str, str, str], int] | None) -> None:
+def _ids_gap(live: dict[str, Any]) -> int:
+    """The gap new ids leave: always in disaster mode, and whenever the live database's ids were not read."""
+    return ID_GAP if live.get("mode") != "same_host" or live.get("identity_values") is None else 0
+
+
+def _sync_identity_sequences(cur: Any, live_ids: dict[tuple[str, str, str], int] | None, gap: int) -> None:
     """After a data-only pg_restore: every identity sequence goes past the rows, its restored value and the value the
-    live database had before the restore (`live_ids`). When that could not be read (None), a gap is left instead."""
+    live database had before the restore (`live_ids`), plus `gap`."""
     _psycopg_mod, sql, _ts = _psycopg()
-    gap = ID_GAP if live_ids is None else 0
     for sch, tbl, col, restored in _identity_values(cur):
         cur.execute(sql.SQL("SELECT max({}) FROM {}.{}").format(*map(sql.Identifier, (col, sch, tbl))))
         top = max(restored, int(cur.fetchone()[0] or 0), (live_ids or {}).get((sch, tbl, col), 0)) + gap
@@ -241,29 +246,32 @@ def _sync_identity_sequences(cur: Any, live_ids: dict[tuple[str, str, str], int]
                         "%s::text), %s), %s, true)", (sch, tbl, col, top))
 
 
-def _raise_selection_generations(cur: Any, live: dict[str, int] | None) -> None:
+def _raise_selection_generations(cur: Any, live: dict[str, int] | None, gap: int) -> None:
     """Every inventory selection's generation goes one past the higher of the restored and the live one; with no live
-    value (None) a gap is left too."""
+    value (None) only the restored one counts. `gap` is added."""
     cur.execute("SELECT to_regclass('ops.inventory_selection') IS NOT NULL")
     if not cur.fetchone()[0]:
         return
     cur.execute("SELECT selection_key, generation FROM ops.inventory_selection")
     restored = {str(key): int(generation) for key, generation in cur.fetchall()}
-    gap = ID_GAP if live is None else 0
     for key in sorted(restored.keys() | (live or {}).keys()):
         generation = max(restored.get(key, 0), (live or {}).get(key, 0)) + 1 + gap
         cur.execute("INSERT INTO ops.inventory_selection (selection_key, generation) VALUES (%s, %s) "
                     "ON CONFLICT (selection_key) DO UPDATE SET generation = excluded.generation", (key, generation))
 
 
-def _ids_gap_text(live_ids: object) -> str:
-    """What a restore's result adds when the live database's ids could not be read."""
-    if live_ids is not None:
+def _ids_gap_text(live: dict[str, Any]) -> str:
+    """What a restore's result says when it left a gap in the ids, else ""."""
+    if not _ids_gap(live):
         return ""
-    return ". " + catalogue_text(
+    return catalogue_text(
         "ent_db_restore_id_gap",
-        "The ids the database had given out could not be read, so new ids start {gap} higher than the backup's.",
-        gap=str(ID_GAP))
+        "The ids the database had given out could not all be read, so new ids start {gap} higher than the highest "
+        "known.", gap=str(ID_GAP))
+
+
+def _with_note(details: str, note: str) -> str:
+    return f"{details}. {note}" if note else details
 
 
 def _read_builtin_roles(cur: Any) -> tuple[list[str], list[tuple[Any, ...]], list[str], list[tuple[Any, ...]]]:
@@ -805,6 +813,10 @@ def _execute_steps_2_to_5(
                 (known_drop,),
             )
             schemas = cur.fetchall()
+            # Ids given out since step 1 are read once more, under locks, before anything is dropped. A restore that
+            # was already pending has the reading made before its first drop.
+            if not row_before and not disaster and live_xml.is_file():
+                _raise_saved_ids(cur, live_xml)
             # A new sw_meta schema could have appeared after the initial lookup found no table to lock.
             if any(nsp == "sw_meta" for (nsp,) in schemas):
                 _guard_restore_transaction(cur)
@@ -983,8 +995,8 @@ def _execute_steps_2_to_5(
                     "FROM cleared c WHERE b.endpoint_id=c.endpoint_id"
                 )
                 cur.execute("UPDATE production.endpoint_binding SET enabled=false, revision=revision+1 WHERE enabled")
-            _sync_identity_sequences(cur, live.get("identity_values"))
-            _raise_selection_generations(cur, live.get("selection_generations"))
+            _sync_identity_sequences(cur, live.get("identity_values"), _ids_gap(live))
+            _raise_selection_generations(cur, live.get("selection_generations"), _ids_gap(live))
 
             if live_mode == "same_host":
                 removed_accounts, nw_role_changes, kept_live_keys, policy_carried = _apply_never_wider(
@@ -1078,7 +1090,8 @@ def _execute_steps_2_to_5(
         kept_live_keys=tuple(kept_live_keys),
         policy_carried=policy_carried,
         held_artifact_blobs=held_artifact_blobs,
-        details=f"restored ({final_mode})" + _ids_gap_text(live.get("identity_values")),
+        details=_with_note(f"restored ({final_mode})", _ids_gap_text(live)),
+        note=_ids_gap_text(live),
     )
 
 
@@ -1230,14 +1243,15 @@ def run(
                 if live_xml.is_file():
                     saved = _read_live_state(live_xml)
                     mode_val = "disaster" if saved["mode"] != "same_host" else "same_host"
-                    gap_text = _ids_gap_text(saved.get("identity_values"))
+                    gap_text = _ids_gap_text(saved)
                 _remove_work_dir(wdir)
                 _prune_old_work_dirs(wdir.parent, keep=wdir)
                 return RestoreResult(
                     ok=True,
                     mode=mode_val,  # type: ignore[arg-type]
                     restore_id=restore_id,
-                    details="resumed after step 4: verified RLS gate and removed marker" + gap_text,
+                    details=_with_note("resumed after step 4: verified RLS gate and removed marker", gap_text),
+                    note=gap_text,
                 )
             finally:
                 conn.close()

@@ -180,6 +180,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 - **Master key** encrypts configuration secrets (`policy.config_secret`: LDAP bind password, OIDC client secret, SAML SP key, webhook secret, CA bundle) and the ACME account key (`ops.acme_account`) using AES-256-GCM (`enc:v1:`). In file mode it lives at `/etc/filament-kit/enterprise/master.key` (`root:filament-kit` `0640`).
 - **Key credential mode.** Where systemd 250+ and `systemd-creds` are available, `features apply` moves the master key into `/etc/credstore.encrypted/spoolwarden-enterprise-master-key` (root-only, host-bound) and deletes `master.key`. Three units receive it via `30-enterprise-master-key.conf`: `filament-kit.service`, `filament-kit-setup@.service` and `filament-kit-setup-job@.service`. (`filament-kit-backup.service` does not read the master key.) While credential mode is active, `rotate-master-key` refuses to run. Inspect or switch modes with `sudo spoolwarden enterprise key-mode [auto|credential|file]`. Every mode change is audited. `SPOOLWARDEN_SECRETS_KEY` is also accepted from the environment (no shipped unit sets it).
 - **Root MFA key** (`/etc/filament-kit/root-mfa/mfa.key`, root `0600`) encrypts TOTP seeds (`identity.credential_totp`, `enc:v2:` with per-row AAD). The Hub service never has access to this key or to `identity.credential_totp`.
+- **Web key.** `filament-kit-web.service` never gets the master key. The secrets it reads are sealed with a key derived from the master key, and the unit receives only that key as a systemd credential (in file mode from `/etc/filament-kit/enterprise/web.key`, `root` `0600`). A master-key change renews it and restarts the unit. It is in no backup.
 - **Keep a copy of the master key off the Hub** using `sudo spoolwarden enterprise key-export --out FILE` (see "Backup and restore"). Neither key is ever placed inside a backup archive.
 
 ---
@@ -614,7 +615,7 @@ the restore:
 ### Disaster recovery and moving to another host
 
 1. Verify this is the intended fresh recovery host, then install Spoolwarden and turn Enterprise on (`sudo spoolwarden features on enterprise && sudo spoolwarden features apply`).
-2. Import the master key: `sudo spoolwarden enterprise key-import FILE`.
+2. Import the master key: `sudo spoolwarden enterprise key-import FILE`. Do this before anyone saves a secret: the apply in step 1 made a new key, and what is sealed with it cannot be read after the import.
 3. Run `sudo spoolwarden enterprise db restore DUMP --disaster`.
 
 The flag is required for disaster mode. A restore with or without `--allow-wider` refuses a principal-bearing dump
