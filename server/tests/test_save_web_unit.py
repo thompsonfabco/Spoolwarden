@@ -235,6 +235,7 @@ def test_the_gate_is_closed_by_a_sign_in_alone_and_by_another_mode_alone(hub, ri
     assert _asked(device, path) is False            # in the other modes the Hub may not even read its devices
 
 
+@pytest.mark.skipif(datastore_mode.windows(), reason="on Windows the database mode always reads as HOME: no split stores there")
 @pytest.mark.parametrize("path", [path for _, path in api.WEB_SAVE_ROUTES])
 def test_a_hub_with_split_stores_and_no_sign_in_refuses_the_two_routes(hub, rig, monkeypatch, path):  # noqa: F811
     """As after the user sign-in was switched off again: the database settings stay, and so does the mode."""
