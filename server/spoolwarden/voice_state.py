@@ -15,6 +15,7 @@ station's start values, written by root only), Speaker is 0 and Speed 100.
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import logging
 import os
@@ -26,7 +27,7 @@ from xml.sax.saxutils import quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from . import config, datastore_mode, locks, pairing
+from . import config, datastore_mode, locks, moved_store, pairing
 from .profiles import statexml
 
 log = logging.getLogger("spoolwarden.voice_state")
@@ -151,6 +152,19 @@ def _file() -> Path:
     return config.paths().state / FILE
 
 
+def _in_database() -> bool:
+    """True when the values are a row in the database; else the file's guard, as before."""
+    if moved_store.in_database("M22"):
+        return True
+    datastore_mode.guard_store("M22", _file(), backend="file")
+    return False
+
+
+def _db():
+    from .enterprise.store.repos import intake_state_c   # lazily: the database packages are not always installed
+    return intake_state_c
+
+
 def _from_xml(data: bytes) -> dict:
     root = DET.fromstring(data)
     if root.tag != "voice":
@@ -173,8 +187,11 @@ def _from_xml(data: bytes) -> dict:
 
 def _read() -> dict | None:
     """The attributes as written, None when there is no file. Raises OSError or ValueError for one that cannot be read."""
+    if _in_database():
+        with moved_store.reading() as tx:
+            doc = _db().read(tx, "voice")
+        return None if doc is None else {f: doc[f] for f in FIELDS + VOICE_CHOICE_FIELDS if f in doc}
     f = _file()
-    datastore_mode.guard_store("M22", f, backend="file")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(f, flags)
@@ -232,8 +249,11 @@ def _to_xml(got: dict) -> str:
 
 
 def _write(got: dict) -> None:
+    if _in_database():
+        with moved_store.transaction("voice") as tx:
+            _db().save(tx, "voice", got)
+        return
     f = _file()
-    datastore_mode.guard_store("M22", f, backend="file")
     try:
         if stat.S_ISLNK(os.lstat(f).st_mode):
             raise OSError(errno.ELOOP, f"{f.name} is a symbolic link")
@@ -247,8 +267,9 @@ def _set_aside() -> None:
     """A voice.xml that is not valid (XML or schema) is kept as `voice.xml.unreadable` and noted, never written
     over. A symbolic link is not moved: `_write` refuses it. A passing read error (OSError: a lock, a permission blip)
     does not move a good file: it is raised, `save` writes nothing and says False."""
+    if _in_database():
+        return                              # an unreadable row is replaced: there is no file to keep aside
     f = _file()
-    datastore_mode.guard_store("M22", f, backend="file")
     try:
         if stat.S_ISLNK(os.lstat(f).st_mode):
             return
@@ -265,9 +286,9 @@ def save(new: dict, cfg: dict) -> bool:
     """Write `new` (already checked, `check`) over what the file holds, the other values kept. A file that cannot be read
     is kept aside as `voice.xml.unreadable` first, never overwritten. False when the file could not be written (a
     symbolic link, no room, no right); never raises."""
-    datastore_mode.guard_store("M22", _file(), backend="file")
+    in_db = _in_database()
     try:
-        with _LOCK:
+        with _LOCK, (moved_store.transaction("voice") if in_db else contextlib.nullcontext()):
             _set_aside()
             allowed = FIELDS + VOICE_CHOICE_FIELDS
             _write({**_stored_all(cfg), **{f: v for f, v in new.items() if f in allowed}})

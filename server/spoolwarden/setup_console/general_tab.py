@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import anyio
 
-from .. import config, datastore_mode, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, moonraker_takeover, redact, remote, share_corrections
+from .. import config, datastore_mode, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, moonraker_takeover, moved_store, redact, remote, share_corrections
 from . import voice_tab
 from .texts import say
 
@@ -33,6 +33,8 @@ def _history_use() -> dict:
         count = len(intake_history._ids_newest_first())
         return {"count": count, "photo_bytes": intake_history._size()}
     except datastore_mode.DatastoreRefused:
+        raise
+    except moved_store.Unreachable:
         raise
     except Exception:  # noqa: BLE001 - a line beside a setting
         return {"count": 0, "photo_bytes": 0}

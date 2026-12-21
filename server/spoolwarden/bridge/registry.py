@@ -25,7 +25,7 @@ from copy import deepcopy
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 
-from .. import config, datastore_mode, demo, event_sink, hostaddr, safe_fs
+from .. import config, datastore_mode, demo, event_sink, hostaddr, moved_store, safe_fs
 from . import xmlfile
 from ..pairing import _write_atomic, open_lock
 
@@ -313,8 +313,13 @@ def _write_with_event(printers: dict[str, Printer], pending: bool = False):
     """
     state = _guard_registry()
     paths = [state / OLD_FILE, state / FILE]
+    intent = None      # the rename intent kept in the database, to put back like the files
     if pending:
-        paths.append(_guard_rename())
+        rename_path = _guard_rename()
+        if rename_path is None:
+            intent = _pending_slot_rename()
+        else:
+            paths.append(rename_path)
     before = {}
     for path in paths:
         try:
@@ -335,6 +340,8 @@ def _write_with_event(printers: dict[str, Printer], pending: bool = False):
                 safe_fs.unlink(path, missing_ok=True)
             else:
                 _write_atomic(path, data, 0o600, state_owned=True)
+        if intent is not None:
+            _save_rename(intent, json.dumps(intent).encode("utf-8"))
         raise
 
 
@@ -451,15 +458,40 @@ def _rename_path():
     return config.paths().state / _RENAME_FILE
 
 
+def _rename_tables():
+    from ..enterprise.store.repos import intake_state_b
+    return intake_state_b
+
+
 def _guard_rename():
+    """The intent's file, guarded; None when the intent lives in the database."""
+    if moved_store.in_database("M07"):
+        return None
     path = _rename_path()
     datastore_mode.guard_store("M07", path)
     return path
 
 
+def _save_rename(plan: dict, data: bytes) -> None:
+    """Keep the intent (`data` is `plan` as the file holds it)."""
+    path = _guard_rename()
+    if path is None:
+        with moved_store.write() as tx:
+            _rename_tables().RENAME_INTENT.put(tx, {"singleton": True, "doc": plan, "unreadable": False})
+    else:
+        _write_atomic(path, data, 0o600, state_owned=True)
+
+
 def _pending_slot_rename():
     try:
-        return json.loads(safe_fs.read_bytes(_guard_rename(), max_bytes=_RENAME_MAX_BYTES))
+        path = _guard_rename()
+        if path is None:
+            with moved_store.reading() as tx:
+                row = _rename_tables().RENAME_INTENT.get(tx, True)
+            if row is not None and row["unreadable"]:
+                raise ValueError("the stored intent is marked unreadable")
+            return None if row is None else row["doc"]
+        return json.loads(safe_fs.read_bytes(path, max_bytes=_RENAME_MAX_BYTES))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as e:
@@ -543,7 +575,7 @@ def _move_slot_locations(p: Printer, name: str, printers: dict[str, Printer], sm
         if len(data) > _RENAME_MAX_BYTES:
             raise RenameBlocked("There are too many spool locations to rename in one operation.")
         _guard_registry()
-        _write_atomic(_guard_rename(), data, 0o600, state_owned=True)
+        _save_rename(plan, data)
     here = {row["id"]: row.get("location") for row in rows}
     moved_ids = {sid for sid, _, _ in plan["moves"]}
     target_prefix = _slot_prefix(name)
@@ -617,7 +649,12 @@ def _write_after_slot_rename(printers: dict[str, Printer], pending: bool) -> Non
         _guard_rename()
     _write(printers)
     if pending:
-        safe_fs.unlink(_guard_rename(), missing_ok=True)
+        path = _guard_rename()
+        if path is None:
+            with moved_store.write() as tx:
+                _rename_tables().RENAME_INTENT.delete(tx, {"singleton": True})
+        else:
+            safe_fs.unlink(path, missing_ok=True)
 
 
 @dataclass(frozen=True)

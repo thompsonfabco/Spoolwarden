@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
-from .. import apply, config, datastore_mode, demo, envnames, hostlayout, modules, output, pairing, secret_input, steps
+from .. import apply, config, datastore_mode, demo, envnames, hostlayout, modules, moved_store, output, pairing, secret_input, steps
 from .. import status as status_rows
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman
@@ -337,18 +337,41 @@ def _hub_audit(what: str) -> None:
     SetupPage.audit(SetupPage, SimpleNamespace(client=None), what)
 
 
+def _key_in_database() -> bool:
+    """True when the Anthropic key is in the database; else the file's guard, as before."""
+    if moved_store.in_database("S08"):
+        return True
+    datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
+    return False
+
+
+def _key_db():
+    from ..enterprise.store.repos import intake_state_c   # lazily: the database packages are not always installed
+    return intake_state_c
+
+
+def read_key() -> str:
+    """The stored Anthropic key, "" when there is none. In the database, `Unreachable` (an OSError) when it does not
+    answer."""
+    if _key_in_database():
+        with moved_store.reading() as tx:
+            return (_key_db().secret(tx, "S08") or "").strip()
+    try:
+        return (config.paths().etc / KEY_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 def check_key(client_factory=None) -> tuple[bool, str]:
     """(ok, text) for the stored Anthropic key; never includes the key."""
     if demo.is_on():
         return False, demo.NOT_IN_DEMO
-    keyfile = config.paths().etc / KEY_FILE
-    datastore_mode.guard_store("S08", keyfile)
     try:
-        key = keyfile.read_text(encoding="utf-8").strip()
+        key = read_key()
     except OSError:
-        key = ""
+        return False, "Anthropic key not read: the database does not answer"
     if not key:
-        return False, f"Anthropic key missing ({keyfile})"
+        return False, f"Anthropic key missing ({config.paths().etc / KEY_FILE})"
     try:
         (client_factory or _default_client)(key).models.list()
         return True, "Anthropic key accepted"
@@ -360,7 +383,9 @@ def check_key(client_factory=None) -> tuple[bool, str]:
 def remove_key() -> bool:
     """Remove the stored Anthropic key (root); False when there was none."""
     dest = config.paths().etc / KEY_FILE
-    datastore_mode.guard_store("S08", dest)
+    if _key_in_database():
+        with moved_store.write() as tx:
+            return _key_db().delete_secret(tx, "S08")
     try:
         dest.unlink()
         return True
@@ -370,7 +395,10 @@ def remove_key() -> bool:
 
 def write_key(key: str) -> Path:
     dest = config.paths().etc / KEY_FILE
-    datastore_mode.guard_store("S08", dest)
+    if _key_in_database():
+        with moved_store.write() as tx:
+            _key_db().set_secret(tx, "S08", key.strip())
+        return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".tmp")
     data = (key.strip() + "\n").encode("utf-8")

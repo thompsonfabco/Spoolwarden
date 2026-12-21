@@ -27,7 +27,7 @@ from uuid import uuid4
 import urllib.parse
 from pathlib import Path
 
-from ... import config, datastore_mode, demo, elapsed, hostaddr, moonraker_takeover
+from ... import config, datastore_mode, demo, elapsed, hostaddr, moonraker_takeover, moved_store
 from .. import registry
 from ..connection import PrinterOffline, UnknownPrinter
 from . import adapters, detect, discovery, lanes
@@ -74,8 +74,9 @@ def printer_dir(pid: str) -> Path:
 
 
 def _detected_path(pid: str) -> Path:
-    path = printer_dir(pid) / "detected.xml"
-    datastore_mode.guard_store("M26", path)
+    path = printer_dir(pid) / "detected.xml"      # in the database only the folder's name is used
+    if not moved_store.in_database("M26"):
+        datastore_mode.guard_store("M26", path)
     return path
 
 
@@ -587,7 +588,10 @@ class KlipperFamily(LoadsMixin):
         return adapter.read(st, sid, db, model, system, self.hw()), adapter.name, (st.get("print_stats") or {}).get("state")
 
     def slot_map(self, pid: str) -> dict:
-        """The owner's slot map (kmanual.load_map), read again only when the file changed."""
+        """The owner's slot map (kmanual.load_map), read again only when the file changed (from the database:
+        every time)."""
+        if moved_store.in_database("M27"):
+            return kmanual.load_map(pid)
         path = kmanual._path(pid)
         datastore_mode.guard_store("M27", path)
         try:

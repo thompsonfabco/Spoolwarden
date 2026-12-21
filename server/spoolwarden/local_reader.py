@@ -54,7 +54,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-from . import config, datastore_mode, demo, station_client
+from . import config, datastore_mode, demo, moved_store, station_client
 
 log = logging.getLogger(__name__)
 
@@ -157,6 +157,19 @@ def https_row(cfg: dict) -> dict | None:
     return {"group": ROW_GROUP, "state": "note", "text": TEXT_NOT_HTTPS_NOTE.format(address=address), "fix": None}
 
 
+def _token_in_database() -> bool:
+    """True when the token is in the database; else the file's guard, as before."""
+    if moved_store.in_database("S09"):
+        return True
+    datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+    return False
+
+
+def _token_db():
+    from .enterprise.store.repos import intake_state_c   # lazily: the database packages are not always installed
+    return intake_state_c
+
+
 def write_token(token: str):
     """Store the reader's bearer token (root: the setup page's helper, `spoolwarden local-intake token`),
     root:filament-kit 640 like the other secrets the service reads. The value is never printed or logged. ValueError
@@ -167,7 +180,10 @@ def write_token(token: str):
     if not token or not token.isprintable() or " " in token or len(token) > 400:
         raise ValueError("the reader's token is one word of printable characters")
     dest = config.paths().etc / TOKEN_FILE
-    datastore_mode.guard_store("S09", dest)
+    if _token_in_database():
+        with moved_store.write() as tx:
+            _token_db().set_secret(tx, "S09", token)
+        return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_str = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".", suffix=".tmp")
     tmp = Path(tmp_str)
@@ -196,7 +212,9 @@ def write_token(token: str):
 
 def remove_token() -> bool:
     dest = config.paths().etc / TOKEN_FILE
-    datastore_mode.guard_store("S09", dest)
+    if _token_in_database():
+        with moved_store.write() as tx:
+            return _token_db().delete_secret(tx, "S09")
     try:
         dest.unlink()
         return True
@@ -206,7 +224,9 @@ def remove_token() -> bool:
 
 def _token() -> str:
     dest = config.paths().etc / TOKEN_FILE
-    datastore_mode.guard_store("S09", dest)
+    if _token_in_database():
+        with moved_store.reading() as tx:
+            return (_token_db().secret(tx, "S09") or "").strip()
     try:
         return dest.read_text(encoding="utf-8").strip()
     except OSError:
@@ -392,7 +412,7 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
     send that may have been taken whole must not take that answer for its own."""
     demo.stop()                  # the demo never calls a reader (the feedback calls too); health() and test() answer first
     # Health probes do not send a token but still report whether this reader can be used.
-    datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+    _token_in_database()
     _reachable(url)
     opener, pin = _opener_for(url)
     data = None if body is None else json.dumps(body).encode("utf-8")
@@ -407,7 +427,7 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
     for attempt in (1, 2):
         req = urllib.request.Request(url, data=data, method=actual_method, headers=headers)
         # Reachability and the busy retry can both wait across a datastore transition.
-        datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+        _token_in_database()
         try:
             with opener.open(req, timeout=max(1.0, deadline - time.monotonic())) as resp:  # noqa: build-step
                 status = getattr(resp, "status", 200)
@@ -457,7 +477,7 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
                                                        f"{TEXT_CERT_FIX}") from None
             log.warning("local reader %s %s failed: %s", actual_method, url, reason)
             if auth and data and ask_again and isinstance(reason, _CUT_OFF):
-                datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+                _token_in_database()
                 left = min(ASK_AGAIN_TIMEOUT, deadline - time.monotonic())
                 if left > 0 and _refuses_token(url, headers, left):
                     raise LocalReaderError("unauthorized", TEXT_TOKEN) from None
@@ -595,7 +615,7 @@ def health(cfg: dict, timeout: float = HEALTH_TIMEOUT) -> dict:
         return out
     try:
         h = _request(f"{s['url']}/v1/health", body=None, timeout=timeout)
-        datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+        _token_in_database()
     except datastore_mode.DatastoreRefused as exc:
         return _refused_health(s["url"], exc)
     except LocalReaderError as e:
@@ -623,6 +643,9 @@ def health(cfg: dict, timeout: float = HEALTH_TIMEOUT) -> dict:
         needs_token = out["auth_required"] and out["ok"] and not _token()
     except datastore_mode.DatastoreRefused as exc:
         return _refused_health(s["url"], exc)
+    except OSError:                              # Unreachable: the token is in the database, which does not answer
+        out["ok"], out["error"] = False, "the reader's token cannot be read: the database does not answer"
+        return out
     if needs_token:
         out["ok"], out["error"] = False, ("the local reader needs a token: set it on the setup page (Settings, Local "
                                           "label reader) or with sudo spoolwarden local-intake token")
@@ -644,7 +667,7 @@ def test(cfg: dict, timeout: float = HEALTH_TIMEOUT, trust: bool = False) -> dic
     out: dict = {"fp": None, "pin": None, "https": u.scheme == "https", "warning": (https_row(cfg) or {}).get("text")}
     if u.scheme == "https" and u.hostname:
         try:
-            datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+            _token_in_database()
             key = _origin(url)
             known = station_client.pin_get(PIN_KIND, key)
         except datastore_mode.DatastoreRefused as exc:
@@ -656,7 +679,7 @@ def test(cfg: dict, timeout: float = HEALTH_TIMEOUT, trust: bool = False) -> dic
             seen = None         # health below says it does not answer
         if seen:
             try:
-                datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+                _token_in_database()
                 out["fp"] = seen
                 if known is None or (known != seen and trust):
                     station_client.pin_set(PIN_KIND, key, seen)

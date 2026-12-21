@@ -31,7 +31,7 @@ import hashlib
 import json
 import time
 
-from . import demo, local_reader, modules
+from . import demo, local_reader, modules, moved_store
 
 NO_READER = ("The Label Reader: On this Hub is not on, so there are no corrections waiting. Turn it on in Features "
              "first.")
@@ -183,7 +183,15 @@ def take_pending() -> tuple[list[str], str]:
 
 
 def _kept(d) -> bool:
-    """The record's folder holds its record: `record.xml` or, from before the move, `record.json`."""
+    """The record's folder holds its record: `record.xml` or, from before the move, `record.json`.
+    In the database: its row is there."""
+    if moved_store.in_database("S15"):
+        from . import intake_history
+        try:
+            intake_history._load(d.name)
+        except intake_history.HistoryError:
+            return False
+        return True
     return (d / "record.xml").is_file() or (d / "record.json").is_file()
 
 

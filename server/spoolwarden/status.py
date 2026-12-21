@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, config, datastore_mode, demo, hostlayout, modules, output, pairing, remote
+from . import address_texts, config, datastore_mode, demo, hostlayout, modules, moved_store, output, pairing, remote
 from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"
@@ -459,14 +459,18 @@ def _key_lines(client_factory, live_key: bool) -> Iterator[Row]:
 
 def _key_check(client_factory, live_key: bool) -> Iterator[Row]:
     from . import cli
+    from .cli import context
     if not live_key or not demo.is_on():
-        datastore_mode.guard_store("S08", config.paths().etc / cli.KEY_FILE)
+        in_db = context._key_in_database()
     if not live_key:        # a look at the page spends no call: the Check button in Settings does that
         key = config.paths().etc / cli.KEY_FILE
         try:
-            if key.stat().st_size > 0:
+            if context.read_key() if in_db else key.stat().st_size > 0:
                 yield Row(OK, "Anthropic key set (Check it under Settings)", key="label-reader.anthropic-key")
                 return
+        except moved_store.Unreachable:
+            yield Row(FAIL, "Anthropic key not read: the database does not answer", key="label-reader.anthropic-key")
+            return
         except OSError:
             pass
         yield Row(FAIL, "Anthropic key missing", "enter it under Settings", key="label-reader.anthropic-key")
@@ -964,7 +968,7 @@ def _local_reader_rows(cfg: dict | None = None) -> Iterator[Row]:
         yield Row(INFO, demo.NOT_IN_DEMO, key="label-reader.local")      # no reader is asked in the demo
         return
     try:
-        datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+        local_reader._token_in_database()
         h = local_reader.health(cfg)
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "label-reader.local")

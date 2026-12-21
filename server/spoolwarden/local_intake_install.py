@@ -570,7 +570,7 @@ def _port(cfg: dict) -> int:
 
 
 def _guard_reader_token() -> None:
-    datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+    local_reader._token_in_database()
 
 
 def install(cfg: dict, *, tier: str | None = None, version: str | None = None,
