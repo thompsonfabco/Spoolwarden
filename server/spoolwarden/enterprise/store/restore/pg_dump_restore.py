@@ -169,6 +169,29 @@ def _query_dump_metadata(
     return pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges
 
 
+def _refuse_filtered_tables(cur: Any, spec: BackupSpec) -> None:
+    """Refuse a dump that row level security would shorten: ``--enable-row-security`` leaves the hidden rows out
+    without an error. Every table whose data is dumped, and each partition, must show this role all its rows."""
+    cur.execute(
+        "SELECT n.nspname, c.relname "
+        "FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = ANY (%s) AND c.relkind IN ('r', 'p') AND pg_catalog.row_security_active(c.oid) "
+        "AND (NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid AND p.polpermissive "
+        "       AND p.polcmd IN ('r', '*') AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = 'true' "
+        "       AND (0::oid = ANY (p.polroles) OR current_user::regrole::oid = ANY (p.polroles))) "
+        "  OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid AND NOT p.polpermissive "
+        "       AND p.polcmd IN ('r', '*') "
+        "       AND (0::oid = ANY (p.polroles) OR current_user::regrole::oid = ANY (p.polroles)))) "
+        "ORDER BY n.nspname, c.relname",
+        (list(spec.schemas),),
+    )
+    excluded = set(spec.exclude_table_data)
+    hidden = [f"{sch}.{tbl}" for sch, tbl in cur.fetchall() if f"{sch}.{tbl}" not in excluded]
+    if hidden:
+        raise StoreError(f"row level security would leave rows out of the dump: {', '.join(hidden)}")
+
+
 def _verify_dump_toc(pg_restore_bin: Path, dump_path: Path) -> list[str]:
     """Run ``pg_restore --list`` to verify the custom-format archive TOC and return TOC lines."""
     try:
@@ -540,6 +563,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges = (
                 _query_dump_metadata(cur, spec)
             )
+            _refuse_filtered_tables(cur, spec)
             from ....plugins.print_management import artifact_snapshot
             artifact_blobs = tuple(artifact_snapshot.query_db_artifacts(cur))
 
@@ -599,6 +623,9 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             chain_head=chain_head,
             partition_ranges=partition_ranges,
             artifact_blobs=artifact_blobs,
+            mode="" if source is None else source.mode,
+            cutover_id="" if source is None else source.cutover_id or "",     # verified against the record above
+            epoch=0 if source is None else source.epoch or 0,
         )
         write_dump_manifest(manifest_sidecar_path(out_path), manifest)
         if source is not None:

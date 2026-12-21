@@ -337,6 +337,9 @@ class DumpManifest:
     chain_head: ChainHeadRecord
     partition_ranges: dict[str, tuple[str | None, str | None]]
     artifact_blobs: tuple[tuple[str, int], ...] = ()  # Distinct (digest, byte_length) pairs from production.artifact.
+    mode: str = ""  # Datastore mode the dump was taken in; "" in an older archive or on Windows.
+    cutover_id: str = ""  # The installation's cutover the dump belongs to; "" before cutover.
+    epoch: int = 0  # Dataset epoch read in the dump's snapshot; 0 before cutover.
 
 
 @dataclass(frozen=True)

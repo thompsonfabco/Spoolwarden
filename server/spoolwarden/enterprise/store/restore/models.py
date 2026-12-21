@@ -498,6 +498,11 @@ def serialize_dump_manifest(manifest: DumpManifest, *, tag: str = "enterprise-db
         schema_version=str(manifest.schema_version),
         compatible_from=str(manifest.compatible_from),
     )
+    if manifest.mode:
+        root.set("mode", manifest.mode)
+    if manifest.cutover_id:     # the binding the update preflight compares with the live record
+        root.set("cutover_id", manifest.cutover_id)
+        root.set("epoch", str(manifest.epoch))
     ch = manifest.chain_head
     ch_el = ET.SubElement(
         root,
@@ -563,6 +568,9 @@ def parse_dump_manifest(el: ET.Element) -> DumpManifest:
         chain_head=chain_head,
         partition_ranges=partition_ranges,
         artifact_blobs=tuple(artifact_blobs),
+        mode=el.get("mode") or "",
+        cutover_id=el.get("cutover_id") or "",
+        epoch=int(el.get("epoch") or "0"),
     )
 
 

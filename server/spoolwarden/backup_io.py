@@ -1454,8 +1454,11 @@ def enterprise_archive_status(sidecar, expected_digest):
     if metadata.sha256 != expected_digest:
         raise ValueError("the Enterprise dump and its manifest disagree")
     prior = drill.last_result()
-    return {"integrity": "verified", "restore": "unverified",
-            "last_drill": {"ok": prior.ok, "at": prior.at.isoformat()} if prior else None}
+    status = {"integrity": "verified", "restore": "unverified",
+              "last_drill": {"ok": prior.ok, "at": prior.at.isoformat()} if prior else None}
+    if metadata.cutover_id:
+        status["cutover_id"] = metadata.cutover_id
+    return status
 
 
 def disarm_restored_webhooks(path):
