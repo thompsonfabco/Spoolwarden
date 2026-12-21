@@ -302,3 +302,6 @@ test_w01_t04_5_pm.py
 test_w01_t04_5_push.py
 test_w01_t04_5_share.py
 test_w01_t04_5_webhooks.py
+test_w01_t04_8_a.py
+test_w01_t04_8_b.py
+test_w01_t04_8_c.py
