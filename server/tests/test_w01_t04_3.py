@@ -116,6 +116,7 @@ def test_a_plan_made_from_files_keeps_the_listener_untouched_in_enterprise_pg():
 
 
 def test_the_skip_table_keeps_only_actions_without_a_postgresql_path():
+    # `ensure_fields` (T03-5): the inventory service adds its own fields at its start, after an update's window
     assert set(ENTERPRISE_PG_SKIPS) == {"native_init", "native_meta_init", "ensure_fields",
                                         "import_from_files"}
 
@@ -177,11 +178,11 @@ def test_a_generation_that_is_not_hex_is_not_reported(monkeypatch):
 
 @pytest.fixture
 def bound_ready(tmp_path, monkeypatch):
-    """/api/ready in ENTERPRISE_PG with a reachable database; the listener's drop-in at a test path."""
+    """/api/ready in ENTERPRISE_PG with a reachable database and inventory; the listener's drop-in at a test path."""
     monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.ENTERPRISE_PG))
     monkeypatch.setattr(readiness, "_cache", None)
     monkeypatch.setattr(readiness, "_probe_database", lambda: {"ready": True, "mode": dm.ENTERPRISE_PG})
-    monkeypatch.setattr(readiness, "_probe_inventory", lambda: None)    # the inventory answers (T03-7's tests probe it)
+    monkeypatch.setattr(readiness, "_probe_inventory", lambda: None)    # the native inventory answers ready (T03-7)
     dropin = tmp_path / "50-printers.conf"
     monkeypatch.setattr(takeover, "DROPIN", str(dropin))
     return dropin
