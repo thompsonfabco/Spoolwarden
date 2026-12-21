@@ -1081,7 +1081,7 @@ def request_rebuild(reason: str, live_hash: str | None = None, *, orca_live_hash
 
 
 def _wake_builder() -> None:
-    """ENTERPRISE_PG: rewrite `profiles/rebuild-request` empty so filament-kit-build.path starts the build service.
+    """ENTERPRISE_PG: rewrite `profiles/rebuild-request` empty so the path unit watching it starts the build service.
     It holds nothing and is never read: the request is its record. Not written in a transaction that is still open:
     the build it starts must see the committed request."""
     _write_atomic(_dir() / "rebuild-request", b"", 0o644, state_owned=True)
