@@ -116,7 +116,7 @@ def test_a_plan_made_from_files_keeps_the_listener_untouched_in_enterprise_pg():
 
 
 def test_the_skip_table_keeps_only_actions_without_a_postgresql_path():
-    # `ensure_fields` (T03-5): the inventory service adds the kit fields itself at its start, after an update's window
+    # `ensure_fields` (T03-5): the inventory service adds its own fields at its start, after an update's window
     assert set(ENTERPRISE_PG_SKIPS) == {"native_init", "native_meta_init", "ensure_fields",
                                         "import_from_files"}
 
