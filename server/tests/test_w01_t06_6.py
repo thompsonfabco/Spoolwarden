@@ -16,6 +16,7 @@ from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.enterprise.store import conversion_import, conversion_recovery as recovery
 from spoolwarden.enterprise.store import conversion_preflight, conversion_validate
 from spoolwarden.import_adapters import core
+from spoolwarden.inventory import import_look
 
 
 class Database:
@@ -27,6 +28,7 @@ class Database:
         self.imported: list[str] = []  # run ids imported
         self.findings: list = []       # what validation finds
         self.chosen: list[tuple] = []  # (table, key, keep) recorded
+        self.looked: list[str] = []    # run ids the independent look was asked for
         self.run = None                # the database's run row
 
     def probe(self, _database_xml):
@@ -48,6 +50,7 @@ def database(hub, monkeypatch) -> Database:
                         lambda owner, helper, run: db.imported.append(run.run_id))
     monkeypatch.setattr(conversion_validate, "validate_frozen",
                         lambda owner, run: conversion_validate.Report(1, list(db.findings)))
+    monkeypatch.setattr(import_look, "check_frozen", lambda owner, run: db.looked.append(run.run_id))
     monkeypatch.setattr(conversion_validate, "resolve", lambda owner, run_id, revision, table, key, keep:
                         db.chosen.append((table, key, keep)))
     monkeypatch.setattr(dm, "probe_database", db.probe)
@@ -196,7 +199,8 @@ def test_resume_leaves_recovery_and_imports_the_same_snapshot(hub, database, tmp
     dm.check_start()
     database.answer = dm.DB_NO_ROW
     recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
-    assert database.imported == [run.run_id] and dm.read_mode().mode == dm.MIGRATING and units.running == set()
+    assert database.imported == database.looked == [run.run_id]
+    assert dm.read_mode().mode == dm.MIGRATING and units.running == set()
 
 
 @posix_only
