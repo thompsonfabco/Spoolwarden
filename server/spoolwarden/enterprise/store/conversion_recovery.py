@@ -320,7 +320,7 @@ def _drop_pending(folder: Path, live: core.Source) -> None:
         path = Path(entry.get("source"))
         if os.path.isdir(path.parent):
             with files.folder(live, path.parent) as dfd:
-                safe_fs.unlink_at(dfd, path.name + files.PENDING_SUFFIX)
+                safe_fs.unlink_at(dfd, files.pending_name(path.name))
 
 
 def _set_aside(live: core.Source, path: Path, target: Path) -> None:

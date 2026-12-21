@@ -146,6 +146,6 @@ def remove(cutover_id: str, live: core.Source) -> None:
     stores += [s.with_name(s.name.removesuffix(dm.SEAL_SUFFIX)) for s in dm.find_seals()]
     for store in stores:
         seal_file = dm.seal_path(store)
-        safe_fs.unlink(seal_file.with_name(seal_file.name + files.PENDING_SUFFIX), missing_ok=True)
+        safe_fs.unlink(seal_file.with_name(files.pending_name(seal_file.name)), missing_ok=True)
         if dm.is_sealed(store) and dm.read_seal(store) == cutover_id:
             safe_fs.unlink(seal_file, missing_ok=True)

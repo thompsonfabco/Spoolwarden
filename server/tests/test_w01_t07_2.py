@@ -190,6 +190,38 @@ def test_a_removal_of_an_archive_that_was_stopped_is_finished(tmp_path):
     assert archive.expire(tmp_path, date(2026, 1, 1)) and not list(tmp_path.iterdir())
 
 
+@posix_only
+def test_a_name_with_no_room_left_is_archived_and_kept_apart(hub, sources, activated, tmp_path):
+    name = "n" * 255
+    long = hub.state / "events" / name      # written after the seal; the move takes it like any other
+    long.write_text("long")
+    cutover = freezer.load_run().cutover_id
+    _finish(hub, activated, tmp_path)
+    assert _archived(tmp_path, tmp_path / "archive" / cutover, long).read_text() == "long" and not long.exists()
+    later = archive._later(name, 1)
+    assert len(later.encode()) <= 255 and later != archive._later("n" * 254 + "m", 1)
+
+
+@posix_only
+def test_a_unit_that_does_not_stop_keeps_the_sources(hub, sources, activated, tmp_path):
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        _finish(hub, activated, tmp_path, is_active=lambda unit: True)
+    assert refused.value.code == "units" and all(path.exists() for path in sources)
+
+
+@posix_only
+def test_a_check_that_fails_is_asked_again(hub, sources, activated, tmp_path):
+    answers = [OSError("away"), []]
+
+    def look():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    assert _finish(hub, activated, tmp_path, failing=look, sleep=lambda s: None) and not answers
+
+
 def test_the_archive_lies_outside_every_seal_root_and_backup_root():
     from spoolwarden import config
 

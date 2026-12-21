@@ -3,6 +3,7 @@ step goes through `safe_fs`: the folder is walked from its source root without f
 to a user that may own it, and a link, a second name or a special file is refused by name, never repaired."""
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import stat
@@ -14,6 +15,7 @@ from ... import config, safe_fs
 from ...import_adapters import core
 
 PENDING_SUFFIX = ".conversion-pending"      # the name a file has until it is whole; never a source
+_NAME_MAX = 255                             # bytes a file name may have
 
 
 def _roots(live: core.Source) -> list[Path]:
@@ -64,11 +66,18 @@ def sync(dir_fd: int) -> None:
         os.close(fd)
 
 
+def pending_name(name: str) -> str:
+    """The name a file is written under; a name with no room for the suffix is named by its digest."""
+    if len(os.fsencode(name + PENDING_SUFFIX)) > _NAME_MAX:
+        name = hashlib.sha256(os.fsencode(name)).hexdigest()[:32]
+    return name + PENDING_SUFFIX
+
+
 def write(dir_fd: int, name: str, data: BinaryIO, where: Path, *, mode: int, owner: tuple[int, int] | None = None,
           mtime_ns: int | None = None) -> None:
     """`name` with this content, whole or not at all: written beside it, synced, renamed over it. The pending file is
     removed on any error."""
-    pending = name + PENDING_SUFFIX
+    pending = pending_name(name)
     if look(dir_fd, pending, where.with_name(pending)) is not None:     # a planted link is refused, not removed
         safe_fs.unlink_at(dir_fd, pending)      # an earlier attempt's leftover
     try:

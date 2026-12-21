@@ -12,6 +12,7 @@ import os
 import shutil
 import ssl
 import stat
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -122,12 +123,13 @@ class _Journal:
 def _copy(dir_fd: int, source: Path, target: Path) -> str:
     """A read-only copy of one file, proven to be what was read; the digest."""
     _make(target.parent)
-    pending = target.with_name(target.name + files.PENDING_SUFFIX)
-    pending.unlink(missing_ok=True)
     digest = hashlib.sha256()
+    # a short name of its own: the file's name may have no room left, and no source can have this one
+    handle_fd, pending_path = tempfile.mkstemp(prefix=".copy-", suffix=files.PENDING_SUFFIX, dir=target.parent)
+    pending = Path(pending_path)
     # not files.read: the Hub links some of its own files under two names, and reading one of them changes nothing
     fd = os.open(source.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
-    with os.fdopen(fd, "rb") as handle, open(pending, "xb") as copy:
+    with os.fdopen(fd, "rb") as handle, os.fdopen(handle_fd, "wb") as copy:
         while block := handle.read(_BLOCK):
             digest.update(block)
             copy.write(block)
@@ -142,12 +144,22 @@ def _copy(dir_fd: int, source: Path, target: Path) -> str:
     return digest.hexdigest()
 
 
+def _later(name: str, number: int) -> str:
+    """The name of a later file of the same name; a long one is cut and told apart by the whole name's digest."""
+    suffix = f".later-{number}"
+    raw = os.fsencode(name)
+    if len(raw) + len(suffix) > 255:
+        suffix = "." + hashlib.sha256(raw).hexdigest()[:16] + suffix
+        name = os.fsdecode(raw[:255 - len(suffix)])     # a cut character stays bytes, which a name may hold
+    return name + suffix
+
+
 def _free(target: Path, digest: str) -> Path:
     """Where a file goes that is to lie at `target`: an archived file is never replaced by another."""
     place, number = target, 0
     while os.path.lexists(place) and (place.is_symlink() or _digest(place) != digest):
         number += 1
-        place = target.with_name(f"{target.name}.later-{number}")
+        place = target.with_name(_later(target.name, number))
     return place
 
 
@@ -444,11 +456,21 @@ def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], 
         if _Journal(kept, run.cutover_id, date.today()).root.get("moved") != "yes":
             for unit in run.active:     # one started by a reboot would write into the folders being moved
                 run_units(["systemctl", "stop", unit])
+                if is_active(unit):
+                    raise freezer.FreezeRefused("units", f"{unit} did not stop, so nothing is moved: stop it, then "
+                                                "`sudo spoolwarden datastore migrate --resume`")
             move_sources(live, run, archive)
         stores = [Path(item.get("path")) for item in _Journal(kept, run.cutover_id, date.today()).root.findall("store")]
     told = [f"The old files are in {kept}, read-only, for {RETENTION_DAYS} days."]
     failed = start_units(run.active, run_units, is_active)
-    look = failing or (lambda: hub_ready.failing() or not_ready())
+    asked = failing or (lambda: hub_ready.failing() or not_ready())
+
+    def look() -> list:
+        try:
+            return asked()
+        except Exception as exc:  # noqa: BLE001 - a database away for a moment: ask again until the time is up
+            return [_NotReady(f"the readiness check failed ({type(exc).__name__})")]
+
     deadline = clock() + ready_seconds
     bad = look()
     while bad and clock() < deadline:
