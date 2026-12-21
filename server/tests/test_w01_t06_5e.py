@@ -160,7 +160,7 @@ def test_a_slot_map_is_not_removed_while_the_hub_runs(source, monkeypatch):
     _slot_map(source, PRINTER, {"slots": "A", "updated": 5.0})
     monkeypatch.setattr(conversion_freeze, "_is_active", lambda unit: unit == dm.freeze_units()[0])
     plan, = dd.survey(source)
-    with pytest.raises(dd.Refused, match="map that printer's slots again"):
+    with pytest.raises(dd.Refused, match="Map that printer's slots again"):
         dd.discard(plan, source)
     assert (source.state / "printers" / PRINTER / "slotmap.xml").exists() and not dd.KEEP.exists()
 

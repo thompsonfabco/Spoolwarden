@@ -158,10 +158,25 @@ def test_f1_the_write_role_sees_no_pool_outside_the_callers_scope(webhook_api):
 
 
 def test_f1_the_write_role_is_told_nothing_without_the_fleet_right(webhook_api):
+    """A role change ends the account's sessions (0001 user_role_ends_sessions), so the person signs in again under
+    the role without the right; ctx.begin_user asks for no grant, only a live session."""
+    import hashlib
+    from uuid import uuid4
+
+    from spoolwarden.enterprise.store.errors import PermissionDenied
+
     assert pool_seen(webhook_api, POOL) is True
     webhook_api.root.execute("INSERT INTO policy.role(id,name) VALUES ('t05-none','T05 none')")    # no grant at all
     webhook_api.root.execute("UPDATE identity.app_user SET role_id='t05-none' WHERE id=%s", (webhook_api.user,))
-    assert pool_seen(webhook_api, POOL) is None
+    with pytest.raises(PermissionDenied):
+        pool_seen(webhook_api, POOL)        # the session of the old role is gone
+    token = "fks_" + uuid4().hex
+    webhook_api.root.execute(
+        "INSERT INTO auth.session(token_hash,user_id,kind,client_type,auth_method,amr,aal,phishing_resistant,"
+        "auth_time,expires_at,abs_expires_at,idle_s,sliding_s) VALUES (sha256(%s),%s,'browser','web','local',"
+        "ARRAY['pwd'],1,false,now(),now()+interval '1 hour',now()+interval '8 hours',1800,0)",
+        (hashlib.sha256(token.encode()).digest(), webhook_api.user))
+    assert pool_seen(SimpleNamespace(token=token, user=webhook_api.user), POOL) is None
 
 
 def role_gone(api):
