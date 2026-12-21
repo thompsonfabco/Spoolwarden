@@ -4010,6 +4010,8 @@
     <string name="tag_unlinked_title">This tag is not linked to a spool yet</string>
     <!-- 1=name -->
     <string name="cli_access_code_saved">Saved the Access Code of %1$s.</string>
+    <string name="cli_database_unreachable">database unreachable: what the Hub keeps in it was not read</string>
+    <string name="cli_database_unreachable_fix">start PostgreSQL, then run the command again</string>
     <!-- 1=count 2=reason -->
     <string name="cli_events_not_recorded">the change was made, but %1$d event log entries were not recorded: %2$s</string>
     <string name="cli_events_not_recorded_fix">check that the Hub is running (sudo spoolwarden status); the command is not repeated, so the entries stay missing</string>

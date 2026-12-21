@@ -236,3 +236,10 @@ def test_no_keep_days_is_given_when_the_setting_cannot_be_read(moved_unreachable
     from spoolwarden.backup.__main__ import main
     assert main(["keep-days"]) == 1
     assert capsys.readouterr().out == ""
+
+
+def test_a_command_says_the_database_is_unreachable(moved_unreachable, capsys):
+    from spoolwarden import cli
+    assert cli.main(["catalog", "status"]) == 1
+    out = capsys.readouterr()
+    assert "database unreachable" in out.out + out.err and "Traceback" not in out.err
