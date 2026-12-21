@@ -58,3 +58,18 @@ def test_an_apply_migrates_before_it_plans_when_the_database_refuses(monkeypatch
     monkeypatch.setattr(context.modules, "enabled", lambda _cfg: frozenset({"enterprise"}))
     assert context._plan_after_migration({}) == ["planned"]
     assert ran == ["datastore_record", "enterprise_db_prep", "enterprise_db"]
+
+
+def test_an_old_keyless_report_loses_its_answer_and_keeps_its_key(printer_listener, pg_role_conn):
+    from spoolwarden.enterprise.store.inventory_repo import receipts
+
+    assert printer_listener.put(f"{SPOOL}/1/use", json={"use_length": 10}).status_code == 200
+    assert printer_listener.put(f"{SPOOL}/1/use", json={"use_length": 10},
+                                headers={"Idempotency-Key": "report-own"}).status_code == 200
+    conn = pg_role_conn("postgres", autocommit=True)
+    conn.execute("UPDATE inventory.receipt SET created_at = created_at - interval '31 days'")
+    with conn.cursor() as cursor:
+        receipts.compact_reports(cursor, "cutover-test")
+    rows = conn.execute("SELECT operation_id = 'report-own', response = '', compacted_at IS NOT NULL"
+                        " FROM inventory.receipt ORDER BY 1").fetchall()
+    assert rows == [(False, True, True), (True, False, False)]
