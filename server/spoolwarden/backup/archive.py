@@ -25,6 +25,7 @@ from .policy import (
     SPOOLMAN_DB_FORMAT,
     NATIVE_DB_FORMAT,
     NATIVE_MEMBER,
+    PG_FILE_EXCEPTION_FILES,
     META_DB_FORMAT,
     META_MEMBER,
     meta_db,
@@ -32,6 +33,7 @@ from .policy import (
     BackupError,
     InDemo,
     _bad_rel,
+    _bootstrap_class,
     _emit_event,
     _excluded,
     _id_name,
@@ -58,6 +60,8 @@ class _Writer:
 
     def __init__(self, fh):
         self.storage_capture: _StorageCapture | None = None
+        self.narrowed = False     # a converted Hub: only the bootstrap set is walked
+        self.left_out: list[tuple[str, str, str]] = []     # (root, path, reason) of each path a narrowed walk skipped
         self.zf = bio.zip_writer(fh)
         self.root = bio.Element("filament-kit-backup", format=FORMAT)
         self.files = bio.SubElement(self.root, "files")
@@ -124,6 +128,8 @@ class _Writer:
         el = bio.SubElement(r, "units")
         for u, state in sorted(units.items()):
             bio.SubElement(el, "unit", name=u, enabled=state)
+        if self.narrowed:
+            self._bootstrap_lists()
         bio.indent(r)
         body = bio.tostring(r, encoding="utf-8", xml_declaration=True) + b"\n"
         if mtime is None:
@@ -133,6 +139,18 @@ class _Writer:
             zi.compress_type = self.zf.compression
             zi.external_attr = 0o600 << 16  # what writestr gives a member named by a string
             self.zf.writestr(zi, body)
+
+    def _bootstrap_lists(self) -> None:
+        """<bootstrap-files>: the bootstrap files this archive holds. <left-out>: what the walk skipped, by name."""
+        held = bio.SubElement(self.root, "bootstrap-files")
+        for f in self.files.findall("file"):
+            code = _bootstrap_class(f.get("root"), f.get("path"))
+            if code is not None:
+                bio.SubElement(held, "file", {"root": f.get("root"), "path": f.get("path"), "class": code,
+                                              "sha256": f.get("sha256"), "size": f.get("size")})
+        skipped = bio.SubElement(self.root, "left-out")
+        for root, rel, reason in self.left_out:
+            bio.SubElement(skipped, "file", root=root, path=rel, reason=reason)
         self.zf.close()
 
 
@@ -168,6 +186,8 @@ class _TarWriter:
 
     def __init__(self, fh, scratch: Path):
         self.storage_capture: _StorageCapture | None = None
+        self.narrowed = False     # as _Writer's
+        self.left_out: list[tuple[str, str, str]] = []     # as _Writer's; the tar has no manifest, the log names them
         self.tf = bio.tar_writer(fh)
         self.scratch = scratch
 
@@ -317,6 +337,21 @@ def _walk_file(w, name, rel, src, st):
         pair.included = True
 
 
+def _leave_out(w: _Writer, name: str, rel: str, reason: str) -> None:
+    """Record a path a narrowed walk skips. A walk that is not narrowed records nothing."""
+    if w.narrowed:
+        w.left_out.append((name, rel, reason))
+        log.info("not in the backup (%s): %s/%s", reason, name, rel)
+
+
+def _outside_bootstrap(w: _Writer, name: str, rel: str) -> bool:
+    """A narrowed walk skips `rel`, and records it, unless it is a bootstrap file or a file exception."""
+    if not w.narrowed or _bootstrap_class(name, rel) or rel in PG_FILE_EXCEPTION_FILES.get(name, ()):
+        return False
+    _leave_out(w, name, rel, "not-bootstrap")
+    return True
+
+
 def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, bio.StatResult, str]]:
     try:
         rfd = safe_fs.reopen_dir(dfd, rel_dir or name)
@@ -342,6 +377,7 @@ def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, 
     for d, dst in folders:
         rel = f"{rel_dir}/{d}" if rel_dir else d
         if _excluded(name, rel):
+            _leave_out(w, name, f"{rel}/", "excluded")      # the whole folder
             continue
         if _bad_rel(rel):
             nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
@@ -350,10 +386,18 @@ def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, 
         keep.append((d, dst, rel))
     for f, fst in files:
         rel = f"{rel_dir}/{f}" if rel_dir else f
-        if (name == "var/lib/filament-kit" and rel == WEBHOOK_DB) or _excluded(name, rel) or not stat.S_ISREG(fst.st_mode):
+        if name == "var/lib/filament-kit" and rel == WEBHOOK_DB:
+            continue      # _webhook_copy's
+        if _excluded(name, rel):
+            _leave_out(w, name, rel, "excluded")
+            continue
+        if not stat.S_ISREG(fst.st_mode):
+            _leave_out(w, name, rel, "not-a-file")
             continue
         if _bad_rel(rel):
             nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
+            continue
+        if _outside_bootstrap(w, name, rel):
             continue
         _admit_member(w, name, rel)
         fd = nofollow.open_node(f, dfd, f"{name}/{rel}", dirs=False)
@@ -423,6 +467,8 @@ def _walk_roots(w: _Writer) -> None:
             if name == "var/lib/filament-kit" and rel == WEBHOOK_DB:
                 continue
             if kind == "file":
+                if _outside_bootstrap(w, name, rel):
+                    continue
                 pair = _admit_member(w, name, rel)
                 if pair is not None and hasattr(st, "st_file_attributes"):
                     _walk_windows_storage(w, pair, name, rel, st)
@@ -653,9 +699,15 @@ def _capture_inventory_and_state(w, scratch, step, archive_path):
         step("Copying the Spoolman database")
         w.storage_capture = _spoolman_copy(w, scratch)
         _enterprise_dump(w, scratch)
-        _webhook_copy(w, scratch)
+        w.narrowed = not datastore_mode.windows() and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
+        if w.narrowed:
+            _leave_out(w, roots()[1][0], WEBHOOK_DB, "in-database")      # the state root; O20's rules are in the dump
+        else:
+            _webhook_copy(w, scratch)
         step("Collecting the settings and pairings")
         _walk(w)
+        if w.narrowed:
+            log.info("the backup holds the bootstrap set; %d paths were left out", len(w.left_out))
         if w.storage_capture is not None:
             w.storage_capture.finish()
 
@@ -756,6 +808,7 @@ def from_daily(tar_path: Path, out) -> None:
         dump_el.set("sha256", dump_sha)
         dump_el.set("size", str(dump_size))
         w.root.append(dump_el)
+        w.narrowed = dump_el.get("mode") == datastore_mode.ENTERPRISE_PG     # the nightly's walk was narrowed
     mods = xml_mods if xml_mods is not None else (json_mods or [])
     source = ("daily captured " if captured_at is not None else "daily ") + tar_path.name
     w.finish(kit=__version__, created=captured_at if captured_at is not None else bio.lstat(tar_path).st_mtime,

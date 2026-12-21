@@ -294,6 +294,37 @@ def _excluded(root: str, rel: str) -> bool:
     return any(rx.fullmatch(rel) for rx in EXCLUDE_GLOB.get(root, ()))
 
 
+# The bootstrap set of a converted Hub (DEC-DB-02): root -> (path pattern, class of the data registry). The only files its
+# backup holds beside the database dump and PG_FILE_EXCEPTION_FILES. A class that EXCLUDE names is not listed.
+_ETC_ROOT = HOST_SPOOLS[0][0]             # the settings root's name in an archive
+_STATE_ROOT, _WEB_ROOT = STATE_OWNER      # the Hub state and web state roots' names
+BOOTSTRAP_FILES = {
+    _ETC_ROOT: (
+        (re.compile(r"config\.(xml|json)|" + re.escape(config.SPLIT_MARKER)), "S01"),
+        (re.compile(r"web_passphrase"), "S21"),
+        (re.compile(r"enterprise/database\.xml"), "E04"),
+        (re.compile(r"(cert|key)\.pem|enterprise/((acme_)?csr_key\.pem|mtls_ca\.pem|mtls_client\.[^/]+)"), "E14"),
+        (re.compile(r"(bambu|klipper)_hardware\.xml(\.previous)?"), "S05"),
+        (re.compile(r"setup_code(\.plain)?"), "S18"),
+        (re.compile(r"setup_lockout\.xml"), "S19"),
+        (re.compile(r"setup_trusted\.xml"), "S20"),
+        (re.compile(r"pending_port"), "S22"),
+    ),
+    _STATE_ROOT: (
+        (re.compile(r"alert-test(/.*)?"), "M01"),
+        (re.compile(r"reader-fw(/.*)?"), "M02"),
+    ),
+    _WEB_ROOT: ((re.compile(r"\.migrated"), "M23"),),
+}
+# The web unit's event hand-over queue (O18, O19: datastore_mode.PG_FILE_EXCEPTIONS) stays a file in ENTERPRISE_PG.
+PG_FILE_EXCEPTION_FILES = {_WEB_ROOT: ("events-outbox.xml", "events-outbox-rejected.xml")}
+
+
+def _bootstrap_class(root: str, rel: str) -> str | None:
+    """The registry class of a bootstrap file, or None for a file outside the bootstrap set."""
+    return next((code for rx, code in BOOTSTRAP_FILES.get(root, ()) if rx.fullmatch(rel)), None)
+
+
 def _host_bound(root: str, rel: str, base_too: bool) -> bool:
     """`rel` below `root` is one of this Hub's host-bound files (HOST_FILES; BASE_HOST_FILES when `base_too`)."""
     if root != "etc/filament-kit":
