@@ -864,8 +864,9 @@ def add_local(data: bytes) -> tuple[dict, str]:
         if _local_in_database():
             with _transaction(None, write=True) as tx:
                 _local_table().put(tx, {"entry_id": f"{path.parent.name}--{path.stem}", "body": entry})
-            lid = line_id(entry["vendor"], entry["product"])
-            event_sink.emit("catalog.changed", {"type": "hub"}, {"what": "entry_added", "entry": lid})
+                lid = line_id(entry["vendor"], entry["product"])
+                # in the same transaction as the row (T05-4)
+                event_sink.emit("catalog.changed", {"type": "hub"}, {"what": "entry_added", "entry": lid})
             return entry, lid
         # a damaged XML is kept aside as <name>.xml.unreadable; v0.6.2 reads the owner's entries as JSON (the helper's shape)
         statexml.write(path, entry, tag="entry")
@@ -1029,7 +1030,7 @@ def remove_local(entry_id: str) -> bool:
             if not (isinstance(e, dict) and not validate(e, local=True)):
                 return False                    # an entry that does not load is left as it is, as its file
             _local_table().delete(tx, {"entry_id": entry_id})
-        event_sink.emit("catalog.changed", {"type": "hub"}, {"what": "entry_removed", "entry": entry_id})
+            event_sink.emit("catalog.changed", {"type": "hub"}, {"what": "entry_removed", "entry": entry_id})
         return True
     with _locked(lambda: _guard_local_change(path)):
         e = _read_local(path)
@@ -1714,8 +1715,8 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
                 _drop_state("rolled_back.json", tx)
                 _prune({name} | ({old["dir"]} if old else set()), tx)
                 _record_check(now, None, tx)
-            event_sink.emit("catalog.changed", {"type": "hub"},
-                            {"what": "updated", "version": str(idx["library_version"])})
+                event_sink.emit("catalog.changed", {"type": "hub"},
+                                {"what": "updated", "version": str(idx["library_version"])})
             return UpdateResult(True, idx["library_version"], downloaded, None, note=note)
         except Exception as e:  # noqa: BLE001 - every failure must clean up and be recorded, never half-swap
             if tmp is not None:
@@ -1762,7 +1763,7 @@ def rollback() -> int:
                 _write_state("rolled_back.json", {"from": left, "at": time.time()}, tx)
             else:
                 _drop_state("rolled_back.json", tx)
-        event_sink.emit("catalog.changed", {"type": "hub"}, {"what": "rolled_back", "version": str(version)})
+            event_sink.emit("catalog.changed", {"type": "hub"}, {"what": "rolled_back", "version": str(version)})
         return version
 
 

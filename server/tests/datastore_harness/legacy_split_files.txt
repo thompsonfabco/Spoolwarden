@@ -346,3 +346,4 @@ test_w01_at04_8.py
 test_w01_at05_1.py
 test_w01_at06_5.py
 test_w01_at06_7.py
+test_w01_t05_4.py

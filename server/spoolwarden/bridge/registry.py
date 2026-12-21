@@ -608,10 +608,11 @@ def _guard_rename():
 
 
 def _save_rename(plan: dict, data: bytes) -> None:
-    """Keep the intent (`data` is `plan` as the file holds it)."""
+    """Keep the intent (`data` is `plan` as the file holds it). In the database it commits at once, outside the
+    registry's open write: the spools move after this, so a stop or a refused move must still find the plan."""
     path = _guard_rename()
     if path is None:
-        with moved_store.write() as tx:
+        with moved_store.write(own=True) as tx:
             _rename_tables().RENAME_INTENT.put(tx, {"singleton": True, "doc": plan, "unreadable": False})
     else:
         _write_atomic(path, data, 0o600, state_owned=True)

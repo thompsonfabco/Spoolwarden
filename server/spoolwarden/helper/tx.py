@@ -372,6 +372,11 @@ def _helper_event(
     if active_tx is not None:
         active_tx.event(kind, subj, act, clean, severity=sev, condition=cond, has_state_change=has_state_change)
         return
+    from spoolwarden import moved_store
+    joined = moved_store.event_tx()    # an open moved-store write: the event records its change (T05-4)
+    if joined is not None:
+        joined.event(kind, subj, act, clean, severity=sev, condition=cond, has_state_change=True)
+        return
     try:
         with _store().write.helper() as tx:
             tx.event(kind, subj, act, clean, severity=sev, condition=cond, has_state_change=False)

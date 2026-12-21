@@ -882,6 +882,10 @@ def redeem_code(code: str | Pairing) -> str:
         kind = device_type(target) or target.get("role") or "phone"
         log.debug("pairing code verified: device_id=%s kind=%s", target["id"], kind)
         emit_args = ("device.paired", {"type": "device", "id": target["id"], "name": target.get("name", "")}, {"kind": kind})
+        if _db():
+            # in the transaction of _locked() (T05-4): an event that cannot be inserted undoes the redeem with it
+            event_sink.emit(*emit_args)
+            return token
     try:
         event_sink.emit(*emit_args)
     except Exception as exc:
@@ -979,6 +983,9 @@ def authorize(token: str, client: str | None = None) -> tuple[str, str | None] |
                     kind = device_type(d) or d.get("role") or "phone"
                     emit_args = ("device.paired", {"type": "device", "id": d["id"], "name": d.get("name", "")},
                                  {"kind": kind})
+                    if _db():       # in the transaction of _locked(): the claim and its event commit together
+                        event_sink.emit(*emit_args)
+                        emit_args = None
                 elif d["last_seen"] is None or now - d["last_seen"] > LAST_SEEN_STALE:
                     d["last_seen"] = now
                     _write("devices.json", devs)
