@@ -75,9 +75,26 @@ def _now_iso() -> str:
 
 
 def _offer_path(serial: str):
+    """The answer's file, guarded; None when the answer lives in the database."""
+    if moved_store.in_database("M04"):
+        return None
     path = demo.where(config.paths().state / "printers" / serial, f"printers/{serial}") / OFFERED
     datastore_mode.guard_store("M04", path)
     return path
+
+
+def _tables():
+    from ..enterprise.store.repos import intake_state_b
+    return intake_state_b
+
+
+def _offered(serial: str) -> bool:
+    """The share question was answered."""
+    path = _offer_path(serial)
+    if path is not None:
+        return path.exists()
+    with moved_store.reading() as tx:
+        return _tables().MANUAL_OFFER.get(tx, serial) is not None
 
 
 class ManualMaps:
@@ -153,7 +170,7 @@ class ManualMaps:
                 raise ManualError(400, "bad_request", "nozzle is left, right or none, and only on a dual-nozzle printer")
             # Resolve the final share offer before committing the map or closing the session.
             final = all(p["label"] in s.answers or p["label"] == pos["label"] for p in s.positions)
-            offer = not _offer_path(serial).exists() if final else None
+            offer = not _offered(serial) if final else None
             self._write(serial, pos["label"], addr, "user-unverified" if by_hand else "user", nozzle)
             s.answers[pos["label"]] = {"status": "by_hand" if by_hand else "confirmed",
                                        "reported_label": layout.label_for(*addr, ams.printer_model(serial)),
@@ -181,8 +198,14 @@ class ManualMaps:
     def answer_offer(self, serial: str, share: bool) -> dict:
         """The owner's answer to the one-time question: share this map in a printer report (default off)."""
         from .. import pairing
-        _offer_path(serial).parent.mkdir(parents=True, exist_ok=True)
-        pairing._write_atomic(_offer_path(serial), ("yes\n" if share else "no\n").encode("utf-8"), 0o644, state_owned=True)
+        path = _offer_path(serial)
+        if path is None:
+            with moved_store.write() as tx:
+                _tables().MANUAL_OFFER.put(tx, {"serial": serial, "share": bool(share)})
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            pairing._write_atomic(_offer_path(serial), ("yes\n" if share else "no\n").encode("utf-8"), 0o644,
+                                  state_owned=True)
         with self._lock:
             s = self._sessions.get(serial)
             if s is not None:
@@ -198,7 +221,7 @@ class ManualMaps:
     @staticmethod
     def _offer(s: _Session, *, skipping: str | None = None) -> bool:
         done = any(a["status"] in ("confirmed", "by_hand") for pos, a in s.answers.items() if pos != skipping)
-        return done and not _offer_path(s.serial).exists()
+        return done and not _offered(s.serial)
 
     def _close(self, s: _Session, *, offer: bool | None = None) -> None:
         if offer is None:

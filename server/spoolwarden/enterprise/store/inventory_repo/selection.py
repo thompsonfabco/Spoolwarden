@@ -2,6 +2,8 @@
 are the Hub's and root's, not the native service's. A missing row is generation 0."""
 from __future__ import annotations
 
+from .. import named_lock
+
 
 def generation(tx, key: str) -> int:
     tx.cur.execute("SELECT generation FROM ops.inventory_selection WHERE selection_key = %s", (key,))
@@ -10,8 +12,9 @@ def generation(tx, key: str) -> int:
 
 
 def lock(tx, key: str) -> None:
-    """Keep other rotations of this selection out until the transaction ends, whether or not its row exists."""
-    tx.cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("selection." + key,))
+    """Keep other rotations out until the transaction ends, whether or not the row of `key` exists (one lock for all
+    selections)."""
+    named_lock.take(tx.cur, named_lock.HUB, "selection")
 
 
 def raise_generation(tx, key: str) -> None:

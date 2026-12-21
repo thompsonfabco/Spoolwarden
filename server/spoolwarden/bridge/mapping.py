@@ -49,7 +49,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Callable
 
-from .. import __version__, config, datastore_mode, demo
+from .. import __version__, config, datastore_mode, demo, moved_store
 from ..pairing import make_state_dir, open_lock
 from ..profiles import statexml
 from . import ams, calib3mf, hardware, layout, printer_report, registry, slottest, snapshot, status
@@ -330,7 +330,15 @@ def _old_form(data) -> bytes:
     return json.dumps(data, indent=2).encode("utf-8")
 
 
+def _tables():
+    from ..enterprise.store.repos import intake_state_b
+    return intake_state_b
+
+
 def _status_path(serial: str):
+    """The status file, guarded; None when the status lives in the database."""
+    if moved_store.in_database("M05"):
+        return None
     path = _dir(serial) / STATUS_FILE
     datastore_mode.guard_store("M05", statexml.xml_path(path))
     return path
@@ -342,7 +350,13 @@ def _save_status(serial: str, job: _Job) -> None:
                 "notes": job.notes, "scheme_unsettled": job.scheme_unsettled,
                 "report_wanted": job.report_wanted, "reason": job.reason, "trail": job.trail, "started": job.started,
                 "finished": job.finished}
-        statexml.write(_status_path(serial), data, mode=0o600, old_format=_old_form)
+        path = _status_path(serial)
+        if path is None:
+            tables = _tables()
+            with moved_store.write() as tx:      # `saved_at`: what the file's time says
+                tables.MAPPING_STATUS.put(tx, {"serial": serial, "doc": tables.clean({**data, "saved_at": time.time()})})
+        else:
+            statexml.write(path, data, mode=0o600, old_format=_old_form)
     except OSError:
         log.exception("mapping on %s: cannot write the status file", registry.log_label(serial))
 
@@ -352,8 +366,25 @@ def job_held_elsewhere(serial: str) -> bool:
     return _ProcessLock.held_elsewhere(serial)
 
 
+def _stored_status(serial: str) -> dict | None:
+    with moved_store.reading() as tx:
+        row = _tables().MAPPING_STATUS.get(tx, serial)
+    return None if row is None else row["doc"]
+
+
+def _status_written(serial: str) -> float | None:
+    """When the status was last saved (None: never)."""
+    path = _status_path(serial)
+    if path is None:
+        return (_stored_status(serial) or {}).get("saved_at")
+    status_file = statexml.xml_path(path)
+    return status_file.stat().st_mtime if status_file.exists() else None
+
+
 def _load_status(serial: str) -> dict | None:
-    d = statexml.read(_status_path(serial), mode=0o600)       # mapping.xml; a mapping.json from before is moved on the way
+    path = _status_path(serial)
+    # mapping.xml; a mapping.json from before is moved on the way
+    d = _stored_status(serial) if path is None else statexml.read(path, mode=0o600)
     if d is None or d.get("state") not in ("running", "done", "failed"):
         return None
     probs, notes = d.get("problems"), d.get("notes")
@@ -872,9 +903,8 @@ class Mapper:
             path = printer_report.save(serial, data, model)
             return {"name": path.name, "xml": data.decode("utf-8"), "path": str(path), "live": True, "saved_until": None}
         smap = ams.load_map(serial)
-        status_file = statexml.xml_path(_status_path(serial))
-        stamps = [t for t in (smap.updated, saved.get("finished"),
-                              status_file.stat().st_mtime if status_file.exists() else None) if isinstance(t, (int, float))]
+        stamps = [t for t in (smap.updated, saved.get("finished"), _status_written(serial))
+                  if isinstance(t, (int, float))]
         if not smap.slots and not saved:
             raise PrinterOffline(serial)            # never seen: nothing saved to build from
         until = max(stamps) if stamps else None

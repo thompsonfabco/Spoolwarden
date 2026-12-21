@@ -47,7 +47,7 @@ class HubKit:
     def post(self, path, body):
         self.calls.append(path)
         if self.down:
-            raise SlotError("the kit server (https://127.0.0.1:1) is not reachable: refused", code="unreachable")
+            raise SlotError("the Hub server (https://127.0.0.1:1) is not reachable: refused", code="unreachable")
         op = path.rsplit("/", 1)[1]
         try:                                              # a Hub without sign-in: no person is named
             out = getattr(routes_push, f"_{op}")(_hub(), json.loads(json.dumps(body)))
@@ -296,3 +296,32 @@ def test_the_page_sends_the_persons_own_session(tmp_path, monkeypatch):
     subs.subs(person="tok-ann")
     subs.subs()
     assert [b.get("session", "-") for _, b in sent] == ["tok-ann", "tok-ann", "tok-ann", "-"]
+
+
+def test_a_row_without_an_owner_is_taken_by_the_person_who_changes_it(signed_in):
+    c, a = signed_in, sub("a")
+    assert c.post(push.HUB_PATHS["subs"], json={}).status_code == 200
+    _hub().add({**a, "lang": "en"})    # made without sign-in: no owner
+    assert [r["owner_user_id"] for r in _rows()] == [None]
+    assert _as(c, "add", "tok-bob", subscription=a).status_code == 200
+    assert [r["owner_user_id"] for r in _rows()] == ["u-bob"]
+    assert _as(c, "add", "tok-ann", subscription=a).status_code == 400    # owned now
+
+
+def test_one_unreadable_row_does_not_block_the_others(moved_pg):
+    from spoolwarden import push_subscriptions as ps
+    _hub().add(sub("a"))
+    _hub().add(sub("b"))
+    with moved_store.write() as tx:
+        tx.cur.execute("UPDATE ops.sealed_secret SET value_enc = 'enc:v1:AAAA' WHERE key = %s",
+                       [ps.digest(sub("a")["endpoint"])])
+    assert list(_hub().subs()) == [sub("b")["endpoint"]]
+
+
+def test_a_single_unreadable_row_can_be_subscribed_again(moved_pg):
+    _hub().add(sub("a"))
+    with moved_store.write() as tx:
+        tx.cur.execute("UPDATE ops.sealed_secret SET value_enc = 'enc:v1:AAAA' WHERE store = 'O16'")
+    assert _hub().subs() == {}
+    _hub().add(sub("a"))
+    assert list(_hub().subs()) == [sub("a")["endpoint"]]

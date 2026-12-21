@@ -7,7 +7,7 @@ import datetime as dt
 import time
 from typing import Any
 
-from . import alerts, analytics, datastore_mode, shopping_list
+from . import alerts, analytics, datastore_mode, moved_store, shopping_list
 from .inventory_visibility import public_row
 from .inventory_client import InventoryClient
 
@@ -26,6 +26,8 @@ def _load_orders() -> list[dict]:
     try:
         items = loader()
     except datastore_mode.DatastoreRefused:
+        raise
+    except moved_store.Unreachable:
         raise
     except Exception:  # noqa: BLE001 - missing or unreadable orders.json must not break reorder
         return []

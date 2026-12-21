@@ -23,7 +23,7 @@ try:
 except ImportError:  # Windows dev PCs: tests only
     fcntl = None
 
-from spoolwarden import config, demo, setup_code
+from spoolwarden import config, demo, moved_store, setup_code
 
 from ..envnames import env_for_old, new_name
 from .protocol import Refused
@@ -337,10 +337,13 @@ def _kick_later(name: str, queue: Path) -> None:
     refuse the same name again: seen with a real systemd-run, kicks 3 s apart)."""
     if _no_systemd():
         return
+    script = 'if [ -e "$1" -o -e "$1.work" ]; then exec systemctl start --no-block "$2"; fi'
+    if moved_store.in_database("I18"):     # the queue is a table: the job is started and finds it empty or not
+        script = 'exec systemctl start --no-block "$2"'
     try:
         unit = f"spoolwarden-follow-kick-{secrets.token_hex(16)}"
         r = subprocess.run(["systemd-run", "--collect", f"--on-active={KICK_AFTER_S}s", f"--unit={unit}", "/bin/sh",
-                            "-c", 'if [ -e "$1" -o -e "$1.work" ]; then exec systemctl start --no-block "$2"; fi', "sh", str(queue), job_unit(name)],
+                            "-c", script, "sh", str(queue), job_unit(name)],
                            capture_output=True, text=True, timeout=60, check=False)
         if r.returncode != 0:
             log.warning("setup helper: the second start of %s was refused: %s", name, r.stderr.strip()[:200])

@@ -144,13 +144,16 @@ def add_evidence(tx: Any, day: int, source: str, row: dict[str, Any], limit: int
 
 
 def evidence(tx: Any, metric: str, sources: frozenset[str], first_day: int, last_day: int,
-             limit: int) -> list[dict[str, Any]]:
+             limit: int, *, observed: tuple[float, float], received_after: float) -> list[dict[str, Any]]:
+    """The rows of the time window. The window is part of the query, so `limit` counts only rows that are wanted."""
     tx.cur.execute(
         "SELECT e.* FROM monitoring.projection_evidence e JOIN monitoring.observation_day d"
         " ON d.utc_day = e.utc_day AND d.source = e.source"
         " WHERE d.metric = %s AND e.source = ANY(%s) AND e.utc_day BETWEEN %s AND %s"
+        " AND e.observed_at BETWEEN %s AND %s AND e.received_at > %s"
         " ORDER BY e.utc_day, e.source, e.received_at, e.sequence LIMIT %s",
-        (metric, sorted(sources), first_day, last_day, limit))
+        (metric, sorted(sources), first_day, last_day, _time(observed[0]), _time(observed[1]), _time(received_after),
+         limit))
     out = []
     for stored in _named(tx.cur):
         environmental = bool(stored["quality"])

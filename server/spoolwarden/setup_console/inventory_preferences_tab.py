@@ -103,7 +103,7 @@ def preferences(client, scope, authority, body=None, *, store=None):
     if database:
         records = moved_store.forms().Records("ops.inventory_preference", ("scope", "authority"), json_columns=("data",),
                                                touch="updated_at")
-        with moved_store.transaction(f"M19:{scope}") as tx:
+        with moved_store.transaction("M19") as tx:
             row = records.get(tx, scope, authority)
             old = json.dumps(row["data"], sort_keys=True) if row else None
             data, answer = _view(row["data"] if row else empty, scope, authority, body, filaments)

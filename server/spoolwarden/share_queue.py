@@ -103,10 +103,10 @@ def _merged(current: dict, base: dict, st: dict) -> dict:
 
 
 def _db_write(rid: str, st: dict, base: dict | None) -> None:
-    """One transaction, serialized per record across processes (an advisory lock also covers a row not there yet);
+    """One transaction, serialized across processes (a table lock also covers a row not there yet);
     the row is never written over a change this run did not see."""
     with moved_store.write() as tx:
-        tx.cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [f"{CODE}:{rid}"])
+        tx.cur.execute("LOCK TABLE delivery.share_state IN SHARE ROW EXCLUSIVE MODE")    # the service role has no advisory locks
         current = _state_of(_TABLE.get(tx, rid, lock=True))
         if base is not None and current != base:
             st = _merged(current, base, st)
@@ -121,23 +121,12 @@ def _db_write(rid: str, st: dict, base: dict | None) -> None:
 
 
 def forget(rids) -> int:
-    """ENTERPRISE_PG: delete the rows of the deleted records `rids` and of every record whose folder is gone (an
-    orphan a failed earlier delete left); returns how many. Files: nothing to do, the file went with its folder."""
-    from . import intake_history
+    """ENTERPRISE_PG: delete the rows of the deleted records `rids`; returns how many. Files: nothing to do, the file
+    went with its folder. No row is deleted as an orphan: the records are rows there, so none has a folder."""
     if not _in_db():
         return 0
-    gone = {rid for rid in rids if isinstance(rid, str)}
     with moved_store.write() as tx:
-        for row in _TABLE.rows(tx):
-            rid = row["record_id"]
-            if rid in gone:
-                continue
-            try:
-                if not intake_history._dir(rid).is_dir():
-                    gone.add(rid)
-            except intake_history.HistoryError:
-                gone.add(rid)               # not a record id at all
-        return sum(_TABLE.delete(tx, {"record_id": rid}) for rid in sorted(gone))
+        return sum(_TABLE.delete(tx, {"record_id": rid}) for rid in sorted({r for r in rids if isinstance(r, str)}))
 
 
 def _read(rid: str) -> dict:

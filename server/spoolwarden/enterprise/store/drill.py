@@ -478,8 +478,7 @@ def _drill(
 ) -> tuple[DrillResult, RestoreResult | None]:
     started = time.monotonic()
     now = _utc_now()
-    # The optional result file stays closed once PostgreSQL owns the store.
-    prev = None if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG else last_result()
+    prev = last_result()     # the table once PostgreSQL owns the store, else the result file
     prev_failures = prev.failures_in_a_row if prev is not None else 0
 
     base = _drill_base_dir()
@@ -576,10 +575,7 @@ def _drill(
         _remove_drill_dir(drill_dir)
 
     # Recheck after the potentially long restore and throwaway cluster shutdown.
-    if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
-        log.info("drill: result cache skipped in PostgreSQL mode (ok=%s, duration=%.3fs)", result.ok, result.duration_s)
-    else:
-        _save_last_result(result)
+    _save_last_result(result)
     restore.record_drill_event(
         ok=result.ok,
         duration_s=result.duration_s,

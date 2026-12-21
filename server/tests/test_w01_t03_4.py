@@ -19,7 +19,6 @@ from spoolwarden.enterprise.store.inventory_repo.records import PostgresReposito
 from spoolwarden.inventory_database import InventoryInUse, NativeInventory, create_empty
 from test_w01_t03_1 import SCRIPT, _replay, _without_times
 
-
 @pytest.fixture
 def pg(pg_db):
     """The PostgreSQL provider on a fresh database."""
@@ -206,26 +205,27 @@ def test_the_dataset_id_follows_the_cutover_and_the_rotation_without_a_file(pg_s
     monkeypatch.setattr(inventory_identity, "_cutover_id", lambda: cutover[0])
     monkeypatch.setattr(inventory_identity, "validate_selection", lambda cfg: None)
     cfg = {"inventory_backend": "spoolman", "spoolman_url": "http://spools.invalid"}
+    kind, url = cfg.values()
 
     def now():
-        return inventory_identity.dataset_id("spoolman", cfg["spoolman_url"], False)
+        return inventory_identity.dataset_id(kind, url, False)
 
     first = now()
-    assert now() == first == inventory_identity.peek_dataset_id("spoolman", cfg["spoolman_url"], False)
+    assert now() == first == inventory_identity.peek_dataset_id(kind, url, False)
     second = inventory_identity.rotate(cfg, expected=first)
     assert second != first and now() == second
     with pytest.raises(ValueError, match="generation changed"):
         inventory_identity.rotate(cfg, expected=first)
     cutover[0] = "cut-2"
     assert now() != second
-    assert not inventory_identity._epoch_path("spoolman", cfg["spoolman_url"], False).exists()
+    assert not inventory_identity._epoch_path(kind, url, False).exists()
     with store.get("service").read.plain() as tx:
-        assert selection.generation(tx, inventory_identity.selection_key("spoolman", cfg["spoolman_url"], False)) == 1
+        assert selection.generation(tx, inventory_identity.selection_key(kind, url, False)) == 1
 
 
 def test_an_import_report_comes_back_as_it_went_in(pg_db, pg_role_conn):
     report = {"kind": "file", "finished": "2026-01-01T00:00:00+00:00", "difference": None,
-              "identity": {"kind": "spoolman", "url": None, "version": "1", "cert_sha256": None, "file_sha256": "f"},
+              "identity": {"kind": "native", "url": None, "version": "1", "cert_sha256": None, "file_sha256": "f"},
               "counts": {"vendors": 1, "filaments": 2, "spools": 3}, "fields": {"added": ["a"]},
               "settings": {"imported": []}, "anomalies": {"shared_nfc": [[1, 2]]}, "printers": ["p"],
               "printers_pending": [], "notes": ["n"]}
@@ -283,7 +283,7 @@ def test_a_stored_write_is_not_reported_failed_when_the_identity_cannot_be_read(
         return "a" * 64
     monkeypatch.setattr(inventory_identity, "dataset_id", identity)
     client = type("Client", (), {"inventory_backend_key": "native", "base_url": "http://localhost"})()
-    observe = inventory_port.SpoolmanInventory(client)._observe
+    observe = inventory_port.inventory_provider(client)._observe
     if writing:
         assert observe(lambda: {"id": 1}, writing=True) == {"id": 1}
     else:

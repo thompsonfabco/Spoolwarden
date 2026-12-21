@@ -1762,6 +1762,14 @@ def follow_work_path() -> Path:
     return follow_queue_path().with_suffix(".work")
 
 
+def follow_waiting() -> bool:
+    """Whether a follow change waits or a batch was left: the queue table once moved, else the two files."""
+    if moved_store.in_database("I18"):
+        with moved_store.reading() as tx:
+            return bool(_follow_records().rows(tx))
+    return follow_queue_path().exists() or follow_work_path().exists()
+
+
 def take_follow_queue() -> list[tuple[str, bool]]:
     """The queued changes as (printer id, added): the batch a failed or killed job left (`follow_work_path`), else the queue
     file, renamed first so a change queued while this one is applied stays for the next drain. The batch file stays until
@@ -2153,14 +2161,15 @@ def _run_klipper(req: dict) -> int:
 def run_pending() -> int:
     """Run the pending import or Klipper request the helper wrote; print the steps; the exit status."""
     try:
-        if not request_path().exists() and (follow_queue_path().exists() or follow_work_path().exists()):
+        # once moved, the second start cannot look into the queue first: with no request it drains, also when empty
+        if not request_path().exists() and (moved_store.in_database("I18") or follow_waiting()):
             return _run_follow_queue()
         req = read_request()
         if req.get("job") in ("inventory_import_url", "inventory_import_file"):
             return _run_import(req)
         if req.get("job") == "klipper_compat":
             code = _run_klipper(req)
-            if code == 0 and (follow_queue_path().exists() or follow_work_path().exists()):
+            if code == 0 and follow_waiting():
                 code = _run_follow_queue()      # a change queued while this job ran: this job is the one that is running, so it drains it
             return code
         raise MigrationError("The request is not one this command runs.")

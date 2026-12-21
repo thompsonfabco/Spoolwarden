@@ -11,7 +11,7 @@ def _guard_corrections(cfg: dict) -> None:
     # A refused token store must not be reported as an unreachable reader.
     if "local_intake" in modules.enabled(cfg):
         from .. import local_reader
-        datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+        local_reader._token_in_database()
 
 
 def _corrections_failed(e) -> int:

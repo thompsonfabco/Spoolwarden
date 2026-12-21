@@ -171,6 +171,9 @@ SEEDED_ROWS = (
      [(1, "idle", None, None, None, None)]),
     ("SELECT selection_key, generation FROM ops.inventory_selection WHERE selection_key <> repeat('c', 64)",
      [("bed8cf0df73383473e11ddeaac9a8637acffddc5f022889e9db4e2a81fcb254e", 0)]),
+    ("SELECT name FROM ops.hub_lock ORDER BY name COLLATE \"C\"",
+     [(name,) for name in "I06 I08 I18 M13 M14 M15 M19 M20 selection".split()]),
+    ("SELECT name FROM inventory.named_lock ORDER BY name", [("field",), ("rating",)]),
 )
 
 # every column of each new table in order: a round trip cannot see a column that was never made
@@ -313,6 +316,10 @@ COLUMNS["delivery.pm_webhook_delivery"] += "failed_at"
 COLUMNS["delivery.pm_webhook_dropped"] = "owner_id dropped"
 COLUMNS["delivery.webhook_rule"] += " position"
 COLUMNS["delivery.push_subscription"] += " owner_user_id"
+
+# 0067: the named locks (seeded by the migration)
+COLUMNS["ops.hub_lock"] = "name"
+COLUMNS["inventory.named_lock"] = "name"
 
 # tables whose rows record when and how the migrations ran, not what they made
 LEDGER = {"ops.schema_migration", "ops.schema_state", "ctx.key"}

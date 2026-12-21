@@ -4,6 +4,7 @@
 # every file that uses a PostgreSQL fixture of tools/testenv_plugin/sw_pg.py (pg_store, pg_role_conn, pg_db, ...) or
 # imports the `enterprise_env` fixture (which depends on pg_store). test_datastore_harness.py checks the fixture and
 # import part. The tests that manage the record themselves (datastore_record mark) are left out.
+test_conversion_sources.py
 test_core_plugins_and_hooks.py
 test_datastore_conn.py
 test_datastore_epoch_socket.py
@@ -303,3 +304,6 @@ test_w01_t04_5_pm.py
 test_w01_t04_5_push.py
 test_w01_t04_5_share.py
 test_w01_t04_5_webhooks.py
+test_w01_t04_8_a.py
+test_w01_t04_8_b.py
+test_w01_t04_8_c.py

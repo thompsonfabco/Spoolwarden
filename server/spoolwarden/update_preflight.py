@@ -95,7 +95,7 @@ def site(cfg, *, older=False, target=None, live=True):
         return refusal_text(exc)
     except work_admission.WorkBusy as exc:
         return str(exc)
-    except (ValueError, OSError, registry.RegistryError):
+    except (ValueError, OSError, StoreError, registry.RegistryError):
         return "The configured inventory, printer or telemetry state could not be verified."
     return None
 

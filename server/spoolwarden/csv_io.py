@@ -34,7 +34,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from . import alerts_api, config, datastore_mode, demo, events, hostaddr, intake_history, inventory, storage, storage_api
+from . import alerts_api, config, datastore_mode, demo, events, hostaddr, intake_history, inventory, moved_store, storage, storage_api
 from .alerts_api import say
 from .bridge import registry, usage as bambu_usage
 from .bridge.klipper import usage as klipper_usage
@@ -258,6 +258,8 @@ def _export_recent() -> str:
         try:
             rec = intake_history._load(rid)
         except datastore_mode.DatastoreRefused:
+            raise
+        except moved_store.Unreachable:
             raise
         except Exception:
             continue

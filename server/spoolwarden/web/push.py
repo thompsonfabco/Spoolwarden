@@ -24,7 +24,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlparse
 
-from .. import alert_delivery, config, datastore_mode, demo, events
+from .. import alert_delivery, config, datastore_mode, demo, events, moved_store
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +61,8 @@ def state_dir() -> Path:
 
 
 def _guard_vapid(path: Path) -> None:
+    if moved_store.in_database("O17"):     # the key is a sealed row: there is no file to guard
+        return
     datastore_mode.guard_store("O17", path)
     datastore_mode.guard_store("C35", path)
 
@@ -325,7 +327,7 @@ class HubStore:
     sender, which serves every phone."""
 
     def __init__(self, kit):
-        self._kit = kit  # the unit's channel to the Hub (slots.KitApi), or a callable giving it
+        self._kit = kit  # the unit's channel to the Hub (see slots), or a callable giving it
 
     def _guard(self) -> None:
         datastore_mode.guard_store("O16", backend="postgresql")
@@ -432,8 +434,44 @@ def check_subscription(sub) -> dict:
     return {"endpoint": sub["endpoint"], "keys": {"p256dh": keys["p256dh"], "auth": keys["auth"]}}
 
 
+def _public_key(key) -> str:
+    """The applicationServerKey of a private key, base64url."""
+    from cryptography.hazmat.primitives import serialization
+    pub = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    return base64.urlsafe_b64encode(pub).rstrip(b"=").decode()
+
+
+def _database_vapid() -> tuple[str, str]:
+    """`vapid()` from the database: the private key stays in memory, as base64url DER. The Hub's processes make it on
+    first use; the web unit only reads it (it has no write role)."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from ..enterprise import secrets_store
+    from ..enterprise.store.repos import intake_state_c
+    web = secrets_store._loaded_web_key() is not None     # only the web unit is given the web key
+    with moved_store.reading("web" if web else None) as tx:
+        pem = intake_state_c.secret(tx, "O17")
+    if pem is None:
+        if web:
+            raise OSError("the Hub has not made the push signing key yet")
+        demo.stop()             # no key is made in the demo
+        with moved_store.transaction("vapid") as tx:
+            pem = intake_state_c.secret(tx, "O17")
+            if pem is None:
+                pem = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+                    serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                    serialization.NoEncryption()).decode("ascii")
+                intake_state_c.set_secret(tx, "O17", pem)
+    key = serialization.load_pem_private_key(pem.encode("ascii"), None)
+    der = key.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    return base64.urlsafe_b64encode(der).rstrip(b"=").decode(), _public_key(key)
+
+
 def vapid() -> tuple[str, str]:
-    """(private key PEM path, applicationServerKey as base64url); generated on first use."""
+    """(what the sender signs with, applicationServerKey as base64url); generated on first use. The first is the
+    private key's PEM path, or with the database the key itself."""
+    if moved_store.in_database("O17"):
+        return _database_vapid()
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     path = state_dir() / "vapid.pem"
@@ -459,9 +497,7 @@ def vapid() -> tuple[str, str]:
                 pass
             raise
     _guard_vapid(path)
-    key = serialization.load_pem_private_key(path.read_bytes(), None)
-    pub = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
-    return str(path), base64.urlsafe_b64encode(pub).rstrip(b"=").decode()
+    return str(path), _public_key(serialization.load_pem_private_key(path.read_bytes(), None))
 
 
 def topic_of(tag: str) -> str:

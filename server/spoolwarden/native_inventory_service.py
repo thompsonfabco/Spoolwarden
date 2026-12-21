@@ -35,7 +35,7 @@ from .inventory import observations
 from .inventory.repository import StoreProvider
 from .inventory.sqlite_repository import SqliteStoreProvider
 from .inventory_client import MAINTENANCE_CODE, InventoryError
-from .spoolman import EXTRA_FIELDS, SpoolmanError
+from .spoolman import EXTRA_FIELDS
 
 DEFAULT_DATABASE = Path("/var/lib/spoolwarden-inventory/inventory.db")    # where --init-empty puts the store
 LIST_KINDS = ("spool", "filament", "vendor")    # the record kinds that have list routes
@@ -87,7 +87,7 @@ def _export_csv(inventory, kind):
         writer.writerow([safe_cell(cell) for cell in cells])
         data = line.getvalue().encode("utf-8")
         if len(output) + len(data) > MAX_CSV_BYTES:
-            raise SpoolmanError("inventory export exceeds size limit", 413)
+            raise InventoryError("inventory export exceeds size limit", 413)
         output.extend(data)
 
     append((*fields, "additional_fields"))
@@ -318,7 +318,7 @@ def _installation() -> str:
     """The installation a receipt belongs to: the cutover. 503 without one, so no receipt gets an empty name."""
     cutover = getattr(datastore_mode.read_mode().record, "cutover_id", "")
     if not cutover:
-        raise SpoolmanError("the installation has no cutover record", 503)
+        raise InventoryError("the installation has no cutover record", 503)
     return cutover
 
 
@@ -329,13 +329,13 @@ def _claim(request, key: str, operation: list[str], body):
     method, reverses = request.method, request.query_params.get("reverses")
     producer = request.headers.get("x-spoolwarden-producer", "hub")
     if not (0 < len(key) <= 200 and 0 < len(producer) <= 100):
-        raise SpoolmanError("invalid idempotency key", 422)
+        raise InventoryError("invalid idempotency key", 422)
     if operation[2:] == ["use"]:
         kind = "use" if reverses is None else "reversal"
     elif reverses is None:
         kind = ("create_" if method == "POST" else "update_") + operation[0]
     else:
-        raise SpoolmanError("only a use can be given back", 422)
+        raise InventoryError("only a use can be given back", 422)
     return Claim(_installation(), "local:" + producer, key, kind, "/".join(operation), body,
                  reverses)
 
@@ -457,7 +457,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return JSONResponse({"message": "invalid tag UID"}, status_code=422, headers=headers)
         except datastore_mode.DatastoreRefused as exc:
             return refused(exc, headers)
-        except SpoolmanError as exc:
+        except InventoryError as exc:
             return JSONResponse({"message": str(exc)}, status_code=exc.status or 503, headers=headers)
         except store.unavailable:
             return JSONResponse({"message": "inventory database unavailable"}, status_code=503, headers=headers)
@@ -491,7 +491,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             datastore_mode.guard_store("I02", meta_path)
         if not store.meta_exists():
             if write or fallback is None:
-                raise SpoolmanError("inventory meta file is missing", 503)
+                raise InventoryError("inventory meta file is missing", 503)
             return fallback()
         try:
             with store.open_meta(write=write) as db:
@@ -499,20 +499,20 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         except inventory_meta.FieldExists as exc:
             raise InventoryError(str(exc), 409) from None
         except store.rejected:
-            raise SpoolmanError("invalid inventory record", 422) from None
+            raise InventoryError("invalid inventory record", 422) from None
         except ValueError as exc:
-            raise SpoolmanError(str(exc), 422) from None
+            raise InventoryError(str(exc), 422) from None
         except store.unavailable:
             if in_database:
                 raise InventoryError("inventory database unavailable", 503, dict(away)) from None
-            raise SpoolmanError("inventory meta file unavailable", 503) from None
+            raise InventoryError("inventory meta file unavailable", 503) from None
 
     def static_fields(entity):
         return [{"key": key, "name": key, "field_type": typ} for ent, key, typ in EXTRA_FIELDS if ent == entity]
 
     def field_entity(name):
         if name not in inventory_meta.ENTITIES:
-            raise SpoolmanError("unknown field entity", 404)
+            raise InventoryError("unknown field entity", 404)
         return name
 
     def meta_operation(operation, method, body):
@@ -531,7 +531,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                                                  "is_set": False, "type": "string"}
                                                 if operation[1] == "currency" else None))
             if found is None:
-                raise SpoolmanError("unknown setting", 404)
+                raise InventoryError("unknown setting", 404)
             return found
         elif operation == ["setting", "currency"] and method == "POST":
             value = body.get("value")
@@ -541,21 +541,21 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 except ValueError:
                     pass
             return meta_call(lambda db: inventory_meta.set_currency(db, value), write=True)
-        raise SpoolmanError("unsupported inventory operation", 405)
+        raise InventoryError("unsupported inventory operation", 405)
 
     def observation(kind, body):
         """A weighed empty reel or a print rating from the Hub: this service alone writes the inventory's tables."""
         handle = {"tare": observations.tare_in, "ratings": observations.ratings_in}.get(kind)
         if handle is None:
-            raise SpoolmanError("unknown inventory operation", 404)
+            raise InventoryError("unknown inventory operation", 404)
         record, asked = body.get("record"), body.get("body")
         if not (isinstance(body.get("authority"), str) and isinstance(record, dict) and isinstance(asked, dict)):
-            raise SpoolmanError("invalid observation", 422)
+            raise InventoryError("invalid observation", 422)
         try:
             with store.open_observations() as repo:
                 return handle(repo, body["authority"], record, asked, add=body.get("add") is True)
         except ValueError as exc:
-            raise SpoolmanError(str(exc), 422) from None
+            raise InventoryError(str(exc), 422) from None
 
     def list_query(request):
         params = request.query_params
@@ -565,7 +565,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                         limit=None if limit is None else int(limit), offset=int(params.get("offset", "0")),
                         sort=params.get("sort", "id:asc"))
         except ValueError:
-            raise SpoolmanError("limit and offset must be whole numbers", 422) from None
+            raise InventoryError("limit and offset must be whole numbers", 422) from None
 
     def dispatch(request, body):
         if moonraker_only and not legacy:
@@ -581,7 +581,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         # a key that cannot be honoured is refused, not ignored; the file stores have no keys at all
         if (request.headers.get("idempotency-key") and method != "GET" and getattr(store, "keyed", False)
                 and (method == "DELETE" or operation[0] not in ("vendor", "filament", "spool"))):
-            raise SpoolmanError("this request cannot carry an idempotency key", 422)
+            raise InventoryError("this request cannot carry an idempotency key", 422)
         # only a store that keeps observations has the route; the file stores leave them in the Hub's own file
         if (operation[0] == "observations" and len(operation) == 2 and method == "POST" and not legacy
                 and not moonraker_only and hasattr(store, "open_observations")):
@@ -605,9 +605,9 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         inventory = NativeInventory(repo)
         if len(operation) == 2 and operation[0] == "export" and operation[1] in ("spools", "filaments"):
             if method != "GET":
-                raise SpoolmanError("unsupported inventory operation", 405)
+                raise InventoryError("unsupported inventory operation", 405)
             if request.query_params.get("fmt", "csv") != "csv":
-                raise SpoolmanError("unsupported inventory export format", 422)
+                raise InventoryError("unsupported inventory export format", 422)
             return _export_csv(inventory, operation[1])
         if operation == ["spool", "save"] and not legacy and not moonraker_only:    # the Hub's own saves (save_replay)
             if method == "GET":
@@ -627,7 +627,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return {**COMPAT_INFO, "db_type": "postgresql"} if in_database else dict(COMPAT_INFO)
         kind = operation[0]
         if kind not in ("vendor", "filament", "spool"):
-            raise SpoolmanError("unknown inventory operation", 404)
+            raise InventoryError("unknown inventory operation", 404)
         if len(operation) == 1:
             if method == "POST":
                 clean_client_body(kind, body, creating=True)        # a wrong kind or a missing key is refused (422), not stored
@@ -636,7 +636,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 try:
                     found, total = inventory.page(kind, **list_query(request))
                 except ValueError as exc:
-                    raise SpoolmanError(str(exc), 422) from None
+                    raise InventoryError(str(exc), 422) from None
                 return JSONResponse(found, headers={"X-Total-Count": str(total)})
         elif len(operation) in (2, 3) and _is_id(operation[1]):
             key = int(operation[1])
@@ -660,13 +660,13 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     length = body["use_length"]
                     if legacy_policy is not None and (type(length) not in (int, float) or
                             not math.isfinite(length) or not 0 < length <= 100_000):
-                        raise SpoolmanError("invalid or excessive extrusion length", 422)
+                        raise InventoryError("invalid or excessive extrusion length", 422)
                     return inventory.record_usage(key, length_mm=length,
                                                   give_back=getattr(request.state, "giving_back", False))
                 if not moonraker_only and set(body) == {"use_weight"}:
                     return inventory.record_usage(key, body["use_weight"])
-                raise SpoolmanError("expected one usage measurement", 422)
-        raise SpoolmanError("unsupported inventory operation", 405)
+                raise InventoryError("expected one usage measurement", 422)
+        raise InventoryError("unsupported inventory operation", 405)
 
     def dispatch_admitted(request, body):
         if request.method in ("GET", "HEAD"):
@@ -677,7 +677,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             with nullcontext() if in_database else work_admission.lease(work_admission.inventory_lock(database)):
                 return dispatch(request, body)
         except work_admission.WorkBusy:
-            raise SpoolmanError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
+            raise InventoryError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
 
     def client_fields(entity, rows):
         return [{**{key: value for key, value in row.items() if value is not None}, "entity_type": entity} for row in rows]
@@ -903,7 +903,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return result if isinstance(result, Response) else JSONResponse(result)
         except datastore_mode.DatastoreRefused as exc:
             return refused(exc)
-        except SpoolmanError as exc:
+        except InventoryError as exc:
             return JSONResponse({**exc.body, "message": str(exc)}, status_code=exc.status or 503)
         except http_body.BodyTooLarge:
             return JSONResponse({"message": "inventory request too large"}, status_code=413)
