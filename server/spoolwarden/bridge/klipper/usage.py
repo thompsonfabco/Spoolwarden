@@ -191,7 +191,7 @@ def record(pid: str, job: dict, spool_id, *, spool: dict | None = None, origin: 
             return old
         entries = [x for x in (entries + [e]) if (x.get("ended") or 0) >= cutoff]
         _write(pid, entries)
-    log.info("klipper usage %s: job %s %s, %.0f mm (Moonraker deducted it in Spoolman)", pid, jid, e["status"],
+    log.info("klipper usage %s: job %s %s, %.0f mm (Moonraker deducted it in the inventory)", pid, jid, e["status"],
              e["filament_mm"] or 0)
     if e["grams"]:                                                  # a new entry with a weight: usage.recorded
         event_sink.emit("usage.recorded", {"type": "printer", "id": pid, "name": pname},
@@ -206,7 +206,7 @@ def entries(pid: str, days: float, *, by: str | None = None, evidence=False) -> 
     since = time.time() - days * 86400
     if usage_ledger.active():
         month = dt.datetime.fromtimestamp(max(since, 0), dt.timezone.utc).strftime("%Y-%m")
-        got = [_ledger_entry(row) for row in usage_ledger.rows(pid, month)        # job rows only: a 7912 report's
+        got = [_ledger_entry(row) for row in usage_ledger.rows(pid, month)        # job rows only: a printer report's
                if row.get("source_kind") == "moonraker" and str(row.get("id")).startswith(KLIPPER_ENTRY)]  # row is not one
     else:
         datastore_mode.guard_store("I28", _file(pid))
@@ -357,7 +357,7 @@ def _record_in_ledger(pid: str, job: dict, spool_id, *, spool, origin, client) -
                             pid, jid, type(exc).__name__)
                 return None
             time.sleep(RETRY_S * (attempt + 1) + random.random())    # jitter: printers that ended together part
-    log.info("klipper usage %s: job %s %s recorded (Moonraker deducted it in Spoolman)", pid, jid, entry["status"])
+    log.info("klipper usage %s: job %s %s recorded (Moonraker deducted it in the inventory)", pid, jid, entry["status"])
     return entry
 
 
@@ -454,7 +454,7 @@ def publish_addresses_soon(printers: dict) -> None:
 
 
 def publish_addresses(printers: dict) -> None:
-    """ENTERPRISE_PG: name each Klipper printer's one IPv4 address in the Hub's table, so that a report on the 7912
+    """ENTERPRISE_PG: name each Klipper printer's one IPv4 address in the Hub's table, so that a report on the printer
     listener is named by the Hub's printer id (else by its address). An address of two printers names neither. Only
     when the printers changed; a table that cannot be written is tried again at the next change or start."""
     if not usage_ledger.active():

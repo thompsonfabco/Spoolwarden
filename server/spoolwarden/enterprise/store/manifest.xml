@@ -1963,7 +1963,7 @@
   </table>
   <!-- ======== 0071 t03_hub_usage_state -->
   <!-- The Hub's usage state over a restart (ENTERPRISE_PG). The inventory service reads only the printers' addresses,
-       to name a 7912 report's ledger row by the Hub's printer id. -->
+       to name a printer report's ledger row by the Hub's printer id. -->
   <table schema="ops" name="hub_usage_state" template="ops" backup="data">
     <read role="owner helper_r helper_w backup service_r service_w inventory_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>

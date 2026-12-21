@@ -1,5 +1,5 @@
 """T03-6 rework (D468.4, D470, D472): the Hub's usage state over a restart in ENTERPRISE_PG (migration 0071), a usage
-entry's `why` and `earlier` (0069), a 7912 report counted once, the Klipper catch-up after a real outage, the owner's
+entry's `why` and `earlier` (0069), a printer report counted once, the Klipper catch-up after a real outage, the owner's
 word on an unclear debit, removed printers in the analytics, the activity-audit switch on the inventory service's
 audit rows, and the built-in inventory's production enrolment and its renewal after a restore from PostgreSQL alone."""
 from __future__ import annotations
@@ -111,7 +111,7 @@ def test_why_and_earlier_go_to_the_ledger_and_come_back(service):
     assert (record["why"], record["earlier"]) == (settlement.REPEATED, ["p0", "p1"])
 
 
-# --------------------------------------------------------------------------------- 7912: one job, one counted entry
+# --------------------------------------------------------------------------------- printer report: one job, one counted entry
 
 def _report(pg, producer="moonraker:10.0.0.5", key="report-1", grams=4):  # noqa: F811
     from spoolwarden.enterprise.store.inventory_repo.receipts import Claim
@@ -295,7 +295,7 @@ def enrolment(service, pg, pg_role_conn, monkeypatch, tmp_path):  # noqa: F811
     snapshot = tmp_path / "capture.json"
     snapshot.write_text(json.dumps(capture))
     ca = tmp_path / "ca.pem"
-    cfg = {"inventory_backend": "native", "spoolman_url": "http://127.0.0.1:7913"}
+    cfg = dict(usage_cutover.config.DEFAULTS, inventory_backend="native")
     monkeypatch.setattr(usage_cutover.context, "_require_root", lambda: True)
     monkeypatch.setattr(usage_cutover.service, "require_capability", lambda *a, **kw: cfg)
     monkeypatch.setattr(usage_cutover.service, "capability_enabled", lambda *a, **kw: True)
