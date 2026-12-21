@@ -402,13 +402,18 @@ def test_dry_run_and_a_missing_lock_activate_nothing(tmp_path, monkeypatch):
 
 def _plan(tmp_path, monkeypatch, *, mode: str, reason: str = "", enterprise: bool) -> list[str]:
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
-    monkeypatch.setattr(dm, "read_mode", lambda path=None: SimpleNamespace(mode=mode, reason=reason))
+    if reason == "record_missing":      # a first install: no record at all (the test carries the datastore_record mark)
+        monkeypatch.setattr(dm, "record_path", lambda: tmp_path / "absent" / dm.RECORD_NAME)
+    else:
+        state = dm.ModeState(mode, reason)  # the record as the plan reads it
+        monkeypatch.setattr(dm, "read_mode", lambda path=None: state)
     cfg = modules.set_mode(config._merge(config.DEFAULTS, dict(NATIVE)), "server")
     cfg["modules"]["enterprise"] = enterprise
     return [a.kind for a in apply.plan(cfg)]
 
 
-@pytest.mark.parametrize("mode,reason", [(dm.HOME, ""), (dm.RECOVERY_REQUIRED, "record_missing")])
+@pytest.mark.parametrize("mode,reason", [
+    (dm.HOME, ""), pytest.param(dm.RECOVERY_REQUIRED, "record_missing", marks=pytest.mark.datastore_record)])
 def test_the_plan_places_the_action_after_the_check_enable(tmp_path, monkeypatch, mode, reason):
     kinds = _plan(tmp_path, monkeypatch, mode=mode, reason=reason, enterprise=True)
     assert kinds.count("datastore_activate_fresh") == 1
