@@ -159,3 +159,29 @@ def test_a_refused_storage_list_stops_the_conversion(tmp_path):
 def test_unfinished_work_is_in_the_report():
     facts = dataclasses.replace(GOOD, unfinished=(cp.Refusal("save_unfinished", "found", "do"),))
     assert codes(facts) == ["save_unfinished"]
+
+
+def test_discarding_an_unreadable_printer_rename_keeps_a_copy(tmp_path, monkeypatch):
+    from spoolwarden import rename_discard
+
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path))
+    (tmp_path / cp.PRINTER_RENAME).write_text("{not json", encoding="utf-8")
+    assert [(u.kind, u.text) for u in rename_discard.unfinished()] == [("printer", "printer rename that cannot be read")]
+    found, copy = rename_discard.discard()
+    assert [u.kind for u in found] == ["printer"] and not (tmp_path / cp.PRINTER_RENAME).exists()
+    with open(copy, encoding="utf-8") as kept:
+        assert kept.read() == "{not json"
+    assert rename_discard.unfinished() == []
+
+
+def test_discarding_a_printer_rename_names_what_did_not_move(tmp_path, monkeypatch):
+    from spoolwarden import rename_discard
+
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path))
+    monkeypatch.setattr(rename_discard, "_positions", lambda: {1: "B slot 1", 2: "A slot 2"})
+    (tmp_path / cp.PRINTER_RENAME).write_text(
+        '{"serial": "S1", "old": "A", "new": "B", "authority": "x",'
+        ' "moves": [[1, "A slot 1", "B slot 1"], [2, "A slot 2", "B slot 2"]]}', encoding="utf-8")
+    found, copy = rename_discard.discard()
+    assert copy is None and found[0].left == ("spool 2 is at 'A slot 2', not 'B slot 2'",)
+    assert not (tmp_path / cp.PRINTER_RENAME).exists()

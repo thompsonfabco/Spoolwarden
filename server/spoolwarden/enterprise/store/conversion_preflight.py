@@ -27,6 +27,7 @@ COLLATIONS = ("C", "C.UTF-8", "C.utf8")     # what the Hub's own cluster is made
 JOURNAL_TABLES = ("sw_meta.migration_run", "sw_meta.import_pending")    # the conversion's own tables (T06-4)
 KEPT_SCHEMAS = ("audit", "production")      # hold the running Enterprise's records; the conversion stages beside them
 PRINTER_RENAME = "printer-slot-rename.json"     # an unfinished printer rename, in the state folder (M07)
+DISCARD_ACTION = "sudo spoolwarden datastore discard-rename"      # gives up either kind of rename
 
 BACKUP_ACTION = "sudo spoolwarden backup"     # the action a backup refusal names
 START_ACTION = "start the database with: sudo spoolwarden enterprise db start"    # when it does not answer
@@ -203,18 +204,17 @@ def unfinished_renames(source: core.Source):
     if plan is not None:
         names = ", ".join(f"{old!r} to {new!r}" for old, new, _ in plan["renames"])
         yield Refusal("location_rename", f"The location rename {names} is not finished.",
-                      "save the storage list again with the Hub running; that finishes it. If the save is refused, "
-                      "there is no command that discards the rename yet")
+                      f"save the storage list again with the Hub running to finish it, or give it up: {DISCARD_ACTION}")
     path = source.state / PRINTER_RENAME
     if not os.path.lexists(path):
         return
     try:
         intent = json.loads(core.read_bytes(path))
         what = f"of printer {intent['serial']} from {intent['old']!r} to {intent['new']!r}"
-        action = (f"sudo spoolwarden printer rename {intent['serial']} \"{intent['new']}\"; if it is refused, there is "
-                  "no command that discards the rename yet")
+        action = (f"finish it with: sudo spoolwarden printer rename {intent['serial']} \"{intent['new']}\", or give it up: "
+                  f"{DISCARD_ACTION}")
     except (core.Unreadable, TypeError, KeyError, ValueError):
-        what, action = f"in {path}", "restore the file from a backup; there is no command that discards the rename yet"
+        what, action = f"in {path}", f"restore the file from a backup, or give the rename up: {DISCARD_ACTION}"
     yield Refusal("printer_rename", f"The printer rename {what} is not finished.", action)
 
 
