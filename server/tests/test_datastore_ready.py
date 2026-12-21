@@ -137,6 +137,10 @@ def test_concurrent_readiness_shares_one_connection(bound_database, monkeypatch,
     monkeypatch.setattr(psycopg, "connect", connect)
     callers = 6
     start = Barrier(callers, timeout=10)
+    one_probe = ["sw_service_r", "sw_service_w"]  # the logins of one probe: the binding, then the write check
+
+    def logins():
+        return [call.kwargs["user"] for call in connect.call_args_list]
 
     def request_ready(_):
         start.wait()
@@ -146,13 +150,13 @@ def test_concurrent_readiness_shares_one_connection(bound_database, monkeypatch,
 
     with ThreadPoolExecutor(max_workers=callers) as pool:
         list(pool.map(request_ready, range(callers)))
-    connect.assert_called_once()
+    assert logins() == one_probe
     clock.return_value = 101.99
     _ready(client, monkeypatch, bound_database.mode)
-    connect.assert_called_once()
+    assert logins() == one_probe
     clock.return_value = 102.0
     _ready(client, monkeypatch, bound_database.mode)
-    assert connect.call_count == 2
+    assert logins() == one_probe * 2
 
 
 def test_readiness_distinguishes_stale_and_unreadable_binding(bound_database, pg_cluster, monkeypatch, clock):

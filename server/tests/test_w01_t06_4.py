@@ -127,7 +127,7 @@ def test_secrets_go_through_the_helper_and_drop_removes_them(connection, source,
     assert count(connection, "ops.sealed_secret") == 0
 
 
-@pytest.mark.parametrize("codes, written", [(("S08",), 0), (("S08", "S09"), 1)])
+@pytest.mark.parametrize("codes, written", [(("S08",), 1), (("S08", "S09"), 1)])
 def test_two_secrets_under_one_key_stop_the_import(connection, source, monkeypatch, codes, written):
     from spoolwarden.enterprise import secrets_store
 
@@ -136,8 +136,12 @@ def test_two_secrets_under_one_key_stop_the_import(connection, source, monkeypat
     items = (secret,) if len(codes) > 1 else (secret, secret)     # from two adapters, or twice from one
     adapters = tuple(adapter(code, *items, table="ops.sealed_secret") for code in codes)
     ci.open_run(connection, RUN, "cut-1", adapters)
-    with pytest.raises(ci.ImportStopped, match="two secrets under one key"):
-        ci.import_all(connection, connection, RUN, source, adapters)
+    if len(codes) == 1:     # one adapter's second record is refused and reported; the import goes on
+        done = ci.import_all(connection, connection, RUN, source, adapters)
+        assert [r.reason for r in done.refused] == ["a second record with this key"]
+    else:
+        with pytest.raises(ci.ImportStopped, match="two secrets under one key"):
+            ci.import_all(connection, connection, RUN, source, adapters)
     assert count(connection, "ops.sealed_secret") == written
 
 

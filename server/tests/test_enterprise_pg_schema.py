@@ -71,6 +71,7 @@ EXPECTED_TABLES_0001: frozenset[tuple[str, str]] = frozenset({
     ("ops", "schema_migration"),
     ("ops", "process"),
     ("ops", "process_role"),
+    ("ops", "hub_lock"),
     ("ops", "task"),
     ("ops", "task_grant"),
     ("ops", "note"),
@@ -184,7 +185,7 @@ EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
     ("identity", "credential_webauthn"),
     ("auth", "challenge"),
 } | {("ops", table) for table in WORKSHOP_WRITES} | {
-    ("inventory", table) for table in ("vendor", "filament", "spool", "field", "setting", "meta", "tare_v1", "rating_v1",
+    ("inventory", table) for table in ("named_lock", "vendor", "filament", "spool", "field", "setting", "meta", "tare_v1", "rating_v1",
                                        "write_gate", "usage_entry", "receipt", "save_intent", "import_report")
 } | {("ops", "inventory_outbox"), ("ops", "inventory_selection"), ("sw_meta", "migration_run"), ("sw_meta", "import_pending")} | {("ops", table) for table in (
     "api_client_list storage_layout follow_queue equivalence_policy recall_list health_acknowledged "
@@ -389,7 +390,8 @@ def test_0001_base_sql_seeds_match_codebase_and_contract():
         for name, sec in re.findall(r"\('([a-z0-9_.]+)'\s*,\s*(true|false)\)", kind_block.group(1))
     }
     webauthn_kinds = {"auth.passkey_cloned", "auth.recovery_under_phr"}
-    expected_kinds = {k: event_kinds.is_security(k) for k in event_kinds.KINDS if k not in webauthn_kinds}
+    later_kinds = webauthn_kinds | {"usage.reported"}      # seeded by 0005 and 0071
+    expected_kinds = {k: event_kinds.is_security(k) for k in event_kinds.KINDS if k not in later_kinds}
     for k in NEW_SECURITY_KINDS:
         expected_kinds[k] = True
     assert len(expected_kinds) == 78
@@ -462,7 +464,7 @@ def test_manifest_xml_completeness_and_security_invariants():
     assert LOGIN_ROLES <= set(schemas["restore_state"].attrib["usage"].split())
 
     tables = {(el.attrib["schema"], el.attrib["name"]): el for el in root.findall("table")}
-    assert len(tables) == 261
+    assert len(tables) == 262
     assert set(tables) == EXPECTED_TABLES_ALL
     for name in ("scope_deployment", "scope_domain", "scope_membership", "scope_project_map", "scope_pool_map"):
         table = tables[("production", name)]

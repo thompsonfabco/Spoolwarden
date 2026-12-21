@@ -50,6 +50,7 @@ class SignInOutcome:
     device_marker: str = ""
     error_ref: str = ""  # a refused federated step: the log line with the provider's detail carries this reference
     datastore_refusal: dict[str, str] | None = None  # public reason and recovery fields from the helper
+    busy_reason: str = ""  # why a busy database refused (errors.BUSY_REASONS): answered as busy, not as down
 
 
 def _federated_refusal_ref(provider: Any, exc: BaseException) -> str:
@@ -72,6 +73,22 @@ def _store_unavailable_exc():
     from ...store import errors as store_errors
 
     return store_errors.StoreUnavailable
+
+
+def _lost_store_excs() -> tuple[type[BaseException], ...]:
+    """What a sign-in step answers as a 503, never as a wrong try: the store is down or busy, or the transaction
+    lost to another one."""
+    from ...store import errors as store_errors
+
+    return _store_unavailable_exc(), store_errors.TransactionConflict
+
+
+def _store_refusal(exc: BaseException) -> SignInOutcome:
+    """The 503 answer to a sign-in the store could not serve; a busy store's reason goes with it."""
+    from ...store import errors as store_errors
+
+    return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503,
+                         busy_reason=store_errors.busy_reason(exc) or "")
 
 
 def _permission_denied_exc():

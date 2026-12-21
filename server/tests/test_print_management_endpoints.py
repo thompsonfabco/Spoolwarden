@@ -126,6 +126,7 @@ def test_private_endpoints_and_reviewed_binding(pg_role_conn, pg_store, tmp_path
     for relation in ("v_self.production_gateway_endpoint", "production.gateway_endpoint"):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             web.execute(f"SELECT * FROM {relation}")
+        web.rollback()      # a refusal aborts the transaction
 
 def test_restored_endpoint_requires_new_review(pg_cluster, pg_db, pg_role_conn, tmp_path):
     from test_enterprise_pg_restore_scope import _dump, _release, _run, _seed_policy, _seed_user

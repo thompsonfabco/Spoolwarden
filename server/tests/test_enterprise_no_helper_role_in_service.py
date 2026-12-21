@@ -59,6 +59,8 @@ ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
     ("enterprise/rbac.py", "create_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
     ("enterprise/rbac.py", "update_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
     ("enterprise/rbac.py", "delete_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
+    ("plugins/print_management/usage_cutover.py", "_database_lists"): "`print-management inventory-authority` is a "
+                                                                      "root command",
     ("enterprise/saml_auth.py", "ensure_sp_keypair"): "called only by spoolwarden.helper (enterprise_saml_sp_key)",
     ("enterprise/secrets_store.py", "set_config_secret"): "callers: users.set_secret, whose callers are root "
                                                           "(certs.cert_ca_bundle via spoolwarden.helper, the CLI)",

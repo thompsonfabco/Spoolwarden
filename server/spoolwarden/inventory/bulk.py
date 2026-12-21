@@ -68,8 +68,8 @@ def _intent(provider, row, op, body):
 def _matches(provider, row, desired):
     if "uid" in desired:
         uid = desired["uid"]
-        return tags.stored(row) == uid and [s["id"] for s in provider.list_spools(archived=True)
-                                            if tags.stored(s) == uid] == [row["id"]]
+        return tags.holds(row, uid) and [s["id"] for s in provider.list_spools(archived=True)
+                                            if tags.holds(s, uid)] == [row["id"]]
     return all(row.get(k) == v for k, v in desired.items())
 
 

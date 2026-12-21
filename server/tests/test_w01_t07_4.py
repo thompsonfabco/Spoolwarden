@@ -49,7 +49,7 @@ def test_an_unreadable_marker_refuses(kept, monkeypatch):
         raise OSError("no database")
 
     monkeypatch.setattr(migrate, "read_minimum_release", unreadable)
-    assert "export-legacy" in updates._schema_unfit_text("1.0.0")
+    assert "Start the database" in updates._schema_unfit_text("1.0.0")
 
 
 @pytest.mark.parametrize("mode", dm.FILE_MODES)

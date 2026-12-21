@@ -35,7 +35,8 @@ const app = document.getElementById("app");
 const sections = h("div");
 let headParts = [], webMenuTrigger, shown = null, shellView = null;
 const hubWebUrl = "/intake";
-const enterpriseOn = () => !!(S && S.modules && S.modules.some((m) => m.name === "enterprise" && m.on));      // the Enterprise module is switched on
+const enterpriseOn = () => !!(S && ((S.enterprise && S.enterprise.enabled)       // a converted Hub keeps these pages
+  || (S.modules && S.modules.some((m) => m.name === "enterprise" && m.on))));
 const hubWebMenuItem = () => ({ label: SW.t("start_open_web_app"), run: () => globalThis.open(hubWebUrl, "_blank", "noopener") });
 
 const TABS = {

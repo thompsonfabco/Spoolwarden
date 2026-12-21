@@ -185,7 +185,7 @@ release):
 | `--hub <name or IP>` | For `--mode weigh-station`: the address of the computer the Hub runs on. |
 | `--modules a,b` | A custom set of Features, for example `--modules server,printers`. What they need is added. |
 | `--set key=value` | A setting a Feature in `--modules` needs, for example `--set web.public_url=https://my-server.local/filament`. |
-| `--version 0.3.0` | `get.sh` only: that release instead of the newest. |
+| `--version 0.3.0` | `get.sh` only: that release instead of the newest. A Hub that keeps its data in PostgreSQL refuses a release older than its database allows, also when that release's `install.sh` is started by hand; the `install.sh` inside releases published before this check cannot know it. |
 
 Giving `--mode`, `--modules`, `--set` or `--hub` also skips the Guided Setup question.
 

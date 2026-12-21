@@ -126,6 +126,9 @@ def _id(value):
 _SAVE_KEY = re.compile("[a-f0-9]{64}")  # a save's key and the digest of its request
 
 
+_DERIVED = ("used_length", "remaining_length")  # spool fields worked out on reading, never compared
+
+
 def _record(row, relation=None, *, required=False):
     if not isinstance(row, dict):
         raise ValueError("invalid inventory record")
@@ -147,6 +150,16 @@ def _record(row, relation=None, *, required=False):
             related = _id(related)
     payload = json.dumps(data, allow_nan=False, separators=(",", ":"))
     return (key, related, payload) if relation else (key, payload)
+
+
+def _same_fields(source: str, staged: str) -> bool:
+    """Two stored payloads hold the same JSON values. A spool's lengths are left out on both sides: they are worked
+    out from the weights on reading and a write of this inventory does not store them."""
+    if source == staged:
+        return True
+    first, second = ({key: value for key, value in json.loads(text).items() if key not in _DERIVED}
+                     for text in (source, staged))  # the stored fields of each side
+    return json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
 
 
 def import_inventory(db: sqlite3.Connection, *, vendors, filaments, spools):
@@ -198,11 +211,7 @@ def verify_import(db: sqlite3.Connection, *, vendors, filaments, spools):
             for source, staged in zip_longest(expected, actual):
                 if source is None or staged is None or source[:-1] != staged[:-1]:
                     raise ValueError(f"{table} IDs or relationships differ from source snapshot")
-                if source[-1] == staged[-1]:
-                    continue
-                # Compare JSON types exactly, ignoring the order of object keys.
-                if (json.dumps(json.loads(source[-1]), sort_keys=True) !=
-                        json.dumps(json.loads(staged[-1]), sort_keys=True)):
+                if not _same_fields(source[-1], staged[-1]):    # JSON types exactly, key order ignored
                     raise ValueError(f"{table} {source[0]} fields differ from source snapshot")
     finally:
         db.rollback()

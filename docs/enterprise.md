@@ -48,7 +48,7 @@ For `maintenance` or `refused`, the Hub returns HTTP 503 with `reason`, `message
 If the Hub cannot read its sign-in policy (damaged, blank or missing), it can return 503 before the health check runs.
 Its message names the repair: `sudo spoolwarden enterprise policy repair` (see "Repair a damaged policy").
 
-Public `GET /api/ready` returns HTTP 200 with `ready` and `mode` or HTTP 503 with `reason` and `action` added. In `ENTERPRISE_PG` it verifies the database binding and, with the native inventory, that its service is ready (reason `inventory_unavailable`).
+Public `GET /api/ready` returns HTTP 200 with `ready` and `mode` or HTTP 503 with `reason` and `action` added. In `ENTERPRISE_PG` it verifies the database binding and, with the native inventory, that its service is ready (reason `inventory_unavailable`). It also reports an unfinished restore (`restore_pending`), a schema this release cannot use (`schema_mismatch`), a database that takes no writes (`write_unavailable`) and missing rights of the Hub's write role (`privilege_missing`).
 
 The web service always answers `/health` with HTTP 200 and the body `ok`. This confirms the web service
 is running. For storage readiness, read `X-Spoolwarden-Datastore-Mode` and

@@ -39,6 +39,8 @@ Apply these rules **in order**, only for an absent record or a valid HOME or LEG
 | Database settings present and the row or table is absent | Record LEGACY_SPLIT. |
 | Database settings present, database unreachable (including a refused connection, operational error or timeout) and no seal | Record LEGACY_SPLIT. |
 
+A seal beside a folder closes everything in it: a guarded store is refused as `sealed_source` when it, or a folder above it inside its source folder, has a seal. A seal that cannot be looked at counts as there.
+
 A past installation with the feature switched off still counts as installed while `database.xml` exists. Losing the record **and every seal** while the installed database is unreachable can therefore misidentify a migrated system as split. Keep those independent recovery facts safe. The guard release honors seals. Cutover later writes each seal with the cutover ID. Refuse before accessing a sealed source.
 
 Every process, including a root process opening data, checks the record at startup and at each store open. Resolve its path each time, stat and compare inode, size and modification time with the cached entry, and parse again on change. Missing, unreadable, truncated, unknown or invalid records mean RECOVERY_REQUIRED for consumers. Do not overwrite a damaged record by treating it as absent. Only root initialization may reconstruct an absent record. A process without database credentials still enforces the local boundary.

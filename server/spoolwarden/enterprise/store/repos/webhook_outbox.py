@@ -65,9 +65,8 @@ def disable_rule(tx: Any, rid: str) -> None:
 
 def revoke_pending(tx: Any, rid: str | None = None) -> int:
     """Stop the unsent deliveries of one rule (all rules: None). A claim in flight then cannot record its result."""
-    where, values = ("", []) if rid is None else (" AND rule = %s", [rid])
-    tx.cur.execute("UPDATE delivery.webhook_delivery SET state = 'revoked' WHERE state IN ('ready', 'sending')" + where,
-                   values)
+    tx.cur.execute("UPDATE delivery.webhook_delivery SET state = 'revoked' WHERE state IN ('ready', 'sending')"
+                   " AND (%s::text IS NULL OR rule = %s)", (rid, rid))
     return tx.cur.rowcount
 
 

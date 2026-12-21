@@ -191,9 +191,9 @@ def _emit_event(kind: str, actor: str | None, data: dict[str, str]) -> None:
 
 
 def _audit_state() -> dict | None:
-    if "enterprise" not in modules.enabled(config.load()):
-        return None
     try:
+        if not datastore_mode.enterprise_auth_forced() and "enterprise" not in modules.enabled(config.load()):
+            return None
         from ..enterprise import siem
         return siem.audit_state()
     except Exception:  # noqa: BLE001 - the restore goes on; the notice is a courtesy to the SIEM

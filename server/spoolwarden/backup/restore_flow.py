@@ -168,7 +168,12 @@ def _refusal_text(exc: datastore_mode.DatastoreRefused) -> str:
     """Keep the operator's recovery action without exposing the guard's path detail."""
     text = f"{datastore_mode.REASONS.get(exc.reason, exc.reason)} (reason {exc.reason}); {exc.action}"
     if exc.reason in ("sealed_source", "cutover_row"):
-        text += ". To return to pre-cutover data, use the authorized reverse export"
+        # D489: a restore of a file backup never removes a seal; only these two ways do
+        text += ". A file backup is not restored over a sealed store."
+        if exc.reason == "sealed_source":       # with a cutover row abandon is always refused
+            text += (" While a conversion is unfinished, `sudo spoolwarden datastore migrate --abandon` returns the "
+                     "Hub to its files.")
+        text += " After activation, to return to pre-cutover data, use the authorized reverse export"
     return text
 
 
@@ -805,7 +810,7 @@ def _finish_enterprise_and_services(
         except Exception as e:  # noqa: BLE001
             out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). " + bio.enterprise_restore_next_step(e))
             return False
-        if getattr(restored, "note", ""):
+        if restored and restored.note:
             out(restored.note)
         _audit_restore(audit_before)
         if not _no_systemd() and hub_start_units:
@@ -1093,9 +1098,12 @@ def _verify_pending_zip(path: Path) -> Manifest:
     return m
 
 
+UPLOAD_REFUSED = "the uploaded backup was refused"      # begins the reason of a backup.failed that no backup caused
+
+
 def _refuse_pending(e: BackupError) -> None:
     forget_pending()
-    _emit_event("backup.failed", "hub", {"reason": f"the uploaded backup was refused: {e}", "nightly": "false"})
+    _emit_event("backup.failed", "hub", {"reason": f"{UPLOAD_REFUSED}: {e}", "nightly": "false"})
 
 
 def _open_upload() -> int:

@@ -193,6 +193,7 @@ def test_f052_rotation_never_writes_a_key_file_in_credential_mode(kit, creds, mo
 def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
     """Completeness: each shipped unit either gets the credential drop-in or is named here with why it needs none."""
     no_secrets = {
+        "spoolwarden-archive-expire.service": "removes old conversion archives (root): reads no secret",
         "filament-kit-backup.service": "PostgreSQL dump via sw_backup: no master key needed",
         "filament-kit-build.service": "profiles build as the kit user: no enterprise secret",
         "spoolwarden-datastore-check.service": "the database mode check (root): reads the record and probes "
@@ -546,7 +547,7 @@ PATHLIB_NAMES = {"Path": "names and types; its file methods are refused below by
 # relative imports (module-level and in functions): the project's modules backup.py may name
 PROJECT_IMPORTS = {"API_VERSION", "__version__", "backup_crypt", "config", "demo", "event_sink", "events", "modules",
                    "nofollow", "output", "release", "safe_fs", "backup_io", "apply", "siem", "conninfo", "sessions",
-                   "get_providers", "datastore_mode"}
+                   "get_providers", "datastore_mode", "moved_store"}
 _VERIFY_MOD_NAME = "verifier" if (Path(backup.__file__).parent / "verifier.py").is_file() else "verify"
 BACKUP_MODULES = {"archive", "policy", "restore_flow", "retention", _VERIFY_MOD_NAME}
 WRAPPERS = {"bio", "safe_fs", "nofollow"}
@@ -594,7 +595,8 @@ ATTRIBUTES = {
             "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "sync_file", "take_note", "tar_writer", "temp_file",
             "tostring", "unit_enabled", "unlink", "unlink_at", "write_all", "write_atomic", "write_file",
             "xattrs_fd", "zip_writer"},
-    "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "load", "paths"},
+    "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "START_COPY", "load",
+               "load_bootstrap", "paths"},
     "conninfo": {"database_xml_path"},
     # the store guard reads the mode record and checks for a seal; it opens no store and writes nothing
     "datastore_mode": {"guard_store", "DatastoreRefused", "REASONS",
@@ -610,7 +612,7 @@ ATTRIBUTES = {
     "json": {"loads"},
     "logging": {"getLogger"},
     "modules": {"MODULES", "enabled", "_not_a_remote_url"},
-    "moved_store": {"in_database"},
+    "moved_store": {"in_database"},     # answers where a class of records lives; opens no file
     "nofollow": {"lstat_at", "open_node", "skipped"},
     "output": {"CANCELLED"},
     "pwd": {"getpwnam"},

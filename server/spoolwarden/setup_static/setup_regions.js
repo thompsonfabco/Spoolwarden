@@ -105,6 +105,7 @@ function enterpriseReadText({ status, data }) {
   } else if (status === 403 && data.error === "insufficient permission" && !data.code) {
     reason = SW.t("ent_perm_na_title");
   } else if (status === 503 && data.code === "ent_db_unavailable") {
+    if (data.reason === "pool_exhausted" || data.reason === "conflict") return SW.t("ent_db_busy");
     reason = SW.t("ent_db_unavailable_banner");
     // This exact message is the middleware fallback, not a site-specific detail.
     if (data.message === "Enterprise database is unavailable. Sign-in and changes are paused until it returns.") return reason;

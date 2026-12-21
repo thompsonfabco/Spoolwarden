@@ -26,7 +26,8 @@ from .registry import ArgSpec, CommandSpec
 def cmd_modules_units() -> int:
     """Every unit of every module, with companion services (uninstall.sh reads this)."""
     units = [u for mod in modules.MODULES.values() for unit in mod.units for u in apply._unit_files(unit)]
-    units.extend((NATIVE_UNIT, MOONRAKER_UNIT, hostlayout.DATASTORE_CHECK_UNIT))   # installed whatever the modules
+    units.extend((NATIVE_UNIT, MOONRAKER_UNIT, hostlayout.DATASTORE_CHECK_UNIT,    # installed whatever the modules
+                  *apply._unit_files(hostlayout.ARCHIVE_EXPIRE_TIMER)))
     output.emit({"units": units})
     for u in units:
         print(u)

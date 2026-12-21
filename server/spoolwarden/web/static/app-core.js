@@ -65,8 +65,11 @@ let markHubDown = null, markDbDown = null, markDbUp = null;
 export function setHubMarks(marks) { ({ markHubDown, markDbDown, markDbUp } = marks); }
 const isEntDbUnavailable = (e) => e instanceof SW.HubError && e.status === 503
   && (e.error === "ent_db_unavailable" || e.data?.error === "ent_db_unavailable");
-export const entDbBannerText = (fallback = "") => (window.SW_TEXT && window.SW_TEXT.ent_db_unavailable_banner
-  ? SW.t("ent_db_unavailable_banner") : fallback);
+const DB_BUSY_REASONS = ["pool_exhausted", "conflict"]; // reasons of a database that answers but is busy
+export const entDbBannerText = (fallback = "", reason = "") => {
+  const key = DB_BUSY_REASONS.includes(reason) ? "ent_db_busy" : "ent_db_unavailable_banner";
+  return window.SW_TEXT && window.SW_TEXT[key] ? SW.t(key) : fallback;
+};
 const waitFor = (path) => (/^read$|\/revise$/.test(path) ? 90000 : path === "generate" ? 180000 : 30000);
 
 export async function api(path, opts = {}) {
@@ -78,7 +81,7 @@ export async function api(path, opts = {}) {
   } catch (e) {
     if (e && e.name === "AbortError") throw new SW.HubError({ unreachable: true, timeout: true, message: SW.t("common_timeout") });
     if (isEntDbUnavailable(e)) {
-      if (markDbDown) markDbDown(e.data?.message || "");
+      if (markDbDown) markDbDown(e.data?.message || "", e.data?.reason || "");
       throw e;
     }
     if (e instanceof SW.HubError && (e.status === 502 || e.status === 503 || e.status === 504)
@@ -144,8 +147,7 @@ export function says(e, o = {}) {
   else if (e.timeout) text = SW.t("common_timeout");
   else if (e.unreachable) text = SW.t("common_hub_unreachable");
   else if (e.status === 503 && (e.error === "ent_db_unavailable" || e.data?.error === "ent_db_unavailable")) {
-    text = (typeof window !== "undefined" && window.SW_TEXT && window.SW_TEXT.ent_db_unavailable_banner
-      ? SW.t("ent_db_unavailable_banner") : e.text("")) || SW.t("shell_error_status", { status: e.status });
+    text = entDbBannerText(e.text(""), e.data?.reason) || SW.t("shell_error_status", { status: e.status });
   } else if (e.status === 403 && e.error === "bad origin") text = SW.t("shell_error_bad_origin");
   else if (e.status === 403 && e.data?.error === "step_up_required" && reauthAtIdp(e)) text = SW.t("ent_auth_step_up_reauth_text");
   else if (e.status === 403 && e.data?.error === "step_up_required") text = SW.t("ent_auth_step_up_text");

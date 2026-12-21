@@ -16,7 +16,7 @@ from ...backup.policy import native_db
 from ...cli import context
 from ...enterprise.store import StoreError, admin_ops
 from ...inventory_backends import configured_client
-from ...inventory_database import NativeInventory, _record, verify_import
+from ...inventory_database import NativeInventory, _record, _same_fields, verify_import
 from ...inventory_port import inventory_provider
 from ...inventory_client import InventoryError
 from . import service
@@ -52,8 +52,7 @@ def _same_rows(cur, capture) -> None:
         for source, staged in zip_longest(expected, cur.fetchall()):
             if source is None or staged is None or tuple(source[:-1]) != tuple(staged[:-1]):
                 raise ValueError(f"{table} IDs or relationships differ from source snapshot")
-            if source[-1] != staged[-1] and (json.dumps(json.loads(source[-1]), sort_keys=True)
-                                             != json.dumps(json.loads(staged[-1]), sort_keys=True)):
+            if not _same_fields(source[-1], staged[-1]):
                 raise ValueError(f"{table} {source[0]} fields differ from source snapshot")
 
 

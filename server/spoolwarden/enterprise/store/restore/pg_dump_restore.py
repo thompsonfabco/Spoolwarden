@@ -47,7 +47,7 @@ from .models import (
 )
 
 log = logging.getLogger(__name__)  # this module's logger
-_DUMP_LOCK_WAIT_MS = 10000  # longest pg_dump waits for a table lock (the backup role has no lock_timeout of its own)
+_DUMP_LOCK_WAIT_MS = 10000  # longest pg_dump waits for a table lock in ENTERPRISE_PG (sw_backup has no lock_timeout)
 _DIGEST_SETTINGS = (  # the session settings that decide a value's text, fixed so every cluster writes the same
     "SET LOCAL search_path = pg_catalog",
     "SET LOCAL datestyle = 'ISO, YMD'",
@@ -57,6 +57,13 @@ _DIGEST_SETTINGS = (  # the session settings that decide a value's text, fixed s
     "SET LOCAL bytea_output = 'hex'",
     "SET LOCAL lc_monetary = 'C'",
 )
+
+
+def _dump_lock_wait_args() -> list[str]:
+    """pg_dump's lock wait limit, in ENTERPRISE_PG only; a LEGACY_SPLIT dump waits as long as it takes."""
+    if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
+        return []
+    return [f"--lock-wait-timeout={_DUMP_LOCK_WAIT_MS}"]
 
 
 def _secret_table_cols(cur: Any, sch: str, tbl: str) -> list[str]:
@@ -732,7 +739,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
                 "--format=custom",
                 "--compress=6",
                 "--enable-row-security",
-                f"--lock-wait-timeout={_DUMP_LOCK_WAIT_MS}",
+                *_dump_lock_wait_args(),
             ]
             for sch in spec.schemas:
                 cmd.append(f"--schema={sch}")

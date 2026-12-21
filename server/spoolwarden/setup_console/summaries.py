@@ -89,7 +89,7 @@ def _updates() -> str:
 
 
 def _enterprise(cfg: dict) -> str | None:
-    if "enterprise" not in modules.enabled(cfg):
+    if not datastore_mode.enterprise_auth_forced() and "enterprise" not in modules.enabled(cfg):
         return None
     sso = False
     try:

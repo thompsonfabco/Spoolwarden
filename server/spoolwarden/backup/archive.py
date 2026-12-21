@@ -189,6 +189,8 @@ def _pax_attrs(fd: int, folder: bool) -> dict[str, str]:
 class _TarWriter:
     """The nightly's tar.gz (install/backup.sh), written by the same walk as the zip (`_walk`)."""
 
+    with_database = False     # as _Writer: the nightly dumps the database only while the module is on
+
     def __init__(self, fh, scratch: Path):
         self.storage_capture: _StorageCapture | None = None
         self.narrowed = False     # as _Writer's

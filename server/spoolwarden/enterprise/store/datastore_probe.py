@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 from pathlib import Path
+from typing import Any
 
 from ...datastore_mode import (
     DB_NO_ANSWER,
@@ -19,6 +20,8 @@ from ...datastore_mode import (
     SINGLETON_SCHEMA,
     SINGLETON_TABLE,
 )
+
+_declared: dict[tuple, tuple] = {}      # (schema version, owner) -> (declared rights, declared tables that are missing)
 
 
 def probe_cutover(database_xml: Path) -> tuple[str, str]:
@@ -66,8 +69,11 @@ def probe_cutover(database_xml: Path) -> tuple[str, str]:
     return (DB_ROW, "cutover row found") if has_row else (DB_NO_ROW, "no cutover row")
 
 
-def check_service_binding() -> None:
-    """Check the Hub's configured read role against the binding without opening a guarded pool."""
+def check_service_binding() -> str:
+    """Check the Hub's configured read role against the binding without opening a guarded pool. Then, without
+    writing, the first of: "restore_pending" (an unfinished restore: the Hub's pool refuses every connection),
+    "schema_mismatch" (a schema this release cannot use), "write_unavailable" (the write login reaches a database
+    that takes no writes), "privilege_missing", or "". A write login that fails raises, as any connection does."""
     import psycopg
 
     from ... import datastore_mode as dm
@@ -76,7 +82,8 @@ def check_service_binding() -> None:
     state = dm.read_mode()
     if state.mode != dm.ENTERPRISE_PG or state.record is None:
         raise dm.DatastoreRefused("identity_mismatch", mode=state.mode)
-    params = conninfo.build_conninfo_params(conninfo.load_config(), "service_r")
+    cfg = conninfo.load_config()
+    params = conninfo.build_conninfo_params(cfg, "service_r")
     params.update(PROBE_KEEPALIVES, connect_timeout="2",
                   options="-c default_transaction_read_only=on -c statement_timeout=1000 "
                           "-c lock_timeout=500 -c idle_in_transaction_session_timeout=2000")
@@ -84,7 +91,90 @@ def check_service_binding() -> None:
         conn.read_only = True
         with conn.cursor() as cursor:
             target = datastore_identity._bound_target(cursor, state)
+            problem = _restore_problem(cursor) or _schema_problem(cursor)
+            problem = problem or _write_login_problem(conninfo, cfg) or _rights_problem(cursor, cfg.roles["service_w"])
     # Pool checks allow roles without cluster metadata access. Readiness must prove the entire binding.
     if target.system_identifier is None:
         raise dm.DatastoreRefused("identity_mismatch", mode=state.mode)
     target.require_current(dm.read_mode())
+    return problem
+
+
+def _schema_problem(cursor: Any) -> str:
+    """The rule a start of the Hub applies: a newer schema that says it stays compatible is ready."""
+    from . import migrate
+
+    cursor.execute("SELECT version, compatible_from FROM ops.schema_state WHERE singleton = true")
+    row = cursor.fetchone()
+    try:
+        migrate.check_compatibility(*((int(row[0]), int(row[1])) if row else (0, 0)))
+    except migrate.SchemaIncompatibleError:
+        return "schema_mismatch"
+    return ""
+
+
+def _restore_problem(cursor: Any) -> str:
+    from . import conninfo
+
+    if conninfo.read_restore_pending_file() is not None:
+        return "restore_pending"
+    cursor.execute("SELECT EXISTS (SELECT 1 FROM restore_state.restore_pending)")
+    return "restore_pending" if cursor.fetchone()[0] else ""
+
+
+def _write_login_problem(conninfo: Any, cfg: Any) -> str:
+    """Log in as the Hub's write role. The session is left able to write (libpq's "read-write" refuses a read-only one),
+    and its one transaction is read-only."""
+    import psycopg
+
+    params = conninfo.build_conninfo_params(cfg, "service_w")
+    params.update(PROBE_KEEPALIVES, connect_timeout="2",
+                  options="-c statement_timeout=1000 -c lock_timeout=500 -c idle_in_transaction_session_timeout=2000")
+    with psycopg.connect(**params, autocommit=False) as conn:
+        conn.read_only = True
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT pg_is_in_recovery() OR current_setting('default_transaction_read_only')::boolean")
+            return "write_unavailable" if cursor.fetchone()[0] else ""
+
+
+def _rights_problem(cursor: Any, writer: str) -> str:
+    """Ask the catalog whether `writer` holds what the release declares for the Hub's write role: the rights on every
+    table it writes (the table being there, and its schema's USAGE, included) and the call that opens a task."""
+    cursor.execute("SELECT s.version, pg_catalog.pg_get_userbyid(d.datdba) FROM ops.schema_state s,"
+                   " pg_catalog.pg_database d WHERE s.singleton AND d.datname = current_database()")
+    version, owner = cursor.fetchone()
+    if (version, owner) not in _declared:
+        _declared[version, owner] = _write_rights(cursor, owner)
+    rights, missing = _declared[version, owner]
+    if missing or not rights:
+        return "privilege_missing"
+    schemas, tables, columns, privileges = (list(x) for x in zip(*rights))
+    cursor.execute(
+        "SELECT count(*) FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[]) AS w(s, t, col, priv)"
+        "  LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = w.s"
+        "  LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = w.t"
+        " WHERE c.oid IS NULL OR NOT pg_catalog.has_schema_privilege(%s, n.oid, 'USAGE')"
+        "    OR NOT CASE WHEN w.col = '' THEN pg_catalog.has_table_privilege(%s, c.oid, w.priv)"
+        "                ELSE pg_catalog.has_column_privilege(%s, c.oid, w.col, w.priv) END",
+        (schemas, tables, columns, privileges, writer, writer, writer))
+    lacking = cursor.fetchone()[0]
+    cursor.execute("SELECT pg_catalog.has_function_privilege(%s, 'ctx.begin_task(text)', 'EXECUTE')", (writer,))
+    return "privilege_missing" if lacking or not cursor.fetchone()[0] else ""
+
+
+def _write_rights(cursor: Any, owner: str) -> tuple[list[tuple[str, str, str, str]], bool]:
+    """((schema, table, column or "", privilege) on each table the manifest has the Hub write, whether one is missing)."""
+    from psycopg import sql
+
+    from .render import privilege_matrix as matrix
+    from .render.manifests import _normalize_role_key
+
+    manifest = matrix._load_manifest()
+    roles = matrix._resolve_roles(cursor, manifest)
+    roles["owner"] = owner          # the probe is not the owner
+    written = {key for key, table in manifest.tables.items()
+               if any(w.access == "direct" and _normalize_role_key(w.role) == "service_w" for w in table.writes)}
+    there = written & matrix._existing_base_tables(cursor).keys()
+    declared = matrix._expected_rights(cursor, sql, manifest, there, roles)
+    rights = sorted((s, t, c, p) for s, t, c, role, p in declared if role == roles["service_w"])
+    return rights, there != written

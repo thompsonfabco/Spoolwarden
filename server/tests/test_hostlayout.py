@@ -97,7 +97,8 @@ def test_unit_files_are_exactly_the_install_folder():
 
 def test_unit_files_all_start_with_the_prefix_and_none_is_spoolman():
     assert hl.DATASTORE_CHECK_UNIT == "spoolwarden-datastore-check.service"
-    assert [u for u in hl.UNIT_FILES if not u.startswith(hl.UNIT_PREFIX)] == [hl.DATASTORE_CHECK_UNIT]
+    assert [u for u in hl.UNIT_FILES if not u.startswith(hl.UNIT_PREFIX)] == [
+        hl.DATASTORE_CHECK_UNIT, hl.ARCHIVE_EXPIRE_UNIT, hl.ARCHIVE_EXPIRE_TIMER]      # the newer names
     assert not any("spoolman" in u for u in hl.UNIT_FILES)
     assert not (UNIT_DIR / "spoolman.service").exists()
 

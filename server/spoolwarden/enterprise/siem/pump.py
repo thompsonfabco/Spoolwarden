@@ -527,7 +527,7 @@ def notice_module_change(old_cfg: dict | None, new_cfg: dict) -> dict | None:
     from ... import modules
 
     try:
-        if "enterprise" in modules.enabled(new_cfg):
+        if datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(new_cfg):
             return None
         before = audit_state(old_cfg)
         if not _forwards(before):
