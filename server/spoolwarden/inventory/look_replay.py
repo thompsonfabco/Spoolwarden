@@ -40,7 +40,19 @@ class _ReadOnlyProvider:
     @contextlib.contextmanager
     def open_read_only(self):
         from ..enterprise.store.inventory_repo.records import PostgresRepository
-        yield PostgresRepository(self.connection)
+
+        class _LookRepository(PostgresRepository):
+            """The service's reads inside the look's own transaction: no snapshot transaction of its own."""
+
+            @contextlib.contextmanager
+            def snapshot(self):    # the service's ends the transaction the look holds (psycopg refuses)
+                self._cache = {}
+                try:
+                    yield
+                finally:
+                    self._cache = None
+
+        yield _LookRepository(self.connection)
 
     open_reads = open_read_only     # the service's GET requests
 
