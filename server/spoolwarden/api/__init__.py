@@ -23,6 +23,7 @@ import logging
 
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
+from starlette.middleware import Middleware
 from starlette.routing import Route
 
 from .. import config, labels, profiles_api, setup_page
@@ -53,6 +54,7 @@ from .middleware import (
     _device_name,
     _gated,
 )
+from .path_check import RefuseControlPaths
 from .router import mount_routes
 
 __all__ = [
@@ -66,7 +68,7 @@ __all__ = [
     "create_app",
 ]
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)    # the API package's logger
 
 
 def _plugin_api_routes(existing_routes: list[Route], on: frozenset[str]) -> list[Route]:
@@ -158,6 +160,7 @@ def create_app(
     routes.extend(_plugin_api_routes(routes, on))
     app = Starlette(
         routes=routes,
+        middleware=[Middleware(RefuseControlPaths)],   # before any route or access check
         exception_handlers={HTTPException: routes_core.http_error},
     )
     app.state.ctx = ctx
