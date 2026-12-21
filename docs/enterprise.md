@@ -269,7 +269,7 @@ second factor while policy requires one (`auth.second_factor_required`), `ctx.be
 
 ### Repair a damaged policy
 
-A policy document that is damaged, blank or only an empty `<enterprise-policy/>` is never read as the defaults:
+A policy document that is damaged, blank or holds no toggle with a valid value is never read as the defaults:
 sign-in, the Hub page and the API answer 503 (`ent_db_unavailable`) until it is repaired. On the Hub, as an administrator with root:
 
 ```
