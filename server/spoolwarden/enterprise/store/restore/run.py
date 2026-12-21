@@ -84,6 +84,8 @@ def _forward(admin, journal: Journal) -> list[str]:
     record marked stale meanwhile or a half-written one is taken up by the next call."""
     if journal.phase in ("target-verified", "rename-live", "rename-scratch"):
         journal = swap.swap(admin, journal)
+    if journal.phase == "swapped" and not journal.done:    # stopped between its two journal writes
+        journal = restore_journal.completed(journal)
     journal = restore_journal.intend(journal, "rebound")
     datastore_rebind.bind_above(journal.live_db, dm.read_mode().record, same_cluster=True)
     restore_journal.completed(journal)
