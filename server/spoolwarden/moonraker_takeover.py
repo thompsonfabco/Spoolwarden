@@ -52,7 +52,7 @@ PORT_REASON_TEXT = {                    # the same as the owner reads it; {port}
     "stopped": "The listener stopped right after it started. Check the Hub system log, then try again.",
     "unproven": ("The listener holds port {port}, but what answers there did not prove that it comes from the listener: "
                  "something may redirect the port to another program. Remove the redirect (a container publishing the port, "
-                 "or a firewall rule), restart the listener, then try again. The check does not see every redirect: not one "
+                 "or a firewall rule), restart the listener, then try again. The check does not see every redirect, for example not one "
                  "without a port number in its rule, one matched through an ipset, or one made on another device."),
     "unconfirmed": ("The Hub cannot confirm that its own listener has port {port}: the program on it could not be seen from "
                     "here. Check the Hub system log, then try again."),

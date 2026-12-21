@@ -861,3 +861,7 @@ out.unconfirmed = [...said];
 console.log(JSON.stringify(out));
 """)
     assert out == {"other": [["inv_klipper_port_taken", False]], "listener": [], "free": [], "off": [], "unconfirmed": [["inv_klipper_port_unconfirmed", False]]}
+
+
+def test_the_refusal_names_its_three_missed_forms_as_examples():
+    assert "for example" in takeover.PORT_REASON_TEXT["unproven"]
