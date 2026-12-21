@@ -2,8 +2,8 @@
 
 An adapter only reads its source and yields `Row` and `Refused`. It never writes, creates a folder, takes a lock or
 reads the clock, and two runs over the same source yield the same rows in the same order. The conversion gives it the
-copies taken with every writer stopped (T06 5.1, phases 2 to 4), never a live folder; `run` also compares the folders
-before and after. A source that is not there yields nothing. A record that cannot be imported is a `Refused` with its
+copies taken with every writer stopped (T06 5.1, phases 2 to 4), never a live folder; the loader also compares the folders
+before and after the whole import (`unchanged`). A source that is not there yields nothing. A record that cannot be imported is a `Refused` with its
 place and a fixed reason: never dropped silently, never repaired, and neither holds a stored value or a secret."""
 from __future__ import annotations
 
@@ -102,23 +102,33 @@ class SourceChanged(Exception):
     """A source folder was written while it was being read: nothing of this run can be used."""
 
 
+def _content(path: str, info: os.stat_result) -> str:
+    """The digest of a regular file's bytes; of a link, its target; "" for anything else."""
+    if stat.S_ISLNK(info.st_mode):
+        return os.readlink(path)
+    if not stat.S_ISREG(info.st_mode):
+        return ""
+    with open(path, "rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
 def fingerprint(source: "Source | None") -> str:
-    """Name, size, write time and file number of everything under the source folders; no contents are read."""
+    """Name, size, write time, file number and content digest of everything under the source folders."""
     out = hashlib.sha256()
-    for root in ([] if source is None else [source.etc, source.state, source.web, source.inventory, source.backups]):
-        if root is None:
-            continue
+    roots = [] if source is None else [source.etc, source.state, source.web, source.inventory,
+                                       source.backups or config.paths().backups]     # where the follow queues lie
+    for root in roots:
         for folder, folders, files in os.walk(root):
             folders.sort()
             for name in sorted(files + folders):
                 path = os.path.join(folder, name)
                 try:
                     info = os.lstat(path)
-                    seen = f"{info.st_size} {info.st_mtime_ns} {info.st_ino}"
+                    # a folder's own time moves with what is listed below
+                    seen = "folder" if name in folders else (
+                        f"{info.st_size} {info.st_mtime_ns} {info.st_ino} {_content(path, info)}")
                 except OSError:
                     seen = "gone"
-                if name in folders:                 # a folder's own time moves with what is listed below
-                    seen = "folder"
                 out.update(f"{path}\0{seen}\n".encode("utf-8", "surrogateescape"))
     return out.hexdigest()
 
@@ -126,7 +136,7 @@ def fingerprint(source: "Source | None") -> str:
 @contextmanager
 def unchanged(source: "Source | None") -> Iterator[None]:
     """SourceChanged when anything under the source folders differs after the block. The loader wraps the whole
-    import in this; `run` wraps each adapter."""
+    import in this, once."""
     before = fingerprint(source)
     yield
     if fingerprint(source) != before:
@@ -236,19 +246,18 @@ def run(adapter: Adapter, source: Source, sink: Callable[[Row], None] | None = N
     result, seen = Result(), set()
     keep = result.rows.append if sink is None else sink
     number = 0                      # place of the row among those read: keys can name a person or a host
-    with unchanged(source):
-        for item in adapter.read(source):
-            if isinstance(item, Refused):
-                result.refused.append(item)
-                continue
-            number += 1
-            place = f"{item.table} row {number}"
-            if item.table not in adapter.tables:
-                result.refused.append(Refused(adapter.codes[0], place, "a table the adapter does not name"))
-            elif (item.table, repr(item.key)) in seen:
-                result.refused.append(Refused(adapter.codes[0], place, "a second record with this key"))
-            else:
-                seen.add((item.table, repr(item.key)))
-                result.lines.append(_line(item))
-                keep(item)
+    for item in adapter.read(source):
+        if isinstance(item, Refused):
+            result.refused.append(item)
+            continue
+        number += 1
+        place = f"{item.table} row {number}"
+        if item.table not in adapter.tables:
+            result.refused.append(Refused(adapter.codes[0], place, "a table the adapter does not name"))
+        elif (item.table, repr(item.key)) in seen:
+            result.refused.append(Refused(adapter.codes[0], place, "a second record with this key"))
+        else:
+            seen.add((item.table, repr(item.key)))
+            result.lines.append(_line(item))
+            keep(item)
     return result
