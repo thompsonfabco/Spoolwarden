@@ -253,3 +253,42 @@ def test_f3_a_heartbeat_refused_when_the_pc_is_unpaired_before_the_write(sync_pc
     with pytest.raises(builds.NotPaired):
         builds.record_heartbeat(SYNC_PC, "studio_running", None, "Bambu Studio")
     assert store_tx.document_row("pc_heartbeat") is None
+
+
+# ---- F5: digest schedules, one user's row at a time
+
+NOW = 1_800_000_000.0  # a fixed wall clock for the digest cases
+
+
+def saved_elsewhere(who: str, cadence: str):
+    """Another Hub process saves `who`'s schedule (it shares no process lock with this one)."""
+    import hashlib
+    from spoolwarden import alert_delivery, workshop_digest
+
+    def save():
+        spec = {"cadence": cadence, "quiet": alert_delivery.schedule({}), "since": NOW}
+        with moved_store.write() as tx:
+            workshop_digest._SCHEDULES.put(tx, workshop_digest._row(hashlib.sha256(who.encode()).hexdigest(), spec))
+    return save
+
+
+def test_f5_a_save_keeps_the_other_users_save_made_meanwhile(moved_pg, monkeypatch):
+    from spoolwarden import workshop_digest
+    at_next_write(monkeypatch, saved_elsewhere("bob", "weekly"))
+    workshop_digest.settings("ann", {"cadence": "daily"}, now=NOW)
+    assert workshop_digest.settings("ann")["cadence"] == "daily"
+    assert workshop_digest.settings("bob")["cadence"] == "weekly"
+    workshop_digest.settings("ann", {"cadence": "off"}, now=NOW)
+    assert workshop_digest.settings("ann") == {"cadence": "off"}
+    assert workshop_digest.settings("bob")["cadence"] == "weekly"
+
+
+def test_f5_the_timer_keeps_a_save_made_meanwhile(moved_pg, monkeypatch):
+    from spoolwarden import workshop_digest
+    workshop_digest.settings("ann", {"cadence": "daily"}, now=NOW)
+    workshop_digest.settings("bob", {"cadence": "daily"}, now=NOW)
+    at_next_write(monkeypatch, saved_elsewhere("bob", "weekly"))
+    workshop_digest.tick(now=NOW + 3 * 86400)
+    ann, bob = workshop_digest.settings("ann"), workshop_digest.settings("bob")
+    assert ann["cadence"] == "daily" and ann["start"] < ann["period"]
+    assert bob["cadence"] == "weekly"
