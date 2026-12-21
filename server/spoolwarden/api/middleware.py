@@ -1253,8 +1253,8 @@ async def _check_device_scope(request: Request, device: str, scope: str, path: s
         from ..enterprise.store.errors import StoreUnavailable
         try:    # the setting is in the database in ENTERPRISE_PG (moved_store.Unreachable is a StoreUnavailable)
             allowed = await run_in_threadpool(_web_printer_changes_ok, device)
-        except StoreUnavailable:
-            return _db_unavailable_response()
+        except StoreUnavailable as exc:
+            return _store_error_response(exc)
         if not allowed:
             return _err(403, "public_printer_changes_off", PUBLIC_PRINTER_CHANGES_OFF)
     if scope != "web" and (path.startswith(WEB_ONLY_PREFIX) or path in _WEB_ONLY_PATH_SET):
