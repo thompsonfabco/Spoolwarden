@@ -54,7 +54,7 @@ from .types import (
 
 _LOCK = threading.Lock()
 _STORES: dict[ProcessName, Store] = {}
-_VALID_PROCESSES: tuple[ProcessName, ...] = ("service", "web", "helper", "owner", "backup")
+_VALID_PROCESSES: tuple[ProcessName, ...] = ("service", "web", "helper", "owner", "backup", "inventory")
 
 
 def get(process: ProcessName = "service") -> Store:

@@ -20,7 +20,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from .. import config, datastore_mode, demo
+from .. import config, datastore_mode, demo, moved_store
 from . import ams, layout, loading, mapping, status
 
 SETTLE = 3.0            # seconds a new load must hold before the session asks about it
