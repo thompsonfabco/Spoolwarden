@@ -329,7 +329,7 @@ def test_a_single_unreadable_row_can_be_subscribed_again(moved_pg):
     assert list(_hub().subs()) == [sub("a")["endpoint"]]
 
 
-def test_subscribing_with_the_same_keys_moves_a_phone_to_the_new_person(signed_in):
+def test_subscribing_with_the_same_keys_moves_a_phone_to_the_new_person(signed_in, pg_cluster, pg_db):
     c, a = signed_in, sub("a")
     assert _as(c, "add", "tok-ann", subscription=a).status_code == 200
     assert _as(c, "preferences", "tok-ann", subscription=a, updates={"schedule": {}}).status_code == 200
@@ -340,6 +340,8 @@ def test_subscribing_with_the_same_keys_moves_a_phone_to_the_new_person(signed_i
     assert len(rows) == push.MAX_SUBS and rows[0]["owner_user_id"] == "u-bob" and not rows[0]["delivery"]
     assert list(_as(c, "subs", "tok-bob").json()["subs"]) == [a["endpoint"]]
     assert a["endpoint"] not in _as(c, "subs", "tok-ann").json()["subs"]
-    with moved_store.read() as tx:    # one event for the move, none for the other changes
-        tx.cur.execute("SELECT count(*) FROM audit.event WHERE kind = 'settings.changed'")
-        assert tx.cur.fetchone()[0] == 1
+    import psycopg
+
+    # one event for the move, none for the other changes; the service role may not read the events
+    with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres")) as connection:
+        assert connection.execute("SELECT count(*) FROM audit.event WHERE kind = 'settings.changed'").fetchone()[0] == 1
