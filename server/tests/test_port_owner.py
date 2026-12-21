@@ -565,6 +565,13 @@ def test_a_port_in_a_set_element_with_extras_or_before_an_address_is_seen(listin
     assert takeover._redirects_port(listing) is True
 
 
+@pytest.mark.parametrize("comment", ['"dnat for the web shop"', '"redirect \\"old\\""', "tproxy"],
+                         ids=["quoted", "with-quotes", "bare"])
+def test_a_comment_that_names_an_action_does_not_hide_the_port(comment):
+    listing = f"-A PREROUTING -p tcp -m comment --comment {comment} -m tcp --dport {takeover.PORT} -j DNAT --to-destination 192.0.2.9"
+    assert takeover._redirects_port(listing) is True
+
+
 def test_the_nat_rules_of_the_computer_are_read_with_every_tool_there_is(monkeypatch):
     ran = []        # the commands asked
 

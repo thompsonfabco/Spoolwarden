@@ -225,6 +225,9 @@ def _holds(spec: str) -> bool:
 _JOINED = r"(?:\s+\.\s+\w+(?:\s+\w+){0,2})*"  # nft: what a concatenation joins after `dport` (`. ip daddr`)
 
 
+_COMMENT = re.compile(r'(?<![\w.-])(?:--comment\s+(?:"(?:[^"\\\n]|\\.)*"|\S+)|comment\s+"(?:[^"\\\n]|\\.)*")')
+
+
 def _matches_port(head: str) -> bool:
     """Whether the matching part of a rule (all before its action) names PORT as the destination port. The action's own
     address and port are not part of it."""
@@ -261,7 +264,7 @@ def _redirects_port(listing: str) -> bool:
     itself, through a chain it jumps to, or through a named or written set, map or verdict map of ports. Not seen: a rule
     with no destination-port match, a port matched another way (an ipset, raw payload bytes, `>` or `<`, a service name),
     and whatever these listings do not hold (another table kind such as mangle, tc or IPVS, another device)."""
-    listing = listing.lower()
+    listing = _COMMENT.sub("", listing.lower())      # a rule's own words must not be read as its action or port
     named = {name: " ".join(elements.split()) for name, elements in
              re.findall(r"\b(?:set|map)\s+([\w.-]+)\s*\{[^{}]*?elements\s*=\s*\{([^{}]*)\}", listing)}
     redirect = r"(?<![\w.-])(?:dnat|redirect|tproxy)(?![\w.-])"
