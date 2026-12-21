@@ -205,6 +205,12 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
     live = live or core.Source.installed()
     with dm.transition_lock() as lock:
         run = _unfinished_run()
+        if activate is not None and _cutover(probe) == dm.DB_ROW:     # activated: only the record is left to write
+            from . import activation
+
+            with _connections() as (owner, _helper):
+                activation.publish(owner, run)
+            return conversion_import.Imported()
         state = dm.read_mode()
         if state.mode == run.earlier:
             raise freezer.FreezeRefused("restored", "the installation has run again since the conversion stopped: "
