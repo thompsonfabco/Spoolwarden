@@ -6,6 +6,7 @@ finished by the same station sending the same save, or by the Hub's keeper from 
 use `save_replay`."""
 from __future__ import annotations
 
+import datetime
 import logging
 import threading
 
@@ -46,23 +47,24 @@ def save(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: str, s
         mutations._check_parents(items)     # before _LOCK: it may wait on the build's live.lock
     result, made = AddResult(), []
     try:
-        with _SETTLE, event_sink.held(), _LOCK:
-            intent = _find(sm, scope, save_id)
-            if intent is None:
-                intent = _make(sm, items, rules, result, scope=scope, save_id=save_id, uid=uid,
-                               keep_sealed=keep_sealed, digest=digest, tag_check=tag_check)
-                made = result.added
-            elif intent["request_digest"] != digest:
-                raise save_replay.SaveConflict()
-            _finish(sm, intent, scope, save_id, result)
+        with _SETTLE:
+            with event_sink.held(), _LOCK:
+                intent = _find(sm, scope, save_id)
+                if intent is None:
+                    intent = _make(sm, items, rules, result, scope=scope, save_id=save_id, uid=uid,
+                                   keep_sealed=keep_sealed, digest=digest, tag_check=tag_check)
+                    made = result.added
+                elif intent["request_digest"] != digest:
+                    raise save_replay.SaveConflict()
+                state = _finish(sm, intent, scope, save_id, result)
+            if state is not None:           # outside _LOCK: history and events are written here
+                _settle(sm, intent, scope, save_id, state, result, history, items[0])
     except BaseException:
         save_replay.look_again()            # an intent may be left: the keeper finishes it
         raise
     finally:
         if made:                            # after _LOCK is released
             _record_lines(made)
-    if made:
-        result.history_id = intake_history.record_save(result.saved, **history)
     return result
 
 
@@ -98,10 +100,16 @@ def recover(sm) -> bool:
 
 def _take_up(sm, scope: str, save_id: str) -> None:
     """Finish one intent, unless a request settled it meanwhile."""
-    with _SETTLE, event_sink.held(), _LOCK:
-        intent = _find(sm, scope, save_id)
-        if intent is not None and intent["link_state"] == "pending":
-            _finish(sm, intent, scope, save_id, AddResult())
+    result = AddResult()
+    with _SETTLE:
+        with event_sink.held(), _LOCK:
+            intent = _find(sm, scope, save_id)
+            if intent is None or intent["link_state"] != "pending":
+                return
+            state = _finish(sm, intent, scope, save_id, result)
+        # what the row does not keep (the label read and its weight) is left out of this history
+        history = {"source": "station", "device": "intake station", "tag": intent["pending_uid"]}
+        _settle(sm, intent, scope, save_id, state, result, history, None)
 
 
 class _Once:
@@ -141,16 +149,14 @@ def _make(sm, items, rules, result, *, scope, save_id, uid, keep_sealed, digest,
             raise save_replay.SaveUnknown([], 1) from e
         raise save_replay.SaveUnavailable(reason=save_replay._reason(e)) from e
     spool = once.spool
-    if not spool.get("replayed"):
-        added = mutations._read_back(sm, spool["id"])
-        event_sink.emit_spool("spool.added", added, spool["id"], after_location=spool.get("location"),
-                              after_grams=spool.get("remaining_weight"))
     return {"spool_id": spool["id"], "spool_registered": str(spool["registered"]), "pending_uid": uid,
-            "keep_sealed": keep_sealed, "link_state": "pending", "request_digest": digest}
+            "keep_sealed": keep_sealed, "link_state": "pending", "request_digest": digest,
+            "fresh": not spool.get("replayed")}     # made by this call: nothing was reported for it before
 
 
-def _finish(sm, intent: dict, scope: str, save_id: str, result: AddResult) -> None:
-    """Link the tag of a pending intent, never by force, and settle it; answer the recorded spool."""
+def _finish(sm, intent: dict, scope: str, save_id: str, result: AddResult) -> str | None:
+    """Link the tag of a pending intent, never by force; answer the recorded spool. What to settle the intent as, or None
+    when it is settled already."""
     sid, uid = intent["spool_id"], intent["pending_uid"]
     try:
         spool = inventory_provider(sm).get_spool(sid)
@@ -162,11 +168,11 @@ def _finish(sm, intent: dict, scope: str, save_id: str, result: AddResult) -> No
         _lost(sm, intent, scope, save_id)
     result.spool_ids = [sid]
     if intent["link_state"] == "linked":
-        return
+        return None
     if intent["link_state"] == "conflict":
         from ..station.page import say
         result.tag_refused = say("save_tag_not_linked", id=sid)
-        return
+        return None
     state = "linked"
     try:
         if tags.stored(spool) != uid:       # else the link arrived and only the settling is left
@@ -185,8 +191,44 @@ def _finish(sm, intent: dict, scope: str, save_id: str, result: AddResult) -> No
         state, result.tag_refused = "conflict", str(e)
     if demo.is_on():                    # the demo answers instead of the inventory: nothing is settled
         raise save_replay.SavePending([sid], 1)
-    _end(sm, scope, save_id, sid, state)
     result.lines.append(f"linked tag {uid} to spool {sid}" if state == "linked" else f"tag not linked: {result.tag_refused}")
+    return state
+
+
+def _settle(sm, intent: dict, scope: str, save_id: str, state: str, result: AddResult, history: dict,
+            item: dict | None) -> None:
+    """Write the history and `spool.added` of this save, once per save key, then settle its intent. What cannot be
+    written now leaves the intent pending: the keeper comes back to it. `item`: the values as added, or None to take them
+    from the spool."""
+    sid, key = intent["spool_id"], records.key_of(scope, save_id)
+    try:
+        spool = inventory_provider(sm).get_spool(sid)
+        at = datetime.datetime.fromisoformat(intent["spool_registered"])
+        saved = [{"values": item or _values(spool), "spool_ids": [sid],
+                  "filament_id": (spool.get("filament") or {}).get("id")}]
+        result.history_id = intake_history.record_save(saved, save_key=key, at=at.astimezone().isoformat(timespec="seconds"),
+                                                       **history)
+        subject, data = event_sink.spool_event("spool.added", spool, sid, after_location=spool.get("location"),
+                                               after_grams=spool.get("remaining_weight"), save=key)
+        since = (at - save_replay.EARLIER).astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        told = event_sink.emit_once("spool.added", subject, data, field="save", since_at=since,
+                                    first=intent.get("fresh", False))
+    except Exception as e:  # noqa: BLE001 - the spool is there; what follows it is tried again
+        log.warning("the history or activity of spool %s cannot be written now: %s", sid, e)
+        told = False
+    if not told:
+        result.finishing = True
+        save_replay.look_again()
+        return
+    _end(sm, scope, save_id, sid, state)
+
+
+def _values(spool: dict) -> dict:
+    """The item fields of a history record, as the spool has them."""
+    f = spool.get("filament") or {}
+    return {"vendor": (f.get("vendor") or {}).get("name"), "name": f.get("name"), "material": f.get("material"),
+            "color_hex": f.get("color_hex"), "net": f.get("weight"), "tare": f.get("spool_weight"),
+            "density": f.get("density")}
 
 
 def _end(sm, scope: str, save_id: str, sid: int, state: str) -> None:

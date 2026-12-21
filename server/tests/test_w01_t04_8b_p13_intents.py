@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from spoolwarden import tags
+from spoolwarden import event_sink, intake_history, tags
 from spoolwarden.inventory import mutations, save_intent, save_records, save_replay
 from test_w01_t03_4 import pg  # noqa: F401  (fixture)
-from test_w01_t04_8b_3 import SAVE_ID, UID, _lose, _save, client  # noqa: F401  (fixture)
+from test_w01_t04_8b_3 import ITEM, SAVE_ID, UID, _lose, _save, client  # noqa: F401  (fixture)
 
 
 def _state(client) -> str:
@@ -64,3 +64,44 @@ def test_a_lost_save_frees_its_tag(client, monkeypatch):
 def test_the_keeper_keeps_trying_while_the_inventory_does_not_answer(client):
     _lose(client, "before", "GET", "spool/intent?pending")
     assert save_replay.recover(client) is True
+
+
+def _recorders(monkeypatch) -> tuple[list, list]:
+    """What the history and the activity are asked to write."""
+    histories, events = [], []
+    monkeypatch.setattr(intake_history, "record_save", lambda saved, **kw: histories.append((saved, kw)))
+    monkeypatch.setattr(event_sink, "emit_once", lambda kind, subject, data, **kw: events.append((kind, data)) or True)
+    return histories, events
+
+
+@pytest.mark.parametrize("lost", [("before", "PATCH", "spool/"), ("after", "POST", "spool/save")])
+def test_an_interrupted_save_keeps_its_history_and_event(client, monkeypatch, lost):
+    histories, events = _recorders(monkeypatch)
+    _lose(client, *lost)
+    with pytest.raises(save_replay.SavePending):
+        _save(client)
+    assert not histories and not events
+    done, again = _save(client), _save(client)
+    assert done.spool_ids == again.spool_ids
+    key = save_records.key_of("station:one", SAVE_ID)
+    assert [(saved[0]["spool_ids"], kw["save_key"], kw["weight"]) for saved, kw in histories] == [(done.spool_ids, key, 900)]
+    assert [(kind, data["save"]) for kind, data in events] == [("spool.added", key)]
+
+
+def test_the_keeper_writes_history_and_event_from_the_spool(client, monkeypatch):
+    histories, events = _recorders(monkeypatch)
+    _lose(client, "before", "PATCH", "spool/")
+    with pytest.raises(save_replay.SavePending):
+        _save(client)
+    assert save_replay.recover(client) is False and save_replay.recover(client) is False
+    assert len(histories) == 1 and len(events) == 1
+    assert histories[0][0][0]["values"]["name"] == ITEM["name"] and histories[0][1]["tag"] == UID
+
+
+def test_an_unwritten_history_leaves_the_intent_for_the_keeper(client, monkeypatch):
+    def full(saved, **kw):
+        raise OSError("disk full")
+    monkeypatch.setattr(intake_history, "record_save", full)
+    assert _save(client).finishing and _state(client) == "pending"
+    _recorders(monkeypatch)
+    assert save_replay.recover(client) is False and _state(client) == "linked"
