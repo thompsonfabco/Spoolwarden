@@ -277,6 +277,12 @@ def _refused(exc) -> bool:
     return datastore_mode.refusal_from(exc) is None and getattr(exc, "status", None) in (400, 409, 422)
 
 
+def _refused_before(exc) -> bool:
+    """The request kept for this job was refused at an earlier send, which counted it."""
+    body = getattr(exc, "body", None)
+    return isinstance(body, dict) and body.get("code") == "kept_refused"
+
+
 def _recorded_already(exc) -> bool:
     """The ledger has this job's row already, under another key (409 `usage_recorded`) or done long ago (410)."""
     body = getattr(exc, "body", None)
@@ -405,7 +411,8 @@ def catch_up(pid: str, client) -> bool:
             if _recorded_already(exc):
                 continue
             if _refused(exc):
-                _count(pid, "refused")
+                if not _refused_before(exc):    # one refused before was counted then (its end or an earlier catch-up)
+                    _count(pid, "refused")
                 log.warning("klipper usage %s: catch-up: job %s refused (%s); counted in Checks", pid, jid, exc)
                 continue
             log.warning("klipper usage %s: catch-up stopped at job %s (%s)", pid, jid, type(exc).__name__)

@@ -86,6 +86,21 @@ def withdraw_debit(printer: str, entry_id: str) -> bool:
     return outbox.withdraw(use_key(printer, entry_id))
 
 
+def debit_pending(printer: str, entry_id: str) -> bool:
+    """The row's kept debit is still to be sent to this inventory (by a send of its spool or the Hub's start)."""
+    from ..inventory import outbox
+
+    return outbox.is_pending(use_key(printer, entry_id), dataset_id=_dataset())
+
+
+def recorded_already(exc) -> bool:
+    """The answer says the ledger has this row already: under another key (409 `usage_recorded`), or the key was done
+    long ago (410)."""
+    body = getattr(exc, "body", None)
+    return getattr(exc, "status", None) == 410 or (
+        getattr(exc, "status", None) == 409 and isinstance(body, dict) and body.get("code") == "usage_recorded")
+
+
 def record(printer: str, entry: dict, *, state: str = "noted", source_kind: str = BAMBU, spent=False) -> dict:
     """A row that takes nothing off (a Klipper job, a print with nothing to deduct, grams the owner says are off, or a
     refused debit); `spent`: its `use:` key holds a debit already. The row as the service keeps it."""
@@ -99,7 +114,7 @@ def record_kept_first(printer: str, entry: dict, *, source_kind: str = MOONRAKER
     catch-up has less to go on than the job's end had) would differ from it and be refused as another request."""
     from ..inventory import outbox
 
-    answer = outbox.resend_kept(use_key(printer, entry["id"]))
+    answer = outbox.resend_kept(use_key(printer, entry["id"]), dataset_id=_dataset())
     return answer if answer is not None else record(printer, entry, source_kind=source_kind)
 
 
