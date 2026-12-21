@@ -1,0 +1,59 @@
+"""T08-2: a loaded database is swapped in only when it is what the manifest says, and starts no sends."""
+from __future__ import annotations
+
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+import pytest
+
+from spoolwarden.enterprise.store.restore import journal as restore_journal
+from spoolwarden.enterprise.store.restore import target as restore_target
+
+MIGRATIONS = ((1, "first", "ab"),)    # the made-up applied list
+
+
+class Database:
+    """Two tables' counts behind the two calls `prove` makes of the connection."""
+
+    def __init__(self, counts):
+        self.counts = counts            # "schema.table" -> rows
+        self.asked = ""                 # the table of the last count
+
+    def transaction(self):
+        return nullcontext()
+
+    def cursor(self):
+        return nullcontext(self)
+
+    def execute(self, statement, params=None):
+        self.asked = statement.split("FROM ")[1].replace('"', "")
+
+    def fetchone(self):
+        return (self.counts[self.asked],)
+
+
+@pytest.fixture(autouse=True)
+def reads(monkeypatch):
+    monkeypatch.setattr(restore_target, "_query_dump_origin", lambda cur: (MIGRATIONS, "spool", ""))
+    monkeypatch.setattr(restore_target, "table_digest", lambda cur, schema, table: f"d-{schema}.{table}")
+
+
+def _manifest(**over):
+    values = {"row_counts": {"ops.a": 2, "ops.b": 0}, "table_digests": {"ops.a": "d-ops.a", "ops.b": "d-ops.b"},
+              "migrations": MIGRATIONS}
+    return SimpleNamespace(**{**values, **over})
+
+
+def test_a_database_that_matches_is_accepted():
+    restore_target.prove(Database({"ops.a": 2, "ops.b": 0}), _manifest())
+
+
+@pytest.mark.parametrize("counts,over,code", [
+    ({"ops.a": 1, "ops.b": 0}, {}, "contents"),
+    ({"ops.a": 2, "ops.b": 0}, {"table_digests": {"ops.a": "other", "ops.b": "d-ops.b"}}, "contents"),
+    ({"ops.a": 2, "ops.b": 0}, {"migrations": ()}, "migrations"),
+    ({"ops.a": 2, "ops.b": 0}, {"table_digests": {}}, "manifest")])
+def test_a_difference_is_refused(counts, over, code):
+    with pytest.raises(restore_journal.Refused) as refused:
+        restore_target.prove(Database(counts), _manifest(**over))
+    assert refused.value.code == code
