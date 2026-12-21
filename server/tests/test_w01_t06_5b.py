@@ -70,7 +70,7 @@ def _misreading(adapter: core.Adapter) -> core.Adapter:
 
 def _imported(connection, source, adapters) -> None:
     ci.open_run(connection, RUN, "cut-5b", adapters)
-    ci.import_all(connection, None, RUN, source, adapters)
+    ci.import_all(connection, connection, RUN, source, adapters)    # secrets need the second connection
 
 
 def test_a_misreading_adapter_passes_the_validation_and_the_look_catches_it(connection, source, tmp_path):
