@@ -346,6 +346,7 @@ test_w01_t06_6.py
 test_w01_t06_7.py
 test_w01_t07_1.py
 test_w01_t07_2.py
+test_w01_t07_8.py
 test_w01_work_order_audit.py
 test_w4l_srv_a_x0009_egress_lock.py
 test_w4l_srv_a_x0009_policy_version.py

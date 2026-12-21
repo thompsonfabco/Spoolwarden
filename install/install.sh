@@ -1056,6 +1056,8 @@ if terminal[0] == "restore":
     # An upstream updater may independently still hold the original lock.
     os.close(fd)
     require(not aliases())
+    # T07-8 / T08 5.2: the restored backup decides the database; its `modules apply` never activates a fresh one.
+    os.environ["SPOOLWARDEN_NO_FRESH_ACTIVATION"] = "1"
     password = ["--password-file", terminal[2]] if len(terminal) == 3 else []
     argv = [cli, "restore", "--yes", *password, terminal[1]]
 else:
