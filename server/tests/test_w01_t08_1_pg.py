@@ -70,7 +70,7 @@ def test_the_manifest_counts_are_the_superusers_counts_of_the_same_snapshot(epg,
         snapshot = cur.fetchone()[0]
         with epg.connect() as late:      # committed after the snapshot: in neither count
             late.execute(sql.SQL("INSERT INTO {} (payload) VALUES ('{{}}')").format(sql.Identifier(*TABLE.split("."))))
-        with epg.connect() as su:
+        with epg.connect() as su, su.transaction():      # autocommit: one block keeps the isolation level and snapshot
             su.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             su.execute(sql.SQL("SET TRANSACTION SNAPSHOT {}").format(sql.Literal(snapshot)))
             tables = su.execute(
@@ -121,7 +121,7 @@ def places(members: dict[str, bytes], value: str | bytes) -> set[str]:
 @pytest.mark.skipif(dm.windows(), reason="a converted Hub's narrowed backup is made on Linux")
 def test_a_planted_secret_is_only_where_its_own_file_is(epg, tmp_path, monkeypatch):
     dumper = restore.pg_dump_restore
-    monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
+    monkeypatch.setenv("SPOOLWARDEN_BACKUPS", str(tmp_path / "backups"))
     load = config.load
     monkeypatch.setattr(config, "load", lambda *a, **k: {**load(*a, **k), "inventory_backend": "none"})
     monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", SEALING_KEY)
