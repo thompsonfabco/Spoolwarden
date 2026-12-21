@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from . import forms
+from .intake_state_b import clean
 
 _ORDERS = forms.Records("intake.order_line", ("id",))  # S12
 _FAILED = forms.Records("intake.failed_read", ("read_id",))  # S13
@@ -54,7 +55,7 @@ def order_rows(tx: Any) -> list[dict]:
 
 
 def add_order(tx: Any, row: dict) -> None:
-    _ORDERS.add(tx, row)
+    _ORDERS.add(tx, clean(row))
 
 
 def clear_orders(tx: Any) -> None:
@@ -65,7 +66,7 @@ def clear_orders(tx: Any) -> None:
 
 def keep_failed(tx: Any, holder: str, read_id: str, images: list[bytes], hint: str, tag_uid: str | None) -> None:
     """Keep a failed read and its photos (numbered from 0). Kept again, it keeps its first time."""
-    _FAILED.put(tx, {"read_id": read_id, "holder": holder, "hint": hint, "tag_uid": tag_uid})
+    _FAILED.put(tx, clean({"read_id": read_id, "holder": holder, "hint": hint, "tag_uid": tag_uid}))
     _FAILED_PHOTOS.delete(tx, {"read_id": read_id})
     for n, data in enumerate(images):
         _FAILED_PHOTOS.add(tx, {"read_id": read_id, "holder": holder, "n": n, "jpeg": data})
@@ -92,7 +93,7 @@ def sweep_failed(tx: Any, holder: str, cutoff: float) -> None:
 # ---------------------------------------------------------------- S14 reads not saved yet (photos numbered from 1)
 
 def stash(tx: Any, read_id: str, body: dict, images: list[bytes], now: float) -> None:
-    _PENDING.put(tx, {"read_id": read_id, "body": body, "created_at": _time(tx, now)})
+    _PENDING.put(tx, {"read_id": read_id, "body": clean(body), "created_at": _time(tx, now)})
     _PENDING_PHOTOS.delete(tx, {"read_id": read_id})
     for n, data in enumerate(images, 1):
         _PENDING_PHOTOS.add(tx, {"read_id": read_id, "n": n, "jpeg": data})
@@ -125,14 +126,14 @@ def record(tx: Any, record_id: str) -> dict | None:
 def publish(tx: Any, rec: dict, images: list[bytes], now: float) -> None:
     """A new record and its photos, listed from `now`. A record with its id already there is a ConstraintViolation."""
     _HISTORY.add(tx, {"record_id": rec["id"], "published_at": _time(tx, now), "save_key": rec.get("save"),
-                      "version": rec.get("version", 0), "body": rec})
+                      "version": rec.get("version", 0), "body": clean(rec)})
     for n, data in enumerate(images, 1):
         _HISTORY_PHOTOS.add(tx, {"record_id": rec["id"], "n": n, "jpeg": data})
 
 
 def save_record(tx: Any, rec: dict, now: float) -> None:
     """Store a changed record; one pruned meanwhile is made again, without photos."""
-    if not _HISTORY.change(tx, {"record_id": rec["id"]}, {"body": rec, "version": rec["version"]}):
+    if not _HISTORY.change(tx, {"record_id": rec["id"]}, {"body": clean(rec), "version": rec["version"]}):
         publish(tx, rec, [], now)
 
 
