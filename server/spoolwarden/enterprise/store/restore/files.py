@@ -529,6 +529,7 @@ def _forward_new(connect: bound_run.Connect, admin, journal: Journal) -> list[st
             journal = swap.swap(admin, journal)
         if journal.phase == "swapped" and not journal.done:    # stopped between its two journal writes
             journal = restore_journal.completed(journal)
+        swap.open_database(admin, journal.live_db)      # a stop may have left it closed, whatever the phase says
         apply(journal)
         journal = restore_journal.intend(journal, "rebound")
         _bind_new(connect, journal)

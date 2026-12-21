@@ -248,3 +248,13 @@ def test_the_run_places_the_files_on_its_way_from_the_swap_to_the_re_bind(host, 
     monkeypatch.setattr(bound_run.swap, "open_database", lambda *a: None)
     bound_run._forward(None, swapped)
     assert (host.roots[ETC] / "config.xml").read_bytes() == b"new" and not host.own.exists()
+
+
+def test_a_new_machine_database_left_closed_by_a_stop_is_opened_before_the_bind(host, monkeypatch):
+    done = []
+    monkeypatch.setattr(restore_files.swap, "open_database", lambda admin, name: done.append(name))
+    monkeypatch.setattr(restore_files, "apply", lambda journal: None)
+    monkeypatch.setattr(restore_files, "finish", lambda journal: None)
+    monkeypatch.setattr(restore_files, "_bind_new", lambda connect, journal: done.append("bind " + journal.live_db))
+    restore_files._forward_new(None, None, restore_journal.completed(_journal(start="")))
+    assert done == ["spool", "bind spool"]
