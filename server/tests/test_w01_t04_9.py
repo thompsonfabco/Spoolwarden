@@ -45,9 +45,9 @@ class Target:
         return (self.system,) if "pg_control_system" in self.asked else (self.held,)
 
 
-def _serve(monkeypatch, target: Target) -> None:
-    """The live record names LIVE; every connection reaches `target`."""
-    state = SimpleNamespace(mode=dm.ENTERPRISE_PG, record=SimpleNamespace(system_identifier=LIVE))
+def _serve(monkeypatch, target: Target, hub: str = dm.ENTERPRISE_PG) -> None:
+    """A Hub in mode `hub` whose live record names LIVE; every connection reaches `target`."""
+    state = SimpleNamespace(mode=hub, record=SimpleNamespace(system_identifier=LIVE))
     monkeypatch.setattr(dm, "read_mode", lambda: state)
     monkeypatch.setattr(verifier, "_connect", lambda conninfo, autocommit: target)
 
@@ -116,11 +116,14 @@ def test_the_server_log_is_made_for_postgres_before_the_start(tmp_path, monkeypa
     assert at_start == [(True, (123, 456), 0o711)]
 
 
-@pytest.mark.parametrize("mode", [dm.ENTERPRISE_PG, ""])  # a converted Hub's archive, and an older one
+@pytest.mark.parametrize("mode,hub", [
+    (dm.ENTERPRISE_PG, dm.ENTERPRISE_PG),  # a converted Hub's archive: the load
+    ("", dm.LEGACY_SPLIT),                 # an older archive on a Hub not converted: restore.run
+])
 @pytest.mark.parametrize("system", [LIVE, SCRATCH])       # the live database, and a foreign server
-def test_a_drill_pointed_elsewhere_neither_loads_restores_nor_raises(monkeypatch, tmp_path, mode, system):
+def test_a_drill_pointed_elsewhere_neither_loads_restores_nor_raises(monkeypatch, tmp_path, mode, hub, system):
     calls: list[str] = []
-    _serve(monkeypatch, Target(None, system))
+    _serve(monkeypatch, Target(None, system), hub)
     monkeypatch.setenv("SPOOLWARDEN_DRILL_TMP", str(tmp_path / "base"))
     dump = tmp_path / "d.dump"
     dump.write_bytes(b"x")
