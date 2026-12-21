@@ -626,9 +626,21 @@ def _pending_slot_rename():
         raise RenameBlocked("The unfinished printer rename could not be read.") from e
 
 
+def _sound_plan(plan: object) -> bool:
+    """Whether a recorded printer rename has what finishing or discarding it reads."""
+    return (isinstance(plan, dict) and all(isinstance(plan.get(k), str) for k in ("serial", "old", "new"))
+            and isinstance(plan.get("moves"), list)
+            and all(isinstance(m, list) and len(m) == 3 for m in plan["moves"]))
+
+
 def slot_rename_plan() -> dict | None:
-    """The recorded plan of an unfinished printer rename; RenameBlocked when it cannot be read."""
-    return _pending_slot_rename()
+    """The recorded plan of an unfinished printer rename, None without one; RenameBlocked when it cannot be read."""
+    path = _guard_rename()
+    plan = _pending_slot_rename()
+    recorded = plan is not None or (path is not None and os.path.lexists(path))
+    if recorded and not _sound_plan(plan):
+        raise RenameBlocked("The unfinished printer rename could not be read.")
+    return plan
 
 
 def discard_slot_rename() -> str | None:
@@ -637,16 +649,21 @@ def discard_slot_rename() -> str | None:
     with _locked():
         path = _guard_rename()
         try:
-            _pending_slot_rename()
+            slot_rename_plan()
             unreadable = False
         except RenameBlocked:
             unreadable = True
         copy = None
+        if unreadable:
+            copy = (path or _rename_path()).with_name(f"{_RENAME_FILE}.discarded-{time.time_ns()}")
         if path is None:
             with moved_store.write() as tx:
+                if copy is not None:
+                    row = _rename_tables().RENAME_INTENT.get(tx, True)
+                    _write_atomic(copy, json.dumps(row and row["doc"], default=str).encode("utf-8"), 0o600,
+                                  state_owned=True)
                 _rename_tables().RENAME_INTENT.delete(tx, {"singleton": True})
-        elif unreadable:
-            copy = path.with_name(f"{path.name}.discarded-{int(time.time())}")
+        elif copy is not None:
             path.replace(copy)
         else:
             safe_fs.unlink(path, missing_ok=True)
