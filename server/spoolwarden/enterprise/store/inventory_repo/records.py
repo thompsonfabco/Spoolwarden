@@ -6,7 +6,7 @@ import json
 
 from spoolwarden.inventory.repository import SAVE_MARK, Selection
 
-from . import match
+from . import match, receipts
 from .gate import write_transaction
 
 _PARENT = {"spool": "filament", "filament": "vendor", "vendor": None}    # the parent kind of each kind
@@ -78,12 +78,21 @@ class PostgresRepository:
 
     @contextmanager
     def write(self):
+        if self._writing:       # part of a keyed request's transaction
+            yield
+            return
         with write_transaction(self.connection):
             self._writing = True
             try:
                 yield
             finally:
                 self._writing = False
+
+    def receipted(self, claim: receipts.Claim, apply):
+        """`apply()` once for the claim's key (`receipts.once`), in one write transaction with its receipt."""
+        with self.write():
+            with self.connection.cursor() as cursor:
+                return receipts.once(cursor, claim, apply)
 
     @contextmanager
     def snapshot(self):

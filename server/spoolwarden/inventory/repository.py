@@ -141,7 +141,11 @@ class ObservationRepository(Protocol):
 
 
 class StoreProvider(Protocol):
-    """How the native inventory service reaches its store. The caller checks the database mode before each call."""
+    """How the native inventory service reaches its store. The caller checks the database mode before each call.
+
+    Optional, and only the PostgreSQL store has them: `open_observations()`, a context that gives an
+    `ObservationRepository` (without it the service has no observation route), and `receipted(claim, apply)` on the
+    repository `open` gives (without it an `Idempotency-Key` is ignored)."""
 
     unavailable: tuple[type[BaseException], ...]    # errors that mean the store cannot be used now (503)
     rejected: tuple[type[BaseException], ...]       # errors that mean the store refused the record (422)

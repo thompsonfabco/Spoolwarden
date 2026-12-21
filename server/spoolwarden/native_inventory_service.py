@@ -275,6 +275,25 @@ async def _publish_to(listeners, events, seconds):
         await asyncio.gather(*(one(kind, socket, message) for socket in list(listeners[kind])))
 
 
+def _claim(request, key: str, operation: list[str], body):
+    """The receipt claim of a request that carries an `Idempotency-Key`."""
+    from .enterprise.store.inventory_repo.receipts import Claim
+
+    method, reverses = request.method, request.query_params.get("reverses")
+    producer = request.headers.get("x-spoolwarden-producer", "hub")
+    if not (0 < len(key) <= 200 and 0 < len(producer) <= 100):
+        raise SpoolmanError("invalid idempotency key", 422)
+    if operation[2:] == ["use"]:
+        kind = "use" if reverses is None else "reversal"
+    elif reverses is None:
+        kind = ("create_" if method == "POST" else "update_") + operation[0]
+    else:
+        raise SpoolmanError("only a use can be given back", 422)
+    record = datastore_mode.read_mode().record
+    return Claim(getattr(record, "cutover_id", "") or "", "local:" + producer, key, kind, "/".join(operation), body,
+                 reverses)
+
+
 def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | None = None,
                nfc_read_only=False, writer_ca=None, meta: Path | None = None, printer_edits=False,
                api_clients=None, provider: StoreProvider | None = None):
@@ -496,72 +515,82 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 and not moonraker_only and hasattr(store, "open_observations")):
             return observation(operation[1], body)
         with store.open() as repo:
-            inventory = NativeInventory(repo)
-            if len(operation) == 2 and operation[0] == "export" and operation[1] in ("spools", "filaments"):
-                if method != "GET":
-                    raise SpoolmanError("unsupported inventory operation", 405)
-                if request.query_params.get("fmt", "csv") != "csv":
-                    raise SpoolmanError("unsupported inventory export format", 422)
-                return _export_csv(inventory, operation[1])
-            if operation == ["spool", "save"] and not legacy and not moonraker_only:    # the Hub's own saves (save_replay)
+            key = request.headers.get("idempotency-key")
+            # record writes only: fields and settings are written through their own connection, outside this transaction
+            if (key and method in ("POST", "PATCH", "PUT") and operation[0] in ("vendor", "filament", "spool")
+                    and not (legacy or moonraker_only) and hasattr(repo, "receipted")):
+                return repo.receipted(_claim(request, key, operation, body),
+                                      lambda: route(repo, request, body, operation, method))
+            return route(repo, request, body, operation, method)
+
+    def route(repo, request, body, operation, method):
+        """The routes on the records, for one request with its repository."""
+        inventory = NativeInventory(repo)
+        if len(operation) == 2 and operation[0] == "export" and operation[1] in ("spools", "filaments"):
+            if method != "GET":
+                raise SpoolmanError("unsupported inventory operation", 405)
+            if request.query_params.get("fmt", "csv") != "csv":
+                raise SpoolmanError("unsupported inventory export format", 422)
+            return _export_csv(inventory, operation[1])
+        if operation == ["spool", "save"] and not legacy and not moonraker_only:    # the Hub's own saves (save_replay)
+            if method == "GET":
+                return inventory.saved_spools(request.query_params.get("save"))
+            if method == "POST" and isinstance(body.get("spool"), dict):
+                clean_client_body("spool", body["spool"], creating=True)
+                return inventory.save_spool_once(body["spool"], save=body.get("save"), number=body.get("number"),
+                                                 digest=body.get("digest"))
+        if operation == ["health"] and method == "GET":
+            return {"status": "healthy"}
+        if operation[0] in ("field", "setting") and len(operation) > 1:
+            return meta_operation(operation, method, body)
+        if operation == ["info"] and method == "GET":
+            repo.check_readable()
+            if request.query_params.get("save_replay_v1") == "true" and not legacy and not moonraker_only:
+                return {"save_replay_v1": True}     # an older service ignores the question and sends its version
+            if request.query_params.get("writer_authority") == "true" and not legacy:
+                return _writer_proof(database)
+            return dict(COMPAT_INFO)
+        kind = operation[0]
+        if kind not in ("vendor", "filament", "spool"):
+            raise SpoolmanError("unknown inventory operation", 404)
+        if len(operation) == 1:
+            if method == "POST":
+                clean_client_body(kind, body, creating=True)        # a wrong kind or a missing key is refused (422), not stored
+                return getattr(inventory, "create_" + kind)(body)
+            if method == "GET":
+                try:
+                    found, total = inventory.page(kind, **list_query(request))
+                except ValueError as exc:
+                    raise SpoolmanError(str(exc), 422) from None
+                return JSONResponse(found, headers={"X-Total-Count": str(total)})
+        elif len(operation) in (2, 3) and _is_id(operation[1]):
+            key = int(operation[1])
+            if len(operation) == 2 and kind in ("filament", "spool"):
                 if method == "GET":
-                    return inventory.saved_spools(request.query_params.get("save"))
-                if method == "POST" and isinstance(body.get("spool"), dict):
-                    clean_client_body("spool", body["spool"], creating=True)
-                    return inventory.save_spool_once(body["spool"], save=body.get("save"), number=body.get("number"),
-                                                     digest=body.get("digest"))
-            if operation == ["health"] and method == "GET":
-                return {"status": "healthy"}
-            if operation[0] in ("field", "setting") and len(operation) > 1:
-                return meta_operation(operation, method, body)
-            if operation == ["info"] and method == "GET":
-                repo.check_readable()
-                if request.query_params.get("save_replay_v1") == "true" and not legacy and not moonraker_only:
-                    return {"save_replay_v1": True}     # an older service ignores the question and sends its version
-                if request.query_params.get("writer_authority") == "true" and not legacy:
-                    return _writer_proof(database)
-                return dict(COMPAT_INFO)
-            kind = operation[0]
-            if kind not in ("vendor", "filament", "spool"):
-                raise SpoolmanError("unknown inventory operation", 404)
-            if len(operation) == 1:
-                if method == "POST":
-                    clean_client_body(kind, body, creating=True)        # a wrong kind or a missing key is refused (422), not stored
-                    return getattr(inventory, "create_" + kind)(body)
-                if method == "GET":
-                    try:
-                        found, total = inventory.page(kind, **list_query(request))
-                    except ValueError as exc:
-                        raise SpoolmanError(str(exc), 422) from None
-                    return JSONResponse(found, headers={"X-Total-Count": str(total)})
-            elif len(operation) in (2, 3) and _is_id(operation[1]):
-                key = int(operation[1])
-                if len(operation) == 2 and kind in ("filament", "spool"):
-                    if method == "GET":
-                        return getattr(inventory, "get_" + kind)(key)
-                if len(operation) == 2 and method == "PATCH":
-                    if kind == "vendor":
-                        _check_vendor_name(body)
-                    return getattr(inventory, "update_" + kind)(key, body)
-                if len(operation) == 2 and method == "DELETE":
-                    if kind == "spool":
-                        return inventory.archive_spool(key)
-                    try:
-                        getattr(inventory, "delete_" + kind)(key)
-                    except InventoryInUse as exc:
-                        return JSONResponse({"message": str(exc), "used_by": exc.used_by}, status_code=409)
-                    return Response(status_code=204)
-                if kind == "spool" and operation[2:] == ["use"] and method == "PUT":
-                    if set(body) == {"use_length"}:
-                        length = body["use_length"]
-                        if legacy_policy is not None and (type(length) not in (int, float) or
-                                not math.isfinite(length) or not 0 < length <= 100_000):
-                            raise SpoolmanError("invalid or excessive extrusion length", 422)
-                        return inventory.record_usage(key, length_mm=length)
-                    if not moonraker_only and set(body) == {"use_weight"}:
-                        return inventory.record_usage(key, body["use_weight"])
-                    raise SpoolmanError("expected one usage measurement", 422)
-            raise SpoolmanError("unsupported inventory operation", 405)
+                    return getattr(inventory, "get_" + kind)(key)
+            if len(operation) == 2 and method == "PATCH":
+                if kind == "vendor":
+                    _check_vendor_name(body)
+                return getattr(inventory, "update_" + kind)(key, body)
+            if len(operation) == 2 and method == "DELETE":
+                if kind == "spool":
+                    return inventory.archive_spool(key)
+                try:
+                    getattr(inventory, "delete_" + kind)(key)
+                except InventoryInUse as exc:
+                    return JSONResponse({"message": str(exc), "used_by": exc.used_by}, status_code=409)
+                return Response(status_code=204)
+            if kind == "spool" and operation[2:] == ["use"] and method == "PUT":
+                if set(body) == {"use_length"}:
+                    length = body["use_length"]
+                    if legacy_policy is not None and (type(length) not in (int, float) or
+                            not math.isfinite(length) or not 0 < length <= 100_000):
+                        raise SpoolmanError("invalid or excessive extrusion length", 422)
+                    return inventory.record_usage(key, length_mm=length)
+                if not moonraker_only and set(body) == {"use_weight"}:
+                    return inventory.record_usage(key, body["use_weight"])
+                raise SpoolmanError("expected one usage measurement", 422)
+        raise SpoolmanError("unsupported inventory operation", 405)
 
     def dispatch_admitted(request, body):
         if request.method in ("GET", "HEAD"):
