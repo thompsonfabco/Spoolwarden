@@ -6,7 +6,6 @@ before a side effect; interrupted claims are never retried automatically.
 """
 from __future__ import annotations
 
-import contextlib
 from dataclasses import asdict
 import hashlib
 import json
@@ -72,14 +71,6 @@ class RuleJournal:
             return default
         return {"version": 1, "cursor": cursor["event_id"],
                 "pending": [{key: row[key] for key in _FIELDS if row[key] is not None} for row in stored]}
-
-    @staticmethod
-    def _together():
-        """In the database: one write transaction that `_save` and the audit events raised inside it join (T05-4).
-        In the files nothing is joined."""
-        if moved_store.in_database("O06"):
-            return moved_store.write()
-        return contextlib.nullcontext()
 
     def _save(self, path, state):
         """Replace the journal with `state` in one step."""
@@ -212,7 +203,7 @@ class RuleJournal:
         if demo.is_on() or not self._dispatch_lock.acquire(blocking=False):
             return False
         try:
-            with self._together(), self._lock:     # the audit event and the removal commit together
+            with self._lock:
                 path, store = self._path(), self._store()
                 state = self._load(path, store.last_id())
                 entry = next((row for row in state["pending"] if row["rule"] == rule
@@ -256,23 +247,22 @@ class RuleJournal:
         """
         if demo.is_on():
             return False
-        with self._together():          # the claim (or denial) and its audit event commit together
-            with self._lock:
-                path, store = self._path(), self._store()
-                state = self._load(path, store.last_id())
-                entry = next((row for row in state["pending"] if row["status"] == "pending"), None)
-                if entry is None:
-                    return False
-                intent = rules.Intent(entry["rule"], entry["action"],
-                                      tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
-                permitted = not demo.is_on() and self._still_matches(entry, intent) and authorize(intent) is True
-                entry["status"] = "claimed" if permitted else "denied"
-                self._save(path, state)
-            if not permitted:
-                audit(intent, "denied")
+        with self._lock:
+            path, store = self._path(), self._store()
+            state = self._load(path, store.last_id())
+            entry = next((row for row in state["pending"] if row["status"] == "pending"), None)
+            if entry is None:
                 return False
-            # Audit before dispatch; in the files a failure leaves a durable ambiguous claim.
-            audit(intent, "claimed")
+            intent = rules.Intent(entry["rule"], entry["action"],
+                                  tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
+            permitted = not demo.is_on() and self._still_matches(entry, intent) and authorize(intent) is True
+            entry["status"] = "claimed" if permitted else "denied"
+            self._save(path, state)
+        if not permitted:
+            audit(intent, "denied")
+            return False
+        # Audit before dispatch; a failure leaves a durable ambiguous claim.
+        audit(intent, "claimed")
         # The audit write may block while the operator disables the rule or restores the event store.
         if demo.is_on() or not self._still_matches(entry, intent):
             audit(intent, "uncertain")
@@ -283,11 +273,10 @@ class RuleJournal:
         except Exception:
             audit(intent, "uncertain")
             raise
-        with self._together():          # the completion audit and the removal commit together
-            audit(intent, "completed")
-            with self._lock:
-                state = self._load(path, store.last_id())
-                state["pending"] = [row for row in state["pending"]
-                                    if not (row["rule"] == intent.rule and row["event_id"] == intent.event_id)]
-                self._save(path, state)
+        audit(intent, "completed")
+        with self._lock:
+            state = self._load(path, store.last_id())
+            state["pending"] = [row for row in state["pending"]
+                                if not (row["rule"] == intent.rule and row["event_id"] == intent.event_id)]
+            self._save(path, state)
         return True

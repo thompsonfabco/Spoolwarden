@@ -309,3 +309,78 @@ def test_own_write_commits_inside_an_open_write(pg_events):
         assert moved_store.event_tx() is outer
         with moved_store.read() as tx:
             assert library._local_table().get(tx, "acme--own") is not None
+
+
+class _JournalEvents:
+    """The event store the rule journal reads: events 1..head."""
+
+    def __init__(self):
+        self.head = 0       # the last event id
+
+    def last_id(self):
+        return self.head
+
+    def oldest(self):
+        return 1
+
+    def read(self, cursor, limit):
+        return {"next": self.head, "events": [{"id": i} for i in range(cursor + 1, self.head + 1)]}
+
+    def get(self, event_id):
+        return {"id": event_id}
+
+
+def _rule_journal(monkeypatch):
+    from dataclasses import dataclass
+    from spoolwarden import rule_journal, rules
+
+    @dataclass(frozen=True)
+    class Rule:
+        key: str = "rule.one"   # the rule's identifier
+        enabled: bool = True    # whether it plans intents
+
+    monkeypatch.setattr(rule_journal.rules, "matching", lambda configured, actions, event: [
+        rules.Intent("rule.one", "action.one", (("level", 2),), event["id"])])
+    source = _JournalEvents()
+    journal = rule_journal.RuleJournal(store=source)
+    monkeypatch.setattr(journal, "_rules", lambda: (None, [Rule()]))
+    journal.poll()
+    source.head = 1
+    assert journal.poll() == 1
+    return journal
+
+
+def _journal_statuses(journal) -> list[str]:
+    """The stored statuses, read without the journal's lock in a transaction of its own."""
+    return [row["status"] for row in journal._read(journal._path(), {"pending": []})["pending"]]
+
+
+def test_rule_journal_claim_commits_inside_its_lock_before_the_audit(pg_events, monkeypatch):
+    journal = _rule_journal(monkeypatch)
+    seen: list[tuple] = []      # (audit status, journal lock held, stored statuses) at each audit
+
+    def audit(intent, status):
+        assert moved_store.event_tx() is None
+        seen.append((status, journal._lock.locked(), _journal_statuses(journal)))
+        return True
+
+    done: list = []             # intents the executor ran
+    assert journal.execute_one(authorize=lambda i: True, execute=done.append, audit=audit)
+    assert len(done) == 1
+    assert seen == [("claimed", False, ["claimed"]), ("completed", False, ["claimed"])]
+    assert _journal_statuses(journal) == []
+
+
+def test_rule_journal_failed_claim_audit_leaves_a_durable_claim(pg_events, monkeypatch):
+    journal = _rule_journal(monkeypatch)
+
+    def audit(intent, status):
+        raise _Forced("audit store down")
+
+    done: list = []             # intents the executor ran
+    with pytest.raises(_Forced):
+        journal.execute_one(authorize=lambda i: True, execute=done.append, audit=audit)
+    assert done == [] and _journal_statuses(journal) == ["claimed"]
+    assert journal.poll() == 0
+    assert _journal_statuses(journal) == ["claimed"]
+    assert not journal.execute_one(authorize=lambda i: True, execute=done.append, audit=lambda i, s: True)
