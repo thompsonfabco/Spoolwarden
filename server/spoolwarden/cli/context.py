@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
-from .. import apply, config, datastore_mode, demo, envnames, hostlayout, modules, moved_store, output, pairing, secret_input, steps
+from .. import apply, config, datastore_mode, demo, envnames, hostlayout, inventory_api_clients, modules, moved_store, output, pairing, secret_input, steps
 from .. import status as status_rows
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman
@@ -479,6 +479,20 @@ def _remember_network_lkg() -> None:
     policy.remember_network_policy(pol)
 
 
+def _plan_after_migration(cfg: dict) -> list:
+    """`apply.plan`. In ENTERPRISE_PG it reads the database, and a program newer than the schema is refused until the
+    update's migration ran: that migration is run first, then the plan is made. A database that stays away raises."""
+    try:
+        return apply.plan(cfg)
+    except moved_store.Unreachable:
+        if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG or "enterprise" not in modules.enabled(cfg):
+            raise
+    print("The database does not answer this version yet: it is brought up to date first.")
+    apply.execute([apply.Action("datastore_record"), apply.Action("enterprise_db_prep"),
+                   apply.Action("enterprise_db", "on")])
+    return apply.plan(cfg)
+
+
 def _run_apply(*, pairing: bool = True) -> int:
     """Plan, execute and finish for the saved config."""
     if not _require_root():
@@ -486,9 +500,12 @@ def _run_apply(*, pairing: bool = True) -> int:
     from .. import datastore_mode
     cfg = config.load()
     try:
-        actions = apply.plan(cfg)
-    except modules.ModuleError as e:
+        actions = _plan_after_migration(cfg)
+    except (modules.ModuleError, apply.ApplyError) as e:
         _err_line(str(e))
+        return 1
+    except (moved_store.Unreachable, inventory_api_clients.ClientsError) as e:
+        _err_line(f"The setup could not be read from the database: {e}")
         return 1
     on = modules.enabled(cfg)
     if "enterprise" not in on:
@@ -544,6 +561,9 @@ def _plan_error(cfg: dict, saved: dict | None = None) -> str | None:
         apply.plan(cfg)
     except modules.ModuleError as e:
         return str(e)
+    except (moved_store.Unreachable, inventory_api_clients.ClientsError) as e:
+        return (f"The setup could not be read from the database: {e}. After an update, run "
+                "`sudo spoolwarden modules apply` first.")
     return None
 
 
