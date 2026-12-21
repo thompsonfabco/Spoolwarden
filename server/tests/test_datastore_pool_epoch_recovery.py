@@ -252,6 +252,7 @@ def _cycle(bound, tmp_path, pg_role_conn, role, original, client=None):
     _seed_policy(pg_role_conn)
     before = _snapshot(pg_role_conn)
     assert before[0] and before[2] == [(1, "c-1", 1, 7)]
+    store.reset_for_tests()  # create_app has read the settings: the probed call must be the one that opens the pool
     initial = _read("initial", role, original, False, client)["result"]
     saved = store._STORES[role]
     connector = saved._read_connector

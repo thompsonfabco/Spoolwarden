@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
+import hmac
 import io
 import logging
 import os
@@ -11,6 +13,7 @@ import secrets
 import shutil
 import subprocess
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -400,6 +403,12 @@ def _load_or_create_kek(*, create: bool = True) -> bytes:
         encoded = base64.b64encode(kek) + b"\n"
         _write_root_file(path, encoded, 0o640)
         return kek
+
+
+def keyed_digester(label: bytes) -> Callable[[bytes], str]:
+    """HMAC-SHA256 under the master key of `label` + data. A missing key refuses; it is never made here."""
+    key = _load_or_create_kek(create=False)
+    return lambda data: hmac.new(key, label + data, hashlib.sha256).hexdigest()
 
 
 def _encrypt_with_kek(kek: bytes, key_name: str, plaintext: str) -> str:

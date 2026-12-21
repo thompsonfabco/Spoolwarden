@@ -124,6 +124,46 @@ def test_f1_replay_refused_when_the_session_ends_before_the_write(webhook_api, m
                  queued["delivery_id"]) == 1
 
 
+def pool_seen(api, pool: str):
+    """What the write role is told about `pool`, asked inside the signed-in person's own write transaction."""
+    from spoolwarden.enterprise.store.repos import production_fleet
+    from spoolwarden.plugins.print_management.companion import auth
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(token=api.token, user={"id": api.user, "type": "user"}, client_ip="127.0.0.1",
+                              mtls_verified=False),
+        client=SimpleNamespace(host="127.0.0.1"))
+    principal = auth.proof(request)    # no route right is asked for here: only the function's own checks decide
+    with auth.store.get("service").write.user(principal.token_hash, expected_user_id=api.user) as (tx, _):
+        return production_fleet.pool_visible(tx, pool)
+
+
+def test_f1_the_write_role_sees_no_pool_of_another_person(webhook_api):
+    from test_enterprise_pg_ctx_catalog_grants import _seed_user
+
+    with webhook_api.root.transaction(), webhook_api.root.cursor() as cur:
+        other = _seed_user(cur, "t05-other", "administrator")
+    webhook_api.root.execute(
+        "INSERT INTO production.printer_profile(printer_id,owner_id,pool_id,registry_generation,revision,"
+        "config_digest) VALUES(%s,%s,%s,1,1,%s)", ("t05-other-printer", other, "pool-other", "b" * 64))
+    assert pool_seen(webhook_api, POOL) is True
+    assert pool_seen(webhook_api, "pool-other") is False
+
+
+def test_f1_the_write_role_sees_no_pool_outside_the_callers_scope(webhook_api):
+    assert pool_seen(webhook_api, POOL) is True
+    webhook_api.root.execute("INSERT INTO production.scope_deployment(enabled) VALUES (true)"    # scoping on,
+                             " ON CONFLICT (singleton) DO UPDATE SET enabled=true")    # and no membership for them
+    assert pool_seen(webhook_api, POOL) is False
+
+
+def test_f1_the_write_role_is_told_nothing_without_the_fleet_right(webhook_api):
+    assert pool_seen(webhook_api, POOL) is True
+    webhook_api.root.execute("INSERT INTO policy.role(id,name) VALUES ('t05-none','T05 none')")    # no grant at all
+    webhook_api.root.execute("UPDATE identity.app_user SET role_id='t05-none' WHERE id=%s", (webhook_api.user,))
+    assert pool_seen(webhook_api, POOL) is None
+
+
 def role_gone(api):
     return lambda: api.root.execute("UPDATE identity.app_user SET role_id = 'viewer' WHERE id = %s", (api.user,))
 

@@ -160,6 +160,7 @@ def test_a_line_is_named_by_its_position_and_a_row_that_does_not_load_by_itself(
 def test_a_device_id_that_stands_twice_names_neither_device(source, tmp_path):
     """Review 8: the second device with id d1 is refused under d1; that must not cover the first if it is lost."""
     from spoolwarden import pairing
+    from spoolwarden.import_adapters import devices
 
     pairing._write("devices.json", [{"id": i, "name": f"bench {n}", "hash": f"{n}" * 64, "paired": 1000.0}
                                     for n, i in enumerate(("d1", "d1", "d2"), 1)])
@@ -168,8 +169,25 @@ def test_a_device_id_that_stands_twice_names_neither_device(source, tmp_path):
     files = import_look._ask(question, side, dm.LEGACY_SPLIT)
     assert {"device d1", "device number 2", "device d2"} <= set(files)
     database = {k: v for k, v in files.items() if k not in ("device d1", "device number 2")}
-    accepted = [SimpleNamespace(code="C13", place="devices.xml device d1"),
-                SimpleNamespace(code="C13", place="devices.xml device number 2")]
+    accepted = [r for r in devices._read_devices(source) if isinstance(r, core.Refused)]    # the importer's own
+    assert [r.place for r in accepted] == ["devices.xml device number 2"]
     report = import_look.judge((question,), {question.name: (files, database)}, side.notes, accepted)
-    assert [d.record for d in report.differences] == ["device d1"]
+    assert [d.record for d in report.differences] == ["device d1"]    # the sound first one is not covered
     assert [d.record for d in report.left_out] == ["device number 2"]
+
+
+def test_a_refused_line_whose_id_stands_twice_is_named_by_its_position(source, tmp_path):
+    """Review 12 (b): the importer names a refused line by its position when its id stands twice, as the look does."""
+    from spoolwarden.import_adapters import devices
+
+    _json(source.state / "profiles" / "lines.json", {"version": 2, "lines": [LINE, {**LINE, "vendor": "Ex\x00ample"}]})
+    accepted = [r for r in devices._read_lines(source) if isinstance(r, core.Refused)]     # the importer's own
+    assert [r.place for r in accepted] == ["lines.json line number 2"]
+    side = import_look.Side(import_look.FILES, source=import_look._copy(source, tmp_path / "look"))
+    question = QUESTION["lines"]
+    files = import_look._ask(question, side, dm.LEGACY_SPLIT)
+    unloaded = [label for label in files if label.startswith(import_look.left_out.UNLOADED)]
+    assert len(unloaded) == 1 and "line example-pla" in files
+    database = {k: v for k, v in files.items() if k != unloaded[0]}
+    report = import_look.judge((question,), {question.name: (files, database)}, side.notes, accepted)
+    assert report.ok and [d.record for d in report.left_out] == unloaded

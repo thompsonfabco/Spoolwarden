@@ -348,8 +348,10 @@ test_w01_t06_6.py
 test_w01_t06_7.py
 test_w01_t07_2.py
 test_w01_t08_1_pg.py
+test_w01_t07_8.py
 test_w01_work_order_audit.py
 test_w4l_srv_a_x0009_egress_lock.py
 test_w4l_srv_a_x0009_policy_version.py
 test_w4l_srv_a_x0009_policy_version_r1.py
 test_x0351_overview_grant.py
+test_w01_t04_10.py

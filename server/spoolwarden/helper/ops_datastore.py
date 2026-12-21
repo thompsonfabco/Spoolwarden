@@ -11,7 +11,16 @@ def _copy_epoch(req: dict) -> dict:
     return {}
 
 
-# The peer may request a copy, but cannot supply a value or a destination.
+def _mark_stale(req: dict) -> dict:
+    """Root reads the database itself before it changes the record."""
+    from ..enterprise.store.datastore_copy import mark_stale_root
+
+    mark_stale_root()
+    return {}
+
+
+# The peer may request a copy or a check, but cannot supply a value or a destination.
 OP_SPECS: tuple[OpSpec, ...] = (
     OpSpec("datastore_copy_epoch", {}, AccessRule(), _copy_epoch),
+    OpSpec("datastore_mark_stale", {}, AccessRule(), _mark_stale),
 )

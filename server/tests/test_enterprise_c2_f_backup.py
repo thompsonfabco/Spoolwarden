@@ -603,7 +603,9 @@ ATTRIBUTES = {
                        # D517: these read the mode record (and, for database_authoritative, the settings files)
                        # or look for a seal; they open no store and write nothing. So does in_database below.
                        "ENTERPRISE_PG", "database_authoritative", "is_sealed", "read_mode", "windows",
-                       "SEAL_SUFFIX"},      # a string: tells a seal from the files a sealed folder holds
+                       "SEAL_SUFFIX",       # a string: tells a seal from the files a sealed folder holds
+                       # reads the mode record, looks for database.xml and reads the settings; writes nothing
+                       "enterprise_auth_forced"},
     "demo": {"NOT_IN_DEMO", "is_on"},
     "event_sink": {"current_actor", "emit_stored"},
     "events": {"EventError", "carry", "last_id"},

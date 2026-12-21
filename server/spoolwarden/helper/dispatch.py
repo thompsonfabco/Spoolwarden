@@ -46,6 +46,7 @@ LOCKED_OPS = (
 # Operations with their own checks that do not take a setup code.
 NO_CODE_OPS = (
     "datastore_copy_epoch",
+    "datastore_mark_stale",
     "trust_status",
     "backup_last",
     "enterprise_factor_begin",

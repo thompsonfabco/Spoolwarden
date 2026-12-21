@@ -99,6 +99,14 @@ def _raise_epoch(source: VerifiedTarget | None) -> VerifiedTarget:
     return current
 
 
+def _report_stale() -> None:
+    """Best effort: the refusal that found the stale database is what the caller gets."""
+    try:
+        datastore_copy.mark_stale()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("stale database not recorded (%s)", type(exc).__name__)
+
+
 def record_epoch(*, source: VerifiedTarget | None = None, backup: Path | None = None, required: bool = False) -> None:
     """Keep a completed dump on operational failure, but never hide a datastore refusal. `required` (the raise before
     a dump) turns an operational failure into an error, so that no dump is made."""
@@ -111,7 +119,12 @@ def record_epoch(*, source: VerifiedTarget | None = None, backup: Path | None = 
     if source is not None and source.mode != dm.ENTERPRISE_PG:
         return
     try:
-        committed = _raise_epoch(source)
+        try:
+            committed = _raise_epoch(source)
+        except dm.DatastoreRefused as exc:
+            if exc.reason == "stale_dataset":
+                _report_stale()     # found on the database itself; a late record copy below is not reported
+            raise
         committed.require_current(before)
         datastore_copy.copy_epoch()     # Only after the writer has committed and disconnected.
         # A failover between the commit and the helper's independent read can leave the record behind.

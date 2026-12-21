@@ -3,6 +3,7 @@ component that never answers). Made-up folders and units; the database is a stan
 from __future__ import annotations
 
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -50,9 +51,12 @@ def activated(hub, sources, database, tmp_path):
     return units
 
 
+_FIND_SEALS = dm.find_seals      # the real scan, taken before any fixture replaces it
+
+
 def _finish(hub, units, tmp_path, **more):
-    return archive.finish(hub, run_units=units.run, is_active=units.active, archive=tmp_path / "archive",
-                          **{"failing": lambda: [], **more})
+    return archive.finish(hub, run_units=units.run, archive=tmp_path / "archive",
+                          **{"failing": lambda: [], "is_active": units.active, **more})
 
 
 def _archived(tmp_path, run_id_folder: Path, path: Path) -> Path:
@@ -114,7 +118,8 @@ def test_a_hub_that_never_answers_is_reported_and_nothing_goes_back(hub, sources
 
 
 @posix_only
-def test_a_stale_record_does_not_reopen_a_sealed_store(hub, sources, activated, tmp_path):
+def test_a_stale_record_does_not_reopen_a_sealed_store(hub, sources, activated, tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "find_seals", _FIND_SEALS)      # `database` stubs the scan; the seals are what count here
     _finish(hub, activated, tmp_path)
     dm.record_path().write_bytes(activated.old_record)      # the old record restored by hand
     dm.forget_cache()
@@ -149,10 +154,10 @@ def test_a_later_resume_leaves_what_the_hub_wrote_since(hub, sources, activated,
 @pytest.mark.parametrize("code,body,said", [(503, b'{"reason": "listener_pending"}', "listener_pending"),
                                            (502, b"<html>", "502")])
 def test_readiness_gives_the_reason_of_api_ready(monkeypatch, code, body, said):
-    def answers(url, **kwargs):
+    def answers(opener, url, *args, **kwargs):
         raise urllib.error.HTTPError(url, code, "no", {}, io.BytesIO(body))
 
-    monkeypatch.setattr(urllib.request, "urlopen", answers)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", answers)
     [row] = archive.not_ready(1)
     assert "/api/ready" in row.text and said in row.text
 
@@ -390,7 +395,7 @@ def test_only_a_finished_archive_past_its_date_is_removed(tmp_path):
 
 def test_the_retention_timer_is_installed_and_enabled_whatever_the_modules_are():
     from spoolwarden import config
-    from spoolwarden.apply import plan as apply_plan
+    apply_plan = importlib.import_module("spoolwarden.apply.plan")     # the package's `plan` is the function
 
     assert apply_plan._unit_files(hostlayout.ARCHIVE_EXPIRE_TIMER) == [
         hostlayout.ARCHIVE_EXPIRE_TIMER, hostlayout.ARCHIVE_EXPIRE_UNIT]

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
+import os
 import shutil
 import sqlite3
 from contextlib import closing
@@ -343,6 +345,70 @@ def test_a_planted_link_is_refused_by_name_and_its_target_stays(hub, database, t
     assert refused.value.code == "link" and "a.xml" in refused.value.message
     assert outside.read_text() == "root's own" and (hub.state / "a.xml").is_symlink()
     assert freezer.run_file().exists()
+
+
+@posix_only
+@pytest.mark.parametrize("failure", [OSError(5, "read error"), RuntimeError("unexpected")])
+def test_a_source_that_cannot_be_checked_stays_and_the_abandon_can_be_repeated(hub, database, tmp_path, monkeypatch,
+                                                                               failure):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    (hub.state / "a.xml").write_text("<newer/>")
+
+    def fails(*_args):
+        raise failure
+
+    with monkeypatch.context() as patched:
+        patched.setattr(recovery, "_private_copy", fails)
+        with pytest.raises(freezer.FreezeRefused) as refused:
+            recovery.abandon(run=units.run, is_active=units.active)
+    assert refused.value.code == "not_checked" and "a.xml" in refused.value.message
+    assert (hub.state / "a.xml").read_text() == "<newer/>" and (run.source.state / "a.xml").read_text() == "<a/>"
+    assert freezer.run_file().exists()
+    recovery.abandon(run=units.run, is_active=units.active)
+    assert (hub.state / "a.xml").read_text() == "<newer/>" and not freezer.run_file().exists()
+
+
+@posix_only
+def test_a_read_error_while_comparing_names_the_file_and_moving_it_away_goes_through(hub, database, tmp_path,
+                                                                                     monkeypatch):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    _interrupted(hub, tmp_path, units)
+    digest = hashlib.file_digest
+
+    def failing(handle, name):
+        if os.path.exists(hub.state / "a.xml") and os.fstat(handle.fileno()).st_ino == (hub.state / "a.xml").stat().st_ino:
+            raise OSError(5, "Input/output error")
+        return digest(handle, name)
+
+    monkeypatch.setattr(freezer.hashlib, "file_digest", failing)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.abandon(run=units.run, is_active=units.active)
+    assert refused.value.code == "not_checked" and str(hub.state / "a.xml") in refused.value.message
+    assert "move the named file away" in refused.value.message
+    (hub.state / "a.xml").rename(tmp_path / "moved-away.xml")
+    recovery.abandon(run=units.run, is_active=units.active)
+    assert (hub.state / "a.xml").read_text() == "<a/>" and not freezer.run_file().exists()
+
+
+@posix_only
+@pytest.mark.parametrize("name,damaged", [
+    ("encoding.xml", b'<?xml version="1.0" encoding="no-such"?><a/>'),
+    ("deep.json", b"[" * 100_000),
+    ("format.db", None),
+])
+def test_content_that_cannot_be_read_counts_as_damaged_and_is_put_back(tmp_path, name, damaged):
+    path = tmp_path / name
+    if damaged is None:     # a schema format number no SQLite reads
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE t (v)")
+        raw = bytearray(path.read_bytes())
+        raw[44:48] = (9).to_bytes(4, "big")
+        damaged = bytes(raw)
+    path.write_bytes(damaged)
+    assert recovery._readable(path, name.endswith(".db")) is False
 
 
 @posix_only
