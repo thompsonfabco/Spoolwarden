@@ -3,6 +3,7 @@ writes nothing."""
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 
 import pytest
 
@@ -11,7 +12,7 @@ from spoolwarden.enterprise.store import conversion_preflight as cp
 from spoolwarden.import_adapters import core
 
 NOW = 1_800_000_000.0       # the check's clock
-SCHEMA = 69                 # the schema the release expects
+SCHEMA = max(int(p.name[:4]) for p in (Path(cp.__file__).parent / "migrations").glob("*.sql"))     # the newest
 MAJORS = (16, 17, 18)       # the supported server versions
 
 GOOD_DB = cp.Database(major=17, owner="sw_owner", expected_owner="sw_owner", encoding="UTF8", collation="C.UTF-8",

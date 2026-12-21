@@ -26,7 +26,6 @@ RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2,
 def client(pg, tmp_path, monkeypatch):
     """The Hub's client on the service over PostgreSQL."""
     monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
-    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
     monkeypatch.setattr(datastore_mode, "read_mode", lambda path=None: datastore_mode.ModeState(datastore_mode.ENTERPRISE_PG))
     split = datastore_mode.ModeState(datastore_mode.LEGACY_SPLIT)     # passes the binding check
     monkeypatch.setattr(datastore_mode, "guard_store", lambda *a, **k: split)  # the service's I01 guard waits for T03-5

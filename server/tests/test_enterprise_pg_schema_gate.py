@@ -506,3 +506,17 @@ def test_pg_every_identity_column_a_dump_carries_has_its_sequence_set_after_a_re
     carried = pg_dump_restore.restore_data_tables()
     listed = {(f"{schema}.{table}", column) for schema, table, column in steps._IDENTITY_COLUMNS}
     assert {x for x in made if x[0] in carried} - listed == set()
+
+
+def test_pg_an_existing_database_loses_the_web_units_production_views(pg_cluster, pg_template_db):
+    """D478.1: a render keeps the grants of a view it keeps, so 0073 itself has to take them back."""
+    with _fresh_owner_db(pg_cluster) as (dbname, owner):
+        _up(owner, 72)
+        with _superuser(pg_cluster, dbname) as db:
+            db.execute("CREATE VIEW v_self.production_left_over AS SELECT 1 AS one")
+            db.execute("ALTER VIEW v_self.production_left_over OWNER TO sw_views")
+            db.execute("GRANT SELECT ON v_self.production_left_over TO sw_web_r")
+        _up(owner, 73)
+        with _superuser(pg_cluster, dbname) as db:
+            assert db.execute("SELECT has_table_privilege('sw_web_r', 'v_self.production_left_over',"
+                              " 'SELECT')").fetchone() == (False,)
