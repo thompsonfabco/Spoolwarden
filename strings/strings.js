@@ -6222,6 +6222,8 @@ window.SW_TEXT = Object.freeze({
   "check_not_sent_none": "No inventory change from before the restore is waiting to be seen.",
   "check_station_save": "The tag {tag} is still to be linked to spool {id}, added on {at}. The save did not finish",
   "check_station_save_fix": "save it again on the Weigh Station, or end it, which keeps the spool and frees the tag: Give up, in Checks on the Hub page, or: sudo spoolwarden inventory end-save {number}",
+  "check_station_save_unrecorded": "The tag {tag} is on spool {id}, added on {at}, but the history or activity of the save is not written yet",
+  "check_station_save_unrecorded_fix": "check that the Hub's database answers and its state folder is writable; the Hub then finishes the save by itself",
   "check_station_save_ended": "The save is ended. The spool stays and its tag is free.",
   "check_station_save_linked": "The save is ended. The spool stays and has its tag.",
   "check_station_save_unwritten": "The save was not ended: its history and activity cannot be written now",

@@ -52,12 +52,25 @@ def _inventory():
 
 def left_over(sm=None) -> list[dict]:
     """The station saves that did not finish, their tag still reserved: {number, producer, save_id, spool_id,
-    pending_uid, at}. [] where there can be none; an inventory that does not answer raises."""
+    pending_uid, at, linked}; `linked`: the tag is on the spool, so only the history or activity is missing. [] where
+    there can be none; an inventory that does not answer raises."""
     sm = sm if sm is not None else _inventory()
     if sm is None:
         return []
-    return [{**found, "number": records.key_of(found["producer"], found["save_id"])[:records.SHOWN]}
+    return [{**found, "number": records.key_of(found["producer"], found["save_id"])[:records.SHOWN],
+             "linked": _has_tag(sm, found)}
             for found in inventory_provider(sm).left_over_intents(LEFT_OVER_S)]
+
+
+def _has_tag(sm, found: dict) -> bool:
+    """Whether the spool of a left-over save carries its tag."""
+    try:
+        spool = inventory_provider(sm).get_spool(found["spool_id"])
+    except InventoryError as e:
+        if e.status == 404:
+            return False
+        raise
+    return tags.stored(spool) == found["pending_uid"]
 
 
 def give_up(number: str, sm=None) -> bool | str:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from spoolwarden import event_sink, intake_history, tags
+from spoolwarden import event_sink, intake_history, status, tags
 from spoolwarden.inventory import mutations, save_intent, save_records, save_replay
 from test_w01_t03_4 import pg  # noqa: F401  (fixture)
 from test_w01_t04_8b_3 import ITEM, SAVE_ID, UID, _lose, _save, client  # noqa: F401  (fixture)
@@ -150,3 +150,15 @@ def test_a_link_that_arrives_after_the_save_was_given_up_is_recorded(client):
     for state, then in (("conflict", "conflict"), ("linked", "linked"), ("conflict", "linked")):
         client.post("spool/intent", {"producer": "station:one", "save_id": SAVE_ID, "state": state})
         assert _state(client) == then
+
+
+def test_checks_does_not_ask_for_a_link_that_is_there(client, monkeypatch):
+    def full(saved, **kw):
+        raise OSError("disk full")
+    monkeypatch.setattr(intake_history, "record_save", full)
+    assert _save(client).finishing
+    monkeypatch.setattr(save_intent, "LEFT_OVER_S", 0)
+    monkeypatch.setattr(save_intent, "_inventory", lambda: client)
+    [left] = save_intent.left_over(client)
+    [row] = status.station_save_rows()
+    assert left["linked"] and "still to be linked" not in row.message and not row.action
