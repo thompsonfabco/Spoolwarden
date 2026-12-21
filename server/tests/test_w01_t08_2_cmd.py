@@ -118,10 +118,14 @@ def test_another_hub_leaves_the_backup_to_the_file_restore(closed, monkeypatch, 
 
 @posix_only
 @pytest.mark.parametrize("journal", [None, object()])
-@pytest.mark.parametrize("kind", ["database", "file", "account"])
+@pytest.mark.parametrize("kind", ["database", "file", "account", "run file", "timeout"])
 def test_a_failure_is_told_plainly_with_the_way_on(monkeypatch, kind, journal):
     if kind == "database":
         error = pytest.importorskip("psycopg").OperationalError("connection refused\nsecond line")
+    elif kind == "run file":
+        error = command.conversion_freeze.FreezeRefused("run_file", "the run file cannot be read")
+    elif kind == "timeout":
+        error = command.subprocess.TimeoutExpired("pg_restore", 1)
     else:
         error = OSError(28, "No space left on device") if kind == "file" else KeyError("name not found: postgres")
 
@@ -131,7 +135,8 @@ def test_a_failure_is_told_plainly_with_the_way_on(monkeypatch, kind, journal):
     said: list[str] = []
     monkeypatch.setattr(command.restore_journal, "load", lambda: journal)
     assert command._reported(fail, said.append) == 1
-    told = {"database": "connection refused", "file": "No space left", "account": "postgres"}[kind]
+    told = {"database": "connection refused", "file": "No space left", "account": "postgres",
+            "run file": "run file cannot be read", "timeout": "did not finish in time"}[kind]
     assert said[0].startswith("error: ") and told in said[0] and "second line" not in said[0]
     assert ("--resume" in said[0] and "--abandon" in said[0]) is (journal is not None)
 

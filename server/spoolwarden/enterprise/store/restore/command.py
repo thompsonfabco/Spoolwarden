@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -188,6 +189,10 @@ def _reported(action: Callable[[], int], out) -> int:
         out(f"error: {e}")
     except conversion_freeze.Interrupted as e:
         out(f"error: the restore was stopped ({e}).")
+    except conversion_freeze.FreezeRefused as e:     # a damaged conversion run file
+        out(f"error: {e.message}.{_unfinished_note()}")
+    except subprocess.TimeoutExpired:
+        out(f"error: a program the restore needs did not finish in time.{_unfinished_note()}")
     except OSError as e:
         out(f"error: a file or program the restore needs could not be used ({e.strerror or type(e).__name__})."
             f"{_unfinished_note()}")
