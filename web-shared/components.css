@@ -401,7 +401,7 @@ dialog .detail__close{display:inline-flex;margin-left:auto}
   .topbar__tools{flex:0 0 auto;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
   .topbar .chip__hint{display:none}
 }
-:root[data-bar] .topbar{position:relative}
+.shell[data-bar] .topbar{position:relative}
 /* short screens */
 @media (max-height:480px){
   .topbar{position:static}
@@ -539,7 +539,7 @@ dialog>.detail .detail__body{grid-template-columns:minmax(0,1fr)}
 @media (min-width:601px){
   :root[data-look="palette"] .shell{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto 1fr;grid-template-areas:"top" "nav" "main"}
   :root[data-look="palette"] .shell>.nav{position:sticky;top:calc(var(--top) + var(--hairline) + env(safe-area-inset-top));z-index:19;flex-direction:row;flex-wrap:wrap;gap:var(--s2);height:auto;overflow:visible;padding:var(--s2) var(--s4);border-right:0;border-bottom:var(--hairline) solid var(--border)}
-  :root[data-look="palette"][data-bar] .shell>.nav{position:static}
+  :root[data-look="palette"] .shell[data-bar]>.nav{position:static}
   :root[data-look="palette"] .shell .nav__group{display:flex;flex-wrap:wrap;gap:var(--s2)}
   :root[data-look="palette"] .shell .nav__group+.nav__heading+.nav__group{margin:0;padding:0;border:0}
   :root[data-look="palette"] .shell .nav__item{flex-direction:row;justify-content:flex-start;gap:var(--s2);min-height:var(--ctl);margin:0;padding:0 var(--s4) 0 var(--s3);border-radius:var(--r-l);color:var(--text);text-align:left}

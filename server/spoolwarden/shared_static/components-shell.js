@@ -145,17 +145,25 @@ function keepNavFocusVisible(nav, topbar) {
 // ----- the shell (2.1 to 2.5): shell({hub, home, titleOf(section), onSection(section)}) -----
 export function shell(o = {}) {
   const nav = $(".nav"), more = $(".nav__more", nav), frame = nav.parentElement, topbar = $(".topbar", frame);
-  // The bar sticks only while it has one row. What sticks below it starts at the bar's real height (--top there), and at
-  // the window's top when the bar scrolls away.
+  // The bar sticks only while it has one row. What sticks below it starts at the bar's real height (--top there); when the
+  // bar has more rows it scrolls away, and --top is what of it still shows.
   if (topbar && typeof ResizeObserver !== "undefined") {
     const below = [nav, $(".shell__main", frame)];
+    let wrapped = false;      // the bar has more than one row
+    const place = () => {
+      const box = topbar.getBoundingClientRect(), pad = parseFloat(getComputedStyle(topbar).paddingTop);
+      const height = Math.max(0, (wrapped ? box.bottom : box.height) - pad);
+      for (const el of below) if (el) el.style.setProperty("--top", height + "px");
+    };
+    on(window, "scroll", () => { if (wrapped) place(); }, { passive: true });
     new ResizeObserver(() => requestAnimationFrame(() => {
       const boxes = $$(":scope > :not(.topbar__tools), .topbar__tools > *, .segmented__option", topbar)
         .map((el) => el.getBoundingClientRect()).filter((box) => box.height > 8);
-      const wrapped = Math.max(...boxes.map((box) => box.top)) >= Math.min(...boxes.map((box) => box.bottom));
-      const height = wrapped ? 0 : topbar.offsetHeight - parseFloat(getComputedStyle(topbar).paddingTop);
-      attr(doc.documentElement, "data-bar", wrapped ? "wrapped" : null);
-      for (const el of below) if (el) el.style.setProperty("--top", height + "px");
+      // controls under one another, or a bar twice its height: a brand squeezed into a narrow column is several rows too
+      wrapped = Math.max(...boxes.map((box) => box.top)) >= Math.min(...boxes.map((box) => box.bottom))
+        || topbar.offsetHeight > 2 * parseFloat(getComputedStyle(topbar).minHeight);
+      attr(frame, "data-bar", wrapped ? "wrapped" : null);
+      place();
     })).observe(topbar, { box: "border-box" });
   }
   let last = "", drawn = false, via = false, offSet = null;

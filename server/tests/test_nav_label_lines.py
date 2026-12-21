@@ -336,8 +336,9 @@ export default async function run(page) {
       const chips = document.querySelector(".settings .subnav"), bar = topbar.getBoundingClientRect(), box = nav.getBoundingClientRect();
       const pills = document.documentElement.dataset.look === "palette" && stuck(nav);
       const above = Math.max(0, stuck(topbar) ? bar.bottom : 0, pills ? box.bottom : 0);
-      const list = stuck(chips) ? chips.getBoundingClientRect() : null;
-      return { wrapped: document.documentElement.hasAttribute("data-bar"), scrolled: scrollY, bar: bar.height, barStuck: stuck(topbar),
+      const shown = !!chips && chips.getClientRects().length > 0 && chips.getBoundingClientRect().height > 0;
+      const list = shown && stuck(chips) ? chips.getBoundingClientRect() : null;
+      return { wrapped: document.querySelector(".shell").hasAttribute("data-bar"), shown, scrolled: scrollY, bar: bar.height, barStuck: stuck(topbar),
         covered: bar.bottom - box.top, chips: !!chips, chipsCovered: list ? above - list.top : 0,
         room: innerHeight - Math.max(above, list ? list.bottom : 0) };
     })()`);
@@ -345,6 +346,35 @@ export default async function run(page) {
   }
 }
 """
+# Browser driver steps: open a printer's detail in the Panes look on a wide window with large text, at the top of the page,
+# and log how far the top bar covers the pane
+PANE_STEPS = r"""
+export default async function run(page) {
+  await page.waitFor("document.querySelectorAll('.shell > .nav .nav__item').length > 3", "the navigation");
+  await page.eval(`location.hash = "#printers"; true`);
+  await page.waitFor("document.querySelector('.coll--printers .coll__expand')", "the printers list");
+  for (const width of [1025, 1280]) for (const size of [100, 150, 200]) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.eval(`SW.setLook("panes"); document.documentElement.style.fontSize = "${size}%"; scrollTo(0, 0); true`);
+    await page.eval(`(() => { const b = document.querySelector(".coll--printers .coll__expand");
+      if (b.getAttribute("aria-expanded") !== "true") b.click(); return true; })()`);
+    const seen = await page.eval(`(async () => {
+      await new Promise((ok) => setTimeout(ok, 300));
+      const pane = document.querySelector(".coll--printers .coll__row--detail:not([hidden])").getBoundingClientRect();
+      return { covered: document.querySelector(".topbar").getBoundingClientRect().bottom - pane.top };
+    })()`);
+    page.log({ width, size, ...seen });
+  }
+}
+"""
+
+
+@pytest.mark.browser_audit
+def test_hub_top_bar_leaves_the_detail_pane_in_view(hub, tmp_path):  # noqa: F811
+    views = drive(hub, PANE_STEPS, {}, tmp_path)
+    assert len(views) == 6 and all(v["covered"] <= 1.5 for v in views), views
+
+
 COVERED_WIDTHS = [601, 700, 768, 1024]  # tablet widths, where the top bar can wrap
 COVERED_SIZES = [100, 150, 200]  # text size in percent of the browser's default
 COVERED_ROOM = 300  # px of the 800 px window that a one-row bar and what sticks with it must leave for content
@@ -362,7 +392,7 @@ def check_covered(url, tmp_path, hash=""):
     assert not wrong(lambda v: v["size"] > 100 or not v["wrapped"])    # one row at 100 percent text
     assert not wrong(lambda v: v["barStuck"] != v["wrapped"])          # the bar sticks only while it has one row
     assert not wrong(lambda v: v["covered"] <= 0.5 and v["chipsCovered"] <= 0.5)
-    assert not wrong(lambda v: v["room"] >= (799 if v["wrapped"] and not v["chips"] else COVERED_ROOM))
+    assert not wrong(lambda v: v["room"] >= (799 if v["wrapped"] and not v["shown"] else COVERED_ROOM))
     assert not hash or all(v["chips"] for v in views)
 
 
