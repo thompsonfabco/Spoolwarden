@@ -73,6 +73,7 @@ STOPPED = "mapping was stopped (the server or command is stopping); the slots we
 SHUTDOWN_WAIT = 60.0      # seconds the service waits at shutdown for a stopped job's restore
 ABORT_PENDING_TTL = 5.0   # seconds a stop that found no job stays pending for a job about to register
 RECOVER_WAIT = 60.0       # seconds the service waits at start for a printer with a pending snapshot to connect
+RECOVER_RETRY = 5.0       # seconds between tries while the database is away at start
 # What the map view's `outcome` and `reason` can be. Each client keeps its own words for them; OUTCOME_TEXT and
 # NEXT_STEP are the CLI's and the web app's. A client that meets a value it does not know falls back to the flags.
 OUTCOMES = ("none", "running", "confirmed", "partial", "not_confirmed", "failed", "stale", "suspect")
@@ -705,13 +706,35 @@ class Mapper:
     # ---------------------------------------------------------------- start-up restore
     def recover_pending(self, wait: float = RECOVER_WAIT) -> None:
         """Service start: for each printer with a pending slot snapshot (a job was killed), restore the slots from
-        it once the printer is connected and idle (on a thread each; logged). Otherwise the next job does it."""
+        it once the printer is connected and idle (on a thread each; logged). Otherwise the next job does it.
+        While the database does not answer, the check is tried again (on a thread) until it has run once."""
+        try:
+            self._recover_pending_once(wait)
+        except moved_store.Unreachable as exc:
+            log.warning("mapping: pending slot snapshots not checked yet, trying again: %s", exc)
+            self._recover_thread(self._recover_later, (wait,), "mapping-recover-check")
+
+    def _recover_thread(self, target: Callable, args: tuple, name: str) -> None:
+        t = threading.Thread(target=target, args=args, name=name, daemon=True)
+        t.start()
+        with self._lock:
+            self._threads.append(t)
+
+    def _recover_later(self, wait: float) -> None:
+        while not self._closing.wait(RECOVER_RETRY):
+            try:
+                self._recover_pending_once(wait)
+                return
+            except moved_store.Unreachable:
+                continue
+            except datastore_mode.DatastoreRefused as exc:
+                log.warning("mapping: pending slot snapshots not checked: %s; %s", exc, exc.action)
+                return
+
+    def _recover_pending_once(self, wait: float) -> None:
+        """One check for pending slot snapshots; `Unreachable` when the database does not answer."""
         for serial in snapshot.pending_serials():
-            t = threading.Thread(target=self._recover, args=(serial, wait), name=f"mapping-recover-{serial}",
-                                 daemon=True)
-            t.start()
-            with self._lock:
-                self._threads.append(t)
+            self._recover_thread(self._recover, (serial, wait), f"mapping-recover-{serial}")
 
     def _recover(self, serial: str, wait: float) -> None:
         deadline = time.monotonic() + wait

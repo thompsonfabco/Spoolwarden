@@ -340,3 +340,6 @@ def test_subscribing_with_the_same_keys_moves_a_phone_to_the_new_person(signed_i
     assert len(rows) == push.MAX_SUBS and rows[0]["owner_user_id"] == "u-bob" and not rows[0]["delivery"]
     assert list(_as(c, "subs", "tok-bob").json()["subs"]) == [a["endpoint"]]
     assert a["endpoint"] not in _as(c, "subs", "tok-ann").json()["subs"]
+    with moved_store.read() as tx:    # one event for the move, none for the other changes
+        tx.cur.execute("SELECT count(*) FROM audit.event WHERE kind = 'settings.changed'")
+        assert tx.cur.fetchone()[0] == 1

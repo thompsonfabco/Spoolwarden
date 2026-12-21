@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 import sqlite3
+import time
 
 import pytest
 from starlette.testclient import TestClient
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401  (fixtures)
-from spoolwarden import moved_store, native_inventory_service as nis
+from spoolwarden import moved_store, native_inventory_service as nis, update_preflight
 from spoolwarden.enterprise.store.errors import StoreUnavailable
 from spoolwarden.enterprise.store.inventory_repo import PostgresStoreProvider, window
 from spoolwarden.inventory import outbox
@@ -130,3 +131,54 @@ def test_a_request_kept_for_another_inventory_is_counted_and_never_sent(moved_pg
     assert outbox.resend_pending(before) == 0 and sent == ["K1"]
     outbox.mark_seen()
     assert outbox.not_sent_count() == 0
+
+
+def test_the_printer_listener_serves_postgresql_in_the_database_mode(moved_pg, tmp_path, monkeypatch):  # noqa: F811
+    import json
+    import sys
+
+    import uvicorn
+
+    started = []        # the applications main() started
+    monkeypatch.setattr(uvicorn, "run", lambda app, **options: started.append(app))
+    given = []          # the stores they were given
+    create = nis.create_app
+    monkeypatch.setattr(nis, "create_app", lambda *args, **kwargs: given.append(kwargs.get("provider"))
+                        or create(*args, **kwargs))
+    policy = tmp_path / "policy.json"
+    policy.write_text(json.dumps({"bind": "127.0.0.1", "clients": ["127.0.0.1"], "armed": True}), encoding="utf-8")
+    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    monkeypatch.setattr(sys, "argv", ["native-inventory", str(tmp_path / "inventory.db"), "--legacy-policy", str(policy)])
+    nis.main()
+    assert len(started) == 1 and getattr(given[0], "backend", "") == "postgresql"
+
+
+def test_fields_that_could_not_be_added_are_added_later(moved_pg, tmp_path, monkeypatch, inventory_api):  # noqa: F811
+    tried = []          # the attempts made
+    seed = nis._seed_fields
+    monkeypatch.setattr(nis, "FIELDS_AGAIN", 0.05)
+    monkeypatch.setattr(nis, "_seed_fields", lambda store, log: bool(tried.append(1)) if not tried else seed(store, log))
+    provider = PostgresStoreProvider()
+    try:
+        with TestClient(nis.create_app(tmp_path / "inventory.db", provider=provider), base_url="http://localhost") as client:
+            for _ in range(100):
+                keys = {field["key"] for field in client.get(inventory_api + "field/spool").json()}
+                if "nfc_id" in keys:
+                    break
+                time.sleep(0.05)
+    finally:
+        provider.close()
+    assert "nfc_id" in keys
+
+
+def test_an_updates_window_is_checked_before_the_install_and_only_warns_after_it(moved_pg, pg_role_conn, capsys):  # noqa: F811
+    owner = pg_role_conn("postgres", autocommit=True)
+    lapse = "UPDATE inventory.write_gate SET expires = clock_timestamp() - interval '1 second'"   # the window runs out
+    with update_preflight._window() as check:
+        check()
+        owner.execute(lapse)
+        with pytest.raises(window.Lost):
+            check()
+    with update_preflight._window():
+        owner.execute(lapse)
+    assert "maintenance window ended early" in capsys.readouterr().err

@@ -307,7 +307,6 @@ def load_orders(cfg: dict) -> list[dict] | None:
     if not path or "orders" not in modules.enabled(cfg):
         return None
     try:
-        datastore_mode.guard_store("S12", path)
         items = json.loads(Path(path).read_text(encoding="utf-8"))["items"]
     except (OSError, ValueError, KeyError, TypeError):
         log.warning("orders: %s could not be read", path)
@@ -316,11 +315,11 @@ def load_orders(cfg: dict) -> list[dict] | None:
 
 
 def available_orders(cfg: dict) -> list[dict] | None:
-    """Only offer an orders block for an enabled, present file. Guard even the existence check."""
+    """Only offer an orders block for an enabled, present file. `orders.file` is a client's input file, not a store of
+    the Hub: no datastore guard in any mode."""
     path = (cfg.get("orders") or {}).get("file")
     if not path or "orders" not in modules.enabled(cfg):
         return None
-    datastore_mode.guard_store("S12", path)
     return load_orders(cfg) if Path(path).is_file() else None
 
 
@@ -472,7 +471,7 @@ def _api_key() -> str:
     from .cli import context
     try:
         key = context.read_key()
-    except OSError:                      # the database does not answer: not the same as no key
+    except (OSError, ValueError):        # no answer, or the stored key does not open: not the same as no key
         raise ReadError("bad_key", "the Anthropic API key could not be read") from None
     if not key:
         raise ReadError("bad_key", "no Anthropic API key is set on the server")

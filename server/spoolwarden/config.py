@@ -1,6 +1,7 @@
 """Server configuration: paths, defaults, load/save of config.xml (and config.json, kept in both forms for one release)."""
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import copy
 import hashlib
@@ -244,9 +245,69 @@ def _invalidate_load_cache() -> None:
         _LOAD_CACHE.clear()
 
 
+# ENTERPRISE_PG: what stays in the settings files, because it is read before the database is open or by a process with
+# no database role (docs/architecture/datastore-mode.md, "Hub settings"). Every other key is in the database.
+BOOTSTRAP_KEYS = ("port", "log_level", "modules", "inventory_backend", "inventory_url", "spoolman_url",
+                  "native_moonraker", "station")                      # whole top-level keys
+BOOTSTRAP_PARTS = {"web": ("port",)}                                  # sections split: only these names stay
+SETTINGS_DOCUMENT = "settings"                                        # its row in ops.hub_document
+
+
+def split_bootstrap(cfg: dict) -> tuple[dict, dict]:
+    """`cfg` as (what stays in the files, what ENTERPRISE_PG keeps in the database)."""
+    boot: dict = {}
+    moved: dict = {}
+    for key, value in cfg.items():
+        if key in BOOTSTRAP_KEYS:
+            boot[key] = value
+        elif key in BOOTSTRAP_PARTS and isinstance(value, dict):
+            for half, stays in ((boot, True), (moved, False)):
+                part = {k: v for k, v in value.items() if (k in BOOTSTRAP_PARTS[key]) is stays}
+                if part:
+                    half[key] = part
+        else:
+            moved[key] = value
+    return boot, moved
+
+
+def _in_database() -> bool:
+    """True in ENTERPRISE_PG, the demo included: the Hub's settings are never the demo's own."""
+    from . import datastore_mode
+    if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
+        return False
+    datastore_mode.guard_store("S01", backend="postgresql")
+    return True
+
+
 def load_raw() -> dict:
-    """What the settings files hold, with no defaults merged in ({} when there is none): config.xml when it reads, else
-    config.json; an error (ValueError) only when no form reads."""
+    """The saved settings, with no defaults merged in ({} when there are none). HOME and LEGACY_SPLIT: the files.
+    ENTERPRISE_PG: the bootstrap keys from the files and every other key from the database; a file's value of such a key
+    is not read, and a database that does not answer raises `moved_store.Unreachable` (an OSError)."""
+    files = _load_files()
+    if not _in_database():
+        return files
+    from . import moved_store
+    from .enterprise.store.repos import intake_state_c
+    with moved_store.reading() as tx:
+        stored = intake_state_c.read(tx, SETTINGS_DOCUMENT) or {}
+    boot, moved = split_bootstrap(files)[0], split_bootstrap(stored)[1]
+    for key, value in boot.items():
+        both = isinstance(value, dict) and isinstance(moved.get(key), dict)
+        moved[key] = {**moved[key], **value} if both else value
+    return moved
+
+
+def load_bootstrap() -> dict:
+    """The settings for a caller that needs the bootstrap keys only and must not wait for the database. ENTERPRISE_PG:
+    those keys alone, with their defaults, so another key is missing rather than a default. Other modes: `load()`."""
+    if not _in_database():
+        return load()
+    return _merge(split_bootstrap(DEFAULTS)[0], split_bootstrap(_load_files())[0])
+
+
+def _load_files() -> dict:
+    """What the settings files hold ({} when there is none): config.xml when it reads, else config.json; an error
+    (ValueError) only when no form reads."""
     from .profiles import statexml
 
     xf = _xml_file()
@@ -470,16 +531,20 @@ def _with_inventory_urls(cfg: dict, before: dict) -> dict:
 
 
 def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool = False) -> None:
-    """Both forms (the JSON form stays for one release, for `update --rollback`)."""
+    """Both forms (the JSON form stays for one release, for `update --rollback`). ENTERPRISE_PG: the files keep the
+    bootstrap keys only and the database the rest."""
     from .profiles import statexml
     xf = _xml_file()
+    in_database = _in_database()
     with _save_lock(xf.parent):
         # The root-owned marker survives damage to both settings files during managed operation.
         managed_marker = xf.parent / PRINT_MANAGEMENT_MARKER
         activation = print_management_activation()
         try:
             before = load_raw()
-        except (ValueError, OSError):
+        except (ValueError, OSError) as e:
+            if in_database and isinstance(e, OSError):
+                raise               # a database that does not answer is not "no settings"
             if activation is not None and activation != b"release-approved\n":
                 from .modules import ModuleError
                 raise ModuleError("restore readable settings before changing a potentially managed installation") from None
@@ -498,18 +563,27 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool =
         if any(x.startswith(f"{xf} (") for x in statexml.problems()) and xf.exists() and _parses_broken(xf):
             _set_aside(xf)                  # never write over what could not be read (a passing read error keeps the file)
             statexml.clear_problem(xf)
-        js = json.dumps(cfg, indent=2).encode("utf-8")
+        database = contextlib.nullcontext()
+        if in_database:
+            from . import moved_store
+            from .enterprise.store.repos import intake_state_c
+            database = moved_store.write()
         # config.json first, then config.xml with its hash: a stop in between leaves a hash that does not match, and the
         # next read takes the newer JSON
         try:
-            if next_record is None and activation is not None and activation != b"release-approved\n":
-                _write(managed_marker, lambda fh: fh.write(b"release-approved\n"))
-            _write(_file(), lambda fh: fh.write(js))
-            _write(xf, lambda fh: fh.write(statexml.dumps("config", {**cfg, "json_sha256": hashlib.sha256(js).hexdigest()})))
-            if next_record is not None and next_record != activation:
-                # Write approval last. A partial update leaves a mismatched pair fenced.
-                _write(managed_marker, lambda fh: fh.write(next_record))
-            elif next_record is None and activation is not None:
-                managed_marker.unlink(missing_ok=True)
+            with database as tx:        # the database commits after the files are written
+                if tx is not None:
+                    cfg, moved = split_bootstrap(cfg)
+                    intake_state_c.save(tx, SETTINGS_DOCUMENT, moved)
+                js = json.dumps(cfg, indent=2).encode("utf-8")
+                if next_record is None and activation is not None and activation != b"release-approved\n":
+                    _write(managed_marker, lambda fh: fh.write(b"release-approved\n"))
+                _write(_file(), lambda fh: fh.write(js))
+                _write(xf, lambda fh: fh.write(statexml.dumps("config", {**cfg, "json_sha256": hashlib.sha256(js).hexdigest()})))
+                if next_record is not None and next_record != activation:
+                    # Write approval last. A partial update leaves a mismatched pair fenced.
+                    _write(managed_marker, lambda fh: fh.write(next_record))
+                elif next_record is None and activation is not None:
+                    managed_marker.unlink(missing_ok=True)
         finally:
             _invalidate_load_cache()

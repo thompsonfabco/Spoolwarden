@@ -26,6 +26,7 @@ from pathlib import Path
 from .. import config, datastore_mode, demo, inventory_database, pairing, safe_fs
 from ..inventory_identity import client_authority
 from ..profiles import statexml
+from .provider import inventory_provider
 
 log = logging.getLogger(__name__)  # this module's logger
 
@@ -323,14 +324,18 @@ def problems() -> tuple[list[Path], list[Path], int, list[dict]]:
 
 def holder(sm, uid: str) -> str | None:
     """The key of the unfinished save that still has to link the tag `uid` in this client's inventory, or None. The caller
-    holds `_LOCK`. Where no records can be (another inventory, the demo, the Enterprise database) there are none."""
+    holds `_LOCK`. Where no records can be (another inventory, the demo) there are none. In the Enterprise database the
+    inventory keeps the pending tags (`save_intent`), and one that does not answer raises."""
     sm = getattr(sm, "client", sm)          # a provider around the client
     if getattr(sm, "inventory_backend_key", None) != "native" or demo.is_on():
         return None
+    if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
+        intent = inventory_provider(sm).save_intent(uid=uid)
+        return None if intent is None else key_of(intent["producer"], intent["save_id"])
     with _guard:
         names = set(_kept)
     names |= {TAG_FILE.fullmatch(n)[1] for n in _names(TAG_FILE)}
-    if not names or datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
+    if not names:
         return None
     wanted = (client_authority(sm), uid)
     return next((key for key in sorted(names) if _reserves(key) == wanted), None)

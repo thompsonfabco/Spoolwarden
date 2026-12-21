@@ -40,6 +40,10 @@ NAT_TOOLS = (("nft", "list", "ruleset"), ("iptables", "-t", "nat", "-S"), ("ip6t
 NAT_TIMEOUT_S = 5                       # how long each of them may take, in seconds
 NAT_VERBS = ("dnat", "redirect", "tproxy")  # what a NAT rule that sends traffic elsewhere is called (any case)
 READY_PROOF_TIMEOUT_S = 2               # how long the root check waits for the proving answer, in seconds
+GENERATION_ENV = "SPOOLWARDEN_LISTENER_GENERATION"     # the drop-in's variable naming the policy generation the unit starts with (ENTERPRISE_PG)
+GENERATION_HEX = re.compile(r"[0-9a-f]{32}")            # what a policy generation looks like
+GENERATION_LINE = re.compile(rf"Environment={GENERATION_ENV}=([0-9a-f]{{32}})")     # the drop-in line that carries it
+GENERATION_TIMEOUT_S = 2                # how long the Hub's readiness waits for the listener's answer, in seconds
 _proving = contextvars.ContextVar("port_proving", default=False)    # set while a check before the arming runs: `_look` then proves the answer too
 PORT_LOOK_WAIT_S = 0.3                  # the pause between two of those looks, in seconds
 PORT_REASONS = ("foreign", "unseen", "unreadable", "stopped", "unproven", "unconfirmed")    # why the port is not proven to be the unit's
@@ -333,14 +337,74 @@ def dropin_text(policy: Policy | None, api_clients=None) -> str:
         dropin += f"IPAddressAllow={' '.join(allowed)}\n"
     from . import moved_store
 
-    # once the list has moved, the listener reads the database and gets no file
-    if api_clients is not None and api_clients.clients and not moved_store.in_database("I06"):
+    if moved_store.in_database("I06"):
+        # The list has moved: the listener reads it from PostgreSQL and gets no file. The drop-in names the policy
+        # generation instead; the unit reports it, and the Hub's readiness waits for it (listener_pending).
+        return dropin + f"Environment={GENERATION_ENV}={listener_generation(dropin, policy, api_clients)}\n"
+    if api_clients is not None and api_clients.clients:
         # The listener's user cannot enter the settings folder (root:group 2750): systemd hands it the root-owned
         # file at start. A change restarts the unit (sync_clients), so it always reads the current list.
         from . import inventory_api_clients
 
         dropin += f"LoadCredential={inventory_api_clients.CREDENTIAL}:{inventory_api_clients.path()}\n"
     return dropin
+
+
+def listener_generation(allowed: str, policy: Policy | None, api_clients) -> str:
+    """The policy generation of a listener started with the drop-in text `allowed`, the printer `policy` and the client
+    list `api_clients`: any change to one of them gives another value."""
+    clients = api_clients.as_json() if api_clients is not None else None
+    text = json.dumps({"allowed": allowed, "policy": policy.config() if policy is not None else None,
+                       "clients": clients}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
+def started_generation() -> str:
+    """The policy generation this listener process was started with (its drop-in's variable), "" when none."""
+    value = os.environ.get(GENERATION_ENV, "")
+    return value if GENERATION_HEX.fullmatch(value) else ""
+
+
+def wanted_generation(path: Path | str | None = None) -> str | None:
+    """The policy generation the installed drop-in starts the listener with; None when there is no drop-in or it names
+    none (the listener is off, or a file-mode drop-in). Raises OSError when the drop-in cannot be read."""
+    try:
+        text = Path(DROPIN if path is None else path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    for line in text.splitlines():
+        found = GENERATION_LINE.fullmatch(line.strip())
+        if found:
+            return found[1]
+    return None
+
+
+def reported_generation() -> str | None:
+    """The policy generation the running listener reports in its readiness answer; None when it does not answer as the
+    listener (stopped, starting, refusing). No proxy of the environment is used."""
+    conn = http.client.HTTPConnection(str(LOCAL), PORT, timeout=GENERATION_TIMEOUT_S)
+    try:
+        conn.request("GET", READY)
+        reply = conn.getresponse()
+        body = json.loads(reply.read(512)) if reply.status == 200 else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    finally:
+        conn.close()
+    if not isinstance(body, dict) or body.get("name") != NAME:
+        return None
+    value = body.get("generation")
+    return value if isinstance(value, str) and GENERATION_HEX.fullmatch(value) else None
+
+
+def listener_pending() -> bool:
+    """Whether the installed drop-in asks for a policy generation the running listener has not reported yet. A drop-in
+    that cannot be read counts as pending: nothing shows the listener serves the new policy."""
+    try:
+        wanted = wanted_generation()
+    except OSError:
+        return True
+    return wanted is not None and reported_generation() != wanted
 
 
 def clients_policy_action(*, armed: bool):

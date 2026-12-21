@@ -38,7 +38,7 @@ def _folders(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     database = config.paths().etc / "enterprise" / "database.xml"     # written by the PostgreSQL fixture
     wiring = database.read_bytes()
-    for name in ("etc", "state", "opt"):
+    for name in ("etc", "state", "opt", "backups"):
         (root / name).mkdir(exist_ok=True)
         monkeypatch.setenv(f"SPOOLWARDEN_{name.upper()}", str(root / name))
     (root / "etc" / "enterprise").mkdir(exist_ok=True)
@@ -65,7 +65,8 @@ def _seed(path: Path, meta: Path) -> None:
 
 def _side_stores(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
     """One record in the file stores a conversion moves; returns the inventory authority."""
-    from spoolwarden import config, event_sink, shopping_list, storage, usage_cost, webhooks
+    from spoolwarden import config, event_sink, inventory_api_clients, inventory_migration, pairing, shopping_list
+    from spoolwarden import storage, usage_cost, webhooks
     from spoolwarden.inventory import advice, recalls
     from spoolwarden.inventory_client import InventoryClient
     from spoolwarden.inventory_identity import authority_id
@@ -86,6 +87,13 @@ def _side_stores(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
     sample = {"authority": authority, "spool_id": 3, "line": "Standard", "construction": "cardboard", "revision": "A"}
     inventory_advice_tab.perform("weigh_empty", {**sample, "confirmed_empty": True, "measured_g": 170,
                                                  "uncertainty_g": 1}, cfg)
+    inventory_advice_tab.perform("rate", {"authority": authority, "filament_id": 1, "entry": "first", "adhesion": 4,
+                                          "stringing": 3, "dimensions": 5, "quality": 4, "nozzle_mm": 0.4,
+                                          "printer": "A", "preset": "Basic r2", "conditions": "dry"}, cfg)
+    inventory_api_clients.save(inventory_api_clients.ClientList(None, (
+        inventory_api_clients.Client("192.168.1.40", "Label tool", "read-write"),)))
+    inventory_migration.queue_follow("printer-a", "add")
+    pairing.redeem_code(pairing.issue("source-phone").code)     # one paired device
     monkeypatch.setattr(socket, "getaddrinfo",
                         lambda host, port, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (_LOOKUP, port))])
     webhooks.configure({"url": "https://hooks.example.test/delivery", "kinds": ["backup.finished"]})

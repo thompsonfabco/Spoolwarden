@@ -412,7 +412,7 @@ def _enterprise_on() -> bool:
     """The module is enabled. Only then is the refusal also spooled; with it off (or its state unknown) nothing is
     written, no event, no spool file and no folder, as the base install without Enterprise."""
     try:
-        return "enterprise" in modules.enabled(config.load())
+        return "enterprise" in modules.enabled(config.load_bootstrap())
     except Exception:  # noqa: BLE001 - not shown to be on: the refusal stands, nothing is spooled
         return False
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 
-from .. import alerts, alerts_api, config, datastore_mode, library, locations_cli, menu_ui, modules, output, spools_cli, storage, storage_api, voice_cli
+from .. import alerts, alerts_api, config, datastore_mode, library, locations_cli, menu_ui, modules, moved_store, output, spools_cli, storage, storage_api, voice_cli
 from ..bridge import registry
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman, SpoolmanError
@@ -94,6 +94,8 @@ class _ConfigMenu(_ConfigSaveMixin):
             except datastore_mode.DatastoreRefused as exc:
                 fields = datastore_mode.refusal_fields(exc)
                 return f"{fields['message']} ({exc.reason}). {exc.action}"
+            except moved_store.Unreachable:
+                return "not read: the database does not answer"
             return text + ("  (will be removed)" if gone else "  (not saved)" if it.id in self.staged else "")
         v = self.value(it)
         text = self.show(it, v)
@@ -282,7 +284,11 @@ class _ConfigMenu(_ConfigSaveMixin):
         names = {"local": "On this Hub", "cloud": "Cloud (Claude)"}
         text = " then ".join(names[r] for r in order)
         if "cloud" in order:
-            text += f"{sep}{self.value(_ITEMS['reads'])} reads a day{sep}key {'set' if self.key_set() else 'not set'}"
+            try:
+                key = "set" if self.key_set() else "not set"
+            except moved_store.Unreachable:
+                key = "not read: the database does not answer"
+            text += f"{sep}{self.value(_ITEMS['reads'])} reads a day{sep}key {key}"
         if sc_st.get("saved"):
             text += f"{sep}{output.fill(_cli_text('cli_status_share_corrections_on'), count=sc_count)}"
         elif sc_count > 0:
@@ -333,6 +339,8 @@ class _ConfigMenu(_ConfigSaveMixin):
     def key_set(self) -> bool:
         if "apikey" in self.staged:
             return self.staged["apikey"] is not _Remove
+        if context._key_in_database():
+            return context.key_stored()
         return bool(context.read_key())
 
     def passphrase_set(self) -> bool:
@@ -488,7 +496,12 @@ class _ConfigMenu(_ConfigSaveMixin):
             ok, text = context.check_key()
             ui.say(text if ok else f"{text}.")
         elif letter == "x" and gid == "reader":
-            if not self.key_set():
+            try:
+                stored = self.key_set()
+            except moved_store.Unreachable:
+                ui.say("The key is not read: the database does not answer.")
+                return
+            if not stored:
                 ui.say("No key is set.")
                 return
             yes = ui.yesno("Remove the Anthropic API key? Label Reader: Cloud (Claude) stops reading labels until a new key is set.")

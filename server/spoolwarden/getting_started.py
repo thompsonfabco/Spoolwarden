@@ -125,7 +125,7 @@ def _step(sid: str, cfg: dict, fr: firstrun.FirstRun, backup_done: bool | None =
         try:
             if moved_store.in_database("S08"):
                 from .cli import context
-                has = bool(context.read_key())
+                has = context.key_stored()
             else:
                 has = (config.paths().etc / cli.KEY_FILE).stat().st_size > 0
         except moved_store.Unreachable:
