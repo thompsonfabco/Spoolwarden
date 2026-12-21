@@ -224,11 +224,13 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     # HOME <-> LEGACY_SPLIT follows database.xml; MIGRATING, ENTERPRISE_PG and RECOVERY_REQUIRED are never changed.
     # The boot check's unit: every writer unit wants it, so it is installed whatever the modules are.
     acts.append(A("install_unit", hostlayout.DATASTORE_CHECK_UNIT))
+    acts += [A("install_unit", u) for u in _unit_files(hostlayout.ARCHIVE_EXPIRE_TIMER)]
     acts.append(A("datastore_recompute"))
     # LDAP egress reads the remote database address published after the guarded helper check.
     acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
     acts.append(A("daemon_reload"))
     acts.append(A("datastore_check_enable"))     # enabled before any writer unit is (re)started
+    acts.append(A("enable", hostlayout.ARCHIVE_EXPIRE_TIMER))     # the 90 days of a conversion's archive (T07-2)
 
     # Phase 2: start things, the inventory first.
     if native_inventory:

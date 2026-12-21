@@ -283,3 +283,13 @@ def test_only_a_finished_archive_past_its_date_is_removed(tmp_path):
             f'<archive retain_until="{until or ""}" finished="{finished}"/>')
     assert [p.name for p in archive.expire(tmp_path, today)] == ["old"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["half", "new", "odd"]
+
+
+def test_the_retention_timer_is_installed_and_enabled_whatever_the_modules_are():
+    from spoolwarden.apply import plan as apply_plan
+
+    assert apply_plan._unit_files(hostlayout.ARCHIVE_EXPIRE_TIMER) == [
+        hostlayout.ARCHIVE_EXPIRE_TIMER, hostlayout.ARCHIVE_EXPIRE_UNIT]
+    units = Path(__file__).resolve().parents[2] / "install" / "systemd"
+    service = (units / hostlayout.ARCHIVE_EXPIRE_UNIT).read_text(encoding="utf-8")
+    assert f"-m {archive.__name__}\n" in service and f"ReadWritePaths=-{archive.ARCHIVE.as_posix()}\n" in service

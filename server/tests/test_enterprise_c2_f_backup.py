@@ -193,6 +193,7 @@ def test_f052_rotation_never_writes_a_key_file_in_credential_mode(kit, creds, mo
 def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
     """Completeness: each shipped unit either gets the credential drop-in or is named here with why it needs none."""
     no_secrets = {
+        "spoolwarden-archive-expire.service": "removes old conversion archives (root): reads no secret",
         "filament-kit-backup.service": "PostgreSQL dump via sw_backup: no master key needed",
         "filament-kit-build.service": "profiles build as the kit user: no enterprise secret",
         "spoolwarden-datastore-check.service": "the database mode check (root): reads the record and probes "

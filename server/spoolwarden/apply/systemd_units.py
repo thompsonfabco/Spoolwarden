@@ -58,6 +58,7 @@ UDEV_TEXT = (
 # A timer/path unit starts its companion service; both files must be installed.
 _COMPANION = {
     "filament-kit-build.path": "filament-kit-build.service",
+    hostlayout.ARCHIVE_EXPIRE_TIMER: hostlayout.ARCHIVE_EXPIRE_UNIT,     # no module's: a converted Hub keeps its date
     "filament-kit-library.timer": "filament-kit-library.service",
     "filament-kit-backup.timer": "filament-kit-backup.service",
     "filament-kit-update.timer": "filament-kit-update.service",

@@ -1,0 +1,10 @@
+[Unit]
+Description=Spoolwarden: check the conversion archive's retention date every day
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
