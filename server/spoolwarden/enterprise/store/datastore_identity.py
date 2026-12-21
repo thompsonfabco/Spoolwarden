@@ -64,12 +64,14 @@ def _bound_target(cursor: Any, state: dm.ModeState) -> VerifiedTarget:
     return target
 
 
-def verify_target(cursor: Any) -> VerifiedTarget:
-    """Check a live destination in the caller's snapshot, including an explicit dump or drain target."""
-    state = dm.guard_store(dm.GUARD_GENERIC, backend="postgresql")
-    if state.mode == dm.LEGACY_SPLIT:
+def verify_target(cursor: Any, *, holder: dm.TransitionLock | None = None) -> VerifiedTarget:
+    """Check a live destination in the caller's snapshot, including an explicit dump or drain target. `holder` is the
+    conversion's transition lock: under MIGRATING a split installation's database is still the split one."""
+    state = dm.guard_store(dm.GUARD_GENERIC, backend="postgresql", holder=holder)
+    converting = state.mode == dm.MIGRATING and state.record is not None and state.record.earlier_mode == dm.LEGACY_SPLIT
+    if converting or state.mode == dm.LEGACY_SPLIT:
         cursor.execute("SELECT pg_catalog.current_database()")
-        return VerifiedTarget(state.mode, cursor.fetchone()[0], None, None, None, None)
+        return VerifiedTarget(dm.LEGACY_SPLIT, cursor.fetchone()[0], None, None, None, None)
     return _bound_target(cursor, state)
 
 

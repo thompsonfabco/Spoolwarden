@@ -315,7 +315,7 @@ class ModeState:
 
 
 _WINDOWS_STATE = ModeState(HOME, detail="the Windows Hub: HOME is fixed in code")    # what every read gives on Windows
-_cache: dict[str, tuple[bytes, ModeState]] = {}
+_cache: dict[str, tuple[bytes, ModeState]] = {}    # path -> the bytes last parsed and what they said
 
 
 def _state_of(rec: Record) -> ModeState:
@@ -1329,7 +1329,7 @@ def open_handles_inside(folders: Iterable[Path], proc_root: Path = Path("/proc")
 
 def enter_migrating(lock: TransitionLock, *, path: Path | None = None) -> Record:
     """Freeze step 2, for the migration tool only: under the held transition lock, write MIGRATING with the
-    current mode as the earlier mode. No command of this release calls it."""
+    current mode as the earlier mode. Only the conversion's freeze calls it; no command of this release does."""
     if lock.fd < 0:
         raise TransitionBusy("the transition lock is not held")
     p = Path(path) if path is not None else record_path()
@@ -1339,6 +1339,23 @@ def enter_migrating(lock: TransitionLock, *, path: Path | None = None) -> Record
         if rec is None or rec.mode not in (HOME, LEGACY_SPLIT, ENTERPRISE_PG):
             raise cur.refusal() if not cur.ok else DatastoreRefused("migrating", "already migrating", mode=cur.mode)
         new = transition(rec, MIGRATING, earlier_mode=rec.mode)
+        write_record(new, p)
+        return new
+
+
+def leave_migrating(lock: TransitionLock, *, path: Path | None = None) -> Record:
+    """Undo a freeze that changed no data: back to the earlier mode, under the held transition lock. A record that
+    never reached MIGRATING is left as it is."""
+    if lock.fd < 0:
+        raise TransitionBusy("the transition lock is not held")
+    p = Path(path) if path is not None else record_path()
+    with _record_lock_at(p):
+        rec = _current(p).record
+        if rec is None:
+            raise DatastoreRefused("migrating", "no migration to leave", mode=_current(p).mode)
+        if rec.mode != MIGRATING:
+            return rec
+        new = transition(rec, rec.earlier_mode, earlier_mode="")
         write_record(new, p)
         return new
 

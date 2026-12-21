@@ -8270,6 +8270,13 @@
     <string name="check_saves_waiting_fix">the Hub tries again every minute. Give up, in Checks on the Hub page, leaves the spools as they are and frees the tag</string>
     <string name="check_saves_give_up">Give up</string>
     <string name="check_saves_given_up">Given up. Check the list before you add the rest.</string>
+    <!-- 1=what -->
+    <string name="check_rename_unfinished">Unfinished %1$s</string>
+    <string name="check_rename_unfinished_fix">run the rename again to finish it, or discard it: the spools stay where they are</string>
+    <string name="check_rename_discard">Discard rename</string>
+    <string name="check_rename_discard_ask">Discard the unfinished rename? The spools stay where they are and it cannot be resumed.</string>
+    <string name="check_rename_discarded">Discarded. The spools stayed where they are.</string>
+    <string name="check_rename_none">No rename is unfinished.</string>
     <string name="check_saves_none">This save is finished or gone.</string>
     <!-- 1=count -->
     <string name="check_not_sent">%1$d inventory changes made before the restore were not confirmed and are not sent again</string>
