@@ -218,12 +218,6 @@ def _perform(role, original):
 def _read(phase, role, original, refused, client=None):
     state = dm.read_mode()
     assert state.mode == (dm.MIGRATING if refused else dm.ENTERPRISE_PG)
-    if role == "service" and original:
-        if client is None:
-            with TestClient(api.create_app(sm=object(), enabled_modules=frozenset({"enterprise"}))) as local:
-                _outer_info(local, refused)
-        else:
-            _outer_info(client, refused)
     result = None
     with _probe() as trace:
         if refused:
@@ -232,6 +226,12 @@ def _read(phase, role, original, refused, client=None):
             result = caught.value.reason
         else:
             result = _perform(role, original)
+    if role == "service" and original:  # after the probe: /api/info opens the pool, whose self-check the probe must see
+        if client is None:
+            with TestClient(api.create_app(sm=object(), enabled_modules=frozenset({"enterprise"}))) as local:
+                _outer_info(local, refused)
+        else:
+            _outer_info(client, refused)
     st = store._STORES.get(role)
     _event(phase, role=role, original=original, mode=state.mode, generation=state.record.generation,
            store=id(st) if st else None, connector=id(st._read_connector) if st else None,
