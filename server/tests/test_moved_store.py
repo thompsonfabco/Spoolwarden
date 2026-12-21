@@ -69,3 +69,46 @@ def test_pg_a_sealed_secret_is_not_clear_in_the_database(moved_pg):
     with moved_store.read() as tx:
         assert secret.get(tx, "private") == "not-for-the-dump" and secret.keys(tx) == ["private"]
         assert "not-for-the-dump" not in secret.records.get(tx, "private")["value_enc"]
+
+
+def test_pg_a_master_key_rotation_moves_the_sealed_secrets_too(moved_pg):
+    from spoolwarden.enterprise.store.repos import secrets as secrets_repo
+
+    secret = forms.Sealed("O17")
+    with moved_store.write() as tx:
+        secret.put(tx, "private", "kept", actor="test")
+    with moved_store.write("helper") as tx:
+        secrets_repo.lock_encrypted(tx)
+        before = secrets_repo.sealed_names(tx)
+        assert list(before.values()) == ["sealed:O17:private"] and set(before) <= set(secrets_repo.list_encrypted(tx))
+        secrets_repo.rotate_all_encrypted(tx, lambda stored: "enc:v1:BBBB", "root")
+        assert list(secrets_repo.sealed_names(tx)) == ["enc:v1:BBBB"]
+
+
+def test_pg_an_unreadable_document_is_not_read_as_nothing(moved_pg):
+    voice = forms.Document("ops.hub_document", ("name",), body="doc", version="version", flag="unreadable")
+    with moved_store.write() as tx:
+        forms.Records("ops.hub_document", ("name",)).add(tx, {"name": "voice", "unreadable": True})
+    with moved_store.write() as tx:
+        with pytest.raises(forms.UnreadableDocument) as seen:
+            voice.read(tx, "voice")
+        assert voice.save(tx, "voice", document={"a": 1}, expect=seen.value.version)
+        assert voice.read(tx, "voice") == ({"a": 1}, seen.value.version + 1)
+
+
+def test_pg_two_workers_claiming_at_once_take_different_rows(moved_pg):
+    queue = forms.Queue("delivery.pm_webhook_delivery", ("delivery_id",), json_columns=())
+    with moved_store.write() as tx:
+        forms.Records("delivery.pm_webhook_subscription", ("id",)).add(
+            tx, {"id": "s", "owner_id": "o", "url": "https://hook.invalid", "event_kinds": [],
+                 "secret_fingerprint": "f", "secret_sha256": "h"})
+        for name in ("d1", "d2"):
+            queue.add(tx, {"delivery_id": name, "subscription_id": "s", "owner_id": "o", "event_kind": "k",
+                           "idempotency_key": name, "body": "{}", "status": "queued"})
+    take = dict(state="status", ready=("queued",), taken="sending", order=("seq",), lease=("lease_until", 60),
+                due="next_attempt_at")
+    with moved_store.write() as first:
+        one = queue.claim(first, **take)
+        with moved_store.write() as second:
+            two = queue.claim(second, **take)
+    assert [r["delivery_id"] for r in one + two] == ["d1", "d2"]

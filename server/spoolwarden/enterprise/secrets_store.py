@@ -478,13 +478,14 @@ def rotate_all_secrets(*, updated_by: str = "cli", tx: Any = None) -> int:
     _check_rotatable()
     finish_key_rotation(committed=False)
     new_kek, new_path = prepare_new_kek()
+    sealed: dict[str, str] = {}  # sealed value -> the name it is bound to, read in the rotating transaction
 
     def _reencrypt(first: str, second: str | None = None) -> str:
         if second is not None:
             key_name, stored = first, second
             return _encrypt_with_kek(new_kek, key_name, decrypt_secret(key_name, stored))
         stored = first
-        for cand in (*sorted(CONFIG_SECRET_NAMES), "acme_account_key"):
+        for cand in _names_for(stored, sealed):
             try:
                 pt = decrypt_secret(cand, stored)
             except SecretsError:
@@ -494,20 +495,33 @@ def rotate_all_secrets(*, updated_by: str = "cli", tx: Any = None) -> int:
 
     try:
         if tx is not None:
+            secrets_repo.lock_encrypted(tx)             # first: no secret is saved between the two reads
+            sealed.update(secrets_repo.sealed_names(tx))
             return secrets_repo.rotate_all_encrypted(tx, _reencrypt, updated_by)
         with store.get("helper").write.helper() as wtx:
+            secrets_repo.lock_encrypted(wtx)
+            sealed.update(secrets_repo.sealed_names(wtx))
             count = secrets_repo.rotate_all_encrypted(wtx, _reencrypt, updated_by)
         commit_new_kek(new_path)
     except BaseException:
         try:
-            new_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+            if tx is not None:      # the caller's transaction has not committed, and it holds the tables
+                new_path.unlink(missing_ok=True)
+            else:                   # it may have committed: the stored secrets decide which key stays
+                finish_key_rotation(committed=False)
+        except Exception:  # noqa: BLE001 - both key files stay, and the next rotation finishes this one
+            log.warning("master key rotation broke off; %s is kept", new_path, exc_info=True)
         raise
     return count
 
 
-def _opens_with(kek: bytes, stored: str) -> bool:
+def _names_for(stored: str, sealed: dict[str, str]) -> tuple[str, ...]:
+    """The names `stored` can be bound to: its own row's for a sealed secret, else the config secret names."""
+    name = sealed.get(stored)
+    return (name,) if name else (*sorted(CONFIG_SECRET_NAMES), "acme_account_key")
+
+
+def _opens_with(kek: bytes, stored: str, sealed: dict[str, str] | None = None) -> bool:
     """True when the `enc:v1:` value `stored` decrypts under `kek` for one of the names it can be stored under."""
     payload = stored[len(ENC_PREFIX):]
     padded = payload + ("=" * ((4 - len(payload) % 4) % 4))
@@ -521,7 +535,7 @@ def _opens_with(kek: bytes, stored: str) -> bool:
     if len(blob) < _NONCE_LEN + 16:
         return False
     aes = AESGCM(kek)
-    for name in (*sorted(CONFIG_SECRET_NAMES), "acme_account_key"):
+    for name in _names_for(stored, sealed or {}):
         try:
             aes.decrypt(blob[:_NONCE_LEN], blob[_NONCE_LEN:], name.encode("utf-8"))
             return True
@@ -560,17 +574,20 @@ def finish_key_rotation(*, committed: bool) -> bool:
     new_kek = _parse_kek_bytes(new_raw, str(new_path))
     cur_kek = _parse_kek_bytes(cur_raw, str(_master_key_path())) if cur_raw.strip() else None
 
+    sealed: dict[str, str] = {}  # sealed value -> the name it is bound to
+
     def _key_of(stored: str) -> str:
         if not isinstance(stored, str) or not stored.startswith(ENC_PREFIX):
             return "plain"
-        if _opens_with(new_kek, stored):
+        if _opens_with(new_kek, stored, sealed):
             return "new"
-        if cur_kek is not None and _opens_with(cur_kek, stored):
+        if cur_kek is not None and _opens_with(cur_kek, stored, sealed):
             return "old"
         return "neither"
 
     with store.get("helper").write.helper() as wtx:
         secrets_repo.lock_encrypted(wtx)
+        sealed.update(secrets_repo.sealed_names(wtx))
         kinds = [_key_of(v) for v in secrets_repo.list_encrypted(wtx)]
         lost = kinds.count("neither")
         if lost:
@@ -588,7 +605,7 @@ def finish_key_rotation(*, committed: bool) -> bool:
             def _to_new(stored: str) -> str:
                 if _key_of(stored) != "old":
                     return stored
-                for cand in (*sorted(CONFIG_SECRET_NAMES), "acme_account_key"):
+                for cand in _names_for(stored, sealed):
                     try:
                         pt = AESGCM(cur_kek).decrypt(*_split_blob(stored), cand.encode("utf-8"))
                     except InvalidTag:
