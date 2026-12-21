@@ -1837,6 +1837,7 @@ window.SW_TEXT = Object.freeze({
   "settings_reader_group_recent": "Recently added",
   "settings_reader_keep": "Records kept",
   "settings_reader_keep_error": "Enter a whole number from 0 to 500.",
+  "settings_reader_keep_unread": "The kept records were not read.",
   "settings_reader_keep_hint": { "one": "How many of the newest additions Recently added keeps with their photos (0 keeps none). Now {count} record, {size} of photos; a record with photos takes about 0.5 to 2 MB.", "other": "How many of the newest additions Recently added keeps with their photos (0 keeps none). Now {count} records, {size} of photos; a record with photos takes about 0.5 to 2 MB." },
   "settings_reader_key": "Anthropic API key",
   "settings_reader_key_checking": "Checking the key…",

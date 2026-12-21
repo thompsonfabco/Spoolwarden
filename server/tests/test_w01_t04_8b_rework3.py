@@ -7,7 +7,8 @@ import threading
 import pytest
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
-from spoolwarden import config, status
+from spoolwarden import config, intake_history, moved_store, status
+from spoolwarden.setup_console import general_tab
 from spoolwarden.inventory import save_intent, save_records, save_replay
 from test_w01_t04_8b_3 import SAVE_ID, UID, _lose, _save, client, pg  # noqa: F401 - helpers and fixtures
 
@@ -94,3 +95,12 @@ def test_a_left_over_save_is_given_up_in_checks(client, monkeypatch):
     assert save_replay.give_up(number) and not save_replay.give_up(number)
     assert save_records.holder(client, UID) is None and len(client.get("spool")) == 1
     assert _save(client).tag_refused                       # the resend links nothing
+
+
+@pytest.mark.parametrize("error", [moved_store.Unreachable("away"), RuntimeError("away")])
+def test_an_unread_history_is_not_no_records(monkeypatch, error):
+    def fail():
+        raise error
+    monkeypatch.setattr(intake_history, "_ids_newest_first", fail)
+    use = general_tab._history_use()
+    assert use["available"] is False and use["message"] and "count" not in use

@@ -1941,6 +1941,7 @@
   "settings_reader_group_recent": "Zuletzt hinzugefügt",
   "settings_reader_keep": "Aufbewahrte Einträge",
   "settings_reader_keep_error": "Geben Sie eine ganze Zahl von 0 bis 500 ein.",
+  "settings_reader_keep_unread": "Die aufbewahrten Einträge wurden nicht gelesen.",
   "settings_reader_keep_hint": {
     "one": "Wie viele der neuesten Einträge unter „Zuletzt hinzugefügt“ samt Fotos behalten werden (0 behält keine). Derzeit {count} Eintrag, {size} an Fotos; ein Eintrag mit Fotos benötigt etwa 0,5 bis 2 MB.",
     "other": "Wie viele der neuesten Einträge unter „Zuletzt hinzugefügt“ samt Fotos behalten werden (0 behält keine). Derzeit {count} Einträge, {size} an Fotos; ein Eintrag mit Fotos benötigt etwa 0,5 bis 2 MB."

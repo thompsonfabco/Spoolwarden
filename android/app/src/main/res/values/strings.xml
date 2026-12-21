@@ -2335,6 +2335,7 @@
     <string name="settings_reader_group_recent">Recently added</string>
     <string name="settings_reader_keep">Records kept</string>
     <string name="settings_reader_keep_error">Enter a whole number from 0 to 500.</string>
+    <string name="settings_reader_keep_unread">The kept records were not read.</string>
     <!-- 1=count 2=size -->
     <plurals name="settings_reader_keep_hint">
         <item quantity="one">How many of the newest additions Recently added keeps with their photos (0 keeps none). Now %1$d record, %2$s of photos; a record with photos takes about 0.5 to 2 MB.</item>
