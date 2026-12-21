@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..web import push
-from . import core
+from . import core, events
 
 PUSH = ("O16", "C34")               # the subscriptions and their keys: one file
 HOOKS = ("O20", "O21")              # webhook rules and their deliveries: one database
@@ -255,6 +255,7 @@ def _read_hooks(source: core.Source):
     if tables is None:
         return
     imported: set[str] = set()      # rule ids that became rows
+    position = None                 # the last imported event, read once
     for number, row in enumerate(tables[0], 1):
         try:
             values, key = _rule(row)
@@ -263,6 +264,9 @@ def _read_hooks(source: core.Source):
             yield core.Refused("O20", _place(name, "rule", row.get("id"), number), reason)
             continue
         imported.add(values["id"])
+        if position is None:        # later events are caught up, earlier ones are not sent again
+            position = events.last_event_id(source)
+        values["position"] = position
         yield core.Row("delivery.webhook_rule", (values["id"],), values)
         yield _secret("O20", values["id"], key)
     for number, row in enumerate(tables[1], 1):

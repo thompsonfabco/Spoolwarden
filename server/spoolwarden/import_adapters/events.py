@@ -307,6 +307,14 @@ def _conditions_file(folder: Path) -> tuple[dict[str, dict], list[tuple[str, str
     return out, refused
 
 
+def last_event_id(source: core.Source) -> int:
+    """The newest event number of the import, where later events continue from; 0 when there is no event log."""
+    for item in _read_head(source):
+        if isinstance(item, core.Row):
+            return item.values["last_id"]
+    return 0
+
+
 def _read_head(source: core.Source) -> Iterator[core.Row | core.Refused]:
     folder = _folder(source)
     events, _refusals, top = _scan(source)          # the month files' refusals are reported by O01

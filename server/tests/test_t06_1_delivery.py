@@ -100,7 +100,7 @@ def test_webhook_rules_and_deliveries(source, monkeypatch):
     result = _run(HOOKS, source)
     rule, = _rows(result, "delivery.webhook_rule")
     assert (rule["id"], rule["version"], rule["enabled"], rule["kinds"]) == (made["id"], 1, True, ["backup.failed"])
-    assert "position" not in rule
+    assert rule["position"] == 0                                    # no event log: later events are all new
     sealed, = _rows(result, "ops.sealed_secret")
     assert (sealed["key"], sealed["secret"]) == (made["id"], made["signing_key"])
     sent, = _rows(result, "delivery.webhook_delivery")
