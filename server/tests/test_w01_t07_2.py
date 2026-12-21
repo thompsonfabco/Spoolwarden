@@ -2,6 +2,9 @@
 component that never answers). Made-up folders and units; the database is a stand-in and activation writes the record."""
 from __future__ import annotations
 
+import shutil
+import stat
+import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -123,8 +126,8 @@ def test_the_archive_lies_outside_every_seal_root_and_backup_root():
         assert not archive.ARCHIVE.is_relative_to(root) and not Path(root).is_relative_to(archive.ARCHIVE), root
 
 
-def _snapshot(tmp_path, content: str):
-    """A snapshot of one file, and an archive that holds that file with `content`."""
+def _snapshot(tmp_path, archived: str | None = None, live: str | None = None):
+    """A snapshot of one file with a dump and lists; the file in the archive and in its own place as asked."""
     snapshot, kept = tmp_path / "work" / "run", tmp_path / "archive" / "cut"
     source = tmp_path / "live" / "reads.xml"
     (snapshot / "state").mkdir(parents=True)
@@ -133,25 +136,69 @@ def _snapshot(tmp_path, content: str):
     (snapshot / archive.conversion_seals.JOURNAL).write_text("<seals/>")
     (snapshot / freezer.MANIFEST).write_text(
         f'<snapshot><entry name="state/reads.xml" source="{source}" kind="file"/></snapshot>')
-    moved = kept / "files" / source.relative_to(source.anchor)
-    moved.parent.mkdir(parents=True)
-    moved.write_text(content)
+    kept.mkdir(parents=True)
+    for path, text in ((kept / "files" / source.relative_to(source.anchor), archived), (source, live)):
+        if text is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
     return snapshot, kept
 
 
+def _copied(kept: Path) -> set[str]:
+    return {e.get("name") for e in ET.parse(kept / archive.JOURNAL).getroot().findall("copy")}
+
+
+ALWAYS = {freezer.DUMP, freezer.MANIFEST, "seals.xml"}      # snapshot files that are nowhere else
+
+
 @posix_only
-def test_the_snapshot_goes_only_when_the_archive_holds_all_of_it(tmp_path):
-    snapshot, kept = _snapshot(tmp_path, "<reads/>")
+@pytest.mark.parametrize("archived,live,extra", [
+    ("<reads/>", None, set()),                          # identical in the archive
+    (None, "<reads/>", set()),                          # identical in its own place
+    ("<reads>newer</reads>", None, {"state/reads.xml"}),
+    (None, "<reads>newer</reads>", {"state/reads.xml"}),
+])
+def test_only_what_is_nowhere_else_is_copied_before_the_snapshot_goes(tmp_path, archived, live, extra):
+    snapshot, kept = _snapshot(tmp_path, archived, live)
     assert "removed" in archive.drop_snapshot(snapshot, kept) and not snapshot.exists()
-    assert (kept / archive.RECORDS / freezer.DUMP).read_bytes() == b"dump"
-    assert "removed" in archive.drop_snapshot(snapshot, kept)       # a stop in between is finished
+    assert _copied(kept) == ALWAYS | extra
+    records = kept / archive.RECORDS
+    assert (records / freezer.DUMP).read_bytes() == b"dump"
+    assert stat.S_IMODE((records / freezer.DUMP).stat().st_mode) == 0o400
 
 
 @posix_only
-def test_a_file_that_differs_keeps_the_snapshot(tmp_path):
-    snapshot, kept = _snapshot(tmp_path, "<reads>newer</reads>")
+def test_a_file_that_cannot_be_copied_keeps_the_snapshot_and_is_named(tmp_path, monkeypatch):
+    snapshot, kept = _snapshot(tmp_path)
+    real = archive._copy
+
+    def fails(fd, path, target):
+        if path.name == "reads.xml":
+            raise OSError("unreadable")
+        return real(fd, path, target)
+
+    monkeypatch.setattr(archive, "_copy", fails)
     told = archive.drop_snapshot(snapshot, kept)
-    assert "state/reads.xml" in told and "sudo rm -rf" in told and snapshot.exists()
+    assert "state/reads.xml" in told and "sudo rm -rf" in told and (snapshot / freezer.DUMP).exists()
+    monkeypatch.setattr(archive, "_copy", real)
+    assert "removed" in archive.drop_snapshot(snapshot, kept)       # the next --resume finishes
+
+
+@posix_only
+def test_a_removal_that_was_stopped_is_finished(tmp_path, monkeypatch):
+    snapshot, kept = _snapshot(tmp_path)
+    real = shutil.rmtree
+
+    def stops(folder):
+        (folder / freezer.MANIFEST).unlink()        # half removed
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(shutil, "rmtree", stops)
+    with pytest.raises(KeyboardInterrupt):
+        archive.drop_snapshot(snapshot, kept)
+    monkeypatch.setattr(shutil, "rmtree", real)
+    assert "removed" in archive.drop_snapshot(snapshot, kept) and not snapshot.exists()
+    assert (kept / archive.RECORDS / freezer.MANIFEST).exists()
 
 
 def test_only_a_finished_archive_past_its_date_is_removed(tmp_path):

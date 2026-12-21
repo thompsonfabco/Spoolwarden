@@ -30,7 +30,7 @@ READY_SECONDS = 300.0       # how long the started Hub has to answer
 POLL_SECONDS = 3.0          # between two looks
 JOURNAL = "archive.xml"     # in the run's archive folder: what has moved, with the digest of every file
 _BLOCK = 1 << 20            # bytes read at a time
-RECORDS = "snapshot"        # in the run's archive folder: the database dump and the snapshot's own lists
+RECORDS = "snapshot"        # in the run's archive folder: the snapshot files that are nowhere else
 REMOVING = "removing"       # in RECORDS: the snapshot was proven redundant, its removal may be half done
 _ORDER = (hostlayout.HUB_UNIT, hostlayout.INVENTORY_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT, hostlayout.WEB_UNIT,
           hostlayout.STATION_UNIT)      # then whatever else ran: the timers and paths
@@ -71,6 +71,16 @@ class _Journal:
                 break
         else:
             ET.SubElement(self.root, "file", source=str(source), sha256=digest)
+        self.save()
+
+    def copied(self, name: str, digest: str) -> None:
+        """A snapshot file that was copied into the records folder."""
+        for entry in self.root.findall("copy"):
+            if entry.get("name") == name:
+                entry.set("sha256", digest)
+                break
+        else:
+            ET.SubElement(self.root, "copy", name=name, sha256=digest)
         self.save()
 
     def save(self) -> None:
@@ -167,63 +177,75 @@ def move_sources(live: core.Source, run: freezer.Conversion, archive: Path | Non
     return folder
 
 
-def _keep_records(snapshot: Path, kept: Path) -> None:
-    """The dump and the snapshot's lists into the archive, each proven and on the disk."""
-    records = kept / RECORDS
-    records.mkdir(mode=0o700, exist_ok=True)
-    for name in (freezer.DUMP, freezer.MANIFEST, conversion_seals.JOURNAL):
-        fd = os.open(snapshot, os.O_RDONLY)
+def _held(path: Path, places: list[Path]) -> bool:
+    """One of the places holds what the snapshot's file holds."""
+    for place in places:
         try:
-            _copy(fd, snapshot / name, records / name)
+            if path.is_symlink():
+                if place.is_symlink() and os.readlink(place) == os.readlink(path):
+                    return True
+            elif not place.is_symlink() and place.is_file() and _digest(place) == _digest(path):
+                return True
+        except OSError:
+            continue        # this place proves nothing; the file is copied
+    return False
+
+
+def _keep(path: Path, name: str, journal: _Journal) -> None:
+    """One snapshot file into the archive's own folder for them, proven, on the disk and named in the journal."""
+    target = journal.folder / RECORDS / name
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink():
+        target.unlink(missing_ok=True)
+        os.symlink(os.readlink(path), target)
+        _sync_folder(target.parent)
+        digest = ""
+    else:
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            digest = _copy(fd, path, target)
         finally:
             os.close(fd)
-    _sync_folder(kept)
+    journal.copied(name, digest)
 
 
-def _without_copy(snapshot: Path, journal: _Journal) -> list[str]:
-    """The snapshot's files that the archive does not hold with the same content (D493): any one keeps the snapshot."""
-    listing = ET.parse(snapshot / freezer.MANIFEST).getroot()
-    entries = {e.get("name"): e for e in listing.findall("entry")}
-    records = journal.folder / RECORDS
-    missing = []
-    for path in sorted(snapshot.rglob("*")):
-        if path.is_dir() and not path.is_symlink():
-            continue
-        name = path.relative_to(snapshot).as_posix()
-        entry = entries.get(name)
-        if name in (freezer.DUMP, freezer.MANIFEST, conversion_seals.JOURNAL):
-            copy = records / name
-        else:
-            copy = journal.target(Path(entry.get("source"))) if entry is not None else None
-        try:
-            if copy is None:
-                same = False
-            elif path.is_symlink():
-                same = copy.is_symlink() and os.readlink(copy) == os.readlink(path)
-            else:
-                same = not copy.is_symlink() and _digest(copy) == _digest(path)
-        except OSError:
-            same = False
-        if not same:
-            missing.append(name)
-    return missing
+def _account(snapshot: Path, journal: _Journal) -> str:
+    """Every file of the snapshot is in the archive, in its own place still, or copied now (D494). The first that
+    cannot be accounted for is answered; "" when none."""
+    name = freezer.MANIFEST
+    try:
+        listing = ET.parse(snapshot / name).getroot()
+        entries = {e.get("name"): e for e in listing.findall("entry")}
+        for path in sorted(snapshot.rglob("*")):
+            if path.is_dir() and not path.is_symlink():
+                continue
+            name = path.relative_to(snapshot).as_posix()
+            entry = entries.get(name)
+            source = Path(entry.get("source")) if entry is not None else None
+            if source is None or not _held(path, [journal.target(source), source]):
+                _keep(path, name, journal)
+    except (OSError, ET.ParseError, freezer.FreezeRefused, safe_fs.Refused) as exc:
+        return f"{name} ({type(exc).__name__})"
+    return ""
 
 
 def drop_snapshot(snapshot: Path, kept: Path) -> str:
-    """Remove the conversion's snapshot when the archive holds everything in it; the line for the owner."""
+    """Remove the conversion's snapshot once everything in it is held elsewhere; the line for the owner."""
     marker = kept / RECORDS / REMOVING
     if not marker.exists():
-        _keep_records(snapshot, kept)
-        missing = _without_copy(snapshot, _Journal(kept, kept.name, date.today()))
-        if missing:
-            return (f"The conversion's snapshot is kept in {snapshot}: {len(missing)} of its files have no identical "
-                    f"copy in the archive, the first is {missing[0]}. It holds secrets and the database as it was. "
-                    f"When you no longer need it: sudo rm -rf -- {snapshot}")
+        journal = _Journal(kept, kept.name, date.today())
+        marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        failed = _account(snapshot, journal)
+        if failed:
+            return (f"The conversion's snapshot is kept in {snapshot}: this file could not be copied to the archive: "
+                    f"{failed}. It holds secrets and the database as it was. When you no longer need it: sudo rm -rf "
+                    f"-- {snapshot}")
+        _sync_folder(kept)
         marker.touch(mode=0o600)
         _sync_folder(marker.parent)
     if snapshot.exists():
         shutil.rmtree(snapshot)
-    return "The conversion's snapshot is removed: the archive holds its files and the database dump."
+    return f"The conversion's snapshot is removed. What was only in it, the database dump among it, is in {kept}."
 
 
 def expire(archive: Path | None = None, today: date | None = None) -> list[Path]:
