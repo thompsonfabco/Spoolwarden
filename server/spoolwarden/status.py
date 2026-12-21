@@ -720,13 +720,13 @@ def not_sent_rows() -> Iterator[Row]:
         return
     except Exception as exc:    # Unreachable, or any other database error: the count is unknown, not 0
         reason = str(getattr(exc, "reason", "") or type(exc).__name__)
-        yield Row(FAIL, catalogue_text("check_not_sent_unknown", "The Hub could not count the inventory changes it did not send after the restore ({reason})", reason=reason),
+        yield Row(FAIL, catalogue_text("check_not_sent_unknown", "The Hub could not count the unconfirmed inventory changes from before the restore ({reason})", reason=reason),
                   catalogue_text("check_not_sent_unknown_fix", "the Hub's database did not answer; look again when it answers"),
                   group="Hub", key=NOT_SENT_KEY)
         return
     if count:
-        yield Row(FAIL, catalogue_text("check_not_sent", "{count} inventory changes made before the restore were not sent to the restored inventory", count=str(count)),
-                  catalogue_text("check_not_sent_fix", "the Hub keeps them as a record. Check that the inventory is as you want it, then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo {command} inventory not-sent seen"),
+        yield Row(FAIL, catalogue_text("check_not_sent", "{count} inventory changes made before the restore were not confirmed and are not sent again", count=str(count)),
+                  catalogue_text("check_not_sent_fix", "the Hub keeps them as a record. Some may be in the restored inventory: look there before you enter one again by hand, then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo {command} inventory not-sent seen"),
                   action=NOT_SENT_ACTION, group="Hub", key=NOT_SENT_KEY)
 
 

@@ -633,7 +633,7 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
         _download(fetcher, s["repo"], latest)
         if not _schema_fits(latest):
             return 1
-        with printers_idle(), update_preflight.admission(cfg, latest, older=downgrade):
+        with printers_idle(), update_preflight.admission(cfg, latest, older=downgrade) as still_held:
             kept = _kept(cur) and not nightly_now       # a nightly in place is never a rollback target
             old_previous = st.get("previous")
             # Before anything changes: a half-done install (killed, timed out, an exception) can still roll back,
@@ -641,6 +641,11 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
             _write_state(failed=latest, last_ok_at=now, **({"previous": cur} if kept else {}))
             if downgrade:
                 print(f"going back to the signed release {latest} (older than this nightly's {cur})")
+            try:
+                still_held()
+            except ReleaseError:        # nothing was stopped: a later check may try this release again
+                _write_state(previous=old_previous, failed=st.get("failed"))
+                raise
             try:
                 job.next("Checking its signature")
                 with output.wait(f"Updating to {latest}…", programs=True):
@@ -1019,7 +1024,8 @@ def rollback(cfg: dict, *, run: Callable[[list[str]], int] = default_run) -> int
         return 1
     job.next(f"Installing {target}")
     try:
-        with printers_idle(), update_preflight.admission(cfg, target, older=True):
+        with printers_idle(), update_preflight.admission(cfg, target, older=True) as still_held:
+            still_held()
             with output.wait(f"Rolling back to {target}…", programs=True):
                 ok = _install_older(cfg, target, run)
             if not ok:

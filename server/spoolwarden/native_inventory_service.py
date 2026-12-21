@@ -303,9 +303,12 @@ def _backend():
     return None
 
 
-def _seed_fields(store, log) -> None:
-    """The kit's fields, which the file store gets when its meta file is made. A database that is away is left to the
-    next start; `ensure-fields` adds them too."""
+FIELDS_AGAIN = 15.0     # seconds before the Hub's fields are tried again
+
+
+def _seed_fields(store, log) -> bool:
+    """The Hub's fields, which the file store gets when its meta file is made; False when they could not be checked
+    now (no database, or an update's maintenance window), to be tried again."""
     try:
         with store.open_meta(write=True) as db, db.transaction():
             have = {entity: {f["key"] for f in inventory_meta.list_fields(db, entity)} for entity in inventory_meta.ENTITIES}
@@ -315,6 +318,8 @@ def _seed_fields(store, log) -> None:
                                                "default_value": None, "choices": None, "multi_choice": None})
     except (InventoryError, *store.unavailable) as exc:   # also an update's maintenance window: the service still starts
         log.warning("the inventory's fields were not checked (%s)", type(exc).__name__)
+        return False
+    return True
 
 
 def _installation() -> str:
@@ -368,10 +373,24 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
     if legacy_policy is not None:
         moonraker_only = True
 
+    async def seed_later():
+        while not await run_in_threadpool(_seed_fields, store, log):
+            await asyncio.sleep(FIELDS_AGAIN)
+
     @asynccontextmanager
     async def lifespan(app):
-        if in_database and not nfc_read_only:
-            _seed_fields(store, log)
+        seeding = None      # the retry of the Hub's fields, while they cannot be written
+        if in_database and not nfc_read_only and not _seed_fields(store, log):
+            seeding = asyncio.create_task(seed_later())
+        try:
+            async with held():
+                yield
+        finally:
+            if seeding is not None:
+                seeding.cancel()
+
+    @asynccontextmanager
+    async def held():
         if writer_ca is None:
             yield
         else:
@@ -1092,7 +1111,8 @@ def main():
             parser.error("the listener needs a printer address or a listed client")
         uvicorn.run(create_app(args.database, legacy_policy=args.legacy_policy, meta=args.meta,
                                printer_edits=printer_edits_from_policy(args.legacy_policy), api_clients=clients_file,
-                               generation=takeover.started_generation()),
+                               generation=takeover.started_generation(),
+                               provider=provider()),
                     host=bind, port=takeover.PORT, proxy_headers=False, access_log=False, limit_concurrency=128,
                     ws_max_size=4096)
         return
