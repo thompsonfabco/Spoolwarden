@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
-from spoolwarden import alert_delivery, alerts, moved_store
+from spoolwarden import alert_delivery, alerts, moved_store, printer_observations
 
 
 @pytest.fixture(autouse=True)
@@ -45,3 +45,22 @@ def test_unreachable_alert_schedule_is_not_the_default(moved_unreachable):
         alert_delivery.hub_schedule("user-a")
     with pytest.raises(moved_store.Unreachable):
         alert_delivery.hub_schedule("user-a", {})
+
+
+def test_pg_observations_round_trip(moved_pg):
+    recorder = printer_observations.Recorder()
+    for step in range(3):
+        recorder.observe("printer-a", True, "RUNNING", 60.0 * step, 1000.0 + 60 * step)
+    assert printer_observations.intervals("printer-a") == [[1000.0, 1120.0, "busy"]]
+    assert printer_observations.totals("printer-a") == {"busy_seconds": 120.0}
+    assert printer_observations.intervals("printer-b") == [] and printer_observations.totals("printer-b") == {}
+
+
+def test_unreachable_observations_are_not_empty(moved_unreachable):
+    for call in (printer_observations.intervals, printer_observations.totals):
+        with pytest.raises(moved_store.Unreachable):
+            call("printer-a")
+    recorder = printer_observations.Recorder()
+    recorder.observe("printer-a", True, "RUNNING", 0.0, 1000.0)
+    with pytest.raises(moved_store.Unreachable):
+        recorder.observe("printer-a", True, "RUNNING", 60.0, 1060.0)
