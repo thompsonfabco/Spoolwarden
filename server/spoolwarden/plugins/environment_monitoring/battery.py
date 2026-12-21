@@ -4,7 +4,8 @@ from __future__ import annotations
 import hashlib
 import time
 
-from ... import config, datastore_mode, demo, events, event_sink, modules, operational_state
+from ... import config, datastore_mode, demo, events, event_sink, modules, moved_store, operational_state
+from ...enterprise.store.repos import operations_b
 from ...telemetry_history import snapshot_lock
 from ...telemetry_ingress import IngressDenied
 from . import observations
@@ -14,6 +15,24 @@ KIND = "extension.environment_monitoring.battery_low"  # Momentary existing-chan
 
 def _path():
     return demo.where(config.paths().state / "environment/battery.json", "environment/battery.json")
+
+
+def _rows(path):
+    if moved_store.in_database("O11"):
+        with moved_store.read() as tx:
+            return operations_b.batteries(tx)
+    datastore_mode.guard_store("O11", path)
+    return operational_state.read(path, {})
+
+
+def _save(path, rows, device):
+    """Save `rows`, of which only `device`'s entry changed."""
+    if moved_store.in_database("O11"):
+        with moved_store.write() as tx:
+            operations_b.put_battery(tx, device, rows[device])
+        return
+    datastore_mode.guard_store("O11", path)
+    operational_state.write(path, rows)
 
 
 def settings(body):
@@ -32,9 +51,7 @@ def _window(value):
 
 def present(binding, *, now=None):
     now = time.time() if now is None else now
-    path = _path()
-    datastore_mode.guard_store("O11", path)
-    state = operational_state.read(path, {}).get(binding["device"], {})
+    state = _rows(_path()).get(binding["device"], {})
     policy = binding.get("battery")
     if not policy or state.get("epoch") != binding["epoch"] or state.get("policy") != policy:
         return {"status": "unknown", "reported_at": None, "last_low_at": None}
@@ -66,15 +83,15 @@ def ingest(device, payload, *, now=None):
             raise ValueError("Detector report predates its configuration")
         path = _path()
         with snapshot_lock(path, code="O11"):
-            rows = operational_state.read(path, {})
+            rows = _rows(path)
             row = rows.get(device, {})
             if row.get("epoch") != binding["epoch"] or row.get("policy") != policy:
                 row = {}
             if row.get("pending"):
                 _publish(row["pending"])
                 row.pop("pending")
-                datastore_mode.guard_store("O11", path)
-                operational_state.write(path, rows)
+                rows[device] = row
+                _save(path, rows, device)
             if seq <= row.get("sequence", -1) or reported < row.get("reported_at", 0):
                 return 0
             update = {"sequence": seq, "epoch": binding["epoch"], "low": bool(low), "reported_at": reported,
@@ -82,13 +99,11 @@ def ingest(device, payload, *, now=None):
             if low and not row.get("low"):
                 update["pending"] = hashlib.sha256(f"{device}:{binding['epoch']}:{seq}".encode()).hexdigest()[:32]
             rows[device] = update
-            datastore_mode.guard_store("O11", path)
-            operational_state.write(path, rows)
+            _save(path, rows, device)
             if update.get("pending"):
                 _publish(update["pending"])
                 update.pop("pending")
-                datastore_mode.guard_store("O11", path)
-                operational_state.write(path, rows)
+                _save(path, rows, device)
             return 1
 
 

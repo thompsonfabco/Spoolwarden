@@ -6,13 +6,14 @@ import tarfile
 import time
 from contextlib import ExitStack, contextmanager
 
-from . import datastore_mode
+from . import datastore_mode, moved_store
 from . import config, inventory_backends, operational_state, release, telemetry_history, telemetry_pages, work_admission
 from .iso_time import parse_utc
 from .inventory_identity import authority_id
 from .backup import assurance, listing
 from .backup.policy import BackupError, native_db, spoolman_db
 from .bridge import registry
+from .enterprise.store.repos import operations_b
 
 BACKUP_MAX_AGE = 86400  # A verified inventory recovery point must be within the last daily backup cycle.
 RESERVE = 64 << 20  # Leave room for installation bookkeeping after extracting the signed package.
@@ -32,6 +33,18 @@ def migrated_refusal(cfg, target):
     return (f"Spoolwarden {target} cannot read the built-in inventory this Hub moved to when it was updated to 0.8.0, "
             "so it is not installed. To go back to Spoolman, follow docs/going-back-to-spoolman.md "
             "(the 0.7.7 get.sh line, then restore the pre-update backup).")
+
+
+def _stored_history_refusal(older, legacy) -> str | None:
+    """The rollback refusals of the telemetry history, asked of the database."""
+    with moved_store.read() as tx:
+        observed = bool(operations_b.CURSORS.rows(tx, limit=1) or operations_b.DAYS.rows(tx, limit=1))
+        sampled = bool(operations_b.SAMPLES.rows(tx, limit=1))
+    if older and observed:
+        return "The rollback target has no verified compatibility declaration for retained sensor observations."
+    if legacy and sampled:
+        return "The rollback target predates this site's inventory or telemetry format."
+    return None
 
 
 def refusal_text(exc: datastore_mode.DatastoreRefused) -> str:
@@ -57,8 +70,14 @@ def site(cfg, *, older=False, target=None, live=True):
         if legacy and cfg.get("inventory_backend") == "native":
             return "The rollback target predates the configured native inventory backend."
         path = config.paths().state / telemetry_history.FILE
-        datastore_mode.guard_store("O07", path)
-        if path.exists():
+        stored = moved_store.in_database("O07")
+        if stored:
+            why = _stored_history_refusal(older, legacy)
+            if why:
+                return why
+        else:
+            datastore_mode.guard_store("O07", path)
+        if not stored and path.exists():
             with telemetry_history.snapshot_lock(path):
                 datastore_mode.guard_store("O07", path)
                 snapshot = operational_state.read(path, {})

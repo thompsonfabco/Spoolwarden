@@ -290,3 +290,6 @@ test_w4l_srv_a_x0009_egress_lock.py
 test_w4l_srv_a_x0009_policy_version.py
 test_w4l_srv_a_x0009_policy_version_r1.py
 test_x0351_overview_grant.py
+test_w01_t04_4_a.py
+test_w01_t04_4_b.py
+test_w01_t04_4_c.py

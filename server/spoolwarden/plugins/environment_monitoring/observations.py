@@ -6,7 +6,8 @@ import re
 import threading
 import uuid
 
-from ... import config, datastore_mode, demo, operational_state
+from ... import config, datastore_mode, demo, moved_store, operational_state
+from ...enterprise.store.repos import operations_b
 from ...iso_time import parse_utc, utc_now
 from .manual import SessionConflict
 from .metrics import METRIC
@@ -31,12 +32,21 @@ def _text(value, field):
 
 
 def _bindings():
+    if moved_store.in_database("O10"):
+        with moved_store.read() as tx:
+            return operations_b.bindings(tx)
     path = _state()
     datastore_mode.guard_store("O10", path)
     return operational_state.read(path, {})
 
 
-def _write_bindings(data):
+def _write_bindings(data, device):
+    """Save `data`, in which one version was just added to `device`."""
+    if moved_store.in_database("O10"):
+        operations_b.bounded(data)
+        with moved_store.write() as tx:
+            operations_b.add_binding(tx, data[device][-1])
+        return
     path = _state()
     datastore_mode.guard_store("O10", path)
     operational_state.write(path, data)
@@ -83,7 +93,7 @@ def _station_hello_enrollment(device, version):
         if prior["firmware"] != version:
             revision = len(versions) + 1
             versions.append({**prior, "firmware": version, "revision": revision, "effective_at": utc_now().isoformat()})
-            _write_bindings(data)
+            _write_bindings(data, device)
             actor = {"type": "device", "id": device}
             event_sink.emit("settings.changed", actor, {
                 "group": "environment_monitoring",
@@ -175,7 +185,7 @@ def enroll(device, scope, body, paired_ids, *, now=None):
             if all(prior.get(k) == v for k, v in row.items() if k not in ("revision", "effective_at")):
                 return prior
         versions.append(row)
-        _write_bindings(data)
+        _write_bindings(data, device)
         return row
 
 
@@ -194,7 +204,7 @@ def transfer(device, epoch, revision, target, actor):
         row = {**prior, "scope": "user:" + target, "epoch": str(uuid.uuid4()),
                "revision": revision + 1, "effective_at": utc_now().isoformat()}
         versions.append(row)
-        _write_bindings(data)
+        _write_bindings(data, device)
         event_sink.emit("settings.changed", {"type": "device", "id": device}, {
             "group": "environment_monitoring",
             "changes": f"Sensor transfer workshop -> {row['scope']}, revision {revision} -> {row['revision']}",
