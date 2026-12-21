@@ -2,9 +2,8 @@
 database, load and proof, nothing left to send, swap by rename, the archive's files (files.py), re-bind above both
 high-waters.
 
-No command calls it yet. Before one does it also needs the admission check, the never-wider check against the live
-accounts and the privilege and audit-chain check; the caller keeps the services stopped and puts the decrypted archive
-at `work_dir`/files.ARCHIVE. `connect(database_name, autocommit)` gives root's superuser connection."""
+The admission, never-wider (bound_live.py), privilege and audit-chain checks are in; the command stays closed. The
+caller keeps the services stopped and puts the decrypted archive at `work_dir`/files.ARCHIVE. `connect(database_name, autocommit)` gives root's superuser connection."""
 from __future__ import annotations
 
 import contextlib
@@ -15,7 +14,7 @@ from .... import datastore_mode as dm
 from .. import conversion_freeze, datastore_rebind
 from ..types import DumpManifest
 from ..render import rls_policies
-from . import files
+from . import bound_live, files
 from . import journal as restore_journal
 from . import key_check
 from . import load as restore_load
@@ -67,7 +66,8 @@ def _forget() -> None:
     restore_journal.path().unlink(missing_ok=True)
 
 
-def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: Path) -> list[str]:
+def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: Path, *,
+          disaster: bool = False) -> list[str]:
     """Restore `dump_file` (already opened) over this installation's database; the lines are for the owner. A failure
     before the first rename drops the scratch database and leaves the Hub's own untouched."""
     with dm.transition_lock():
@@ -89,6 +89,7 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
             if journal.scratch_db in swap.database_names(admin):     # not ours: it would be dropped
                 raise Refused("databases", f"there is already a database {journal.scratch_db}: rename or drop it, then "
                               "restore again")
+            live_now = bound_live.capture(work_dir, disaster=disaster)     # before anything is replaced
             journal = restore_journal.completed(journal)
             try:
                 files.prepare(journal, manifest, work_dir)      # nothing live changes; staged beside the journal
@@ -99,11 +100,13 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
                     scratch.commit()
                     journal = restore_journal.completed(journal)
                     journal = restore_journal.intend(journal, "loaded")
-                    restore_load.load(scratch, dump_file, manifest, work_dir)      # proves what it loaded
+                    restore_load.load(scratch, dump_file, manifest, work_dir,     # proves what it loaded
+                                      live_ids=live_now["identity_values"])
                     key_check.check_key_opens(scratch, manifest)
+                    narrowed = bound_live.apply(scratch, live_now, manifest, dump_file, work_dir)
                     journal = restore_journal.completed(journal)
                     journal = restore_journal.intend(journal, "target-verified")
-                    lines = target.make_inert(scratch, work_dir / "artifacts").lines()
+                    lines = narrowed + target.make_inert(scratch, work_dir / "artifacts").lines()
                     with scratch.transaction(), scratch.cursor() as cur:
                         verifier.verify_audit_chain(cur)
                         restore_load._as_owner(cur)     # as the superuser every policy reads as different

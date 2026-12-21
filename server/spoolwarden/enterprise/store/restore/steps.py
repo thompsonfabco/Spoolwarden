@@ -795,6 +795,133 @@ def _clear_gateway_reviews(cur: Any) -> None:
         cur.execute("UPDATE production.endpoint_binding SET enabled=false, revision=revision+1 WHERE enabled")
 
 
+def _apply_live_rules(conn: Any, cur: Any, live: dict[str, Any], *, allow_wider: bool, serving_host: bool,
+                      artifacts_dir: Path | None, keep_admin: bool, dump_accounts: list, restore_id: str,
+                      dump_sha256: str, mode_label: str, removed_accounts: list[str], role_changes: list[str],
+                      kept_live_keys: list[str]) -> tuple[tuple, bool]:
+    """Step 4's rules for what was restored, in the caller's transaction as the owner: nothing comes back wider than
+    `live` had it, then the privileges, the audit chain and the audit event. Shared by the ordinary restore and the
+    bound one. The three lists are filled; (held payload blobs, whether the live policy was carried)."""
+    live_mode = "disaster" if live["mode"] != "same_host" else "same_host"
+    policy_carried = False
+    # Restored guards cannot account for work admitted after the snapshot. Keep
+    # drain clearance closed until a trusted reconciliation of the live installation.
+    from ....plugins.print_management import admission_anchor
+    # Rebuild derived spool totals from the restored commitments before classifying uncertain work.
+    cur.execute("UPDATE production.spool_guard g SET (outstanding_g,uncertain_count)=(SELECT "
+                "coalesce(sum(r.reserved_g-r.reconciled_g),0),count(*) FILTER(WHERE r.state='uncertain') "
+                "FROM production.material_reservation r WHERE r.state IN ('held','uncertain') AND "
+                "(r.authority_id,r.spool_id,r.registration_marker)=(g.authority_id,g.spool_id,g.registration_marker))")
+    admission_anchor.restored(cur, serving_host=serving_host)
+    if live_mode == "same_host":
+        live_floors = live.get("production_printer_floors") or {}
+        if live_floors:
+            cur.execute(
+                "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='production.printer_profile'::regclass "
+                "AND attname='configuration_floor' AND NOT attisdropped)"
+            )
+            if cur.fetchone()[0]:
+                for printer_id, live_floor in live_floors.items():
+                    cur.execute(
+                        "UPDATE production.printer_profile "
+                        "SET configuration_floor = greatest(configuration_floor, %s) "
+                        "WHERE printer_id = %s AND configuration_floor < %s",
+                        (int(live_floor), printer_id, int(live_floor)),
+                    )
+    from ....plugins.print_management import artifact_snapshot
+    target_artifacts_dir = (
+        Path(artifacts_dir)
+        if artifacts_dir is not None
+        else (config.paths().state / "production" / "artifacts")
+    )
+    held_artifact_blobs = tuple(artifact_snapshot.reconcile_restored_blobs(cur, target_artifacts_dir))
+    # A dump cannot authorize membership. Previously scoped sites, unknown live states
+    # and backups with a scoped deployment need a new explicit local policy decision.
+    inventory = live.get("production_inventory")
+    if inventory:
+        cur.execute("INSERT INTO production.inventory_authority(authority_id,backend,generation,snapshot_digest,verified) "
+                    "VALUES(%s,%s,%s,%s,false) ON CONFLICT(singleton) DO UPDATE SET verified=false,"
+                    "generation=greatest(production.inventory_authority.generation+1,excluded.generation)",
+                    (inventory["authority"],inventory["backend"],int(inventory["generation"])+1,inventory["digest"]))
+    else:
+        cur.execute("UPDATE production.inventory_authority SET verified=false,generation=generation+1")
+    live_revision = live.get("production_scope_revision", -1)
+    cur.execute("SELECT revision FROM production.scope_deployment WHERE singleton")
+    scoped = cur.fetchone()
+    if scoped or live_revision != 0:
+        cur.execute("INSERT INTO production.scope_deployment (enabled,revision) VALUES (false,%s) "
+                    "ON CONFLICT (singleton) DO UPDATE SET enabled=false,revision=excluded.revision",
+                    (max(0, live_revision, scoped[0] if scoped else 0) + 1,))
+
+    _clear_gateway_reviews(cur)
+    _sync_identity_sequences(cur, live.get("identity_values"), _ids_gap(live))
+    _raise_selection_generations(cur, live.get("selection_generations"), _ids_gap(live))
+
+    if live_mode == "same_host":
+        removed, nw_role_changes, kept, policy_carried = _apply_never_wider(
+            cur, live, allow_wider=allow_wider
+        )
+        removed_accounts[:] = removed
+        role_changes.extend(nw_role_changes)
+        kept_live_keys[:] = kept + _carry_live_sets(cur, live)
+        from . import never_wider as _never_wider
+        if keep_admin and _takes_admin_sign_in_to_zero(
+            live, _never_wider._accounts_after_never_wider(dump_accounts, live, allow_wider=allow_wider)
+        ):
+            raise StoreError(_NO_ADMIN_LEFT_STEP_4)
+    else:
+        kept_live_keys[:] = _apply_disaster_invalidation(cur)
+    _revoke_all_restored_sessions(cur)
+
+    cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head WHERE singleton FOR UPDATE")
+    row = cur.fetchone()
+    dump_last_id = int(row[0]) if row is not None else 0
+    dump_chain_id = int(row[1]) if row is not None else 0
+    dump_chain_hash = (_to_bytes(row[2]) or bytes(32)) if row is not None else bytes(32)
+    live_ch = live.get("chain_head") or {}
+    live_last_id = int(live_ch.get("last_id") or 0)
+    file_last_id = max(int(live.get("file_last_id") or 0), _file_store_last_id())
+    high_id = max(dump_last_id, live_last_id, file_last_id)
+    if row is None:
+        cur.execute(
+            "INSERT INTO audit.chain_head (singleton, last_id, chain_id, chain_hash) "
+            "VALUES (true, %s, 0, decode(repeat('00', 32), 'hex'))",
+            (high_id,),
+        )
+    elif high_id > dump_last_id:
+        cur.execute("UPDATE audit.chain_head SET last_id = %s WHERE singleton", (high_id,))
+
+    _write_fresh_ctx_key(cur)
+    render.apply_manifest(conn, additive=False)
+    render.check_rls_gate(conn)
+    render.ensure_partitions(conn)
+
+    cur.execute("SELECT coalesce(max(version), 0) FROM policy.document")
+    active_policy_ver = int(cur.fetchone()[0])
+
+    _append_owner_security_event(
+        cur,
+        kind="audit.restored",
+        severity="high",
+        subject=("database", restore_id, "enterprise"),
+        actor=("cli", "restore", "restore"),
+        values={
+            "mode": mode_label,
+            "restore_id": restore_id,
+            "dump_sha256": dump_sha256,
+            "allow_wider": "true" if allow_wider else "false",
+            "policy_carried": "true" if policy_carried else "false",
+            "policy_version": str(active_policy_ver),
+            "removed_accounts": ",".join(removed_accounts),
+            "role_changes": ",".join(role_changes),
+            "kept_live_keys": ",".join(kept_live_keys),
+            "held_artifact_blobs": ",".join(f"{d}:{r}" for d, r in held_artifact_blobs),
+            **_restored_chain_values(dump_last_id, dump_chain_id, dump_chain_hash, live.get("chain_head")),
+        },
+    )
+    return held_artifact_blobs, policy_carried
+
+
 def _execute_steps_2_to_5(
     *,
     restore_id: str,
@@ -821,6 +948,7 @@ def _execute_steps_2_to_5(
     list_path, toc_tables = _prepare_restore_load(pg_restore_bin, dump_file, work_dir)
     dump_ver, dump_manifest = _infer_dump_version(dump_file, pg_restore_bin)
     keep_admin = keep_admin and not disaster and result_mode_override is None
+    dump_accounts: list = []
     if keep_admin:
         live_before = _read_live_state(live_xml)
         from . import never_wider as _never_wider
@@ -969,120 +1097,11 @@ def _execute_steps_2_to_5(
 
             _refuse_schema_only_rows(cur)
             migrate.run_migrations(conn, to_version=None, render=False, pre_dump=False)
-            # Restored guards cannot account for work admitted after the snapshot. Keep
-            # drain clearance closed until a trusted reconciliation of the live installation.
-            from ....plugins.print_management import admission_anchor
-            # Rebuild derived spool totals from the restored commitments before classifying uncertain work.
-            cur.execute("UPDATE production.spool_guard g SET (outstanding_g,uncertain_count)=(SELECT "
-                        "coalesce(sum(r.reserved_g-r.reconciled_g),0),count(*) FILTER(WHERE r.state='uncertain') "
-                        "FROM production.material_reservation r WHERE r.state IN ('held','uncertain') AND "
-                        "(r.authority_id,r.spool_id,r.registration_marker)=(g.authority_id,g.spool_id,g.registration_marker))")
-            admission_anchor.restored(cur, serving_host=serving_host)
-            if live_mode == "same_host":
-                live_floors = live.get("production_printer_floors") or {}
-                if live_floors:
-                    cur.execute(
-                        "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='production.printer_profile'::regclass "
-                        "AND attname='configuration_floor' AND NOT attisdropped)"
-                    )
-                    if cur.fetchone()[0]:
-                        for printer_id, live_floor in live_floors.items():
-                            cur.execute(
-                                "UPDATE production.printer_profile "
-                                "SET configuration_floor = greatest(configuration_floor, %s) "
-                                "WHERE printer_id = %s AND configuration_floor < %s",
-                                (int(live_floor), printer_id, int(live_floor)),
-                            )
-            from ....plugins.print_management import artifact_snapshot
-            target_artifacts_dir = (
-                Path(artifacts_dir)
-                if artifacts_dir is not None
-                else (config.paths().state / "production" / "artifacts")
-            )
-            held_artifact_blobs = tuple(artifact_snapshot.reconcile_restored_blobs(cur, target_artifacts_dir))
-            # A dump cannot authorize membership. Previously scoped sites, unknown live states
-            # and backups with a scoped deployment need a new explicit local policy decision.
-            inventory = live.get("production_inventory")
-            if inventory:
-                cur.execute("INSERT INTO production.inventory_authority(authority_id,backend,generation,snapshot_digest,verified) "
-                            "VALUES(%s,%s,%s,%s,false) ON CONFLICT(singleton) DO UPDATE SET verified=false,"
-                            "generation=greatest(production.inventory_authority.generation+1,excluded.generation)",
-                            (inventory["authority"],inventory["backend"],int(inventory["generation"])+1,inventory["digest"]))
-            else:
-                cur.execute("UPDATE production.inventory_authority SET verified=false,generation=generation+1")
-            live_revision = live.get("production_scope_revision", -1)
-            cur.execute("SELECT revision FROM production.scope_deployment WHERE singleton")
-            scoped = cur.fetchone()
-            if scoped or live_revision != 0:
-                cur.execute("INSERT INTO production.scope_deployment (enabled,revision) VALUES (false,%s) "
-                            "ON CONFLICT (singleton) DO UPDATE SET enabled=false,revision=excluded.revision",
-                            (max(0, live_revision, scoped[0] if scoped else 0) + 1,))
-
-            _clear_gateway_reviews(cur)
-            _sync_identity_sequences(cur, live.get("identity_values"), _ids_gap(live))
-            _raise_selection_generations(cur, live.get("selection_generations"), _ids_gap(live))
-
-            if live_mode == "same_host":
-                removed_accounts, nw_role_changes, kept_live_keys, policy_carried = _apply_never_wider(
-                    cur, live, allow_wider=allow_wider
-                )
-                role_changes.extend(nw_role_changes)
-                kept_live_keys = kept_live_keys + _carry_live_sets(cur, live)
-                from . import never_wider as _never_wider
-                if keep_admin and _takes_admin_sign_in_to_zero(
-                    live, _never_wider._accounts_after_never_wider(dump_accounts, live, allow_wider=allow_wider)
-                ):
-                    raise StoreError(_NO_ADMIN_LEFT_STEP_4)
-            else:
-                kept_live_keys = _apply_disaster_invalidation(cur)
-            _revoke_all_restored_sessions(cur)
-
-            cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head WHERE singleton FOR UPDATE")
-            row = cur.fetchone()
-            dump_last_id = int(row[0]) if row is not None else 0
-            dump_chain_id = int(row[1]) if row is not None else 0
-            dump_chain_hash = (_to_bytes(row[2]) or bytes(32)) if row is not None else bytes(32)
-            live_ch = live.get("chain_head") or {}
-            live_last_id = int(live_ch.get("last_id") or 0)
-            file_last_id = max(int(live.get("file_last_id") or 0), _file_store_last_id())
-            high_id = max(dump_last_id, live_last_id, file_last_id)
-            if row is None:
-                cur.execute(
-                    "INSERT INTO audit.chain_head (singleton, last_id, chain_id, chain_hash) "
-                    "VALUES (true, %s, 0, decode(repeat('00', 32), 'hex'))",
-                    (high_id,),
-                )
-            elif high_id > dump_last_id:
-                cur.execute("UPDATE audit.chain_head SET last_id = %s WHERE singleton", (high_id,))
-
-            _write_fresh_ctx_key(cur)
-            render.apply_manifest(conn, additive=False)
-            render.check_rls_gate(conn)
-            render.ensure_partitions(conn)
-
-            cur.execute("SELECT coalesce(max(version), 0) FROM policy.document")
-            active_policy_ver = int(cur.fetchone()[0])
-
-            _append_owner_security_event(
-                cur,
-                kind="audit.restored",
-                severity="high",
-                subject=("database", restore_id, "enterprise"),
-                actor=("cli", "restore", "restore"),
-                values={
-                    "mode": result_mode_override or live_mode,
-                    "restore_id": restore_id,
-                    "dump_sha256": dump_sha256,
-                    "allow_wider": "true" if allow_wider else "false",
-                    "policy_carried": "true" if policy_carried else "false",
-                    "policy_version": str(active_policy_ver),
-                    "removed_accounts": ",".join(removed_accounts),
-                    "role_changes": ",".join(role_changes),
-                    "kept_live_keys": ",".join(kept_live_keys),
-                    "held_artifact_blobs": ",".join(f"{d}:{r}" for d, r in held_artifact_blobs),
-                    **_restored_chain_values(dump_last_id, dump_chain_id, dump_chain_hash, live.get("chain_head")),
-                },
-            )
+            held_artifact_blobs, policy_carried = _apply_live_rules(
+                conn, cur, live, allow_wider=allow_wider, serving_host=serving_host, artifacts_dir=artifacts_dir,
+                keep_admin=keep_admin, dump_accounts=dump_accounts, restore_id=restore_id, dump_sha256=dump_sha256,
+                mode_label=result_mode_override or live_mode, removed_accounts=removed_accounts,
+                role_changes=role_changes, kept_live_keys=kept_live_keys)
 
             cur.execute("DELETE FROM restore_state.restore_pending WHERE singleton")
         conn.commit()
