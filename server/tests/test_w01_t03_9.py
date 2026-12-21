@@ -331,3 +331,13 @@ def test_a_refused_deduction_stays_refused(source, error):
         statexml.dumps(usage.TAG, {"entries": [_entry(BOOKED, error=error)], "undone": []}))
     (row,) = _run("I22", source).rows
     assert (row.values["state"], row.values["error"], row.values["event_published"]) == ("refused", error, False)
+
+
+def test_each_selection_keeps_the_identity_its_file_holds(source):
+    folder = source.state / "inventory-epochs"
+    folder.mkdir(parents=True)
+    (folder / ("b" * 64)).write_text("1" * 64)
+    (folder / ("c" * 64)).write_text("short")
+    result = _run("I05", source)
+    assert [row.values for row in result.rows] == [{"selection_key": "b" * 64, "imported_identity": "1" * 64}]
+    assert [(r.code, r.stops) for r in result.refused] == [("I05", True)]

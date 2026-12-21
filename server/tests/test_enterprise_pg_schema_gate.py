@@ -201,7 +201,7 @@ COLUMNS = {
                                "printers_pending notes",
     "ops.inventory_outbox": "operation_id producer method path request_body request_digest dataset_id state created_at "
                             "updated_at not_sent_at seen_at",
-    "ops.inventory_selection": "selection_key generation",
+    "ops.inventory_selection": "selection_key generation imported_identity imported_generation",
     "sw_meta.datastore_singleton": "singleton_id cutover_id generation epoch updated_at minimum_release",
     "sw_meta.migration_run": "run_id cutover_id earlier_mode state phase hashes_complete source_hashes domains "
                              "report_revision choices seals started_at updated_at",
@@ -323,6 +323,10 @@ COLUMNS["inventory.named_lock"] = "name"
 
 # 0069: a usage entry's reason and the earlier reports it stands for
 SEEDS[69] = ("UPDATE inventory.usage_entry SET why = 'repeated', earlier = '{p0}'",)
+
+# 0074: the identity an imported inventory keeps
+SEEDS[74] = ("UPDATE ops.inventory_selection SET imported_identity = repeat('a', 64), imported_generation = 1"
+             " WHERE selection_key = repeat('c', 64)",)
 
 # tables whose rows record when and how the migrations ran, not what they made
 LEDGER = {"ops.schema_migration", "ops.schema_state", "ctx.key"}
