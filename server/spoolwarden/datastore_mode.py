@@ -1344,14 +1344,17 @@ def enter_migrating(lock: TransitionLock, *, path: Path | None = None) -> Record
 
 
 def leave_migrating(lock: TransitionLock, *, path: Path | None = None) -> Record:
-    """Undo a freeze that changed no data: back to the earlier mode, under the held transition lock."""
+    """Undo a freeze that changed no data: back to the earlier mode, under the held transition lock. A record that
+    never reached MIGRATING is left as it is."""
     if lock.fd < 0:
         raise TransitionBusy("the transition lock is not held")
     p = Path(path) if path is not None else record_path()
     with _record_lock_at(p):
         rec = _current(p).record
-        if rec is None or rec.mode != MIGRATING:
+        if rec is None:
             raise DatastoreRefused("migrating", "no migration to leave", mode=_current(p).mode)
+        if rec.mode != MIGRATING:
+            return rec
         new = transition(rec, rec.earlier_mode, earlier_mode="")
         write_record(new, p)
         return new

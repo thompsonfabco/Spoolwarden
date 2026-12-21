@@ -3,6 +3,7 @@ MIGRATING. Made-up folders, units and process list; no real service is touched."
 from __future__ import annotations
 
 import os
+import signal
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -228,3 +229,47 @@ def test_the_real_dump_is_admitted_for_the_holder_under_migrating(hub, tmp_path,
             pg_dump_restore.dump_to_file(tmp_path / "database.dump", holder=lock)
         with pytest.raises(dm.DatastoreRefused):
             pg_dump_restore.dump_to_file(tmp_path / "database.dump")
+
+
+@posix_only
+@pytest.mark.parametrize("during", ["stop", "copy"])
+def test_a_lost_terminal_puts_the_hub_back(hub, tmp_path, during):
+    units, work, sent = Units(hostlayout.HUB_UNIT), tmp_path / "work", []
+
+    def signalled():
+        if not sent:
+            sent.append(during)
+            os.kill(os.getpid(), signal.SIGHUP)
+
+    def run(command):
+        units.run(command)
+        if during == "stop" and command[1] == "stop":
+            assert f'units="{hostlayout.HUB_UNIT}"' in freezer.run_file().read_text(encoding="utf-8")
+            signalled()
+
+    def dump(path, *, holder):
+        signalled()
+        path.write_bytes(b"dump")
+
+    before = signal.getsignal(signal.SIGHUP)
+    with pytest.raises(freezer.Interrupted), freezer.conversion(
+            hub, work=work, siem_targets=(), dump=dump, run=run, is_active=units.active, proc_root=tmp_path / "none"):
+        pytest.fail("the run must not be handed to the import")
+    assert sent and dm.read_mode().mode == dm.LEGACY_SPLIT and units.running == {hostlayout.HUB_UNIT}
+    assert not freezer.run_file().exists() and not any(work.glob("*"))
+    assert signal.getsignal(signal.SIGHUP) == before
+
+
+@posix_only
+def test_a_unit_that_does_not_start_leaves_the_others_started(hub, tmp_path):
+    units = Units(hostlayout.HUB_UNIT, hostlayout.WEB_UNIT)
+
+    def run(command):
+        if command[1:] == ["start", hostlayout.HUB_UNIT]:
+            raise TimeoutError("no answer")
+        units.run(command)
+
+    with dm.transition_lock() as lock:
+        frozen = freezer.freeze(lock, hub, run=run, is_active=units.active, proc_root=tmp_path / "none")
+        assert frozen.undo() == [hostlayout.HUB_UNIT]
+    assert units.running == {hostlayout.WEB_UNIT} and dm.read_mode().mode == dm.LEGACY_SPLIT

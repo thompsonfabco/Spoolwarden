@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -20,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ... import datastore_mode as dm
-from ... import work_admission
+from ... import hostlayout, work_admission
 from ...import_adapters import core
 from ...inventory import import_rows
 from . import conversion_preflight
@@ -32,6 +33,9 @@ _ROOTS = ("etc", "state", "web", "inventory")   # core.Source folders copied who
 _SQLITE = b"SQLite format 3\x00"                # the first bytes of a database file
 _SIDECARS = ("-wal", "-shm", "-journal")        # beside a database: emptied by the checkpoint, not copied
 _BLOCK = 1 << 20                                # bytes read at a time
+_STOP_SIGNALS = ("SIGHUP", "SIGTERM", "SIGINT")  # a lost terminal or a kill: clean up before ending
+_JOBS = (hostlayout.BACKUP_UNIT, hostlayout.BUILD_UNIT, hostlayout.DB_MAINT_UNIT, hostlayout.EGRESS_UNIT,
+         hostlayout.LDAP_SYNC_UNIT, hostlayout.LIBRARY_UNIT, hostlayout.UPDATE_UNIT)    # started work, not stopped
 RUN_FILE = "migration-run.xml"                  # the root-only run file, beside the mode record
 WORK = Path("/var/lib/spoolwarden-conversion")  # a run's snapshot: <WORK>/<run id>, outside every source folder
 
@@ -42,6 +46,31 @@ class FreezeRefused(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code, self.message = code, message     # for callers and the report
+
+
+class Interrupted(BaseException):
+    """A signal asked the process to end while the Hub was being frozen or copied."""
+
+
+def _stop_signals() -> list:
+    return [getattr(signal, name) for name in _STOP_SIGNALS if hasattr(signal, name)]
+
+
+@contextmanager
+def _handled(handler) -> Iterator[None]:
+    """The stop signals go to `handler` for the block."""
+    old = {number: signal.signal(number, handler) for number in _stop_signals()}
+    try:
+        yield
+    finally:
+        for number, was in old.items():
+            signal.signal(number, was)
+
+
+def _interrupt(number: int, _frame) -> None:
+    for other in _stop_signals():
+        signal.signal(other, signal.SIG_IGN)        # a second one must not cut the cleanup short
+    raise Interrupted(signal.Signals(number).name)
 
 
 def _systemctl(command: list[str]) -> None:
@@ -59,19 +88,36 @@ class Frozen:
     active: tuple[str, ...]             # the units that ran before, in freeze order
     record: Path | None = None          # the mode record; None: the installed one
     run: Callable[[list[str]], None] = _systemctl       # how a unit is started again
+    is_active: Callable[[str], bool] = _is_active       # whether it did start
     held: list = field(default_factory=list)            # open mapping and admission lock files
 
     def release(self) -> None:
         while self.held:
             self.held.pop().close()
 
-    def undo(self) -> None:
-        """The earlier mode first, then only the units that ran. When the record cannot be written back nothing is
-        started: it stays MIGRATING, which `datastore check-start` recovers."""
+    def undo(self) -> list[str]:
+        """The earlier mode first, then only the units that ran; answers those that did not start. When the record
+        cannot be written back nothing is started: it stays MIGRATING, which `datastore check-start` recovers."""
         self.release()
         dm.leave_migrating(self.lock, path=self.record)
-        for unit in self.active:
-            self.run(["systemctl", "start", unit])
+        failed = []
+        for unit in self.active:        # every one is tried, whatever an earlier one does
+            try:
+                self.run(["systemctl", "start", unit])
+                if not self.is_active(unit):
+                    failed.append(unit)
+            except Exception:  # noqa: BLE001 - a unit that does not answer must not keep the others stopped
+                failed.append(unit)
+        return failed
+
+
+def _give_up(frozen: Frozen, cause: BaseException) -> None:
+    """Undo the freeze; when units did not start again say so together with why the run ended."""
+    with _handled(signal.SIG_IGN):
+        failed = frozen.undo()
+    if failed:
+        raise FreezeRefused("restart", f"these units did not start again, start them by hand: {', '.join(failed)}. "
+                                       f"The conversion stopped because of: {cause}") from cause
 
 
 def source_folders(source: core.Source) -> list[Path]:
@@ -109,16 +155,22 @@ def _unfinished(source: core.Source) -> list[str]:
 
 def freeze(lock: dm.TransitionLock, source: core.Source, *, record: Path | None = None,
            run: Callable[[list[str]], None] = _systemctl, is_active: Callable[[str], bool] = _is_active,
-           proc_root: Path = Path("/proc")) -> Frozen:
-    """Freeze the Hub for the conversion, or FreezeRefused with everything as it was before."""
+           proc_root: Path = Path("/proc"), note: Callable[[tuple[str, ...]], None] | None = None) -> Frozen:
+    """Freeze the Hub for the conversion, or FreezeRefused with everything as it was before. `note` is told which units
+    run, before anything changes."""
     units = dm.freeze_units()
     active = tuple(unit for unit in units if is_active(unit))
-    dm.enter_migrating(lock, path=record)
-    frozen = Frozen(lock, active, record, run)
+    if note is not None:
+        note(active)
+    frozen = Frozen(lock, active, record, run, is_active)
     try:
+        dm.enter_migrating(lock, path=record)
         still = dm.stop_units(units, run, is_active)
         if still:
             raise FreezeRefused("unit", "still running after the stop: " + ", ".join(still))
+        busy = [unit for unit in _JOBS if is_active(unit)]
+        if busy:
+            raise FreezeRefused("job", "a job is running, try again when it has ended: " + ", ".join(busy))
         for path in _lock_files(source):
             try:
                 frozen.held.append(work_admission.acquire(path, True))
@@ -131,8 +183,8 @@ def freeze(lock: dm.TransitionLock, source: core.Source, *, record: Path | None 
         unfinished = _unfinished(source)
         if unfinished:
             raise FreezeRefused("unfinished", " ".join(unfinished))
-    except BaseException:
-        frozen.undo()
+    except BaseException as exc:
+        _give_up(frozen, exc)
         raise
     return frozen
 
@@ -373,18 +425,23 @@ class Conversion:
     source: core.Source                 # the snapshot's copies; `siem_targets` is set on it
     hashes_complete: bool = False       # the snapshot and its manifest are there
     phase: str = "freeze"               # what the run file says
+    active: tuple[str, ...] = ()        # the units that ran before: what resume and abandon start again
     record: Path | None = None          # the mode record; None: the installed one
 
     @property
     def siem_targets(self) -> tuple[str, ...]:
         return self.source.siem_targets
 
+    def note_units(self, active: tuple[str, ...]) -> None:
+        self.active = active
+        self.set_phase(self.phase)
+
     def set_phase(self, phase: str) -> None:
         """Write the run file. It goes before the database commit of the phase."""
         self.phase = phase
         root = ET.Element("migration-run", version="1", run_id=self.run_id, cutover_id=self.cutover_id,
                           earlier_mode=self.earlier, phase=phase, hashes_complete=str(int(self.hashes_complete)),
-                          snapshot=str(self.source.state.parent))
+                          snapshot=str(self.source.state.parent), units=" ".join(self.active))
         path = run_file(self.record)
         pending = path.with_name(path.name + ".tmp")
         with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
@@ -423,20 +480,21 @@ def conversion(live: core.Source, *, work: Path = WORK, siem_targets: tuple[str,
         folder = work / run_id
         run = Conversion(run_id, uuid.uuid4().hex, dm.read_mode().mode,
                          replace(snapshot_source(folder), siem_targets=targets), record=record)
-        run.set_phase("freeze")         # before the record says MIGRATING
         frozen = None
-        try:
-            frozen = freeze(lock, live, record=record, **freezing)
-            work.mkdir(mode=0o700, parents=True, exist_ok=True)
-            snapshot(frozen, live, folder, dump=dump)
-            run.hashes_complete = True
-            run.set_phase("snapshot")
-        except BaseException:
-            if frozen is not None:      # a freeze that failed has put everything back itself
-                frozen.undo()
-            shutil.rmtree(folder, ignore_errors=True)
-            run_file(record).unlink(missing_ok=True)
-            raise
+        with _handled(_interrupt):
+            try:
+                run.set_phase("freeze")         # before the record says MIGRATING
+                frozen = freeze(lock, live, record=record, note=run.note_units, **freezing)
+                work.mkdir(mode=0o700, parents=True, exist_ok=True)
+                snapshot(frozen, live, folder, dump=dump)
+                run.hashes_complete = True
+                run.set_phase("snapshot")
+            except BaseException as exc:
+                shutil.rmtree(folder, ignore_errors=True)
+                if frozen is not None:          # a freeze that failed has put everything back itself
+                    _give_up(frozen, exc)       # raises when a unit stayed down: the run file then names them all
+                run_file(record).unlink(missing_ok=True)
+                raise
         try:
             yield run
         finally:
