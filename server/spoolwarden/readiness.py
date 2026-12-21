@@ -4,11 +4,13 @@ from __future__ import annotations
 import logging
 from threading import Lock
 from time import monotonic
+import urllib.request
 
 from . import datastore_mode as dm
 
 _log = logging.getLogger(__name__)  # Server-side probe diagnostics.
 _probe_lock = Lock()  # Share one PostgreSQL probe across concurrent callers.
+_NATIVE_WAIT = 2.0  # Seconds the native inventory service has to answer.
 _cache: tuple[dm.Record, float, dict[str, str | bool]] | None = None  # Binding, expiry and last public result.
 
 
@@ -27,6 +29,8 @@ def probe() -> dict[str, str | bool]:
         if _cache is not None and _cache[0] is state.record and monotonic() < _cache[1]:
             return _cache[2].copy()
         result = _probe_database()
+        if result["ready"]:
+            result = _probe_inventory() or result
         if state.record is not None:
             _cache = (state.record, monotonic() + 2, result.copy())
         return result
@@ -48,3 +52,21 @@ def _probe_database() -> dict[str, str | bool]:
         return {"ready": False, "mode": mode, "reason": "database_unreachable",
                 "action": "check the database connection and run `sudo spoolwarden datastore verify`"}
     return {"ready": True, "mode": mode}
+
+
+def _probe_inventory() -> dict[str, str | bool] | None:
+    """The refusal when the native inventory is configured and does not answer ready; None otherwise. An external
+    backend is not asked. No store is opened here: the service checks its own."""
+    try:
+        from . import config, inventory_backends
+
+        if config.load().get("inventory_backend") != "native":
+            return None
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # loopback: no proxy
+        with opener.open(inventory_backends.NATIVE_URL + "/ready", timeout=_NATIVE_WAIT) as response:
+            if response.status == 200:
+                return None
+    except Exception as exc:  # A refused connection, a 503 or settings that cannot be read.
+        _log.warning("Native inventory readiness probe failed (%s)", type(exc).__name__)
+    return {"ready": False, "mode": dm.ENTERPRISE_PG, "reason": "inventory_unavailable",
+            "action": "check `systemctl status filament-kit-inventory.service` and run `sudo spoolwarden datastore verify`"}
