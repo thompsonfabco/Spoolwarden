@@ -4,6 +4,7 @@ import ipaddress
 import json
 import re
 import socket
+import types
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,9 @@ def env(tmp_path, monkeypatch):
     config.save({**config.load(), "modules": {"printers": True, "klipper": True}})       # Klipper is opt-in
     # the test before a Klipper printer is saved is test_af5_printer_add.py's; these are about the address
     monkeypatch.setattr(printer_ops, "_klipper_test", lambda host, port, key: True)
+    # the commands run as the service user hand their events to the Hub (F40): a Hub that takes them keeps standard error empty
+    monkeypatch.setattr(cli.context, "_server_api", lambda: types.SimpleNamespace(
+        post=lambda path, body: {"ok": True, "ids": list(range(len(body["events"])))}))
     yield
     kh._reset_cache()
 

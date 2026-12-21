@@ -274,7 +274,7 @@ def test_the_command_line_as_root_writes_the_hubs_events_and_leaves_the_sink_as_
     monkeypatch.delenv("FK_NO_SYSTEMD")
     monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     run(capsys, "alerts")
-    assert seen[-1] == "NullSink" and len(store.read()["events"]) == 1                       # not as a person
+    assert seen[-1] == "HandoverSink" and len(store.read()["events"]) == 1                   # not as a person: the Hub records it
 
 
 # ---------------------------------------------------------------- spools low
