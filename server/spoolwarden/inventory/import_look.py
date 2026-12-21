@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
 import json
 import math
 import os
@@ -30,8 +31,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..import_adapters import core
-
 FILES = "files"             # the side of the file stores (the snapshot)
 DATABASE = "database"       # the side of the imported database
 SECRET = "differs"          # all a report shows of a secret that is not the same
@@ -42,7 +41,7 @@ VALUE_MAX = 200             # characters of one value in a report
 FLOAT_TOLERANCE = 1e-6      # two floats closer than this are equal (a time kept as microseconds)
 _ENV = {"etc": "SPOOLWARDEN_ETC", "state": "SPOOLWARDEN_STATE", "web": "SPOOLWARDEN_WEB_STATE",
         "backups": "SPOOLWARDEN_BACKUPS"}   # source folder -> the variable config.paths() finds it by
-_ROOTS = ("etc", "state", "web", "inventory", "backups")   # the folders of a core.Source, copied for the readers
+_ROOTS = ("etc", "state", "web", "inventory", "backups")   # the folders of a snapshot (its Source), copied for the readers
 _SWAP = threading.Lock()    # one look at a time changes what the readers see
 
 
@@ -78,7 +77,7 @@ class Report:
 class Side:
     """What one side's questions are asked of."""
     kind: str                           # FILES or DATABASE
-    source: core.Source | None = None   # FILES: the readers' copy of the snapshot
+    source: Any = None                  # FILES: the readers' copy of the snapshot
     connection: Any = None              # DATABASE: the owner's connection
     tx: Any = None                      # DATABASE: the open read-only Tx of the question being asked
     run_id: str | None = None           # DATABASE: the run whose waiting rows count as imported
@@ -134,7 +133,7 @@ def _program(mode: str, side: Side) -> Iterator[None]:
                     os.environ[name] = value
 
 
-def _copy(source: core.Source, tree: Path) -> core.Source:
+def _copy(source: Any, tree: Path) -> Any:
     """A linked copy of the snapshot's folders under `tree` (a file is copied where it cannot be linked)."""
     tree.mkdir(mode=0o700)
     copied = {}
@@ -163,7 +162,30 @@ def _copy(source: core.Source, tree: Path) -> core.Source:
                         os.link(path, made)
                     except OSError:
                         shutil.copy2(path, made)
-    return core.Source(*(copied[root] for root in _ROOTS[:4]), copied["backups"], source.siem_targets)
+    return dataclasses.replace(source, **copied)
+
+
+def _fingerprint(source: Any) -> str:
+    """Name, kind, size, write time, file number and content digest of everything under the snapshot's folders."""
+    out = hashlib.sha256()
+    for root in _ROOTS:
+        top = getattr(source, root)
+        if top is None:
+            continue
+        for folder, folders, files in os.walk(top):
+            folders.sort()
+            for name in sorted(files + folders):
+                path = os.path.join(folder, name)
+                try:
+                    info = os.lstat(path)
+                    seen = f"{info.st_mode} {info.st_size} {info.st_mtime_ns} {info.st_ino}"
+                    if os.path.isfile(path) and not os.path.islink(path):
+                        with open(path, "rb") as handle:
+                            seen += " " + hashlib.file_digest(handle, "sha256").hexdigest()
+                except OSError:
+                    seen = "gone"
+                out.update(f"{path}\0{seen}\n".encode("utf-8", "surrogateescape"))
+    return out.hexdigest()
 
 
 # ---------------------------------------------------------------- the questions
@@ -452,7 +474,7 @@ def compare(question: Question, source: dict, target: dict) -> list[Difference]:
     return out
 
 
-def look(connection: Any, source: core.Source, *, run_id: str | None = None,
+def look(connection: Any, source: Any, *, run_id: str | None = None,
          questions: tuple[Question, ...] = QUESTIONS, work: Path | None = None) -> Report:
     """Ask every question of the file stores in `source` (the snapshot) and of the database on `connection` (the
     owner's, in autocommit), and compare. LookFailed when a question cannot be answered on either side. `work` is where
@@ -464,10 +486,10 @@ def look(connection: Any, source: core.Source, *, run_id: str | None = None,
     shutil.rmtree(tree, ignore_errors=True)         # a copy an interrupted look left
     answers: dict[str, tuple[dict, dict]] = {}
     try:
-        before = core.fingerprint(source)
+        before = _fingerprint(source)
         files = Side(FILES, source=_copy(source, tree))
         found = {q.name: _ask(q, files, dm.LEGACY_SPLIT) for q in questions}
-        if core.fingerprint(source) != before:
+        if _fingerprint(source) != before:
             raise LookFailed("snapshot", "the snapshot changed while it was read")
         database = Side(DATABASE, connection=connection, run_id=run_id, notes=files.notes)
         try:
