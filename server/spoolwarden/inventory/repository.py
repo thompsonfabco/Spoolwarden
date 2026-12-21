@@ -73,6 +73,9 @@ class InventoryRepository(Protocol):
     def spool_by_save(self, save: str, number: int) -> tuple[int, str] | None:
         """(id, request digest) of spool `number` of a save."""
 
+    def unless_saved(self, create: Callable[[], dict]) -> dict | None:
+        """`create()`, or None when another writer made this save's spool first."""
+
     def spools_of_save(self, save: str) -> list[tuple[int, int, str, str]]:
         """(number, id, registered, digest) of every spool of a save, by number and id."""
 

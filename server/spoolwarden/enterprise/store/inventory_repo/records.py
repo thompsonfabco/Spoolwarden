@@ -184,12 +184,21 @@ class PostgresRepository:
         return found
 
     def spool_by_save(self, save, number):
-        if self._writing:       # the same save sent twice: the second waits and then finds the spool of the first
-            self._one(sql.SQL("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))"), (f"{save}.{number}",))
         statement = sql.SQL("SELECT id, payload_json #>> {digest} FROM inventory.spool"
                             " WHERE payload_json #>> {save} = %s AND payload_json #>> {number} = %s").format(
             **{name: sql.Literal(f"{{{SAVE_MARK},{name}}}") for name in ("save", "number", "digest")})
         return self._one(statement, (save, str(number)))
+
+    def unless_saved(self, create):
+        """`create()`, or None when another writer made this save's spool first: the unique index of the save mark
+        (migration 0064) holds the second until the first ends."""
+        from psycopg import errors
+
+        try:
+            with self.connection.transaction():     # a savepoint: the transaction stays usable
+                return create()
+        except errors.UniqueViolation:
+            return None
 
     def spools_of_save(self, save):
         found = []

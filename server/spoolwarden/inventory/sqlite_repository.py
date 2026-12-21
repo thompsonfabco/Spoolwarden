@@ -138,6 +138,9 @@ class SqliteRepository:
             f"WHERE json_extract(payload, '$.{SAVE_MARK}.save')=? AND json_extract(payload, '$.{SAVE_MARK}.number')=?",
             (save, number)).fetchone()
 
+    def unless_saved(self, create):
+        return create()      # one writer at a time: the lookup before it already answered
+
     def spools_of_save(self, save):
         return self.db.execute(
             f"SELECT json_extract(payload, '$.{SAVE_MARK}.number') AS number, id, json_extract(payload, '$.registered'), "

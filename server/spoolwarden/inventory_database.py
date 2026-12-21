@@ -537,7 +537,11 @@ class NativeInventory:
         with self.repo.write():
             row = self.repo.spool_by_save(save, number)
             if row is None:
-                return self._save("spool", body, mark={"save": save, "number": number, "digest": digest})
+                made = self.repo.unless_saved(lambda: self._save(
+                    "spool", body, mark={"save": save, "number": number, "digest": digest}))
+                if made is not None:
+                    return made
+                row = self.repo.spool_by_save(save, number)     # the other writer's, committed by now
             if row[1] != digest:
                 raise InventoryError("this save was another request", status=409)
             return {**self.get_spool(row[0]), "replayed": True}
