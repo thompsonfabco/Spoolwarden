@@ -23,7 +23,7 @@ from xml.sax.saxutils import quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from . import config, datastore_mode, demo, elapsed, locks, pairing
+from . import config, datastore_mode, demo, elapsed, locks, moved_store, pairing
 
 log = logging.getLogger(__name__)
 
@@ -111,6 +111,45 @@ def _guard_reader_store(code: str, canonical: Path, actual: Path) -> None:
         datastore_mode.guard_store(code, actual)
 
 
+# ENTERPRISE_PG: the tokens are rows of devices.reader_token, the next id the one row of devices.reader_token_counter;
+# what each reader reported is devices.reader_seen. A database that does not answer raises moved_store.Unreachable:
+# never "no tokens" (a reader is refused with 503, not 401) and never "nothing known".
+LOCK_TOKENS = "LOCK TABLE devices.reader_token IN SHARE ROW EXCLUSIVE MODE"  # one token change at a time
+LOCK_SEEN = "LOCK TABLE devices.reader_seen IN SHARE ROW EXCLUSIVE MODE"  # one reader-seen merge at a time
+
+
+def guard_tokens() -> bool:
+    """The guard of the reader tokens (C17) for either backend, before any side effect. True: in the database."""
+    if moved_store.in_database("C17"):
+        return True
+    datastore_mode.guard_store("C17", token_file())
+    return False
+
+
+def guard_seen() -> bool:
+    """The guard of what the readers reported (C18) for either backend. True: in the database."""
+    if moved_store.in_database("C18"):
+        return True
+    datastore_mode.guard_store("C18", seen_file())
+    return False
+
+
+def _db_tokens(tx) -> tuple[list[dict], int]:
+    """(tokens in id order, the next id number) as `_read` gives them, from the database."""
+    tx.cur.execute("SELECT token_id, name, token_sha256, created_at FROM devices.reader_token")
+    rows = sorted(tx.cur.fetchall(), key=lambda r: int(r[0][1:]))
+    out = [{"id": r[0], "name": r[1], "sha256": r[2], "created": r[3]} for r in rows]
+    tx.cur.execute("SELECT next_id FROM devices.reader_token_counter")
+    row = tx.cur.fetchone()
+    return out, max([row[0] if row else 1] + [int(t["id"][1:]) + 1 for t in out])
+
+
+def _db_counter(tx, next_id: int) -> None:
+    """Keep the next id: a revoked token's id is never given again, as the file's next-id does."""
+    tx.cur.execute("INSERT INTO devices.reader_token_counter (singleton, next_id) VALUES (true, %s) "
+                   "ON CONFLICT (singleton) DO UPDATE SET next_id = EXCLUDED.next_id", (int(next_id),))
+
+
 class TokenStore:
     """The reader tokens (hashed). `check` re-reads the file when it changed (the CLI writes it as root)."""
 
@@ -123,11 +162,20 @@ class TokenStore:
         self.errors: list[str] = []
 
     def _guard(self) -> None:
+        self._db()
+
+    def _db(self) -> bool:
+        """The store's guard; True when the tokens are in the database (`path` is then not used)."""
+        if moved_store.in_database("C17"):
+            return True
         _guard_reader_store("C17", token_file(), self.path)
+        return False
 
     def _read(self) -> tuple[list[dict], int]:
         """Strict read for a change: ([], 1) when there is no file, TokenFileError when it does not validate."""
-        self._guard()
+        if self._db():
+            with moved_store.read() as tx:
+                return _db_tokens(tx)
         try:
             # never through a link: root (the CLI) writes this file in a folder the kit server's user owns
             with os.fdopen(os.open(self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb") as f:
@@ -141,7 +189,9 @@ class TokenStore:
         return parse_tokens(data, str(self.path))
 
     def _refresh(self) -> None:
-        self._guard()
+        if self._db():       # read on every check: a revoked token is refused at once, in every process
+            self._tokens, self.errors, self._stamp = self._read()[0], [], None
+            return
         try:
             st = os.stat(self.path)
             stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
@@ -203,7 +253,18 @@ class TokenStore:
         Reader is a device to flash and its token would outlive the demo): `TokenFileError` with the demo's sentence."""
         if demo.is_on():
             raise TokenFileError([demo.NOT_IN_DEMO])
-        self._guard()
+        if self._db():
+            with self._lock, moved_store.write() as tx:
+                tx.cur.execute(LOCK_TOKENS)
+                tokens, n = _db_tokens(tx)
+                if len(tokens) >= MAX_TOKENS:
+                    raise TokenFileError([f"already {MAX_TOKENS} reader tokens: revoke one first"])
+                tok, tid = secrets.token_urlsafe(32), f"r{n}"
+                now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+                tx.cur.execute("INSERT INTO devices.reader_token (token_id, name, token_sha256, created_at) "
+                               "VALUES (%s, %s, %s, %s)", (tid, _clean_name(name), _hash(tok), now))
+                _db_counter(tx, n + 1)
+            return tid, tok
         with self._flock, self._lock:
             tokens, n = self._read()
             if len(tokens) >= MAX_TOKENS:
@@ -219,7 +280,17 @@ class TokenStore:
         """Remove the token with that id (or the only one with that name). Not in the demo, as `issue`."""
         if demo.is_on():
             raise TokenFileError([demo.NOT_IN_DEMO])
-        self._guard()
+        if self._db():
+            with self._lock, moved_store.write() as tx:
+                tx.cur.execute(LOCK_TOKENS)
+                tokens, n = _db_tokens(tx)
+                hit = [t for t in tokens if t["id"] == ref] or [t for t in tokens if t["name"] == ref]
+                if len(hit) != 1:
+                    return False
+                _db_counter(tx, n)
+                # its reader-seen row goes with it (foreign key); its reader-config row stays, as in the file
+                tx.cur.execute("DELETE FROM devices.reader_token WHERE token_id = %s", (hit[0]["id"],))
+            return True
         with self._flock, self._lock:
             tokens, n = self._read()
             hit = [t for t in tokens if t["id"] == ref] or [t for t in tokens if t["name"] == ref]
@@ -358,10 +429,20 @@ class SeenStore:
         self.path = Path(path) if path else seen_file()
 
     def _guard(self) -> None:
+        self._db()
+
+    def _db(self) -> bool:
+        """The store's guard; True when the rows are in the database (`path` is then not used)."""
+        if moved_store.in_database("C18"):
+            return True
         _guard_reader_store("C18", seen_file(), self.path)
+        return False
 
     def read(self) -> dict[str, dict]:
-        self._guard()
+        """In the database a failed read raises moved_store.Unreachable: it is not "nothing known"."""
+        if self._db():
+            with moved_store.read() as tx:
+                return _db_seen(tx)
         try:
             with os.fdopen(os.open(self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb") as f:
                 data = f.read(MAX_FILE + 1)
@@ -395,26 +476,52 @@ class SeenStore:
 
     def merge(self, updates: dict[str, dict], known: set[str] | None = None, now: float | None = None) -> None:
         """Keep the newest `last_seen` per id (and its build; an update with no build keeps the one known). Ids not in
-        `known` (revoked tokens) are dropped. A stored time that `seen_time` does not take loses to any update. OSError when the file cannot be written."""
-        self._guard()
+        `known` (revoked tokens) are dropped. A stored time that `seen_time` does not take loses to any update. OSError when the file cannot be written.
+        In the database the merge, the token list it is held to and the write are one transaction."""
+        if self._db():
+            with moved_store.write() as tx:
+                tx.cur.execute(LOCK_SEEN)
+                before = _db_seen(tx)
+                tx.cur.execute("SELECT token_id FROM devices.reader_token")
+                now_known = {r[0] for r in tx.cur.fetchall()}      # a token revoked meanwhile has no row to point at
+                rows = _merged(dict(before), updates, now_known if known is None else now_known & set(known), now)
+                for tid in before.keys() - rows.keys():
+                    tx.cur.execute("DELETE FROM devices.reader_seen WHERE token_id = %s", (tid,))
+                for tid, r in rows.items():
+                    if before.get(tid) != r:
+                        tx.cur.execute("INSERT INTO devices.reader_seen (token_id, build, last_seen) VALUES (%s, %s, %s) "
+                                       "ON CONFLICT (token_id) DO UPDATE SET build = EXCLUDED.build, "
+                                       "last_seen = EXCLUDED.last_seen", (tid, r["build"], r["last_seen"]))
+            return
         with _seen_lock(self.path):
-            rows = self.read()
-            for tid, u in updates.items():
-                old = rows.get(tid)
-                new_t = parse_time(u["last_seen"])
-                old_t = seen_time(old["last_seen"], now) if old else None
-                if old is None or old_t is None or new_t >= old_t:
-                    rows[tid] = {"build": u["build"] if u["build"] is not None else (old or {}).get("build"),
-                                 "last_seen": u["last_seen"]}
-                elif old["build"] is None and u["build"] is not None:
-                    rows[tid]["build"] = u["build"]
-            if known is not None:
-                rows = {t: r for t, r in rows.items() if t in known}
+            rows = _merged(self.read(), updates, known, now)
             self._guard()
             pairing.make_state_dir(self.path.parent)
             data = self._render(rows)
             self._guard()
             pairing._write_atomic(self.path, data, 0o644, state_owned=True)
+
+
+def _db_seen(tx) -> dict[str, dict]:
+    """{token id: {build, last_seen}} from devices.reader_seen, as `SeenStore.read` gives the file's."""
+    tx.cur.execute("SELECT token_id, build, last_seen FROM devices.reader_seen")
+    return {r[0]: {"build": r[1], "last_seen": (r[2] or "")[:40]} for r in tx.cur.fetchall()}
+
+
+def _merged(rows: dict[str, dict], updates: dict[str, dict], known, now: float | None) -> dict[str, dict]:
+    """`rows` with `updates` merged as `SeenStore.merge` describes; ids not in `known` (when given) dropped."""
+    for tid, u in updates.items():
+        old = rows.get(tid)
+        new_t = parse_time(u["last_seen"])
+        old_t = seen_time(old["last_seen"], now) if old else None
+        if old is None or old_t is None or new_t >= old_t:
+            rows[tid] = {"build": u["build"] if u["build"] is not None else (old or {}).get("build"),
+                         "last_seen": u["last_seen"]}
+        elif old["build"] is None and u["build"] is not None:
+            rows[tid] = {**old, "build": u["build"]}
+    if known is not None:
+        rows = {t: r for t, r in rows.items() if t in known}
+    return rows
 
 
 class SeenError(ValueError):

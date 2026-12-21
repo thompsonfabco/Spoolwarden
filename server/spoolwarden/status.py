@@ -490,8 +490,8 @@ def _key_check(client_factory, live_key: bool) -> Iterator[Row]:
 
 def guard_device_warning() -> None:
     from . import reader_tokens
-    datastore_mode.guard_store("C17", reader_tokens.token_file())
-    datastore_mode.guard_store("C18", reader_tokens.seen_file())
+    reader_tokens.guard_tokens()
+    reader_tokens.guard_seen()
 
 
 def _outdated_rows() -> list[dict]:

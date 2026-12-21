@@ -14,6 +14,7 @@ the change is logged; Klipper printers stay as the XML has them. Without an XML 
 both files are written. The JSON is never renamed or removed."""
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import xml.etree.ElementTree as ET
@@ -61,9 +62,27 @@ def check_fields(serial: str, code: str) -> str | None:
 _lock = threading.Lock()
 
 
+# ENTERPRISE_PG (S04): one row of printer.registry per printer in file order (`seq`); the plain fields in `body`, the
+# Access Code and API key sealed in ops.sealed_secret (store S04, key "<printer id>:<field>"). No printers.json mirror:
+# a rollback to a file release goes through the datastore's own way back. `_locked()` is one write transaction holding
+# the table lock, so a read, its change and the write commit together; a failed database read raises
+# moved_store.Unreachable and is never "no printers".
+LOCK_SQL = "LOCK TABLE printer.registry IN SHARE ROW EXCLUSIVE MODE"  # one registry change at a time
+_TX: contextvars.ContextVar = contextvars.ContextVar("registry_tx", default=None)  # the open locked write of _locked()
+_SECRET_FIELDS = ("access_code", "api_key")  # Printer fields kept sealed, never in `body`
+_BODY_TEXT = ("name", "model", "ip", "cert_fp", "host")  # Printer text fields kept in `body`
+
+
+def _db() -> bool:
+    """The registry's guard in the database mode; True when the registry is in PostgreSQL."""
+    return moved_store.in_database("S04")
+
+
 def _guard_registry():
     """XML and its rollback mirror are one store. Either seal closes both."""
     state = config.paths().state
+    if _db():
+        return state
     datastore_mode.guard_store("S04", state / FILE)
     datastore_mode.guard_store("S04", state / OLD_FILE)
     return state
@@ -74,6 +93,15 @@ def _locked():
     """Serialize registry access between threads and with the CLI in another process."""
     demo.stop()             # every writer takes the lock: the demo's printers are not changed
     with _lock:
+        if _db():
+            with moved_store.write() as tx:
+                tx.cur.execute(LOCK_SQL)
+                token = _TX.set(tx)
+                try:
+                    yield
+                finally:
+                    _TX.reset(token)
+            return
         if fcntl is None:
             yield
             return
@@ -233,9 +261,77 @@ def _from_json(raw: bytes) -> dict[str, Printer]:
     return {s: Printer(serial=s, **{k: v for k, v in d.items() if k in _FIELDS}) for s, d in data.items()}
 
 
+def _db_rows(tx) -> list[tuple]:
+    tx.cur.execute("SELECT printer_id, family, body, revision, seq FROM printer.registry ORDER BY seq")
+    return tx.cur.fetchall()
+
+
+def _db_printers(tx, rows: list[tuple]) -> dict[str, Printer]:
+    sealed = moved_store.forms().Sealed("S04")
+    out: dict[str, Printer] = {}
+    for pid, family, body, _revision, _seq in rows:
+        body = body if isinstance(body, dict) else {}
+        p = Printer(serial=pid, family=family)
+        for name in _BODY_TEXT:
+            setattr(p, name, str(body.get(name) or ""))
+        p.configured = body.get("configured") is True
+        p.lane_data = body.get("lane_data") if body.get("lane_data") in LANE_DATA else "auto"
+        p.port = body["port"] if type(body.get("port")) is int else 7125
+        for name in _SECRET_FIELDS:
+            setattr(p, name, sealed.get(tx, f"{pid}:{name}") or "")
+        out[pid] = p
+    return out
+
+
+def _db_body(p: Printer) -> dict:
+    return {**{name: getattr(p, name) for name in _BODY_TEXT}, "configured": bool(p.configured), "port": int(p.port),
+            "lane_data": p.lane_data if p.lane_data in LANE_DATA else "auto"}
+
+
+def _db_actor() -> str:
+    """Who changed a sealed row: the root helper (the CLI) or the Hub's service."""
+    return "helper" if hasattr(os, "geteuid") and os.geteuid() == 0 else "service"
+
+
+def _db_write(tx, printers: dict[str, Printer]) -> None:
+    """Make the rows and sealed secrets what `printers` holds; a changed row's revision goes up."""
+    sealed = moved_store.forms().Sealed("S04")
+    before = {pid: (family, body) for pid, family, body, _revision, _seq in _db_rows(tx)}
+    secrets = {key: sealed.get(tx, key) for key in sealed.keys(tx)}
+    for pid in before.keys() - printers.keys():
+        tx.cur.execute("DELETE FROM printer.registry WHERE printer_id = %s", (pid,))
+    for key in secrets:
+        if key.rsplit(":", 1)[0] not in printers:
+            sealed.delete(tx, key)
+    actor = _db_actor()
+    for pid, p in printers.items():
+        family, body = p.family or "bambu", _db_body(p)
+        changed = False
+        for name in _SECRET_FIELDS:
+            key, value = f"{pid}:{name}", getattr(p, name) or ""
+            if value != (secrets.get(key) or ""):
+                if value:
+                    sealed.put(tx, key, value, actor=actor)
+                else:
+                    sealed.delete(tx, key)
+                changed = True
+        if pid not in before:
+            tx.cur.execute("INSERT INTO printer.registry (printer_id, family, body) VALUES (%s, %s, %s::jsonb)",
+                           (pid, family, json.dumps(body)))
+        elif changed or before[pid] != (family, body):
+            tx.cur.execute("UPDATE printer.registry SET family = %s, body = %s::jsonb, revision = revision + 1 "
+                           "WHERE printer_id = %s", (family, json.dumps(body), pid))
+
+
 def _read(write: bool = True) -> dict[str, Printer]:
     """Read the registry (printers.json: see the module docstring). Raises RegistryError when the file in use exists
     but cannot be understood; caller holds _locked(), and `write=False` (peek) is what needs no lock."""
+    if _db():
+        tx = _TX.get()
+        if tx is not None:
+            return _db_printers(tx, _db_rows(tx))
+        with moved_store.read() as tx:
+            return _db_printers(tx, _db_rows(tx))
     state = _guard_registry()
     f, old = state / FILE, state / OLD_FILE
     if not f.exists():
@@ -294,6 +390,16 @@ def _read(write: bool = True) -> dict[str, Printer]:
 def _write(printers: dict[str, Printer]) -> None:
     """printers.json first (the release before this one reads it), then printers.xml with that file's hash: a stop
     in between leaves a hash that doesn't match, and the next read takes the newer JSON's Bambu printers."""
+    if _db():
+        _LABELS.clear()
+        tx = _TX.get()
+        if tx is not None:
+            _db_write(tx, printers)
+            return
+        with moved_store.write() as tx:      # a caller outside _locked(): a locked transaction of its own
+            tx.cur.execute(LOCK_SQL)
+            _db_write(tx, printers)
+        return
     state = _guard_registry()
     _LABELS.clear()            # a log line names the printer by its place and model in the list as it is now
     state.mkdir(parents=True, exist_ok=True)
@@ -310,7 +416,16 @@ def _write_with_event(printers: dict[str, Printer], pending: bool = False):
 
     A rename may already have moved inventory slots. Restore its pending intent as well so a
     retry can finish the move. Never restore across a newly closed registry or intent guard.
+    In the database the rows go back with the transaction of `_locked()`, which the refusal ends.
     """
+    if _db():
+        _write_after_slot_rename(printers, pending)
+        try:
+            yield
+        except datastore_mode.DatastoreRefused:
+            _LABELS.clear()
+            raise
+        return
     state = _guard_registry()
     paths = [state / OLD_FILE, state / FILE]
     intent = None      # the rename intent kept in the database, to put back like the files
@@ -385,6 +500,18 @@ def load() -> dict[str, Printer]:
     global _cache
     if demo.is_on():
         return _demo_printers()
+    if _db():
+        tx = _TX.get()
+        with (nullcontext(tx) if tx is not None else moved_store.read()) as tx:
+            rows = _db_rows(tx)
+            sig = ("database", *((pid, revision, seq) for pid, _family, _body, revision, seq in rows))
+            cached = _cache
+            if cached is not None and cached[0] == sig:
+                return deepcopy(cached[1])       # no change since: the sealed secrets are not opened again
+            printers = _db_printers(tx, rows)
+        if _TX.get() is None:       # never what an open change shows: it may still be rolled back
+            _cache = (sig, deepcopy(printers))
+        return printers
     sig = _signature()
     cached = _cache
     if sig is not None and cached is not None and cached[0] == sig:

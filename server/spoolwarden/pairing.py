@@ -1,6 +1,7 @@
 """Phone pairing: self-signed cert, pairing tokens/codes, device registry."""
 from __future__ import annotations
 
+import contextvars
 import copy
 import datetime as dt
 import errno
@@ -45,10 +46,31 @@ CODE_TRIES = 50   # draws made to find a pairing code no live or recently spent 
 _lock = threading.Lock()
 
 
+_TX: contextvars.ContextVar = contextvars.ContextVar("pairing_tx", default=None)  # the database transaction _locked() holds
+
+
 @contextmanager
 def _locked():
-    """Serialize pairing state between threads and with the CLI (`pair`/`unpair`) in another process."""
+    """Serialize pairing state between threads and with the CLI (`pair`/`unpair`) in another process. In ENTERPRISE_PG
+    one write transaction that holds a table lock on devices.paired_device (the Hub's role has no advisory locks);
+    the reads and writes made inside it join it. A refusal raised in it after a write (a wrong code counted, a claim
+    retired) keeps that write, as the files do; any other error rolls everything back."""
     with _lock:
+        if _db():
+            from . import moved_store
+            kept: BaseException | None = None
+            with moved_store.write() as tx:
+                tx.cur.execute("LOCK TABLE devices.paired_device IN SHARE ROW EXCLUSIVE MODE")
+                token = _TX.set(tx)
+                try:
+                    yield
+                except _KEEP_WRITES as exc:
+                    kept = exc          # committed below, then raised
+                finally:
+                    _TX.reset(token)
+            if kept is not None:
+                raise kept
+            return
         if fcntl is None:
             yield
             return
@@ -77,6 +99,16 @@ class AmbiguousStation(PairingError):
 
 class CodeSpent(PairingError):
     """The code was valid a short while ago: expired, redeemed, or dropped at the attempt limit."""
+
+
+_KEEP_WRITES: tuple[type[BaseException], ...] = (PairingError,)  # errors under _locked() whose earlier writes stay
+
+
+def keep_writes_on(error: type[BaseException]) -> None:
+    """Let `error`, raised under _locked() in ENTERPRISE_PG, keep the writes made before it (station_requests)."""
+    global _KEEP_WRITES
+    if error not in _KEEP_WRITES:
+        _KEEP_WRITES = (*_KEEP_WRITES, error)
 
 
 @dataclass
@@ -352,8 +384,10 @@ def short_hostname() -> str:
 
 def hub_id() -> str:
     """Stable random identifier for this Hub, persisted in state as XML (never an owner name or hostname)."""
-    from . import datastore_mode
+    from . import datastore_mode, moved_store
     from .profiles import statexml
+    if moved_store.in_database("C12"):
+        return _db_hub_id()
     f = config.paths().state / "pairing_hub_id.xml"
     datastore_mode.guard_store("C12", f, backend="file")
     with _locked():
@@ -427,11 +461,25 @@ def _guard_list(name: str) -> Path:
     from . import datastore_mode
     from .profiles import statexml
     f = config.paths().state / name
+    if _list_in_db(name):
+        return f
+    datastore_mode.guard_store(_STORE_CODES[name], statexml.xml_path(f), backend="file")
+    return f
+
+
+def _list_in_db(name: str) -> bool:
+    """True when the state list `name` lives in PostgreSQL (the guard is made there)."""
+    from . import moved_store
     code = _STORE_CODES.get(name)
     if code is None:
         raise ValueError(f"unknown pairing store {name!r}")
-    datastore_mode.guard_store(code, statexml.xml_path(f), backend="file")
-    return f
+    return moved_store.in_database(code)
+
+
+def _db() -> bool:
+    """True when the pairing stores live in PostgreSQL (ENTERPRISE_PG, no demo)."""
+    from . import moved_store
+    return moved_store.in_database("C13")
 
 
 def _guard_lists(*names: str) -> None:
@@ -445,6 +493,8 @@ def _read(name: str) -> list:
     its XML form when there is one, else the JSON form (moved to XML on the way); a JSON that an older release
     changed after this code wrote it wins once."""
     from .profiles import statexml
+    if _list_in_db(name):
+        return _db_read(name)
     f = _guard_list(name)
     # never through a link: root (modules apply) reads these too, in a folder the service user owns
     names = (f, statexml.xml_path(f), f.with_name(f.name + ".sha256"))
@@ -473,9 +523,157 @@ def _write(name: str, obj: list) -> None:
     shape as v0.6.2, a hash beside it): `update --rollback` keeps the pairings and the open codes. An older
     release's change to the JSON wins once on the next read."""
     from .profiles import statexml
+    if _list_in_db(name):
+        _db_write(name, obj)
+        return
     f = _guard_list(name)
     f.parent.mkdir(parents=True, exist_ok=True)
     statexml.write_list(f, obj, 0o600, state_owned=True, old_format=_old_json)
+
+
+# ---- ENTERPRISE_PG: the same lists in the devices schema (migration 0057), one transaction under _locked()
+
+_DEVICE_COLUMNS = {"id": "device_id", "name": "name", "hash": "token_hash", "scope": "scope", "role": "role"}  # record key: column
+_DEVICE_TIMES = {"paired": "paired_at", "last_seen": "last_seen_at", "expires": "expires_at",
+                 "claimed": "claimed_at"}  # record time (epoch seconds): timestamptz column
+_REQUEST_SECRETS = ("secret", "token")  # station request fields sealed in ops.sealed_secret (store C15)
+_SEALED_BY = "hub"  # `updated_by` of the sealed station request secrets
+
+
+def _at(t) -> dt.datetime | None:
+    """Epoch seconds as a timestamptz value."""
+    return None if t is None else dt.datetime.fromtimestamp(float(t), dt.timezone.utc)
+
+
+def _epoch(v) -> float | None:
+    """A timestamptz value as epoch seconds, as the files hold times."""
+    return None if v is None else v.timestamp()
+
+
+def _tables():
+    """The Records of each state list in the database."""
+    from . import moved_store
+    forms = moved_store.forms()
+    return {
+        "devices.json": forms.Records("devices.paired_device", ("device_id",), json_columns=("body",)),
+        "pending.json": forms.Records("devices.pairing_invite", ("code_hmac",)),
+        "spent.json": forms.Records("devices.pairing_spent_code", ("code_hmac", "spent_at")),
+        _PC_SYNC_BINDINGS: forms.Records("devices.pc_sync_binding", ("session_hash",)),
+        "station-requests.json": forms.Records("devices.station_request", ("row_id",), json_columns=("body",)),
+    }
+
+
+@contextmanager
+def _db_tx(write: bool):
+    """The transaction of _locked() when one is open, else one of its own (a read outside the lock: the CLI)."""
+    from . import moved_store
+    held = _TX.get()
+    if held is not None:
+        yield held
+        return
+    with (moved_store.write() if write else moved_store.read()) as tx:
+        yield tx
+
+
+def _device_row(d: dict) -> dict:
+    row = {col: d.get(k) for k, col in _DEVICE_COLUMNS.items()}
+    row.update({col: _at(d.get(k)) for k, col in _DEVICE_TIMES.items()})
+    row["body"] = {k: v for k, v in d.items() if k not in _DEVICE_COLUMNS and k not in _DEVICE_TIMES}
+    return row
+
+
+def _device_of(row: dict) -> dict:
+    d = {"id": row["device_id"], "name": row["name"], "hash": row["token_hash"]}
+    for k, col in _DEVICE_TIMES.items():
+        if row[col] is not None or k != "expires":      # the files hold None for these, but never an absent expiry
+            d[k] = _epoch(row[col])
+    for k in ("scope", "role"):
+        if row[k] is not None:
+            d[k] = row[k]
+    d.update(row["body"] or {})
+    return d
+
+
+def _db_read(name: str) -> list:
+    """The state list `name` from its table, in the shape the file holds (a pending code as its `digest`)."""
+    table = _tables()[name]
+    with _db_tx(False) as tx:
+        if name == "devices.json":
+            return [_device_of(r) for r in table.rows(tx, order=("expires_at", "device_id"))]
+        if name == "pending.json":
+            return [{"digest": r["code_hmac"], "device": r["device_id"], "expires": _epoch(r["expires_at"]),
+                     "attempts": r["attempts"]} for r in table.rows(tx, order=("expires_at", "code_hmac"))]
+        if name == "spent.json":
+            return [{"hash": r["code_hmac"], "at": _epoch(r["spent_at"])} for r in table.rows(tx)]
+        if name == _PC_SYNC_BINDINGS:
+            return [{"session": r["session_hash"], "device": r["device_id"], "at": _epoch(r["verified_at"])}
+                    for r in table.rows(tx, order=("verified_at", "session_hash"))]
+        from . import moved_store
+        sealed = moved_store.forms().Sealed("C15")
+        out = []
+        for r in table.rows(tx):
+            item = dict(r["body"])
+            for field in _REQUEST_SECRETS:
+                value = sealed.get(tx, f"{r['row_id']}:{field}")
+                if value is not None:
+                    item[field] = value
+            out.append(item)
+        return out
+
+
+def _sync(tx, table, rows: list[dict]) -> None:
+    """Make `table` hold exactly `rows`: drop the rows not given, write the new and the changed ones."""
+    old = {tuple(r[c] for c in table.key): r for r in table.rows(tx)}
+    new = {tuple(r[c] for c in table.key): r for r in rows}
+    for key in old.keys() - new.keys():
+        table.delete(tx, dict(zip(table.key, key)))
+    for key, row in new.items():
+        if key not in old or any(old[key].get(c) != v for c, v in row.items()):
+            table.put(tx, row)
+
+
+def _db_write(name: str, obj: list) -> None:
+    """Store the state list `name` as `obj`, in the open transaction of _locked()."""
+    table = _tables()[name]
+    with _db_tx(True) as tx:
+        if name == "devices.json":
+            _sync(tx, table, [_device_row(d) for d in obj])
+        elif name == "pending.json":
+            def digest(code: str) -> str:      # only a code in clear needs the key; read entries hold their digest
+                return _digester()(code)
+            _sync(tx, table, [{"code_hmac": _pending_digest(p, digest), "device_id": p["device"],
+                               "expires_at": _at(p["expires"]), "attempts": p["attempts"]} for p in obj])
+        elif name == "spent.json":
+            _sync(tx, table, [{"code_hmac": e["hash"], "spent_at": _at(e["at"])} for e in obj])
+        elif name == _PC_SYNC_BINDINGS:
+            _sync(tx, table, [{"session_hash": r["session"], "device_id": r.get("device"), "verified_at": _at(r["at"])}
+                              for r in obj])
+        else:
+            # a handful of rows: written whole, their secrets sealed again under the new row numbers
+            from . import moved_store
+            sealed = moved_store.forms().Sealed("C15")
+            for key in sealed.keys(tx):
+                sealed.delete(tx, key)
+            table.delete(tx, {})
+            for r in obj:
+                body = {k: v for k, v in r.items() if k not in _REQUEST_SECRETS}
+                row_id = table.add(tx, {"id": r["id"], "request_id": r["request_id"], "state": r["state"],
+                                        "expires_at": _at(r.get("expires", 0)), "body": body}, returning="row_id")
+                for field in _REQUEST_SECRETS:
+                    if r.get(field) is not None:
+                        sealed.put(tx, f"{row_id}:{field}", str(r[field]), actor=_SEALED_BY)
+
+
+def _db_hub_id() -> str:
+    """C12 in devices.hub: made once, by the first caller; a second caller that loses the race reads the winner's."""
+    from . import moved_store
+    table = moved_store.forms().Records("devices.hub", ("singleton",))
+    with moved_store.write() as tx:
+        row = table.get(tx, True)
+        if row is None:
+            table.add_new(tx, {"singleton": True, "hub_id": uuid.uuid4().hex})
+            row = table.get(tx, True)
+    return row["hub_id"]
 
 
 def _hash(token: str) -> str:
@@ -483,20 +681,51 @@ def _hash(token: str) -> str:
 
 
 def _spent_read(now: float) -> list:
-    """spent.json without entries past SPENT_KEEP. It holds the hash of a code, never the code."""
+    """spent.json without entries past SPENT_KEEP. It holds the digest of a code, never the code."""
     return [e for e in _read("spent.json") if e["at"] > now - SPENT_KEEP]
 
 
-def _spent_add(spent: list, codes: list, at: float) -> list:
-    return spent + [{"hash": _hash(c), "at": at} for c in codes]
+def _spent_add(spent: list, digests: list, at: float) -> list:
+    """`spent` with the code digests `digests` (see _digester) added as spent at `at`."""
+    return spent + [{"hash": d, "at": at} for d in digests]
 
 
-def _fresh_code(live: list, spent_hashes: set) -> str:
-    """A six-digit code that no live pairing holds and no recent one spent; after CODE_TRIES draws the last one stands
-    (a pairing is never refused for the code's sake)."""
+def _digester():
+    """The digest of a pairing code as the store keeps it: its SHA-256 in the files; in ENTERPRISE_PG the HMAC
+    (master key) of that SHA-256 (devices.pairing_invite and pairing_spent_code hold no code in clear)."""
+    if not _list_in_db("pending.json"):
+        return _hash
+    from .enterprise import secrets_store
+    key = secrets_store._load_or_create_kek(create=False)    # a missing key refuses; it is never made here
+
+    def digest(code: str) -> str:
+        return hmac.new(key, b"spoolwarden pairing code\n" + _hash(code).encode("ascii"), hashlib.sha256).hexdigest()
+    return digest
+
+
+def _pending_digest(p: dict, digest) -> str:
+    """The digest of a pending entry's code: the files keep the code, the database only its digest."""
+    return p["digest"] if "digest" in p else digest(p["code"])
+
+
+def _pending_entry(code: str, digest) -> dict:
+    """The stored part of a new pending code: the code itself in the files, its digest in the database."""
+    return {"code": code} if digest is _hash else {"digest": digest(code)}
+
+
+def _same_at(a, b) -> bool:
+    """Two stored times are the same; the database keeps microseconds, so a time read back may differ below that."""
+    if a == b:
+        return True
+    return isinstance(a, (int, float)) and isinstance(b, (int, float)) and abs(a - b) < 1e-6
+
+
+def _fresh_code(taken: set, digest) -> str:
+    """A six-digit code whose digest no live pairing holds and no recent one spent; after CODE_TRIES draws the last one
+    stands (a pairing is never refused for the code's sake)."""
     for _ in range(CODE_TRIES):
         code = f"{secrets.randbelow(1_000_000):06d}"
-        if code not in live and _hash(code) not in spent_hashes:
+        if digest(code) not in taken:
             break
     return code
 
@@ -533,9 +762,11 @@ def issue(device_hint: str = "", role: str | None = None, scope: str | None = No
     with _locked():
         now = time.time()
         token = _new_token()
+        digest = _digester()
         pending = _read("pending.json")
         spent = _spent_read(now)
-        code = _fresh_code([p["code"] for p in pending if p["expires"] > now], {e["hash"] for e in spent})
+        code = _fresh_code({_pending_digest(p, digest) for p in pending if p["expires"] > now} | {e["hash"] for e in spent},
+                           digest)
         expires = now + TOKEN_TTL
         device_id = uuid.uuid4().hex[:12]
 
@@ -554,10 +785,10 @@ def issue(device_hint: str = "", role: str | None = None, scope: str | None = No
         })
         _write("devices.json", devs)
 
-        spent = _spent_add(spent, [p["code"] for p in pending if p["expires"] <= now], now)
+        spent = _spent_add(spent, [_pending_digest(p, digest) for p in pending if p["expires"] <= now], now)
         pending = [p for p in pending if p["expires"] > now]
         _write("spent.json", spent)
-        pending.append({"code": code, "device": device_id, "expires": expires, "attempts": 0})
+        pending.append({**_pending_entry(code, digest), "device": device_id, "expires": expires, "attempts": 0})
         _write("pending.json", pending)
 
     log.debug("pairing issued: device_id=%s kind=%s", device_id, scope or role or "phone")
@@ -577,9 +808,10 @@ def redeem_code(code: str | Pairing) -> str:
     _guard_lists("pending.json", "spent.json", "devices.json")
     with _locked():
         now = time.time()
+        digest = _digester()
         allp = _read("pending.json")
         raw_spent = _read("spent.json")
-        expired_codes = [p["code"] for p in allp if p["expires"] <= now]
+        expired_codes = [_pending_digest(p, digest) for p in allp if p["expires"] <= now]
         if expired_codes:
             log.debug("pairing code expired: count=%d", len(expired_codes))
         pending = [p for p in allp if p["expires"] > now]
@@ -588,7 +820,8 @@ def redeem_code(code: str | Pairing) -> str:
         well_formed = isinstance(code, str) and re.fullmatch(r"[0-9]{6}", code)
         match = None
         if well_formed:
-            match = next((p for p in pending if hmac.compare_digest(p["code"], code)), None)
+            given = digest(code)
+            match = next((p for p in pending if hmac.compare_digest(_pending_digest(p, digest), given)), None)
         if issued is not None and (match is None or match["device"] != issued.device_id):
             # The Hub already issued this code. A competing decision may have retired it
             # or it may now belong to somebody else. Neither case is a public guess.
@@ -597,13 +830,13 @@ def redeem_code(code: str | Pairing) -> str:
             # A wrong guess counts against every live code; at the limit a code is dropped.
             for p in pending:
                 p["attempts"] += 1
-            dropped = [p["code"] for p in pending if p["attempts"] >= MAX_ATTEMPTS]
+            dropped = [_pending_digest(p, digest) for p in pending if p["attempts"] >= MAX_ATTEMPTS]
             if dropped:
                 log.debug("pairing code lockout: count=%d", len(dropped))
             spent = _spent_add(spent, dropped, now)
             _write("pending.json", [p for p in pending if p["attempts"] < MAX_ATTEMPTS])
             _write("spent.json", spent)
-            if well_formed and any(hmac.compare_digest(e["hash"], _hash(code)) for e in spent):
+            if well_formed and any(hmac.compare_digest(e["hash"], given) for e in spent):
                 log.debug("pairing code rejected: reason=spent")
                 raise CodeSpent("pairing code expired or already used")
             log.debug("pairing code rejected: reason=invalid")
@@ -615,10 +848,10 @@ def redeem_code(code: str | Pairing) -> str:
             raise PairingError("device for this code no longer exists")
         match_copy = copy.deepcopy(match)
         orig_target = {k: target.get(k) for k in ("hash", "paired", "claimed", "last_seen")}
-        code_hash = _hash(match["code"])
+        code_hash = _pending_digest(match, digest)
         pending.remove(match)
         _write("pending.json", pending)
-        _write("spent.json", _spent_add(spent, [match["code"]], now))
+        _write("spent.json", _spent_add(spent, [code_hash], now))
         token = _new_token()
         token_hash = _hash(token)
         target["hash"] = token_hash
@@ -644,7 +877,7 @@ def redeem_code(code: str | Pairing) -> str:
                     if not any(
                         isinstance(p, dict)
                         and p.get("device") == match_copy["device"]
-                        and hmac.compare_digest(str(p.get("code", "")), match_copy["code"])
+                        and hmac.compare_digest(_pending_digest(p, digest), code_hash)
                         for p in cur_pending
                     ):
                         cur_pending.append(match_copy)
@@ -658,7 +891,7 @@ def redeem_code(code: str | Pairing) -> str:
                             not removed_spent
                             and isinstance(entry, dict)
                             and hmac.compare_digest(str(entry.get("hash", "")), code_hash)
-                            and entry.get("at") == now
+                            and _same_at(entry.get("at"), now)
                         ):
                             removed_spent = True
                             continue
@@ -715,10 +948,12 @@ def authorize(token: str, client: str | None = None) -> tuple[str, str | None] |
                 if d.get("claimed") is None:
                     _guard_lists("pending.json", "spent.json", "devices.json")
                     d["claimed"] = d["paired"] = d["last_seen"] = now
+                    digest = _digester()
                     allp = _read("pending.json")
                     pend = [p for p in allp if p["device"] != d["id"]]
                     _write("pending.json", pend)   # the QR claim uses the code up
-                    _write("spent.json", _spent_add(_spent_read(now), [p["code"] for p in allp if p["device"] == d["id"]], now))
+                    _write("spent.json", _spent_add(_spent_read(now), [_pending_digest(p, digest) for p in allp
+                                                                       if p["device"] == d["id"]], now))
                     _write("devices.json", devs)
                     kind = device_type(d) or d.get("role") or "phone"
                     emit_args = ("device.paired", {"type": "device", "id": d["id"], "name": d.get("name", "")},
@@ -816,7 +1051,8 @@ def revoke(device_id: str, *, cancel_pending: bool = False) -> bool:
             # A competing station decision can win between issue and redeem. Retire its
             # predecessor's code under the same lock, including on a cleanup retry.
             pending = _read("pending.json")
-            codes = [p["code"] for p in pending if p["device"] == device_id]
+            digest = _digester()
+            codes = [_pending_digest(p, digest) for p in pending if p["device"] == device_id]
             if codes:
                 now = time.time()
                 spent = _spent_read(now)

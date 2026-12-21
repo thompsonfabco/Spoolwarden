@@ -186,9 +186,11 @@ def test_reader_interfaces_refuse_after_transition(hub, mode, reason, monkeypatc
     dm.forget_cache()
     monkeypatch.setattr(local_reader, "_reachable", lambda url: pytest.fail("contacted reader"))
     before = {p: p.read_bytes() for p in hub.parent.rglob("*") if p.is_file()}
-    for call in (partial(store.check, token), partial(store.identify, token), partial(rt.readers, store),
-                 partial(rt.record_seen, batch, store), partial(rc.effective, tid), partial(rc.listing, tid),
-                 partial(rc.pending, tid), context.check_key, local_reader._token):
+    reader_calls = (partial(store.check, token), partial(store.identify, token), partial(rt.readers, store),
+                    partial(rt.record_seen, batch, store), partial(rc.effective, tid), partial(rc.listing, tid),
+                    partial(rc.pending, tid))
+    # in ENTERPRISE_PG the reader stores (C17, C18, C19) are in PostgreSQL (test_t04_6_c.py); the keys still refuse
+    for call in (*(reader_calls if mode != dm.ENTERPRISE_PG else ()), context.check_key, local_reader._token):
         with pytest.raises(dm.DatastoreRefused) as refusal:
             call()
         assert refusal.value.reason == reason
