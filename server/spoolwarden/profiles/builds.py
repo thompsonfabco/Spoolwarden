@@ -1080,15 +1080,20 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
 
 # ---------- rebuild requests ----------
 
-def request_rebuild(reason: str, live_hash: str | None = None, *, orca_live_hash: str | None = None) -> None:
+def request_rebuild(reason: str, live_hash: str | None = None, *, orca_live_hash: str | None = None,
+                    device_id: str | None = None) -> None:
     """Ask for a build: (re)write `profiles/rebuild-request`, which filament-kit-build.path watches. The hashes
     are the PC's live folders the request was made from (Bambu Studio, Orca: ). ENTERPRISE_PG: the request is the
-    record `rebuild_request`; the file is then only touched, empty, to wake the path unit (_wake_builder)."""
+    record `rebuild_request`; the file is then only touched, empty, to wake the path unit (_wake_builder). A request
+    of the sync PC (`device_id`) is refused with NotPaired when that PC is no longer paired, read in the write."""
     _request_path()
     make_state_dir(_dir())
     data = {"at": time.time(), "reason": str(reason), "live_hash": live_hash, "orca_live_hash": orca_live_hash}
     if _record(_request_path()) is not None:
-        store_tx.put_document("rebuild_request", data)
+        with store_tx.writing(*store_tx.DOCUMENTS) as tx:
+            store_tx.put_document("rebuild_request", data)
+            if device_id is not None:
+                _still_paired(tx, device_id)    # last, so an unpairing waits for this commit only
         _wake_builder()
         return
     _write_atomic(_request_path(), (json.dumps(data) + "\n").encode("utf-8"), 0o644, state_owned=True)

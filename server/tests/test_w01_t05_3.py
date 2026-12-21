@@ -255,6 +255,27 @@ def test_f3_a_heartbeat_refused_when_the_pc_is_unpaired_before_the_write(sync_pc
     assert store_tx.document_row("pc_heartbeat") is None
 
 
+def test_f3_an_install_report_refused_when_the_pc_is_unpaired_before_the_write(sync_pc, monkeypatch):
+    import io
+    from spoolwarden.profiles import builds
+    builds.store_upload("live", io.BytesIO(live_zip()), device_id=SYNC_PC, user_id="1")
+    before = builds._installed()
+    at_next_write(monkeypatch, sync_pc.unpair)
+    with pytest.raises(builds.NotPaired):
+        builds.record_installed("20990101-000000", SYNC_PC)
+    assert builds._installed() == before
+
+
+def test_f3_a_rebuild_request_refused_when_the_pc_is_unpaired_before_the_write(sync_pc, monkeypatch):
+    from spoolwarden.profiles import builds, store_tx
+    builds.request_rebuild("pc sync", "a" * 64, device_id=SYNC_PC)
+    asked = store_tx.document_row("rebuild_request")["body"]
+    at_next_write(monkeypatch, sync_pc.unpair)
+    with pytest.raises(builds.NotPaired):
+        builds.request_rebuild("pc sync", "b" * 64, device_id=SYNC_PC)
+    assert store_tx.document_row("rebuild_request")["body"] == asked
+
+
 # ---- F5: digest schedules, one user's row at a time
 
 NOW = 1_800_000_000.0  # a fixed wall clock for the digest cases
