@@ -42,7 +42,8 @@ class _HubKitAdapter:
         r = getattr(self.client, method.lower())(path, headers=self.headers, **({"json": body} if body is not None else {}))
         data = r.json()
         if r.status_code >= 400:
-            raise SlotError(r.status_code, data.get("message") or data.get("error") or str(r.status_code), body=data)
+            raise SlotError(data.get("message") or data.get("error") or str(r.status_code), http=r.status_code,
+                            code=data.get("error"), body=data)
         return data
 
     def get(self, path: str):
@@ -117,6 +118,18 @@ def test_devices_show_and_set_dispatch_through_device_tab(monkeypatch, capsys):
                         called.append((callable(page), ident, setting, value, yes)) or 0)
     assert cli.main(["devices", "set", dev_id, "volume", "40", "-y"]) == 0
     assert called == [(True, dev_id, "volume", "40", True)]
+
+
+def test_page_call_shows_the_hubs_refusal_and_unknown_route_as_slot_errors():
+    from spoolwarden.cli import context
+    from spoolwarden.web.slots import SlotError
+    call = context._page_call()
+    with pytest.raises(SlotError) as refused:                       # a Hub refusal reaches the user with its reason
+        call("GET", "device/no-such-device")
+    assert refused.value.http == 404 and "no such device" in str(refused.value)
+    with pytest.raises(SlotError) as unknown:
+        call("GET", "no/such/route")
+    assert unknown.value.http == 404 and "unknown route" in str(unknown.value)
 
 
 # ---------- c: catalog local, catalog local remove, catalog add --ask ----------
