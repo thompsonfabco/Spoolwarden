@@ -9,7 +9,6 @@ import pytest
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
 from spoolwarden import moved_store, operations_assurance, rule_journal, rules, work_admission, workshop_digest
 from spoolwarden.core import maintenance
-from spoolwarden.inventory_backends import NATIVE_URL
 
 _NOW = 1_800_000_000.0  # a fixed wall clock for the digest schedule
 _PRINTERS = {"p1": SimpleNamespace(configured=True, family="bambu")}  # one configured printer
@@ -17,8 +16,8 @@ _PRINTERS = {"p1": SimpleNamespace(configured=True, family="bambu")}  # one conf
 
 @pytest.fixture
 def state(monkeypatch, tmp_path):
-    monkeypatch.setenv("FK_STATE", str(tmp_path))
-    monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path))
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
     return tmp_path
 
 
@@ -114,7 +113,8 @@ def test_an_unreachable_database_runs_no_maintenance(moved_unreachable, state, m
 
 def _assurance(monkeypatch, state):
     monkeypatch.setattr(operations_assurance.config, "load",
-                        lambda: {"modules": {"server": True}, "inventory_backend": "native", "spoolman_url": NATIVE_URL})
+                        lambda: {"modules": {"server": True}, "inventory_backend": "native"})
+    monkeypatch.setattr(operations_assurance, "authority_id", lambda cfg: "this-inventory")
     monkeypatch.setattr(operations_assurance, "native_db", lambda: state / "inventory.db")
     monkeypatch.setattr(operations_assurance.pairing, "devices", list)
 
