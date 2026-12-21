@@ -503,6 +503,9 @@ def serialize_dump_manifest(manifest: DumpManifest, *, tag: str = "enterprise-db
     if manifest.cutover_id:     # the binding the update preflight compares with the live record
         root.set("cutover_id", manifest.cutover_id)
         root.set("epoch", str(manifest.epoch))
+    for name in ("source_package", "database_name", "system_identifier_sha256"):
+        if getattr(manifest, name):
+            root.set(name, getattr(manifest, name))
     ch = manifest.chain_head
     ch_el = ET.SubElement(
         root,
@@ -517,6 +520,14 @@ def serialize_dump_manifest(manifest: DumpManifest, *, tag: str = "enterprise-db
     rc_el = ET.SubElement(root, "row-counts")
     for tbl, cnt in sorted(manifest.row_counts.items()):
         ET.SubElement(rc_el, "table", name=tbl, count=str(cnt))
+    if manifest.migrations:
+        mg_el = ET.SubElement(root, "migrations")
+        for version, name, digest in manifest.migrations:
+            ET.SubElement(mg_el, "migration", version=str(version), name=name, sha256=digest)
+    if manifest.table_digests:
+        td_el = ET.SubElement(root, "table-digests")
+        for tbl, digest in sorted(manifest.table_digests.items()):
+            ET.SubElement(td_el, "table", name=tbl, sha256=digest)
     pr_el = ET.SubElement(root, "partition-ranges")
     for tbl, (lo, hi) in sorted(manifest.partition_ranges.items()):
         item = ET.SubElement(pr_el, "table", name=tbl)
@@ -571,6 +582,14 @@ def parse_dump_manifest(el: ET.Element) -> DumpManifest:
         mode=el.get("mode") or "",
         cutover_id=el.get("cutover_id") or "",
         epoch=int(el.get("epoch") or "0"),
+        migrations=tuple(
+            (int(m.get("version") or "0"), m.get("name") or "", m.get("sha256") or "")
+            for m in el.iterfind("migrations/migration")
+        ),
+        source_package=el.get("source_package") or "",
+        database_name=el.get("database_name") or "",
+        system_identifier_sha256=el.get("system_identifier_sha256") or "",
+        table_digests={t.get("name") or "": t.get("sha256") or "" for t in el.iterfind("table-digests/table")},
     )
 
 

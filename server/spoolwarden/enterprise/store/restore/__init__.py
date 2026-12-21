@@ -25,6 +25,7 @@ from .pg_dump_restore import (
     dump_to_file,
     restore_data_tables,
     seal_dump_at_rest,
+    table_digest,
 )
 from .steps import (
     DestinationRefused,
@@ -75,6 +76,7 @@ __all__ = [
     "run",
     "seal_dump_at_rest",
     "serialize_dump_manifest",
+    "table_digest",
     "verify_drill_audit_chain",
     "verify_drill_counts",
     "verify_drill_rls_samples",
