@@ -12,8 +12,9 @@ PYTHON=/opt/filament-kit/venv/bin/python
 mkdir -p "$DEST"
 # root only: a backup holds the setup code and the TLS key; the setup page gets one through the root helper
 chmod 700 "$DEST"
-KEEP=$("$PYTHON" -I -m spoolwarden.backup keep-days 2>/dev/null) || KEEP=14
-case "$KEEP" in ''|*[!0-9]*) KEEP=14 ;; esac
+# empty: the setting could not be read, and no old backup is removed
+KEEP=$("$PYTHON" -I -m spoolwarden.backup keep-days 2>/dev/null) || KEEP=
+case "$KEEP" in *[!0-9]*) KEEP= ;; esac
 
 work=$(mktemp -d)
 failed_reported=0
@@ -60,7 +61,9 @@ else
 fi
 
 # Keep backup.keep_days days (14 unless set on the setup page): the nightly ones, the page's and a restore's own.
-if ! find "$DEST" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.tar.gz.enc' -o -name 'filament-kit-backup-*.zip' -o -name 'filament-kit-backup-*.zip.enc' -o -name 'spoolwarden-backup-*.zip' -o -name 'spoolwarden-backup-*.zip.enc' -o -name 'pre-restore-*.zip' -o -name 'pre-restore-*.zip.enc' \) \
+if [ -z "$KEEP" ]; then
+    echo "warning: backup.keep_days could not be read: no old backup was removed" >&2
+elif ! find "$DEST" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.tar.gz.enc' -o -name 'filament-kit-backup-*.zip' -o -name 'filament-kit-backup-*.zip.enc' -o -name 'spoolwarden-backup-*.zip' -o -name 'spoolwarden-backup-*.zip.enc' -o -name 'pre-restore-*.zip' -o -name 'pre-restore-*.zip.enc' \) \
     -mtime +$((KEEP - 1)) -delete; then
     echo "warning: backup retention could not finish" >&2
 fi

@@ -276,7 +276,7 @@ def _wake_pending_build() -> None:
 
 
 def main() -> None:
-    cfg = config.load()
+    cfg = config.load_for_start()
     logging_cfg.configure(cfg)
     etc = config.paths().etc
     on = modules.enabled(cfg)

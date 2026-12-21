@@ -703,7 +703,7 @@ def _swap_in_archive(
             if fault == FAULT_POINT:
                 raise BackupError(f"injected test fault: {FAULT_POINT}")
             try:
-                selected_native = config.load().get("inventory_backend") == "native"
+                selected_native = config.load_bootstrap().get("inventory_backend") == "native"
             except (ValueError, AttributeError, TypeError) as exc:
                 raise BackupError("the restored inventory settings could not be read") from exc
             if selected_native != bool(m.native_inventory):
@@ -916,7 +916,7 @@ def restore(
         step("Stopping the services")
         # The compatibility listener is PartOf the native unit. Quiesce
         # its printer writes even when restoring a backup that uses Spoolman.
-        current_bridge = config.load().get("native_moonraker") is not None
+        current_bridge = config.load_bootstrap().get("native_moonraker") is not None
         if (m.native_inventory or current_bridge) and not _no_systemd():
             from ..inventory_backends import NATIVE_UNIT
             if run(["systemctl", "stop", NATIVE_UNIT]) != 0:

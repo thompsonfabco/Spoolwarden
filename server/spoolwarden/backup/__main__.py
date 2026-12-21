@@ -15,8 +15,9 @@ def main(args: list[str] | None = None) -> int:
     if args == ["keep-days"]:
         try:
             print(keep_days(config.load()))
-        except Exception:  # noqa: BLE001
-            print(14)
+        except Exception as e:  # noqa: BLE001 - no number: backup.sh then removes no old backup
+            print(f"error: backup.keep_days could not be read ({type(e).__name__})", file=sys.stderr)
+            return 1
         return 0
     if len(args) == 3 and args[0] == "encrypt":
         return nightly_encrypt(Path(args[1]), Path(args[2]))

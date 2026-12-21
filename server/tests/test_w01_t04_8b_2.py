@@ -49,6 +49,7 @@ def test_database_round_trip(moved_pg):
 
 
 def test_file_value_of_a_database_key_is_not_read(moved_pg):
+    config.save({})                             # the settings' row: without it, database keys in the files are refused
     _write_file(SAVED)
     got = config.load_raw()
     assert "server_name" not in got and got["web"] == {"port": 8102} and got["port"] == 8711
