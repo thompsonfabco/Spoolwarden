@@ -108,7 +108,10 @@ def _child(root: Path, step: dict) -> None:
 
 
 def _is_open(records) -> bool:
-    found = [records.load(key) for key in records.keys()]
+    try:
+        found = [records.load(key) for key in records.keys()]
+    except PermissionError:     # Windows refuses a read while the record is being replaced: look again
+        return True
     return any(rec is not None and rec["phase"] != records.CLOSED for rec in found)
 
 

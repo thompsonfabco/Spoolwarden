@@ -333,12 +333,7 @@ class _ConfigMenu(_ConfigSaveMixin):
     def key_set(self) -> bool:
         if "apikey" in self.staged:
             return self.staged["apikey"] is not _Remove
-        path = config.paths().etc / KEY_FILE
-        datastore_mode.guard_store("S08", path)
-        try:
-            return bool(path.read_text(encoding="utf-8").strip())
-        except OSError:
-            return False
+        return bool(context.read_key())
 
     def passphrase_set(self) -> bool:
         return "passphrase" in self.staged or (config.paths().etc / WEB_PASSPHRASE).exists()
@@ -489,7 +484,7 @@ class _ConfigMenu(_ConfigSaveMixin):
         ui = self.ui
         if letter == "c":
             ui.say("Checking the key…")
-            datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
+            context._key_in_database()
             ok, text = context.check_key()
             ui.say(text if ok else f"{text}.")
         elif letter == "x" and gid == "reader":

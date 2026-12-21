@@ -11,7 +11,7 @@ or its filament_type is refused (None): never a system id, never None temps. `se
 upload's `base/<name>.info` when it matches
 `[A-Za-z0-9_-]{1,32}`, else "". A broken library falls back to the build's filament-id map.
 
-The parsed BUILD.json is cached by the mtime of `current.json`.
+The parsed BUILD.json is cached by the mtime of `current.json` (in ENTERPRISE_PG by its record's revision).
 """
 from __future__ import annotations
 
@@ -41,10 +41,13 @@ def _read_build(stamp: str) -> dict | None:
 
 def _build() -> dict | None:
     path = builds._dir() / "current.json"
-    try:
-        key = builds._state_stat(path).stat().st_mtime_ns
-    except OSError:
-        return None
+    if builds._record(path) is not None:       # ENTERPRISE_PG: the record's revision and time; an error is raised
+        key = builds._change_key(path)
+    else:
+        try:
+            key = builds._state_stat(path).stat().st_mtime_ns
+        except OSError:
+            return None
     with _cache_lock:
         if _cache.get("key") == key and _cache.get("path") == str(path):
             if _cache["stamp"]:

@@ -47,7 +47,7 @@ import json
 import re
 import secrets
 import threading
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -56,11 +56,11 @@ try:
 except ImportError:  # Windows dev PC
     fcntl = None
 
-from .. import config, datastore_mode, demo
+from .. import config, datastore_mode, demo, moved_store
 from .. import library as library_mod
 from ..library import Library
 from ..pairing import _write_atomic, make_state_dir, open_lock
-from . import errors, statexml
+from . import errors, statexml, store_tx
 from .bbl import Store, _first
 from .orca import SYSTEM, OrcaStore
 
@@ -492,9 +492,63 @@ _held = threading.local()
 
 
 def _path() -> Path:
+    """lines.json (also the folder of lines.lock). In ENTERPRISE_PG the store is profiles.line: no file is read."""
     path = demo.where(config.paths().state / "profiles" / "lines.json", "profiles/lines.json")
-    datastore_mode.guard_store("C01", statexml.xml_path(path))
+    if not moved_store.in_database("C01"):
+        datastore_mode.guard_store("C01", statexml.xml_path(path))
     return path
+
+
+# ENTERPRISE_PG (C01): one row for each valid line, in file order (`seq`), and the rows that do not load, as written
+_LINE_ROWS = None    # forms.Records of profiles.line, made on first use
+_INVALID_ROWS = None  # forms.Records of profiles.line_invalid, made on first use
+
+
+def _tables():
+    global _LINE_ROWS, _INVALID_ROWS
+    if _LINE_ROWS is None:
+        forms = moved_store.forms()
+        _LINE_ROWS = forms.Records("profiles.line", ("line_id",), json_columns=("body",), version="revision")
+        _INVALID_ROWS = forms.Records("profiles.line_invalid", ("seq",))
+    return _LINE_ROWS, _INVALID_ROWS
+
+
+def _load_database() -> LineSet:
+    """The lines as stored. A stored row that is not JSON is damaged: LineStoreError, never an empty set."""
+    rows, invalid = _tables()
+    with store_tx.reading() as tx:
+        found = rows.rows(tx, order=("seq",))
+        kept = invalid.rows(tx)
+    out = LineSet()
+    for r in found:
+        line = _row(r["body"])
+        if line is None or line.line_id != r["line_id"] or line.line_id in out:
+            out.invalid.append(r["body"])
+        else:
+            out[line.line_id] = line
+    for r in kept:
+        try:
+            out.invalid.append(json.loads(r["raw"]))
+        except ValueError:
+            raise LineStoreError(f"the stored line row {r['seq']} is damaged; left in place", moved=None) from None
+    return out
+
+
+def _save_database(lines: dict[str, Line]) -> None:
+    """Replace the stored set: valid lines sorted by line_id (their order), then the invalid rows unchanged. A line
+    whose content changed has its revision raised."""
+    rows, invalid = _tables()
+    with store_tx.writing(*store_tx.LINES) as tx:
+        old = {r["line_id"]: r for r in rows.rows(tx)}
+        invalid.delete(tx, {})
+        rows.delete(tx, {})
+        for key in sorted(lines):
+            body = asdict(lines[key])
+            prev = old.get(key)
+            revision = 0 if prev is None else prev["revision"] + (prev["body"] != body)
+            rows.add(tx, {"line_id": key, "filament_id": body["filament_id"], "body": body, "revision": revision})
+        for n, r in enumerate(getattr(lines, "invalid", [])):
+            invalid.add(tx, {"seq": n, "raw": json.dumps(r, ensure_ascii=False)})
 
 
 @contextmanager
@@ -571,8 +625,10 @@ def _corrupt(path: Path, why: str):
 
 def load() -> LineSet:
     """The saved lines; an empty set when lines.json is missing. Raises LineStoreError when it cannot be read
-    (left in place) or is not a lines file (moved aside first)."""
+    (left in place) or is not a lines file (moved aside first). In ENTERPRISE_PG: the stored rows."""
     path = _path()
+    if moved_store.in_database("C01"):
+        return _settle_owners(_load_database())
     xp = statexml.xml_path(path)
     data = None
     newer = None
@@ -629,6 +685,10 @@ def load() -> LineSet:
             out.invalid.append(r)
         else:
             out[line.line_id] = line
+    return _settle_owners(out)
+
+
+def _settle_owners(out: LineSet) -> LineSet:
     owner: dict[int, str] = {}                  # a filament listed in two lines stays in the first (file order)
     for line in out.values():
         keep = []
@@ -647,6 +707,9 @@ def load() -> LineSet:
 def save(lines: dict[str, Line]) -> None:
     """Write the set (valid lines sorted by line_id, then the invalid rows unchanged). Call under `locked()`."""
     path = _path()
+    if moved_store.in_database("C01"):
+        _save_database(lines)
+        return
     rows = [asdict(lines[k]) for k in sorted(lines)] + list(getattr(lines, "invalid", []))
     data = {"version": FILE_VERSION, "lines": rows}
     datastore_mode.guard_store("C01", statexml.xml_path(path))
@@ -656,8 +719,8 @@ def save(lines: dict[str, Line]) -> None:
 @contextmanager
 def transaction():
     """`with transaction() as ls:` loads under `locked()`, yields the set, and saves it if the block succeeds."""
-    with locked():
-        ls = load()
+    with locked(), (store_tx.writing(*store_tx.LINES) if moved_store.in_database("C01") else nullcontext()):
+        ls = load()                         # ENTERPRISE_PG: load and save are one transaction
         yield ls
         save(ls)
 

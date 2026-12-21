@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, config, datastore_mode, demo, hostlayout, modules, output, pairing, remote
+from . import address_texts, config, datastore_mode, demo, hostlayout, modules, moved_store, output, pairing, remote
 from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"
@@ -459,14 +459,18 @@ def _key_lines(client_factory, live_key: bool) -> Iterator[Row]:
 
 def _key_check(client_factory, live_key: bool) -> Iterator[Row]:
     from . import cli
+    from .cli import context
     if not live_key or not demo.is_on():
-        datastore_mode.guard_store("S08", config.paths().etc / cli.KEY_FILE)
+        in_db = context._key_in_database()
     if not live_key:        # a look at the page spends no call: the Check button in Settings does that
         key = config.paths().etc / cli.KEY_FILE
         try:
-            if key.stat().st_size > 0:
+            if context.read_key() if in_db else key.stat().st_size > 0:
                 yield Row(OK, "Anthropic key set (Check it under Settings)", key="label-reader.anthropic-key")
                 return
+        except moved_store.Unreachable:
+            yield Row(FAIL, "Anthropic key not read: the database does not answer", key="label-reader.anthropic-key")
+            return
         except OSError:
             pass
         yield Row(FAIL, "Anthropic key missing", "enter it under Settings", key="label-reader.anthropic-key")
@@ -486,8 +490,8 @@ def _key_check(client_factory, live_key: bool) -> Iterator[Row]:
 
 def guard_device_warning() -> None:
     from . import reader_tokens
-    datastore_mode.guard_store("C17", reader_tokens.token_file())
-    datastore_mode.guard_store("C18", reader_tokens.seen_file())
+    reader_tokens.guard_tokens()
+    reader_tokens.guard_seen()
 
 
 def _outdated_rows() -> list[dict]:
@@ -697,6 +701,33 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
         for i, f in enumerate(failed[:5]):
             grams = "" if f["grams"] is None else f" {f['grams']:g} g"
             yield Row(DETAIL, f"{f['printer']}{grams} at {f['at']}", group="Hub", key=f"hub.failed-usage.{i}")
+    yield from not_sent_rows()
+
+
+NOT_SENT_KEY = "hub.inventory-not-sent"         # the row of the changes kept before a restore and never sent (D457)
+NOT_SENT_ACTION = "inventory_not_sent_seen"     # the Overview's button for it: POST inventory/not-sent/seen
+
+
+def not_sent_rows() -> Iterator[Row]:
+    """D457: the inventory changes the Hub kept before a restore and never sent to the restored inventory, while they
+    are not marked as seen. Nothing outside ENTERPRISE_PG or when there are none. A database that does not answer is
+    a row that says so, never a silent 0, and never an error that stops the status."""
+    from .inventory import outbox
+    try:
+        count = outbox.not_sent_count()
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, NOT_SENT_KEY, "Hub")
+        return
+    except Exception as exc:    # Unreachable, or any other database error: the count is unknown, not 0
+        reason = str(getattr(exc, "reason", "") or type(exc).__name__)
+        yield Row(FAIL, catalogue_text("check_not_sent_unknown", "The Hub could not count the inventory changes it did not send after the restore ({reason})", reason=reason),
+                  catalogue_text("check_not_sent_unknown_fix", "the Hub's database did not answer; look again when it answers"),
+                  group="Hub", key=NOT_SENT_KEY)
+        return
+    if count:
+        yield Row(FAIL, catalogue_text("check_not_sent", "{count} inventory changes made before the restore were not sent to the restored inventory", count=str(count)),
+                  catalogue_text("check_not_sent_fix", "the Hub keeps them as a record. Check that the inventory is as you want it, then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo {command} inventory not-sent seen"),
+                  action=NOT_SENT_ACTION, group="Hub", key=NOT_SENT_KEY)
 
 
 def _forwarded_loopback_rows() -> Iterator[Row]:
@@ -964,7 +995,7 @@ def _local_reader_rows(cfg: dict | None = None) -> Iterator[Row]:
         yield Row(INFO, demo.NOT_IN_DEMO, key="label-reader.local")      # no reader is asked in the demo
         return
     try:
-        datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+        local_reader._token_in_database()
         h = local_reader.health(cfg)
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "label-reader.local")

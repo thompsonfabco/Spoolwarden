@@ -46,6 +46,8 @@ _SEEDED_TABLES: tuple[tuple[str, str], ...] = (
     ("audit", "chain_head"),
     ("inventory", "write_gate"),       # the one gate row; the dump's row replaces the seeded one
     ("ops", "inventory_selection"),    # the native selection's row, likewise
+    ("ops", "hub_lock"),               # lock rows: no dump carries them, the seeded ones stay
+    ("inventory", "named_lock"),       # likewise
 )
 
 # The one row that binds a PostgreSQL dataset to its installation. An ordinary restore never loads it.

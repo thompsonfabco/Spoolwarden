@@ -12,12 +12,13 @@ proven), and `learned` (numbers a print taught: `usage`, exactly one loaded slot
 (observe until re-mapped; `mapping.LayoutWatch` re-maps when the printer is idle)."""
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
 from dataclasses import dataclass, field
 
-from .. import config, datastore_mode, demo
+from .. import config, datastore_mode, demo, moved_store
 from ..profiles import statexml
 from . import hardware, layout, registry
 from .status import EXT, EXT_ID, HT_BASE, _s  # noqa: F401 - EXT/EXT_ID re-exported
@@ -130,7 +131,15 @@ def _file(serial: str):
     return demo.where(config.paths().state / "printers" / serial / FILE, f"printers/{serial}/{FILE}")
 
 
+def _tables():
+    from ..enterprise.store.repos import intake_state_b
+    return intake_state_b
+
+
 def _guard_map(serial: str):
+    """The map file, guarded; None when the map lives in the database."""
+    if moved_store.in_database("M03"):
+        return None
     path = _file(serial)
     datastore_mode.guard_store("M03", statexml.xml_path(path))
     return path
@@ -154,9 +163,23 @@ def _old_form(data) -> bytes:
     return json.dumps(data, indent=2).encode("utf-8")
 
 
+def _stored_map(serial: str) -> dict | None:
+    with moved_store.reading() as tx:
+        row = _tables().SLOT_MAP.get(tx, serial)
+    if row is None:
+        return None
+    d = dict(row["doc"])
+    order, slots = d.pop("slot_order", None), d.get("slots")
+    if isinstance(order, list) and isinstance(slots, dict):     # jsonb does not keep the order of keys
+        d["slots"] = {k: slots[k] for k in [*(x for x in order if x in slots), *(x for x in slots if x not in order)]}
+    return d
+
+
 def load_map(serial: str) -> SlotMap:
     with _SAVE_LOCK:        # a read that rewrites the XML (a JSON an older release changed) must not undo a save
-        d = statexml.read(_guard_map(serial), mode=0o600)        # slotmap.xml; a slotmap.json from before is moved on the way
+        path = _guard_map(serial)
+        # slotmap.xml; a slotmap.json from before is moved on the way
+        d = _stored_map(serial) if path is None else statexml.read(path, mode=0o600)
     if d is None:
         return SlotMap()
     slots = d.get('slots')
@@ -188,6 +211,11 @@ _SAVE_LOCK = threading.RLock()
 _last_updated = 0.0
 
 
+def _held(serial: str):
+    """The database's hold on one printer's slot map, for other processes; in the file modes `_SAVE_LOCK` is all."""
+    return moved_store.transaction("M03") if moved_store.in_database("M03") else contextlib.nullcontext()
+
+
 def save_map(serial: str, m: SlotMap) -> None:
     global _last_updated
     with _SAVE_LOCK:
@@ -197,13 +225,19 @@ def save_map(serial: str, m: SlotMap) -> None:
                 'fingerprint': m.fingerprint, 'stale': m.stale, 'scheme': m.scheme, 'learned': m.learned,
                 'mismatch_streak': m.mismatch_streak, 'suspect': m.suspect, 'by_user': m.by_user,
                 'job_file': m.job_file}
+        if path is None:
+            tables = _tables()
+            with _held(serial) as tx:
+                tables.SLOT_MAP.put(tx, {"serial": serial, "updated": m.updated,
+                                         "doc": tables.clean({**data, "slot_order": list(m.slots)})})
+            return
         statexml.write(path, data, mode=0o600, old_format=_old_form)
 
 
 def save_map_if(serial: str, m: SlotMap, stamp) -> bool:
     """Save `m` only if the saved map is still the version read (its `updated` == `stamp`); False (nothing
     written) when another save came in between."""
-    with _SAVE_LOCK:
+    with _SAVE_LOCK, _held(serial):
         if load_map(serial).updated != stamp:
             return False
         save_map(serial, m)

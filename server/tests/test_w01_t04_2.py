@@ -1,7 +1,9 @@
 """T04-2: the inventory side stores read and write their tables once the Hub has moved (AT04-2)."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -100,7 +102,7 @@ def test_an_unreachable_database_puts_no_other_location_list_in_force(moved_unre
     assert "PostgreSQL" in storage.checks_row()["fix"]
 
 
-HUB_NAMES = "I06 I08 I18 M13 M14 M15 M19 M20 selection"  # the seeded names of ops.hub_lock
+HUB_NAMES = "I06 I08 I18 M03 M08 M13 M14 M15 M19 M20 S10 S12 S13 S14 S15 firstrun languages selection vapid voice"  # the seeded names of ops.hub_lock
 
 
 @pytest.mark.parametrize(("role", "table", "names"), [
@@ -124,3 +126,19 @@ def test_pg_a_role_cannot_take_the_other_sides_lock(pg_role_conn, role, table, n
 
     with pg_role_conn(role) as connection, connection.cursor() as cursor, pytest.raises(errors.InsufficientPrivilege):
         named_lock.take(cursor, table, name)
+
+
+def test_every_lock_name_in_the_hub_code_is_seeded():
+    package = Path(moved_store.__file__).parent  # the installed package's sources
+    used = {name for source in package.rglob("*.py")
+            for name in re.findall(r"moved_store\.(?:transaction|lock)\((?:\w+, )?f?[\"']([^\"']+)[\"']",
+                                   source.read_text(encoding="utf-8"))}
+    assert used and used <= set(HUB_NAMES.split())
+
+
+def test_a_restore_keeps_the_seeded_lock_rows_and_does_not_refuse_them():
+    from spoolwarden.enterprise.store.restore import models, pg_dump_restore
+
+    locks = {("ops", "hub_lock"), ("inventory", "named_lock")}  # the tables of migration 0067
+    assert locks <= set(models._SEEDED_TABLES)
+    assert not locks & set(pg_dump_restore._schema_only_tables())

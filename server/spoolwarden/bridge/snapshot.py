@@ -14,13 +14,14 @@ Loading a spool into a slot drops that slot from the file (`forget`): the owner 
 undo the load."""
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
 import time
 from typing import Callable
 
-from .. import config, datastore_mode, demo
+from .. import config, datastore_mode, demo, moved_store
 from ..profiles import statexml
 from . import layout, registry, status
 from .connection import PrinterOffline, UnknownPrinter
@@ -39,9 +40,16 @@ def path(serial: str):
     return demo.where(config.paths().state / "printers" / serial, f"printers/{serial}") / FILE      # the demo keeps its own
 
 
+def _tables():
+    from ..enterprise.store.repos import intake_state_b
+    return intake_state_b
+
+
 def guarded_path(serial: str):
-    """The slot snapshot has both an XML authority and a rollback JSON copy."""
+    """The slot snapshot has both an XML authority and a rollback JSON copy. None when it lives in the database."""
     f = path(serial)
+    if moved_store.in_database("M08"):
+        return None
     datastore_mode.guard_store("M08", statexml.xml_path(f))
     datastore_mode.guard_store("M08", f)
     return f
@@ -68,14 +76,37 @@ def save(serial: str, kind: str, slots: list[dict], test_colours=()) -> None:
             "slots": [{"label": s["label"], "ams_id": int(s["ams_id"]), "tray_id": int(s["tray_id"]),
                        "setting": dict(s["setting"])} for s in slots],
             "test_colours": [str(c).upper() for c in test_colours]}
-    statexml.write(guarded_path(serial), data, mode=0o600, old_format=_old_form)      # the release before reads the JSON form
+    f = guarded_path(serial)
+    if f is None:
+        tables = _tables()
+        doc = tables.clean({k: v for k, v in data.items() if k != "kind"})
+        with moved_store.transaction("M08") as tx:
+            tables.SNAPSHOT.put(tx, {"serial": serial, "corrupt": False, "kind": kind, "doc": doc})
+        return
+    statexml.write(f, data, mode=0o600, old_format=_old_form)      # the release before reads the JSON form
+
+
+def _stored(serial: str) -> dict | None:
+    """The snapshot's row, or None."""
+    with moved_store.reading() as tx:
+        return _tables().SNAPSHOT.get(tx, serial)
 
 
 def load(serial: str) -> dict | None:
     f = guarded_path(serial)
+    if f is None:
+        row = _stored(serial)
+        if row is None:
+            return None
+        return _checked(None if row["corrupt"] else {**row["doc"], "kind": row["kind"]})
     if _cleared_by_older_release(serial) or not statexml.exists(f):
         return None
     d = statexml.read(guarded_path(serial), mode=0o600)          # a rewrite from the older release's JSON keeps the save's mode
+    return _checked(d)
+
+
+def _checked(d: dict | None) -> dict:
+    """What was saved, as the callers use it; None: it could not be read."""
     if d is None:
         # unreadable but present: still a pending restore, with nothing we can trust in it
         return {"kind": "unknown", "slots": [], "test_colours": [], "corrupt": True}
@@ -94,12 +125,18 @@ def load(serial: str) -> dict | None:
 
 def pending(serial: str) -> bool:
     try:
+        if guarded_path(serial) is None:
+            return _stored(serial) is not None
         return not _cleared_by_older_release(serial) and statexml.exists(guarded_path(serial))
     except ValueError:
         return False
 
 
 def pending_serials() -> list[str]:
+    if moved_store.in_database("M08"):
+        with moved_store.reading() as tx:
+            rows = _tables().SNAPSHOT.rows(tx)
+        return sorted(r["serial"] for r in rows if registry.SERIAL.fullmatch(r["serial"]))
     root = demo.where(config.paths().state / "printers", "printers")
     datastore_mode.guard_store("M08", root)
     if not root.is_dir():
@@ -108,12 +145,18 @@ def pending_serials() -> list[str]:
 
 
 def clear(serial: str) -> None:
-    statexml.unlink(guarded_path(serial))       # both forms: a left-over slottest-snapshot.json would be a pending restore again
+    f = guarded_path(serial)
+    if f is None:
+        with moved_store.transaction("M08") as tx:
+            _tables().SNAPSHOT.delete(tx, {"serial": serial})
+        return
+    statexml.unlink(f)       # both forms: a left-over slottest-snapshot.json would be a pending restore again
 
 
 def forget(serial: str, ams_id: int, tray_id: int) -> None:
     """Drop one slot from a pending snapshot (it was loaded since); the file goes when no slot is left."""
-    with _forget_lock:
+    held = moved_store.transaction("M08") if moved_store.in_database("M08") else contextlib.nullcontext()
+    with _forget_lock, held:
         snap = load(serial)
         if snap is None or snap.get("corrupt"):
             return

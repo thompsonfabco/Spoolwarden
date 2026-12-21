@@ -176,8 +176,10 @@ def reader(cfg: dict, *, failures=None) -> dict:
     order = intake.reader_order(cfg)
 
     def key_present():
+        from .cli import context
+        if context._key_in_database():
+            return bool(context.read_key())
         path = config.paths().etc / cli.KEY_FILE
-        datastore_mode.guard_store("S08", path)
         try:
             return path.stat().st_size > 0
         except OSError:
@@ -209,8 +211,8 @@ def devices(cfg: dict, this_device: str | None = None, hub_version: str | None =
                      "out_of_date": bool(late or d.get("out_of_date") is True), "this": d.get("id") == this_device})
 
     def tag_readers():
-        datastore_mode.guard_store("C17", reader_tokens.token_file())
-        datastore_mode.guard_store("C18", reader_tokens.seen_file())
+        reader_tokens.guard_tokens()
+        reader_tokens.guard_seen()
         return reader_tokens.readers()
 
     if readers is None:

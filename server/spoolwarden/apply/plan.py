@@ -39,8 +39,6 @@ ENTERPRISE_PG_SKIPS = {
     "listener": "I06",
     "native_init": "I01",
     "native_meta_init": "I02",
-    "wait_http": "I01",
-    "ensure_fields": "I01",
     "import_from_files": "O01",
     "_library_missing": "C09/C10/C11",
     "library_fetch": "C09/C10/C11",
@@ -67,8 +65,7 @@ def bound_actions(actions: list[Action]) -> list[Action]:
     for action in actions:
         if _listener_action(action):
             log_retired_store("listener")
-        elif action.kind in ("native_init", "native_meta_init", "ensure_fields", "library_fetch", "web_state") or (
-                action.kind == "wait_http" and action.arg == NATIVE_INFO):
+        elif action.kind in ("native_init", "native_meta_init", "library_fetch", "web_state"):
             log_retired_store(action.kind)
         else:
             kept.append(action)

@@ -39,7 +39,7 @@ import unicodedata
 from pathlib import Path
 
 from .. import config, datastore_mode, demo, moved_store
-from . import generate, inapp as inapp_mod, statexml
+from . import generate, inapp as inapp_mod, statexml, store_tx
 
 log = logging.getLogger(__name__)
 _told: set = set()                      # round-0 updates.json files already logged (path, content)
@@ -259,13 +259,14 @@ def view(build_dir: Path, tree: str, written, dest: Path) -> Path:
 
 def _accepted_path(profiles_dir: Path) -> Path:
     path = profiles_dir / "updates.json"
-    datastore_mode.guard_store("C07", statexml.xml_path(path))
+    guard("C07", statexml.xml_path(path))
     return path
 
 
 def accepted(profiles_dir: Path) -> dict[str, dict[str, str]]:
-    """{tree: {preset name: hash of the generated preset the owner accepted}}."""
-    d = _read_state(_accepted_path(profiles_dir))
+    """{tree: {preset name: hash of the generated preset the owner accepted}}. ENTERPRISE_PG: the record `updates`."""
+    path = _accepted_path(profiles_dir)
+    d = store_tx.document("updates") if moved_store.in_database("C07") else _read_state(path)
     acc = d.get("accepted") if isinstance(d, dict) else None
     acc = acc if isinstance(acc, dict) else {}
     old = {t: [n for n in acc[t] if isinstance(n, str)] for t in TREES if isinstance(acc.get(t), list)}

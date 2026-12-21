@@ -123,6 +123,17 @@ Limits and rules:
 - The guard still applies to both codes: `MIGRATING` and `RECOVERY_REQUIRED` refuse, and a seal beside either file
   closes it. A cutover must not seal them.
 
+Four more stores stay protected files in the settings folder (`/etc`). The Hub and root read and write them directly,
+with no database copy: they must work before the database opens and while it does not answer. They have no guard code
+and are not in `PG_FILE_EXCEPTIONS`.
+
+| Store | File | Why it stays a file |
+|---|---|---|
+| Setup code | `setup_code`, `setup_code.plain` | Lets the owner into the setup page when the database cannot. Root only. |
+| Setup lockout | `setup_lockout.xml` | Counts wrong setup codes; the limit must hold with the database away. Root only. |
+| Trusted devices | `setup_trusted.xml` | The browsers the setup page trusts, read before any database work. Root only. |
+| Passphrase | `web_passphrase` | The web sign-in passphrase, readable by the Hub. |
+
 ### Authentication decisions
 
 Evaluate both startup snapshots and per-request reads. In ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED consult database policy (`multiuser_login`) independently of feature settings. A missing policy yields 503 with a reason. Never serve an unauthenticated network request through a recovery override. In unified mode, emergency access is restricted to local root CLI or the console on the Hub. Test the login overlay and the network fallback independently.

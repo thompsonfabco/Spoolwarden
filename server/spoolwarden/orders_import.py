@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 from .core.registry import ContributionRegistry
 
-from . import config, datastore_mode, pairing
+from . import config, datastore_mode, moved_store, pairing
 
 FILE = "orders.json"
 LOCK = "orders.lock"
@@ -337,8 +337,36 @@ def parse_orders(raw: str | bytes, fmt: str = "auto", *, parsers: ContributionRe
     return [_normalize_row(row, idx, imported_at, counts=counts) for idx, row in enumerate(raw_rows, start=1)]
 
 
+_STAMP = "%Y-%m-%dT%H:%M:%SZ"  # the form of `imported_at`
+_COLUMNS = ("id", "seller", "material", "color", "weight_g", "price", "currency", "qty", "spool_id", "notes")  # keys that are columns of the same name
+_BIGINT = 2**63  # the table's spool_id column holds values below this
+
+
+def _repo():
+    """The intake tables (ENTERPRISE_PG), loaded when first used."""
+    from .enterprise.store.repos import intake_state_a
+    return intake_state_a
+
+
+def _in_database() -> bool:
+    return moved_store.in_database("S12")
+
+
+def _from_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {"date": row["ordered_on"], **{k: row[k] for k in _COLUMNS},
+            "imported_at": row["imported_at"].astimezone(dt.timezone.utc).strftime(_STAMP)}
+
+
+def _to_row(rec: dict[str, Any]) -> dict[str, Any]:
+    at = dt.datetime.strptime(rec["imported_at"], _STAMP).replace(tzinfo=dt.timezone.utc)
+    return {"ordered_on": rec["date"], **{k: rec[k] for k in _COLUMNS}, "imported_at": at}
+
+
 def load_orders() -> list[dict[str, Any]]:
     """Load saved orders from `<state>/orders.json`. Returns `[]` if none are saved yet."""
+    if _in_database():
+        with moved_store.reading() as tx:
+            return [_from_row(row) for row in _repo().order_rows(tx)]
     path = orders_path()
     datastore_mode.guard_store("S12", path)
     if not path.is_file():
@@ -366,24 +394,50 @@ def _save_orders_locked(orders: list[dict[str, Any]]) -> None:
 def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False) -> dict[str, Any]:
     """Parse and persist orders to `<state>/orders.json`, deduplicating by order `id`."""
     parsed = parse_orders(raw, fmt=fmt)
+    if _in_database():
+        return _import_into_database(parsed, replace)
     datastore_mode.guard_store("S12", orders_path())
     orders_path().parent.mkdir(parents=True, exist_ok=True)
     datastore_mode.guard_store("S12", orders_path())
     with pairing.open_lock(_lock_path()):
         datastore_mode.guard_store("S12", orders_path())
         existing = [] if replace else load_orders()
-        seen = {str(o.get("id")) for o in existing if o.get("id")}
-        added = 0
-        skipped = 0
-        merged = list(existing)
-        for rec in parsed:
-            if rec["id"] in seen:
-                skipped += 1
-                continue
-            seen.add(rec["id"])
-            merged.append(rec)
-            added += 1
+        merged, added, skipped = _merge(existing, parsed)
         _save_orders_locked(merged)
+    return _import_result(merged, added, skipped)
+
+
+def _merge(existing: list[dict[str, Any]], parsed: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int]:
+    """`existing` followed by the rows of `parsed` with a new `id`; then how many were added and skipped."""
+    seen = {str(o.get("id")) for o in existing if o.get("id")}
+    added = 0
+    skipped = 0
+    merged = list(existing)
+    for rec in parsed:
+        if rec["id"] in seen:
+            skipped += 1
+            continue
+        seen.add(rec["id"])
+        merged.append(rec)
+        added += 1
+    return merged, added, skipped
+
+
+def _import_into_database(parsed: list[dict[str, Any]], replace: bool) -> dict[str, Any]:
+    for idx, rec in enumerate(parsed, start=1):
+        if rec["spool_id"] is not None and not -_BIGINT <= rec["spool_id"] < _BIGINT:
+            raise OrderImportError(f"Row {idx}: invalid spool_id {rec['spool_id']!r}", code="invalid_row")
+    with moved_store.transaction("S12") as tx:
+        existing = [] if replace else load_orders()
+        merged, added, skipped = _merge(existing, parsed)
+        if replace:
+            _repo().clear_orders(tx)
+        for rec in merged[len(existing):]:
+            _repo().add_order(tx, _to_row(rec))
+    return _import_result(merged, added, skipped)
+
+
+def _import_result(merged: list[dict[str, Any]], added: int, skipped: int) -> dict[str, Any]:
     return {
         "imported": added,
         "skipped": skipped,

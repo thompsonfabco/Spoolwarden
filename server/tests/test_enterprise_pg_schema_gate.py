@@ -172,7 +172,7 @@ SEEDED_ROWS = (
     ("SELECT selection_key, generation FROM ops.inventory_selection WHERE selection_key <> repeat('c', 64)",
      [("bed8cf0df73383473e11ddeaac9a8637acffddc5f022889e9db4e2a81fcb254e", 0)]),
     ("SELECT name FROM ops.hub_lock ORDER BY name COLLATE \"C\"",
-     [(name,) for name in "I06 I08 I18 M13 M14 M15 M19 M20 selection".split()]),
+     [(name,) for name in "I06 I08 I18 M03 M08 M13 M14 M15 M19 M20 S10 S12 S13 S14 S15 firstrun languages selection vapid voice".split()]),
     ("SELECT name FROM inventory.named_lock ORDER BY name", [("field",), ("rating",)]),
 )
 
@@ -200,7 +200,7 @@ COLUMNS = {
                                "source_file_sha256 vendors filaments spools fields settings difference anomalies printers "
                                "printers_pending notes",
     "ops.inventory_outbox": "operation_id producer method path request_body request_digest dataset_id state created_at "
-                            "updated_at",
+                            "updated_at not_sent_at seen_at",
     "ops.inventory_selection": "selection_key generation",
     "sw_meta.datastore_singleton": "singleton_id cutover_id generation epoch updated_at minimum_release",
     "sw_meta.migration_run": "run_id cutover_id earlier_mode state phase hashes_complete source_hashes domains "

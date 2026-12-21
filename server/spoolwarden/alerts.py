@@ -513,6 +513,8 @@ def items() -> list[dict]:
     paths = config.paths()
     try:
         photos = intake_history._size()
+    except moved_store.Unreachable:
+        raise
     except OSError:
         photos = 0
     logs = sum(tree_size(d) for d in (paths.state / "logs",)) + sum(

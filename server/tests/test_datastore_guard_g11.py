@@ -96,6 +96,8 @@ def test_allowed_printer_writes_and_snapshot_lifecycle(state, monkeypatch, mode)
 def test_refused_mode_does_not_create_state(state, monkeypatch, mode, fields, reason):
     root = state(mode, **fields)
     for code, path, write in _writers(root, monkeypatch):
+        if mode == dm.ENTERPRISE_PG and code == "S04":     # the registry is in PostgreSQL there (test_t04_6_c.py)
+            continue
         with pytest.raises(dm.DatastoreRefused) as caught:
             write()
         assert caught.value.reason == reason and caught.value.action, (code, path)

@@ -12,11 +12,13 @@ from .records import PostgresRepository
 
 class PostgresStoreProvider:
 
+    backend = "postgresql"                  # the class of store, for the database mode guard
     keyed = True                            # writes may carry an idempotency key
     unavailable = (StoreError,)             # the database cannot be used now
     rejected = (ConstraintViolation,)       # the database refused the record
 
-    def __init__(self, store=None):
+    def __init__(self, store=None, *, read_only=False):
+        self.read_only = read_only      # the NFC reader: the read role only
         self._store = store     # an opened `inventory` Store; None opens the process's own on first use
         self._opening = threading.Lock()    # so that two first requests open one set of pools
 
@@ -26,7 +28,7 @@ class PostgresStoreProvider:
             if self._store is None:
                 from spoolwarden.enterprise.store.pool import open_store
 
-                self._store = open_store("inventory")
+                self._store = open_store("inventory", writer=not self.read_only)
         return self._store
 
     def close(self):
@@ -47,7 +49,7 @@ class PostgresStoreProvider:
 
     @contextmanager
     def open(self):
-        with self._connection(write=True) as connection:
+        with self._connection(write=not self.read_only) as connection:
             yield PostgresRepository(connection)
 
     @contextmanager

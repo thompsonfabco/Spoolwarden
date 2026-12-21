@@ -121,25 +121,12 @@ def _db_write(rid: str, st: dict, base: dict | None) -> None:
 
 
 def forget(rids) -> int:
-    """ENTERPRISE_PG: delete the rows of the deleted records `rids` and of every record whose folder is gone (an
-    orphan a failed earlier delete left); returns how many. Files: nothing to do, the file went with its folder.
-    Without the records' root folder (not mounted) no row counts as an orphan."""
-    from . import intake_history
+    """ENTERPRISE_PG: delete the rows of the deleted records `rids`; returns how many. Files: nothing to do, the file
+    went with its folder. No row is deleted as an orphan: the records are rows there, so none has a folder."""
     if not _in_db():
         return 0
-    gone = {rid for rid in rids if isinstance(rid, str)}
-    seen = intake_history._root().is_dir()    # False: the records cannot be seen, which is not "deleted"
     with moved_store.write() as tx:
-        for row in _TABLE.rows(tx):
-            rid = row["record_id"]
-            if rid in gone or not seen:
-                continue
-            try:
-                if not intake_history._dir(rid).is_dir():
-                    gone.add(rid)
-            except intake_history.HistoryError:
-                gone.add(rid)               # not a record id at all
-        return sum(_TABLE.delete(tx, {"record_id": rid}) for rid in sorted(gone))
+        return sum(_TABLE.delete(tx, {"record_id": rid}) for rid in sorted({r for r in rids if isinstance(r, str)}))
 
 
 def _read(rid: str) -> dict:

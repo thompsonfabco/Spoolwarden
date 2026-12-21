@@ -95,7 +95,7 @@ import threading
 import time
 import zipfile
 import zlib
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -112,7 +112,7 @@ from ..bridge import registry
 from ..enterprise.store.errors import StoreError
 from ..enterprise.store.repos import forms
 from ..pairing import _write_atomic, make_state_dir, open_lock
-from . import generate, inapp as inapp_mod, lines as lines_mod, statexml, updates as updates_mod
+from . import generate, inapp as inapp_mod, lines as lines_mod, statexml, store_tx, updates as updates_mod
 from .bbl import Store
 from .errors import ProfileError
 from . import exports as slicer_exports
@@ -259,7 +259,7 @@ def _tree_rows(root: Path):
 
 def _store_live(sub: str, tree: Path, meta: dict) -> None:
     """One upload: its tree replaces the stored one and meta changes, in one transaction."""
-    with moved_store.write() as tx:
+    with store_tx.writing(*store_tx.LIVE) as tx:
         if sub == "system":
             _SYSTEM_FILES.delete(tx, {})
         else:
@@ -300,7 +300,7 @@ def _pg_build(stamp: str) -> Path:
 def _store_build(stamp: str, folder: Path, manifest: dict) -> None:
     """Publish the finished build in `folder`: the row and every file in one transaction."""
     slicer = updates_mod.slicer(folder)
-    with moved_store.write() as tx:
+    with store_tx.writing(*store_tx.BUILDS) as tx:
         _BUILD.add(tx, {"stamp": stamp, "manifest": manifest, "slicer": slicer,
                         "has_orca": (folder / generate.ORCA).is_dir()})
         for rel, data, sha in _tree_rows(folder):
@@ -363,8 +363,61 @@ def _request_path() -> Path:
 
 def _flag(name: str) -> Path:
     path = _dir() / name
-    datastore_mode.guard_store("C05", path)
+    updates_mod.guard("C05", path)
     return path
+
+
+# ENTERPRISE_PG: each state file of the profiles folder is a row of profiles.document (C03 C05 C06 C07 C08)
+_DOCUMENT_OF = {OWNER_EDITS: ("C03", "owner_edits"), "current.json": ("C05", "current"),   # file name -> (code, row)
+                "deleted.json": ("C05", "deleted"), "build-state.json": ("C05", "build_state"),
+                "rebuild-request": ("C05", "rebuild_request"), "restore-deleted": ("C05", "restore_deleted"),
+                "installed.json": ("C06", "installed"), "updates.json": ("C07", "updates"),
+                "pc-heartbeat.json": ("C08", "pc_heartbeat")}
+
+
+def _record(path: Path) -> str | None:
+    """The profiles.document row that stands for state file `path` in ENTERPRISE_PG (its guard is that call); None:
+    the file itself, as in HOME and LEGACY_SPLIT."""
+    found = _DOCUMENT_OF.get(path.name)
+    if found is None or path.parent != _dir() or not moved_store.in_database(found[0]):
+        return None
+    return found[1]
+
+
+def _records_write(code: str = "C05"):
+    """The write transaction a read-modify-write of the records runs in (ENTERPRISE_PG); nothing for the files,
+    which the flock of the caller keeps apart."""
+    return store_tx.writing(*store_tx.DOCUMENTS) if moved_store.in_database(code) else nullcontext()
+
+
+def _drop_state(path: Path) -> None:
+    """Remove state file `path` (its record in ENTERPRISE_PG)."""
+    name = _record(path)
+    if name is not None:
+        store_tx.drop_document(name)
+        return
+    statexml.unlink(_guard_state(path))
+
+
+def _state_exists(path: Path) -> bool:
+    name = _record(path)
+    if name is not None:
+        return store_tx.document_row(name) is not None
+    return statexml.exists(_guard_state(path))
+
+
+def _change_key(path: Path):
+    """What changes when state file `path` changes: its row's revision and time in ENTERPRISE_PG, else the file's
+    stat. None when there is none."""
+    name = _record(path)
+    if name is not None:
+        row = store_tx.document_row(name)
+        return None if row is None else (row["revision"], row["updated_at"])
+    if path.name == "meta.json" and moved_store.in_database("C02"):
+        with store_tx.reading() as tx:
+            row = _LIVE_META.get(tx, True)
+        return None if row is None else (row["revision"], row["updated_at"])
+    return _stat_key(_state_stat(path))
 
 
 def _guard_state(path: Path) -> Path:
@@ -376,7 +429,7 @@ def _guard_state(path: Path) -> Path:
     else:
         code = {OWNER_EDITS: "C03", "installed.json": "C06", "updates.json": "C07",
                 HEARTBEAT: "C08"}.get(path.name, "C05")
-        datastore_mode.guard_store(code, statexml.xml_path(path))
+        updates_mod.guard(code, statexml.xml_path(path))
     return path
 
 
@@ -415,15 +468,22 @@ def _read_obj(path: Path) -> dict:
 
 
 def _state_obj(path: Path) -> dict:
-    """A state file (named by its JSON name): its XML form, or its JSON form moved to XML."""
+    """A state file (named by its JSON name): its XML form, or its JSON form moved to XML. ENTERPRISE_PG: its record."""
+    name = _record(path)
+    if name is not None:
+        return store_tx.document(name) or {}
     return statexml.read(_guard_state(path)) or {}
 
 
 def _write_json(path: Path, obj) -> None:
     """Save a state file as XML; the JSON form of an older Hub stays as it was at the move."""
     if path.name == "meta.json" and moved_store.in_database("C02"):
-        with moved_store.write() as tx:
+        with store_tx.writing(*store_tx.LIVE) as tx:
             _put_meta(tx, obj)
+        return
+    name = _record(path)
+    if name is not None:
+        store_tx.put_document(name, obj)
         return
     statexml.write(_guard_state(path), obj)
 
@@ -448,7 +508,7 @@ def _locked(name: str):
         elif name == "build.lock":
             _guard_build_outputs()
         else:
-            datastore_mode.guard_store("C05", _dir() / name)
+            updates_mod.guard("C05", _dir() / name)
 
     check()
     with _thread_locks_guard:
@@ -571,7 +631,7 @@ def _state() -> dict:
 def _set_state(**changes) -> None:
     """Read-modify-write of build-state.json under state.lock (builds and uploads both write it)."""
     _guard_states("build-state.json")
-    with _locked("state.lock"):
+    with _locked("state.lock"), _records_write():
         st = _state()
         st.update(changes)
         _write_json(_dir() / "build-state.json", st)
@@ -651,7 +711,7 @@ def _forget_old_pc(meta: dict) -> None:
                 rec.update({k: kept[k] for k in keys if k in kept})
         _write_json(_dir() / OWNER_EDITS, rec)
     for name in ("installed.json", "deleted.json"):
-        statexml.unlink(_guard_state(_dir() / name))
+        _drop_state(_dir() / name)
     meta.pop("partial", None)
     meta.pop("orca_partial", None)
     for key in ("orca_live_at", "orca_live_hash", "orca_user_id"):   # the old PC's Orca: never waited for (I1)
@@ -860,8 +920,11 @@ def _orca_presets(tree: Path) -> int:
 
 
 def _old_pc_files() -> dict[Path, bytes | None]:
-    """Keep both representations of the three small records reset during an owner change."""
+    """Keep both representations of the three small records reset during an owner change. ENTERPRISE_PG: nothing;
+    they change in the upload's transaction, which a refusal rolls back."""
     saved = {}
+    if moved_store.in_database("C06"):
+        return saved
     for name in (OWNER_EDITS, "installed.json", "deleted.json"):
         path = _dir() / name
         for part in (statexml.xml_path(path), path, statexml._sha_path(path)):
@@ -938,7 +1001,7 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
             old = tmp / "old"
             meta = _meta()
             changing_pc = meta.get("owner") != device_id and (
-                meta.get("owner") or statexml.exists(_guard_state(_dir() / "installed.json")))
+                meta.get("owner") or _state_exists(_dir() / "installed.json"))
             if changing_pc or fresh:
                 installed = _state_obj(_dir() / "installed.json")
                 for key in ("stamp", "orca_stamp"):
@@ -958,25 +1021,27 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
                         os.replace(old, dest)
                     raise
             try:
-                now = time.time()
-                if changing_pc or fresh:
-                    _forget_old_pc(meta)
-                meta["owner"] = device_id
-                renew = False
-                if is_live:
-                    if user_id is not None:
-                        meta[prefix + "user_id"] = user_id
-                    if partial is not None:
-                        meta[prefix + "partial"] = partial
-                    meta.update({prefix + "live_hash": h, prefix + "live_at": now})
-                    # build-step: a build waits for a live folder newer than the install (Bambu Studio's or Orca's)
-                    renew = bool(_state().get("wait_live"))
-                else:
-                    meta.update({prefix + "system_hash": h, prefix + "system_at": now, prefix + "system_presets": jsons})
-                if database:
-                    _store_live(sub, tree, meta)
-                else:
-                    _write_json(_live() / "meta.json", meta)
+                # ENTERPRISE_PG: the old PC's records and the new tree and meta change in one transaction
+                with store_tx.writing(*store_tx.DOCUMENTS, *store_tx.LIVE) if database else nullcontext():
+                    now = time.time()
+                    if changing_pc or fresh:
+                        _forget_old_pc(meta)
+                    meta["owner"] = device_id
+                    renew = False
+                    if is_live:
+                        if user_id is not None:
+                            meta[prefix + "user_id"] = user_id
+                        if partial is not None:
+                            meta[prefix + "partial"] = partial
+                        meta.update({prefix + "live_hash": h, prefix + "live_at": now})
+                        # build-step: a build waits for a live folder newer than the install (Bambu Studio's or Orca's)
+                        renew = bool(_state().get("wait_live"))
+                    else:
+                        meta.update({prefix + "system_hash": h, prefix + "system_at": now, prefix + "system_presets": jsons})
+                    if database:
+                        _store_live(sub, tree, meta)
+                    else:
+                        _write_json(_live() / "meta.json", meta)
             except datastore_mode.DatastoreRefused:
                 # The live metadata still names the previous tree. Put it back before releasing the lock.
                 if not database:
@@ -1003,26 +1068,44 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
 
 def request_rebuild(reason: str, live_hash: str | None = None, *, orca_live_hash: str | None = None) -> None:
     """Ask for a build: (re)write `profiles/rebuild-request`, which filament-kit-build.path watches. The hashes
-    are the PC's live folders the request was made from (Bambu Studio, Orca: )."""
+    are the PC's live folders the request was made from (Bambu Studio, Orca: ). ENTERPRISE_PG: the request is the
+    record `rebuild_request`; the file is then only touched, empty, to wake the path unit (_wake_builder)."""
     _request_path()
     make_state_dir(_dir())
     data = {"at": time.time(), "reason": str(reason), "live_hash": live_hash, "orca_live_hash": orca_live_hash}
+    if _record(_request_path()) is not None:
+        store_tx.put_document("rebuild_request", data)
+        _wake_builder()
+        return
     _write_atomic(_request_path(), (json.dumps(data) + "\n").encode("utf-8"), 0o644, state_owned=True)
+
+
+def _wake_builder() -> None:
+    """ENTERPRISE_PG: rewrite `profiles/rebuild-request` empty so the path unit watching it starts the build service.
+    It holds nothing and is never read: the request is its record. Not written in a transaction that is still open:
+    the build it starts must see the committed request."""
+    _write_atomic(_dir() / "rebuild-request", b"", 0o644, state_owned=True)
 
 
 def _request() -> dict | None:
     """The rebuild request as read (never changed here): {at, live_hash, orca_live_hash}; `at` is the later of its own time and
-    the file's mtime, so a bare `touch` counts too."""
+    the file's mtime, so a bare `touch` counts too. ENTERPRISE_PG: the record, whose `at` is the request's time."""
     path = _request_path()
-    try:
-        st = path.stat()
-    except OSError:
-        return None
-    data = _read_obj(path)
+    if _record(path) is not None:
+        data = store_tx.document("rebuild_request")
+        if data is None:
+            return None
+        mtime = 0.0
+    else:
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            return None
+        data = _read_obj(path)
     at = data.get("at")
     at = float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else 0.0
     lh, olh = data.get("live_hash"), data.get("orca_live_hash")
-    return {"at": max(at, st.st_mtime), "live_hash": lh if isinstance(lh, str) else None,
+    return {"at": max(at, mtime), "live_hash": lh if isinstance(lh, str) else None,
             "orca_live_hash": olh if isinstance(olh, str) else None}
 
 
@@ -1041,6 +1124,9 @@ def restore_deleted_next() -> None:
     """The next build brings back the presets deleted in the app (the flag is consumed by a good build)."""
     _request_path()  # A refused rebuild must not leave a restore flag for a later build.
     _flag("restore-deleted")
+    if _record(_flag("restore-deleted")) is not None:
+        store_tx.put_document("restore_deleted", {"at": time.time()})
+        return
     make_state_dir(_dir())
     _write_atomic(_flag("restore-deleted"), b"1\n", 0o644, state_owned=True)
 
@@ -1152,7 +1238,7 @@ def _prune_accepted(build_dir: Path) -> None:
     the preset is pending again, so an acceptance never covers values the owner did not see."""
     _guard_states("updates.json")
     updates_mod.guard_build(build_dir)
-    with _locked("state.lock"):
+    with _locked("state.lock"), _records_write("C07"):
         acc = updates_mod.accepted(_dir())
         if not any(acc.values()):
             return
@@ -1299,7 +1385,12 @@ def _build_once(sm, now: float) -> dict:
         before = _state_obj(_dir() / "deleted.json").get("deleted_before")
         deleted_before = {n for n in before if isinstance(n, str)} if isinstance(before, list) else set()
         restore_flag = _flag("restore-deleted")
-        restore = restore_flag.exists()
+        restore_row = None                      # ENTERPRISE_PG: the restore record as read, consumed only as such
+        if _record(restore_flag) is not None:
+            restore_row = store_tx.document_row("restore_deleted")
+            restore = restore_row is not None
+        else:
+            restore = restore_flag.exists()
         orca = _build_orca_target(
             root, meta, installed, models, orca_printers, ostore, orca_live, ostamp, orca_fresh, osnap_view,
         )
@@ -1351,26 +1442,35 @@ def _build_once(sm, now: float) -> dict:
                 _guard_removal(retired)
             _guard_build_outputs()
             updates_mod.guard_build(tmp)
-            if moved_store.in_database("C04"):
-                _store_build(stamp, tmp, manifest)
-            else:
-                os.replace(tmp, final)
-            lines_mod.save(new_lines)
-        deleted = {"deleted_before": manifest.get("deleted", [])}
-        cur = {
-            "stamp": stamp, "created": now, "live_hash": meta.get("live_hash"),
-            "presets": len(bambu_rows(manifest)), "problems": len(problems),
-        }
-        if orca is not None:
-            deleted["orca_deleted_before"] = manifest.get("orca_deleted", [])
-            cur["orca_live_hash"] = meta.get("orca_live_hash")
-            cur["orca_presets"] = len(manifest.get("presets", [])) - cur["presets"]
-        _guard_build_outputs()
-        _write_json(_dir() / "deleted.json", deleted)
-        _write_json(_dir() / "current.json", cur)
+            deleted = {"deleted_before": manifest.get("deleted", [])}
+            cur = {
+                "stamp": stamp, "created": now, "live_hash": meta.get("live_hash"),
+                "presets": len(bambu_rows(manifest)), "problems": len(problems),
+            }
+            if orca is not None:
+                deleted["orca_deleted_before"] = manifest.get("orca_deleted", [])
+                cur["orca_live_hash"] = meta.get("orca_live_hash")
+                cur["orca_presets"] = len(manifest.get("presets", [])) - cur["presets"]
+            database = moved_store.in_database("C04")
+            # ENTERPRISE_PG: the build, its lines, `deleted`, `current` and the used restore record in one transaction
+            with store_tx.writing(*store_tx.ORDER) if database else nullcontext():
+                if database:
+                    _store_build(stamp, tmp, manifest)
+                else:
+                    os.replace(tmp, final)
+                lines_mod.save(new_lines)
+                if database:
+                    _write_json(_dir() / "deleted.json", deleted)
+                    _write_json(_dir() / "current.json", cur)
+                    if restore_row is not None:
+                        store_tx.drop_document("restore_deleted", restore_row)
+        if not database:
+            _guard_build_outputs()
+            _write_json(_dir() / "deleted.json", deleted)
+            _write_json(_dir() / "current.json", cur)
         with _published_cleanup("acceptance cleanup"):
             _prune_accepted(_build_folder(stamp))
-        if restore:
+        if restore and not database:
             with _published_cleanup("restore flag cleanup"):
                 _flag("restore-deleted")
                 restore_flag.unlink(missing_ok=True)
@@ -1646,7 +1746,10 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
             _build_folder(stamp)
 
     guard_install()
-    with _locked("live.lock"), _locked("state.lock"):
+    # ENTERPRISE_PG: installed, updates, meta and owner edits change in one transaction (read under its locks)
+    database = moved_store.in_database("C06")
+    with _locked("live.lock"), _locked("state.lock"), \
+            store_tx.writing(*store_tx.DOCUMENTS, *store_tx.LIVE) if database else nullcontext():
         check_owner(device_id)
         prev = _installed() or {}
         seen = [i for i in prev.get("install_ids") or [] if isinstance(i, str)]
@@ -1684,7 +1787,7 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
             if left:                            # a tree that did not go in: the owner's record of it still counts
                 _write_json(_dir() / OWNER_EDITS, {"stamp": kept.get("stamp"), **left})
             else:                               # the installed build's own record carries them from now on
-                statexml.unlink(_guard_state(_dir() / OWNER_EDITS))
+                _drop_state(_dir() / OWNER_EDITS)
         return _installed_view()
 
 
@@ -1749,7 +1852,7 @@ def _update_items() -> tuple[str | None, list[dict], int]:
     d = _dir()
     stamp = _state_obj(d / "current.json").get("stamp")
     folder = _build_folder(stamp) if isinstance(stamp, str) and STAMP_RE.fullmatch(stamp) else None
-    key = (str(d), stamp) + tuple(_stat_key(_state_stat(f)) for f in (
+    key = (str(d), stamp) + tuple(_change_key(f) for f in (
         d / "current.json", _live() / "meta.json", d / "installed.json", d / "updates.json",
         *((folder / "BUILD.json", folder / updates_mod.SLICER) if folder else ())))
     cached = _items_cache
@@ -1803,7 +1906,7 @@ def apply_updates(*, line_id: str | None = None, all_: bool = False, dry_run: bo
     _guard_live_store()
     _builds()
     current()
-    with _locked("state.lock"):
+    with _locked("state.lock"), _records_write("C07"):
         stamp, items, _new = _update_items()
         if expect_stamp is not None and stamp != expect_stamp:
             raise UpdatesChanged(stamp)

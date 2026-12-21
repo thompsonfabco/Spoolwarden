@@ -18,6 +18,7 @@ Run as a program (`python -I -m spoolwarden.firstrun new [WHAT...] | mark WHAT |
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import logging
 import os
@@ -30,7 +31,7 @@ from xml.sax.saxutils import quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from . import config, datastore_mode, locks, pairing
+from . import config, datastore_mode, locks, moved_store, pairing
 
 log = logging.getLogger("spoolwarden.firstrun")
 
@@ -62,6 +63,37 @@ def _file() -> Path:
     return config.paths().state / FILE
 
 
+def _in_database() -> bool:
+    """True when the state is a row in the database; else the file's guard, as before."""
+    if moved_store.in_database("M12"):
+        return True
+    datastore_mode.guard_store("M12", _file(), backend="file")
+    return False
+
+
+def _db():
+    from .enterprise.store.repos import intake_state_c   # lazily: the database packages are not always installed
+    return intake_state_c
+
+
+@contextlib.contextmanager
+def _locked(in_db: bool):
+    """What a load-change-save holds: the file lock, and in the database one write transaction with its own lock."""
+    with _LOCK, (moved_store.transaction("firstrun") if in_db else contextlib.nullcontext()):
+        yield
+
+
+def _to_doc(st: FirstRun) -> dict:
+    return {"hidden": st.hidden, "finished": st.finished, "answered": [w for w in MARKS if w in st.answered],
+            "done": [w for w in DONE_STEPS if w in st.done]}
+
+
+def _from_doc(doc: dict) -> FirstRun:
+    return FirstRun(hidden=doc.get("hidden") is True, finished=doc.get("finished") is True,
+                    answered=frozenset(w for w in doc.get("answered") or () if w in MARKS), present=True,
+                    done=frozenset(w for w in doc.get("done") or () if w in DONE_STEPS))
+
+
 def _to_xml(st: FirstRun) -> str:
     marks = "".join(f"<answered what={quoteattr(w)}/>" for w in MARKS if w in st.answered)
     done_marks = "".join(f"<done what={quoteattr(w)}/>" for w in DONE_STEPS if w in st.done)
@@ -83,8 +115,11 @@ def _from_xml(data: bytes) -> FirstRun:
 
 def _read() -> FirstRun | None:
     """The file as written, None when there is none. Raises OSError or ValueError for one that cannot be read."""
+    if _in_database():
+        with moved_store.reading() as tx:
+            doc = _db().read(tx, "firstrun")
+        return None if doc is None else _from_doc(doc)
     f = _file()
-    datastore_mode.guard_store("M12", f, backend="file")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(f, flags)
@@ -113,8 +148,11 @@ def load() -> FirstRun:
 
 
 def _write(st: FirstRun) -> None:
+    if _in_database():
+        with moved_store.transaction("firstrun") as tx:
+            _db().save(tx, "firstrun", _to_doc(st))
+        return
     f = _file()
-    datastore_mode.guard_store("M12", f, backend="file")
     try:
         if stat.S_ISLNK(os.lstat(f).st_mode):
             raise OSError(errno.ELOOP, f"{f.name} is a symbolic link")
@@ -127,9 +165,9 @@ def _write(st: FirstRun) -> None:
 def _change(update, create: bool = False) -> bool:
     """Read, let `update(state)` return the new one (or None for no change), write: under the lock. False when nothing
     was written because the file cannot be used or the write failed; never raises."""
-    datastore_mode.guard_store("M12", _file(), backend="file")
+    in_db = _in_database()
     try:
-        with _LOCK:
+        with _locked(in_db):
             try:
                 now = _read()
             except (OSError, ValueError):
@@ -150,10 +188,17 @@ def install_first(answered=()) -> bool:
     """The installer's first install: make the file with the panel shown and the steps the installer asked marked. A
     file that is already there is not touched (a re-run is not a first install)."""
     marks = frozenset(w for w in answered if w in MARKS)
-    datastore_mode.guard_store("M12", _file(), backend="file")
+    in_db = _in_database()
     try:
-        with _LOCK:
-            if _file().exists() or os.path.islink(_file()):
+        with _locked(in_db):
+            if in_db:
+                try:
+                    there = _read() is not None
+                except ValueError:
+                    there = True                     # an unreadable row is left as it is
+            else:
+                there = _file().exists() or os.path.islink(_file())
+            if there:
                 return False
             _write(FirstRun(hidden=False, answered=marks, present=True))
             return True

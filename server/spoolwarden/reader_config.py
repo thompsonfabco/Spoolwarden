@@ -1,6 +1,9 @@
-"""Per-reader remote configuration and command queue, stored atomically in `FK_STATE/reader-config.xml` (0600)."""
+"""Per-reader remote configuration and command queue, stored atomically in `FK_STATE/reader-config.xml` (0600).
+ENTERPRISE_PG: one row of devices.reader_config per reader, read and changed in one transaction; a database that does
+not answer raises moved_store.Unreachable (never the defaults). `path` is then not used."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import tempfile
@@ -11,7 +14,7 @@ from pathlib import Path
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
-from . import config, datastore_mode, reader_tokens
+from . import config, datastore_mode, moved_store, reader_tokens
 
 log = logging.getLogger(__name__)
 
@@ -19,6 +22,7 @@ FILE = "reader-config.xml"
 MAX_BYTES = 128 * 1024
 VERSION = "1"
 COMMANDS = ("ota", "reboot")
+LOCK_SQL = "LOCK TABLE devices.reader_config IN SHARE ROW EXCLUSIVE MODE"  # one change of the readers' configs at a time
 
 _lock = threading.Lock()
 
@@ -56,6 +60,14 @@ def specs() -> list[dict]:
 
 def _default_path() -> Path:
     return config.paths().state / FILE
+
+
+def guard() -> bool:
+    """The store's guard (C19) for either backend, before any side effect. True: in the database."""
+    if moved_store.in_database("C19"):
+        return True
+    datastore_mode.guard_store("C19", _default_path())
+    return False
 
 
 def _checked_path(path: Path | None) -> Path:
@@ -145,27 +157,8 @@ def _read_all(p: Path) -> dict[str, dict]:
             ver = max(0, int(el.get("config-version") or "0"))
         except ValueError:
             ver = 0
-        values: dict = {}
-        dropped = False
-        for s_el in el:
-            if s_el.tag != "setting":
-                continue
-            sid = s_el.get("id") or ""
-            spec = _SPEC_MAP.get(sid)
-            if not spec:
-                continue
-            try:
-                val = _clean_value(spec, s_el.get("value"))
-            except ReaderConfigError:
-                continue
-            if sid == "hub_ip":     # one an older Hub saved before the check is not served: the reader keeps its own
-                try:
-                    val = _hub_ip(val)
-                except ReaderConfigError:
-                    dropped = True
-                    continue
-            if val != spec["value"]:
-                values[sid] = val
+        values, dropped = _stored_values((s_el.get("id") or "", s_el.get("value")) for s_el in el
+                                         if s_el.tag == "setting")
         out[tid] = {
             "config_version": ver,
             "ota_now": (el.get("ota-now") or "0") == "1",
@@ -174,6 +167,95 @@ def _read_all(p: Path) -> dict[str, dict]:
             **({"dropped": True} if dropped else {}),
         }
     return out
+
+
+def _stored_values(pairs) -> tuple[dict, bool]:
+    """({setting: value} of the stored (id, value) pairs that are known and valid, without defaults; True when a stored
+    value was dropped and the reader must be told (`_load`)."""
+    values: dict = {}
+    dropped = False
+    for sid, raw in pairs:
+        spec = _SPEC_MAP.get(sid)
+        if not spec:
+            continue
+        try:
+            val = _clean_value(spec, raw)
+        except ReaderConfigError:
+            continue
+        if sid == "hub_ip":     # one an older Hub saved before the check is not served: the reader keeps its own
+            try:
+                val = _hub_ip(val)
+            except ReaderConfigError:
+                dropped = True
+                continue
+        if val != spec["value"]:
+            values[sid] = val
+    return values, dropped
+
+
+def _db_row(tx, tid: str) -> tuple[dict | None, bool]:
+    """(the stored entry of `tid` or None, whether a stored value was dropped on read)."""
+    tx.cur.execute("SELECT config_version, ota_now, reboot_now, settings FROM devices.reader_config WHERE token_id = %s",
+                   (tid,))
+    row = tx.cur.fetchone()
+    if row is None:
+        return None, False
+    settings = row[3] if isinstance(row[3], dict) else {}
+    values, dropped = _stored_values(settings.items())
+    return {"config_version": max(0, int(row[0])), "ota_now": bool(row[1]), "reboot_now": bool(row[2]),
+            "values": values}, dropped
+
+
+def _db_put(tx, tid: str, entry: dict) -> None:
+    tx.cur.execute("INSERT INTO devices.reader_config (token_id, config_version, ota_now, reboot_now, settings) "
+                   "VALUES (%s, %s, %s, %s, %s::jsonb) ON CONFLICT (token_id) DO UPDATE SET "
+                   "config_version = EXCLUDED.config_version, ota_now = EXCLUDED.ota_now, "
+                   "reboot_now = EXCLUDED.reboot_now, settings = EXCLUDED.settings",
+                   (tid, int(entry.get("config_version") or 0), bool(entry.get("ota_now")),
+                    bool(entry.get("reboot_now")), json.dumps(entry.get("values") or {}, sort_keys=True)))
+
+
+def _db_change(tid: str, change) -> dict:
+    """`change(entry)` applied to `tid`'s entry and saved, in one transaction; the entry saved."""
+    with moved_store.write() as tx:
+        tx.cur.execute(LOCK_SQL)
+        entry, dropped = _db_row(tx, tid)
+        entry = dict(entry or _entry({}, tid))
+        if dropped:
+            entry["config_version"] = int(entry.get("config_version") or 0) + 1
+        entry = change(entry)
+        _db_put(tx, tid, entry)
+        return entry
+
+
+def _db_entry(tid: str) -> dict:
+    """`tid`'s entry as `_load` serves it: a dropped stored value is removed and the version raised once."""
+    with moved_store.read() as tx:
+        entry, dropped = _db_row(tx, tid)
+    if not dropped:
+        return entry or _entry({}, tid)
+    return _db_change(tid, lambda e: e)
+
+
+def _get(tid: str, path: Path | None) -> dict:
+    if guard():
+        return _db_entry(tid)
+    p = _checked_path(path)
+    with _lock:
+        return _entry(_load(p), tid)
+
+
+def _change(tid: str, path: Path | None, change) -> Path | None:
+    """`change(entry)` applied to `tid`'s entry and stored; the file used (None in the database)."""
+    if guard():
+        _db_change(tid, change)
+        return None
+    p = _checked_path(path)
+    with _lock:
+        rows = _load(p)
+        rows[tid] = change(dict(_entry(rows, tid)))
+        _write_all(p, rows)
+    return p
 
 
 def _load(p: Path) -> dict[str, dict]:
@@ -245,9 +327,7 @@ def _entry(rows: dict[str, dict], tid: str) -> dict:
 def effective(tid: str, path: Path | None = None) -> dict:
     """Effective `{id: value}` map for `tid` (defaults overlaid with stored overrides)."""
     _check_tid(tid)
-    p = _checked_path(path)
-    with _lock:
-        entry = _entry(_load(p), tid)
+    entry = _get(tid, path)
     overrides = entry.get("values") or {}
     return {s["id"]: overrides.get(s["id"], s["value"]) for s in _SPECS}
 
@@ -271,10 +351,8 @@ def update(tid: str, values: dict, path: Path | None = None) -> list[dict]:
         cleaned[k] = _clean_value(spec, v)
     if "hub_ip" in cleaned:     # checked on save with a field error, and on read (_read_all)
         cleaned["hub_ip"] = _hub_ip(cleaned["hub_ip"])
-    p = _checked_path(path)
-    with _lock:
-        rows = _load(p)
-        entry = dict(_entry(rows, tid))
+
+    def change(entry: dict) -> dict:
         merged = dict(entry.get("values") or {})
         for k, v in cleaned.items():
             if v == _SPEC_MAP[k]["value"]:
@@ -283,23 +361,21 @@ def update(tid: str, values: dict, path: Path | None = None) -> list[dict]:
                 merged[k] = v
         entry["values"] = merged
         entry["config_version"] = int(entry.get("config_version") or 0) + 1
-        rows[tid] = entry
-        _write_all(p, rows)
-    return listing(tid, path=p)
+        return entry
+
+    return listing(tid, path=_change(tid, path, change))
 
 
 def reset(tid: str, path: Path | None = None) -> list[dict]:
     """Reset all settings for `tid` back to defaults, incrementing `config_version`."""
     _check_tid(tid)
-    p = _checked_path(path)
-    with _lock:
-        rows = _load(p)
-        entry = dict(_entry(rows, tid))
+
+    def change(entry: dict) -> dict:
         entry["values"] = {}
         entry["config_version"] = int(entry.get("config_version") or 0) + 1
-        rows[tid] = entry
-        _write_all(p, rows)
-    return listing(tid, path=p)
+        return entry
+
+    return listing(tid, path=_change(tid, path, change))
 
 
 def queue_command(tid: str, cmd: str, path: Path | None = None) -> None:
@@ -307,14 +383,8 @@ def queue_command(tid: str, cmd: str, path: Path | None = None) -> None:
     _check_tid(tid)
     if cmd not in COMMANDS:
         raise ReaderConfigError(f"unknown command: {cmd!r}")
-    p = _checked_path(path)
     key = "ota_now" if cmd == "ota" else "reboot_now"
-    with _lock:
-        rows = _load(p)
-        entry = dict(_entry(rows, tid))
-        entry[key] = True
-        rows[tid] = entry
-        _write_all(p, rows)
+    _change(tid, path, lambda entry: {**entry, key: True})
 
 
 def ack_command(tid: str, cmd: str, path: Path | None = None) -> None:
@@ -322,22 +392,14 @@ def ack_command(tid: str, cmd: str, path: Path | None = None) -> None:
     _check_tid(tid)
     if cmd not in COMMANDS:
         raise ReaderConfigError(f"unknown command: {cmd!r}")
-    p = _checked_path(path)
     key = "ota_now" if cmd == "ota" else "reboot_now"
-    with _lock:
-        rows = _load(p)
-        entry = dict(_entry(rows, tid))
-        entry[key] = False
-        rows[tid] = entry
-        _write_all(p, rows)
+    _change(tid, path, lambda entry: {**entry, key: False})
 
 
 def pending(tid: str, path: Path | None = None) -> dict:
     """Return `{"config_version": int, "ota_now": bool, "reboot_now": bool}` for `tid`."""
     _check_tid(tid)
-    p = _checked_path(path)
-    with _lock:
-        entry = _entry(_load(p), tid)
+    entry = _get(tid, path)
     return {
         "config_version": int(entry.get("config_version") or 0),
         "ota_now": bool(entry.get("ota_now")),

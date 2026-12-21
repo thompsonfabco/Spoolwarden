@@ -1,4 +1,6 @@
-"""Per-account Overview presentation preferences, independent of enabled modules."""
+"""Per-account Overview presentation preferences, independent of enabled modules.
+ENTERPRISE_PG: one row of devices.overview_layout per account (C36), read and saved in one transaction; a database
+that does not answer raises moved_store.Unreachable (never the default layout). Browser-cookie layouts stay as they are."""
 from __future__ import annotations
 
 import hashlib
@@ -9,10 +11,11 @@ from contextlib import closing
 import anyio
 from starlette.responses import JSONResponse
 
-from .. import config, datastore_mode, demo
+from .. import config, datastore_mode, demo, moved_store
 
 WIDGETS = ("start", "low", "summary", "usage", "checks", "environment")  # Stable IDs, including optional module cards.
 COOKIE = "sw_overview_layout"  # Standalone Hubs have browser profiles and no user accounts.
+LOCK_SQL = "LOCK TABLE devices.overview_layout IN SHARE ROW EXCLUSIVE MODE"  # one layout save at a time
 
 
 def normalize(value):
@@ -54,6 +57,24 @@ def _stored(raw):
         return normalize([])
 
 
+def _db_layout(profile, apply, save: bool):
+    """The account's layout through `apply`, from devices.overview_layout; written back when `save`."""
+    if not save:
+        with moved_store.read() as tx:
+            tx.cur.execute("SELECT widgets FROM devices.overview_layout WHERE account_hash = %s", (profile,))
+            row = tx.cur.fetchone()
+        return apply(_stored(json.dumps(row[0])) if row else normalize([]))
+    with moved_store.write() as tx:
+        tx.cur.execute(LOCK_SQL)
+        tx.cur.execute("SELECT widgets FROM devices.overview_layout WHERE account_hash = %s", (profile,))
+        row = tx.cur.fetchone()
+        layout = apply(_stored(json.dumps(row[0])) if row else normalize([]))
+        tx.cur.execute("INSERT INTO devices.overview_layout (account_hash, widgets, updated_at) VALUES (%s, %s::jsonb, now()) "
+                       "ON CONFLICT (account_hash) DO UPDATE SET widgets = EXCLUDED.widgets, updated_at = now()",
+                       (profile, json.dumps(layout)))
+    return layout
+
+
 def _cookie_layout(request, profile):
     return _stored(request.cookies.get(COOKIE + "_" + profile, "[]"))
 
@@ -79,6 +100,8 @@ def _layout(request, body=None):
 
     if profile.startswith("browser"):
         layout = apply(_cookie_layout(request, profile))
+    elif moved_store.in_database("C36"):
+        layout = _db_layout(profile, apply, body is not None)
     else:
         name = "overview-layout.sqlite3"
         path = demo.where(config.paths().state / name, name)

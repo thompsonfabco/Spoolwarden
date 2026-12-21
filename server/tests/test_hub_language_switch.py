@@ -491,3 +491,55 @@ def test_the_cookie_message_goes_with_the_first_refresh_after_cookies_are_allowe
     refused, later = out["want"]
     assert out["refused"].startswith(refused), out
     assert later in out["allowed"] and refused not in out["allowed"], out      # the choice now reaches the Hub: the message is the one about the next load
+
+
+# page script: German is chosen while cookies are refused, another tab then goes back to the browser's language, and this page is refreshed
+BACK_IN_OTHER_TAB = PICKER + """
+const out = {};
+choose("de");
+await sleep(900);
+out.refused = note();
+otherTab("");
+await refresh();
+await sleep(1200);
+out.after = { picker: pick().value, note: note() };
+return out;
+"""
+
+
+def test_the_cookie_message_goes_when_another_tab_takes_the_choice_back(hub, tmp_path):
+    out = driver.drive(hub, tmp_path, "back_in_other_tab", BACK_IN_OTHER_TAB, ARM + COOKIES_LATER)
+    assert "cookies" in out["refused"] and out["after"] == {"picker": "", "note": ""}, out
+
+
+# page script before the page's own scripts: this browser refuses storage as well
+NO_STORAGE = """
+Object.defineProperty(window, "localStorage", { get() { throw new DOMException("denied", "SecurityError"); }, configurable: true });
+"""
+# page script: choose German while cookies and storage are refused, then allow cookies and refresh the page once
+NO_STORAGE_ALLOWED = """
+await pageUp();
+await unlockWithCode();
+location.hash = "#settings/appearance";
+await until(() => { const p = $('[name="appearance.language"]'); return p && p.querySelector('option[value="de"]') && p; }, "installed locales");
+await sleep(1000);
+const pick = () => $('[name="appearance.language"]');
+const note = () => $(".result", pick().closest(".settings__choice"))?.textContent || "";
+const out = {};
+pick().value = "de"; pick().dispatchEvent(new Event("change", { bubbles: true }));
+await sleep(900);
+out.refused = note();
+window.__cookiesAllowed = true;
+await refresh();
+await sleep(1500);
+out.allowed = note();
+out.want = [T("settings_language_no_cookie"), T("settings_language_later")];
+return out;
+"""
+
+
+def test_the_cookie_message_goes_after_cookies_are_allowed_when_storage_is_refused_too(hub, tmp_path):
+    out = driver.drive(hub, tmp_path, "no_storage_allowed", NO_STORAGE_ALLOWED, ARM + COOKIES_LATER + NO_STORAGE)
+    refused, later = out["want"]
+    assert out["refused"].startswith(refused), out
+    assert later in out["allowed"] and refused not in out["allowed"], out

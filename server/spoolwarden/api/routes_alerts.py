@@ -84,6 +84,9 @@ async def events_get(request: Request):
     return JSONResponse(out)
 
 
+EVENT_FUTURE_SLACK = timedelta(minutes=5)    # how far ahead of the Hub's clock a handed-over event may be dated (D432)
+
+
 async def events_web(request: Request):
     body = await _json(request)
     items = body.get("events")
@@ -92,12 +95,16 @@ async def events_web(request: Request):
     device = request.state.device
     fallback = "device" if await run_in_threadpool(_is_intake_device, device) else "connector"
     batch = []
-    for it in items:
+    for index, it in enumerate(items):
         kind_of = str(it.get("kind", "")) if isinstance(it, dict) else ""
         if not (kind_of.startswith("spool.") or kind_of in event_kinds.WEB_HANDOVER_SECURITY_KINDS):
             raise BadRequest("the web unit may hand over spool.* events and its own denials only", "events")
         at = it.get("at")
         when = datetime.fromisoformat(alerts_api.parse_time(at).replace("Z", "+00:00")) if at else None
+        if when is not None and when > datetime.now(timezone.utc) + EVENT_FUTURE_SLACK:
+            # "event N of M" is how the web unit's sender finds the one item to set aside
+            raise BadRequest(f"event {index + 1} of {len(items)}: its time is more than 5 minutes ahead of the Hub's "
+                             "clock", "events")
         actor = it.get("actor") if isinstance(it.get("actor"), dict) else {}
         if kind_of in event_kinds.WEB_HANDOVER_SECURITY_KINDS:
             data = {k: v for k, v in (it.get("data") or {}).items() if k != "user"} if isinstance(it.get("data"), dict) else {}
@@ -120,7 +127,6 @@ async def events_web(request: Request):
     return JSONResponse({"ok": True, "ids": written})
 
 
-CLI_FUTURE_SLACK = timedelta(minutes=5)      # how far ahead of the Hub's clock a handed-over event may be dated (D432)
 _CLI_ACTOR_NAMES = {"cli": "command line", "page": "command line (Hub page job)", "hub": "command line (scheduled)"}    # what the log shows as the origin
 
 
@@ -141,7 +147,7 @@ async def events_cli(request: Request):
             raise BadRequest("the command line may hand over printer, device, record and catalog events only", "events")
         at = it.get("at")
         when = datetime.fromisoformat(alerts_api.parse_time(at).replace("Z", "+00:00")) if at else None
-        if when is not None and when > datetime.now(timezone.utc) + CLI_FUTURE_SLACK:
+        if when is not None and when > datetime.now(timezone.utc) + EVENT_FUTURE_SLACK:
             raise BadRequest("an event may not be dated more than 5 minutes ahead", "at")
         origin = it.get("actor") if isinstance(it.get("actor"), dict) else {}
         batch.append({"kind": it["kind"], "subject": it.get("subject") or {"type": "hub"},
