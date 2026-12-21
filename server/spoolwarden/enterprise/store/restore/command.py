@@ -224,6 +224,8 @@ _DISASTER_LINES = (                                 # said before a --disaster r
     "DISASTER MODE. It skips the never-wider rules: accounts, credentials, service accounts, roles and policy come "
     "back as the backup has them.",
     "Every service-account key and the SCIM token are invalidated and must be issued again.",
+    "Paired devices, readers and connector tokens come back as the backup had them: remove again any you removed "
+    "since that backup.",
     "All active sessions will end.")
 
 
