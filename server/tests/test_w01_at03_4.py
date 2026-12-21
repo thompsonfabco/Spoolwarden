@@ -80,8 +80,9 @@ def _answers(provider, database, base):
     return lists, exports, events
 
 
-def test_json_csv_and_events_are_equal_on_both_stores(both, tmp_path, inventory_api):
+def test_json_csv_and_events_are_equal_on_both_stores(both, tmp_path, inventory_api, monkeypatch):
     lite, postgres = both
+    monkeypatch.setattr(nis, "_installation", lambda: "cutover-test")    # a usage receipt names the cutover
     database = tmp_path / "inventory.db"
     expected = _answers(lite, database, inventory_api)
     found = _answers(postgres, database, inventory_api)
