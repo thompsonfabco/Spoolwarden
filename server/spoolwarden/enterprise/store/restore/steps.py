@@ -206,6 +206,21 @@ _IDENTITY_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("inventory", "filament", "id"),
     ("inventory", "spool", "id"),
     ("inventory", "import_report", "id"),
+    ("ops", "follow_queue", "id"),
+    ("ops", "rule_intent", "seq"),
+    ("monitoring", "sample", "id"),
+    ("delivery", "push_subscription", "seq"),
+    ("delivery", "web_event_outbox", "n"),
+    ("delivery", "web_event_rejected", "id"),
+    ("delivery", "webhook_rule", "seq"),
+    ("delivery", "webhook_delivery", "seq"),
+    ("delivery", "pm_webhook_delivery", "seq"),
+    ("printer", "registry", "seq"),
+    ("printer", "care_entry", "seq"),
+    ("devices", "station_request", "row_id"),
+    ("intake", "read_stamp", "id"),
+    ("intake", "order_line", "seq"),
+    ("profiles", "line", "seq"),
 )
 
 
