@@ -96,7 +96,7 @@ def _defaults(damaged: Any, allowlist: list[str], lkg: dict | None) -> Plan:
     if not listed:
         raise NoAllowList("no admin IP allow-list is known to put in the defaults")
     pol = _in_force(copy.deepcopy(DEFAULTS), damaged)
-    if lkg and lkg.get("mtls_enabled"):
+    if damaged is None and lkg and lkg.get("mtls_enabled"):     # a row's own switch is the one in force
         pol["toggles"]["mtls_enabled"] = True
     pol["network"]["admin_allowlist"] = listed
     if lkg and lkg.get("trusted_proxies"):

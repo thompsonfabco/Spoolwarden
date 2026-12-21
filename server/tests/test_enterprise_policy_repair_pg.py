@@ -221,6 +221,20 @@ def test_the_restore_says_which_version_and_that_all_toggles_were_kept(pg_cluste
     assert "written again" not in out
 
 
+def test_the_defaults_keep_the_mtls_switch_of_the_damaged_row(pg_cluster, pg_db, pg_store, monkeypatch, capsys):
+    _save(network={"admin_allowlist": [LAN]})                 # mTLS off in every stored version
+    for version, _doc in _rows(pg_cluster, pg_db):
+        _damage(pg_cluster, pg_db, version, CUT_DOC)
+    stale = {"mtls_enabled": True, "admin_allowlist": [LAN], "trusted_proxies": []}     # the last known file says on
+    monkeypatch.setattr(network_lkg, "read", lambda: stale)
+
+    rc, out, err = _run(monkeypatch, capsys, "enterprise", "policy", "repair", "--yes", "--json")
+
+    assert rc == 0, err
+    assert json.loads(out)["source"] == "defaults"
+    assert policy.load_policy(apply_break_glass=False)["toggles"]["mtls_enabled"] is False
+
+
 def test_the_repair_itself_refuses_a_caller_that_is_not_root(pg_cluster, pg_db, pg_store, monkeypatch):
     from spoolwarden.enterprise.auth import helper_client
     from spoolwarden.enterprise.policy import repair
