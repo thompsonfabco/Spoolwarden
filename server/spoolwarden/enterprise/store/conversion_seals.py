@@ -5,15 +5,19 @@ are ever removed."""
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from ... import datastore_mode as dm
+from ... import datastore_mode as dm, safe_fs
 from ...import_adapters import core
+from ...inventory import import_rows
+from . import conversion_files as files
 from . import conversion_freeze as freezer
 
 JOURNAL = "seals.xml"       # in the run's folder, written before the first seal
+_STAGE_REPORT = "report.pending.xml"    # the report in a staging folder of the old importer (I15)
 
 
 def _forms(*names: str) -> tuple[str, ...]:
@@ -42,7 +46,8 @@ PLACES: dict[str, tuple[str, ...]] = {
                 "printer-maintenance-status", "printer-slot-rename", "environment/sensors", "environment/battery"),
         "printers/*/usage", "printers/*/usage.jsonl",
         *_forms("printers/*/usage", "printers/*/slotmap", "printers/*/mapping", "printers/*/slottest-snapshot"),
-        "printers/*/detected.xml", "printers/*/slot-map.xml"),
+        "printers/*/detected.xml", "printers/*/slot-map.xml", "printers/*/manual-map-offered",
+        "cost-currency-*.json"),
 }
 
 
@@ -64,6 +69,10 @@ def places(live: core.Source) -> list[tuple[str, Path]]:
                 found = [root / pattern] if (root / pattern).parent.is_dir() else []
             for path in found:
                 out[f"{top}/{path.relative_to(root).as_posix()}"] = path
+    if live.inventory is not None and live.inventory.parent.is_dir():    # the old importer's reports left in staging
+        for stage in sorted(live.inventory.parent.glob(f"{import_rows._STAGE}*")):
+            if stage.is_dir():
+                out[f"{stage.name}/{_STAGE_REPORT}"] = stage / _STAGE_REPORT
     return list(out.items())
 
 
@@ -94,6 +103,15 @@ def _write(path: Path, data: bytes, mode: int) -> None:
             os.close(folder)
 
 
+def _put(live: core.Source, seal_file: Path, data: bytes) -> None:
+    """Write one seal into a folder a service user owns: through the checked folder, never through a link."""
+    try:
+        with files.folder(live, seal_file.parent) as dfd:
+            files.write(dfd, seal_file.name, io.BytesIO(data), seal_file, mode=0o644)
+    except safe_fs.Refused as exc:
+        raise freezer.FreezeRefused("link", str(exc)) from exc
+
+
 def seal(live: core.Source, run: freezer.Conversion) -> list[dict[str, str]]:
     """Seal every store with the run's cutover id and answer the journal: path, run, cutover id, source digest. Nothing
     is written when any store carries another seal, or when a source is not what the snapshot holds."""
@@ -117,15 +135,17 @@ def seal(live: core.Source, run: freezer.Conversion) -> list[dict[str, str]]:
     _write(folder / JOURNAL, ET.tostring(root, encoding="utf-8", xml_declaration=True), 0o600)
     for _name, path in stores:
         if not dm.is_sealed(path):
-            _write(dm.seal_path(path), (run.cutover_id + "\n").encode("ascii"), 0o644)
+            _put(live, dm.seal_path(path), (run.cutover_id + "\n").encode("ascii"))
     return journal
 
 
 def remove(cutover_id: str, live: core.Source) -> None:
     """Remove the seals that hold `cutover_id`, and no other: those of the known places (the follow queues lie outside
-    what the seal scan reads) and any the scan finds."""
+    what the seal scan reads) and any the scan finds; with them the pending files of a stopped write."""
     stores = [path for _name, path in places(live)]
     stores += [s.with_name(s.name.removesuffix(dm.SEAL_SUFFIX)) for s in dm.find_seals()]
     for store in stores:
+        seal_file = dm.seal_path(store)
+        safe_fs.unlink(seal_file.with_name(seal_file.name + files.PENDING_SUFFIX), missing_ok=True)
         if dm.is_sealed(store) and dm.read_seal(store) == cutover_id:
-            dm.seal_path(store).unlink()
+            safe_fs.unlink(seal_file, missing_ok=True)
