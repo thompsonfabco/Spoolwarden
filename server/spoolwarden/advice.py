@@ -160,4 +160,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'write each change as field=value, for example nozzle=230.',
     'the Hub tries again every minute. Give up, in Checks on the Hub page, leaves the spools as they are and frees the tag',
     'update the Hub to the release that wrote them',
+    'Name the ranges the admin allow-list should hold: sudo spoolwarden enterprise policy repair --allow-list 192.168.1.0/24. Or restore a backup: sudo spoolwarden enterprise db restore DUMP',
+    'check that the Hub is running (sudo spoolwarden status); the command is not repeated, so the entries stay missing',
+    "to have an unpairing in the log, unpair devices on the Hub's web page",
 })
