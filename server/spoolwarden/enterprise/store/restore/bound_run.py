@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import contextlib
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from .... import datastore_mode as dm
-from .. import conversion_freeze, datastore_rebind
+from ....backup import restore_flow
+from .. import audit_spool, conversion_freeze, datastore_rebind
 from ..types import DumpManifest
 from ..render import rls_policies
 from . import bound_live, files
@@ -38,10 +40,32 @@ def _services_stopped() -> None:
         raise Refused("services", "stop these first, then run this again: " + ", ".join(active))
 
 
+@contextlib.contextmanager
+def _drains_excluded():
+    """No audit drain writes into a database that is being replaced (D149); held to the end of the restore."""
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(audit_spool.restore_guard())
+        except OSError:
+            raise Refused("audit", "cannot exclude an audit drain; run this again when the Hub is idle") from None
+        yield
+
+
+def _no_unresolved_folders() -> None:
+    """Refused while an earlier file restore has left its old or new folders: their data is kept (D189)."""
+    try:
+        with contextlib.ExitStack() as held:
+            restore_flow._restore_slots(dict(restore_flow.roots()), SimpleNamespace(items=[]), held)
+    except (restore_flow.BackupError, OSError):
+        raise Refused("folders", "unresolved or unverified folders of an earlier restore; keep them for recovery "
+                      "and clear them first. Nothing was changed") from None
+
+
 def _admit(connect: Connect, record) -> None:
     """Before the first write and again before the swap, under the transition lock: the services are stopped, the
     Hub's database is still the one the record names, and no other restore is half done in it."""
     _services_stopped()
+    _no_unresolved_folders()
     with contextlib.closing(connect(record.database_name, True)) as conn, conn.cursor() as cur:
         system, cutover, _generation, _epoch = datastore_rebind._read(cur)
         if (system, str(cutover).replace("-", "")) != (record.system_identifier, record.cutover_id.replace("-", "")):
@@ -52,6 +76,11 @@ def _admit(connect: Connect, record) -> None:
             if cur.fetchone()[0]:
                 raise Refused("pending", "an earlier restore of this database is unfinished: `spoolwarden enterprise "
                               "db restore --resume` or `--abandon` first")
+        cur.execute("SELECT spool_id FROM inventory.save_intent WHERE link_state = 'pending' ORDER BY spool_id")
+        saves = [str(row[0]) for row in cur.fetchall()]
+        if saves:
+            raise Refused("saves", "Weigh Station saves have not finished for spool " + ", ".join(saves) + ": finish "
+                          "them or run `sudo spoolwarden inventory end-save <number>` for each; nothing was changed")
 
 
 def _unfinished() -> Journal:
@@ -70,7 +99,7 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
           disaster: bool = False) -> list[str]:
     """Restore `dump_file` (already opened) over this installation's database; the lines are for the owner. A failure
     before the first rename drops the scratch database and leaves the Hub's own untouched."""
-    with dm.transition_lock():
+    with dm.transition_lock(), _drains_excluded():
         if restore_journal.load() is not None:
             raise Refused("journal", "a restore is unfinished: `restore --resume` or `restore --abandon`")
         record = dm.read_mode().record
@@ -144,7 +173,7 @@ def _forward(admin, journal: Journal) -> list[str]:
 def resume(connect: Connect, archive_sha256: str | None = None) -> list[str]:
     if files.is_new_machine(_unfinished()):       # it takes the lock itself; there is no record to re-bind
         return files.resume_new(connect, archive_sha256)
-    with dm.transition_lock():
+    with dm.transition_lock(), _drains_excluded():
         journal = _unfinished()
         restore_journal.recheck(journal, archive_sha256, dm.read_mode())
         if journal.phase in ("verified", "scratch-created", "loaded") or (journal.phase == "target-verified"
@@ -168,7 +197,7 @@ def _bound(journal: Journal) -> bool:
 
 def abandon(connect: Connect) -> None:
     """Back to the database from before the restore. Refused once the restored one is bound."""
-    with dm.transition_lock():
+    with dm.transition_lock(), _drains_excluded():
         journal = _unfinished()
         restore_journal.recheck(journal, None, dm.read_mode())
         _services_stopped()

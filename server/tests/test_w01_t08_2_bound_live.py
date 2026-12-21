@@ -1,7 +1,10 @@
-"""Never wider on the bound restore (T08-2, D548)."""
+"""Never wider and the admission of the bound restore (T08-2, D548)."""
 from __future__ import annotations
 
-from spoolwarden.enterprise.store.restore import bound_live, live_state, models
+import pytest
+
+from spoolwarden.enterprise.store.restore import bound_live, bound_run, live_state, models
+from spoolwarden.enterprise.store.restore.journal import Refused
 
 
 def test_only_disaster_skips_reading_the_live_accounts(monkeypatch, tmp_path):
@@ -13,3 +16,23 @@ def test_only_disaster_skips_reading_the_live_accounts(monkeypatch, tmp_path):
     bound_live.capture(tmp_path)
     bound_live.capture(tmp_path, disaster=True)
     assert calls == ["live", "disaster"]
+
+
+def test_folders_an_earlier_restore_left_stop_the_bound_one(monkeypatch):
+    def unresolved(*_args):
+        raise bound_run.restore_flow.BackupError("unresolved restore folders")
+
+    monkeypatch.setattr(bound_run.restore_flow, "_restore_slots", unresolved)
+    with pytest.raises(Refused) as refused:
+        bound_run._no_unresolved_folders()
+    assert refused.value.code == "folders"
+
+
+def test_a_running_drain_stops_the_bound_restore(monkeypatch):
+    def busy():
+        raise BlockingIOError("held")
+
+    monkeypatch.setattr(bound_run.audit_spool, "restore_guard", busy)
+    with pytest.raises(Refused) as refused, bound_run._drains_excluded():
+        raise AssertionError("not reached")
+    assert refused.value.code == "audit"
