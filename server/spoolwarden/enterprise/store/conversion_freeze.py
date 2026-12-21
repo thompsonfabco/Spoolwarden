@@ -12,10 +12,11 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import closing
-from dataclasses import dataclass, field
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ... import datastore_mode as dm
@@ -31,6 +32,8 @@ _ROOTS = ("etc", "state", "web", "inventory")   # core.Source folders copied who
 _SQLITE = b"SQLite format 3\x00"                # the first bytes of a database file
 _SIDECARS = ("-wal", "-shm", "-journal")        # beside a database: emptied by the checkpoint, not copied
 _BLOCK = 1 << 20                                # bytes read at a time
+RUN_FILE = "migration-run.xml"                  # the root-only run file, beside the mode record
+WORK = Path("/var/lib/spoolwarden-conversion")  # a run's snapshot: <WORK>/<run id>, outside every source folder
 
 
 class FreezeRefused(Exception):
@@ -312,3 +315,88 @@ def changed(folder: Path, source: core.Source) -> list[str]:
     """What differs between the sources now and the snapshot in `folder`: empty before a run is resumed. OSError when
     the manifest is not there, which means the hashes were never complete."""
     return _differences(ET.parse(folder / MANIFEST).getroot(), source)
+
+
+# ---------------------------------------------------------------- one conversion run
+
+def run_file(record: Path | None = None) -> Path:
+    return Path(record or dm.record_path()).parent / RUN_FILE
+
+
+@dataclass
+class Conversion:
+    """A frozen Hub and its snapshot, for the import (T06-4). The record is MIGRATING and the lock is held."""
+    run_id: str                         # this run, a uuid
+    cutover_id: str                     # reserved for the seals and the activation
+    earlier: str                        # the mode the record had
+    source: core.Source                 # the snapshot's copies; `siem_targets` is set on it
+    hashes_complete: bool = False       # the snapshot and its manifest are there
+    phase: str = "freeze"               # what the run file says
+    record: Path | None = None          # the mode record; None: the installed one
+
+    @property
+    def siem_targets(self) -> tuple[str, ...]:
+        return self.source.siem_targets
+
+    def set_phase(self, phase: str) -> None:
+        """Write the run file. It goes before the database commit of the phase."""
+        self.phase = phase
+        root = ET.Element("migration-run", version="1", run_id=self.run_id, cutover_id=self.cutover_id,
+                          earlier_mode=self.earlier, phase=phase, hashes_complete=str(int(self.hashes_complete)),
+                          snapshot=str(self.source.state.parent))
+        path = run_file(self.record)
+        pending = path.with_name(path.name + ".tmp")
+        with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
+            ET.ElementTree(root).write(handle, encoding="utf-8", xml_declaration=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(pending, path)
+        if os.name != "nt":
+            folder = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(folder)
+            finally:
+                os.close(folder)
+
+
+def _siem_targets() -> tuple[str, ...]:
+    """The configured targets, read while the Hub still runs; a policy that cannot be read stops the run."""
+    from ..policy.store import load_policy
+    from ..siem.config import _active_targets
+
+    return _active_targets(dict(load_policy().get("siem") or {}))
+
+
+@contextmanager
+def conversion(live: core.Source, *, work: Path = WORK, siem_targets: tuple[str, ...] | None = None,
+               record: Path | None = None, dump: Callable | None = None,
+               **freezing) -> Iterator[Conversion]:
+    """Freeze, snapshot and yield the run for the import. A failure before the yield leaves the Hub as it was. After
+    it the record stays MIGRATING and the units stay stopped, whatever happens in the block: the run is resumed or
+    abandoned (T06-6). `freezing` goes to `freeze`."""
+    targets = _siem_targets() if siem_targets is None else siem_targets
+    with dm.transition_lock() as lock:
+        if os.path.lexists(run_file(record)):
+            raise FreezeRefused("run", f"an earlier conversion is not finished: {run_file(record)}")
+        run_id = str(uuid.uuid4())
+        folder = work / run_id
+        run = Conversion(run_id, uuid.uuid4().hex, dm.read_mode().mode,
+                         replace(snapshot_source(folder), siem_targets=targets), record=record)
+        run.set_phase("freeze")         # before the record says MIGRATING
+        frozen = None
+        try:
+            frozen = freeze(lock, live, record=record, **freezing)
+            work.mkdir(mode=0o700, parents=True, exist_ok=True)
+            snapshot(frozen, live, folder, dump=dump)
+            run.hashes_complete = True
+            run.set_phase("snapshot")
+        except BaseException:
+            if frozen is not None:      # a freeze that failed has put everything back itself
+                frozen.undo()
+            shutil.rmtree(folder, ignore_errors=True)
+            run_file(record).unlink(missing_ok=True)
+            raise
+        try:
+            yield run
+        finally:
+            frozen.release()

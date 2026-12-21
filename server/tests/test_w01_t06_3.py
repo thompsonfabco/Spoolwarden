@@ -122,3 +122,22 @@ def test_a_failed_dump_leaves_no_snapshot_folder(hub, tmp_path):
             freezer.snapshot(frozen, hub, folder, dump=dump)
         frozen.undo()
     assert not folder.exists() and dm.read_mode().mode == dm.LEGACY_SPLIT
+
+
+@posix_only
+def test_a_run_gives_the_import_the_copies_and_stays_migrating_when_the_import_fails(hub, tmp_path):
+    (hub.state / "a.xml").write_text("<a/>")
+    units, work = Units("filament-kit.service"), tmp_path / "work"
+
+    def dump(path, *, holder):
+        path.write_bytes(b"dump")
+
+    with pytest.raises(RuntimeError), freezer.conversion(
+            hub, work=work, siem_targets=("syslog",), dump=dump, run=units.run, is_active=units.active,
+            proc_root=tmp_path / "none") as run:
+        assert (run.hashes_complete, run.phase, run.siem_targets) == (True, "snapshot", ("syslog",))
+        assert run.source.state == work / run.run_id / "state" and (run.source.state / "a.xml").exists()
+        run.set_phase("import")
+        raise RuntimeError("the import failed")
+    assert dm.read_mode().mode == dm.MIGRATING and units.running == set()
+    assert 'phase="import"' in freezer.run_file().read_text(encoding="utf-8")
