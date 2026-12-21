@@ -483,7 +483,7 @@ def _settings_lost() -> bool:
     if _found_damaged():
         return True
     try:
-        raw = config.load_raw()
+        raw = config.load_files_raw()      # `modules` is a key the files keep, so an outage loses nothing
         wrong = modules_damaged(raw)
     except Exception:  # noqa: BLE001 - any settings read failure is a loss here
         _note_damaged()
@@ -549,6 +549,9 @@ def read_settings(load: Callable[[], dict]) -> dict:
     try:
         cfg = load()
     except (OSError, ValueError, AttributeError) as exc:
+        from . import moved_store
+        if isinstance(exc, moved_store.Unreachable):
+            raise                       # an outage, not lost settings: restoring files would not help
         _note_damaged()                 # first, so a repair right now does not change the answer
         if not enterprise_auth_forced():
             raise

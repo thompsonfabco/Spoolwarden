@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
-from spoolwarden import config, moved_store
+from spoolwarden import config, datastore_mode, moved_store
 
 
 @pytest.fixture(autouse=True)
@@ -37,3 +37,13 @@ def test_abandon_reads_no_setting_from_the_database(moved_unreachable, monkeypat
     monkeypatch.setattr(steps, "_build_conninfo_for_role", lambda role: ("", {}, "owner"))
     with pytest.raises(StoreError, match="no restore-pending marker"):
         steps.run(None, abandon=True, marker_path=tmp_path / "no-marker")
+
+
+def test_an_outage_is_not_lost_settings(moved_unreachable, monkeypatch):
+    etc = config.paths().etc
+    etc.mkdir(parents=True, exist_ok=True)
+    (etc / "config.json").write_text('{"modules": {"enterprise": true}}', encoding="utf-8")
+    monkeypatch.setattr(datastore_mode, "windows", lambda: False)
+    assert datastore_mode.db_unavailable_fields() == {}
+    with pytest.raises(moved_store.Unreachable):
+        datastore_mode.read_settings(config.load)

@@ -297,6 +297,11 @@ def load_raw() -> dict:
     return moved
 
 
+def load_files_raw() -> dict:
+    """What the settings files hold, no defaults and no database ({} when there is none)."""
+    return _load_files()
+
+
 def load_bootstrap() -> dict:
     """The settings for a caller that needs the bootstrap keys only and must not wait for the database. ENTERPRISE_PG:
     those keys alone, with their defaults, so another key is missing rather than a default. Other modes: `load()`."""
