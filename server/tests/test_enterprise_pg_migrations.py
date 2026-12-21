@@ -734,7 +734,7 @@ def test_populated_workshop_upgrade_repairs_only_provable_attribution(pg_cluster
             cur.execute("UPDATE ops.workshop_fact SET person='second',department='wrong',evidence=3,"
                         "provenance='checkout' WHERE kind='usage.recorded'")
         inspect = pg_role_conn("postgres", dbname=db_name, autocommit=True)
-        journal = "SELECT to_jsonb(e) FROM audit.event e ORDER BY id"
+        journal = "SELECT to_jsonb(e) - 'unchained_security' FROM audit.event e ORDER BY id"  # the rows without the later marker
         before = inspect.execute(journal).fetchall()
         assert len(before) == 14
         assert inspect.execute("SELECT person,evidence,department FROM ops.workshop_fact WHERE event_id=4").fetchone() == (
