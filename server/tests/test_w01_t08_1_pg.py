@@ -121,7 +121,7 @@ def places(members: dict[str, bytes], value: str | bytes) -> set[str]:
 @pytest.mark.skipif(dm.windows(), reason="a converted Hub's narrowed backup is made on Linux")
 def test_a_planted_secret_is_only_where_its_own_file_is(epg, tmp_path, monkeypatch):
     dumper = restore.pg_dump_restore
-    monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
+    monkeypatch.setenv("SPOOLWARDEN_BACKUPS", str(tmp_path / "backups"))
     load = config.load
     monkeypatch.setattr(config, "load", lambda *a, **k: {**load(*a, **k), "inventory_backend": "none"})
     monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", SEALING_KEY)
