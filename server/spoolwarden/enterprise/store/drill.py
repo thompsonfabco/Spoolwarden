@@ -23,7 +23,7 @@ from pathlib import Path
 
 from defusedxml import ElementTree as SafeET
 
-from ... import config, datastore_mode
+from ... import moved_store, config, datastore_mode
 from ...envnames import env_for_old
 from . import restore
 from .errors import StoreError
@@ -159,7 +159,21 @@ def _run_pg_cmd(
         raise StoreError(f"drill {label} exited {res.returncode}" + (f": {err}" if err else ""))
 
 
+def _result_records():
+    return moved_store.forms().Records("ops.drill_result", ("singleton",), json_columns=("removed_by_never_wider",))
+
+
 def _save_last_result(result: DrillResult) -> None:
+    if moved_store.in_database("E13a"):
+        try:
+            with moved_store.write() as tx:
+                _result_records().put(tx, {
+                    "singleton": True, "ok": result.ok, "at": result.at, "duration_s": result.duration_s,
+                    "failures_in_a_row": result.failures_in_a_row, "reason": result.reason,
+                    "removed_by_never_wider": dict(result.removed_by_never_wider)})
+        except OSError:
+            log.warning("drill: could not persist last drill result", exc_info=True)
+        return
     path = _last_drill_path()
     el = ET.Element(
         "enterprise-drill",
@@ -184,6 +198,16 @@ def _save_last_result(result: DrillResult) -> None:
 
 def last_result() -> DrillResult | None:
     """Return the most recently persisted ``DrillResult``, or ``None`` if no drill has run."""
+    if moved_store.in_database("E13a"):
+        try:
+            with moved_store.read() as tx:
+                row = _result_records().get(tx, True)
+        except OSError:
+            return None
+        return None if row is None else DrillResult(
+            ok=row["ok"], at=row["at"], duration_s=row["duration_s"] or 0.0,
+            failures_in_a_row=row["failures_in_a_row"], reason=row["reason"] or "",
+            removed_by_never_wider=dict(row["removed_by_never_wider"] or {}))
     path = _last_drill_path()
     try:
         datastore_mode.guard_store("E13a", path)

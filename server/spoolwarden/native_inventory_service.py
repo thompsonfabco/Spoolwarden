@@ -29,7 +29,7 @@ from starlette.routing import Route, WebSocketRoute
 
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
                                  verify_snapshot)
-from . import datastore_mode, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover, tags
+from . import datastore_mode, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover, moved_store, tags
 from .inventory.repository import StoreProvider
 from .inventory.sqlite_repository import SqliteStoreProvider
 from .inventory_client import MAINTENANCE_CODE, InventoryError
@@ -156,6 +156,13 @@ def printer_allows(method, operation, edits_on):
     return method == "PATCH" and spool and len(operation) == 2 and edits_on()
 
 
+def _listener_clients(path):
+    """The client list the listener serves: the database's once it has moved, else the credential file's."""
+    if moved_store.in_database("I06"):
+        return inventory_api_clients.read(process="inventory")
+    return inventory_api_clients.EMPTY if path is None else inventory_api_clients.read(path)
+
+
 def clients_from_file(path):
     """A reader of the client list file, reused for SWITCH_TTL seconds; EMPTY (nobody admitted) when there is no file."""
     seen = [-SWITCH_TTL, inventory_api_clients.EMPTY]     # [when it was read, what it said]
@@ -163,8 +170,8 @@ def clients_from_file(path):
     def read():
         now = time.monotonic()
         if now - seen[0] >= SWITCH_TTL:
-            seen[:] = [now, inventory_api_clients.EMPTY if path is None else inventory_api_clients.read(path)]
-        elif path is not None:
+            seen[:] = [now, _listener_clients(path)]
+        elif path is not None and not moved_store.in_database("I06"):
             # Cache the parsed list but never the decision to serve it.
             datastore_mode.guard_store("I06", path, backend="file")
         return seen[1]
@@ -914,7 +921,7 @@ def main():
             parser.error("legacy takeovers and mutual TLS listeners are separate services")
         policy, _ = takeover.read_admission(args.legacy_policy)
         clients_file = args.api_clients if args.api_clients is not None else inventory_api_clients.listener_path()
-        clients = inventory_api_clients.EMPTY if clients_file is None else inventory_api_clients.read(clients_file)
+        clients = _listener_clients(clients_file)
         bind = takeover.listener_bind(policy, clients)
         if bind is None:
             parser.error("the listener needs a printer address or a listed client")

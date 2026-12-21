@@ -9,7 +9,7 @@ from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
-from . import config, datastore_mode, demo, inventory, tags
+from . import config, datastore_mode, demo, inventory, moved_store, tags
 from .iso_time import parse_utc
 from .inventory_visibility import public_row
 from .inventory_port import inventory_provider
@@ -80,8 +80,32 @@ class FindingChanged(ValueError):
     """The requested evidence no longer matches the selected inventory."""
 
 
+def _reconcile(authority, current, saved, acknowledge):
+    """`(evidence to add, evidence to drop, what is kept, the answer)` for the findings of now."""
+    live = {row["fingerprint"] for row in current}
+    gone = saved - live
+    if acknowledge is not None:
+        if acknowledge not in live:
+            raise FindingChanged("Inventory evidence changed. Refresh the dashboard.")
+        saved = saved | {acknowledge}
+    answer = {"authority": authority, "stale_days": STALE_DAYS, "acknowledged_count": len(saved & live),
+              "issues": [row for row in current if row["fingerprint"] not in saved]}
+    return acknowledge, gone, saved, answer
+
+
 def dashboard(client, authority, ctx, *, acknowledge=None, now=None, store=None):
     """Expire acknowledgements when their evidence changes or the condition clears."""
+    if store is None and moved_store.in_database("M15"):
+        records = moved_store.forms().Records("ops.health_acknowledged", ("authority", "evidence"))
+        with moved_store.transaction("M15:" + authority) as tx:
+            current = findings(client, authority, ctx, now or datetime.now(timezone.utc))
+            saved = {row["evidence"] for row in records.rows(tx, {"authority": authority})}
+            added, gone, saved, answer = _reconcile(authority, current, saved, acknowledge)
+            for evidence in gone:
+                records.delete(tx, {"authority": authority, "evidence": evidence})
+            if added:
+                records.put(tx, {"authority": authority, "evidence": added})
+        return answer
     name = "inventory-health.sqlite3"
     path = store or demo.where(config.paths().state / name, name)
     datastore_mode.guard_store("M15", path, backend="sqlite")
@@ -92,14 +116,9 @@ def dashboard(client, authority, ctx, *, acknowledge=None, now=None, store=None)
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS acknowledged (authority TEXT, evidence TEXT, PRIMARY KEY(authority, evidence))")
         current = findings(client, authority, ctx, now or datetime.now(timezone.utc))
-        live = {row["fingerprint"] for row in current}
         saved = {row[0] for row in db.execute("SELECT evidence FROM acknowledged WHERE authority=?", (authority,))}
-        db.executemany("DELETE FROM acknowledged WHERE authority=? AND evidence=?",
-                       [(authority, fp) for fp in saved - live])
-        if acknowledge is not None:
-            if acknowledge not in live:
-                raise FindingChanged("Inventory evidence changed. Refresh the dashboard.")
-            db.execute("INSERT OR IGNORE INTO acknowledged VALUES (?, ?)", (authority, acknowledge))
-            saved.add(acknowledge)
-        return {"authority": authority, "stale_days": STALE_DAYS, "acknowledged_count": len(saved & live),
-                "issues": [row for row in current if row["fingerprint"] not in saved]}
+        added, gone, saved, answer = _reconcile(authority, current, saved, acknowledge)
+        db.executemany("DELETE FROM acknowledged WHERE authority=? AND evidence=?", [(authority, fp) for fp in gone])
+        if added:
+            db.execute("INSERT OR IGNORE INTO acknowledged VALUES (?, ?)", (authority, added))
+        return answer

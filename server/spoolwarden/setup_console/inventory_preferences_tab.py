@@ -11,7 +11,7 @@ from contextlib import closing
 import anyio
 from starlette.responses import JSONResponse
 
-from .. import config, datastore_mode, demo, inventory
+from .. import config, datastore_mode, demo, inventory, moved_store
 from ..inventory_backends import configured_client
 from ..inventory_visibility import public_row
 from ..inventory_identity import authority_id
@@ -68,40 +68,57 @@ def _apply(data, body, filaments):
         raise Refused(400, "Unknown preference operation")
 
 
+def _view(data, scope, authority, body, filaments):
+    """Drop what names a filament that is gone, apply `body`, and give `(the data to keep, the answer)`."""
+    from ..setup_page import Refused
+    data["favorites"] = [fid for fid in data["favorites"] if fid in filaments]
+    data["searches"] = {k: v for k, v in data["searches"].items()
+                        if v.get("filament_id") is None or v["filament_id"] in filaments}
+
+    def revision():
+        return hashlib.sha256(json.dumps([scope, authority, data], sort_keys=True).encode()).hexdigest()
+
+    if body is not None:
+        if body.get("revision") != revision():
+            raise Refused(409, "Account or inventory preferences changed")
+        _apply(data, body, filaments)
+    return data, {**data, "authority": authority, "revision": revision(), "filaments": [
+        {"id": fid, "name": f.get("name"), "vendor": (f.get("vendor") or {}).get("name")}
+        for fid, f in sorted(filaments.items())]}
+
+
 def preferences(client, scope, authority, body=None, *, store=None):
     from ..setup_page import Refused
+    database = store is None and moved_store.in_database("M19")
     name = "inventory-preferences.sqlite3"
     path = store or demo.where(config.paths().state / name, name)
-    datastore_mode.guard_store("M19", path, backend="sqlite")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if not database:
+        datastore_mode.guard_store("M19", path, backend="sqlite")
+        path.parent.mkdir(parents=True, exist_ok=True)
     if body is not None and body.get("authority") != authority:
         raise Refused(409, "Inventory authority changed")
     available = inventory_provider(client).list_filaments()
     filaments = {f["id"]: f for f in available if public_row(f)}
+    empty = {"favorites": [], "searches": {}}
+    if database:
+        records = moved_store.forms().Records("ops.inventory_preference", ("scope", "authority"), json_columns=("data",))
+        with moved_store.transaction(f"M19:{scope}") as tx:
+            row = records.get(tx, scope, authority)
+            old = json.dumps(row["data"], sort_keys=True) if row else None
+            data, answer = _view(row["data"] if row else empty, scope, authority, body, filaments)
+            if (row and json.dumps(data, sort_keys=True) != old) or (not row and body is not None):
+                records.put(tx, {"scope": scope, "authority": authority, "data": data})
+        return answer
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS preferences (scope TEXT, authority TEXT, data TEXT, PRIMARY KEY(scope,authority))")
         args = (scope, authority)
         row = db.execute("SELECT data FROM preferences WHERE scope=? AND authority=?", args).fetchone()
-        data = json.loads(row[0]) if row else {"favorites": [], "searches": {}}
-        data["favorites"] = [fid for fid in data["favorites"] if fid in filaments]
-
-        data["searches"] = {k: v for k, v in data["searches"].items()
-                            if v.get("filament_id") is None or v["filament_id"] in filaments}
-
-        def revision():
-            return hashlib.sha256(json.dumps([scope, authority, data], sort_keys=True).encode()).hexdigest()
-
-        if body is not None:
-            if body.get("revision") != revision():
-                raise Refused(409, "Account or inventory preferences changed")
-            _apply(data, body, filaments)
+        data, answer = _view(json.loads(row[0]) if row else empty, scope, authority, body, filaments)
         serialized = json.dumps(data, sort_keys=True)
         if (row and serialized != row[0]) or (not row and body is not None):
             db.execute("INSERT OR REPLACE INTO preferences VALUES (?, ?, ?)", (*args, serialized))
-        return {**data, "authority": authority, "revision": revision(), "filaments": [
-            {"id": fid, "name": f.get("name"), "vendor": (f.get("vendor") or {}).get("name")}
-            for fid, f in sorted(filaments.items())]}
+        return answer
 
 
 def routes(page, run):

@@ -6,7 +6,7 @@ import json
 import math
 import re
 
-from .. import config, datastore_mode, demo, locks, pairing, safe_fs
+from .. import moved_store, config, datastore_mode, demo, locks, pairing, safe_fs
 from ..profiles.values import _nozzle_range
 from .queries import state_of
 
@@ -18,7 +18,16 @@ def _path():
 _LOCK = locks.ProcessLock(lambda: _path().with_suffix(".lock"))  # Serialize reviewed policy revisions.
 
 
+def _records():
+    return moved_store.forms().Records("ops.equivalence_policy", ("authority",), json_columns=("document",))
+
+
 def policy(authority):
+    if moved_store.in_database("M13"):
+        with moved_store.reading() as tx:
+            row = _records().get(tx, authority)
+        doc = row["document"] if row else {"version": 1, "revision": 0, "groups": {}}
+        return ({authority: doc} if row else {}), doc
     path = _path()
     datastore_mode.guard_store("M13", path, backend="file")
     try:
@@ -48,10 +57,12 @@ def revise(authority, products, body):
     if not isinstance(name, str) or not name.strip() or not name.isprintable() or len(name) > 80:
         raise ValueError("Enter a group name.")
     name = name.strip()
+    database = moved_store.in_database("M13")
     path = _path()
-    datastore_mode.guard_store("M13", path, backend="file")
-    pairing.make_state_dir(path.parent)
-    with _LOCK:
+    if not database:
+        datastore_mode.guard_store("M13", path, backend="file")
+        pairing.make_state_dir(path.parent)
+    with moved_store.transaction("M13") if database else _LOCK:
         all_groups, current = policy(authority)
         if type(body.get("revision")) is not int or current["revision"] != body["revision"]:
             raise ValueError("Group revision changed. Reload the review.")
@@ -74,8 +85,12 @@ def revise(authority, products, body):
                                        "hardened": hardened, "color_delta": delta, "nozzle_min_mm": minimum}
         current["revision"] += 1
         all_groups[authority] = current
-        datastore_mode.guard_store("M13", path, backend="file")
-        pairing._write_atomic(path, json.dumps(all_groups).encode(), 0o600, state_owned=True)
+        if database:
+            with moved_store.reading() as tx:
+                _records().put(tx, {"authority": authority, "revision": current["revision"], "document": current})
+        else:
+            datastore_mode.guard_store("M13", path, backend="file")
+            pairing._write_atomic(path, json.dumps(all_groups).encode(), 0o600, state_owned=True)
         return current
 
 
