@@ -1,0 +1,109 @@
+"""T06-4, AT06-4 and AT06-9: the import is journalled, can be continued, can be dropped without a trace and never
+writes the source. Stand-in adapters; the store adapters have their own tests (T06-1)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from spoolwarden.enterprise.store import conversion_import as ci
+from spoolwarden.import_adapters import core
+
+RUN = "1" * 32                  # the run of these tests
+SELECTION = "ops.inventory_selection"       # a small table the import may fill
+
+
+def adapter(code: str, *items, table: str = SELECTION) -> core.Adapter:
+    return core.Adapter((code,), 1, (table,), lambda source: iter(items))
+
+
+def row(key: str) -> core.Row:
+    return core.Row(SELECTION, (key,), {"selection_key": key, "generation": 1})
+
+
+FIRST = adapter("A", row("a" * 64))                                                     # one inserted row
+STAGED = adapter("B", core.Row("production.artifact_blob", ("d",), {"digest": "d", "data": b"\x00"}),
+                 table="production.artifact_blob")                                      # one row that waits
+
+
+@pytest.fixture
+def source(tmp_path) -> core.Source:
+    for name in ("etc", "state", "web", "inventory", "backups"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "state" / "kept").write_bytes(b"source")
+    return core.Source(*(tmp_path / n for n in ("etc", "state", "web", "inventory", "backups")))
+
+
+@pytest.fixture
+def connection(pg_db, pg_cluster):
+    import psycopg
+
+    with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"), autocommit=True) as found:
+        yield found
+
+
+def count(connection, table: str) -> int:
+    return connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+def tree(folder: Path) -> dict:
+    return {str(p): p.read_bytes() for p in Path(folder).rglob("*") if p.is_file()}
+
+
+def test_import_puts_rows_in_and_stages_the_shared_records(connection, source):
+    adapters = (FIRST, STAGED)
+    ci.open_run(connection, RUN, "cut-1", adapters)
+    before = tree(source.state)
+    done = ci.import_all(connection, RUN, source, adapters)
+    assert done.rows == {"A": 1, "B": 1}
+    assert count(connection, SELECTION) == 1 and count(connection, "sw_meta.import_pending") == 1
+    assert count(connection, "production.artifact_blob") == 0
+    assert tree(source.state) == before
+
+
+def test_an_interrupted_import_continues_without_doubling(connection, source):
+    def broken(_source):
+        yield row("b" * 64)
+        raise OSError("disk full")
+
+    second = core.Adapter(("C",), 1, (SELECTION,), broken)
+    ci.open_run(connection, RUN, "cut-1", (FIRST, second))
+    with pytest.raises(OSError):
+        ci.import_all(connection, RUN, source, (FIRST, second))
+    assert count(connection, SELECTION) == 1        # the broken domain left nothing
+    done = ci.import_all(connection, RUN, source, (FIRST, adapter("C", row("b" * 64))))
+    assert done.rows == {"A": 1, "C": 1} and count(connection, SELECTION) == 2
+
+
+def test_drop_leaves_the_target_as_it_was(connection, source):
+    adapters = (FIRST, STAGED)
+    ci.open_run(connection, RUN, "cut-1", adapters)
+    ci.import_all(connection, RUN, source, adapters)
+    ci.drop(connection, RUN)
+    ci.drop(connection, RUN)        # a second drop does nothing
+    assert count(connection, SELECTION) == 0 and count(connection, "sw_meta.import_pending") == 0
+    assert ci.current_run(connection) is None
+
+
+def test_a_refusal_that_stops_commits_nothing_of_its_domain(connection, source):
+    bad = adapter("C", row("b" * 64), core.Refused("C", "file 1", "damaged", stops=True))
+    ci.open_run(connection, RUN, "cut-1", (bad,))
+    with pytest.raises(ci.ImportStopped, match="damaged"):
+        ci.import_all(connection, RUN, source, (bad,))
+    assert count(connection, SELECTION) == 0
+
+
+def test_a_table_that_holds_rows_refuses_the_run(connection, source):
+    connection.execute(f"INSERT INTO {SELECTION} (selection_key, generation) VALUES (repeat('c', 64), 1)")
+    with pytest.raises(ci.ImportStopped, match="already holds rows"):
+        ci.open_run(connection, RUN, "cut-1", (FIRST,))
+    assert ci.current_run(connection) is None and count(connection, SELECTION) == 1
+
+
+def test_a_read_only_target_publishes_nothing(connection, source):
+    ci.open_run(connection, RUN, "cut-1", (FIRST,))
+    connection.execute("SET default_transaction_read_only = on")
+    with pytest.raises(Exception, match="read-only"):
+        ci.import_all(connection, RUN, source, (FIRST,))
+    connection.execute("SET default_transaction_read_only = off")
+    assert count(connection, SELECTION) == 0
