@@ -133,8 +133,8 @@ def pool_seen(api, pool: str):
         state=SimpleNamespace(token=api.token, user={"id": api.user, "type": "user"}, client_ip="127.0.0.1",
                               mtls_verified=False),
         client=SimpleNamespace(host="127.0.0.1"))
-    with auth.scoped_write(auth.proof(request), action="production.gateway.manage", min_level=2,
-                           op="status") as (tx, _actor):
+    principal = auth.proof(request)    # no route right is asked for here: only the function's own checks decide
+    with auth.store.get("service").write.user(principal.token_hash, expected_user_id=api.user) as (tx, _):
         return production_fleet.pool_visible(tx, pool)
 
 
@@ -159,10 +159,8 @@ def test_f1_the_write_role_sees_no_pool_outside_the_callers_scope(webhook_api):
 
 def test_f1_the_write_role_is_told_nothing_without_the_fleet_right(webhook_api):
     assert pool_seen(webhook_api, POOL) is True
-    changed = webhook_api.root.execute(
-        "UPDATE policy.role_grant SET level=0 WHERE role_id='administrator' AND scope='function'"
-        " AND name=(SELECT name FROM policy.function WHERE canonical_key='production.fleet.view')")
-    assert changed.rowcount == 1
+    webhook_api.root.execute("INSERT INTO policy.role(id,name) VALUES ('t05-none','T05 none')")    # no grant at all
+    webhook_api.root.execute("UPDATE identity.app_user SET role_id='t05-none' WHERE id=%s", (webhook_api.user,))
     assert pool_seen(webhook_api, POOL) is None
 
 

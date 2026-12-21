@@ -57,7 +57,7 @@ def _make_request(method: str, path: str, *, body: dict | None = None, user_id: 
 
 @pytest.fixture
 def isolated_webhook_state(tmp_path, monkeypatch):
-    paths = SimpleNamespace(state=tmp_path, etc=tmp_path / "etc", web=tmp_path / "web")
+    paths = SimpleNamespace(state=tmp_path, etc=tmp_path / "etc", web=tmp_path / "web", backups=tmp_path / "backups")
     monkeypatch.setattr(config, "paths", lambda: paths)
     return tmp_path
 
