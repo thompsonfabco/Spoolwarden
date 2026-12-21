@@ -110,15 +110,16 @@ def rotate(cfg, expected=None):
     from . import inventory
     validate_selection(cfg)
     demo_mode = demo.is_on()
+    picked = (cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"])  # backend and address
     if _in_database(demo_mode):
-        return _rotate_in_database(selection_key(cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"], False),
+        return _rotate_in_database(selection_key(*picked, False),
                                    expected)
-    path = _epoch_path(cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"], demo_mode)
+    path = _epoch_path(*picked, demo_mode)
     datastore_mode.guard_store("I05", path)  # before the folder and the new generation
     pairing.make_state_dir(path.parent)
     lock = locks.ProcessLock(lambda: demo.folder() / "inventory-generation.lock") if demo_mode else _LOCK
     with (nullcontext() if demo_mode else inventory._LOCK), lock:
-        current = dataset_id(cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"], True) if demo_mode else _epoch(path)
+        current = dataset_id(*picked, True) if demo_mode else _epoch(path)
         if expected is not None and expected != current:
             raise ValueError("Inventory generation changed. Refresh before confirming.")
         return _new_epoch(path)

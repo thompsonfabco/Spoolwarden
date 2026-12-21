@@ -7,7 +7,10 @@ API contract's inventory), so nothing is hand-written into a store. A test file 
 datastore_harness/legacy_split_files.txt: the harness then gives it the LEGACY_SPLIT record."""
 from __future__ import annotations
 
+import json
 import socket
+import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
@@ -23,7 +26,7 @@ ROLES = ("administrator", "operator", "viewer")  # one user of each
 class Source:
     """What a conversion case reads."""
 
-    root: Path                                   # FK_ETC, FK_STATE and FK_OPT are its etc/, state/ and opt/
+    root: Path                                   # its etc/, state/ and opt/ are the Hub's folders
     inventory: Path                              # the folder of inventory.db and inventory-meta.db
     url: str                                     # the running Hub-local inventory service
     authority: str                               # the inventory authority the side stores are filed under
@@ -31,12 +34,33 @@ class Source:
 
 
 def _folders(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from spoolwarden import pairing
+    from spoolwarden import config, pairing
 
+    database = config.paths().etc / "enterprise" / "database.xml"     # written by the PostgreSQL fixture
+    wiring = database.read_bytes()
     for name in ("etc", "state", "opt"):
         (root / name).mkdir(exist_ok=True)
-        monkeypatch.setenv(f"FK_{name.upper()}", str(root / name))
-    pairing.make_cert("fkhost", [], root / "etc")
+        monkeypatch.setenv(f"SPOOLWARDEN_{name.upper()}", str(root / name))
+    (root / "etc" / "enterprise").mkdir(exist_ok=True)
+    (root / "etc" / "enterprise" / "database.xml").write_bytes(wiring)
+    pairing.make_cert("swhost", [], root / "etc")
+
+
+def _seed(path: Path, meta: Path) -> None:
+    """The compatible API contract's inventory in a new native store."""
+    from spoolwarden import inventory_meta
+    from spoolwarden.inventory_database import import_inventory
+
+    data = Path(__file__).resolve().parents[2] / "server" / "tests" / "data" / "compat_api_v027_contract.json"
+    seed = json.loads(data.read_text(encoding="utf-8"))["seed"]
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=seed["vendors"], filaments=seed["filaments"],
+                         spools=[{k: v for k, v in row.items() if k not in ("remaining_length", "used_length")}
+                                 for row in seed["spools"]])
+    inventory_meta.create(meta)
+    with closing(inventory_meta.open_meta(meta, write=True)) as db:
+        inventory_meta.import_fields(db, [field for rows in seed["fields"].values() for field in rows])
+        inventory_meta.set_currency(db, json.loads(seed["currency"]["value"]))
 
 
 def _side_stores(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
@@ -47,7 +71,7 @@ def _side_stores(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
     from spoolwarden.inventory_identity import authority_id
     from spoolwarden.setup_console import inventory_advice_tab
 
-    config.save({**config.load(), "inventory_backend": "native", "spoolman_url": url, "placement": {"box_count": 2}})
+    config.save({**config.load(), "inventory_backend": "native", "placement": {"box_count": 2}})
     InventoryClient(url).ensure_fields()
     cfg = config.load()
     authority = authority_id(cfg)
@@ -88,7 +112,6 @@ def _enterprise_on() -> tuple[str, ...]:
 def _source(request: pytest.FixtureRequest, enterprise_first: bool) -> Iterator[Source]:
     from conftest import _serve
     import enterprise_seal
-    import test_spoolman_api_compat as compat
     from spoolwarden import helper as setup_helper, inventory_backends
     from spoolwarden.enterprise.auth import helper_client
     from spoolwarden.native_inventory_service import create_app
@@ -101,7 +124,7 @@ def _source(request: pytest.FixtureRequest, enterprise_first: bool) -> Iterator[
     inventory = root / "inventory"
     inventory.mkdir()
     path, meta = inventory / "inventory.db", inventory / "inventory-meta.db"
-    compat._seed(path, meta)
+    _seed(path, meta)
     serving = _serve(create_app(path, meta=meta))
     url = next(serving)
     monkeypatch.setattr(inventory_backends, "NATIVE_URL", url)
