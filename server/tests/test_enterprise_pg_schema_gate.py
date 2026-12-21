@@ -324,6 +324,10 @@ COLUMNS["inventory.named_lock"] = "name"
 # 0069: a usage entry's reason and the earlier reports it stands for
 SEEDS[69] = ("UPDATE inventory.usage_entry SET why = 'repeated', earlier = '{p0}'",)
 
+# 0073: who asked for a kept inventory request
+SEEDS[73] = ("UPDATE ops.inventory_outbox SET requested_by = 'user:u'",)
+COLUMNS["ops.inventory_outbox"] += " requested_by"
+
 # tables whose rows record when and how the migrations ran, not what they made
 LEDGER = {"ops.schema_migration", "ops.schema_state", "ctx.key"}
 

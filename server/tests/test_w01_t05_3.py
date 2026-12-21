@@ -375,3 +375,56 @@ def test_f6_a_webhook_rule_key_names_the_request_actor(moved_pg, monkeypatch):
     with event_sink.acting(PERSON):
         webhooks.configure({"url": "https://hooks.example.test/delivery", "kinds": ["backup.finished"]})
     assert sealed_by("O20") == ["user:usr_t05"]
+
+
+# ---- F7: a kept inventory request names who asked, and is sent after a restart as accepted
+
+DATASET = "a" * 64  # the inventory the F7 requests are for
+
+
+class Service:
+    """The native inventory service: records each keyed request; `away` = it does not answer."""
+
+    def __init__(self, away: bool = False):
+        self.away = away  # True: no answer, the request stays pending
+        self.keys: list[str] = []  # the idempotency keys sent
+
+    def keyed(self, method, path, body, headers):
+        from spoolwarden.inventory_client import InventoryError
+        self.keys.append(headers["Idempotency-Key"])
+        if self.away:
+            raise InventoryError("the service did not answer", status=None, unsure=True)
+        return {"ok": True}
+
+
+def requested_by(operation_id: str):
+    with moved_store.write() as tx:    # the outbox is read by the writer's role
+        tx.cur.execute("SELECT requested_by, state FROM ops.inventory_outbox WHERE operation_id = %s", (operation_id,))
+        return tuple(tx.cur.fetchone())
+
+
+def test_f7_a_kept_request_names_the_person_who_asked(moved_pg, monkeypatch):
+    from spoolwarden import event_sink
+    from spoolwarden.inventory import outbox
+    service = Service()
+    monkeypatch.setattr(outbox, "_service", lambda: service)
+    with event_sink.acting(PERSON):
+        assert outbox.send("op-t05-1", "POST", "spool/1/use", {"g": 1}, dataset_id=DATASET) == {"ok": True}
+    assert requested_by("op-t05-1") == ("user:usr_t05", "confirmed")
+    outbox.send("op-t05-2", "POST", "spool/2/use", {"g": 1}, dataset_id=DATASET)    # no request: the Hub itself
+    assert requested_by("op-t05-2") == ("hub", "confirmed")
+
+
+def test_f7_an_accepted_request_is_sent_after_a_restart_and_keeps_who_asked(moved_pg, monkeypatch):
+    from spoolwarden import event_sink
+    from spoolwarden.inventory import outbox
+    from spoolwarden.inventory_client import InventoryError
+    service = Service(away=True)
+    monkeypatch.setattr(outbox, "_service", lambda: service)
+    with event_sink.acting(PERSON), pytest.raises(InventoryError):
+        outbox.send("op-t05-3", "POST", "spool/3/use", {"g": 1}, dataset_id=DATASET)
+    assert requested_by("op-t05-3") == ("user:usr_t05", "pending")
+    service.away = False    # after a restart: the person who asked may be gone; the accepted request is sent
+    assert outbox.resend_pending(DATASET) == 1
+    assert service.keys == ["op-t05-3", "op-t05-3"]
+    assert requested_by("op-t05-3") == ("user:usr_t05", "confirmed")
