@@ -207,8 +207,27 @@ class Store:
         except slots.SlotError as exc:
             if exc.code == "oauth_used":
                 raise TokenError("invalid_grant", "already used") from None
-            raise
+            if exc.code != "hub_unreachable" or not self._hub_has(put):
+                raise
         self._base = {k: data[k].copy() for k in _KEYS}
+
+    def _hub_has(self, put: dict) -> bool:
+        """After a change that got no answer: True when the Hub has all it was to add, so only the answer was lost.
+        One read; a change that only removes cannot be told this way."""
+        if not put:
+            return False
+        try:
+            state = self._hub_read()
+        except slots.SlotError:
+            return False
+
+        def kept(kind: str, entry: dict) -> dict:    # a client without a secret is stored without the key
+            if kind == "clients" and not entry.get("client_secret"):
+                return {k: v for k, v in entry.items() if k != "client_secret"}
+            return entry
+
+        return all(state[kind].get(key) == kept(kind, entry)
+                   for kind, entries in put.items() for key, entry in entries.items())
 
     def edit(self) -> _StoreEdit:
         """Recheck under the lock and undo refused token changes before another request sees them."""
