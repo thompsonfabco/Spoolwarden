@@ -1927,7 +1927,7 @@ PG_MODULE_REASONS: dict[str, str] = {
                                              "(units stopped, no open holder) by path, and its SQLite checkpoint "
                                              "writes to the source database: a link swapped in after the listing is "
                                              "followed (a file copy refuses one only as its last part)",
-    "enterprise/store/conversion_preflight.py": READ + " (sizes and free space)",
+    "enterprise/store/conversion_preflight.py": READ + " (sizes, free space and the spool-save records, the latter by path)",
     "enterprise/store/conversion_recovery.py": "writes source folders through safe_fs; by path only the root-only "
                                                "snapshot, report and run file, and read-only checks of the sources",
     "enterprise/store/conversion_seals.py": "seals in source folders go through safe_fs; by path only the journal in "
@@ -1939,8 +1939,13 @@ PG_MODULE_REASONS: dict[str, str] = {
     "import_adapters/events.py": READ + " (immutable SQLite read of a regular file)",
     "import_adapters/payload.py": READ + " (artifact bytes)",
     "inventory/import_rows.py": READ + " (immutable SQLite read of a regular file)",
-    "inventory/sqlite_repository.py": "the native inventory service's own database, opened by that service",
+    "inventory/sqlite_repository.py": ("the native inventory database file: the service, the Hub's observations and the look at "
+                                       "its private copy"),
     "readiness.py": NET,
+    "enterprise/store/activation_archive.py": ("moves sealed stores through opened folders without following links; "
+                                               "by path only the root-only archive and its journal"),
+    "inventory/look_copy.py": "the root-only snapshot, its private copy and the report beside it",
+    "inventory/import_look.py": "the root-only snapshot, its private copy and the report beside it",
 }
 
 
