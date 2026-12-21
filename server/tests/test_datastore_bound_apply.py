@@ -241,12 +241,12 @@ def test_bound_server_can_plan_after_refused_disable(installation, installed_dat
     # Every omitted local operation must have a reason. All unaffected actions keep their arguments and order.
     assert ENTERPRISE_PG_SKIPS == {
         "read_for_install": "I06", "listener": "I06", "native_init": "I01", "native_meta_init": "I02",
-        "import_from_files": "O01",
+        "ensure_fields": "I01", "import_from_files": "O01",
         "web_state": "C17",
         "_library_missing": "C09/C10/C11", "library_fetch": "C09/C10/C11",
     }
     omitted = [a for a in prepared if a.kind in ENTERPRISE_PG_SKIPS or a.arg == takeover.UNIT]
-    expected = {"disable", "native_init", "native_meta_init"}
+    expected = {"disable", "native_init", "native_meta_init", "ensure_fields"}
     if cfg["modules"]["library"]:
         expected.add("library_fetch")
     if cfg["modules"]["web"]:
