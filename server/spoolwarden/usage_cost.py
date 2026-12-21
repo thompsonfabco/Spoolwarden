@@ -17,9 +17,24 @@ def currency(value):
     return value if isinstance(value, str) and re.fullmatch("[A-Z]{3}", value) else None
 
 
+def _database_currency(moved_store, digest, value):
+    records = moved_store.forms().Records("ops.price_currency", ("authority_sha256",))
+    if value is None:
+        with moved_store.read() as tx:
+            row = records.get(tx, digest)
+        return currency(row["currency"]) if row else None
+    if value != "" and not currency(value):
+        raise ValueError("Enter a three-letter currency code.")
+    with moved_store.write() as tx:
+        records.put(tx, {"authority_sha256": digest, "currency": value})
+    return value or None
+
+
 def inventory_currency(authority, value=None):
     """A declared price currency belongs to a specific selected inventory dataset."""
-    from . import config, datastore_mode, demo, events
+    from . import config, datastore_mode, demo, events, moved_store
+    if moved_store.in_database("M21"):
+        return _database_currency(moved_store, hashlib.sha256(authority.encode()).hexdigest(), value)
     name = "cost-currency-" + hashlib.sha256(authority.encode()).hexdigest() + ".json"
     path = demo.where(config.paths().state / name, name)
     datastore_mode.guard_store("M21", path, backend="file")

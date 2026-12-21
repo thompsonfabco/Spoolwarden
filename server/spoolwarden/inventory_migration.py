@@ -31,7 +31,7 @@ import time
 from types import SimpleNamespace
 from urllib.parse import urlencode, urlsplit
 
-from . import apply, backup, backup_io as bio, config, datastore_mode, demo, inventory_database, modules, steps, work_admission
+from . import moved_store, apply, backup, backup_io as bio, config, datastore_mode, demo, inventory_database, modules, steps, work_admission
 from . import moonraker_takeover as takeover
 from .bridge import registry
 from .backup.archive import _spoolman_pin
@@ -1728,9 +1728,22 @@ def follow_queue_path() -> Path:
     return config.paths().backups / "klipper-follow-queue"
 
 
+_FOLLOW_FULL = "The Klipper compatibility listener has many changes waiting. Try again in a minute."  # a full queue
+
+
+def _follow_records():
+    return moved_store.forms().Records("ops.follow_queue", ("id",))
+
+
 def queue_follow(pid: str, change: str) -> None:
     """Add one change (`add` or `remove`, and the printer's id: never an address) to the queue the follow job drains
     (root 0600, written by the helper). Running it twice for one change does no harm: the job reads the registry."""
+    if moved_store.in_database("I18"):
+        with moved_store.transaction("I18", "helper") as tx:
+            if len(_follow_records().rows(tx)) >= FOLLOW_QUEUE_LINES or len(pid) > 128:
+                raise MigrationError(_FOLLOW_FULL)
+            _follow_records().add(tx, {"change": change, "printer_id": pid})
+        return
     datastore_mode.guard_store("I18", follow_queue_path())
     datastore_mode.guard_store("I19", follow_work_path())
     try:
@@ -1740,7 +1753,7 @@ def queue_follow(pid: str, change: str) -> None:
     except FileNotFoundError:
         old = b""
     if old.count(bytes([10])) >= FOLLOW_QUEUE_LINES or len(pid) > 128:
-        raise MigrationError("The Klipper compatibility listener has many changes waiting. Try again in a minute.")
+        raise MigrationError(_FOLLOW_FULL)
     bio.write_file(follow_queue_path(), old + (change + " " + pid + chr(10)).encode("utf-8"), 0o600, owner_root=True)
 
 
@@ -1753,6 +1766,8 @@ def take_follow_queue() -> list[tuple[str, bool]]:
     """The queued changes as (printer id, added): the batch a failed or killed job left (`follow_work_path`), else the queue
     file, renamed first so a change queued while this one is applied stays for the next drain. The batch file stays until
     `drop_follow_batch` is called after the change was applied. A file that is not root's is dropped unread."""
+    if moved_store.in_database("I18"):
+        return _take_database_follows()
     path, work = follow_queue_path(), follow_work_path()
     datastore_mode.guard_store("I18", path)  # at each take (the job takes again while the queue fills)
     datastore_mode.guard_store("I19", work)
@@ -1779,8 +1794,25 @@ def take_follow_queue() -> list[tuple[str, bool]]:
     return out
 
 
+def _take_database_follows() -> list[tuple[str, bool]]:
+    """The batch a failed job left, else every waiting change, marked as one batch."""
+    with moved_store.transaction("I18", "helper") as tx:
+        rows = _follow_records().rows(tx)
+        batch = [row for row in rows if row["batch_id"] is not None]
+        if not batch and rows:
+            number = rows[-1]["id"]
+            for row in rows:
+                _follow_records().change(tx, {"id": row["id"]}, {"batch_id": number})
+            batch = rows
+    return [(row["printer_id"], row["change"] == "add") for row in batch]
+
+
 def drop_follow_batch() -> None:
     """The batch `take_follow_queue` returned was applied: remove it. A job that fails or is killed first leaves it for the next run."""
+    if moved_store.in_database("I19"):
+        with moved_store.transaction("I18", "helper") as tx:
+            tx.cur.execute("DELETE FROM ops.follow_queue WHERE batch_id IS NOT NULL")
+        return
     datastore_mode.guard_store("I19", follow_work_path())
     bio.unlink(follow_work_path())
 

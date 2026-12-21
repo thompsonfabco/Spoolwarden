@@ -5,7 +5,7 @@ from datetime import date
 import json
 import secrets
 
-from .. import config, datastore_mode, demo, locks, pairing, safe_fs
+from .. import config, datastore_mode, demo, locks, moved_store, pairing, safe_fs
 from .advice import _product_key
 
 
@@ -16,7 +16,14 @@ def _path():
 _LOCK = locks.ProcessLock(lambda: _path().with_suffix(".lock"))  # Serialize recall entry and resolution.
 
 
+def _records():
+    return moved_store.forms().Records("ops.recall_list", ("authority",), json_columns=("document",))
+
+
 def _data():
+    if moved_store.in_database("M14"):
+        with moved_store.reading() as tx:
+            return {row["authority"]: row["document"] for row in _records().rows(tx)}
     path = _path()
     datastore_mode.guard_store("M14", path, backend="file")
     try:
@@ -34,10 +41,12 @@ def _text(value, maximum, required=True):
 
 
 def update(authority, products, body):
+    database = moved_store.in_database("M14")
     path = _path()
-    datastore_mode.guard_store("M14", path, backend="file")
-    pairing.make_state_dir(path.parent)
-    with _LOCK:
+    if not database:
+        datastore_mode.guard_store("M14", path, backend="file")
+        pairing.make_state_dir(path.parent)
+    with moved_store.transaction("M14") if database else _LOCK:
         data = _data()
         doc = data.setdefault(authority, {"version": 1, "revision": 0, "rules": []})
         if type(body.get("revision")) is not int or body["revision"] != doc["revision"]:
@@ -64,8 +73,12 @@ def update(authority, products, body):
                                  "lot": _text(body.get("lot"), 120, required=False),
                                  "source": _text(body.get("source"), 500), "date": when.isoformat()})
         doc["revision"] += 1
-        datastore_mode.guard_store("M14", path, backend="file")
-        pairing._write_atomic(path, json.dumps(data).encode(), 0o600, state_owned=True)
+        if database:
+            with moved_store.reading() as tx:
+                _records().put(tx, {"authority": authority, "revision": doc["revision"], "document": doc})
+        else:
+            datastore_mode.guard_store("M14", path, backend="file")
+            pairing._write_atomic(path, json.dumps(data).encode(), 0o600, state_owned=True)
 
 
 def view(authority, stock, products):

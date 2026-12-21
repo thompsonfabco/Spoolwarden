@@ -21,7 +21,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import config, datastore_mode, demo, iso_time, locks, safe_fs
+from . import moved_store, config, datastore_mode, demo, iso_time, locks, safe_fs
 
 log = logging.getLogger("spoolwarden.storage")
 
@@ -426,11 +426,33 @@ def _cannot_read(f: Path, why: str) -> Unreadable:
                                f"backup.")], why)
 
 
+def _records():
+    return moved_store.forms().Records("ops.storage_layout", ("singleton",), json_columns=("document",),
+                                       version="revision")
+
+
+def _locked():
+    """The lock a change holds: the file lock, or the database transaction."""
+    return moved_store.transaction("I08") if moved_store.in_database("I08") else _LOCK
+
+
+def _guard() -> None:
+    if not moved_store.in_database("I08"):
+        datastore_mode.guard_store("I08", _file(), backend="file")
+
+
 def load() -> Storage | None:
     """The saved list, None when there is no storage.xml. A file that cannot be read raises Unreadable (a
     StorageError). The file is opened without following a link and read again only when its inode, size or times
     changed (the command line, as root, may have written it)."""
     global _cache
+    if moved_store.in_database("I08"):
+        try:
+            with moved_store.reading() as tx:
+                row = _records().get(tx, True)
+        except OSError:
+            raise _cannot_read(_file(), "the database does not answer") from None
+        return from_xml(row["document"]["xml"]) if row else None
     f = _file()
     datastore_mode.guard_store("I08", f, backend="file")
     try:
@@ -662,7 +684,7 @@ def _check_publication(expected: Storage, proposed: Storage, positions: dict) ->
 
 def check_resume(expected: Storage, proposed: Storage, positions: dict) -> None:
     """Recheck both lists with fresh positions before moving the first spool."""
-    with _LOCK:
+    with _locked():
         disk = load()
         _check_snapshot(disk, expected)
         _check_pending_edit(disk, expected, positions)
@@ -677,9 +699,9 @@ def save(st: Storage, before: Storage | None = None, *, expected: Storage | None
     matching state. Only the caller finishing a rename can retire its matching plan. A write that fails
     raises StorageError (Error and Fix), never the OSError."""
     global _save_failed
-    datastore_mode.guard_store("I08", _file(), backend="file")
+    _guard()
     try:
-        with _LOCK:
+        with _locked():
             if expected is None:
                 disk, unreadable = _state_for_write()
             else:
@@ -774,6 +796,10 @@ def _write(st: Storage, keep_unreadable: bool = False) -> None:
     for x in st.locations:
         if x.id is None:
             x.id = st.new_id()
+    if moved_store.in_database("I08"):      # the same XML the file holds, so it is read and checked the same way
+        with moved_store.transaction("I08") as tx:
+            _records().put(tx, {"singleton": True, "document": {"xml": to_xml(st)}})
+        return
     f = _file()
     datastore_mode.guard_store("I08", f, backend="file")
     if _root_safe():        # root: through descriptors from the trusted root, as the other state writers (X-02)
@@ -886,8 +912,8 @@ def set_rename_plan(plan: dict | None, *, expected: Storage | None = None, finis
     """Record (or clear, None) the plan of a rename job in storage.xml, the same atomic write as the list (a failed
     write raises StorageError)."""
     try:
-        datastore_mode.guard_store("I08", _file(), backend="file")
-        with _LOCK:
+        _guard()
+        with _locked():
             st = load()
             if expected is not None:
                 _check_snapshot(st, expected)
@@ -915,8 +941,8 @@ def migrate_at_start() -> None:
     global _save_failed
     _save_failed = None
     try:
-        datastore_mode.guard_store("I08", _file(), backend="file")
-        with _LOCK:
+        _guard()
+        with _locked():
             try:
                 st = load()
             except Unreadable as e:
