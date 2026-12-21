@@ -104,7 +104,8 @@ def _merged(current: dict, base: dict, st: dict) -> dict:
 
 def _db_write(rid: str, st: dict, base: dict | None) -> None:
     """One transaction, serialized across processes (a table lock also covers a row not there yet);
-    the row is never written over a change this run did not see."""
+    the row is never written over a change this run did not see, nor for a record that is gone."""
+    from . import intake_history
     with moved_store.write() as tx:
         tx.cur.execute("LOCK TABLE delivery.share_state IN SHARE ROW EXCLUSIVE MODE")    # the service role has no advisory locks
         current = _state_of(_TABLE.get(tx, rid, lock=True))
@@ -112,6 +113,8 @@ def _db_write(rid: str, st: dict, base: dict | None) -> None:
             st = _merged(current, base, st)
         if not st["entries"] and not st["failed"]:
             _TABLE.delete(tx, {"record_id": rid})
+            return
+        if intake_history._repo().record(tx, rid) is None:     # pruned meanwhile: nothing would remove the row
             return
         failed = st["failed"] or {}
         reason = failed.get("reason")

@@ -120,3 +120,8 @@ def test_pg_control_characters_are_dropped_as_the_files_drop_them(moved_pg):
     rid = intake_history.record_save(SAVED, source="cli", read_id="read1")
     read = intake_history.get(rid)["read"]
     assert (read["hint"], read["items"][0]["vendor"]) == ("a hint", "Acme")
+
+
+def test_pg_no_share_state_is_written_for_a_record_that_is_gone(moved_pg):
+    share_queue._write("0123456789ab", {"entries": {"0123456789ab": "e1"}, "failed": None})
+    assert share_queue._read("0123456789ab") == {"entries": {}, "failed": None}
