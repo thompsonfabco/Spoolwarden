@@ -90,8 +90,8 @@ def _forward(admin, journal: Journal) -> list[str]:
         journal = swap.swap(admin, journal)
     if journal.phase == "swapped" and not journal.done:    # stopped between its two journal writes
         journal = restore_journal.completed(journal)
+    files.apply(journal)        # before the journal says "rebound": from then on it places nothing
     journal = restore_journal.intend(journal, "rebound")
-    files.apply(journal)
     datastore_rebind.bind_above(journal.live_db, dm.read_mode().record, same_cluster=True)
     journal = restore_journal.completed(journal)
     files.finish(journal)

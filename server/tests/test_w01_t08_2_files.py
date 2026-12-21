@@ -14,6 +14,7 @@ import pytest
 from spoolwarden import __version__, backup_io as bio, datastore_mode as dm, safe_fs
 from spoolwarden.backup import policy
 from spoolwarden.enterprise.store import activation_archive
+from spoolwarden.enterprise.store.restore import bound_run
 from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from spoolwarden.import_adapters import core
@@ -235,3 +236,14 @@ def test_the_kept_database_stays_without_a_confirmation(host, monkeypatch, answe
         restore_files.drop_kept(connect, lambda name: answer)
     assert not dropped
     assert restore_files.drop_kept(connect, lambda name: True) == "spool_before_restore" and dropped == ["spool"]
+
+
+def test_the_run_places_the_files_on_its_way_from_the_swap_to_the_re_bind(host, monkeypatch):
+    (host.roots[ETC] / "config.xml").write_bytes(b"old")
+    _archive(host, {(ETC, "config.xml"): b"new"})
+    restore_files.prepare(_journal("verified"), _manifest(), host.work)
+    swapped = restore_journal.completed(_journal())
+    monkeypatch.setattr(dm, "read_mode", lambda *a: SimpleNamespace(record=None))
+    monkeypatch.setattr(bound_run.datastore_rebind, "bind_above", lambda *a, **k: None)
+    bound_run._forward(None, swapped)
+    assert (host.roots[ETC] / "config.xml").read_bytes() == b"new" and not host.own.exists()
