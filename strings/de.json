@@ -6657,6 +6657,7 @@
   "check_station_save": "Der Tag {tag} muss noch mit Spule {id} verknüpft werden, hinzugefügt am {at}. Das Speichern wurde nicht abgeschlossen",
   "check_station_save_fix": "auf der Wiegestation erneut speichern oder aufgeben, wobei die Spule bleibt und der Tag frei wird: Aufgeben unter Prüfungen auf der Hub-Seite oder: sudo {command} inventory end-save {number}",
   "check_station_save_ended": "Das Speichern ist beendet. Die Spule bleibt und ihr Tag ist frei.",
+  "check_station_save_linked": "Das Speichern ist beendet. Die Spule bleibt und hat ihr Tag.",
   "check_station_save_unwritten": "Das Speichern wurde nicht beendet: Verlauf und Aktivität dazu können gerade nicht geschrieben werden",
   "check_station_saves_unknown": "Der Hub konnte nicht nach unfertigen Speichervorgängen der Wiegestation suchen ({reason})",
   "save_unsupported": "Dieser Bestand kann einen wiederholten Speichervorgang nicht erkennen. Es wurde nichts gespeichert.",

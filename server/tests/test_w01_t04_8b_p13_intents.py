@@ -123,3 +123,30 @@ def test_giving_up_writes_history_and_event_first(client, monkeypatch):
     assert save_intent.give_up(number, client) and not save_intent.give_up(number, client)
     assert _state(client) == "conflict" and save_records.holder(client, UID) is None
     assert [kw["tag"] for _, kw in histories] == [None] and [kind for kind, _ in events] == ["spool.added"]
+
+
+def test_a_tag_linked_by_another_process_is_not_marked_as_not_linked(client, monkeypatch):
+    _recorders(monkeypatch)
+    _lose(client, "before", "PATCH", "spool/")
+    with pytest.raises(save_replay.SavePending) as waiting:
+        _save(client)
+    monkeypatch.setattr(save_intent, "LEFT_OVER_S", 0)
+    key = save_records.key_of("station:one", SAVE_ID)
+
+    def keeper(sent, to, body):          # the Hub links the tag between the command's look and its end
+        if sent == "POST" and to == "spool/intent":
+            client.before = lambda *a: None
+            mutations.link_tag(client, waiting.value.spool_ids[0], UID, force=False, dry=False, _save=key)
+
+    client.before = keeper
+    assert save_intent.give_up(key[:save_records.SHOWN], client) == save_intent.LINKED
+    assert _state(client) == "linked"
+
+
+def test_a_link_that_arrives_after_the_save_was_given_up_is_recorded(client):
+    _lose(client, "before", "PATCH", "spool/")
+    with pytest.raises(save_replay.SavePending):
+        _save(client)
+    for state, then in (("conflict", "conflict"), ("linked", "linked"), ("conflict", "linked")):
+        client.post("spool/intent", {"producer": "station:one", "save_id": SAVE_ID, "state": state})
+        assert _state(client) == then

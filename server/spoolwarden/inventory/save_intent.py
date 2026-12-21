@@ -19,6 +19,7 @@ from .provider import inventory_provider
 
 log = logging.getLogger(__name__)  # this module's logger
 LEFT_OVER_S = 300  # a tag still pending this long after its spool was made: the save did not finish
+LINKED = "linked"  # what `give_up` answers when the save ended with its tag linked
 
 
 
@@ -59,10 +60,11 @@ def left_over(sm=None) -> list[dict]:
             for found in inventory_provider(sm).left_over_intents(LEFT_OVER_S)]
 
 
-def give_up(number: str, sm=None) -> bool:
+def give_up(number: str, sm=None) -> bool | str:
     """End the left-over save `number`, as a person asks: the spool stays, the tag is free, and a later resend of the
     save is answered that its tag is not linked. Its history and `spool.added` are written first; `Unwritten` when they
-    cannot be, and the save stays. False: there is no such save."""
+    cannot be, and the save stays. A tag that another process linked meanwhile stays linked, and the answer is `LINKED`.
+    False: there is no such save."""
     sm = sm if sm is not None else _inventory()
     if sm is None:
         return False
@@ -79,9 +81,10 @@ def give_up(number: str, sm=None) -> bool:
             tag = intent["pending_uid"] if tags.stored(spool) == intent["pending_uid"] else None
             if not _report(sm, intent, scope, save_id, AddResult(), _from_row(tag), None):
                 raise Unwritten()
-        inventory_provider(sm).end_save_intent(scope, save_id, "conflict")
-    log.warning("the pending tag of spool %s is given up", found["spool_id"])
-    return True
+        inventory_provider(sm).end_save_intent(scope, save_id, "conflict")     # "linked" when the spool has the tag
+        linked = _find(sm, scope, save_id)["link_state"] == "linked"
+    log.warning("the save of spool %s is given up, its tag %s", found["spool_id"], "linked" if linked else "free")
+    return LINKED if linked else True
 
 
 def save(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: str, scope: str, keep_sealed: bool = False,

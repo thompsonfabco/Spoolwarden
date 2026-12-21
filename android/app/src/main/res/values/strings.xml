@@ -8281,6 +8281,7 @@
     <!-- 1=number -->
     <string name="check_station_save_fix">save it again on the Weigh Station, or end it, which keeps the spool and frees the tag: Give up, in Checks on the Hub page, or: sudo spoolwarden inventory end-save %1$s</string>
     <string name="check_station_save_ended">The save is ended. The spool stays and its tag is free.</string>
+    <string name="check_station_save_linked">The save is ended. The spool stays and has its tag.</string>
     <string name="check_station_save_unwritten">The save was not ended: its history and activity cannot be written now</string>
     <!-- 1=reason -->
     <string name="check_station_saves_unknown">The Hub could not look for unfinished Weigh Station saves (%1$s)</string>

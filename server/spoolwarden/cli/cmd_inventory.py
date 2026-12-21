@@ -153,7 +153,9 @@ def cmd_end_save(number: str) -> int:
         return output.FAILED
     context._hub_audit(f"save {number} of new spools given up")
     output.emit({"given_up": number})
-    output.result(catalogue_text("check_station_save_ended", "The save is ended. The spool stays and its tag is free."))
+    output.result(catalogue_text("check_station_save_linked", "The save is ended. The spool stays and has its tag.")
+                  if ended == save_intent.LINKED else
+                  catalogue_text("check_station_save_ended", "The save is ended. The spool stays and its tag is free."))
     return 0
 
 
