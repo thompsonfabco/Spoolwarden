@@ -46,10 +46,17 @@ def _through_the_service(kind: str, authority, record, body, add):
         data=json.dumps({"authority": authority, "record": record, "body": body, "add": add}).encode())
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10) as answer:
-            return json.load(answer)
+            try:
+                return json.load(answer)
+            except ValueError as exc:     # cut off: not a refusal of what the user entered
+                raise moved_store.Unreachable("the inventory service's answer is incomplete", reason="answer") from exc
     except urllib.error.HTTPError as exc:
         if exc.code == 422:
-            raise ValueError(json.load(exc)["message"]) from None
+            try:
+                message = str(json.load(exc)["message"])
+            except (ValueError, KeyError, TypeError):
+                message = "the inventory service refused the observation"
+            raise ValueError(message) from None
         raise moved_store.Unreachable("the inventory service cannot keep observations now", reason=str(exc.code)) from None
     except OSError as exc:
         raise moved_store.Unreachable("the inventory service does not answer", reason="unreachable") from exc

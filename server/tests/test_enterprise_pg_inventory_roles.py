@@ -326,7 +326,7 @@ def test_a_remote_database_set_up_by_the_role_script_serves_all_nine_logins(pg_c
         before = hub.query(_ROLE_STATE)
         assert {row[0] for row in before} == set(_REMOTE_ROLES.values())
         limits = {row[0]: row[2] for row in before}
-        assert (limits["hub_inventory_r"], limits["hub_inventory_w"]) == (4, 4)
+        assert (limits["hub_inventory_r"], limits["hub_inventory_w"]) == (9, 7)
         again = hub.run_script(hub.new_script)              # the administrator runs it once more
         assert again.returncode == 0, again.stderr
         assert hub.query(_ROLE_STATE) == before

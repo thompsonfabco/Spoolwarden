@@ -294,6 +294,11 @@ def _claim(request, key: str, operation: list[str], body):
                  reverses)
 
 
+def _opened(store, method: str):
+    """How `store` is opened for a request: one that only reads uses the store's readers, where it has them apart."""
+    return getattr(store, "open_reads", store.open) if method in ("GET", "HEAD") else store.open
+
+
 def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | None = None,
                nfc_read_only=False, writer_ca=None, meta: Path | None = None, printer_edits=False,
                api_clients=None, provider: StoreProvider | None = None):
@@ -434,6 +439,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 return use(db)
         except inventory_meta.FieldExists as exc:
             raise InventoryError(str(exc), 409) from None
+        except store.rejected:
+            raise SpoolmanError("invalid inventory record", 422) from None
         except ValueError as exc:
             raise SpoolmanError(str(exc), 422) from None
         except store.unavailable:
@@ -514,7 +521,10 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         if (operation[0] == "observations" and len(operation) == 2 and method == "POST" and not legacy
                 and not moonraker_only and hasattr(store, "open_observations")):
             return observation(operation[1], body)
-        with store.open() as repo:
+        # before the store is opened: these open their own connection, and a request holds one at a time
+        if operation[0] in ("field", "setting") and len(operation) > 1:
+            return meta_operation(operation, method, body)
+        with _opened(store, method)() as repo:
             key = request.headers.get("idempotency-key")
             # record writes only: fields and settings are written through their own connection, outside this transaction
             if (key and method in ("POST", "PATCH", "PUT") and operation[0] in ("vendor", "filament", "spool")
@@ -541,8 +551,6 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                                                  digest=body.get("digest"))
         if operation == ["health"] and method == "GET":
             return {"status": "healthy"}
-        if operation[0] in ("field", "setting") and len(operation) > 1:
-            return meta_operation(operation, method, body)
         if operation == ["info"] and method == "GET":
             repo.check_readable()
             if request.query_params.get("save_replay_v1") == "true" and not legacy and not moonraker_only:
@@ -639,7 +647,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         if first in ("field", "setting"):
             return client_meta(operation, method, body), []
         guard()
-        with store.open() as repo:
+        with _opened(store, method)() as repo:
             inventory = NativeInventory(repo, compat=True)
             if first == "health":
                 return {"status": "healthy"}, []

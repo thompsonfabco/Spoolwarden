@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from starlette.testclient import TestClient
 
-from spoolwarden import inventory_identity, inventory_meta, native_inventory_service as nis
+from spoolwarden import inventory_identity, inventory_meta, inventory_port, native_inventory_service as nis
 from spoolwarden.enterprise import store
 from spoolwarden.enterprise.store.inventory_repo import PostgresStoreProvider, reports, selection
 from spoolwarden.inventory import observations
@@ -231,3 +231,77 @@ def test_an_import_report_comes_back_as_it_went_in(pg_db, pg_role_conn):
         cursor.execute("SET TIME ZONE 'UTC'")
         reports.add(cursor, report)
         assert reports.newest(cursor) == report
+
+
+def test_field_writes_at_once_all_succeed(pg, tmp_path, inventory_api):
+    with TestClient(nis.create_app(tmp_path / "inventory.db", provider=pg), base_url="http://localhost") as client:
+        def add(number):
+            return client.post(f"{inventory_api}field/spool/at_once_{number}",
+                               json={"name": str(number), "field_type": "text"}).status_code
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            assert list(pool.map(add, range(5))) == [200] * 5
+
+
+def test_lists_and_debits_at_once_both_answer(pg):
+    with pg.open() as repo:
+        _fill(NativeInventory(repo))
+
+    def work(number):
+        opened = pg.open_reads if number % 2 else pg.open
+        with opened() as repo:
+            inventory = NativeInventory(repo)
+            return [inventory.page("spool") if number % 2 else inventory.record_usage(1, 1.0) for _ in range(5)]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(work, range(6)))
+    with pg.open_reads() as repo:
+        assert NativeInventory(repo).get_spool(1)["remaining_weight"] == 485
+
+
+def test_two_services_on_the_same_roles_both_work(pg):
+    second = PostgresStoreProvider()
+    try:
+        for number, provider in enumerate((pg, second)):
+            with provider.open() as repo:
+                NativeInventory(repo).create_vendor({"name": str(number)})
+            with provider.open_reads() as repo:
+                assert len(NativeInventory(repo).list_vendors()) == number + 1
+    finally:
+        second.close()
+
+
+@pytest.mark.parametrize("writing", [True, False])
+def test_a_stored_write_is_not_reported_failed_when_the_identity_cannot_be_read(monkeypatch, writing):
+    reads = []      # how often the identity was asked for
+
+    def identity(*args):
+        reads.append(args)
+        if len(reads) > 1:
+            raise OSError("the database does not answer")
+        return "a" * 64
+    monkeypatch.setattr(inventory_identity, "dataset_id", identity)
+    client = type("Client", (), {"inventory_backend_key": "native", "base_url": "http://localhost"})()
+    observe = inventory_port.SpoolmanInventory(client)._observe
+    if writing:
+        assert observe(lambda: {"id": 1}, writing=True) == {"id": 1}
+    else:
+        with pytest.raises(OSError):
+            observe(lambda: {"id": 1})
+
+
+def test_the_time_of_a_list_of_5000_spools(both, capsys):
+    import time
+
+    times = {}      # seconds for one page of each store
+    for name, provider in zip(("sqlite", "postgresql"), both):
+        with provider.open() as repo:
+            inventory = NativeInventory(repo)
+            inventory.create_filament({"name": "PLA"})
+            with repo.write():
+                for _ in range(5000):
+                    repo.insert("spool", {"filament_id": 1, "payload": '{"remaining_weight": 1}'})
+            start = time.perf_counter()
+            page, total = inventory.page("spool", limit=50, sort="location:asc")
+            times[name] = time.perf_counter() - start
+            assert (len(page), total) == (50, 5000)
+    with capsys.disabled():
+        print(f"\npage of 50 of 5000 spools, seconds: {times}")
