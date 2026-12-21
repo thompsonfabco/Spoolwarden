@@ -52,7 +52,8 @@ PORT_REASON_TEXT = {                    # the same as the owner reads it; {port}
     "stopped": "The listener stopped right after it started. Check the Hub system log, then try again.",
     "unproven": ("The listener holds port {port}, but what answers there did not prove that it comes from the listener: "
                  "something may redirect the port to another program. Remove the redirect (a container publishing the port, "
-                 "or a firewall rule), restart the listener, then try again."),
+                 "or a firewall rule), restart the listener, then try again. The check does not see every redirect: not one "
+                 "without a port number in its rule, one matched through an ipset, or one made on another device."),
     "unconfirmed": ("The Hub cannot confirm that its own listener has port {port}: the program on it could not be seen from "
                     "here. Check the Hub system log, then try again."),
 }
@@ -228,11 +229,60 @@ def _matches_port(head: str) -> bool:
     return any(_holds(spec) != bool(negated) for negated, spec in found)
 
 
+def _entries(spec: str, named: dict[str, str]) -> list[tuple[str, str]]:
+    """The (key, value) pairs of a set or map as a rule names it: written in place, or `@name` of the listing."""
+    text = named.get(spec[1:], "") if spec.startswith("@") else spec.strip("{}")
+    return [tuple(entry.partition(" : ")[::2]) for entry in text.split(",")]
+
+
+def _rules(listing: str):
+    """Each line of a listing with the chain it is in (`-A <chain>` of iptables, `chain <name> {` of nft)."""
+    chain = ""
+    for line in (raw.strip() for raw in listing.splitlines()):
+        opened = re.match(r"chain ([\w.-]+) \{", line)
+        if opened:
+            chain = opened[1]
+        elif line == "}":
+            chain = ""
+        elif line.startswith("-a "):
+            yield line.split()[1], line
+        else:
+            yield chain, line
+
+
 def _redirects_port(listing: str) -> bool:
-    """Whether a listing of NAT rules (nft or iptables) holds a rule that sends traffic for PORT elsewhere."""
-    for line in listing.lower().splitlines():
-        action = re.search(r"(?<![\w.-])(?:dnat|redirect|tproxy)(?![\w.-])", line)
-        if action is not None and _matches_port(line[:action.start()]):
+    """Whether a listing of NAT rules (nft or iptables) holds a rule that sends traffic for PORT elsewhere: in the rule
+    itself, through a chain it jumps to, or through a named or written set, map or verdict map of ports. Not seen: a rule
+    with no destination-port match, a port matched another way (an ipset, raw payload bytes, `>` or `<`, a service name),
+    and whatever these listings do not hold (another table kind such as mangle, tc or IPVS, another device)."""
+    listing = listing.lower()
+    named = {name: " ".join(elements.split()) for name, elements in
+             re.findall(r"\b(?:set|map)\s+([\w.-]+)\s*\{[^{}]*?elements\s*=\s*\{([^{}]*)\}", listing)}
+    redirect = r"(?<![\w.-])(?:dnat|redirect|tproxy)(?![\w.-])"
+    jump = r"(?<![\w.-])(?:-j|-g|jump|goto)\s+([\w.-]+)"
+    rules = list(_rules(listing))
+    sending = {chain for chain, line in rules if re.search(redirect, line)}     # the chains that redirect, or lead to one
+    while True:
+        more = {chain for chain, line in rules
+                if chain not in sending and any(to in sending for to in re.findall(jump, line))}
+        if not more:
+            break
+        sending |= more
+    for _, line in rules:
+        for kind, spec in re.findall(r"dport\s+(v?map)\s+(\{[^}]*\}|@[\w.-]+)", line):
+            for key, value in _entries(spec, named):
+                leads = (re.search(redirect, line) if kind == "map"
+                         else any(to in sending for to in re.findall(jump, value)))
+                if leads and _holds(key):
+                    return True
+        action = re.search(redirect, line) or next((m for m in re.finditer(jump, line) if m[1] in sending), None)
+        if action is None:
+            continue
+        head = line[:action.start()]
+        for spec in re.findall(r"(?<![\w-])dport\s+(?:!=\s*)?(@[\w.-]+)", head):
+            if any(_holds(key) for key, _ in _entries(spec, named)) != bool(re.search(rf"dport\s+!=\s*{re.escape(spec)}", head)):
+                return True
+        if _matches_port(head):
             return True
     return False
 

@@ -525,6 +525,32 @@ def test_the_target_of_a_port_forward_is_not_taken_for_a_port_range(listing):
     assert takeover._redirects_port(listing) is False
 
 
+def _nft(*blocks: str) -> str:
+    return "table ip nat {\n" + "\n".join(blocks) + "\n}"
+
+
+PRE = "chain prerouting {\n type nat hook prerouting priority dstnat; policy accept;\n %s\n}"     # an nft chain with one rule
+AWAY = "chain away {\n dnat to 192.0.2.9:80\n}"                                                 # one that redirects all it gets
+
+
+@pytest.mark.parametrize("listing, redirected", [
+    (_nft("set ports {\n type inet_service\n elements = { 80,\n %s }\n}" % takeover.PORT, PRE % "tcp dport @ports dnat to 192.0.2.9:80"), True),
+    (_nft("set ports {\n type inet_service\n elements = { 80, 81 }\n}", PRE % "tcp dport @ports dnat to 192.0.2.9:80"), False),
+    (_nft(PRE % ("tcp dport { 80, %s } dnat to 192.0.2.9:80" % takeover.PORT)), True),
+    (_nft(PRE % ("tcp dport %s jump away" % takeover.PORT), AWAY), True),
+    (_nft(PRE % ("tcp dport %s jump away" % (takeover.PORT + 1)), AWAY), False),
+    (_nft(PRE % ("tcp dport vmap { %s : jump away, 80 : accept }" % takeover.PORT), AWAY), True),
+    (_nft(PRE % ("dnat ip to tcp dport map { %s : 192.0.2.9 . 80 }" % takeover.PORT)), True),
+    (f"-A PREROUTING -p tcp -m tcp --dport {takeover.PORT} -j R4AWAY\n-A R4AWAY -p tcp -j DNAT --to-destination 192.0.2.9:80", True),
+    (f"-A PREROUTING -p tcp --dport {takeover.PORT} -j ONE\n-A ONE -j TWO\n-A TWO -j REDIRECT --to-ports 80", True),
+    (f"-A PREROUTING -p tcp -m multiport --dports 80,{takeover.PORT} -j DNAT --to-destination 192.0.2.9", True),
+    (f"-A PREROUTING -p tcp --dport {takeover.PORT} -j QUIET\n-A QUIET -j RETURN", False),
+], ids=["named-set", "named-set-without", "written-set", "nft-jump", "nft-jump-other-port", "verdict-map", "map",
+        "iptables-jump", "two-jumps", "multiport", "jump-to-no-redirect"])
+def test_an_indirect_rule_for_the_port_is_seen(listing, redirected):
+    assert takeover._redirects_port(listing) is redirected
+
+
 def test_the_nat_rules_of_the_computer_are_read_with_every_tool_there_is(monkeypatch):
     ran = []        # the commands asked
 
