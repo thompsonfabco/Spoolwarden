@@ -19,6 +19,7 @@ SEED_BASE = (
     "INSERT INTO production.upload_session (upload_id, owner_id, project_key, filename, digest, byte_length) VALUES ('00000000-0000-0000-0000-000000000001', 'o', 'p', 'f', repeat('a', 64), 1);"
     # an old event of a security kind without a hash, in its own past month: 0063 has to mark it
     "CREATE TABLE audit.event_2020_01 PARTITION OF audit.event FOR VALUES FROM ('2020-01-01') TO ('2020-02-01');"
+    "ALTER TABLE audit.event_2020_01 OWNER TO sw_owner;"
     "INSERT INTO audit.event (id, stored_at, at, kind, severity, subject_type, actor_type, security, chain_version)"
     " VALUES (1, '2020-01-02', '2020-01-02', 'auth.login', 'info', 'hub', 'hub', false, 1)"
 )
