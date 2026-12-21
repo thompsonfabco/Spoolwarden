@@ -136,12 +136,12 @@ def web_unit(moved_pg, pg_role_conn, monkeypatch):
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
-    from spoolwarden.api import routes_oauth, routes_push
+    from spoolwarden.api import routes_oauth, routes_push, routes_web_station
 
     root = pg_role_conn("postgres", autocommit=True)
     root.execute("INSERT INTO devices.paired_device (device_id, name, token_hash, role, paired_at, claimed_at)"
                  " VALUES (%s, 'web', %s, 'web', now(), now())", (WEB_UNIT, "f" * 64))
-    for module in (routes_push, routes_oauth):    # the route's first check; the one inside the write is real
+    for module in (routes_push, routes_oauth, routes_web_station):    # the first check; the one in the write is real
         monkeypatch.setattr(module, "_device_kind", lambda d, scope: "web" if d == WEB_UNIT else "device")
 
     def as_unit(handler):
@@ -150,7 +150,8 @@ def web_unit(moved_pg, pg_role_conn, monkeypatch):
             return await handler(request)
         return inner
 
-    routes = [Route(s.path, as_unit(s.handler), methods=["POST"]) for s in (*routes_push.ROUTES, *routes_oauth.ROUTES)]
+    routes = [Route(s.path, as_unit(s.handler), methods=["POST"]) for s in (*routes_push.ROUTES, *routes_oauth.ROUTES,
+                                                                *routes_web_station.ROUTES)]
     return SimpleNamespace(root=root, client=TestClient(Starlette(routes=routes)))
 
 
@@ -203,6 +204,44 @@ def test_f2_connector_change_refused_when_the_web_unit_is_unpaired_before_the_wr
     assert refused.status_code == 403 and refused.json()["error"] == "forbidden"
     assert count("SELECT count(*) FROM devices.connector_client") == 0
     assert count("SELECT count(*) FROM ops.sealed_secret WHERE store = 'C29'") == 0
+
+
+def phones() -> list[str]:
+    with moved_store.read() as tx:
+        tx.cur.execute("SELECT row_to_json(p)::text FROM delivery.push_subscription p ORDER BY 1")
+        return [row[0] for row in tx.cur.fetchall()]
+
+
+
+@pytest.mark.parametrize("op", ["preferences", "remove"])
+def test_f2_push_change_refused_when_the_web_unit_is_unpaired_before_the_write(web_unit, monkeypatch, op):
+    from spoolwarden.api import middleware
+    from spoolwarden.web import push
+    monkeypatch.setattr(middleware, "_auth_on", lambda: False)
+    assert add_phone(web_unit).status_code == 200
+    before = phones()
+    body = ({"subscription": PHONE, "updates": {"schedule": {}}} if op == "preferences"
+            else {"endpoints": [PHONE["endpoint"]]})
+    at_next_write(monkeypatch, unpair(web_unit))
+    refused = web_unit.client.post(push.HUB_PATHS[op], json=body)
+    assert refused.status_code == 403 and refused.json()["error"] == "forbidden"
+    assert phones() == before and len(before) == 1
+
+
+def test_f2_first_pin_refused_when_the_web_unit_is_unpaired_before_the_write(web_unit, monkeypatch):
+    from spoolwarden import station_client
+    pin = {"kind": "tag", "key": "https://tags.example.test:5002", "fingerprint": "AB" * 32}  # a first pin
+    at_next_write(monkeypatch, unpair(web_unit))
+    refused = web_unit.client.post(station_client.HUB_PATH + "pin_first", json=pin)
+    assert refused.status_code == 403 and refused.json()["error"] == "forbidden"
+    assert count("SELECT count(*) FROM devices.endpoint_pin") == 0
+
+
+def test_f2_a_paired_web_unit_keeps_a_first_pin(web_unit):
+    from spoolwarden import station_client
+    pin = {"kind": "tag", "key": "https://tags.example.test:5002", "fingerprint": "AB" * 32}  # a first pin
+    kept = web_unit.client.post(station_client.HUB_PATH + "pin_first", json=pin)
+    assert kept.status_code == 200 and kept.json()["fingerprint"] == "ab" * 32
 
 
 # ---- F3: the sync PC's upload and reports (ENTERPRISE_PG only; HOME and LEGACY_SPLIT keep today's answers)
