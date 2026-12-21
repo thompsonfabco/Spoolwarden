@@ -1,7 +1,7 @@
 """Read-only advice for configured Klipper printers without an Orca build request."""
 from __future__ import annotations
 
-from .. import config
+from .. import config, moved_store
 from ..bridge import registry
 from ..bridge.klipper import detect, hardware
 from . import generate, index
@@ -50,6 +50,8 @@ def needed(cfg: dict | None = None) -> bool:
             return True
         hw = hardware.load()
         return any(not _covered(p, requests, hw) for p in klipper)
+    except moved_store.Unreachable:
+        raise                   # a database that does not answer is never "no advice needed"
     except (OSError, ValueError, registry.RegistryError, hardware.KlipperHardwareError):
         # A failed advisory read must not mask a build's own diagnostics.
         return False
