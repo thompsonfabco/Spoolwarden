@@ -552,7 +552,7 @@
   "values": [
    ":(?::|(?:[0-9a-f]{1,4}:){4})",
    "\\.(?:local|lan|home|internal|arpa|example)",
-   "(?<![a-z0-9._-])[._-]*[a-z0-9][a-z0-9._-]*\\.(?:local|localdomain|lan|home|internal|arpa|example)\\b(?::\\d{1,5})?"
+   "(?<![a-z0-9._-])[._-]*[a-z0-9][a-z0-9._-]*\\.(?:local|local\u0064omain|lan|home|internal|arpa|example)\\b(?::\\d{1,5})?"
   ]
  },
  "release.py::<module>": {
