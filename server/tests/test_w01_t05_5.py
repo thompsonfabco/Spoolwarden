@@ -1,0 +1,238 @@
+"""T05-5 (AT05-5): a lost transaction is run again when that is safe, lock waits and pools are bounded."""
+from __future__ import annotations
+
+import threading
+from contextlib import closing, contextmanager
+from types import SimpleNamespace
+
+import pytest
+
+from spoolwarden.enterprise.store import conninfo, handles, pool, retry, tx as store_tx
+from spoolwarden.enterprise.store.errors import StoreBusy, StoreUnavailable, TransactionConflict
+from spoolwarden.enterprise.store.inventory_repo import PostgresStoreProvider
+from spoolwarden.enterprise.store.inventory_repo.receipts import Claim
+from spoolwarden.inventory_database import NativeInventory
+
+
+class Lost(Exception):
+    """A driver error that carries an SQLSTATE."""
+
+    def __init__(self, sqlstate):
+        super().__init__(sqlstate)
+        self.sqlstate = sqlstate  # what PostgreSQL answered
+
+
+def _failing(*errors):
+    """A unit that raises each of `errors` in turn, then answers the number of its runs."""
+    runs, left = [], list(errors)
+
+    def unit():
+        runs.append(1)
+        if left:
+            raise left.pop(0)
+        return len(runs)
+
+    return unit, runs
+
+
+@pytest.mark.parametrize("sqlstate", ["40001", "40P01"])
+def test_a_lost_transaction_runs_again(sqlstate):
+    unit, _runs = _failing(Lost(sqlstate))
+    assert retry.run(unit) == 2
+
+
+def test_the_runs_are_bounded():
+    unit, runs = _failing(*[Lost("40P01")] * 10)
+    with pytest.raises(Lost):
+        retry.run(unit)
+    assert len(runs) == retry.ATTEMPTS
+
+
+@pytest.mark.parametrize("sqlstate", ["40003", "55P03", "57014", "08006", "23505"])
+def test_other_failures_surface_at_once(sqlstate):
+    unit, runs = _failing(Lost(sqlstate))
+    with pytest.raises(Lost):
+        retry.run(unit)
+    assert len(runs) == 1
+
+
+class _Connection:
+    """A connection whose commit fails."""
+
+    def __init__(self, error):
+        self.error = error  # what commit raises
+
+    @contextmanager
+    def cursor(self):
+        yield SimpleNamespace()
+
+    def commit(self):
+        raise self.error
+
+    def rollback(self):
+        pass
+
+
+@pytest.mark.parametrize("spooled", [False, True])
+def test_a_transaction_that_spooled_an_event_is_not_run_again(spooled):
+    @contextmanager
+    def connection():
+        yield _Connection(Lost("40001"))
+
+    handle = handles.WriteHandle(SimpleNamespace(connection=connection), process="web")
+    with pytest.raises(TransactionConflict) as caught:
+        with handle._open_write_tx(context_kind="task") as (_cur, tx):
+            tx.spooled = spooled
+    assert retry.is_retryable(caught.value) is not spooled
+
+
+def test_spooling_an_event_marks_the_transaction(monkeypatch):
+    kept = []
+    monkeypatch.setattr(store_tx, "_spool_queued", lambda ev, **kwargs: kept.append(ev.kind))
+
+    def execute(*args, **kwargs):
+        raise Lost("55P03")
+
+    tx = store_tx.Tx(SimpleNamespace(execute=execute), read_only=False, context_kind="task")
+    tx.event("test.kind", {"type": "t"}, {"type": "a"}, has_state_change=False)
+    tx._flush_events()
+    assert kept == ["test.kind"] and tx.spooled
+
+
+def _table(pg_role_conn):
+    with pg_role_conn("postgres") as conn:
+        conn.execute("CREATE TABLE public.t055 (id int PRIMARY KEY, n int NOT NULL)")
+        conn.execute("INSERT INTO public.t055 VALUES (1, 0), (2, 0)")
+
+
+def _values(pg_role_conn):
+    with pg_role_conn("postgres") as conn:
+        return conn.execute("SELECT n FROM public.t055 ORDER BY id").fetchall()
+
+
+def _add(conn, key):
+    conn.execute("UPDATE public.t055 SET n = n + 1 WHERE id = %s", (key,))
+
+
+def test_a_forced_deadlock_commits_each_unit_once(pg_db, pg_role_conn):
+    _table(pg_role_conn)
+    both_hold_one = threading.Barrier(2, timeout=30)
+    runs, failed = [], []
+
+    def work(first, second):
+        def unit():
+            runs.append(first)
+            with pg_role_conn("postgres") as conn, conn.transaction():
+                _add(conn, first)
+                if runs.count(first) == 1:
+                    both_hold_one.wait()
+                _add(conn, second)
+
+        try:
+            retry.run(unit)
+        except BaseException as exc:  # noqa: BLE001 - reported by the test's thread
+            failed.append(exc)
+
+    threads = [threading.Thread(target=work, args=pair) for pair in ((1, 2), (2, 1))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert not failed and len(runs) == 3
+    assert _values(pg_role_conn) == [(2,), (2,)]
+
+
+def test_a_forced_serialization_failure_commits_once(pg_db, pg_role_conn):
+    _table(pg_role_conn)
+    runs = []
+
+    def unit():
+        runs.append(1)
+        with pg_role_conn("postgres") as conn, conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            conn.execute("SELECT n FROM public.t055 WHERE id = 1").fetchone()
+            if len(runs) == 1:
+                with pg_role_conn("postgres") as other:
+                    _add(other, 1)
+            _add(conn, 1)
+
+    retry.run(unit)
+    assert len(runs) == 2 and _values(pg_role_conn) == [(2,), (0,)]
+
+
+def test_a_receipted_write_lost_once_is_stored_once(pg_db):
+    claim = Claim("cutover-test", "local:hub", "t055", "create_vendor", "vendor", {"name": "once"})
+    provider = PostgresStoreProvider()
+    runs = []
+    try:
+        with provider.open() as repo:
+            def apply():
+                answer = NativeInventory(repo).create_vendor({"name": "once"})
+                runs.append(1)
+                if len(runs) == 1:
+                    raise Lost("40P01")     # after the insert: the rollback has to take it back
+                return answer
+
+            answer = repo.receipted(claim, apply)
+            assert repo.receipted(claim, apply) == answer
+        with provider.open() as repo:
+            with repo.connection.cursor() as cursor:
+                cursor.execute("SELECT count(*) FROM inventory.vendor")
+                assert cursor.fetchone()[0] == 1
+    finally:
+        provider.close()
+    assert len(runs) == 2
+
+
+def test_a_pool_that_callers_hold_is_busy(pg_db):
+    spec = pool.PoolSpec(pooled=True, max_size=1, timeout=1.0)
+    with closing(pool._PooledConnector(conninfo.load_config(), "service_r", spec)) as connector:
+        connector.open()
+        with connector.connection():
+            with pytest.raises(StoreBusy) as caught:
+                with connector.connection():
+                    pytest.fail("a second connection from a pool of one")
+        assert caught.value.reason == "pool_exhausted"
+        with connector.connection() as conn:
+            assert conn.execute("SELECT 1").fetchone()[0] == 1
+
+
+def test_a_timeout_with_free_places_is_not_busy(monkeypatch):
+    class PoolTimeout(Exception):
+        __module__ = "psycopg_pool"
+
+    @contextmanager
+    def connection(timeout):
+        raise PoolTimeout("no connection")
+        yield
+
+    monkeypatch.setattr(pool, "_check_before_connect", lambda: None)
+    connector = pool._PooledConnector(None, "service_r", pool.PoolSpec(pooled=True, max_size=1))
+    connector._pool = SimpleNamespace(connection=connection)
+    with pytest.raises(StoreUnavailable) as caught:
+        with connector.connection():
+            pytest.fail("no pool connection")
+    assert not isinstance(caught.value, StoreBusy) and caught.value.reason == "PoolTimeout"
+
+
+def test_a_full_queue_is_busy_while_no_connection_is_taken(monkeypatch):
+    class TooManyRequests(Exception):
+        __module__ = "psycopg_pool"
+
+    @contextmanager
+    def connection(timeout):
+        raise TooManyRequests("the queue is full")
+        yield
+
+    monkeypatch.setattr(pool, "_check_before_connect", lambda: None)
+    connector = pool._PooledConnector(None, "service_r", pool.PoolSpec(pooled=True, max_size=4))
+    connector._pool = SimpleNamespace(connection=connection)
+    with pytest.raises(StoreBusy) as caught:
+        with connector.connection():
+            pytest.fail("no pool connection")
+    assert caught.value.reason == "pool_exhausted"
+
+
+def test_every_pool_bounds_its_wait_queue():
+    specs = [spec for pair in pool.POOL_SPECS.values() for spec in pair if spec is not None]
+    assert all(40 <= spec.max_waiting and 0 < spec.timeout for spec in specs)    # 40 worker threads can ask at once
