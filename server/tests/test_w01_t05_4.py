@@ -5,6 +5,7 @@ spooled; webhooks and readers act only after the commit. The file modes keep log
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -32,8 +33,15 @@ def pg_events(moved_pg, monkeypatch):
     return spooled
 
 
+def _events(kind: str) -> list[dict]:
+    """Every stored event of `kind`, security kinds included."""
+    from spoolwarden import audit_read
+    got = events.read(limit=500, kinds=[kind], audit=audit_read.decide(None, unlocked=True))["events"]
+    return [e for e in got if e["kind"] == kind]
+
+
 def _catalog_events() -> list[dict]:
-    return [e for e in events.read(limit=500, kinds=[_KIND])["events"] if e["kind"] == _KIND]
+    return _events(_KIND)
 
 
 def _local_ids() -> list[str]:
@@ -177,3 +185,78 @@ def test_file_mode_event_failure_is_still_logged_and_dropped(monkeypatch):
     monkeypatch.setattr("spoolwarden.webhooks.check_delivery", lambda kind, subject: True)
     assert moved_store.event_tx() is None
     assert event_sink.emit(_KIND, {"type": "hub"}, {"what": "entry_added", "entry": "a--b"}) is None
+
+
+# ---- the stores converted after T05-3: one case each
+
+PERSON = {"type": "user", "id": "usr_t054", "name": "a person"}  # the actor of the registry case
+STATION = "station-t054"                                          # the paired Weigh Station of the transfer case
+
+
+def _count(sql: str, *args) -> int:
+    with moved_store.read() as tx:
+        tx.cur.execute(sql, args)
+        return int(tx.cur.fetchone()[0])
+
+
+def test_registry_code_rolls_back_with_its_event(pg_events, monkeypatch):
+    from spoolwarden.bridge import registry
+    serial = "01P00A000000054"      # a Bambu serial of this test
+    with monkeypatch.context() as m:
+        _fail_after_insert(m)
+        with pytest.raises(_Forced):
+            registry.set_code(serial, "12345678", actor=PERSON)
+    assert _count("SELECT count(*) FROM ops.sealed_secret WHERE store = 'S04'") == 0
+    assert _events("printer.added") == []
+    registry.set_code(serial, "12345678", actor=PERSON)
+    assert _count("SELECT count(*) FROM ops.sealed_secret WHERE store = 'S04'") == 1
+    assert [e["subject"]["id"] for e in _events("printer.added")] == [serial]
+
+
+def test_pairing_redeem_rolls_back_with_its_event(pg_events, monkeypatch):
+    from spoolwarden import pairing
+    issued = pairing.issue("phone")
+    with monkeypatch.context() as m:
+        _fail_after_insert(m)
+        with pytest.raises(_Forced):
+            pairing.redeem_code(issued.code)
+    assert _count("SELECT count(*) FROM devices.paired_device WHERE claimed_at IS NOT NULL") == 0
+    assert _events("device.paired") == []
+    assert pairing.redeem_code(issued.code)
+    assert _count("SELECT count(*) FROM devices.paired_device WHERE claimed_at IS NOT NULL") == 1
+    assert len(_events("device.paired")) == 1
+
+
+@pytest.fixture
+def station(pg_events, pg_role_conn, monkeypatch):
+    """A paired station with environment monitoring on."""
+    monkeypatch.setattr(config, "load", lambda: {"inventory_backend": "native",
+                                                 "modules": {"server": True, "environment_monitoring": True,
+                                                             "enterprise": True}})
+    root = pg_role_conn("postgres", autocommit=True)
+    root.execute("INSERT INTO devices.paired_device (device_id, name, token_hash, scope, paired_at, claimed_at)"
+                 " VALUES (%s, 'station', %s, 'station', now(), now())", (STATION, "d" * 64))
+    return SimpleNamespace(device=STATION)
+
+
+def _enroll_form() -> dict:
+    from datetime import datetime, timedelta, timezone
+    at = datetime.now(timezone.utc) - timedelta(days=1)
+    return {"revision": 0, "location": "Cabinet", "firmware": "1.2", "model": "AHT20", "reference": "fixture",
+            "calibrated_at": at.isoformat(), "min_c": 0, "max_c": 60, "min_rh": 0, "max_rh": 100,
+            "battery_policy": "fixture detector", "battery_fresh_s": 60}
+
+
+def test_sensor_transfer_rolls_back_with_its_event(station, monkeypatch):
+    from spoolwarden.plugins.environment_monitoring import observations
+    row = observations.enroll(STATION, "workshop", _enroll_form(), {STATION})
+    before = len(_events("settings.changed"))
+    with monkeypatch.context() as m:
+        _fail_after_insert(m)
+        with pytest.raises(_Forced):
+            observations.transfer(STATION, row["epoch"], row["revision"], "usr_t054", "usr_admin")
+    assert _count("SELECT count(*) FROM monitoring.sensor_binding WHERE device = %s", STATION) == 1
+    assert len(_events("settings.changed")) == before
+    observations.transfer(STATION, row["epoch"], row["revision"], "usr_t054", "usr_admin")
+    assert _count("SELECT count(*) FROM monitoring.sensor_binding WHERE device = %s", STATION) == 2
+    assert len(_events("settings.changed")) == before + 1
