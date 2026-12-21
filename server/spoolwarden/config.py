@@ -251,6 +251,7 @@ BOOTSTRAP_KEYS = ("port", "log_level", "modules", "inventory_backend", "inventor
                   "native_moonraker", "station")                      # whole top-level keys
 BOOTSTRAP_PARTS = {"web": ("port",)}                                  # sections split: only these names stay
 SETTINGS_DOCUMENT = "settings"                                        # its row in ops.hub_document
+SPLIT_MARKER = ".settings-in-database"                                # in etc: the files hold the bootstrap keys only
 
 
 def split_bootstrap(cfg: dict) -> tuple[dict, dict]:
@@ -279,10 +280,24 @@ def _in_database() -> bool:
     return True
 
 
+def _database_half_closed():
+    """The mode state when the database half of split settings must not be opened (MIGRATING, RECOVERY_REQUIRED), else
+    None. An installation whose files were never split has no such half."""
+    from . import datastore_mode
+    state = datastore_mode.read_mode()
+    if state.mode not in (datastore_mode.MIGRATING, datastore_mode.RECOVERY_REQUIRED):
+        return None
+    return state if os.path.lexists(paths().etc / SPLIT_MARKER) else None
+
+
 def load_raw() -> dict:
     """The saved settings, with no defaults merged in ({} when there are none). HOME and LEGACY_SPLIT: the files.
     ENTERPRISE_PG: the bootstrap keys from the files and every other key from the database; a file's value of such a key
-    is not read, and a database that does not answer raises `moved_store.Unreachable` (an OSError)."""
+    is not read, and a database that does not answer raises `moved_store.Unreachable` (an OSError). MIGRATING and
+    RECOVERY_REQUIRED on split files: the mode's refusal, never defaults for what the database holds."""
+    closed = _database_half_closed()
+    if closed is not None:
+        raise closed.refusal()      # `save` reads through here too, so nothing is written where it would not be read
     files = _load_files()
     if not _in_database():
         return files
@@ -305,7 +320,7 @@ def load_files_raw() -> dict:
 def load_bootstrap() -> dict:
     """The settings for a caller that needs the bootstrap keys only and must not wait for the database. ENTERPRISE_PG:
     those keys alone, with their defaults, so another key is missing rather than a default. Other modes: `load()`."""
-    if not _in_database():
+    if not _in_database() and _database_half_closed() is None:
         return load()
     return _merge(split_bootstrap(DEFAULTS)[0], split_bootstrap(_load_files())[0])
 
@@ -593,6 +608,7 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool =
                 if tx is not None:
                     cfg, moved = split_bootstrap(cfg)
                     intake_state_c.save(tx, SETTINGS_DOCUMENT, moved)
+                    _write(xf.parent / SPLIT_MARKER, lambda fh: fh.write(b"split\n"))     # before the files lose a key
                 js = json.dumps(cfg, indent=2).encode("utf-8")
                 if next_record is None and activation is not None and activation != b"release-approved\n":
                     _write(managed_marker, lambda fh: fh.write(b"release-approved\n"))

@@ -47,3 +47,24 @@ def test_an_outage_is_not_lost_settings(moved_unreachable, monkeypatch):
     assert datastore_mode.db_unavailable_fields() == {}
     with pytest.raises(moved_store.Unreachable):
         datastore_mode.read_settings(config.load)
+
+
+@pytest.mark.parametrize("mode", [datastore_mode.RECOVERY_REQUIRED, datastore_mode.MIGRATING])
+def test_split_settings_are_refused_where_the_database_is_closed(monkeypatch, mode):
+    etc = config.paths().etc
+    etc.mkdir(parents=True, exist_ok=True)
+    (etc / "config.json").write_text('{"port": 9001}', encoding="utf-8")
+    monkeypatch.setattr(datastore_mode, "read_mode", lambda path=None: datastore_mode.ModeState(mode, "recovery_required"))
+    assert config.load()["port"] == 9001            # never split: as before
+    (etc / config.SPLIT_MARKER).write_text("split", encoding="utf-8")
+    with pytest.raises(datastore_mode.DatastoreRefused):
+        config.load()
+    with pytest.raises(datastore_mode.DatastoreRefused):
+        config.save({"port": 9002})
+    assert (etc / "config.json").read_text(encoding="utf-8") == '{"port": 9001}'
+    assert config.load_for_start()["port"] == 9001
+
+
+def test_a_database_save_marks_the_files_as_split(moved_pg):
+    config.save({"server_name": "Bench"})
+    assert (config.paths().etc / config.SPLIT_MARKER).exists()
