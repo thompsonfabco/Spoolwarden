@@ -266,7 +266,7 @@ def _pins_table():
 
 
 HUB_PATH = "/api/web/station/"  # the Hub's routes for the web unit (api/routes_web_station.py)
-_hub_channel = None  # the web unit's channel to the Hub (slots.KitApi), set at its start; None in every other process
+_hub_channel = None  # the web unit's channel to the Hub, set at its start; None in every other process
 
 
 def use_hub(kit) -> None:

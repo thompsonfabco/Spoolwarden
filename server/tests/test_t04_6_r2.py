@@ -27,7 +27,7 @@ def test_the_web_unit_never_reads_a_station_or_a_pin_as_absent(moved_pg, monkeyp
 
 
 def test_a_line_that_cannot_be_saved_says_what_changed_and_a_repeat_changes_nothing_twice(
-        tools, sm, spoolman_fake_store, monkeypatch):
+        tools, sm, monkeypatch):
     (spool,) = add(sm, item())
     fid = sm.get(f"spool/{spool}")["filament"]["id"]
     _ensure_saved("SUNLU", "PLA+", "PLA", bambu_parent=None, library=_lib(), store=None)
@@ -39,7 +39,7 @@ def test_a_line_that_cannot_be_saved_says_what_changed_and_a_repeat_changes_noth
     monkeypatch.setattr(lines_mod, "save", fail)
     with pytest.raises(Problem, match=f"not saved.*filament {fid} now has extra.line"):
         tools.add_filaments_to_line("SUNLU PLA+", [fid])
-    assert spoolman_fake_store["filaments"][fid]["extra"]["line"] == json.dumps("PLA+")
+    assert sm.get(f"filament/{fid}")["extra"]["line"] == json.dumps("PLA+")
     monkeypatch.setattr(lines_mod, "save", save)
     patches = []  # the inventory changes of the repeat
     real = sm.patch
