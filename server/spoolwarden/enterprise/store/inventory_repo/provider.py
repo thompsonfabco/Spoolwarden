@@ -13,6 +13,7 @@ from .records import PostgresRepository
 class PostgresStoreProvider:
 
     backend = "postgresql"                  # the class of store, for the database mode guard
+    keyed = True                            # writes may carry an idempotency key
     unavailable = (StoreError,)             # the database cannot be used now
     rejected = (ConstraintViolation,)       # the database refused the record
 

@@ -303,8 +303,16 @@ def _seed_fields(store, log) -> None:
                 if key not in have[entity]:
                     db.add_field(entity, key, {"name": key, "order": 0, "unit": None, "field_type": kind,
                                                "default_value": None, "choices": None, "multi_choice": None})
-    except store.unavailable as exc:
+    except (InventoryError, *store.unavailable) as exc:   # also an update's maintenance window: the service still starts
         log.warning("the inventory's fields were not checked (%s)", type(exc).__name__)
+
+
+def _installation() -> str:
+    """The installation a receipt belongs to: the cutover. 503 without one, so no receipt gets an empty name."""
+    cutover = getattr(datastore_mode.read_mode().record, "cutover_id", "")
+    if not cutover:
+        raise SpoolmanError("the installation has no cutover record", 503)
+    return cutover
 
 
 def _claim(request, key: str, operation: list[str], body):
@@ -321,8 +329,7 @@ def _claim(request, key: str, operation: list[str], body):
         kind = ("create_" if method == "POST" else "update_") + operation[0]
     else:
         raise SpoolmanError("only a use can be given back", 422)
-    record = datastore_mode.read_mode().record
-    return Claim(getattr(record, "cutover_id", "") or "", "local:" + producer, key, kind, "/".join(operation), body,
+    return Claim(_installation(), "local:" + producer, key, kind, "/".join(operation), body,
                  reverses)
 
 
@@ -564,6 +571,10 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         if method == "HEAD":
             method = "GET"
         guard()
+        # a key that cannot be honoured is refused, not ignored; the file stores have no keys at all
+        if (request.headers.get("idempotency-key") and method != "GET" and getattr(store, "keyed", False)
+                and (method == "DELETE" or operation[0] not in ("vendor", "filament", "spool"))):
+            raise SpoolmanError("this request cannot carry an idempotency key", 422)
         # only a store that keeps observations has the route; the file stores leave them in the Hub's own file
         if (operation[0] == "observations" and len(operation) == 2 and method == "POST" and not legacy
                 and not moonraker_only and hasattr(store, "open_observations")):
@@ -576,7 +587,9 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             # record writes only: fields and settings are written through their own connection, outside this transaction
             if (key and method in ("POST", "PATCH", "PUT") and operation[0] in ("vendor", "filament", "spool")
                     and not (legacy or moonraker_only) and hasattr(repo, "receipted")):
-                return repo.receipted(_claim(request, key, operation, body),
+                claim = _claim(request, key, operation, body)
+                request.state.giving_back = claim.reverses is not None     # `once` checks it against the use
+                return repo.receipted(claim,
                                       lambda: route(repo, request, body, operation, method))
             return route(repo, request, body, operation, method)
 
@@ -641,7 +654,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     if legacy_policy is not None and (type(length) not in (int, float) or
                             not math.isfinite(length) or not 0 < length <= 100_000):
                         raise SpoolmanError("invalid or excessive extrusion length", 422)
-                    return inventory.record_usage(key, length_mm=length)
+                    return inventory.record_usage(key, length_mm=length,
+                                                  give_back=getattr(request.state, "giving_back", False))
                 if not moonraker_only and set(body) == {"use_weight"}:
                     return inventory.record_usage(key, body["use_weight"])
                 raise SpoolmanError("expected one usage measurement", 422)

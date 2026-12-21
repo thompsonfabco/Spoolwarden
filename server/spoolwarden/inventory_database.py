@@ -598,14 +598,15 @@ class NativeInventory:
             return self._save("spool", {"used_weight": initial - (weight - tare), "last_used": now,
                                         "first_used": spool.get("first_used") or now}, spool_id)
 
-    def record_usage(self, spool_id, grams=None, *, length_mm=None):
+    def record_usage(self, spool_id, grams=None, *, length_mm=None, give_back=False):
+        """`give_back`: a negative length returns what a recorded use took (a reversal)."""
         if (grams is None) == (length_mm is None):
             raise SpoolmanError("provide one usage measurement", status=422)
         with self.repo.write():
             spool = self.get_spool(spool_id)
             if length_mm is not None:
                 factor = _grams_per_mm(spool["filament"])
-                if (type(length_mm) not in (float, int) or not math.isfinite(length_mm) or length_mm < 0
+                if (type(length_mm) not in (float, int) or not math.isfinite(length_mm) or (length_mm < 0 and not give_back)
                         or factor is None):
                     raise SpoolmanError("length usage requires valid filament diameter and density", status=422)
                 grams = length_mm * factor

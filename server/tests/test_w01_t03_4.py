@@ -3,6 +3,7 @@ difference between them shows; then what only the database has: writers at once,
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 
 import pytest
 from starlette.testclient import TestClient
@@ -295,10 +296,15 @@ def test_the_time_of_a_list_of_5000_spools(both, capsys):
     for name, provider in zip(("sqlite", "postgresql"), both):
         with provider.open() as repo:
             inventory = NativeInventory(repo)
-            inventory.create_filament({"name": "PLA"})
+            for number in range(200):
+                inventory.create_filament({"name": f"PLA {number}", "material": "PLA", "weight": 1000, "density": 1.24,
+                                           "diameter": 1.75, "comment": "x" * 200})
+            payload = json.dumps({"initial_weight": 1000, "remaining_weight": 1, "used_weight": 999,
+                                  "location": "Shelf A", "lot_nr": "lot", "comment": "x" * 200,
+                                  "registered": "2026-01-01T00:00:00+00:00", "extra": {"nfc_id": "\"04AABBCCDD\""}})
             with repo.write():
-                for _ in range(5000):
-                    repo.insert("spool", {"filament_id": 1, "payload": '{"remaining_weight": 1}'})
+                for number in range(5000):
+                    repo.insert("spool", {"filament_id": number % 200 + 1, "payload": payload})
             start = time.perf_counter()
             page, total = inventory.page("spool", limit=50, sort="location:asc")
             times[name] = time.perf_counter() - start
