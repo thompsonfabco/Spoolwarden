@@ -297,7 +297,7 @@ def test_the_time_of_a_list_of_5000_spools(both, capsys):
     times = {}      # seconds for one page of each store
     for name, provider in zip(("sqlite", "postgresql"), both):
         with provider.open() as repo:
-            inventory = NativeInventory(repo)
+            inventory = NativeInventory(repo, compat=True)      # a client's sort, by location
             for number in range(200):
                 inventory.create_filament({"name": f"PLA {number}", "material": "PLA", "weight": 1000, "density": 1.24,
                                            "diameter": 1.75, "comment": "x" * 200})

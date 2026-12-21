@@ -67,7 +67,7 @@ def test_lines_round_trip_in_file_order_with_invalid_rows_kept(moved_pg, tmp_pat
 
 
 def test_line_revision_rises_only_when_the_line_changes(moved_pg):
-    lines.save(lines.LineSet({"a-line": a_line(), "b-line": a_line("b-line", "P0000002", (3,))}))
+    lines.save(lines.LineSet({"a-line": a_line("a-line"), "b-line": a_line("b-line", "P0000002", (3,))}))
     ls = lines.load()
     ls["a-line"].filaments = [1, 2, 9]
     lines.save(ls)
@@ -75,7 +75,7 @@ def test_line_revision_rises_only_when_the_line_changes(moved_pg):
 
 
 def test_line_transaction_saves_nothing_when_the_block_fails(moved_pg):
-    lines.save(lines.LineSet({"a-line": a_line()}))
+    lines.save(lines.LineSet({"a-line": a_line("a-line")}))
     with pytest.raises(RuntimeError):
         with lines.transaction() as ls:
             del ls["a-line"]
@@ -156,7 +156,7 @@ def test_publish_is_one_transaction(moved_pg, tmp_path):
     with pytest.raises(RuntimeError):
         with store_tx.writing(*store_tx.ORDER):
             builds._store_build(STAMP, tmp_path / "b", manifest)
-            lines.save(lines.LineSet({"a-line": a_line()}))
+            lines.save(lines.LineSet({"a-line": a_line("a-line")}))
             builds._write_json(builds._dir() / "current.json", {"stamp": STAMP})
             raise RuntimeError("stop")
     assert not builds._has_build(STAMP) and builds.current() is None and list(lines.load()) == []
