@@ -358,11 +358,11 @@ class _Log:
 
     def __init__(self, serial: str, folder: Path):
         from .. import datastore_mode
-        from ..bridge import usage
+        from ..bridge import settlement, usage
 
         self.usage = usage          # the module that owns the formats
         # errors of an entry whose deduction was refused: what bridge/settlement.py gives `_refuse`
-        self.refusals = {"spoolman_failed", usage.SpoolChanged.code, *datastore_mode.REASONS}
+        self.refusals = {settlement.BACKEND_REFUSED, usage.SpoolChanged.code, *datastore_mode.REASONS}
         self.serial = serial        # the printer
         self.folder = folder        # its state folder
         self.entries = {}           # entry id -> (record, listed month or None, store code, place, file)

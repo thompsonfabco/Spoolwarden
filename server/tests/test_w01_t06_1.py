@@ -9,9 +9,9 @@ from spoolwarden.enterprise.store import import_registry as registry
 from spoolwarden.import_adapters import core
 
 
-def test_the_census_has_the_104_stores_that_move():
+def test_the_census_has_the_105_stores_that_move():
     codes = registry.census()
-    assert len(codes) == len(set(codes)) == 104
+    assert len(codes) == len(set(codes)) == 105
 
 
 def test_every_store_is_accounted_for_exactly_once():

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import pytest
 
 from spoolwarden import inventory_database, inventory_meta, inventory_migration
-from spoolwarden.bridge import usage
+from spoolwarden.bridge import settlement, usage
 from spoolwarden.bridge.klipper import usage as klipper_usage
 from spoolwarden.import_adapters import core
 from spoolwarden.inventory import import_rows, observations
@@ -323,7 +323,7 @@ def test_left_out_usage_files_and_folders_are_reported(source):
         ("I27", f"printers/{SERIAL}/usage/settle-{PRINT}.json.ab12.tmp")]
 
 
-@pytest.mark.parametrize("error", ["spoolman_failed", "spool_changed", "migrating"])
+@pytest.mark.parametrize("error", [settlement.BACKEND_REFUSED, "spool_changed", "migrating"])
 def test_a_refused_deduction_stays_refused(source, error):
     folder = source.state / "printers" / SERIAL / "usage"
     folder.mkdir(parents=True)

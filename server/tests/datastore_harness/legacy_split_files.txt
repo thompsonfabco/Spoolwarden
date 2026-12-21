@@ -285,6 +285,7 @@ test_t04_7_library.py
 test_t06_1_delivery.py
 test_t06_1_devices.py
 test_t06_1_events.py
+test_t06_1_intake.py
 test_t06_1_payload.py
 test_t06_1_state.py
 test_w00_drain_authority.py

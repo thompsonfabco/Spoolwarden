@@ -51,6 +51,7 @@ NOTED = 'noted'  # nothing to send (logged only, no spool, an error before the d
 FINAL = (CONFIRMED, REFUSED, NOTED)  # the states that go to the month file
 SENT = (SENDING, UNCERTAIN, CONFIRMED)  # the states of a row whose request left
 DEFINITE_REFUSALS = (400, 401, 403, 404, 405, 409, 422)  # answers that say the inventory did not change
+BACKEND_REFUSED = "spoolman_failed"  # the stored error of a deduction the inventory refused
 PRICE_FIELDS = ('price_amount', 'price_weight_g', 'price_currency', 'price_source')  # only a deducted row keeps a price
 SAME_GRAMS = 0.005  # two weights this close are the same one (the smallest deduction is 0.01 g)
 CANNOT_STORE = (OSError, datastore_mode.DatastoreRefused)  # a full disk, a folder without the right, a refusing mode
@@ -474,7 +475,7 @@ def _send(serial: str, plan: dict, row: dict, sm) -> None:
                      entry['spool_id'])
             state = PLANNED
         else:
-            state, error = (REFUSED, 'spoolman_failed') if e.status in DEFINITE_REFUSALS else (UNCERTAIN, None)
+            state, error = (REFUSED, BACKEND_REFUSED) if e.status in DEFINITE_REFUSALS else (UNCERTAIN, None)
             log.warning("usage: printer %s: deducting %s g from spool %s: %s: %s", serial, entry['grams'],
                         entry['spool_id'], state, e)
     except Exception:  # noqa: BLE001 - whatever broke, the request may have arrived
