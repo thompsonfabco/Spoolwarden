@@ -130,6 +130,25 @@ def test_a_secret_shows_only_that_it_differs():
     assert "k1" not in repr(secrets) and "9999" not in repr(found)
 
 
+def test_token_hashes_and_code_digests_never_show(source, monkeypatch):
+    """Review 4: a device's token hash and a request's digest differ as "differs", in the text and in look.json."""
+    left, right = "ab" * 32, "cd" * 32
+    found = import_look.compare(QUESTION["devices and pairings"],
+                                {"device d1": {"hash": left, "name": "A"}, "station request r1 approved":
+                                 {"request_id": left, "digest": left}},
+                                {"device d1": {"hash": right, "name": "A"}, "station request r1 approved":
+                                 {"request_id": right, "digest": right}})
+    assert {(d.field, d.source, d.target) for d in found} == {
+        (name, import_look.SECRET, import_look.SECRET) for name in ("hash", "request_id", "digest")}
+    report = import_look.Report(["devices and pairings"], found)
+    monkeypatch.setattr(import_look, "look", lambda owner, src, run_id=None, left_out_by=(): report)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        import_look.check_frozen(None, SimpleNamespace(source=source, run_id=RUN))
+    saved = (source.state.parent / import_look.REPORT).read_text(encoding="utf-8")
+    for text in (str(refused.value), saved, repr(found)):
+        assert left not in text and right not in text
+
+
 def test_numbers_and_flags_are_compared_as_values():
     question = QUESTION["inventory"]
     assert not import_look.compare(question, {"r": {"at": 1.0000001, "n": 1}}, {"r": {"at": 1.0000004, "n": 1.0}})

@@ -266,6 +266,10 @@ _LISTS = (("devices.json", "device", "C13"), ("station-requests.json", "station 
 #   state lists compared (file, the word naming one record, store code); the codes are not (see NOT_ASKED)
 
 
+_PAIRING_SECRETS = frozenset({"secret", "token", "hash", "token_hash", "digest", "code", "request_id"})  # fields of
+#   the pairing lists never shown: secrets, and the digests of tokens and codes (short codes are easy to guess back)
+
+
 def _pairings(side: Side) -> dict:
     """Devices by their id; station requests by their id and state (a request and its revocation share the id). A
     record without an id is named by its position."""
@@ -342,7 +346,7 @@ QUESTIONS: tuple[Question, ...] = (     # in this order: printers before slot ma
     Question("preferences", _preferences),
     Question("printers", _printers, frozenset({"access_code", "api_key"})),
     Question("slot maps", _slot_maps),
-    Question("devices and pairings", _pairings, frozenset({"secret", "token"})),
+    Question("devices and pairings", _pairings, _PAIRING_SECRETS),
     Question("secrets", _secrets, all_secret=True),
     Question("events", _events),
 )
