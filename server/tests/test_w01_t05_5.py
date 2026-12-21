@@ -247,6 +247,14 @@ def test_a_full_queue_is_busy_while_no_connection_is_taken(monkeypatch):
     assert caught.value.reason == "pool_exhausted"
 
 
+@pytest.mark.parametrize("error, reason", [(StoreBusy(), "pool_exhausted"), (TransactionConflict("lost"), "conflict")])
+def test_the_setup_helper_names_a_busy_database(error, reason):
+    from spoolwarden.helper import server as helper_server
+
+    refused = helper_server._translate_store_error(error)
+    assert refused.status == 503 and refused.extra["code"] == "ent_db_unavailable" and refused.extra["reason"] == reason
+
+
 def test_every_pool_bounds_its_wait_queue():
     specs = [spec for pair in pool.POOL_SPECS.values() for spec in pair if spec is not None]
     assert all(40 <= spec.max_waiting and 0 < spec.timeout for spec in specs)    # 40 worker threads can ask at once
