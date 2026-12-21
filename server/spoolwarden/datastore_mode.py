@@ -94,6 +94,8 @@ RECORD_ACTIONS = {                         # a RECOVERY_REQUIRED record's reason
     "cutover_row": ACTIONS["cutover_row"],
     "cutover_unreadable": ACTIONS["cutover_unreadable"],
     "migration_interrupted": ACTIONS["migration_interrupted"],
+    "stale_dataset": "`sudo spoolwarden datastore verify` shows the facts; when this database is the intended one, "
+                     "`sudo spoolwarden datastore rebind`",
 }
 
 # ---- the record ----
@@ -118,7 +120,7 @@ PROBE_OPTIONS = ("-c statement_timeout=5000 -c lock_timeout=2000 -c idle_in_tran
 PROBE_KEEPALIVES = {"keepalives": "1", "keepalives_idle": "5", "keepalives_interval": "2",
                     "keepalives_count": "2"}    # a stalled remote session is dropped within about 10 s
 RECORD_REASONS = ("", "sealed_source", "cutover_row", "cutover_unreadable",
-                  "migration_interrupted")    # why root wrote RECOVERY_REQUIRED
+                  "migration_interrupted", "stale_dataset")    # why root wrote RECOVERY_REQUIRED
 SEAL_SCAN_MAX_DEPTH = 6                    # how deep below each store root the seal scan looks
 
 
@@ -1125,6 +1127,9 @@ def revalidate(*, path: Path | None = None, probe: Callable[[Path], tuple[str, s
     if before.record is not None and before.record.reason == "migration_interrupted":
         raise DatastoreRefused("migration_interrupted", "a migration stopped past the point of no return; this record "
                                "is left for the migration's recovery", mode=before.mode)
+    if before.record is not None and before.record.reason == "stale_dataset":
+        raise DatastoreRefused("stale_dataset", "only a confirmed re-bind leaves this record", mode=before.mode,
+                               action=RECORD_ACTIONS["stale_dataset"])
     facts = gather_facts(probe=probe, roots=roots)
     mode, reason = decide_root(facts)
     blocker = revalidate_blocker(facts, mode)
@@ -1510,7 +1515,7 @@ def verify(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]]
     lines.append(f"the root rules give {want}" + (f" ({why})" if why else ""))
     if cur.mode == RECOVERY_REQUIRED and cur.reason != "record_missing":
         blocker = revalidate_blocker(facts, want)
-        if cur.reason == "migration_interrupted":
+        if cur.reason in ("migration_interrupted", "stale_dataset"):
             lines.append(f"fix: {cur.action}")
         elif not blocker:
             lines.append("fix: sudo spoolwarden datastore revalidate")
