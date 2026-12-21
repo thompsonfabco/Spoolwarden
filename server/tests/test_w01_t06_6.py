@@ -273,7 +273,7 @@ def test_a_new_conversion_shows_the_report_and_stops_nothing_when_declined(hub, 
 def test_any_failure_of_the_command_names_the_way_out(hub, database, tmp_path, monkeypatch, capsys, error):
     _interrupted(hub, tmp_path, Units(hostlayout.HUB_UNIT))
 
-    def fail():
+    def fail(**_kw):        # the command passes its question
         raise error
 
     monkeypatch.setattr(recovery, "resume", fail)
