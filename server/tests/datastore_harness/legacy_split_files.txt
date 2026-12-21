@@ -329,6 +329,7 @@ test_w01_t04_8b_1.py
 test_w01_t04_8b_3.py
 test_w01_t04_8b_2.py
 test_w01_t04_8b_rework.py
+test_w01_t05_2.py
 test_w01_t04_3_wiring.py
 test_w01_t04_3.py
 test_t04_6_r2.py

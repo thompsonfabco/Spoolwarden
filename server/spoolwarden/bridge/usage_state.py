@@ -1,6 +1,6 @@
 """ENTERPRISE_PG: what the Hub's usage keeps over a restart, in the Hub's own table (ops.hub_usage_state, 0071), as
 the other modes keep it in files: the settlement plans (with the rows that wait for the owner's answer), each printer's
-last-print note, the Klipper counters, and the Klipper printers' addresses for the 7912 listener.
+last-print note, the Klipper counters, and the Klipper printers' addresses for the printer listener.
 
 A database that does not answer, or refuses, raises OSError here: to the callers it is a store that cannot be written
 now, as a full disk is for a file. A mode refusal keeps its own type."""

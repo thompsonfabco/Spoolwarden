@@ -159,6 +159,7 @@ def _handle_prepare_backup(args, **_kw) -> int:
         _err_line(f"no backup was made: {e}")
         return 1
     print(f"Backup with the database: {made}")
+    print("While Enterprise is off it can be restored only after Enterprise is set up again.")
     return 0
 
 

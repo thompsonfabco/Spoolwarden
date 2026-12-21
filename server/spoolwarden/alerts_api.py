@@ -580,7 +580,7 @@ def words(ev: dict) -> tuple[str, str]:
     if kind == "usage.undone":
         return (say("event_title_usage_undone", printer=_printer(ev)),
                 say("event_text_usage_undone", grams=number(_d(ev, "grams")), job=_job(ev)))
-    if kind == "usage.reported":     # a 7912 report: an audit fact only, never counted (its job's entry counts)
+    if kind == "usage.reported":     # a printer report: an audit fact only, never counted (its job's entry counts)
         return (say("event_title_usage_reported", printer=_d(ev, "printer") or say("alert_printer_unknown")),
                 say("event_text_usage_reported", grams=number(_d(ev, "grams")), spool=_d(ev, "spool")))
     if kind == "record.changed":

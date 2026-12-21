@@ -330,7 +330,7 @@ SEEDS[70] = (
     " ('S08', 'enc:v1:AAAA', 'gate'), ('S09', 'enc:v1:AAAA', 'gate'), ('S26', 'enc:v1:AAAA', 'gate')",
 )
 
-# 0071: the Hub's usage state over a restart (a plan, and an address the 7912 listener reads)
+# 0071: the Hub's usage state over a restart (a plan, and an address the printer listener reads)
 SEEDS[71] = ("INSERT INTO ops.hub_usage_state (kind, printer, name, body) VALUES ('plan', 's1', 'p1', '{}'),"
              " ('address', '192.168.1.20', '', '{\"printer_id\": \"k1\"}')",)
 COLUMNS["ops.hub_usage_state"] = "kind printer name body updated_at"
