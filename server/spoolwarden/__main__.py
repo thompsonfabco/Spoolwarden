@@ -2,6 +2,7 @@
 import logging
 import ssl
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -11,6 +12,7 @@ from uvicorn.main import STARTUP_FAILURE
 
 from . import config, datastore_mode, demo, event_sink, logging_cfg, modules, watch
 from .api import create_app
+from .inventory import outbox
 from .bridge import camera, discovery, family, mapping, registry, usage
 from .bridge.connection import Manager
 from .bridge.klipper import discovery as klipper_discovery
@@ -301,6 +303,7 @@ def main() -> None:
             from .plugins.print_management.external_runs import ExternalRuns
             loop.production_health = ExternalRuns(None).tick
         app.router.lifespan_context = printer_lifespan(None, loop=loop, **ent_kw)
+    threading.Thread(target=outbox.at_start, args=(cfg,), name="inventory-outbox", daemon=True).start()
     serve(app, hub, **serve_options(cfg, etc))
 
 
