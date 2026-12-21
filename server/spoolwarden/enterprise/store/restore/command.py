@@ -85,11 +85,12 @@ def _key_file_refusal() -> str:
             return "it cannot be told whether this Hub is bound to a database"
     elif record.mode not in dm.FILE_MODES or record.cutover_id or record.system_identifier:
         return "this Hub is bound to a database"
+    way_on = "; to restore here, run `spoolwarden enterprise key-import FILE`, then restore"   # after a failed try
     if _present(conninfo.database_xml_path()):
-        return "this Hub has an Enterprise database already"
+        return "this Hub has an Enterprise database already" + way_on
     keys = (secrets_store._master_key_path(), secrets_store._new_master_key_path(), secrets_store.credential_path())
     if os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip() or any(_present(path) for path in keys):
-        return "this Hub has a master key of its own, and secrets may be sealed under it"
+        return "this Hub has a master key of its own, and secrets may be sealed under it" + way_on
     return ""
 
 

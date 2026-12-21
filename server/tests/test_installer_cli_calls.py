@@ -106,6 +106,7 @@ def test_installer_request_order_and_exec_identity(tmp_path, case):
     text = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
     prefix = text[:text.index("prepare_install() {")]
     prefix = prefix.replace("/etc/spoolwarden-authority", "$PWD").replace("ETC=/etc/filament-kit", "ETC=$PWD")
+    prefix = prefix.replace('VENV="$OPT/venv"', 'VENV="$PWD/venv"')
     owner = text[text.index("# BEGIN INSTALLER OWNER"):text.index("# Earlier versions bundled")]
     assert owner.count('cli = "/usr/local/bin/spoolwarden"') == 1
     owner = owner.replace('cli = "/usr/local/bin/spoolwarden"', 'cli = "./record"')
@@ -134,7 +135,7 @@ prepare_install() {
     case "$CASE" in
         restore) RESTORE="$PWD/old backup.zip" ;;
         protected) RESTORE="$PWD/old backup.enc" PASSWORD_FILE="$PWD/password file" ;;
-        keyed | key-refused) RESTORE="$PWD/old backup.zip" CUSTOM=enterprise KEY_FILE="$PWD/key file" VENV="$PWD/venv" ;;
+        keyed | key-refused) RESTORE="$PWD/old backup.zip" CUSTOM=enterprise KEY_FILE="$PWD/key file" ;;
         guided) GUIDED=1 ;;
         migration) MIGRATE=3; MIGRATE_FLAGS=(--import-anyway --repoint-printers) ;;
     esac
