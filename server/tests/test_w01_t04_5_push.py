@@ -1,0 +1,220 @@
+"""Push subscriptions (O16, C34) in ENTERPRISE_PG: kept by the Hub in delivery.push_subscription with the endpoint
+and keys sealed under O16, changed only through the Hub's web-unit routes (api/routes_push.py); the web unit keeps
+nothing. HOME and LEGACY_SPLIT keep push.xml as before."""
+from __future__ import annotations
+
+import json
+
+import pytest
+from starlette.applications import Starlette
+from starlette.routing import Route
+from starlette.testclient import TestClient
+
+from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
+from spoolwarden import datastore_mode as dm, moved_store
+from spoolwarden.api import middleware, routes_push
+from spoolwarden.enterprise import rbac
+from spoolwarden.web import push
+from spoolwarden.web.slots import SlotError
+
+KEYS = {"p256dh": "k1", "auth": "a1"}  # a phone's subscription keys
+WEB = "web-1"  # the web unit's paired device id in these tests
+
+
+def sub(n: str = "a", keys: dict | None = None) -> dict:
+    """A subscription as the browser makes it."""
+    return {"endpoint": f"https://fcm.googleapis.com/fcm/send/{n}", "keys": dict(keys or KEYS)}
+
+
+def alert(i: int) -> dict:
+    """An alert event as the Hub's feed gives it."""
+    return {"id": i, "at": "2026-11-17T20:00:00Z", "kind": "print.failed", "severity": "alert", "subject": {},
+            "actor": {}, "data": {}, "condition": None, "alert": True, "title": f"title {i}", "text": f"text {i}"}
+
+
+def _hub(actor: str = f"device:{WEB}"):
+    from spoolwarden import push_subscriptions
+    return push_subscriptions.HubSubscriptions(actor)
+
+
+class HubKit:
+    """The web unit's channel to the Hub, answered by the Hub's route functions over a JSON round trip."""
+
+    def __init__(self):
+        self.calls: list[str] = []  # the paths asked
+        self.down = False  # True: the Hub does not answer
+
+    def post(self, path, body):
+        self.calls.append(path)
+        if self.down:
+            raise SlotError("the kit server (https://127.0.0.1:1) is not reachable: refused", code="unreachable")
+        op = path.rsplit("/", 1)[1]
+        try:
+            out = getattr(routes_push, f"_{op}")(_hub(), json.loads(json.dumps(body)))
+        except ValueError as e:
+            raise SlotError(str(e), code="invalid", http=400) from None
+        return json.loads(json.dumps(out))
+
+
+def _rows() -> list[dict]:
+    with moved_store.read() as tx:
+        tx.cur.execute("SELECT * FROM delivery.push_subscription ORDER BY seq")
+        names = [d[0] for d in tx.cur.description]
+        return [dict(zip(names, r)) for r in tx.cur.fetchall()]
+
+
+# ---- HOME and LEGACY_SPLIT: today's file, never the Hub or the database
+
+@pytest.mark.parametrize("mode", [dm.HOME, dm.LEGACY_SPLIT])
+def test_file_modes_keep_push_xml_and_never_ask_the_hub(tmp_path, monkeypatch, mode):
+    monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(mode))
+
+    def _no_db(*_a, **_k):
+        raise AssertionError("a file mode opened the database")
+
+    monkeypatch.setattr(moved_store, "write", _no_db)
+    monkeypatch.setattr(moved_store, "read", _no_db)
+    kit = HubKit()
+    path = tmp_path / "web" / "push.xml"
+    subs = push.Subscriptions(push.Store(path), kit)
+    plain = push.Store(tmp_path / "plain" / "push.xml")
+    for store in (subs, plain):
+        store.add({**sub("a"), "lang": "de"})
+        store.preferences(sub("a"), {"schedule": {}})
+        store.add(sub("b"))
+        store.remove(sub("b")["endpoint"])
+    assert kit.calls == []
+    assert list(subs.subs()) == list(plain.subs()) == [sub("a")["endpoint"]]
+    same = lambda d: {ep: {k: v for k, v in s.items() if k != "created"} for ep, s in d.items()}  # noqa: E731
+    assert same(push.Store(path).subs()) == same(push.Store(plain.path).subs())
+    assert path.read_bytes().startswith(b"<?xml") and b'<push version="2">' in path.read_bytes()
+
+
+# ---- ENTERPRISE_PG, the web unit's side: everything goes to the Hub, nothing is kept here
+
+def test_enterprise_web_unit_keeps_nothing_and_says_when_the_hub_is_away(tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.ENTERPRISE_PG))
+    from spoolwarden import demo
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+    kit = HubKit()
+    kit.down = True
+    subs = push.Subscriptions(push.Store(tmp_path / "web" / "push.xml"), kit)
+    with pytest.raises(SlotError) as away:
+        subs.add(sub("a"))
+    from spoolwarden.station.page import say
+    assert str(away.value) == say("common_hub_no_answer")
+    assert away.value.code == "hub_unreachable" and away.value.http == 503
+    assert kit.calls == [push.HUB_PATHS["add"]]
+    assert not (tmp_path / "web").exists()                # no file, no folder
+
+
+def test_routes_are_the_web_units_alone():
+    paths = {p for _, p in middleware.PUSH_WEB_ROUTES}
+    assert paths == {s.path for s in routes_push.ROUTES} == set(push.HUB_PATHS.values())
+    assert paths <= set(middleware.WEB_ONLY_PATHS)
+    assert set(middleware.PUSH_WEB_ROUTES) <= set(middleware.WEB_ROUTES)
+    assert all(rbac.route_permission("POST", p) == ("devices.alerts", rbac.RW) for p in paths)
+
+
+def _app(monkeypatch, device: str = WEB) -> TestClient:
+    """The route handlers behind a stand-in for `_authed` that sets the paired device."""
+    monkeypatch.setattr(routes_push, "_device_kind", lambda d, scope: "web" if d == WEB else "device")
+
+    def with_device(handler):
+        async def inner(request):
+            request.state.device = device
+            return await handler(request)
+        return inner
+
+    return TestClient(Starlette(routes=[Route(s.path, with_device(s.handler), methods=["POST"])
+                                        for s in routes_push.ROUTES]))
+
+
+def test_another_device_is_refused(monkeypatch):
+    c = _app(monkeypatch, device="station-1")
+    for spec in routes_push.ROUTES:
+        assert c.post(spec.path, json={}).status_code == 403
+
+
+@pytest.mark.parametrize("mode", [dm.HOME, dm.LEGACY_SPLIT])
+def test_file_modes_answer_not_here(monkeypatch, mode):
+    monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(mode))
+    r = _app(monkeypatch).post(push.HUB_PATHS["subs"], json={})
+    assert r.status_code == 404 and r.json()["error"] == "not_here"
+
+
+# ---- ENTERPRISE_PG, the Hub's side
+
+def test_hub_keeps_subscriptions_sealed_and_survives_a_restart(moved_pg):
+    hub = _hub()
+    hub.add({**sub("a"), "lang": "de"})
+    hub.add(sub("b"))
+    hub.preferences(sub("a"), {"schedule": {}})
+    rows = _rows()
+    assert [r["lang"] for r in rows] == ["de", None]
+    assert all("fcm.googleapis.com" not in json.dumps(r, default=str) for r in rows)   # only the digest is plain
+    with moved_store.read() as tx:
+        tx.cur.execute("SELECT key, value_enc FROM ops.sealed_secret WHERE store = 'O16' ORDER BY key")
+        sealed = tx.cur.fetchall()
+    assert len(sealed) == 2 and all(v.startswith("enc:v1:") and "k1" not in v for _, v in sealed)
+    again = _hub().subs()                                  # a new request: nothing held in memory
+    assert list(again) == [sub("a")["endpoint"], sub("b")["endpoint"]]
+    assert again[sub("a")["endpoint"]]["info"] == sub("a") and again[sub("a")["endpoint"]]["lang"] == "de"
+    _hub().remove(sub("b")["endpoint"])
+    assert len(_rows()) == 1
+
+
+def test_a_phone_reaches_only_its_own_subscription(moved_pg, monkeypatch):
+    c = _app(monkeypatch)
+    assert c.post(push.HUB_PATHS["add"], json={"subscription": sub("a")}).status_code == 200
+    assert c.post(push.HUB_PATHS["add"], json={"subscription": sub("b", {"p256dh": "k2", "auth": "a2"})}).status_code == 200
+    wrong = c.post(push.HUB_PATHS["preferences"], json={"subscription": sub("b"), "updates": {}})   # b's address, a's keys
+    assert wrong.status_code == 400 and wrong.json()["error"] == "invalid"
+    mine = c.post(push.HUB_PATHS["preferences"], json={"subscription": sub("a"), "updates": {}})
+    assert mine.status_code == 200 and set(mine.json()) == {"schedule", "conditions"}
+    assert c.post(push.HUB_PATHS["remove"], json={"endpoints": [sub("a")["endpoint"]]}).status_code == 200
+    assert list(_hub().subs()) == [sub("b")["endpoint"]]
+
+
+def test_cap_and_key_rotation_as_in_the_file(moved_pg):
+    hub = _hub()
+    for n in range(push.MAX_SUBS):
+        hub.add(sub(str(n)))
+    with pytest.raises(ValueError):
+        hub.add(sub("eleven"))
+    hub.add(sub("0"))                                     # the same phone again is not a new one
+    hub.preferences(sub("0"), {"schedule": {}})
+    hub.add(sub("0", {"p256dh": "new", "auth": "new"}))    # rotated keys: fresh preferences
+    got = _hub().subs()[sub("0")["endpoint"]]
+    assert got["info"]["keys"] == {"p256dh": "new", "auth": "new"} and "delivery" not in got
+    assert len(_rows()) == push.MAX_SUBS
+
+
+def test_delivery_retry_keeps_its_event_id(moved_pg, monkeypatch, tmp_path):
+    from spoolwarden import demo
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+    monkeypatch.setattr(push, "_guard_vapid", lambda path: None)   # vapid.pem (O17) is not moved by this change
+    kit = HubKit()
+    store = push.Subscriptions(push.Store(tmp_path / "web" / "push.xml"), kit)
+    store.add(sub("a"))
+    tags, answers = [], [500, 201]                       # the first try fails, the retry is taken
+
+    def sender(info, payload, topic=None, ttl=None):
+        tags.append(json.loads(payload)["tag"])
+        return answers.pop(0)
+
+    feed = push.Feed(kit, store, sender, "https://x.example/", wait=0)
+    feed.send(alert(41))
+    assert 41 in feed.pending                            # kept for the retry, under its event id
+    feed.send(feed.pending[41][0])
+    assert tags == [f"{push.TAG_EVENT}41", f"{push.TAG_EVENT}41"] and 41 not in feed.pending
+    entries = _hub().subs()[sub("a")["endpoint"]]["delivery"]["entries"]
+    assert entries["e:41"]["id"] == 41                    # the receipt the Hub keeps names the same event
+    assert not (tmp_path / "web").exists()
+
+
+def test_database_away_is_an_error_never_an_empty_list(moved_unreachable):
+    with pytest.raises(moved_store.Unreachable):
+        _hub().subs()
+    with pytest.raises(moved_store.Unreachable):
+        _hub().add(sub("a"))

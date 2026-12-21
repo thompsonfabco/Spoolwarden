@@ -127,7 +127,8 @@ class PrintersApp:
         if push_on:
             from . import push   # the only import of push.py: with web.push off none of it runs
             self.push = push
-            self.push_store = push.Store(push.state_dir() / "push.xml", legacy=push.state_dir() / "push.json")
+            self.push_store = push.Subscriptions(  # push.xml, or the Hub's in ENTERPRISE_PG
+                push.Store(push.state_dir() / "push.xml", legacy=push.state_dir() / "push.json"), lambda: self.kit)
             self.sender = push.webpush_sender(intake.origin)
             self.watcher = push.Feed(self.kit, self.push_store, self.sender, intake.base + "/")   # the Hub's alert events
             self.watcher.start()
@@ -582,6 +583,8 @@ class PrintersApp:
             info = self.push.check_subscription(body.get("subscription"))
             updates = {k: body[k] for k in ("schedule", "action", "fingerprint") if k in body}
             return await anyio.to_thread.run_sync(self.push_store.preferences, info, updates)
+        except SlotError:
+            raise                               # the Hub's answer (ENTERPRISE_PG), shown by `guard` as it is
         except ValueError as e:
             raise Problem(str(e)) from None
 

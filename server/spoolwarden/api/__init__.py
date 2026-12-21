@@ -38,6 +38,7 @@ from . import (
     routes_intake,
     routes_inventory,
     routes_printers,
+    routes_push,
     routes_spools,
     routes_web_unit,
 )
@@ -134,6 +135,7 @@ def create_app(
         *mount_routes(routes_inventory.ROUTES),
         *mount_routes(routes_alerts.ROUTES),
         *mount_routes(routes_web_unit.ROUTES),
+        *mount_routes(routes_push.ROUTES),
         *routes_intake.intake_routes(ctx),
         *voice_tab.kit_routes(_authed),
         *languages_tab.kit_routes(_authed),
