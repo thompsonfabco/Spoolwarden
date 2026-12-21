@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(dm.windows(), reason="the Windows Hub has no mod
 
 RUN = "2" * 32                  # the run of these tests
 CUTOVER = "3" * 32              # its reserved cutover id
-TABLE = "production.blob"       # one table whose rows wait for the activation
+TABLE = "production.artifact_blob"       # one table whose rows wait for the activation
 ROW = {"digest": "d" * 64, "byte_length": 1, "chunk_count": 1}      # the waiting row
 
 
