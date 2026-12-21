@@ -43,7 +43,7 @@ def test_watch_isolates_refusal_and_keeps_ingesting(monkeypatch, refused, caplog
     monkeypatch.setattr(watch.registry, "load", load)
     monkeypatch.setattr(work_admission, "request_time", request)
     monkeypatch.setattr(work_admission, "publish", publish)
-    monkeypatch.setattr(work_admission, "source", lambda pid: {"family": "klipper"})
+    monkeypatch.setattr(work_admission, "source", lambda pid, marked=False: {"family": "klipper"})
     operation = {"request": request, "observe": watcher._observations.observe,
                  "publish": publish, "registry": load}[blocked]
     operation.side_effect = refused

@@ -43,7 +43,7 @@ def test_poll_continuity(home, monkeypatch, gap, window):
     from spoolwarden import watch, work_admission
     monkeypatch.setattr(registry, "load", lambda: printers((A, B)))
     monkeypatch.setattr(work_admission, "request_time", lambda: 0)
-    monkeypatch.setattr(work_admission, "source", lambda pid: {})
+    monkeypatch.setattr(work_admission, "source", lambda pid, marked=False: {})
     sink = Mock()
     sink.conditions.return_value = []
     sink.is_raised.return_value = False
