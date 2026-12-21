@@ -8,7 +8,7 @@ import json
 import secrets
 import threading
 
-from . import config, datastore_mode, demo, locks, pairing, safe_fs
+from . import config, datastore_mode, demo, locks, moved_store, pairing, safe_fs
 from .inventory_backends import validate_selection
 
 
@@ -60,8 +60,27 @@ def _new_epoch(path):
     return value
 
 
+def _in_database(demo_mode: bool) -> bool:
+    """ENTERPRISE_PG: the identity follows the cutover, and no generation file is read or written."""
+    return not demo_mode and moved_store.in_database("I05")
+
+
+def _cutover_id() -> str:
+    """The cutover the mode record names: the identity of the database's dataset."""
+    return datastore_mode.read_mode().record.cutover_id
+
+
+def _database_dataset_id(tx, key: str) -> str:
+    from .enterprise.store.inventory_repo import selection
+
+    return hashlib.sha256(json.dumps((_cutover_id(), key, selection.generation(tx, key))).encode()).hexdigest()
+
+
 def peek_dataset_id(backend: str, url: str, demo_mode: bool) -> str | None:
     """Read existing identity only. Never initialize an absent generation."""
+    if _in_database(demo_mode):
+        with moved_store.read() as tx:
+            return _database_dataset_id(tx, selection_key(backend, url, demo_mode))
     return _read_generation(_epoch_path(backend, url, demo_mode), demo_mode)
 
 
@@ -75,6 +94,8 @@ def _read_generation(path, demo_mode):
 
 
 def dataset_id(backend: str, url: str, demo_mode: bool) -> str:
+    if _in_database(demo_mode):
+        return peek_dataset_id(backend, url, demo_mode)
     path = _epoch_path(backend, url, demo_mode)
     value = _read_generation(path, demo_mode)
     if value is None:
@@ -89,6 +110,9 @@ def rotate(cfg, expected=None):
     from . import inventory
     validate_selection(cfg)
     demo_mode = demo.is_on()
+    if _in_database(demo_mode):
+        return _rotate_in_database(selection_key(cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"], False),
+                                   expected)
     path = _epoch_path(cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"], demo_mode)
     datastore_mode.guard_store("I05", path)  # before the folder and the new generation
     pairing.make_state_dir(path.parent)
@@ -98,6 +122,18 @@ def rotate(cfg, expected=None):
         if expected is not None and expected != current:
             raise ValueError("Inventory generation changed. Refresh before confirming.")
         return _new_epoch(path)
+
+
+def _rotate_in_database(key: str, expected: str | None) -> str:
+    from . import inventory
+    from .enterprise.store.inventory_repo import selection
+
+    with inventory._LOCK, moved_store.write() as tx:
+        selection.lock(tx, key)
+        if expected is not None and expected != _database_dataset_id(tx, key):
+            raise ValueError("Inventory generation changed. Refresh before confirming.")
+        selection.raise_generation(tx, key)
+        return _database_dataset_id(tx, key)
 
 
 class ObservedSpool(dict):
