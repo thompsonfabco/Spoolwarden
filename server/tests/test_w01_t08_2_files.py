@@ -102,6 +102,15 @@ def test_a_file_changed_during_the_restore_is_not_discarded(host):
     assert refused.value.code == "foreign" and (host.roots[ETC] / "config.xml").read_bytes() == b"other"
 
 
+def test_apply_does_nothing_once_the_re_bind_began(host):
+    _archive(host, {(ETC, "config.xml"): b"new"})
+    restore_files.prepare(_journal("verified"), _manifest(), host.work)
+    restore_files.apply(_journal())
+    (host.roots[ETC] / "config.xml").write_bytes(b"the Hub's own since")    # a stop before `finish`: the state is there
+    restore_files.apply(_journal("rebound"))
+    assert (host.roots[ETC] / "config.xml").read_bytes() == b"the Hub's own since" and host.own.exists()
+
+
 def test_seals_locks_and_host_files_are_never_written(host):
     seal = host.roots[STATE] / ("events" + dm.SEAL_SUFFIX)
     seal.write_text("this run\n")

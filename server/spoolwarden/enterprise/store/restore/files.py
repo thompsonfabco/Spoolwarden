@@ -228,12 +228,13 @@ def _owner(uid: int, gid: int) -> tuple[int, int] | None:
 
 def apply(journal: Journal) -> None:
     """Put the staged files in place, each with its prior version kept. On a new machine the stores are sealed and the
-    empty ones archived first, so that no restored file is taken along."""
+    empty ones archived first, so that no restored file is taken along. Nothing once the re-bind began: this had ended
+    by then, and the Hub may have run on the restored files since."""
+    if journal.phase == "rebound":
+        return
     try:
         entries = _load()
         if entries is None:
-            if journal.phase == "rebound":
-                return      # `finish` ran and the journal was not yet removed
             raise Refused("files", "the files of this restore were not staged")
         if is_new_machine(journal):
             _seal_new(journal)
