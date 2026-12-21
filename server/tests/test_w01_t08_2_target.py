@@ -81,3 +81,8 @@ def test_a_table_with_rows_and_no_data_in_the_dump_is_refused():
 def test_the_owner_is_told_to_fetch_the_library_again():
     assert "profile library" in restore_target.Inert([], [], [], True).lines()[0]
     assert restore_target.Inert([], [], []).lines() == []
+
+
+def test_the_owner_is_told_to_send_the_system_profiles_again():
+    assert "system profiles" in restore_target.Inert([], [], [], system=True).lines()[0]
+    assert {"system_hash", "orca_system_presets"} <= set(restore_target._SYSTEM_META)

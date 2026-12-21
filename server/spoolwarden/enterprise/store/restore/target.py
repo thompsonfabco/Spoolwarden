@@ -16,6 +16,8 @@ from .journal import Refused
 from .pg_dump_restore import _query_dump_origin, restore_data_tables, table_digest
 
 # a project webhook's delivery that has not reached its end: it is not sent from a restored database
+# meta of the slicer's system profiles, whose files (profiles.live_system_file) no dump holds
+_SYSTEM_META = tuple(f"{prefix}system_{name}" for prefix in ("", "orca_") for name in ("hash", "at", "presets"))
 _PM_UNSENT = ("queued", "retrying", "sending")
 
 
@@ -52,6 +54,7 @@ class Inert:
     rules: list[str]                            # addresses of the webhook rules that were on
     subscriptions: list[tuple[str, str, str]]   # revoked project subscriptions: (owner, name, address)
     library: bool = False                       # the profile library fell back to the one this release ships
+    system: bool = False                        # the slicer's uploaded system profiles are gone
 
     def lines(self) -> list[str]:
         out = [f"Webhook rule switched off: {url}. Turn it on again where webhooks are set up." for url in self.rules]
@@ -60,6 +63,8 @@ class Inert:
         if self.library:
             out.append("The downloaded profile library is not in a backup: the one shipped with this release is in use. "
                        "Fetch the library again.")
+        if self.system:
+            out.append("The slicer's system profiles are not in a backup: send them from the slicer's computer again.")
         return out
 
 
@@ -87,4 +92,9 @@ def make_inert(conn, artifacts_dir: Path) -> Inert:
         cur.execute("DELETE FROM profiles.library_control WHERE name IN ('current', 'previous') AND NOT EXISTS "
                     "(SELECT 1 FROM profiles.library_version v WHERE v.dir = body->>'dir')")
         library = cur.rowcount > 0
-    return Inert(held, rules, [(owner, name, url) for _id, owner, name, url in subscriptions], library)
+        if library:     # what was last checked or held back was about those versions
+            cur.execute("DELETE FROM profiles.library_control WHERE name IN ('last_check', 'rolled_back')")
+        cur.execute("UPDATE profiles.live_meta SET body = body - %s::text[], updated_at = now() WHERE body ?| %s::text[]"
+                    " AND NOT EXISTS (SELECT 1 FROM profiles.live_system_file)", (list(_SYSTEM_META), list(_SYSTEM_META)))
+        system = cur.rowcount > 0
+    return Inert(held, rules, [(owner, name, url) for _id, owner, name, url in subscriptions], library, system)
