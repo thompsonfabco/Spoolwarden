@@ -74,3 +74,10 @@ def test_a_linked_run_folder_is_not_followed(run_folder):
     link.symlink_to(run_folder)
     remove(link)
     assert link.is_symlink() and (run_folder / SOCKET).is_socket()
+
+
+def test_purge_takes_a_conversions_copies_and_a_plain_uninstall_names_them():
+    text = UNINSTALL.read_text(encoding="utf-8")
+    assert "    rm -rf /var/lib/spoolwarden-conversion\n" in text
+    assert "may hold secrets: /var/lib/spoolwarden-conversion" in text
+

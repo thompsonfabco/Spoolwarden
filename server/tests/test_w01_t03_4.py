@@ -73,7 +73,7 @@ def _read_everything(inventory: NativeInventory):
     answers = [(kind, _without_times(list(inventory.page(kind, **asked)))) for kind, asked in LISTS]
     answers += [inventory.lookup(name) for name in ("location", "material", "lot-number")]
     answers += [_without_times(list(inventory.export_rows(kind))) for kind in ("spools", "filaments")]
-    answers.append(inventory.nfc_identity("04:AA:BB:CC"))
+    answers.append(inventory.nfc_identity("4:aa:bb:cc"))
     return answers
 
 
@@ -88,11 +88,17 @@ def test_both_stores_give_the_same_records_lists_and_lookups(both):
         assert postgres == lite, number
 
 
+def _without_store(answers):
+    """The answers without `db_type`, which names the store and so differs."""
+    return [(method, path, status, {k: v for k, v in body.items() if k != "db_type"} if isinstance(body, dict) else body,
+             total) for method, path, status, body, total in answers]
+
+
 def test_the_service_answers_the_same_on_both_stores(both, tmp_path, inventory_api):
     lite, postgres = both
     database = tmp_path / "inventory.db"
-    first = _replay(nis.create_app(database, provider=lite), inventory_api)
-    assert _replay(nis.create_app(database, provider=postgres), inventory_api) == first
+    first = _without_store(_replay(nis.create_app(database, provider=lite), inventory_api))
+    assert _without_store(_replay(nis.create_app(database, provider=postgres), inventory_api)) == first
     assert len(first) == len(SCRIPT)
 
 
@@ -308,7 +314,7 @@ def test_the_time_of_a_list_of_5000_spools(both, capsys):
                 for number in range(5000):
                     repo.insert("spool", {"filament_id": number % 200 + 1, "payload": payload})
             start = time.perf_counter()
-            page, total = inventory.page("spool", limit=50, sort="location:asc")
+            page, total = inventory.page("spool", limit=50, sort="location:asc", filters={})
             times[name] = time.perf_counter() - start
             assert (len(page), total) == (50, 5000)
     with capsys.disabled():

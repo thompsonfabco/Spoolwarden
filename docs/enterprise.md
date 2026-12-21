@@ -80,6 +80,10 @@ or writing the host record.
   `sudo spoolwarden modules apply`.
 - For `migration_interrupted`, run `sudo spoolwarden datastore migrate --resume`, or `--abandon` to go back to
   how the Hub was before. Revalidation cannot clear an interrupted conversion.
+
+  `--abandon` never puts an older file over a newer one: it restores only a source that is missing or damaged,
+  and lists what it restored. Folders it names at the end (under `/var/lib/spoolwarden-conversion`) may hold
+  secrets; the message gives the command that removes them, and `uninstall.sh --purge` removes them too.
 - If the installation reports `sealed_source`, use `verify` to list the seals. Revalidation refuses while
   any seal remains. If an individual store reports `sealed_source`, use its verified PostgreSQL destination.
 - Run `sudo spoolwarden datastore revalidate` only when `verify` recommends it after the cause is fixed.

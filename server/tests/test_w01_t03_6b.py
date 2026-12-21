@@ -423,7 +423,8 @@ def enrolment(service, pg, pg_role_conn, monkeypatch, tmp_path):  # noqa: F811
 
     monkeypatch.setattr(usage_cutover.admin_ops, "open_owner_connection", owner)
     guarded = []        # the file guards called
-    monkeypatch.setattr(datastore_mode, "guard_store", lambda code, *a, **kw: guarded.append(code))
+    monkeypatch.setattr(datastore_mode, "guard_store", lambda code, *a, **kw: (
+        guarded.append(code), datastore_mode.ModeState(datastore_mode.LEGACY_SPLIT))[1])
     monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: pytest.fail("a SQLite file was opened"))
     monkeypatch.setattr(usage_cutover, "native_db", lambda: pytest.fail("the sealed inventory file was named"))
 

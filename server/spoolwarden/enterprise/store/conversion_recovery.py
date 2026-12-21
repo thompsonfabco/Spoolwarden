@@ -3,13 +3,16 @@ check may undo by itself. The point of no return is the cutover row and nothing 
 the authority and abandon gives the earlier installation back."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
+import sqlite3
+import stat
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -89,7 +92,27 @@ def _validate(owner, run: freezer.Conversion) -> None:
                      for number, f in enumerate(report.findings, 1))
     raise freezer.FreezeRefused("validation", f"the import does not match, report {path}:{listed}\n"
                                 "For a collision: `sudo spoolwarden datastore migrate --resolve <report> --keep "
-                                "existing|source`, then `--resume`. Or `--abandon`.")
+                                "existing`, then `--resume`. Or `--abandon`.")
+
+
+def _line_digest(line: str) -> str:
+    return hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _verify(owner, run: freezer.Conversion, done, confirm: Callable[[list[str]], bool] | None) -> None:
+    """What must hold before anything is final: the import matches, and every record left out was shown to the owner
+    with its reason."""
+    _validate(owner, run)
+    # T06-5b: the independent comparison is called here, and refuses with FreezeRefused.
+    lines = [f"{r.code} {r.place}: {r.reason}" for r in getattr(done, "refused", ())]
+    new = [line for line in lines if _line_digest(line) not in run.accepted]
+    if not new:
+        return
+    if confirm is None or not confirm(new):
+        raise freezer.FreezeRefused("left_out", "these records would be left out and were not accepted:\n  "
+                                    + "\n  ".join(new))
+    run.accepted += tuple(_line_digest(line) for line in new)
+    run.set_phase(run.phase)
 
 
 @dataclass(frozen=True)
@@ -109,11 +132,11 @@ def _record_seals(owner, run_id: str, journal: list[dict[str, str]]) -> None:
                   " WHERE run_id = %s", (Jsonb(journal), run_id))
 
 
-def _finish(owner, helper, live: core.Source, run: freezer.Conversion,
-            activate: Callable[[Handover], None] | None) -> None:
+def _finish(owner, helper, live: core.Source, run: freezer.Conversion, done,
+            confirm: Callable[[list[str]], bool] | None, activate: Callable[[Handover], None] | None) -> None:
     """After the import: check it, seal, and hand over. Without `activate` the run stays sealed and frozen, and abandon
     still gives the earlier installation back."""
-    _validate(owner, run)
+    _verify(owner, run, done, confirm)
     run.set_phase("seal")
     journal = conversion_seals.seal(live, run)
     _record_seals(owner, run.run_id, journal)
@@ -121,9 +144,9 @@ def _finish(owner, helper, live: core.Source, run: freezer.Conversion,
         activate(Handover(run, run.lock, owner, helper, tuple(journal)))
 
 
-def resolve(report: Path, keep: str, rows: list[int] | None = None) -> int:
-    """Record what to keep for the collisions of a saved report: those numbered in `rows`, or all of them. Answers how
-    many were recorded. The source is not touched; `resume` checks again."""
+def resolve(report: Path, keep: str, rows: list[int] | None = None) -> list[tuple[str, str]]:
+    """Record what to keep for the collisions of a saved report: those numbered in `rows`, or all of them. Answers the
+    (table, key) recorded. The source is not touched; `resume` checks again."""
     try:
         saved = json.loads(Path(report).read_text(encoding="utf-8"))
         revision, findings = int(saved["revision"]), list(saved["findings"])
@@ -143,11 +166,12 @@ def resolve(report: Path, keep: str, rows: list[int] | None = None) -> int:
                     conversion_validate.resolve(owner, run.run_id, revision, table, key, keep)
                 except conversion_validate.ChoiceRefused as exc:
                     raise freezer.FreezeRefused("choice", f"{table} {key}: {exc}") from exc
-    return len(pairs)
+    return pairs
 
 
 def start(live: core.Source | None = None, *, accept: Callable[[conversion_preflight.Report], bool],
-          activate: Callable[[Handover], None] | None = None, **conversion) -> conversion_import.Imported:
+          activate: Callable[[Handover], None] | None = None,
+          confirm: Callable[[list[str]], bool] | None = None, **conversion) -> conversion_import.Imported:
     """A new conversion: preflight, then freeze, snapshot, import, validation and seals, then `activate`. Without it
     the record stays MIGRATING and abandon returns the installation. `accept` is shown the preflight's
     report before anything stops, and may decline."""
@@ -158,8 +182,10 @@ def start(live: core.Source | None = None, *, accept: Callable[[conversion_prefl
     if not accept(report):
         raise freezer.FreezeRefused("declined", "nothing was changed")
     with _connections() as (owner, helper), freezer.conversion(live, **conversion) as run:
+        run.accepted = tuple(_line_digest(line) for line in report.listed)
+        run.set_phase(run.phase)
         done = conversion_import.import_frozen(owner, helper, run)
-        _finish(owner, helper, live, run, activate)
+        _finish(owner, helper, live, run, done, confirm, activate)
         return done
 
 
@@ -171,7 +197,8 @@ def _unfinished_run() -> freezer.Conversion:
 
 
 def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None = None,
-           activate: Callable[[Handover], None] | None = None, **freezing) -> conversion_import.Imported:
+           activate: Callable[[Handover], None] | None = None,
+           confirm: Callable[[list[str]], bool] | None = None, **freezing) -> conversion_import.Imported:
     """Go on with the unfinished run. Without a complete snapshot it is taken again; with one, the sources must be as
     they were. `freezing` goes to `conversion_freeze.freeze`."""
     live = live or core.Source.installed()
@@ -183,6 +210,10 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
                                         "abandon this run, then start a new one")
         _require_before_cutover(probe)
         with _connections() as (owner, helper):
+            found = conversion_import.current_run(owner)
+            if found is not None and conversion_import.DROPPING in found.domains:
+                raise freezer.FreezeRefused("dropping", "an abandon of this run has begun, so it cannot go on: "
+                                            "`sudo spoolwarden datastore migrate --abandon`")
             frozen = freezer.freeze(lock, live, resumed=run, **freezing)
             try:
                 folder = run.source.state.parent
@@ -199,11 +230,11 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
                         raise freezer.FreezeRefused("snapshot_gone", f"the snapshot in {folder} cannot be read "
                                                     f"({type(exc).__name__}): abandon this run") from exc
                     if moved:
-                        raise freezer.FreezeRefused("changed", "these changed after the snapshot, abandon this run: "
-                                                    + ", ".join(moved))
+                        raise freezer.FreezeRefused("changed", "these changed after the snapshot, abandon this run, "
+                                                    "then start again: " + ", ".join(moved))
                 done = conversion_import.import_frozen(owner, helper, run)
                 run.lock = lock
-                _finish(owner, helper, live, run, activate)
+                _finish(owner, helper, live, run, done, confirm, activate)
                 return done
             finally:
                 frozen.release()
@@ -219,8 +250,45 @@ def _live_path(live: core.Source, name: str) -> Path:
     return getattr(live, top) / rest
 
 
+def _readable(path: Path, database: bool) -> bool:
+    """Whether the program could read this file: a database that passes its check, an XML or JSON file that parses, and
+    for any other file not the run of zero bytes a lost write leaves."""
+    try:
+        if database:
+            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+                return db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        data = path.read_bytes()
+        if path.suffix == ".xml":
+            ET.fromstring(data)
+        elif path.suffix == ".json":
+            json.loads(data)
+        else:
+            return not data or data.count(0) != len(data)
+        return True
+    except (OSError, ValueError, ET.ParseError, sqlite3.Error):
+        return False
+
+
+def _lost(folder: Path, names: list[str]) -> list[str]:
+    """Of the changed sources, those abandon puts back: gone, or damaged while the copy is not. Any other is newer than
+    its copy, and the newer file wins."""
+    entries = {e.get("name"): e for e in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")}
+    lost = []
+    for name in names:
+        entry = entries.get(name)
+        if entry is None or entry.get("kind") == "other":
+            continue
+        path, database = Path(entry.get("source")), entry.get("kind") == "database"
+        if not os.path.lexists(path):
+            lost.append(name)
+        elif entry.get("kind") in ("file", "database") and stat.S_ISREG(os.lstat(path).st_mode) \
+                and not _readable(path, database) and _readable(folder / name, database):
+            lost.append(name)
+    return lost
+
+
 def _restore(folder: Path, live: core.Source, names: list[str]) -> Path:
-    """Put each changed source back from its copy, after proving every copy. What is there now is moved, not removed,
+    """Put each of these sources back from its copy, after proving every copy. What is there now is moved, not removed,
     into a folder beside the snapshot, which is answered."""
     entries = {e.get("name"): e for e in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")}
     for name in names:
@@ -285,10 +353,13 @@ def abandon(live: core.Source | None = None, *, probe=None,
             if frozen and conversion.hashes_complete:
                 try:
                     moved = freezer.changed(folder, live)
-                    if moved:
-                        evidence = _restore(folder, live, moved)
-                        told.append(f"Restored from the snapshot: {', '.join(moved)}. What was there is in "
-                                    f"{evidence}.")
+                    lost = _lost(folder, moved)
+                    if lost:
+                        _restore(folder, live, lost)
+                        told.append(f"Restored from the snapshot, missing or damaged: {', '.join(lost)}.")
+                    newer = [name for name in moved if name not in lost]
+                    if newer:
+                        told.append(f"Changed since the snapshot and left as they are: {', '.join(newer)}.")
                 except (OSError, ET.ParseError) as exc:
                     compared = False
                     told.append(f"The sources could not be compared with the snapshot ({type(exc).__name__}): nothing "
@@ -300,9 +371,13 @@ def abandon(live: core.Source | None = None, *, probe=None,
             dm.leave_migrating(lock, abandoned=conversion.earlier)
         if compared:
             shutil.rmtree(folder, ignore_errors=True)
+        # every folder a run left, those of an interrupted abandon too
+        kept = [p for p in sorted(folder.parent.glob("*-changed-*")) if p.is_dir() and any(p.iterdir())]
         if folder.exists():
-            told.append(f"Remove {folder} by hand" + ("" if compared else ", after looking at its copies")
-                        + ": it holds copies of the secrets.")
+            kept.append(folder)
+        if kept:
+            told.append("Kept, and they may hold secrets (passwords, keys, tokens): " + ", ".join(map(str, kept))
+                        + ". When you no longer need them: sudo rm -rf -- " + " ".join(map(str, kept)))
         failed = freezer.Frozen(lock, conversion.active, run=run, is_active=is_active).start()
         freezer.run_file().unlink(missing_ok=True)      # last: a kill before it leaves the units to start again
         if failed:
