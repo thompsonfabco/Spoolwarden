@@ -1,0 +1,69 @@
+"""`StoreProvider` of the native inventory service on PostgreSQL, over the `inventory` process's two roles."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+
+from spoolwarden.enterprise.store.errors import ConstraintViolation, StoreError
+
+from .metadata import PostgresMetaRepository, PostgresObservations
+from .records import PostgresRepository
+
+
+class PostgresStoreProvider:
+
+    unavailable = (StoreError,)             # the database cannot be used now
+    rejected = (ConstraintViolation,)       # the database refused the record
+
+    def __init__(self, store=None):
+        self._store = store     # an opened `inventory` Store; None opens the process's own on first use
+
+    @property
+    def store(self):
+        if self._store is None:
+            from spoolwarden.enterprise.store.pool import open_store
+
+            self._store = open_store("inventory")
+        return self._store
+
+    def close(self):
+        """Close the pools this provider opened."""
+        if self._store is not None:
+            self._store.close()
+
+    @contextmanager
+    def _connection(self, *, write: bool):
+        # The handles give scoped transactions of the Hub's roles; the inventory roles have plain grants, so the
+        # repository takes the connection itself. Errors raised inside are translated by the connector.
+        handle = self.store.write if write else self.store.read
+        with handle._connector.connection() as connection:
+            try:
+                yield connection
+            finally:
+                connection.rollback()
+
+    @contextmanager
+    def open(self):
+        with self._connection(write=True) as connection:
+            yield PostgresRepository(connection)
+
+    @contextmanager
+    def open_read_only(self):
+        with self._connection(write=False) as connection:
+            yield PostgresRepository(connection)
+
+    def probe(self):
+        with self.open() as repo:
+            repo.check_readable()
+
+    def meta_exists(self):
+        return True     # the tables come with the schema
+
+    @contextmanager
+    def open_meta(self, *, write):
+        with self._connection(write=write) as connection:
+            yield PostgresMetaRepository(connection)
+
+    @contextmanager
+    def open_observations(self):
+        with self._connection(write=True) as connection:
+            yield PostgresObservations(connection)

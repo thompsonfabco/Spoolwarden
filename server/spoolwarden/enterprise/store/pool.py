@@ -45,7 +45,11 @@ class PoolSpec:
     max_lifetime: float = 3600.0
 
 
-POOL_SPECS: dict[ProcessName, tuple[PoolSpec, PoolSpec | None]] = {
+POOL_SPECS: dict[ProcessName, tuple[PoolSpec, PoolSpec | None]] = {    # (read pool, write pool) of each process
+    "inventory": (    # the native inventory service: a few short requests at a time
+        PoolSpec(pooled=True, max_size=2, timeout=2.0, max_idle=300.0, max_lifetime=3600.0),
+        PoolSpec(pooled=True, max_size=4, timeout=2.0, max_idle=300.0, max_lifetime=3600.0),
+    ),
     "service": (
         PoolSpec(pooled=True, max_size=6, timeout=2.0, max_idle=300.0, max_lifetime=3600.0),
         PoolSpec(pooled=True, max_size=4, timeout=2.0, max_idle=300.0, max_lifetime=3600.0),
