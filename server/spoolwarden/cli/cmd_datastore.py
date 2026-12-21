@@ -165,15 +165,15 @@ def _handle_prepare_backup(args, **_kw) -> int:
     return 0
 
 
-def _migrate_stopped(why: str) -> int:
+def _migrate_stopped(why: str, *, resume: bool = True) -> int:
     """Say why a conversion command ended, and what brings the Hub back: the run's two commands while there is one."""
     from ..enterprise.store.conversion_freeze import run_file
 
     _err_line(why)
-    if os.path.lexists(run_file()):
+    if os.path.lexists(run_file()) and resume:
         _err_line("The conversion is unfinished: `sudo spoolwarden datastore migrate --resume` goes on, "
                   "`sudo spoolwarden datastore migrate --abandon` returns the Hub to how it was.")
-    else:
+    elif not os.path.lexists(run_file()):
         _err_line("The Hub is as it was.")
     return 1
 
@@ -197,14 +197,22 @@ def _handle_migrate(args, **_kw) -> int:
         return 2
     try:
         if args.resolve:
-            count = conversion_recovery.resolve(args.resolve, args.keep, args.row)
-            print(f"Recorded {count} choices. `sudo spoolwarden datastore migrate --resume` checks again.")
+            chosen = conversion_recovery.resolve(args.resolve, args.keep, args.row)
+            for table, key in chosen:
+                print(f"  keep {args.keep}: {table} {key}")
+            print(f"Recorded {len(chosen)} choices. `sudo spoolwarden datastore migrate --resume` checks again.")
             return 0
         if args.abandon:
             for line in conversion_recovery.abandon():
                 print(line)
             return 0
         declined: list[int] = []        # the exit status when the question was not answered with yes
+
+        def confirm(lines) -> bool:
+            print(f"These {len(lines)} records will be left out, and you were not asked about them yet:")
+            for line in lines:
+                print(f"  {line}")
+            return context._confirm("Go on without them?", "Converting", yes=args.yes) is None
 
         def accept(report) -> bool:
             print("These units stop until the conversion ends: " + ", ".join(report.writers))
@@ -222,7 +230,8 @@ def _handle_migrate(args, **_kw) -> int:
             return stop is None
 
         try:
-            done = conversion_recovery.resume() if args.resume else conversion_recovery.start(accept=accept)
+            done = (conversion_recovery.resume(confirm=confirm) if args.resume
+                    else conversion_recovery.start(accept=accept, confirm=confirm))
         except FreezeRefused:
             if declined:
                 return declined[0]
@@ -231,7 +240,7 @@ def _handle_migrate(args, **_kw) -> int:
         _refusal_error(e)
         return _migrate_stopped("The database mode did not allow it.")
     except FreezeRefused as e:
-        return _migrate_stopped(e.message)
+        return _migrate_stopped(e.message, resume=e.code != "dropping")
     except SourceChanged:
         return _migrate_stopped("a source changed during the import")
     except ImportStopped as e:
@@ -240,6 +249,8 @@ def _handle_migrate(args, **_kw) -> int:
         return _migrate_stopped(f"stopped by {e or 'SIGINT'}")
     except Exception as e:  # noqa: BLE001 - a full disk or a restarting database: the owner needs the way out
         return _migrate_stopped(f"the conversion failed: {type(e).__name__}: {e}")
+    for r in done.refused:
+        print(f"Left out: {r.code} {r.place}: {r.reason}")
     print(f"Imported and checked in staging; {len(done.refused)} entries were refused. The Hub stays frozen: "
           "activation is not part of this release. `sudo spoolwarden datastore migrate --abandon` returns it.")
     return 0

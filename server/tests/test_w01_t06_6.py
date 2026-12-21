@@ -27,6 +27,7 @@ class Database:
         self.imported: list[str] = []  # run ids imported
         self.findings: list = []       # what validation finds
         self.chosen: list[tuple] = []  # (table, key, keep) recorded
+        self.run = None                # the database's run row
 
     def probe(self, _database_xml):
         return self.answer, ""
@@ -41,6 +42,7 @@ def database(hub, monkeypatch) -> Database:
         yield None, None
 
     monkeypatch.setattr(recovery, "_connections", connections)
+    monkeypatch.setattr(conversion_import, "current_run", lambda owner: db.run)
     monkeypatch.setattr(conversion_import, "drop", lambda owner, helper, run_id: db.dropped.append(run_id))
     monkeypatch.setattr(conversion_import, "import_frozen",
                         lambda owner, helper, run: db.imported.append(run.run_id))
@@ -80,18 +82,48 @@ def test_the_run_file_tells_a_later_process_everything(hub, database, tmp_path):
 
 
 @posix_only
-def test_abandon_restores_what_changed_and_starts_the_units_that_ran(hub, database, tmp_path):
-    (hub.state / "a.xml").write_text("<a/>")
+def test_abandon_keeps_newer_files_and_restores_missing_and_damaged_ones(hub, database, tmp_path):
+    for name in ("newer.xml", "gone.xml", "damaged.xml"):
+        (hub.state / name).write_text("<a/>")
     units = Units(hostlayout.HUB_UNIT)
     run = _interrupted(hub, tmp_path, units)
-    (hub.state / "a.xml").write_text("<changed/>")
+    (hub.state / "newer.xml").write_text("<later/>")
+    (hub.state / "gone.xml").unlink()
+    (hub.state / "damaged.xml").write_text("<hal")
     (hub.state / "new.xml").write_text("<new/>")
-    told = recovery.abandon(run=units.run, is_active=units.active)
-    assert (hub.state / "a.xml").read_text() == "<a/>" and not (hub.state / "new.xml").exists()
-    kept = sorted(p.name for p in (tmp_path / "work").glob("*-changed-*/state/*"))
-    assert kept == ["a.xml", "new.xml"] and "state/a.xml" in told[0]
+    told = " ".join(recovery.abandon(run=units.run, is_active=units.active))
+    assert [(hub.state / n).read_text() for n in ("newer.xml", "gone.xml", "damaged.xml", "new.xml")] == [
+        "<later/>", "<a/>", "<a/>", "<new/>"]
+    assert "missing or damaged: state/damaged.xml, state/gone.xml." in told and "state/newer.xml" in told
+    assert "sudo rm -rf -- " in told and "secrets" in told          # the damaged file was kept aside
     assert database.dropped == [run.run_id] and dm.read_mode().mode == dm.LEGACY_SPLIT
     assert units.running == {hostlayout.HUB_UNIT} and _gone(run)
+
+
+@posix_only
+def test_a_record_that_was_not_shown_is_asked_about_before_the_run_goes_on(hub, database, tmp_path, monkeypatch):
+    units = Units(hostlayout.HUB_UNIT)
+    _interrupted(hub, tmp_path, units)
+    left = conversion_import.Imported(refused=[core.Refused("I01", "spool 7", "a second record with this key")])
+    monkeypatch.setattr(conversion_import, "import_frozen", lambda owner, helper, run: left)
+    again = dict(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.resume(**again)
+    assert refused.value.code == "left_out" and "spool 7" in refused.value.message
+    asked: list = []
+    recovery.resume(confirm=lambda lines: not asked.extend(lines), **again)
+    recovery.resume(confirm=lambda lines: not asked.extend(lines), **again)
+    assert asked == ["I01 spool 7: a second record with this key"]       # asked once, then remembered
+
+
+@posix_only
+def test_a_run_whose_drop_began_is_not_resumed(hub, database, tmp_path):
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    database.run = conversion_import.Run(run.run_id, run.cutover_id, 5, {conversion_import.DROPPING: True})
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
+    assert refused.value.code == "dropping" and "--abandon" in refused.value.message
 
 
 @posix_only
@@ -205,7 +237,7 @@ def test_a_finding_stops_the_run_frozen_and_its_collision_can_be_resolved(hub, d
     assert dm.read_mode().mode == dm.MIGRATING and len(json.loads(report.read_text())["findings"]) == 2
     with pytest.raises(freezer.FreezeRefused):
         recovery.resolve(report, "existing", [1])      # not a collision
-    assert recovery.resolve(report, "existing") == 1 and database.chosen == [("ops.b", '["2"]', "existing")]
+    assert len(recovery.resolve(report, "existing")) == 1 and database.chosen == [("ops.b", '["2"]', "existing")]
 
 
 @posix_only
