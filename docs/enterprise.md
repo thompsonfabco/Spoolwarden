@@ -577,6 +577,7 @@ per-request `auth.code_grant` held strictly in that single request's memory and 
 - A **backup password is required** while Enterprise is on; backups are encrypted (`.zip.enc` / `.tar.gz.enc`).
 - **Neither `master.key` (nor its systemd credential), nor `mfa.key`, nor `backup_password`, nor `/etc/filament-kit/enterprise/db/*`, nor `restore-pending.xml` is ever included in a backup.**
 - To carry the master key to a new or rebuilt Hub: run `sudo spoolwarden enterprise key-export --out FILE` (passphrase >= 12 characters, mode `0600`, refuses overwrite), copy it securely, and run `sudo spoolwarden enterprise key-import FILE` on the destination Hub. Both operations (including refused attempts) are audited.
+- `sudo spoolwarden restore <zip> --disaster` (Hub on PostgreSQL, its own backup) skips the never-wider rules: accounts, credentials, roles and policy come back as the backup has them, service-account keys and the SCIM token are invalidated. It asks for its typed confirmation even with `--yes`.
 - A restore onto a new machine does not restore the backup's certificate: the new machine has its own. Paired devices notice the change and must be paired again. The restore shows the new fingerprint before the confirmation and when it ends; compare it on each device before you trust the certificate (`sudo spoolwarden certificate` shows it again).
 - Backups skip symlinks, hard links and paths longer than 1,024 characters and log what was skipped.
 

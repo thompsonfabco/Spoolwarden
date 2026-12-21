@@ -134,6 +134,7 @@ def cmd_restore(
     resume: bool = False,
     abandon: bool = False,
     without_sealed_secrets: bool = False,
+    disaster: bool = False,
 ) -> int:
     """Restore the Hub from a backup zip. A backup of a Hub with the old external inventory is imported (D18): with
     --yes it needs --import, so a script never imports by accident."""
@@ -141,6 +142,9 @@ def cmd_restore(
 
     if not context._is_root():
         return output.need_sudo(context._sudo_command("sudo spoolwarden restore <backup.zip>"))
+    if disaster and (resume or abandon or check):
+        output.error("--disaster applies to a fresh restore only.", "see: spoolwarden restore -h")
+        return output.USAGE
     if resume or abandon:       # an unfinished restore of a Hub on PostgreSQL
         from ..enterprise.store.restore import command
         return (command.resume if resume else command.abandon)(out=_restore_out)
@@ -168,14 +172,15 @@ def cmd_restore(
     try:
         return _run_restore(path, backup, yes=yes, password_file=password_file, with_host_files=with_host_files,
                             import_ok=import_old or uploaded or not yes,
-                            without_sealed_secrets=without_sealed_secrets)
+                            without_sealed_secrets=without_sealed_secrets, disaster=disaster)
     finally:
         if uploaded:
             path.unlink(missing_ok=True)
 
 
 def _run_restore(path: Path, backup_mod, *, yes: bool, password_file: str | None, with_host_files: bool,
-                 import_ok: bool = True, without_sealed_secrets: bool = False) -> int:
+                 import_ok: bool = True, without_sealed_secrets: bool = False,
+                 disaster: bool = False) -> int:
     waiting = output.wait("Restoring…", programs=True)
     held: list[str] = []
 
@@ -207,11 +212,11 @@ def _run_restore(path: Path, backup_mod, *, yes: bool, password_file: str | None
             kw["import_ok"] = False
         rc = None
         # database.xml: only a Hub set up for PostgreSQL has one, and only there is the database restore looked at
-        if without_sealed_secrets or (os.name != "nt" and (config.paths().etc / "enterprise" / "database.xml").is_file()):
+        if without_sealed_secrets or disaster or (os.name != "nt" and (config.paths().etc / "enterprise" / "database.xml").is_file()):
             from ..enterprise.store.restore import command
             rc, opened_with = command.restore(
                 path, yes=yes, ask=ask, out=say, password_file=kw["password_file"], with_host_files=with_host_files,
-                without_sealed_secrets=without_sealed_secrets)
+                without_sealed_secrets=without_sealed_secrets, disaster=disaster)
             if opened_with is not None:
                 kw["password"] = opened_with        # asked once
         if rc is None:
@@ -262,6 +267,7 @@ def _handle_restore(args, **_kw) -> int:
         import_old=bool(getattr(args, "import_old", False)),
         check=bool(getattr(args, "check", False)),
         without_sealed_secrets=bool(getattr(args, "without_sealed_secrets", False)),
+        disaster=bool(getattr(args, "disaster", False)),
         **unfinished,
     )
 
@@ -330,9 +336,12 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `backup` commands this module regis
                                      "help": "with --yes: allow a backup of a Hub with the old external inventory to be imported"}),
             ArgSpec(("--check",), {"action": "store_true",
                                    "help": "with --import: print what importing the backup would bring, change nothing"}),
-            ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "ask nothing, the typed word included"}),
+            ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "ask nothing, the typed word included (--disaster and --without-sealed-secrets still ask)"}),
             ArgSpec(("--without-sealed-secrets",), {"action": "store_true",
                     "help": "the enterprise master key is lost: restore without the secrets it sealed"}),
+            ArgSpec(("--disaster",), {"action": "store_true",
+                    "help": "Hub on PostgreSQL: take the backup's accounts and policy as they are, without the "
+                            "never-wider rules (typed confirmation)"}),
         ),
         requires_root=True,
         handler=_handle_restore,
