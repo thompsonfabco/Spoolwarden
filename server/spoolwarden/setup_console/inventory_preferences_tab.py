@@ -101,7 +101,8 @@ def preferences(client, scope, authority, body=None, *, store=None):
     filaments = {f["id"]: f for f in available if public_row(f)}
     empty = {"favorites": [], "searches": {}}
     if database:
-        records = moved_store.forms().Records("ops.inventory_preference", ("scope", "authority"), json_columns=("data",))
+        records = moved_store.forms().Records("ops.inventory_preference", ("scope", "authority"), json_columns=("data",),
+                                               touch="updated_at")
         with moved_store.transaction(f"M19:{scope}") as tx:
             row = records.get(tx, scope, authority)
             old = json.dumps(row["data"], sort_keys=True) if row else None

@@ -495,17 +495,28 @@ def rotate_all_secrets(*, updated_by: str = "cli", tx: Any = None) -> int:
 
     try:
         if tx is not None:
+<<<<<<< HEAD
             sealed.update(secrets_repo.sealed_names(tx))
             return secrets_repo.rotate_all_encrypted(tx, _reencrypt, updated_by)
         with store.get("helper").write.helper() as wtx:
+=======
+            secrets_repo.lock_encrypted(tx)             # first: no secret is saved between the two reads
+            sealed.update(secrets_repo.sealed_names(tx))
+            return secrets_repo.rotate_all_encrypted(tx, _reencrypt, updated_by)
+        with store.get("helper").write.helper() as wtx:
+            secrets_repo.lock_encrypted(wtx)
+>>>>>>> db/line
             sealed.update(secrets_repo.sealed_names(wtx))
             count = secrets_repo.rotate_all_encrypted(wtx, _reencrypt, updated_by)
         commit_new_kek(new_path)
     except BaseException:
         try:
-            new_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+            if tx is not None:      # the caller's transaction has not committed, and it holds the tables
+                new_path.unlink(missing_ok=True)
+            else:                   # it may have committed: the stored secrets decide which key stays
+                finish_key_rotation(committed=False)
+        except Exception:  # noqa: BLE001 - both key files stay, and the next rotation finishes this one
+            log.warning("master key rotation broke off; %s is kept", new_path, exc_info=True)
         raise
     return count
 

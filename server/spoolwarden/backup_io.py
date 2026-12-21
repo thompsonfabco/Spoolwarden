@@ -1360,7 +1360,7 @@ def enterprise_restore_unfinished(module_on: bool, has_dump: bool = False, *,
     if row is None and has_dump:
         return ("the Enterprise database cannot be read, so this backup's database cannot be restored now; "
                 "restore when the database answers again")
-    return pg_restore.destination_refusal(archive_database_xml) or pg_restore.lock_refusal()
+    return pg_restore.destination_refusal(archive_database_xml) or (pg_restore.lock_refusal() if has_dump else "")
 
 def audit_restore_guard():
     """Exclude root and service drains while the live spools and database are being restored."""
