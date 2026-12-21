@@ -512,6 +512,10 @@
     <write role="inventory_w" access="direct" ops="insert"/>
   </table>
   <!-- ================================================================ ops (9 tables) -->
+  <table schema="ops" name="inventory_outbox" template="ops" backup="data">
+    <read role="owner helper_r backup service_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+  </table>
   <table schema="ops" name="workshop_center" template="ops" backup="data">
     <read role="service_r service_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
