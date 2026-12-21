@@ -511,6 +511,9 @@
     <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
     <write role="inventory_w" access="direct" ops="insert"/>
   </table>
+  <table schema="sw_meta" name="migration_run" template="ops" backup="data">
+    <read role="owner" access="direct"/>
+  </table>
   <!-- ================================================================ ops (9 tables) -->
   <table schema="ops" name="inventory_outbox" template="ops" backup="data">
     <read role="owner helper_r backup service_w" access="direct"/>
