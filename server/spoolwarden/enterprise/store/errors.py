@@ -113,6 +113,13 @@ _UNAVAILABLE_CLASS_NAMES = frozenset({
 })
 
 
+def busy_reason(exc: BaseException) -> str | None:
+    """The reason of a database that answers but could not do this request now (503, try again shortly), else None."""
+    if isinstance(exc, StoreBusy):
+        return exc.reason
+    return "conflict" if isinstance(exc, TransactionConflict) else None
+
+
 def is_lock_or_operational_error(exc: BaseException) -> bool:
     """Return True when exc represents a timeout, lock failure, or connection/pool outage."""
     if isinstance(exc, StoreUnavailable):

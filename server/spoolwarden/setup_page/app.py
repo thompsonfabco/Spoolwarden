@@ -929,7 +929,7 @@ class SetupPage:
                 text = f"{fields['message']} {fields['action']}{_root_recovery_hint()}"
                 return refused_page(text, 503, datastore_mode.REFUSAL_CODE, **{"Cache-Control": "no-store"})
             if _is_store_unavailable(exc):
-                return refused_page(db_unavailable_page_text(), 503, "ent_db_unavailable")
+                return refused_page(db_unavailable_page_text(exc), 503, "ent_db_unavailable")
             raise
         plugin_css, plugin_scripts = plugin_asset_urls()
         return render_page_html(cfg, self.shared, lang, plugin_css=plugin_css, plugin_scripts=plugin_scripts)

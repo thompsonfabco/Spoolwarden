@@ -647,7 +647,7 @@ class EnterpriseRouteCtx:
                     except StoreUnavailable as exc:
                         if isinstance(exc, SchemaIncompatibleError):
                             raise
-                        return db_unavailable_reply(request, page=page_route)
+                        return db_unavailable_reply(request, page=page_route, exc=exc)
                     # break-glass login="off" with the store down: multi-user login is overlaid off, so the route
                     # answers as it does then and reads no session
                     request.state.store_break_glass = not store_up

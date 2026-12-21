@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
+import subprocess
 import threading
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -20,7 +22,10 @@ from spoolwarden.enterprise.store.inventory_repo.receipts import Claim
 from spoolwarden.enterprise.store.restore import pg_dump_restore
 from spoolwarden.inventory_database import NativeInventory
 from spoolwarden.station.page import catalogue_text
+from spoolwarden.setup_page import auth_gate
+from spoolwarden.web import auth as web_auth
 from spoolwarden.web.app import _approval_error_key
+from spoolwarden.web.intake.state import IntakeStateMixin
 
 
 class Lost(Exception):
@@ -275,3 +280,50 @@ def test_every_catalogue_has_the_busy_text():
 def test_the_dump_lock_wait_is_for_enterprise_pg_only(monkeypatch, mode, limited):
     monkeypatch.setattr(datastore_mode, "read_mode", lambda: SimpleNamespace(mode=mode))
     assert pg_dump_restore._dump_lock_wait_args() == (["--lock-wait-timeout=10000"] if limited else [])
+
+
+BUSY = [(StoreBusy(), "pool_exhausted"), (TransactionConflict("lost", sqlstate="40001"), "conflict")]  # error, reason
+
+
+@pytest.mark.parametrize("error, reason", BUSY)
+def test_the_setup_and_web_services_answer_their_own_busy_reads_with_the_reason(error, reason):
+    for response in (auth_gate._store_error_json(error), IntakeStateMixin._db_unavailable_json(error)):
+        body = json.loads(response.body)
+        assert response.status_code == 503 and response.headers["Retry-After"] == "2"
+        assert response.headers["Cache-Control"] == "no-store"
+        assert body["code"] == "ent_db_unavailable" and body["reason"] == reason
+        assert body["message"] == catalogue_text("ent_db_busy", "")
+    assert IntakeStateMixin._is_store_unavailable(error) and web_auth._is_store_unavailable(error)
+
+
+@pytest.mark.parametrize("error, reason", BUSY)
+def test_the_web_sign_in_page_says_busy_for_its_own_busy_reads(error, reason):
+    response = web_auth._db_page("/login", error)
+    assert response.status_code == 503 and response.headers["Retry-After"] == "2"
+    assert catalogue_text("ent_db_busy", "") in response.body.decode("utf-8")
+
+
+def _js_function(name: str, start: str) -> str:
+    """The source of one top-level function of a setup page module, from `start` to its closing brace."""
+    text = (Path(auth_gate.__file__).resolve().parents[1] / "setup_static" / name).read_text(encoding="utf-8")
+    at = text.index(start)
+    return text[at:text.index("\n}\n", at) + 3].replace("export ", "")
+
+
+@pytest.mark.parametrize("reason, key", [("pool_exhausted", "ent_db_busy"), ("conflict", "ent_db_busy"),
+                                         ("", "ent_db_unavailable_banner")])
+def test_the_setup_page_texts_follow_the_reason(tmp_path, reason, key):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is not installed")
+    script = tmp_path / "reason.js"  # the two functions with a catalogue that answers each key with itself
+    script.write_text(
+        "const SW = { t: (k) => k };\n"
+        + _js_function("setup_enterprise_auth.js", "export function entAuthErrorText(")
+        + _js_function("setup_regions.js", "function enterpriseReadText(")
+        + f"const data = {{ code: 'ent_db_unavailable', reason: '{reason}' }};\n"
+        + "console.log(JSON.stringify([entAuthErrorText({ data }), enterpriseReadText({ status: 503, data })]));\n",
+        encoding="utf-8")
+    run = subprocess.run([node, str(script)], capture_output=True, encoding="utf-8", timeout=60)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == [key, key]

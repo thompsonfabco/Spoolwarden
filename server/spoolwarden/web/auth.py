@@ -707,8 +707,9 @@ def lan_only(app: Any, lan_cidrs: Iterable[str]) -> Any:
 
 def _is_store_unavailable(exc: BaseException) -> bool:
     try:
-        from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
-        return isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
+        from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable, busy_reason
+        return (isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
+                or busy_reason(exc) is not None)
     except Exception:  # noqa: BLE001
         return False
 
@@ -723,6 +724,22 @@ def _db_unavailable_text() -> str:
         "ent_db_unavailable_banner",
         "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
     ))
+
+
+def _db_page(path: str, exc: BaseException | None = None, *, busy: bool = False) -> HTMLResponse:
+    """The sign-in page's 503 for the database: a busy one (`exc`, or `busy` when the Hub said so) says to try again."""
+    if exc is not None:
+        try:
+            from ..enterprise.store.errors import busy_reason
+            busy = busy_reason(exc) is not None
+        except ImportError:
+            pass
+    if not busy:
+        return _page(_db_unavailable_text(), 503, path=path)
+    page = _page(_say("ent_db_busy"), 503, path=path)
+    page.headers["Retry-After"] = "2"
+    page.headers["Cache-Control"] = "no-store"
+    return page
 
 
 def _admins_local_only_text() -> str:
@@ -782,7 +799,7 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                 return _page([fields["message"], fields["action"]], 503, path=request.url.path)
             if _is_store_unavailable(exc):
                 log.warning("login: Enterprise database unavailable while reading policy")
-                return _page(_db_unavailable_text(), 503, path=request.url.path)
+                return _db_page(request.url.path, exc)
             raise
         intro = [_say("signin_text")] + ([_say("signin_admin_text")] if admin else [])
         if request.method == "GET":
@@ -811,7 +828,7 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                     if _is_store_unavailable(exc):
                         lockout.release(attempt)
                         log.warning("login: Enterprise database unavailable during administrator check")
-                        return _page(_db_unavailable_text(), 503, path=request.url.path)
+                        return _db_page(request.url.path, exc)
                     mode_refused = datastore_mode.refusal_from(exc)    # the database mode refuses
                     if mode_refused is not None:
                         lockout.release(attempt)
@@ -828,7 +845,7 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
             if refused == "ent_db_busy":
                 lockout.release(attempt)
                 log.warning("login: Enterprise database busy reported by Hub")
-                return _page(_say("ent_db_busy"), 503, path=request.url.path)
+                return _db_page(request.url.path, busy=True)
             if isinstance(refused, dict):       # accepted, with the approver's account id (F-069)
                 approved_by, approval = str(refused.get("id") or ""), str(refused.get("approval") or "")
                 try:

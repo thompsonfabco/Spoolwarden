@@ -112,11 +112,12 @@ def refusal(files: dict[str, bytes], prefix: str, client: str, *, reason: str | 
             "</main></body></html>")
 
 
-def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = None, *, damaged_policy: bool = False) -> str:
+def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = None, *, damaged_policy: bool = False,
+                   busy: bool = False) -> str:
     """Standalone HTTP 503 page shown while the Enterprise database is unavailable, with the reason and the action when the
     Hub settings are lost too; with `refused` (a database mode refusal's refusal_fields) the page names that reason and
     the command that clears it instead. `damaged_policy`: the stored policy cannot be read, so the page names the
-    command that repairs it."""
+    command that repairs it. `busy`: the database answers but is busy, so the page says to try again."""
     from .. import datastore_mode
     from ..station.page import catalogue_text
 
@@ -133,6 +134,8 @@ def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = 
             "sudo {command} enterprise policy repair",
         )
         msg = msg.replace("{command}", cat.get("command_name") or "spoolwarden")
+    elif busy:
+        msg = cat.get("ent_db_busy") or catalogue_text("ent_db_busy", "Enterprise database is busy. Try again.")
     elif refused:
         msg = " ".join(x for x in (refused.get("message"), refused.get("action")) if x) or msg
     else:
