@@ -652,6 +652,7 @@ def _db_write(name: str, obj: list) -> None:
             # a handful of rows: written whole, their secrets sealed again under the new row numbers
             from . import moved_store
             sealed = moved_store.forms().Sealed("C15")
+            kept = _sealed_requests(tx, table, sealed)
             for key in sealed.keys(tx):
                 sealed.delete(tx, key)
             table.delete(tx, {})
@@ -661,8 +662,23 @@ def _db_write(name: str, obj: list) -> None:
                                         "expires_at": _at(r.get("expires", 0)), "body": body}, returning="row_id")
                 for field in _REQUEST_SECRETS:
                     if r.get(field) is not None:
-                        sealed.put(tx, f"{row_id}:{field}", str(r[field]),
-                                   actor=event_sink.actor_ref(default=_SEALED_BY))
+                        old = kept.get((r["id"], r["request_id"], field))
+                        # an unchanged secret keeps who sealed it; only a changed one names this change's actor
+                        by = old[1] if old is not None and old[0] == str(r[field]) else \
+                            event_sink.actor_ref(default=_SEALED_BY)
+                        sealed.put(tx, f"{row_id}:{field}", str(r[field]), actor=by)
+
+
+def _sealed_requests(tx, table, sealed) -> dict:
+    """The station requests' sealed secrets as stored: (id, request id, field) -> (value, updated_by)."""
+    out = {}
+    for row in table.rows(tx):
+        for field in _REQUEST_SECRETS:
+            key = f"{row['row_id']}:{field}"
+            stored = sealed.records.get(tx, key)
+            if stored is not None:
+                out[(row["id"], row["request_id"], field)] = (sealed.get(tx, key), stored["updated_by"])
+    return out
 
 
 def _db_hub_id() -> str:

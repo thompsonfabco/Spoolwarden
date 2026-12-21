@@ -377,6 +377,23 @@ def test_f6_a_webhook_rule_key_names_the_request_actor(moved_pg, monkeypatch):
     assert sealed_by("O20") == ["user:usr_t05"]
 
 
+def test_f6_a_station_request_secret_keeps_who_sealed_it_when_another_request_changes(moved_pg):
+    from spoolwarden import config, event_sink, pairing, station_requests as sr
+    pairing.make_cert("fkhost", ["192.168.1.5"], config.paths().etc)
+    first, second = ("a" * 64, "b" * 64), ("c" * 64, "d" * 64)  # (request id, secret) of the two stations
+    with event_sink.acting(PERSON):
+        sr._ask(first[0], sr.commitment(first[1]), "bench", "10.0.0.9")
+        sr._reveal(*first)
+    with event_sink.acting({"type": "device", "id": "dev-t05"}):
+        sr._ask(second[0], sr.commitment(second[1]), "shelf", "10.0.0.10")
+        sr._reveal(*second)
+    with moved_store.read() as tx:
+        tx.cur.execute("SELECT r.request_id, s.updated_by FROM devices.station_request r "
+                       "JOIN ops.sealed_secret s ON s.store = 'C15' AND s.key = r.row_id || ':secret' "
+                       "ORDER BY r.request_id")
+        assert tx.cur.fetchall() == [(first[0], "user:usr_t05"), (second[0], "device:dev-t05")]
+
+
 # ---- F7: a kept inventory request names who asked, and is sent after a restart as accepted
 
 DATASET = "a" * 64  # the inventory the F7 requests are for
