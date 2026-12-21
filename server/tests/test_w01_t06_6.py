@@ -2,6 +2,7 @@
 database is a stand-in that records what was asked of it."""
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import shutil
@@ -10,6 +11,7 @@ import pytest
 from test_w01_t06_3 import Units, hub, posix_only  # noqa: F401 - hub is a fixture
 
 from spoolwarden import datastore_mode as dm, hostlayout
+from spoolwarden.cli import cmd_datastore
 from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.enterprise.store import conversion_import, conversion_recovery as recovery
 from spoolwarden.enterprise.store import conversion_preflight, conversion_validate
@@ -216,4 +218,39 @@ def test_a_new_conversion_shows_the_report_and_stops_nothing_when_declined(hub, 
         recovery.start(hub, accept=lambda r: shown.append(r) is not None, run=units.run, is_active=units.active)
     assert refused.value.code == "declined" and shown == [report] and units.calls == []
     assert dm.read_mode().mode == dm.LEGACY_SPLIT and not freezer.run_file().exists()
+
+
+@posix_only
+@pytest.mark.parametrize("error", [OSError("No space left on device"), RuntimeError("server closed the connection"),
+                                   freezer.Interrupted("SIGHUP")])
+def test_any_failure_of_the_command_names_the_way_out(hub, database, tmp_path, monkeypatch, capsys, error):
+    _interrupted(hub, tmp_path, Units(hostlayout.HUB_UNIT))
+
+    def fail():
+        raise error
+
+    monkeypatch.setattr(recovery, "resume", fail)
+    monkeypatch.setattr(cmd_datastore, "_require_root", lambda: True)
+    args = argparse.Namespace(resume=True, abandon=False, resolve=None, keep=None, row=None, yes=True)
+    assert cmd_datastore._handle_migrate(args) == 1
+    said = "".join(capsys.readouterr())
+    assert str(error) in said and "--resume" in said and "--abandon" in said
+
+
+@posix_only
+def test_abandon_without_the_snapshot_gives_the_hub_back_and_restores_nothing(hub, database, tmp_path):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    shutil.rmtree(run.source.state.parent)
+    (hub.state / "a.xml").write_text("<later/>")
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
+    assert refused.value.code == "snapshot_gone"
+    dm.check_start()
+    assert dm.read_mode().mode == dm.RECOVERY_REQUIRED
+    told = recovery.abandon(run=units.run, is_active=units.active)
+    assert "could not be compared" in told[0] and (hub.state / "a.xml").read_text() == "<later/>"
+    assert dm.read_mode().mode == dm.LEGACY_SPLIT and units.running == {hostlayout.HUB_UNIT}
+    assert not freezer.run_file().exists()
 

@@ -403,6 +403,8 @@ def _differences(root: ET.Element, source: core.Source) -> list[str]:
     found, out = set(), []
     for name, path, info in _walk(source):
         if _sidecar(path):
+            if path.name.endswith("-wal") and info.st_size:     # a write the database file does not hold yet
+                out.append(name)
             continue
         found.add(name)
         entry = recorded.get(name)
@@ -487,7 +489,8 @@ def load_run(record: Path | None = None) -> Conversion | None:
                           hashes_complete=root.attrib["hashes_complete"] == "1", phase=root.attrib["phase"],
                           active=tuple(root.attrib["units"].split()), record=record)
     except (OSError, ET.ParseError, KeyError, ValueError) as exc:
-        raise FreezeRefused("run_file", f"the run file {path} cannot be read ({type(exc).__name__})") from exc
+        raise FreezeRefused("run_file", f"the run file {path} cannot be read ({type(exc).__name__}): move it away, "
+                            "then `sudo systemctl restart spoolwarden-datastore-check` gives the earlier mode back") from exc
 
 
 def _siem_targets() -> tuple[str, ...]:
@@ -508,7 +511,8 @@ def conversion(live: core.Source, *, work: Path = WORK, siem_targets: tuple[str,
     targets = _siem_targets() if siem_targets is None else siem_targets
     with dm.transition_lock() as lock:
         if os.path.lexists(run_file(record)):
-            raise FreezeRefused("run", f"an earlier conversion is not finished: {run_file(record)}")
+            raise FreezeRefused("run", f"an earlier conversion is not finished ({run_file(record)}): "
+                                "`sudo spoolwarden datastore migrate --resume` or `--abandon`")
         mode = dm.read_mode().mode
         if mode != dm.LEGACY_SPLIT:     # read under the lock; only a split installation is converted
             raise FreezeRefused("mode", f"only a {dm.LEGACY_SPLIT} installation is converted, this one is {mode}")

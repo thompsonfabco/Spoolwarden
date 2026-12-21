@@ -7,6 +7,8 @@ when the root rules give that again.
 """
 from __future__ import annotations
 
+import os
+
 from .. import datastore_mode, demo, output
 from .common import _err_line
 from .registry import ArgSpec, CommandSpec
@@ -163,9 +165,22 @@ def _handle_prepare_backup(args, **_kw) -> int:
     return 0
 
 
+def _migrate_stopped(why: str) -> int:
+    """Say why a conversion command ended, and what brings the Hub back: the run's two commands while there is one."""
+    from ..enterprise.store.conversion_freeze import run_file
+
+    _err_line(why)
+    if os.path.lexists(run_file()):
+        _err_line("The conversion is unfinished: `sudo spoolwarden datastore migrate --resume` goes on, "
+                  "`sudo spoolwarden datastore migrate --abandon` returns the Hub to how it was.")
+    else:
+        _err_line("The Hub is as it was.")
+    return 1
+
+
 def _handle_migrate(args, **_kw) -> int:
     from ..enterprise.store import conversion_recovery
-    from ..enterprise.store.conversion_freeze import FreezeRefused
+    from ..enterprise.store.conversion_freeze import FreezeRefused, Interrupted
     from ..enterprise.store.conversion_import import ImportStopped
     from ..import_adapters.core import SourceChanged
     from . import context
@@ -199,6 +214,8 @@ def _handle_migrate(args, **_kw) -> int:
                     print(f"  {line}")
             for line in report.notes:
                 print(f"Note: {line}")
+            print("Activation is not part of this release: after the work the Hub stays stopped until "
+                  "`sudo spoolwarden datastore migrate --abandon`.")
             stop = context._confirm("Stop the Hub and convert it to PostgreSQL?", "Converting", yes=args.yes)
             if stop is not None:
                 declined.append(stop)
@@ -212,16 +229,17 @@ def _handle_migrate(args, **_kw) -> int:
             raise
     except datastore_mode.DatastoreRefused as e:
         _refusal_error(e)
-        return 1
+        return _migrate_stopped("The database mode did not allow it.")
     except FreezeRefused as e:
-        _err_line(e.message)
-        return 1
+        return _migrate_stopped(e.message)
     except SourceChanged:
-        _err_line("a source changed during the import: `sudo spoolwarden datastore migrate --abandon`")
-        return 1
+        return _migrate_stopped("a source changed during the import")
     except ImportStopped as e:
-        _err_line(f"the import stopped: {e}. `sudo spoolwarden datastore migrate --resume` or `--abandon`")
-        return 1
+        return _migrate_stopped(f"the import stopped: {e}")
+    except (Interrupted, KeyboardInterrupt) as e:
+        return _migrate_stopped(f"stopped by {e or 'SIGINT'}")
+    except Exception as e:  # noqa: BLE001 - a full disk or a restarting database: the owner needs the way out
+        return _migrate_stopped(f"the conversion failed: {type(e).__name__}: {e}")
     print(f"Imported, checked and sealed; {len(done.refused)} entries were refused. The Hub stays frozen: "
           "activation is not part of this release. `sudo spoolwarden datastore migrate --abandon` returns it.")
     return 0
