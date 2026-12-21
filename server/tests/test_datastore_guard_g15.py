@@ -158,6 +158,8 @@ def test_g15_stores_refuse_and_create_nothing_when_mode_blocks(env, monkeypatch,
     write, paths = env
     write(mode)
     for code, target, reader, writer in _store_ops(paths, monkeypatch):
+        if mode == dm.ENTERPRISE_PG and code == "C36":     # the layouts are in PostgreSQL there (test_t04_6_c.py)
+            continue
         for fn in (reader, writer):
             with pytest.raises(dm.DatastoreRefused) as exc:
                 fn()
