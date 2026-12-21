@@ -30,6 +30,7 @@ from starlette.routing import Route, WebSocketRoute
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
                                  verify_snapshot)
 from . import datastore_mode, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover, tags
+from .inventory import observations
 from .inventory.repository import StoreProvider
 from .inventory.sqlite_repository import SqliteStoreProvider
 from .inventory_client import MAINTENANCE_CODE, InventoryError
@@ -455,6 +456,20 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return meta_call(lambda db: inventory_meta.set_currency(db, value), write=True)
         raise SpoolmanError("unsupported inventory operation", 405)
 
+    def observation(kind, body):
+        """A weighed empty reel or a print rating from the Hub: this service alone writes the inventory's tables."""
+        handle = {"tare": observations.tare_in, "ratings": observations.ratings_in}.get(kind)
+        if handle is None:
+            raise SpoolmanError("unknown inventory operation", 404)
+        record, asked = body.get("record"), body.get("body")
+        if not (isinstance(body.get("authority"), str) and isinstance(record, dict) and isinstance(asked, dict)):
+            raise SpoolmanError("invalid observation", 422)
+        try:
+            with store.open_observations() as repo:
+                return handle(repo, body["authority"], record, asked, add=body.get("add") is True)
+        except ValueError as exc:
+            raise SpoolmanError(str(exc), 422) from None
+
     def list_query(request):
         params = request.query_params
         try:
@@ -476,6 +491,10 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         if method == "HEAD":
             method = "GET"
         guard()
+        # only a store that keeps observations has the route; the file stores leave them in the Hub's own file
+        if (operation[0] == "observations" and len(operation) == 2 and method == "POST" and not legacy
+                and not moonraker_only and hasattr(store, "open_observations")):
+            return observation(operation[1], body)
         with store.open() as repo:
             inventory = NativeInventory(repo)
             if len(operation) == 2 and operation[0] == "export" and operation[1] in ("spools", "filaments"):
