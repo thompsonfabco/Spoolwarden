@@ -169,9 +169,11 @@ def _refusal_text(exc: datastore_mode.DatastoreRefused) -> str:
     text = f"{datastore_mode.REASONS.get(exc.reason, exc.reason)} (reason {exc.reason}); {exc.action}"
     if exc.reason in ("sealed_source", "cutover_row"):
         # D489: a restore of a file backup never removes a seal; only these two ways do
-        text += (". A file backup is not restored over a sealed store. While a conversion is unfinished, "
-                 "`sudo spoolwarden datastore migrate --abandon` returns the Hub to its files. After activation, "
-                 "to return to pre-cutover data, use the authorized reverse export")
+        text += ". A file backup is not restored over a sealed store."
+        if exc.reason == "sealed_source":       # with a cutover row abandon is always refused
+            text += (" While a conversion is unfinished, `sudo spoolwarden datastore migrate --abandon` returns the "
+                     "Hub to its files.")
+        text += " After activation, to return to pre-cutover data, use the authorized reverse export"
     return text
 
 
