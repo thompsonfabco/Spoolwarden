@@ -16,6 +16,10 @@ SLOT_MAP = "M03"                                            # the store kept as 
 MAP_RECORD = (devices.BAD_RECORD, devices.BAD_VALUE, intake.BAD_PRINTER)  # a slot map's own faults; others: the file's
 LINKED = "a link instead of a folder"      # the readers' words for a link among the printer folders (core, intake)
 REMAP = "map that printer's slots again in the Hub, which is enough, or "  # the Hub saves a new map over a damaged one
+UNFINISHED = "unfinished"   # the word both SQLite readers use for a journal left beside the database (a power cut)
+SETTLES = ("a write to it was left unfinished, for example by a power cut, and the Hub finishes or undoes it by itself "
+           "at its next save: open the Hub's page or check again in a moment, and restore {path} from a backup only "
+           "if this stays")     # what to do about such a journal: it is no damage SQLite cannot repair
 
 
 def damaged(item: core.Refused) -> bool:
@@ -37,6 +41,12 @@ def whole_file(item: core.Refused) -> bool:
     return item.place == DAMAGED[item.code][2]
 
 
+def unfinished(item: core.Refused) -> bool:
+    """The SQLite file cannot be read now because a journal stands beside it: a write a power cut (or a write going on
+    at this moment) left unfinished, which SQLite rolls back by itself at the next write."""
+    return item.code != SLOT_MAP and whole_file(item) and UNFINISHED in item.reason
+
+
 def refusal(item: core.Refused, source: core.Source) -> tuple[str, str]:
     """(what was found, what to do) for the preflight's refusal of a damaged record."""
     store, root, name = DAMAGED[item.code]
@@ -49,6 +59,8 @@ def refusal(item: core.Refused, source: core.Source) -> tuple[str, str]:
                 f"remove the link itself (never what it points to) in {folder.parent if top else folder}, then check "
                 "again")
     message = f"The {store} record {item.place} cannot be imported: {item.reason}."
+    if unfinished(item):
+        return message, SETTLES.format(path=path)
     if whole_file(item):
         return message, (f"the file cannot be read as a whole and no command changes it: restore {path} from a "
                          "backup, then check again")

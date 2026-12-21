@@ -6223,6 +6223,7 @@ window.SW_TEXT = Object.freeze({
   "check_damaged_records": "{count} damaged records would stop a conversion to PostgreSQL",
   "check_damaged_records_fix": "run: sudo spoolwarden datastore discard-damaged. It lists them, keeps a copy of each file and removes only them; a file it cannot read as a whole it leaves for a restore from a backup",
   "check_damaged_records_slot_map": "for a slot map, mapping that printer's slots again in the Hub is enough. Otherwise {fix}",
+  "check_damaged_records_unfinished": "a write to {path} was left unfinished, for example by a power cut, and the Hub finishes or undoes it by itself at its next save: open the Hub's page or try again in a moment, and restore that file from a backup only if this stays. Otherwise {fix}",
   "check_damaged_unread": "Damaged records could not be looked for ({reason})",
   "check_saves_none": "This save is finished or gone.",
   "check_not_sent": "{count} inventory changes made before the restore were not confirmed and are not sent again",

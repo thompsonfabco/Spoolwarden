@@ -7,6 +7,8 @@ import json
 import os
 import sqlite3
 import stat
+import subprocess
+import sys
 from contextlib import closing
 
 import pytest
@@ -24,6 +26,14 @@ GOOD = {"unit": "spools", "target": 2, "revision": 1}                   # a soun
 RECALLS = {"version": 1, "revision": 1, "rules": []}                     # a sound recall document
 PRINTER = "EXAMPLE0001"                                                  # a made-up printer serial
 OTHER = "EXAMPLE0002"                                                    # a second made-up printer serial
+WRITE_NOW = ("import sqlite3, sys\n"
+             "sqlite3.connect(sys.argv[1], timeout=0, isolation_level=None).execute('BEGIN IMMEDIATE')\n")  # a writer
+CUT = ("import os, sqlite3, sys\n"
+       "db = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+       "db.execute('PRAGMA cache_size=1')\n"
+       "db.execute('BEGIN')\n"
+       "db.execute(\"UPDATE preferences SET data = data || ' '\")\n"
+       "os._exit(0)\n")                     # a write a power cut stops: its journal stays beside the file
 
 
 class Stopped(BaseException):
@@ -192,13 +202,15 @@ def test_a_stop_between_the_copy_and_the_removal_changes_nothing_and_a_second_ru
     if store == "json":
         path, step = source.state / "shopping-list.json", "_remove_json"
         _json(path, {"inv": {"1": GOOD, "2": {"unit": "kg"}}})
-    else:
-        path, step = source.state / "inventory-preferences.sqlite3", "_remove_rows"
+    else:       # the removal runs in its own process: root stops once the copy is kept, before its word to go
+        path, step = source.state / "inventory-preferences.sqlite3", "_keep"
         _preferences(source, ("who", "inv", '{"favorites": [], "searches": {}}'), ("who", "x", "not json"))
     before = path.read_bytes()
     real = getattr(dd, step)
 
     def stopped(*args):
+        if step == "_keep":
+            real(*args)
         raise Stopped()
 
     monkeypatch.setattr(dd, step, stopped)
@@ -304,3 +316,71 @@ def test_the_checks_row_names_the_command_only_when_damaged_records_exist(instal
     monkeypatch.setattr(dd, "_read", real)
     monkeypatch.setattr(dm, "read_mode", lambda *a, **k: SimpleNamespace(mode=dm.ENTERPRISE_PG))
     assert list(status.damaged_rows()) == []                            # never on PostgreSQL
+
+
+def _can_write(path) -> bool:
+    """Whether a second process could begin a write to `path` at this moment."""
+    done = subprocess.run([sys.executable, "-c", WRITE_NOW, str(path)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 or "locked" in done.stderr, done.stderr
+    return done.returncode == 0
+
+
+@pytest.mark.parametrize("store", ["M19", "I02"])
+def test_no_other_process_can_write_the_sqlite_file_while_its_copy_is_kept(source, monkeypatch, store):
+    """Review point 13: from its read to its commit the removal holds SQLite's write lock, and nothing in the process
+    that holds it opens the file in another way. A second process is refused while the copy is written and synced."""
+    if store == "M19":
+        path = source.state / "inventory-preferences.sqlite3"
+        _preferences(source, ("who", "inv", '{"favorites": [], "searches": {}}'), ("who", "x", "not json"))
+    else:
+        path = source.inventory / "inventory-meta.db"
+        _meta(source, ("INSERT INTO setting VALUES (?, ?)", ("currency", b"\x00")))
+    real, tries = dd._keep, []
+
+    def keep(*args):
+        tries.append(_can_write(path))
+        kept = real(*args)
+        tries.append(_can_write(path))
+        return kept
+
+    monkeypatch.setattr(dd, "_keep", keep)
+    assert _can_write(path)
+    kept, = _discard_all(source)
+    assert tries == [False, False] and _can_write(path)
+    assert (kept / path.name).exists() and dd._read(source, store)[0] == []
+    _passes(source)
+
+
+def test_the_checks_row_keeps_the_hubs_own_lock_on_the_preferences(installed):
+    """Review point 17: the row is made inside the Hub, which may hold a write lock on the preferences. It reads the
+    file through SQLite alone, so that lock stays."""
+    from spoolwarden import status
+
+    path = installed.state / "inventory-preferences.sqlite3"
+    _preferences(installed, ("who", "inv", '{"favorites": [], "searches": {}}'), ("who", "x", "not json"))
+    with closing(sqlite3.connect(path, isolation_level=None)) as hub:
+        hub.execute("BEGIN IMMEDIATE")
+        row, *details = status.damaged_rows()
+        assert row.text.startswith("1 damaged records") and "authority 'x'" in details[0].text
+        assert not _can_write(path)
+        hub.execute("ROLLBACK")
+
+
+def test_a_journal_a_power_cut_left_is_settled_by_the_hub_and_restored_only_if_it_stays(installed):
+    """Review point 16: such a journal is no damage; the Hub's next save rolls it back."""
+    from spoolwarden import status
+
+    path = installed.state / "inventory-preferences.sqlite3"
+    _preferences(installed, *[("who", f"inv{n}", '{"favorites": [], "searches": {}}' + " " * 500) for n in range(400)])
+    subprocess.run([sys.executable, "-c", CUT, str(path)], check=True, timeout=60)
+    assert os.path.getsize(f"{path}-journal") > 0
+    plan, = dd.survey(installed)
+    assert plan.unfinished and not plan.records and plan.blocked
+    assert "open the Hub's page" in plan.advice and "only if this stays" in plan.advice
+    found, = cp.read_sources(installed, ADAPTERS)[1]
+    assert "only if this stays" in found.action and damaged_records.COMMAND not in found.action
+    row, *_ = status.damaged_rows()
+    assert "left unfinished" in row.fix and "only if this stays" in row.fix
+    with closing(sqlite3.connect(path)) as hub:        # the Hub's next use rolls the write back
+        hub.execute("SELECT count(*) FROM preferences").fetchone()
+    assert dd.survey(installed) == [] and list(status.damaged_rows()) == []

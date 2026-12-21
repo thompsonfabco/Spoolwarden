@@ -6,7 +6,12 @@ second rule; this module only finds where in the file each such record is. For e
 own writers of that store it reads the file again and must find exactly what was shown, copies the whole file into a new
 root-only folder (synced), removes only those records in one step (SQLite: one transaction; JSON: a synced temporary
 file and a rename; a slot map: its files, the XML last), and reads it again: the sound records must be as they were. A
-file that cannot be read as a whole is never touched."""
+file that cannot be read as a whole is never touched.
+
+A SQLite store is read only through SQLite: a copy made by SQLite's backup, which the import's reader reads in a private
+folder. On Linux closing any plain descriptor of the file drops every SQLite lock the process holds on it (the Hub's
+own, in its Checks). Its removal runs in a process of its own, as the file's owner (root opens no such file by its
+path, D520): it holds the write lock from the read to the commit, and checks the result before it commits."""
 from __future__ import annotations
 
 import json
@@ -14,21 +19,28 @@ import os
 import re
 import sqlite3
 import stat
+import subprocess
+import sys
+import tempfile
 import time
 import uuid
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import BinaryIO
 
 from ... import datastore_mode as dm
 from ... import hostlayout, locks, pairing, safe_fs, work_admission
 from ...import_adapters import core
 from . import conversion_files as files
 from . import conversion_freeze, import_registry
-from .damaged_records import DAMAGED, SLOT_MAP, damaged, linked, whole_file
+from .damaged_records import DAMAGED, SETTLES, SLOT_MAP, damaged, linked, unfinished, whole_file
 
 KEEP = conversion_freeze.WORK       # the copies' folder: root's alone; purge removes it, a plain uninstall names it
 LOCK_WAIT = 10.0                    # seconds to wait for a writer's lock before refusing
+NOT_A_DATABASE = b"not a database\n"    # the copy of a file SQLite cannot read as a whole: the reader refuses it whole
+CHILD = ("import sys; sys.path.insert(0, sys.argv[1]); "
+         "from spoolwarden.enterprise.store.damaged_discard import _child; _child()")  # the removal's own process
 MAP_FORMS = ("slotmap.json.sha256", "slotmap.json", "slotmap.xml")  # a slot map's files, removed XML last: no twin left
 MAP_WRITERS = (hostlayout.HUB_UNIT, hostlayout.WEB_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT)  # hold no shared lock
 LINK_NOTE = "a link stands here, not a printer folder"     # the words for a link among the printer folders
@@ -57,6 +69,7 @@ class Plan:
     path: Path                                          # the file, or the printer's folder
     records: list[Record] = field(default_factory=list)     # what would be removed
     blocked: list[str] = field(default_factory=list)        # damaged records this command does not remove, and why
+    unfinished: bool = False        # a journal a power cut left stands beside the SQLite file: SQLite settles it
 
     @property
     def store(self) -> str:
@@ -71,6 +84,8 @@ class Plan:
         """What to do about a file this command does not touch."""
         if any(LINK_NOTE in b for b in self.blocked):
             return f"remove the link itself (never what it points to) in {self.path}"
+        if self.unfinished:
+            return f"this file is not changed: {SETTLES.format(path=self.path)}"
         remap = "map that printer's slots again in the Hub, or " if self.code == SLOT_MAP else ""
         return (f"this file is not changed: {remap}restore {self.path} from a backup "
                 "(`sudo spoolwarden restore` brings back the whole Hub)")
@@ -128,6 +143,7 @@ def _sqlite_plan(code: str, path: Path, found: list[core.Refused], db: sqlite3.C
     """Positions are the reader's ORDER BY. Rows that sort alike are told apart by nothing: they are removed only when
     every one of them is damaged."""
     plan, placed = Plan(code, path), set()          # placed: ids of the refusals a table below takes
+    plan.unfinished = any(unfinished(item) for item in found)
     for table, order, words, columns in TABLES[code]:
         pattern = re.compile(re.escape(path.name) + f" {words} " + r"(\d+)")
         hits = {}                                   # position (from 1) -> its refusal
@@ -194,21 +210,69 @@ def _sqlite(path: Path, *, write: bool) -> sqlite3.Connection:
     return db
 
 
-def _plans(source: core.Source, code: str, db: sqlite3.Connection | None = None) -> list[Plan]:
+def _memory(image: bytes | None) -> sqlite3.Connection:
+    """A connection to the copy `image`, in memory; empty when there is none SQLite can read."""
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    db.text_factory = bytes
+    if image and image != NOT_A_DATABASE:
+        with suppress(sqlite3.Error):
+            db.deserialize(image)
+    return db
+
+
+def _image(path: Path) -> bytes | None:
+    """The database as SQLite reads it, copied by SQLite's backup from a connection of its own: SQLite keeps the
+    process's locks on the file when that connection closes, which a plain open and close would drop. None: a journal a
+    power cut left must be rolled back first; NOT_A_DATABASE: SQLite cannot read it as a whole."""
+    try:
+        with closing(_sqlite(path, write=False)) as db, closing(sqlite3.connect(":memory:")) as copy:
+            db.backup(copy)
+            return copy.serialize()
+    except sqlite3.Error as error:
+        name = getattr(error, "sqlite_errorname", "") or ""
+        if name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
+            raise Refused(f"the Hub is writing {path}; try again") from None
+        return None if name == "SQLITE_READONLY_ROLLBACK" else NOT_A_DATABASE
+
+
+def _read_copy(code: str, image: bytes | None) -> tuple[list[core.Refused], list[core.Row]]:
+    """`_read` of a SQLite store over its copy `image`, in a private folder removed after. The reader's own rule sees
+    what SQLite read; a journal to roll back first (None) stands beside the copy as beside the file."""
+    name = DAMAGED[code][2]
+    with tempfile.TemporaryDirectory(prefix="spoolwarden-damaged-") as tmp:
+        folder = Path(tmp)
+        written = {name: image or b""} if image is not None else {name: b"", name + "-journal": b"\1"}
+        for file_name, data in written.items():
+            fd = os.open(folder / file_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+        return _read(core.Source(folder, folder, folder, folder, folder), code)
+
+
+def _regular(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def _plans(source: core.Source, code: str) -> list[Plan]:
+    path = _file(source, code)
+    if code in TABLES:
+        if not _regular(path):          # nothing, a link or a folder: the reader opens no database through it
+            found, image = _read(source, code)[0], None
+        else:
+            image = _image(path)
+            found = _read_copy(code, image)[0]
+        if not found:
+            return []
+        with closing(_memory(image)) as db:
+            return [_sqlite_plan(code, path, found, db)]
     found, _rows = _read(source, code)
     if not found:
         return []
     if code == SLOT_MAP:
         return _map_plans(source, found)
-    path = _file(source, code)
-    if code in TABLES:
-        if db is not None:
-            return [_sqlite_plan(code, path, found, db)]
-        try:
-            with closing(_sqlite(path, write=False)) as reader:
-                return [_sqlite_plan(code, path, found, reader)]
-        except sqlite3.Error:
-            return [_sqlite_plan(code, path, found, None)]
     try:
         data = core.read_json(path)
     except core.Unreadable:
@@ -316,9 +380,10 @@ def _same(plan: Plan, now: list[Plan]) -> Plan:
     return fresh
 
 
-def _check(plan: Plan, source: core.Source, rows: list[core.Row], kept: Path, db=None) -> None:
-    """Read the file again: no damaged record of it is left and every sound record is as it was."""
-    left = [p for p in _plans(source, plan.code, db) if p.path == plan.path]
+def _check(plan: Plan, source: core.Source, rows: list[core.Row], kept: Path) -> None:
+    """Read the file again: no damaged record of it is left and every sound record is as it was. (A SQLite store is
+    checked before its commit, in `_remove_in_child`.)"""
+    left = [p for p in _plans(source, plan.code) if p.path == plan.path]
     if left or _read(source, plan.code)[1] != rows:
         raise Refused(f"{plan.path} does not read as expected after the removal. The whole file as it was is kept in "
                       f"{kept}; put it back from there")
@@ -374,35 +439,133 @@ def _remove_json(plan: Plan, data: dict) -> None:
     safe_fs.fsync_dir(plan.path.parent)
 
 
+def _send(stream: BinaryIO, message: dict, data: bytes = b"") -> None:
+    """One message between root's command and the removal's process: a JSON line, then `size` bytes."""
+    stream.write(json.dumps({**message, "size": len(data)}).encode("utf-8") + b"\n" + data)
+    stream.flush()
+
+
+def _receive(stream: BinaryIO) -> tuple[dict, bytes]:
+    """EOFError when the other side has gone."""
+    line = stream.readline()
+    if not line.endswith(b"\n"):
+        raise EOFError
+    message = json.loads(line.decode("utf-8"))
+    data = stream.read(message["size"]) if message["size"] else b""
+    if len(data) != message["size"]:
+        raise EOFError
+    return message, data
+
+
+def _as_owner(info: os.stat_result) -> dict:
+    """Popen's arguments that run the removal as the file's owner, with that user's groups; nothing when not root."""
+    if os.name == "nt" or os.geteuid() != 0:
+        return {}
+    import pwd
+
+    try:
+        groups = os.getgrouplist(pwd.getpwuid(info.st_uid).pw_name, info.st_gid)
+    except KeyError:                    # a number without a name: its own group alone
+        groups = []
+    return {"user": info.st_uid, "group": info.st_gid, "extra_groups": groups}
+
+
 def _discard_sqlite(plan: Plan, source: core.Source) -> Path:
-    _read_file(source, plan.path)                       # a plain file, before SQLite opens it
-    with closing(_sqlite(plan.path, write=True)) as db:
+    """Root keeps the copy; the file's owner does the rest in its own process (`_child`), which holds SQLite's write
+    lock from its read until its commit. Root never opens the file."""
+    with files.folder(source, plan.path.parent) as dfd:
+        info = files.look(dfd, plan.path.name, plan.path)      # a link or a second name is refused
+    if info is None or not stat.S_ISREG(info.st_mode):
+        raise Refused(f"{plan.path} is not a plain file; nothing was removed")
+    top = str(Path(__file__).resolve().parents[3])             # the folder this program is imported from
+    proc = subprocess.Popen([sys.executable, "-I", "-B", "-c", CHILD, top], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, cwd=os.path.abspath(os.sep),
+                            env={"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")}, **_as_owner(info))
+    kept = None
+    try:
+        with suppress(BrokenPipeError):     # a process that has gone is named by `_answer`
+            _send(proc.stdin, {"code": plan.code, "path": str(plan.path), "shown": plan.shown})
+        image = _answer(proc, kept)[1]
+        kept = _keep(plan, {plan.path.name: image})             # whole, root's alone and on disk before any removal
+        with suppress(BrokenPipeError):
+            _send(proc.stdin, {"kept": str(kept)})
+        _answer(proc, kept)
+        return kept
+    finally:
+        with suppress(OSError):
+            proc.stdin.close()          # a removal not yet told to go rolls back and ends
+        try:
+            proc.wait(timeout=LOCK_WAIT)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
+
+
+def _answer(proc: subprocess.Popen, kept: Path | None) -> tuple[dict, bytes]:
+    try:
+        message, data = _receive(proc.stdout)
+    except (EOFError, ValueError, KeyError):
+        if kept is None:
+            raise Refused("the removal's own process ended before it answered; nothing was removed") from None
+        raise Refused("the removal's own process ended before it answered: run the command again to see what is "
+                      f"left. The whole file as it was is kept in {kept}") from None
+    if "refused" in message:
+        raise Refused(message["refused"])
+    return message, data
+
+
+def _child() -> None:
+    """The removal from a SQLite store, run by `_discard_sqlite` as the file's owner; it talks over stdin and stdout."""
+    reader, writer = sys.stdin.buffer, sys.stdout.buffer
+    try:
+        request, _ = _receive(reader)
+        _remove_in_child(request, reader, writer)
+    except Refused as refused:
+        text = str(refused)
+    except BaseException as error:  # noqa: BLE001 - every end is answered; the transaction was rolled back
+        text = f"the removal stopped ({type(error).__name__}: {error}); nothing was removed"
+    else:
+        return
+    with suppress(OSError):
+        _send(writer, {"refused": text})
+
+
+def _remove_in_child(request: dict, reader: BinaryIO, writer: BinaryIO) -> None:
+    """Under BEGIN IMMEDIATE: the copy by SQLite's backup, the reader's rule over it, the copy handed to root, and once
+    root has it on disk the removal, checked on this connection before COMMIT. Any other end rolls back."""
+    code, path = request["code"], Path(request["path"])
+    with closing(_sqlite(path, write=True)) as db:
         try:
             db.execute("BEGIN IMMEDIATE")               # the Hub's writers take this same lock
         except sqlite3.OperationalError:
-            raise Refused(f"the Hub is writing {plan.path}; try again") from None
+            raise Refused(f"the Hub is writing {path}; try again") from None
         try:
-            _found, rows = _read(source, plan.code)
-            fresh = _same(plan, _plans(source, plan.code, db))
-            raw, _info = _read_file(source, plan.path)  # no other writer can commit while this lock is held
-            kept = _keep(plan, {plan.path.name: raw})
-            _remove_rows(plan, db, fresh)
+            image = _image(path)                        # a second connection: this lock stays held
+            if image is None or image == NOT_A_DATABASE:
+                raise Refused(f"{path} cannot be read as a whole now; nothing was removed")
+            found, rows = _read_copy(code, image)
+            fresh = _sqlite_plan(code, path, found, db) if found else Plan(code, path)
+            if json.loads(json.dumps(fresh.shown)) != request["shown"]:
+                raise Refused(f"the damaged records of {path} changed since they were listed; run the command again")
+            _send(writer, {"copy": True}, image)
+            if not _receive(reader)[0].get("kept"):     # root's word that the copy is whole and on disk
+                raise Refused(f"{path}: the copy was not kept; nothing was removed")
+            _remove_rows(fresh, db)
+            left, now = _read_copy(code, db.serialize())   # this connection's own view, not yet committed
+            if left or now != rows:
+                raise Refused(f"{path} would not read as expected after the removal; nothing was removed")
             db.execute("COMMIT")
         except BaseException:
             if db.in_transaction:
                 db.execute("ROLLBACK")
             raise
-        db.execute("BEGIN IMMEDIATE")                   # read again with no writer in between
-        try:
-            _check(plan, source, rows, kept, db)
-        finally:
-            db.execute("ROLLBACK")
-    return kept
+    _send(writer, {"done": True})
 
 
-def _remove_rows(plan: Plan, db: sqlite3.Connection, fresh: Plan) -> None:
+def _remove_rows(plan: Plan, db: sqlite3.Connection) -> None:
     """In the open transaction, which commits them in one step."""
-    for record in fresh.records:
+    for record in plan.records:
         table, rowid = record.key
         if db.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,)).rowcount != 1:
             raise Refused(f"{plan.path}: a record to remove was not there; nothing was removed")

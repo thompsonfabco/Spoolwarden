@@ -6657,6 +6657,7 @@
   "check_damaged_records": "{count} beschädigte Einträge würden eine Umstellung auf PostgreSQL anhalten",
   "check_damaged_records_fix": "ausführen: sudo {command} datastore discard-damaged. Der Befehl listet sie auf, behält eine Kopie jeder Datei und entfernt nur sie; eine Datei, die er nicht als Ganzes lesen kann, bleibt für eine Wiederherstellung aus einer Sicherung",
   "check_damaged_records_slot_map": "bei einer Slot-Zuordnung genügt es, die Slots dieses Druckers im Hub neu zuzuordnen. Sonst {fix}",
+  "check_damaged_records_unfinished": "ein Schreibvorgang in {path} blieb unvollendet, etwa durch einen Stromausfall; der Hub schließt ihn beim nächsten Speichern selbst ab oder macht ihn rückgängig: Öffnen Sie die Seite des Hubs oder versuchen Sie es gleich noch einmal, und stellen Sie die Datei nur aus einer Sicherung wieder her, wenn dies bleibt. Sonst {fix}",
   "check_damaged_unread": "Nach beschädigten Einträgen konnte nicht gesucht werden ({reason})",
   "check_saves_none": "Dieser Vorgang ist abgeschlossen oder nicht mehr da.",
   "check_not_sent": "{count} Bestandsänderungen von vor der Wiederherstellung wurden nicht bestätigt und werden nicht erneut gesendet",
