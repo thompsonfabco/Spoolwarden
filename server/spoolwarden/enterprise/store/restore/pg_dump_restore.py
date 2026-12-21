@@ -247,6 +247,23 @@ def _refuse_filtered_tables(cur: Any, spec: BackupSpec) -> None:
         raise StoreError(f"row level security would leave rows out of the dump: {', '.join(hidden)}")
 
 
+def _refuse_active_staging(cur: Any, spec: BackupSpec) -> None:
+    """Refuse a dump of a converted Hub unless the conversion's staging is verified inactive: its rows are not
+    exported (the schema comes back from the migrations), no run is open and none is waiting."""
+    cur.execute("SELECT to_regclass('sw_meta.import_pending') IS NOT NULL")
+    if not cur.fetchone()[0]:
+        return      # a schema from before the staging table
+    if "sw_meta.import_pending" not in spec.exclude_table_data:
+        raise StoreError("the conversion's staging rows are not excluded from the dump")
+    cur.execute(
+        "SELECT (SELECT count(*) FROM sw_meta.migration_run WHERE state IN ('running', 'stopped')), "
+        "(SELECT count(*) FROM sw_meta.import_pending)"
+    )
+    runs, rows = cur.fetchone()
+    if runs or rows:
+        raise StoreError(f"a conversion's staging is active ({runs} open runs, {rows} waiting rows); no dump was made")
+
+
 def _verify_dump_toc(pg_restore_bin: Path, dump_path: Path) -> list[str]:
     """Run ``pg_restore --list`` to verify the custom-format archive TOC and return TOC lines."""
     try:
@@ -619,6 +636,8 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
                 _query_dump_metadata(cur, spec)
             )
             _refuse_filtered_tables(cur, spec)
+            if source is not None and source.mode == datastore_mode.ENTERPRISE_PG:
+                _refuse_active_staging(cur, spec)
             from ....plugins.print_management import artifact_snapshot
             artifact_blobs = tuple(artifact_snapshot.query_db_artifacts(cur))
             migrations, database_name, identifier_hash = _query_dump_origin(cur)
