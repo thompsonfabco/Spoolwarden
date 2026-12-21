@@ -51,15 +51,14 @@ class Inert:
     held: list[tuple[str, str]]                 # payload blobs the database cannot give whole: (digest, reason)
     rules: list[str]                            # addresses of the webhook rules that were on
     subscriptions: list[tuple[str, str, str]]   # revoked project subscriptions: (owner, name, address)
-    library: bool = False                       # the profile library fell back to the one this release ships
+    library: bool = False                       # the downloaded profile library is gone: it is empty
 
     def lines(self) -> list[str]:
         out = [f"Webhook rule switched off: {url}. Turn it on again where webhooks are set up." for url in self.rules]
         out += [f"Project webhook subscription of {owner} revoked: {name or 'unnamed'}, {url}. Nothing is sent until "
                 "it is added again with this address." for owner, name, url in self.subscriptions]
         if self.library:
-            out.append("The downloaded profile library is not in a backup: the one shipped with this release is in use. "
-                       "Fetch the library again.")
+            out.append("The downloaded profile library is not in a backup, so the library is empty now. Fetch it again.")
         return out
 
 
