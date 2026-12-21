@@ -136,6 +136,26 @@ def test_rebind_refuses_a_database_that_needs_a_newer_release(stale, pg_role_con
     assert dm.read_mode().record == stale.record and _epoch(pg_role_conn) == 7
 
 
+@pytest.mark.parametrize("configured_is_new", [False, True])
+def test_rebind_follows_a_database_that_only_changed_its_name(bound, pg_role_conn, monkeypatch, configured_is_new):
+    real = datastore_rebind.conninfo.load_config()
+    new = real.dbname                                               # the database that exists
+    record = replace(bound, database_name="before_rename")
+    _write(record)
+    cfg = replace(real, dbname=new if configured_is_new else "before_rename")
+    monkeypatch.setattr(datastore_rebind.conninfo, "load_config", lambda: cfg)
+    written: list[str] = []                                         # names put into database.xml
+    monkeypatch.setattr(datastore_rebind, "_write_database_name", written.append)
+    monkeypatch.setattr(datastore_rebind, "_connect", lambda name: pg_role_conn("sw_owner", dbname=name))
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)
+    seen = datastore_rebind.inspect("" if configured_is_new else new)
+    assert (seen.database_name, seen.record) == (new, record) and dm.read_mode().record == record
+    with dm.transition_lock():
+        result = datastore_rebind.rebind(seen)
+    assert (result.mode, result.database_name, result.epoch) == (dm.ENTERPRISE_PG, new, 8)
+    assert written == ([] if configured_is_new else [new]) and _epoch(pg_role_conn) == 8
+
+
 def test_rebind_leaves_a_healthy_installation_alone(bound, monkeypatch):
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     with pytest.raises(dm.DatastoreRefused, match="ENTERPRISE_PG"):

@@ -39,13 +39,17 @@ def _refuse(detail: str, *, reason: str = "identity_mismatch", action: str = _VE
     return dm.DatastoreRefused(reason, detail, action=action)
 
 
-def _record() -> dm.Record:
+def _record(database_name: str) -> dm.Record:
+    """The record to re-bind to `database_name` ("" for the one database.xml names): a RECOVERY_REQUIRED one, or an
+    ENTERPRISE_PG one that names another database (renamed; the caller checks cluster and cutover id on it)."""
     state = dm.read_mode()
-    if state.mode == dm.ENTERPRISE_PG:
+    renamed = (state.mode == dm.ENTERPRISE_PG and state.record is not None
+               and (database_name or conninfo.load_config().dbname) != state.record.database_name)
+    if state.mode == dm.ENTERPRISE_PG and not renamed:
         datastore_copy.mark_stale_root()    # the Hub may not have reported it yet
         state = dm.read_mode()
     record = state.record
-    if state.mode != dm.RECOVERY_REQUIRED or record is None:
+    if record is None or not (renamed or state.mode == dm.RECOVERY_REQUIRED):
         raise _refuse(f"the record says {state.mode}", reason="recovery_required",
                       action="only a RECOVERY_REQUIRED record is re-bound; nothing was changed")
     if record.reason == "migration_interrupted":
@@ -102,11 +106,12 @@ def _same_cluster(system: str, record: dm.Record) -> None:
 
 def inspect(database_name: str = "") -> Binding:
     """Check the database `datastore rebind` would bind (database.xml's, or `database_name`). The database is not
-    changed; a stale ENTERPRISE_PG record is first recorded as such."""
+    changed; a stale ENTERPRISE_PG record is first recorded as such. Under another name than the record's, only a
+    database with the record's cluster and cutover id gets further."""
     helper_client.require_root("re-binding the database")
     if database_name and not _DATABASE_NAME.fullmatch(database_name):
         raise _refuse("not a database name", action="give the name of the database to bind")
-    record = _record()
+    record = _record(database_name)
     cfg = conninfo.load_config()
     configured = cfg.dbname
     name = database_name or configured
@@ -185,7 +190,7 @@ def rebind(seen: Binding) -> dm.Record:
     """Bind the database the owner confirmed: on the record's own cluster, with the epoch and generation shown. The
     caller holds the transition lock."""
     helper_client.require_root("re-binding the database")
-    if _record() != seen.record:
+    if _record(seen.database_name) != seen.record:
         raise _refuse("the record changed meanwhile", reason="recovery_required",
                       action="nothing was re-bound; run `sudo spoolwarden datastore rebind` again")
     return bind_above(seen.database_name, seen.record, same_cluster=True, confirmed=(seen.epoch, seen.generation))
