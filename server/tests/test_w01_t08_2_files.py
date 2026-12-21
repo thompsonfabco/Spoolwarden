@@ -245,5 +245,6 @@ def test_the_run_places_the_files_on_its_way_from_the_swap_to_the_re_bind(host, 
     swapped = restore_journal.completed(_journal())
     monkeypatch.setattr(dm, "read_mode", lambda *a: SimpleNamespace(record=None))
     monkeypatch.setattr(bound_run.datastore_rebind, "bind_above", lambda *a, **k: None)
+    monkeypatch.setattr(bound_run.swap, "open_database", lambda *a: None)
     bound_run._forward(None, swapped)
     assert (host.roots[ETC] / "config.xml").read_bytes() == b"new" and not host.own.exists()

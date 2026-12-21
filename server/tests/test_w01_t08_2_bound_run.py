@@ -66,3 +66,15 @@ def test_bound_means_the_re_bind_wrote_its_record(monkeypatch, phase, epoch, bou
     journal = restore_journal.Journal("s", "c1", dm.ENTERPRISE_PG, "c1", 2, "spool", "spool_restore",
                                       "spool_before_restore", phase, start_epoch=5)
     assert bound_run._bound(journal) is bound
+
+
+def test_a_database_left_closed_by_a_stop_is_opened_before_the_re_bind(monkeypatch):
+    done = []
+    monkeypatch.setattr(bound_run.swap, "open_database", lambda admin, name: done.append(name))
+    monkeypatch.setattr(bound_run.files, "apply", lambda journal: None)
+    monkeypatch.setattr(bound_run.files, "finish", lambda journal: None)
+    monkeypatch.setattr(bound_run.datastore_rebind, "bind_above", lambda name, *a, **k: done.append("bind " + name))
+    journal = restore_journal.Journal("s", "c1", dm.ENTERPRISE_PG, "c1", 2, "spool", "spool_restore",
+                                      "spool_before_restore", "swapped", True)
+    bound_run._forward(None, journal)
+    assert done == ["spool", "bind spool"]

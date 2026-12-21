@@ -103,8 +103,9 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
                     journal = restore_journal.intend(journal, "target-verified")
                     lines = target.make_inert(scratch, work_dir / "artifacts").lines()
                     with scratch.transaction(), scratch.cursor() as cur:
-                        rls_policies.check_rls_gate(scratch)        # privileges and row security as this release has them
                         verifier.verify_audit_chain(cur)
+                        restore_load._as_owner(cur)     # as the superuser every policy reads as different
+                        rls_policies.check_rls_gate(scratch)        # privileges and row security as this release has them
                 _notes().write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
                 journal = restore_journal.completed(journal)
                 _admit(connect, record)             # again, before the swap
@@ -124,6 +125,7 @@ def _forward(admin, journal: Journal) -> list[str]:
         journal = swap.swap(admin, journal)
     if journal.phase == "swapped" and not journal.done:    # stopped between its two journal writes
         journal = restore_journal.completed(journal)
+    swap.open_database(admin, journal.live_db)      # a stop may have left it closed, whatever the phase says
     files.apply(journal)        # before the journal says "rebound": from then on it places nothing
     journal = restore_journal.intend(journal, "rebound")
     datastore_rebind.bind_above(journal.live_db, dm.read_mode().record, same_cluster=True)
