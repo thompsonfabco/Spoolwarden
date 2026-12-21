@@ -204,7 +204,7 @@ def _lines(side: Side) -> dict:
     out = {f"line {key}": _plain(line) for key, line in found.items()}
     out.update((label, _plain(row)) for label, row in left_out.unloaded(found.invalid))
     if side.kind == FILES:
-        left_out.note_lines(side.notes)     # each row by its position, and by its id when that stands once
+        left_out.note_lines(side.notes, found.rows)     # each row by its position, and by its id when it stands once
     return out
 
 

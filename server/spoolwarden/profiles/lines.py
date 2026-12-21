@@ -110,6 +110,7 @@ class LineSet(dict):
         super().__init__(*a, **kw)
         self.invalid: list = []
         self.notes: list[str] = []
+        self.rows: list = []        # the file's rows as this read found them, in file order (empty from the database)
 
 
 def _note(lines: dict, text: str) -> None:
@@ -679,6 +680,7 @@ def load() -> LineSet:
         datastore_mode.guard_store("C01", xp)
         statexml.migrate(path, data)            # the first read of an older Hub's file writes the XML form
     out = LineSet()
+    out.rows = rows
     for r in rows:
         line = _row(r)
         if line is None or line.line_id in out:
