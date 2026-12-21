@@ -230,3 +230,9 @@ def test_pg_setting_a_secret_again_works_over_a_row_that_does_not_open(moved_pg,
     assert context.read_key() == "other-key"
     assert local_reader._token() == "other-token"
     assert library._token() == "other-token"
+
+
+def test_no_keep_days_is_given_when_the_setting_cannot_be_read(moved_unreachable, capsys):
+    from spoolwarden.backup.__main__ import main
+    assert main(["keep-days"]) == 1
+    assert capsys.readouterr().out == ""
