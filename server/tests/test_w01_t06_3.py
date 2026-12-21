@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden import config, datastore_mode as dm
+from spoolwarden import config, datastore_mode as dm, hostlayout
 from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.import_adapters import core
 
@@ -62,7 +62,7 @@ def _proc(tmp_path: Path, pid: int, holds: Path) -> Path:
 def test_a_holder_is_named_and_a_writer_is_refused_while_frozen(hub, tmp_path):
     held = hub.state / "reads.xml"
     held.write_text("<reads/>")
-    units = Units("filament-kit.service", "filament-kit-backup.timer")
+    units = Units(hostlayout.HUB_UNIT, hostlayout.BACKUP_TIMER)
     proc, seen = _proc(tmp_path, 4242, held.resolve()), []
 
     def stop(command):
@@ -76,7 +76,7 @@ def test_a_holder_is_named_and_a_writer_is_refused_while_frozen(hub, tmp_path):
         freezer.freeze(lock, hub, run=stop, is_active=units.active, proc_root=proc)
     assert stopped.value.code == "holder" and "4242 (stray-writer)" in stopped.value.message
     assert seen == [dm.MIGRATING] and dm.read_mode().mode == dm.LEGACY_SPLIT
-    assert units.running == {"filament-kit.service", "filament-kit-backup.timer"} and held.read_text() == "<reads/>"
+    assert units.running == {hostlayout.HUB_UNIT, hostlayout.BACKUP_TIMER} and held.read_text() == "<reads/>"
 
 
 @posix_only
@@ -127,7 +127,7 @@ def test_a_failed_dump_leaves_no_snapshot_folder(hub, tmp_path):
 @posix_only
 def test_a_run_gives_the_import_the_copies_and_stays_migrating_when_the_import_fails(hub, tmp_path):
     (hub.state / "a.xml").write_text("<a/>")
-    units, work = Units("filament-kit.service"), tmp_path / "work"
+    units, work = Units(hostlayout.HUB_UNIT), tmp_path / "work"
 
     def dump(path, *, holder):
         path.write_bytes(b"dump")
