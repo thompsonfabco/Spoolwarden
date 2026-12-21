@@ -55,21 +55,22 @@ def _check_reversal(cursor, claim: Claim) -> None:
         raise InventoryError("this reversal does not match a recorded use", status=409)
 
 
-def compact_reports(cursor, installation: str) -> None:
+def compact_reports(cursor, installation: str) -> int:
     """Drop the stored answer of keyless printer reports older than REPORT_KEEP_DAYS (D470.4). The receipt and its key
-    stay, so the report is never applied twice."""
+    stay, so the report is never applied twice. The number of rows changed, at most COMPACT_BATCH."""
     cursor.execute(
         "UPDATE inventory.receipt SET response = '', compacted_at = clock_timestamp() WHERE ctid = ANY(ARRAY("
         "SELECT ctid FROM inventory.receipt WHERE installation = %s AND compacted_at IS NULL AND operation_id ~ %s"
         " AND created_at < clock_timestamp() - make_interval(days => %s) LIMIT %s FOR UPDATE SKIP LOCKED))",
         (installation, REPORT_KEY, REPORT_KEEP_DAYS, COMPACT_BATCH))
+    return cursor.rowcount
 
 
 def _compact_now_and_then(cursor, installation: str) -> None:
     now = time.monotonic()
     if _compacted_at[0] is None or now - _compacted_at[0] >= COMPACT_EVERY:
-        compact_reports(cursor, installation)
-        _compacted_at[0] = now
+        if compact_reports(cursor, installation) < COMPACT_BATCH:    # a full batch: the next report goes on
+            _compacted_at[0] = now
 
 
 def once(cursor, claim: Claim, apply):
