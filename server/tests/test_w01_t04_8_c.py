@@ -2,6 +2,7 @@
 One round trip through each module's own functions and one unreachable case for each."""
 from __future__ import annotations
 
+import base64
 import copy
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401
 from spoolwarden import config, firstrun, languages, library, local_reader, moved_store, voice_state
 from spoolwarden.cli import context
+from spoolwarden.enterprise import secrets_store
 from spoolwarden.setup_page import shell_html
 from spoolwarden.web import push
 
@@ -138,3 +140,23 @@ def test_the_setup_page_does_not_read_no_key_without_a_database(moved_unreachabl
     assert shell_html._present("anthropic_key") is False
     with pytest.raises(moved_store.Unreachable):
         shell_html._present("anthropic_key", strict=True)
+
+
+def test_pg_the_web_unit_reads_its_secrets_with_the_web_role_and_the_web_key(moved_pg, monkeypatch, tmp_path):
+    context.write_key("synthetic-key")
+    local_reader.write_token("synthetic-token")
+    made = push.vapid()
+    credentials = tmp_path / "credentials"
+    credentials.mkdir()
+    web_key = secrets_store.derive_web_key(base64.b64decode("A" * 43 + "="))   # of moved_pg's master key
+    (credentials / secrets_store.WEB_CREDENTIAL_NAME).write_bytes(base64.b64encode(web_key))
+    monkeypatch.delenv("SPOOLWARDEN_SECRETS_KEY")
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(credentials))
+    monkeypatch.setattr(moved_store, "_NAMED", None)
+    moved_store.name_process("web")     # as web/__main__.py does at the unit's start
+    with moved_store.reading() as tx:
+        tx.cur.execute("SELECT current_user")
+        assert tx.cur.fetchone()[0] == "sw_web_r"
+    assert context.read_key() == "synthetic-key"
+    assert local_reader._token() == "synthetic-token"
+    assert push.vapid() == made
