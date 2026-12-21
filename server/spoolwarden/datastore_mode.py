@@ -1329,7 +1329,7 @@ def open_handles_inside(folders: Iterable[Path], proc_root: Path = Path("/proc")
 
 def enter_migrating(lock: TransitionLock, *, path: Path | None = None) -> Record:
     """Freeze step 2, for the migration tool only: under the held transition lock, write MIGRATING with the
-    current mode as the earlier mode. No command of this release calls it."""
+    current mode as the earlier mode. Only the conversion's freeze calls it; no command of this release does."""
     if lock.fd < 0:
         raise TransitionBusy("the transition lock is not held")
     p = Path(path) if path is not None else record_path()
