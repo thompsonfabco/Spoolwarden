@@ -7916,9 +7916,9 @@
     <string name="cli_policy_repair_question">Write a new whole Enterprise policy in place of the damaged one?</string>
     <string name="cli_policy_repair_readable">The Enterprise policy reads fine; nothing was changed.</string>
     <!-- 1=version 2=allowlist -->
-    <string name="cli_policy_repair_version">Enterprise policy repaired: the settings of version %1$s were written as the current policy, with all toggles in force kept (not that version\'s own). Admin IP allow-list: %2$s.</string>
+    <string name="cli_policy_repair_version">Enterprise policy repaired: the settings of version %1$s were written as the current policy; the on/off switches in force were kept, not that version\'s own. Admin IP allow-list: %2$s.</string>
     <!-- 1=allowlist -->
-    <string name="cli_policy_repair_defaults">Enterprise policy repaired: no earlier version reads, so the defaults were written, with all toggles in force kept and the admin IP allow-list on: %1$s.</string>
+    <string name="cli_policy_repair_defaults">Enterprise policy repaired: no earlier version reads, so the defaults were written, with the on/off switches in force kept and the admin IP allow-list on: %1$s.</string>
     <string name="cli_policy_repair_allowlist_none">none (it was off in that version)</string>
     <string name="cli_policy_repair_no_allowlist">The Enterprise policy is damaged, no earlier version reads and no admin IP allow-list is known; nothing was changed.</string>
     <string name="cli_policy_repair_no_allowlist_fix">Name the ranges the admin allow-list should hold: sudo spoolwarden enterprise policy repair --allow-list 192.168.1.0/24. Or restore a backup: sudo spoolwarden enterprise db restore DUMP</string>

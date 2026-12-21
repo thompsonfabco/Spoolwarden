@@ -217,7 +217,7 @@ def test_the_restore_says_which_version_and_that_all_toggles_were_kept(pg_cluste
     rc, out, err = _run(monkeypatch, capsys, "enterprise", "policy", "repair", "--yes")
 
     assert rc == 0, err
-    assert f"version {rows[-2][0]}" in out and "all toggles in force kept" in out
+    assert f"version {rows[-2][0]}" in out and "on/off switches in force were kept" in out
     assert "written again" not in out
 
 
