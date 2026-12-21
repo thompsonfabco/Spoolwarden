@@ -98,7 +98,22 @@ def test_abandon_keeps_newer_files_and_restores_missing_and_damaged_ones(hub, da
     assert "missing or damaged: state/damaged.xml, state/gone.xml." in told and "state/newer.xml" in told
     assert "sudo rm -rf -- " in told and "secrets" in told          # the damaged file was kept aside
     assert database.dropped == [run.run_id] and dm.read_mode().mode == dm.LEGACY_SPLIT
-    assert units.running == {hostlayout.HUB_UNIT} and _gone(run)
+    assert units.running == {hostlayout.HUB_UNIT} and not freezer.run_file().exists()
+    assert (run.source.state / "newer.xml").read_text() == "<a/>"      # something differs: the copies stay
+
+
+@posix_only
+def test_an_emptied_file_is_restored_and_a_changed_mode_keeps_the_snapshot(hub, database, tmp_path):
+    (hub.state / "token").write_text("secret")
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    (hub.state / "token").write_text("")
+    (hub.state / "a.xml").chmod(0o640 if (hub.state / "a.xml").stat().st_mode & 0o777 != 0o640 else 0o600)
+    (hub.state / "token.conversion-pending").write_text("half")
+    told = " ".join(recovery.abandon(run=units.run, is_active=units.active))
+    assert (hub.state / "token").read_text() == "secret" and not (hub.state / "token.conversion-pending").exists()
+    assert "state/a.xml" in told and run.source.state.parent.exists()
 
 
 @posix_only

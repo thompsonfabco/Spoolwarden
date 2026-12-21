@@ -174,18 +174,18 @@ def test_a_seal_that_cannot_be_looked_at_counts(monkeypatch, tmp_path):
 @posix_only
 def test_a_stop_while_sealing_is_resumed_where_it_stopped(hub, sources, database, tmp_path):
     units, run = _sealed(hub, tmp_path)
-    dm.seal_path(hub.state / "events").rename(hub.state / "events.moved-to-postgresql.tmp")
+    dm.seal_path(hub.state / "events").rename(hub.state / "events.moved-to-postgresql.conversion-pending")
     assert freezer.changed(run.source.state.parent, hub) == []
     recovery.resume(hub, run=units.run, is_active=units.active, proc_root=tmp_path / "none")
     assert dm.read_seal(hub.state / "events") == run.cutover_id
-    assert not (hub.state / "events.moved-to-postgresql.tmp").exists()
+    assert not (hub.state / "events.moved-to-postgresql.conversion-pending").exists()
 
 
 @posix_only
 def test_a_planted_link_under_the_pending_name_is_refused_and_its_target_stays(hub, sources, database, tmp_path):
     outside = tmp_path / "outside"
     outside.write_text("root's own")
-    (hub.state / "reads.xml.moved-to-postgresql.tmp").symlink_to(outside)
+    (hub.state / "reads.xml.moved-to-postgresql.conversion-pending").symlink_to(outside)
     with pytest.raises(freezer.FreezeRefused) as refused:
         _sealed(hub, tmp_path)
     assert refused.value.code in ("link", "changed") and outside.read_text() == "root's own"
