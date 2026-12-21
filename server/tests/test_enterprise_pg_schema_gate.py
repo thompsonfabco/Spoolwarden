@@ -19,7 +19,21 @@ SEED_HEAD = (
     "INSERT INTO inventory.vendor (id, payload) VALUES (1, '{\"name\": \"Acme\"}')",
     "INSERT INTO inventory.filament (id, vendor_id, payload) VALUES (1, 1, '{}')",
     "INSERT INTO inventory.spool (id, filament_id, payload) VALUES (1, 1, '{}')",
-    "INSERT INTO sw_meta.datastore_singleton (cutover_id, generation, epoch) VALUES ('schema-gate', 1, 1)",
+    "INSERT INTO sw_meta.datastore_singleton (cutover_id, generation, epoch, minimum_release)"
+    " VALUES ('schema-gate', 1, 1, '0.8.2')",
+    "INSERT INTO inventory.usage_entry (source_kind, printer_id, id, month) VALUES ('bambu', 'p1', 'e1', '2026-01')",
+    "INSERT INTO inventory.receipt (installation, producer, operation_id, operation_kind, request_digest, dataset_generation,"
+    " outcome) VALUES ('i1', 'home-web', 'op1', 'debit_length', 'd', 1, 'committed')",
+    "INSERT INTO inventory.save_intent (installation, producer, save_id, request_digest, dataset_generation, spool_id,"
+    " pending_uid) VALUES ('i1', 'home-web', 's1', 'd', 1, 1, '04AABBCC')",
+    "INSERT INTO inventory.import_report (kind, finished, source_kind, source_version, vendors, filaments, spools, fields,"
+    " settings, anomalies) VALUES ('file', '2026-01-01T00:00:00Z', 'spoolman', '1', 1, 1, 1, '{}', '{}', '{}')",
+    "INSERT INTO ops.inventory_outbox (operation_id, producer, method, path, request_body, request_digest, dataset_id)"
+    " VALUES ('op1', 'home-web', 'PUT', '/api/v1/spool/1/use', '{}', repeat('a', 64), repeat('b', 64))",
+    "INSERT INTO ops.inventory_selection (selection_key, generation) VALUES (repeat('c', 64), 1)",
+    "INSERT INTO sw_meta.migration_run (run_id, cutover_id) VALUES (repeat('1', 32), 'schema-gate')",
+    "INSERT INTO sw_meta.import_pending (run_id, target_table, source_key, seq, payload, digest)"
+    " VALUES (repeat('1', 32), 'audit.event', '1', 1, '{}', repeat('d', 64))",
 )
 
 
