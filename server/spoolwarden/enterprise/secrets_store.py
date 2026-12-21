@@ -397,6 +397,16 @@ def encrypt_secret(key_name: str, plaintext: str, *, kek: bytes | None = None) -
     return _encrypt_with_kek(active_kek, key_name, plaintext)
 
 
+def _read_new_key(path: Path) -> bytes:
+    """`master.key.new`. Only root can read it, so for the Hub an unfinished rotation is an error that names the fix."""
+    try:
+        return _read_root_file(path)
+    except PermissionError as exc:
+        raise SecretsError(
+            "A master key rotation is unfinished; finish it with: sudo spoolwarden enterprise rotate-master-key"
+        ) from exc
+
+
 def _pending_new_kek() -> bytes | None:
     """The key an unfinished rotation left in `master.key.new`, or None (none there, or the key is held elsewhere)."""
     if os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip() or credential_configured():
@@ -405,7 +415,7 @@ def _pending_new_kek() -> bytes | None:
     if not os.path.lexists(new_path):
         return None
     with _KEY_LOCK:
-        raw = _read_root_file(new_path)
+        raw = _read_new_key(new_path)
     return _parse_kek_bytes(raw, str(new_path)) if raw.strip() else None
 
 
@@ -440,8 +450,8 @@ def decrypt_secret(key_name: str, stored: str) -> str:
     except InvalidTag as exc:
         new_path = _new_master_key_path()
         if new_path.is_file():
+            fallback_raw = _read_new_key(new_path)
             try:
-                fallback_raw = _read_root_file(new_path)
                 if fallback_raw.strip():
                     fallback_kek = _parse_kek_bytes(fallback_raw, str(new_path))
                     pt = AESGCM(_key_for(fallback_kek, key_name)).decrypt(nonce, ct, aad)

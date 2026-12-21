@@ -1,6 +1,11 @@
 """The shared layer of the moved stores: the mode choice and one round trip for each table form."""
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import threading
+from types import SimpleNamespace
+
 import pytest
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
@@ -112,3 +117,63 @@ def test_pg_two_workers_claiming_at_once_take_different_rows(moved_pg):
         with moved_store.write() as second:
             two = queue.claim(second, **take)
     assert [r["delivery_id"] for r in one + two] == ["d1", "d2"]
+
+
+def test_pg_an_expired_lease_is_claimed_again_and_a_running_one_is_not(moved_pg):
+    queue = forms.Queue("delivery.pm_webhook_delivery", ("delivery_id",), json_columns=())
+    with moved_store.write() as tx:
+        forms.Records("delivery.pm_webhook_subscription", ("id",)).add(
+            tx, {"id": "s", "owner_id": "o", "url": "https://hook.invalid", "event_kinds": [],
+                 "secret_fingerprint": "f", "secret_sha256": "h"})
+        queue.add(tx, {"delivery_id": "d", "subscription_id": "s", "owner_id": "o", "event_kind": "k",
+                       "idempotency_key": "i", "body": "{}", "status": "queued"})
+    take = dict(state="status", ready=("queued", "sending"), taken="sending", order=("seq",), lease=("lease_until", 60))
+    with moved_store.write() as tx:
+        assert len(queue.claim(tx, **take)) == 1 and queue.claim(tx, **take) == []
+        tx.cur.execute("UPDATE delivery.pm_webhook_delivery SET lease_until = now() - interval '1 second'")
+        assert len(queue.claim(tx, **take)) == 1
+
+
+def test_pg_a_first_save_sets_the_version_where_the_table_has_no_default(moved_pg):
+    policy = forms.Document("monitoring.environment_policy", ("scope", "authority"), body="document", version="revision")
+    with moved_store.write() as tx:
+        assert policy.save(tx, "local", "auth", document={"a": 1}, expect=None)
+        assert policy.read(tx, "local", "auth") == ({"a": 1}, 0)
+
+
+@contextlib.contextmanager
+def _as_owner(cluster, dbname):
+    """A transaction with direct access to the artifact tables, which the service and helper roles do not have."""
+    import psycopg
+
+    with psycopg.connect(cluster.conninfo(dbname=dbname, user="postgres")) as connection, connection.cursor() as cur:
+        yield SimpleNamespace(cur=cur)
+
+
+def test_pg_a_damaged_payload_chunk_is_not_returned(pg_cluster, pg_db):
+    from spoolwarden.enterprise.store.errors import StoreError
+
+    payload = forms.Payload("production.artifact_blob", "production.artifact_chunk")
+    with _as_owner(pg_cluster, pg_db) as tx:
+        digest = payload.put(tx, b"bytes")
+        assert payload.put(tx, b"bytes") == digest and payload.get(tx, digest) == b"bytes"
+        tx.cur.execute("UPDATE production.artifact_chunk SET data = %s", (b"other",))
+        with pytest.raises(StoreError):
+            payload.get(tx, digest)
+
+
+def test_pg_two_writers_of_one_payload_both_commit(pg_cluster, pg_db):
+    payload = forms.Payload("production.artifact_blob", "production.artifact_chunk")
+    digests: list = []  # what each writer got
+
+    def writer() -> None:
+        with _as_owner(pg_cluster, pg_db) as tx:
+            digests.append(payload.put(tx, b"shared"))
+
+    with _as_owner(pg_cluster, pg_db) as tx:
+        digests.append(payload.put(tx, b"shared"))
+        other = threading.Thread(target=writer)
+        other.start()
+        other.join(1)           # it waits for this transaction
+    other.join(30)
+    assert len(digests) == 2 and len(set(digests)) == 1

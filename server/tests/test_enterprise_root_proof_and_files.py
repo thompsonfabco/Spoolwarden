@@ -1619,3 +1619,22 @@ def test_the_web_unit_gets_its_key_and_never_the_master_keys(enterprise_env, mon
     assert f"LoadCredential={secrets_store.WEB_CREDENTIAL_NAME}:{secrets_store.web_key_path()}" in text
     assert secrets_store.CREDENTIAL_NAME not in text and "master.key" not in text
     assert systemd_units.WEB_UNIT not in systemd_units.ENTERPRISE_KEY_UNITS
+
+
+def test_an_unreadable_new_key_is_an_error_that_names_the_fix(enterprise_env, monkeypatch):
+    """A rotation killed after its commit leaves `master.key.new`, which only root can read."""
+    users.set_secret("ldap_bind_pw", "bind-pw-10")
+    stored = secrets_store._encrypt_with_kek(b"n" * 32, "ldap_bind_pw", "new")
+    secrets_store._write_root_file(secrets_store._new_master_key_path(), base64.b64encode(b"n" * 32), 0o600)
+    real = secrets_store._read_root_file
+
+    def hub_user(path, *args, **kwargs):
+        if path == secrets_store._new_master_key_path():
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(secrets_store, "_read_root_file", hub_user)
+    for call in (lambda: secrets_store.encrypt_secret("ldap_bind_pw", "x"),
+                 lambda: secrets_store.decrypt_secret("ldap_bind_pw", stored)):
+        with pytest.raises(secrets_store.SecretsError, match="rotate-master-key"):
+            call()
