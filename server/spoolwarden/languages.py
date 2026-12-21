@@ -10,6 +10,7 @@ installed by default unless explicitly listed in `removed`.
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import logging
@@ -22,7 +23,7 @@ from xml.sax.saxutils import quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from . import config, datastore_mode, locks, pairing
+from . import config, datastore_mode, locks, moved_store, pairing
 from .envnames import env_for_old
 
 log = logging.getLogger("spoolwarden.languages")
@@ -143,10 +144,42 @@ def _state_file() -> Path:
     return config.paths().state / STATE_FILE
 
 
+def _in_database() -> bool:
+    """True when the state is a row in the database; else the file's guard, as before."""
+    if moved_store.in_database("M16"):
+        return True
+    datastore_mode.guard_store("M16", _state_file(), backend="file")
+    return False
+
+
+def _db():
+    from .enterprise.store.repos import intake_state_c   # lazily: the database packages are not always installed
+    return intake_state_c
+
+
+@contextlib.contextmanager
+def _locked():
+    """What a load-change-save holds: the file lock, and in the database one write transaction with its own lock."""
+    in_db = _in_database()
+    with _LOCK, (moved_store.transaction("languages") if in_db else contextlib.nullcontext()):
+        yield
+
+
 def _read_state() -> tuple[str, set[str]]:
-    """Return `(hub, removed)` from `state/languages.xml`, falling back to `('en', set())`."""
+    """Return `(hub, removed)` from `state/languages.xml` or its row, falling back to `('en', set())`. A database
+    that does not answer is not a default: `Unreachable` reaches the caller."""
+    if _in_database():
+        try:
+            with moved_store.reading() as tx:
+                doc = _db().read(tx, "languages")
+        except ValueError as e:
+            log.warning("language state not read, defaults used: %s", e)
+            return "en", set()
+        if doc is None:
+            return "en", set()
+        hub = str(doc.get("hub") or "en").strip() or "en"
+        return hub, {str(c) for c in doc.get("removed") or () if c and c != "en"}
     f = _state_file()
-    datastore_mode.guard_store("M16", f, backend="file")
     try:
         data = _read_xml_nofollow(f, limit=65536)
     except (OSError, ValueError) as e:
@@ -168,8 +201,11 @@ def _read_state() -> tuple[str, set[str]]:
 
 
 def _write_state(hub: str, removed: set[str]) -> None:
+    if _in_database():
+        with moved_store.transaction("languages") as tx:
+            _db().save(tx, "languages", {"hub": hub, "removed": sorted(c for c in removed if c and c != "en")})
+        return
     f = _state_file()
-    datastore_mode.guard_store("M16", f, backend="file")
     try:
         if stat.S_ISLNK(os.lstat(f).st_mode):
             raise OSError(errno.ELOOP, f"{f.name} is a symbolic link")
@@ -252,8 +288,7 @@ def set_hub_language(code: str) -> dict:
     if entry is None:
         raise LanguageError(404, "language_not_found", f"Unknown language: {code}")
 
-    datastore_mode.guard_store("M16", _state_file(), backend="file")
-    with _LOCK:
+    with _locked():
         _, removed = _read_state()
         installed = (code == "en") or (_has_pack_file(entry) and code not in removed)
         if not installed:
@@ -274,8 +309,7 @@ def install_language(code: str) -> dict:
     if code != "en" and not _has_pack_file(entry):
         raise LanguageError(404, "language_file_missing", f"Language pack file for {code} is missing")
 
-    datastore_mode.guard_store("M16", _state_file(), backend="file")
-    with _LOCK:
+    with _locked():
         hub, removed = _read_state()
         removed.discard(code)
         _write_state(hub, removed)
@@ -294,8 +328,7 @@ def remove_language(code: str) -> dict:
     if entry is None:
         raise LanguageError(404, "language_not_found", f"Unknown language: {code}")
 
-    datastore_mode.guard_store("M16", _state_file(), backend="file")
-    with _LOCK:
+    with _locked():
         hub, removed = _read_state()
         if code == hub:
             raise LanguageError(409, "language_is_hub", f"Cannot remove the active Hub language ({code})")
@@ -367,7 +400,7 @@ def language_for(request) -> str:
 
     try:
         st = status()
-    except datastore_mode.DatastoreRefused as e:
+    except (OSError, datastore_mode.DatastoreRefused) as e:   # a page still renders
         log.warning("cannot read the Hub language: %s", e)
         return "en"
     have = {
