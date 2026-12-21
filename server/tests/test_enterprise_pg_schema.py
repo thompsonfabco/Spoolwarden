@@ -30,6 +30,7 @@ EXPECTED_SCHEMAS = (
     "ctx",
     "api",
     "sw_meta",
+    "inventory",
     "v_self",
     "v_manager",
     "v_auditor",
@@ -37,7 +38,7 @@ EXPECTED_SCHEMAS = (
 )
 
 # Schemas whose durable tables participate in logical backups.
-EXPECTED_DATA_SCHEMAS = frozenset({"production", "ops", "policy", "identity", "auth", "federation", "audit", "sw_meta"})
+EXPECTED_DATA_SCHEMAS = frozenset({"production", "ops", "policy", "identity", "auth", "federation", "audit", "sw_meta", "inventory"})
 EXPECTED_NONE_SCHEMAS = frozenset({"restore_state", "ctx", "api", "v_self", "v_manager", "v_auditor", "v_admin"})
 
 EXPECTED_ROLES: dict[str, bool] = {
@@ -180,7 +181,10 @@ EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
     ("ctx", "key"),
     ("identity", "credential_webauthn"),
     ("auth", "challenge"),
-} | {("ops", table) for table in WORKSHOP_WRITES}
+} | {("ops", table) for table in WORKSHOP_WRITES} | {
+    ("inventory", table) for table in ("vendor", "filament", "spool", "field", "setting", "meta", "tare_v1", "rating_v1",
+                                       "write_gate", "usage_entry", "receipt", "save_intent", "import_report")
+} | {("ops", "inventory_outbox"), ("ops", "inventory_selection"), ("sw_meta", "migration_run"), ("sw_meta", "import_pending")}
 
 NEW_SECURITY_KINDS = frozenset({
     "auth.factor_enrolled",
@@ -314,7 +318,7 @@ def test_0001_base_sql_ddl_lint_and_structure():
     created_schemas = set(
         re.findall(r"CREATE\s+SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_]+)\s+AUTHORIZATION\s+sw_owner", code)
     )
-    assert created_schemas == set(EXPECTED_SCHEMAS) - {"production", "sw_meta"}
+    assert created_schemas == set(EXPECTED_SCHEMAS) - {"production", "sw_meta", "inventory"}
 
     # Exact 53 tables created in 0001_base.sql (ctx.key is created in 0002_ctx_rls.sql)
     created_tables = set(
@@ -430,7 +434,7 @@ def test_manifest_xml_completeness_and_security_invariants():
     assert LOGIN_ROLES <= set(schemas["restore_state"].attrib["usage"].split())
 
     tables = {(el.attrib["schema"], el.attrib["name"]): el for el in root.findall("table")}
-    assert len(tables) == 150
+    assert len(tables) == 167
     assert set(tables) == EXPECTED_TABLES_ALL
     for name in ("scope_deployment", "scope_domain", "scope_membership", "scope_project_map", "scope_pool_map"):
         table = tables[("production", name)]
