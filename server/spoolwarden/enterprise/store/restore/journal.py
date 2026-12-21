@@ -113,9 +113,12 @@ def recheck(journal: Journal, archive_sha256: str | None, state: dm.ModeState) -
                       "is changed")
     record = state.record
     rebinding = journal.phase in ("swapped", "rebound")
+    # A boot after a rename may have written RECOVERY_REQUIRED, which counts the generation up.
+    booted = state.mode == dm.RECOVERY_REQUIRED != journal.start_mode
     if record is not None and not rebinding and (
             record.cutover_id.replace("-", "") != journal.start_cutover_id.replace("-", "")
-            or record.generation != journal.start_generation):
+            or record.generation != journal.start_generation
+            and not (booted and record.generation > journal.start_generation)):
         raise Refused("binding", "the record names another installation or generation than at the start of the "
                       "restore. Nothing is changed")
 

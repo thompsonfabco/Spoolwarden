@@ -62,6 +62,13 @@ def test_after_the_first_rename_recovery_required_is_expected_and_another_archiv
     _refused("archive", restore_journal.recheck, journal, "b" * 64, _state())
 
 
+def test_a_boot_between_the_renames_counts_the_generation_up_and_is_still_resumed():
+    journal = _journal(phase="rename-scratch")
+    later = journal.start_generation + 1
+    restore_journal.recheck(journal, "a" * 64, _state(mode=dm.RECOVERY_REQUIRED, generation=later))
+    _refused("binding", restore_journal.recheck, journal, "a" * 64, _state(generation=later))
+
+
 def test_the_database_names_say_how_far_the_swap_is():
     journal = _journal(phase="rename-scratch")
     assert [restore_journal.swap_state(journal, found) for found in (BEFORE, HALF, DONE)] == ["before", "half", "done"]
