@@ -1,6 +1,7 @@
 """Manifest-driven pg_dump, TOC verification, and safe COPY-stream restore loading."""
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import secrets
@@ -10,7 +11,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterator
 
-from .... import config, datastore_mode, safe_fs
+from .... import __version__, config, datastore_mode, safe_fs
 from .. import datastore_epoch, migrate, render
 from ..datastore_identity import verify_target
 from ..errors import StoreError
@@ -46,6 +47,15 @@ from .models import (
 
 log = logging.getLogger(__name__)  # this module's logger
 _DUMP_LOCK_WAIT_MS = 10000  # longest pg_dump waits for a table lock (the backup role has no lock_timeout of its own)
+_DIGEST_SETTINGS = (  # the session settings that decide a value's text, fixed so every cluster writes the same
+    "SET LOCAL search_path = pg_catalog",
+    "SET LOCAL datestyle = 'ISO, YMD'",
+    "SET LOCAL intervalstyle = 'postgres'",
+    "SET LOCAL timezone = 'UTC'",
+    "SET LOCAL extra_float_digits = 1",
+    "SET LOCAL bytea_output = 'hex'",
+    "SET LOCAL lc_monetary = 'C'",
+)
 
 
 def _secret_table_cols(cur: Any, sch: str, tbl: str) -> list[str]:
@@ -60,6 +70,51 @@ def _secret_table_cols(cur: Any, sch: str, tbl: str) -> list[str]:
         (sch, tbl),
     )
     return [str(r[0]) for r in cur.fetchall()]
+
+
+def table_digest(cur: Any, schema: str, table: str) -> str:
+    """The canonical SHA-256 (hex) of one table's rows, equal for equal rows on any cluster.
+
+    Hashes the column names in name order, then each row's hash (the row as text, in that column order) in hash
+    order; generated columns are left out, as the dump leaves them out. ``cur`` must be inside a transaction: the
+    ``SET LOCAL`` settings above last to its end. The role must see every row."""
+    _psycopg_mod, sql, TransactionStatus = _psycopg()
+    for setting in _DIGEST_SETTINGS:
+        cur.execute(setting)
+    if cur.connection.info.transaction_status == TransactionStatus.IDLE:
+        raise StoreError("a table digest needs a transaction: its session settings would not hold")
+    cols = sorted(_secret_table_cols(cur, schema, table))
+    if not cols:
+        raise StoreError(f"no columns to digest in {schema}.{table}")
+    query = sql.SQL(
+        "SELECT h FROM (SELECT encode(sha256(convert_to(ROW({cols})::text, 'UTF8')), 'hex') AS h "
+        "FROM {sch}.{tbl}) AS hashed ORDER BY h COLLATE \"C\""
+    ).format(
+        cols=sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+        sch=sql.Identifier(schema),
+        tbl=sql.Identifier(table),
+    )
+    total = hashlib.sha256("\0".join(cols).encode("utf-8") + b"\n")
+    for row in cur.stream(query):
+        total.update(row[0].encode("ascii") + b"\n")
+    return total.hexdigest()
+
+
+def _query_dump_origin(cur: Any) -> tuple[tuple[tuple[int, str, str], ...], str, str]:
+    """The applied migrations in order, the database's name and the hash of its cluster's system identifier ("" when
+    the role may not read it)."""
+    cur.execute("SELECT version, name, encode(sha256, 'hex') FROM ops.schema_migration ORDER BY version")
+    migrations = tuple((int(version), str(name), str(digest)) for version, name, digest in cur.fetchall())
+    cur.execute(
+        "SELECT pg_catalog.current_database(), pg_catalog.has_function_privilege("
+        "pg_catalog.to_regprocedure('pg_catalog.pg_control_system()'), 'EXECUTE')"
+    )
+    database, can_read_system = cur.fetchone()
+    identifier_hash = ""
+    if can_read_system:
+        cur.execute("SELECT system_identifier::text FROM pg_catalog.pg_control_system()")
+        identifier_hash = hashlib.sha256(str(cur.fetchone()[0]).encode("ascii")).hexdigest()
+    return migrations, str(database), identifier_hash
 
 
 def _take_pre_restore_dump(live_conninfo: str, out_path: Path, *, from_config: bool) -> None:
@@ -518,8 +573,8 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
     """Write a manifest-driven, snapshot-consistent data-only PostgreSQL custom dump.
 
     Opens a ``REPEATABLE READ, READ ONLY`` transaction, calls ``pg_export_snapshot()``,
-    collects row counts, schema state, chain head, and partition ranges from the exact
-    same snapshot, invokes ``pg_dump --snapshot=<id> --data-only --format=custom
+    collects row counts, table digests, migrations, schema state, chain head, and partition
+    ranges from the exact same snapshot, invokes ``pg_dump --snapshot=<id> --data-only --format=custom
     --compress=6 --enable-row-security``, verifies the TOC with ``pg_restore --list``,
     and writes a sibling ``.manifest.xml`` sidecar beside ``out_path``.
     """
@@ -566,6 +621,8 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             _refuse_filtered_tables(cur, spec)
             from ....plugins.print_management import artifact_snapshot
             artifact_blobs = tuple(artifact_snapshot.query_db_artifacts(cur))
+            migrations, database_name, identifier_hash = _query_dump_origin(cur)
+            table_digests = {fq: table_digest(cur, *fq.split(".", 1)) for fq in row_counts}
 
             pg_dump_bin = find_pg_binary("pg_dump", preferred_major=pg_major)
             pg_restore_bin = find_pg_binary("pg_restore", preferred_major=pg_major)
@@ -626,6 +683,11 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             mode="" if source is None else source.mode,
             cutover_id="" if source is None else source.cutover_id or "",     # verified against the record above
             epoch=0 if source is None else source.epoch or 0,
+            migrations=migrations,
+            source_package=__version__,
+            database_name=database_name,
+            system_identifier_sha256=identifier_hash,
+            table_digests=table_digests,
         )
         write_dump_manifest(manifest_sidecar_path(out_path), manifest)
         if source is not None:
