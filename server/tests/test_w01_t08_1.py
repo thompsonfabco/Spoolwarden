@@ -18,10 +18,7 @@ from spoolwarden.backup import archive, policy
 from spoolwarden.enterprise.store import import_registry, render, restore
 from spoolwarden.enterprise.store.types import ChainHeadRecord, DumpManifest
 
-ETC = "etc/filament-kit"                       # backup root: settings
-STATE = "var/lib/filament-kit"                 # backup root: the Hub's state
-WEB = "var/lib/filament-kit-web"               # backup root: the web unit's state
-STATION = "etc/filament-kit-station"           # backup root: the station's settings
+ETC, STATE, WEB, STATION = (name for name, _ in policy.roots())  # backup roots: settings, Hub state, web state, station
 PACKAGE = Path(spoolwarden.__file__).parent    # the product sources searched for store codes
 CLASSES = 201                                  # classes in the accepted registry
 CUTOVER = "cutover-this"                       # the live record's cutover id in these tests
@@ -79,7 +76,7 @@ EXCLUDED = {                   # class -> (root, path, why) the backup policy le
 }
 LEFT_OUT = {                   # class -> why no backup of a converted Hub holds it
     "I07": "labels are generated again",
-    "I09": "Spoolman's own file, replaced by the database",
+    "I09": "the external spool server's own file, replaced by the database",
     "I10": "a remote server holds it",
     "I12": "a copy in the backups folder",
     "I13": "a one-time import handoff",
@@ -214,7 +211,9 @@ def manifest(cutover=CUTOVER):
     return DumpManifest(sha256="0" * 64, pg_major=16, schema_version=1, compatible_from=1, row_counts={},
                         chain_head=ChainHeadRecord(0, 0, bytes(32), 0, None), partition_ranges={},
                         mode=dm.ENTERPRISE_PG if cutover else dm.LEGACY_SPLIT, cutover_id=cutover,
-                        epoch=3 if cutover else 0)
+                        epoch=3 if cutover else 0, migrations=((1, "base", "1" * 64), (2, "ctx_rls", "2" * 64)),
+                        source_package="0.0.0", database_name="made-up", system_identifier_sha256="3" * 64,
+                        table_digests={"ops.hub_document": "4" * 64})
 
 
 @pytest.mark.parametrize("cutover", [CUTOVER, ""], ids=["bound", "pre-cutover"])
@@ -270,7 +269,8 @@ def test_at08_10_the_backup_holds_the_bound_dump_and_is_encrypted(hub, tmp_path,
         return manifest()
 
     monkeypatch.setattr(archive.bio, "enterprise_dump", dump)
-    monkeypatch.setattr(archive, "_spoolman_copy", lambda w, scratch: None)    # the inventory is in the dump
+    load = config.load      # the real settings, with no inventory file to copy: the inventory is in the dump
+    monkeypatch.setattr(config, "load", lambda *a, **k: {**load(*a, **k), "inventory_backend": "none"})
     with pytest.raises(archive.BackupError, match="backup password is required"):
         archive.create(tmp_path / "backups", actor="")
     out = archive.create(tmp_path / "backups", actor="", password=PASSWORD)
