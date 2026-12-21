@@ -322,6 +322,11 @@ function fixCell(r) {
     return h("div", {}, h("p", { textContent: hubText(r.fix) }), h("div", { class: "actions" }, SW.btn(SW.t("check_saves_give_up"),
       { action: "give-up-save", run: () => change(box, `saves/${r.action.split(":")[1]}/give-up`, {}, () => say(box, SW.t("check_saves_given_up"), true)) })));
   }
+  if ((r.action || "").startsWith("rename_discard:")) {      // a location or printer rename that stopped half-way
+    const box = boxFor("check:" + r.action);
+    return h("div", {}, h("p", { textContent: hubText(r.fix) }), h("div", { class: "actions" }, SW.btn(SW.t("check_rename_discard"),
+      { action: "discard-rename", run: () => { if (window.confirm(SW.t("check_rename_discard_ask"))) change(box, "renames/discard", {}, () => say(box, SW.t("check_rename_discarded"), true)); } })));
+  }
   if (r.action === "inventory_not_sent_seen") {      // D457: changes kept before a restore, never sent; they stay as a record
     const box = boxFor("check:" + r.action);
     return h("div", {}, h("p", { textContent: hubText(r.fix) }), h("div", { class: "actions" }, SW.btn(SW.t("check_not_sent_seen"),
