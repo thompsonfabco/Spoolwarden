@@ -350,7 +350,8 @@ def test_a_true_import_of_a_filled_hub_answers_the_same_to_every_question(split_
 
     _every_compared_store(split_enterprise)
     paths = config.paths()
-    source = core.Source(paths.etc, paths.state, paths.web, split_enterprise.inventory, paths.backups)
+    live = core.Source(paths.etc, paths.state, paths.web, split_enterprise.inventory, paths.backups)
+    source = import_look._copy(live, tmp_path / "snapshot")    # the inventory service still runs: freeze as a move does
     _imported(connection, source, import_registry.ADAPTERS)    # every store, as the conversion imports them
     asked, ask = {}, import_look._ask
 
