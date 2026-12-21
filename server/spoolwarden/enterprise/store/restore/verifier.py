@@ -65,66 +65,71 @@ def verify_drill_counts(
     return removed
 
 
+def verify_audit_chain(cur) -> None:
+    """Verify the security event hash chain behind `cur` from anchor to head."""
+    cur.execute(
+        "SELECT last_id, chain_id, chain_hash, pruned_below, pruned_anchor_hash "
+        "FROM audit.chain_head WHERE singleton"
+    )
+    head = cur.fetchone()
+    if head is None:
+        raise StoreError("drill audit verify: audit.chain_head row missing")
+    last_id = int(head[0])
+    chain_id = int(head[1])
+    chain_hash = _to_bytes(head[2]) or bytes(32)
+    pruned_below = int(head[3])
+    pruned_anchor = _to_bytes(head[4])
+
+    cur.execute(
+        "SELECT id, at, kind, severity, "
+        "ARRAY[subject_type, subject_id, subject_name], "
+        "ARRAY[actor_type, actor_id, actor_name], "
+        "CASE WHEN condition_key IS NULL THEN NULL ELSE ARRAY[condition_key, condition_state] END, "
+        "undo_of, value_names, value_values, chain_version, prev_hash, hash "
+        "FROM audit.event "
+        "WHERE security AND id > %s "
+        "ORDER BY id ASC",
+        (pruned_below,),
+    )
+    rows = cur.fetchall()
+    if not rows:
+        if chain_id != 0:
+            raise StoreError("drill audit verify: chain_head references events missing from audit.event")
+        return
+
+    expected_prev = pruned_anchor if pruned_anchor is not None else bytes(32)
+    last_seen_id = 0
+    last_seen_hash = expected_prev
+    for r in rows:
+        ev_id = int(r[0])
+        ver = int(r[10])
+        prev_h = _to_bytes(r[11]) or b""
+        ev_h = _to_bytes(r[12]) or b""
+        if last_seen_id > 0 and prev_h != last_seen_hash:
+            raise StoreError(f"drill audit verify: broken chain link at event {ev_id}")
+        if ver == 2:
+            cur.execute(
+                "SELECT sha256(%s || audit.payload_v2(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s))",
+                (prev_h, ev_id, r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]),
+            )
+            calc = _to_bytes(cur.fetchone()[0]) or b""
+            if calc != ev_h:
+                raise StoreError(f"drill audit verify: hash mismatch at event {ev_id}")
+        last_seen_id = ev_id
+        last_seen_hash = ev_h
+
+    if last_seen_id != chain_id or last_seen_hash != chain_hash:
+        raise StoreError("drill audit verify: chain_head does not match last security event")
+    if last_id < chain_id:
+        raise StoreError("drill audit verify: chain_head.last_id < chain_id")
+
+
 def verify_drill_audit_chain(target_conninfo: str) -> None:
     """Verify the security event hash chain in the restored cluster from anchor to head."""
     conn = _connect(target_conninfo, autocommit=True)
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT last_id, chain_id, chain_hash, pruned_below, pruned_anchor_hash "
-                "FROM audit.chain_head WHERE singleton"
-            )
-            head = cur.fetchone()
-            if head is None:
-                raise StoreError("drill audit verify: audit.chain_head row missing")
-            last_id = int(head[0])
-            chain_id = int(head[1])
-            chain_hash = _to_bytes(head[2]) or bytes(32)
-            pruned_below = int(head[3])
-            pruned_anchor = _to_bytes(head[4])
-
-            cur.execute(
-                "SELECT id, at, kind, severity, "
-                "ARRAY[subject_type, subject_id, subject_name], "
-                "ARRAY[actor_type, actor_id, actor_name], "
-                "CASE WHEN condition_key IS NULL THEN NULL ELSE ARRAY[condition_key, condition_state] END, "
-                "undo_of, value_names, value_values, chain_version, prev_hash, hash "
-                "FROM audit.event "
-                "WHERE security AND id > %s "
-                "ORDER BY id ASC",
-                (pruned_below,),
-            )
-            rows = cur.fetchall()
-            if not rows:
-                if chain_id != 0:
-                    raise StoreError("drill audit verify: chain_head references events missing from audit.event")
-                return
-
-            expected_prev = pruned_anchor if pruned_anchor is not None else bytes(32)
-            last_seen_id = 0
-            last_seen_hash = expected_prev
-            for r in rows:
-                ev_id = int(r[0])
-                ver = int(r[10])
-                prev_h = _to_bytes(r[11]) or b""
-                ev_h = _to_bytes(r[12]) or b""
-                if last_seen_id > 0 and prev_h != last_seen_hash:
-                    raise StoreError(f"drill audit verify: broken chain link at event {ev_id}")
-                if ver == 2:
-                    cur.execute(
-                        "SELECT sha256(%s || audit.payload_v2(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s))",
-                        (prev_h, ev_id, r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]),
-                    )
-                    calc = _to_bytes(cur.fetchone()[0]) or b""
-                    if calc != ev_h:
-                        raise StoreError(f"drill audit verify: hash mismatch at event {ev_id}")
-                last_seen_id = ev_id
-                last_seen_hash = ev_h
-
-            if last_seen_id != chain_id or last_seen_hash != chain_hash:
-                raise StoreError("drill audit verify: chain_head does not match last security event")
-            if last_id < chain_id:
-                raise StoreError("drill audit verify: chain_head.last_id < chain_id")
+            verify_audit_chain(cur)
     finally:
         conn.close()
 

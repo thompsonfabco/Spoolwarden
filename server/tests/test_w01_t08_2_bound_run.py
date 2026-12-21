@@ -20,6 +20,14 @@ def installation(monkeypatch, tmp_path):
     monkeypatch.setattr(dm, "read_mode", lambda *a: SimpleNamespace(mode=RECORD.mode, record=RECORD))
 
 
+def test_a_running_service_is_refused(monkeypatch):
+    monkeypatch.setattr(dm, "freeze_units", lambda: ("spoolwarden.service",))
+    monkeypatch.setattr(bound_run.conversion_freeze, "_is_active", lambda unit: unit == "spoolwarden.service")
+    with pytest.raises(restore_journal.Refused) as refused:
+        bound_run._services_stopped()
+    assert refused.value.code == "services" and "spoolwarden.service" in refused.value.message
+
+
 def _unreached(*_args):
     raise AssertionError("no database is opened")
 
@@ -44,6 +52,7 @@ def test_a_bound_restore_is_not_abandoned_and_keeps_its_files(monkeypatch):
                                                  "spool_before_restore", "rebound", True))
     undone = []
     monkeypatch.setattr(bound_run.files, "undo", undone.append)
+    monkeypatch.setattr(bound_run, "_services_stopped", lambda: None)
     monkeypatch.setattr(bound_run, "_bound", lambda connect, journal: True)
     monkeypatch.setattr(bound_run.swap, "database_names", lambda admin: {"spool", "spool_before_restore"})
     with pytest.raises(restore_journal.Refused) as refused:
