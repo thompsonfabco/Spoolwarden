@@ -200,6 +200,33 @@ def _delete_migration_seeded_rows(cur: Any, toc_tables: set[tuple[str, str]]) ->
         )
 
 
+# identity columns of the tables a dump carries (and helper_attempt); their sequences follow the loaded rows
+_IDENTITY_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("policy", "document", "version"),
+    ("audit", "prune_log", "id"),
+    ("identity", "helper_attempt", "id"),
+    ("inventory", "vendor", "id"),
+    ("inventory", "filament", "id"),
+    ("inventory", "spool", "id"),
+    ("inventory", "import_report", "id"),
+    ("ops", "follow_queue", "id"),
+    ("ops", "rule_intent", "seq"),
+    ("monitoring", "sample", "id"),
+    ("delivery", "push_subscription", "seq"),
+    ("delivery", "web_event_outbox", "n"),
+    ("delivery", "web_event_rejected", "id"),
+    ("delivery", "webhook_rule", "seq"),
+    ("delivery", "webhook_delivery", "seq"),
+    ("delivery", "pm_webhook_delivery", "seq"),
+    ("printer", "registry", "seq"),
+    ("printer", "care_entry", "seq"),
+    ("devices", "station_request", "row_id"),
+    ("intake", "read_stamp", "id"),
+    ("intake", "order_line", "seq"),
+    ("profiles", "line", "seq"),
+)
+
+
 ID_GAP = 1000  # how far new ids jump when the live database's own could not be read
 
 

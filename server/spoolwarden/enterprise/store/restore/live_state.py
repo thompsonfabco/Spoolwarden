@@ -80,16 +80,18 @@ def _append_field_el(parent: ET.Element, name: str, val: Any) -> None:
 
 
 def _identity_values(cur: Any) -> list[tuple[str, str, str, int]]:
-    """(schema, table, column, last value given out or 0) of every identity column."""
-    cur.execute(
-        "SELECT n.nspname, c.relname, a.attname, coalesce(pg_catalog.pg_sequence_last_value("
-        "pg_catalog.pg_get_serial_sequence(pg_catalog.format('%I.%I', n.nspname, c.relname), a.attname)::regclass), 0) "
-        "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
-        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-        "WHERE a.attidentity IN ('a', 'd') AND NOT a.attisdropped AND c.relkind IN ('r', 'p') AND NOT c.relispartition "
-        "AND n.nspname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1, 2, 3"
-    )
-    return [(str(s), str(t), str(col), int(last)) for s, t, col, last in cur.fetchall()]
+    """(schema, table, column, last value given out or 0) of each listed identity column the database has."""
+    from .steps import _IDENTITY_COLUMNS  # steps imports this module
+
+    out: list[tuple[str, str, str, int]] = []  # one entry per column that exists
+    for sch, tbl, col in _IDENTITY_COLUMNS:
+        cur.execute("SELECT to_regclass(%s)", (f"{sch}.{tbl}",))
+        if cur.fetchone()[0] is None:
+            continue
+        cur.execute("SELECT coalesce(pg_catalog.pg_sequence_last_value("
+                    "pg_catalog.pg_get_serial_sequence(%s, %s)::regclass), 0)", (f"{sch}.{tbl}", col))
+        out.append((sch, tbl, col, int(cur.fetchone()[0])))
+    return out
 
 
 def _append_given_ids(root: ET.Element, cur: Any) -> None:
