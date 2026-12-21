@@ -10,6 +10,7 @@ import contextvars
 import html
 import json
 import os
+import threading
 import time
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -788,10 +789,13 @@ def test_home_answers_with_a_wrong_modules_value_as_before(install):
 def test_a_repair_during_the_request_admits_nobody(ask, policy, accounts, monkeypatch, mode, fault, signin):
     send = ask(mode)
     policy.signin, policy.scim = signin, True
-    good, state = (send.etc / "config.xml").read_bytes(), SimpleNamespace(left=0)
+    good, state = (send.etc / "config.xml").read_bytes(), SimpleNamespace(left=0, others=frozenset())
     read = config.load_raw
 
     def load_raw():
+        # a thread that lived before the request is not part of it: its read neither counts nor repairs
+        if threading.current_thread() in state.others:
+            return read()
         if state.left == 0:
             (send.etc / "config.xml").write_bytes(good)
             (send.etc / "config.json").unlink(missing_ok=True)
@@ -812,9 +816,39 @@ def test_a_repair_during_the_request_admits_nobody(ask, policy, accounts, monkey
             state.left = -1                                 # no repair while the fault is made
             (send.etc / "config.xml").write_bytes(good)
             _fault(send.etc, fault)
-            state.left = reads
+            state.left, state.others = reads, frozenset(threading.enumerate())
             reply = client.get(path, **kw)
+            state.others = frozenset()
             assert reply.status_code in (401, 403, 503), (path, reads, reply.status_code, reply.text[:200])
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_another_threads_reads_do_not_use_up_the_requests_fault(ask, policy, accounts, monkeypatch, mode):
+    """The case above with a thread that reads the settings all the time, as a background worker may."""
+    reading, stop = threading.Event(), threading.Event()
+
+    def worker():
+        while not stop.is_set():
+            try:
+                config.load_raw()
+            except (OSError, ValueError):
+                pass
+            reading.set()
+            stop.wait(0.001)
+
+    class Started(threading.Thread):
+        def run(self):
+            worker()
+
+    other = Started(daemon=True)
+    ask_then_read = lambda m: (ask(m), other.start(), reading.wait(5))[0]     # the thread starts after the Hub
+    try:
+        test_a_repair_during_the_request_admits_nobody(ask_then_read, policy, accounts, monkeypatch, mode, "damaged", True)
+        assert reading.is_set() and other.is_alive()
+    finally:
+        stop.set()
+        if other.ident is not None:
+            other.join(5)
 
 
 def test_a_task_of_an_ended_request_reads_for_itself(install):
