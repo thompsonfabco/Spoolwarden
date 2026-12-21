@@ -7,6 +7,7 @@ import hashlib
 import os
 import zipfile
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 from xml.sax.saxutils import quoteattr
 
 import pytest
@@ -258,3 +259,102 @@ def test_a_new_machine_database_left_closed_by_a_stop_is_opened_before_the_bind(
     monkeypatch.setattr(restore_files, "_bind_new", lambda connect, journal: done.append("bind " + journal.live_db))
     restore_files._forward_new(None, None, restore_journal.completed(_journal(start="")))
     assert done == ["spool", "bind spool"]
+
+
+def _new_machine(host, monkeypatch, databases: set[str]) -> SimpleNamespace:
+    """`restore_new` on stand-ins up to the swap; `done` gets the checks and the take-back in the order they run."""
+    done = []
+    state = SimpleNamespace(mode=dm.LEGACY_SPLIT, record=SimpleNamespace(cutover_id="", generation=1))
+    monkeypatch.setattr(dm, "transition_lock", contextlib.nullcontext)
+    monkeypatch.setattr(dm, "read_mode", lambda *a: state)
+    monkeypatch.setattr(restore_files, "_admit_new", lambda *a: None)
+    monkeypatch.setattr(restore_files.conninfo, "load_config", lambda: SimpleNamespace(dbname="spool"))
+    monkeypatch.setattr(restore_files.bound_run, "_services_stopped", lambda: done.append("services"))
+    monkeypatch.setattr(restore_files, "prepare", lambda *a: done.append("prepare"))
+    monkeypatch.setattr(restore_files, "undo", lambda journal: done.append("undo"))
+    monkeypatch.setattr(restore_files.swap, "database_names", lambda admin: databases)
+    monkeypatch.setattr(restore_files.swap, "create_scratch", lambda *a: done.append("create"))
+    monkeypatch.setattr(restore_files.swap, "lock_down_scratch", lambda *a: None)
+    monkeypatch.setattr(restore_files.swap, "swap", lambda *a: done.append("swap"))
+    monkeypatch.setattr(restore_files.swap, "abandon", lambda *a, **k: done.append("abandon"))
+    monkeypatch.setattr(restore_files.restore_load, "load", lambda *a: None)
+    monkeypatch.setattr(restore_files.restore_load, "_as_owner", lambda cur: done.append("owner"))
+    monkeypatch.setattr(restore_files.target, "make_inert", lambda *a: SimpleNamespace(lines=lambda: []))
+    monkeypatch.setattr(restore_files.db_verifier, "verify_audit_chain", lambda cur: done.append("audit"))
+    monkeypatch.setattr(restore_files.rls_policies, "check_rls_gate", lambda conn: done.append("gate"))
+    connection = MagicMock()
+    connection.execute.return_value.fetchone.return_value = None      # the install's database is not bound
+    manifest = SimpleNamespace(sha256="s", cutover_id=CUTOVER, mode=dm.ENTERPRISE_PG)
+    run = lambda: restore_files.restore_new(lambda *a: connection, host.tmp / "dump", manifest, host.work)
+    return SimpleNamespace(run=run, done=done)
+
+
+def _stop(code: str):
+    def refuse(*_args):
+        raise restore_journal.Refused(code, "stopped here")
+
+    return refuse
+
+
+def test_a_new_machine_restore_never_drops_a_foreign_scratch_database(host, monkeypatch):
+    new = _new_machine(host, monkeypatch, {"spool", "spool_restore"})
+    with pytest.raises(restore_journal.Refused) as refused:
+        new.run()
+    assert refused.value.code == "databases" and new.done == ["services"] and restore_journal.load() is None
+
+
+def test_a_new_machine_restore_writes_nothing_while_a_service_runs(host, monkeypatch):
+    new = _new_machine(host, monkeypatch, {"spool"})
+    monkeypatch.setattr(restore_files.bound_run, "_services_stopped", _stop("services"))
+    with pytest.raises(restore_journal.Refused) as refused:
+        new.run()
+    assert refused.value.code == "services" and new.done == [] and restore_journal.load() is None
+
+
+def test_a_service_started_during_the_load_stops_a_new_machine_restore_before_the_swap(host, monkeypatch):
+    new = _new_machine(host, monkeypatch, {"spool"})
+
+    def stopped() -> None:
+        if "create" in new.done:
+            _stop("services")()
+
+    monkeypatch.setattr(restore_files.bound_run, "_services_stopped", stopped)
+    with pytest.raises(restore_journal.Refused) as refused:
+        new.run()
+    assert refused.value.code == "services" and "swap" not in new.done
+    assert new.done[-2:] == ["abandon", "undo"] and restore_journal.load() is None
+
+
+def test_a_new_machine_restore_checks_the_audit_chain_and_runs_the_gate_as_owner(host, monkeypatch):
+    new = _new_machine(host, monkeypatch, {"spool"})
+    monkeypatch.setattr(restore_files.rls_policies, "check_rls_gate", _stop("gate"))
+    with pytest.raises(restore_journal.Refused):
+        new.run()
+    assert new.done == ["services", "prepare", "create", "audit", "owner", "abandon", "undo"]
+
+
+def test_a_new_machine_restore_with_a_broken_audit_chain_is_taken_back(host, monkeypatch):
+    new = _new_machine(host, monkeypatch, {"spool"})
+    monkeypatch.setattr(restore_files.db_verifier, "verify_audit_chain", _stop("audit"))
+    with pytest.raises(restore_journal.Refused):
+        new.run()
+    assert new.done == ["services", "prepare", "create", "abandon", "undo"]
+
+
+def test_a_new_machine_resume_does_not_swap_while_a_service_runs(host, monkeypatch):
+    monkeypatch.setattr(restore_files.bound_run, "_services_stopped", _stop("services"))
+    monkeypatch.setattr(restore_files.swap, "swap", lambda *a: pytest.fail("swapped"))
+    with pytest.raises(restore_journal.Refused) as refused:
+        restore_files._forward_new(None, None, restore_journal.completed(_journal("target-verified", "")))
+    assert refused.value.code == "services"
+
+
+def test_a_new_machine_restore_stopped_before_the_first_rename_is_not_resumed(host, monkeypatch):
+    restore_journal.completed(_journal("target-verified", ""))
+    monkeypatch.setattr(dm, "transition_lock", contextlib.nullcontext)
+    monkeypatch.setattr(dm, "read_mode", lambda *a: SimpleNamespace(mode=dm.ENTERPRISE_PG, record=None))
+    monkeypatch.setattr(restore_files.swap, "database_names", lambda admin: {"spool", "spool_restore"})
+    monkeypatch.setattr(restore_files, "_forward_new", lambda *a: pytest.fail("went on"))
+    with pytest.raises(restore_journal.Refused) as refused:
+        restore_files.resume_new(lambda *a: MagicMock())
+    assert refused.value.code == "stale" and restore_journal.load() is not None

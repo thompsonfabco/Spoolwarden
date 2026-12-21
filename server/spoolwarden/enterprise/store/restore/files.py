@@ -28,11 +28,13 @@ from .... import backup_io as bio, config, datastore_mode as dm, hostlayout, per
 from ....backup import policy, restore_flow, verifier
 from ....import_adapters import core
 from .. import activation_archive, conninfo, conversion_files, conversion_freeze, conversion_seals, datastore_rebind
+from ..render import rls_policies
 from ..types import DumpManifest
 from . import journal as restore_journal
 from . import load as restore_load
 from . import bound_run
 from . import swap, target
+from . import verifier as db_verifier
 from .journal import Journal, Refused
 
 ARCHIVE = "archive.zip"            # in work_dir: the opened (decrypted) archive the dump came from
@@ -473,6 +475,7 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
             raise Refused("journal", "a restore is unfinished: `restore --resume` or `restore --abandon`")
         state = dm.read_mode()
         _admit_new(manifest, state)
+        bound_run._services_stopped()
         live = conninfo.load_config().dbname
         journal = Journal(manifest.sha256, str(manifest.cutover_id), state.record.mode, "", state.record.generation,
                           live, f"{live}_restore", f"{live}_before_restore")
@@ -484,6 +487,9 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
             if journal.kept_db in swap.database_names(admin):
                 raise Refused("databases", f"the database {journal.kept_db} of an earlier restore is still there: drop "
                               "it, then restore again")
+            if journal.scratch_db in swap.database_names(admin):     # not ours: it would be dropped
+                raise Refused("databases", f"there is already a database {journal.scratch_db}: rename or drop it, then "
+                              "restore again")
             prepare(journal, manifest, work_dir)
             journal = restore_journal.completed(journal)
             try:
@@ -498,8 +504,13 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
                     journal = restore_journal.completed(journal)
                     journal = restore_journal.intend(journal, "target-verified")
                     lines = target.make_inert(scratch, work_dir / "artifacts").lines()
+                    with scratch.transaction(), scratch.cursor() as cur:
+                        db_verifier.verify_audit_chain(cur)
+                        restore_load._as_owner(cur)     # as the superuser every policy reads as different
+                        rls_policies.check_rls_gate(scratch)        # privileges and row security as this release has them
                 bound_run._notes().write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
                 journal = restore_journal.completed(journal)
+                bound_run._services_stopped()       # again, before the swap
             except BaseException:
                 swap.abandon(admin, journal, bound=False)
                 undo(journal)
@@ -520,12 +531,17 @@ def resume_new(connect: bound_run.Connect, archive_sha256: str | None = None) ->
             raise Refused("load", "the restore stopped while loading, and a load is never continued: `restore "
                           "--abandon`, then restore again")
         with contextlib.closing(connect(bound_run._ADMIN_DB, True)) as admin:
+            if journal.phase not in ("swapped", "rebound") \
+                    and restore_journal.swap_state(journal, swap.database_names(admin)) == "before":
+                raise Refused("stale", "the restore stopped before the Hub's database was replaced, and the Hub may "
+                              "have written to it since: `restore --abandon`, then restore again")
             return _forward_new(connect, admin, journal)
 
 
 def _forward_new(connect: bound_run.Connect, admin, journal: Journal) -> list[str]:
     if not (journal.phase == "rebound" and journal.done):
         if journal.phase in ("target-verified", "rename-live", "rename-scratch"):
+            bound_run._services_stopped()
             journal = swap.swap(admin, journal)
         if journal.phase == "swapped" and not journal.done:    # stopped between its two journal writes
             journal = restore_journal.completed(journal)
