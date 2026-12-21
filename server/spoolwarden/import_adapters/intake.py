@@ -216,36 +216,42 @@ def _note(folder: Path) -> tuple[dict, bool]:
 
 
 def _read_failed(source: core.Source) -> Iterator[core.Row | core.Refused]:
-    for holder, root, label in (("hub", source.state / "failed", "failed"),
-                                ("web", source.web / "failed", "web failed")):
-        for item in _folders("S13", root, label):
-            if isinstance(item, core.Refused):
-                yield item
+    # The web unit's own failed reads are listed, not imported: in the database only the Hub's are ever swept away.
+    for item in _folders("S13", source.web / "failed", "web failed"):
+        if isinstance(item, core.Refused):
+            yield item
+        else:
+            yield _refuse("S13", _place("web failed", "read", item[1].name, item[0]),
+                          "a failed read the web unit kept: not carried over")
+    holder, label = "hub", "failed"
+    for item in _folders("S13", source.state / "failed", label):
+        if isinstance(item, core.Refused):
+            yield item
+            continue
+        number, folder = item
+        place = _place(label, "read", folder.name, number)
+        meta, damaged = _note(folder)
+        try:
+            if not READ_ID.fullmatch(folder.name):
+                raise _Bad("the folder name is not a read id")
+            hint, tag = meta.get("hint") or "", meta.get("tag_uid")
+            if not isinstance(hint, str) or not (tag is None or isinstance(tag, str)):
+                raise _Bad(BAD_RECORD)
+            values = {"holder": holder, "read_id": folder.name, "hint": _value(hint), "tag_uid": _value(tag),
+                      "created_at": _mtime(folder)}
+        except _Bad as bad:
+            yield _refuse("S13", place, bad)
+            continue
+        if damaged:
+            yield _refuse("S13", f"{place} note", BAD_NOTE)
+        yield core.Row("intake.failed_read", (folder.name,), values)
+        for photo in _photos("S13", folder, place, 0):
+            if isinstance(photo, core.Refused):
+                yield photo
                 continue
-            number, folder = item
-            place = _place(label, "read", folder.name, number)
-            meta, damaged = _note(folder)
-            try:
-                if not READ_ID.fullmatch(folder.name):
-                    raise _Bad("the folder name is not a read id")
-                hint, tag = meta.get("hint") or "", meta.get("tag_uid")
-                if not isinstance(hint, str) or not (tag is None or isinstance(tag, str)):
-                    raise _Bad(BAD_RECORD)
-                values = {"holder": holder, "read_id": folder.name, "hint": _value(hint), "tag_uid": _value(tag),
-                          "created_at": _mtime(folder)}
-            except _Bad as bad:
-                yield _refuse("S13", place, bad)
-                continue
-            if damaged:
-                yield _refuse("S13", f"{place} note", BAD_NOTE)
-            yield core.Row("intake.failed_read", (folder.name,), values)
-            for photo in _photos("S13", folder, place, 0):
-                if isinstance(photo, core.Refused):
-                    yield photo
-                    continue
-                n, data = photo
-                yield core.Row("intake.failed_read_photo", (folder.name, n),
-                               {"holder": holder, "read_id": folder.name, "n": n, "jpeg": data})
+            n, data = photo
+            yield core.Row("intake.failed_read_photo", (folder.name, n),
+                           {"holder": holder, "read_id": folder.name, "n": n, "jpeg": data})
 
 
 # ---- S14: intake-history/pending/<read_id>
@@ -614,7 +620,8 @@ def _read_saves(source: core.Source) -> Iterator[core.Row | core.Refused]:
         try:
             rec = records._parse(core.read_bytes(folder / name, MAX_SAVE), match[1])
         except (core.Unreadable, ValueError) as error:
-            yield _refuse("I30", name, error if isinstance(error, core.Unreadable) else BAD_RECORD)
+            why = str(error) if isinstance(error, core.Unreadable) else BAD_RECORD
+            yield core.Refused("I30", name, why, stops=True)     # a station may repeat it
             continue
         if rec["phase"] != records.CLOSED:
             yield core.Refused("I30", name, "this save is not finished: let the Hub finish it, or give it up",
@@ -628,7 +635,7 @@ def _read_saves(source: core.Source) -> Iterator[core.Row | core.Refused]:
             "producer": records.IMPORTED, "save_id": match[1], "request_digest": rec["digest"],
             "dataset_generation": 0, "spool_id": rows[0]["id"], "spool_registered": rows[0]["registered"],
             "pending_uid": rec["uid"], "keep_sealed": rec["keep_sealed"],
-            "link_state": "conflict" if rec["tag"] == "refused" else "linked",
+            "link_state": "linked" if rec["tag"] == "linked" else "conflict",
             "created_at": datetime.fromtimestamp(rec["stamp"], timezone.utc)})
     try:
         if (core.read_bytes(folder / records.FINISHED, MAX_SAVE) or b"").split():

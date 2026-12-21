@@ -93,7 +93,7 @@ def test_orders_and_a_planted_change(source):
     assert _run("S12", source).digest != result.digest
 
 
-def test_failed_reads_of_both_units(source):
+def test_the_hub_failed_reads_are_imported_and_the_web_ones_listed(source):
     for root, rid in ((source.state, "read1"), (source.web, "read2")):
         folder = root / "failed" / rid
         _put(folder / "photo0.jpg", JPEG)
@@ -102,9 +102,10 @@ def test_failed_reads_of_both_units(source):
     _put(source.state / "failed" / "read1" / "photo9.jpg", JPEG)
     result = _run("S13", source)
     assert [(r["holder"], r["read_id"], r["hint"]) for r in _rows(result, "intake.failed_read")] == [
-        ("hub", "read1", "blue"), ("web", "read2", "blue")]
-    assert [(r["read_id"], r["n"]) for r in _rows(result, "intake.failed_read_photo")] == [("read1", 0), ("read2", 0)]
-    assert [r.reason for r in result.refused] == [intake.BAD_PHOTO]
+        ("hub", "read1", "blue")]
+    assert [(r["read_id"], r["n"]) for r in _rows(result, "intake.failed_read_photo")] == [("read1", 0)]
+    assert [r.reason for r in result.refused] == ["a failed read the web unit kept: not carried over",
+                                                  intake.BAD_PHOTO]
 
 
 def test_pending_read_and_history_record(source):
@@ -225,3 +226,8 @@ def test_a_save_that_is_not_finished_stops_the_conversion_and_a_finished_one_is_
     (folder / f"{key}.xml").write_bytes(save_records.render({**rec, "phase": "planned"}))
     result = core.run(adapter, source)
     assert result.rows == [] and [r.stops for r in result.refused] == [True]
+    (folder / f"{key}.xml").write_bytes(b"<damaged")
+    result = core.run(adapter, source)
+    assert result.rows == [] and [r.stops for r in result.refused] == [True]
+    (folder / f"{key}.xml").write_bytes(save_records.render({**rec, "tag": "none"}))
+    assert [row.values["link_state"] for row in core.run(adapter, source).rows] == ["conflict"]
