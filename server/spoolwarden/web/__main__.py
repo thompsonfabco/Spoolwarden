@@ -50,9 +50,14 @@ def main() -> int:
         app = build_app(cfg, kit_api=kit)
     except NotConfigured as e:
         print(f"spoolwarden web: {e}", file=sys.stderr)
-        return 2
-    uvicorn.run(app, **uvicorn_options(cfg))
-    return 0
+        return 1 if config.START_SHORT.is_set() else 2     # 2 is never restarted; short settings are tried again
+    if not config.START_SHORT.is_set():
+        uvicorn.run(app, **uvicorn_options(cfg))
+        return 0
+    server = uvicorn.Server(uvicorn.Config(app, **uvicorn_options(cfg)))
+    again = config.when_settings_return(lambda: setattr(server, "should_exit", True))
+    server.run()
+    return 1 if again.is_set() else 0      # 1: systemd starts it again, with all of its settings
 
 
 if __name__ == "__main__":

@@ -377,6 +377,30 @@ def _last_known(own: Path) -> dict:
     return max(found, key=lambda x: x[0])[1] if found else {}
 
 
+START_SHORT = threading.Event()   # set once a start had to do without the settings in the database
+SETTINGS_RETRY_S = 15.0           # how often such a service tries to read them again
+
+
+def when_settings_return(stop) -> threading.Event:
+    """For a service that started short (START_SHORT): wait on a thread until the settings read again, then set the
+    returned event and call `stop`, which ends the service for systemd to start it with all of its settings."""
+    from . import datastore_mode
+    back = threading.Event()
+
+    def wait() -> None:
+        while True:
+            time.sleep(SETTINGS_RETRY_S)
+            try:
+                load()
+            except (OSError, ValueError, datastore_mode.DatastoreRefused):
+                continue
+            back.set()
+            stop()
+            return
+    threading.Thread(target=wait, name="settings-return", daemon=True).start()
+    return back
+
+
 def load_for_start(own: Path | None = None) -> dict:
     """`load()` for a service's start; `own` is the folder the service may write (the state folder when not given).
     With the database away it starts on the bootstrap keys and the last known copy of what a start needs, so the
@@ -390,6 +414,7 @@ def load_for_start(own: Path | None = None) -> dict:
         import logging
         logging.getLogger("spoolwarden.config").warning(
             "starting without the settings in the database: %s", type(e).__name__)
+        START_SHORT.set()
         return _merge(load_bootstrap(), _last_known(own))
     if _in_database():
         _keep_start_copy(own, cfg)
@@ -678,6 +703,6 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool =
                 elif next_record is None and activation is not None:
                     managed_marker.unlink(missing_ok=True)
             if in_database:         # after the database committed
-                _keep_start_copy(xf.parent, moved)
+                _keep_start_copy(xf.parent, _merge(split_bootstrap(DEFAULTS)[1], moved))     # a default is what the start needs too
         finally:
             _invalidate_load_cache()
