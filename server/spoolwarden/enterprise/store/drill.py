@@ -25,7 +25,7 @@ from defusedxml import ElementTree as SafeET
 
 from ... import config, datastore_mode
 from ...envnames import env_for_old
-from . import restore
+from . import cluster, restore
 from .errors import StoreError
 from .types import DrillResult, RestoreResult
 
@@ -276,6 +276,7 @@ def _bootstrap_throwaway_cluster(drill_dir: Path, sock_dir: Path | None = None) 
     opts = (
         listen
         + f"-c port={port} "
+        f"-c max_locks_per_transaction={cluster.MIN_LOCKS_PER_TRANSACTION} "  # restore.run refuses fewer
         f"-c fsync=off "
         f"-c synchronous_commit=off "
         f"-c full_page_writes=off "

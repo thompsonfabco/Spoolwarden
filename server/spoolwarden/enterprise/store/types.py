@@ -350,6 +350,7 @@ class RestoreResult:
     policy_carried: bool = False
     held_artifact_blobs: tuple[tuple[str, str], ...] = ()  # (digest, reason) pairs placed on hold during restore.
     details: str = ""
+    note: str = ""  # what the owner must be told besides success, such as a gap left in the ids
 
 
 @dataclass(frozen=True)

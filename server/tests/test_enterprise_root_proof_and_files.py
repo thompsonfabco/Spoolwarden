@@ -1524,3 +1524,38 @@ def test_as_root_owner_and_mode_are_set_on_the_new_files_descriptor_only(tmp_pat
     assert by_path == []
     assert by_fd == [os.lstat(conf / "pg_hba.conf").st_ino]
     assert stat.S_IMODE(os.lstat(conf / "pg_hba.conf").st_mode) == 0o640
+
+
+@pytest.mark.parametrize("point", ["between two rows", "after the commit"])
+def test_a_broken_off_rotation_leaves_every_secret_readable(enterprise_env, monkeypatch, point):
+    """One transaction holds every row; whatever breaks it off, each secret opens with one of the two keys."""
+    from spoolwarden.enterprise.store.repos import forms
+    users.set_secret("ldap_bind_pw", "bind-pw-8")
+    sealed = forms.Sealed("O17")
+    with get_store("helper").write.helper() as tx:
+        sealed.put(tx, "private", "kept", actor="test")
+    before = _key_text()
+
+    def boom(*_a, **_k):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as broken:
+        if point == "after the commit":
+            broken.setattr(secrets_store, "commit_new_kek", boom)
+        else:
+            real, done = secrets_store._encrypt_with_kek, []
+
+            def one_then_boom(*args):
+                if done:
+                    boom()
+                done.append(1)
+                return real(*args)
+
+            broken.setattr(secrets_store, "_encrypt_with_kek", one_then_boom)
+        with pytest.raises(KeyboardInterrupt):
+            secrets_store.rotate_all_secrets()
+    if point == "between two rows":
+        assert _key_text() == before and not secrets_store._new_master_key_path().exists()
+    assert secrets_store.get_config_secret("ldap_bind_pw") == "bind-pw-8"
+    with get_store("helper").write.helper() as tx:
+        assert sealed.get(tx, "private") == "kept"

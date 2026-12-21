@@ -1,6 +1,8 @@
 """After a restore no given-out id comes back, and a restore with too few locks is refused before anything is dropped."""
 from __future__ import annotations
 
+import contextlib
+
 import pytest
 
 from spoolwarden.enterprise.store import cluster
@@ -39,31 +41,61 @@ class Cursor:
 def test_a_sequence_goes_past_the_live_value(monkeypatch, live, expected):
     monkeypatch.setattr(steps, "_identity_values", lambda cur: [("s", "t", "id", 7)])
     cur = Cursor((5,))
-    steps._sync_identity_sequences(cur, live)
+    steps._sync_identity_sequences(cur, live, steps._ids_gap({"mode": "same_host", "identity_values": live}))
     assert cur.writes == [("s", "t", "id", expected)]
 
 
 @pytest.mark.parametrize("live,expected", [({KEY: 9}, 10), ({KEY: 1}, 4), (None, 1004)])
 def test_a_selection_generation_goes_one_past_the_higher_value(live, expected):
     cur = Cursor((True,), [(KEY, 3)])
-    steps._raise_selection_generations(cur, live)
+    steps._raise_selection_generations(cur, live, steps.ID_GAP if live is None else 0)
     assert cur.writes == [(KEY, expected)]
 
 
-def test_the_live_state_carries_the_ids_and_an_old_file_says_it_has_none(tmp_path, monkeypatch):
+class Connection:
+    """A live database that answers from a cursor."""
+
+    def __init__(self, cur):
+        self.cur = cur  # answers every read
+
+    def cursor(self):
+        return contextlib.nullcontext(self.cur)
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize("sequence,generation", [
+    (0, 0),    # a rebuilt host: a policy is there, nothing has been given out
+    (7, 3),    # a restore stopped after step 2: the loaded rows, the sequences not yet raised
+])
+def test_a_disaster_restore_leaves_the_gap_on_top_of_what_it_can_read(tmp_path, monkeypatch, sequence, generation):
     monkeypatch.setattr(live_state, "_file_store_last_id", lambda: 0)
-    monkeypatch.setattr(live_state, "_identity_values", lambda cur: [("s", "t", "id", 40)])
-    cur = Cursor((True,), [(KEY, 9)])
-    monkeypatch.setattr(live_state, "_append_given_ids_of_damaged",
-                        lambda root, conninfo: live_state._append_given_ids(root, cur))
+    monkeypatch.setattr(live_state, "_identity_values", lambda cur: [("s", "t", "id", sequence)])
+    monkeypatch.setattr(live_state, "_connect", lambda *args, **kwargs: Connection(Cursor((True,), [(KEY, generation)])))
     path = tmp_path / "live.xml"
     live_state._write_disaster_live_state(path, OWNER)
     read = live_state._read_live_state(path)
-    assert read["identity_values"] == {("s", "t", "id"): 40} and read["selection_generations"] == {KEY: 9}
-    live_state._write_disaster_live_state(path)
+    assert read["identity_values"] == {("s", "t", "id"): sequence}
+    assert read["selection_generations"] == {KEY: generation}
+    assert steps._ids_gap(read) == steps.ID_GAP and "1000" in steps._ids_gap_text(read)
+
+
+def test_the_second_reading_keeps_the_higher_values(tmp_path, monkeypatch):
+    monkeypatch.setattr(live_state, "_file_store_last_id", lambda: 0)
+    values = {"last": 40}  # what the database answers at each reading
+    monkeypatch.setattr(live_state, "_identity_values", lambda cur: [("s", "t", "id", values["last"])])
+    path = tmp_path / "live.xml"
+    monkeypatch.setattr(live_state, "_connect", lambda *args, **kwargs: Connection(Cursor((True,), [(KEY, 9)])))
+    live_state._write_disaster_live_state(path, OWNER)
+    values["last"] = 41
+    locked = [(None,)] * len(steps._IDENTITY_COLUMNS) + [(None,)]  # no table to lock in this stand-in
+    live_state._raise_saved_ids(Cursor(*locked, (True,), [(KEY, 8)]), path)
     read = live_state._read_live_state(path)
-    assert read["identity_values"] is None and read["selection_generations"] is None
-    assert "1000" in steps._ids_gap_text(read["identity_values"])
+    assert read["identity_values"] == {("s", "t", "id"): 41} and read["selection_generations"] == {KEY: 9}
 
 
 def test_too_few_locks_are_refused_with_the_value_and_what_to_do():

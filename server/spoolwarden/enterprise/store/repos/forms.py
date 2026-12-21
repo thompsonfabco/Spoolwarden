@@ -24,12 +24,14 @@ class Records:
     """F2: keyed records."""
 
     def __init__(self, table: str, key: tuple[str, ...], *, json_columns: Iterable[str] = (),
-                 scope: Mapping[str, Any] | None = None, version: str | None = None) -> None:
+                 scope: Mapping[str, Any] | None = None, version: str | None = None,
+                 touch: str | None = None) -> None:
         self.table = table                        # "schema.table"
         self.key = tuple(key)                     # key columns, without the scope's
         self.json_columns = frozenset(json_columns)  # columns written as JSON text
         self.scope = dict(scope or {})            # fixed column values
         self.version = version                    # column raised on each change, if the table has one
+        self.touch = touch                        # "last change" time column, if the table has one
 
     def _name(self) -> Any:
         return _sql().Identifier(*self.table.split(".", 1))
@@ -89,6 +91,15 @@ class Records:
         tx.cur.execute(statement, [self._value(c, v) for c, v in row.items()])
         return tx.cur.fetchone()[0] if returning else None
 
+    def add_new(self, tx: Any, row: Mapping[str, Any]) -> bool:
+        """Insert a row unless one with the same key is there (waiting for a writer of it); True when inserted."""
+        sql = _sql()
+        row = {**row, **self.scope}
+        tx.cur.execute(sql.SQL("INSERT INTO {} ({}) VALUES ({}) ON CONFLICT DO NOTHING").format(
+            self._name(), sql.SQL(", ").join(map(sql.Identifier, row)), sql.SQL(", ").join([sql.Placeholder()] * len(row))),
+            [self._value(c, v) for c, v in row.items()])
+        return tx.cur.rowcount == 1
+
     def put(self, tx: Any, row: Mapping[str, Any]) -> None:
         """Insert, or change the row with this key. A changed row keeps its order number; `version` goes up."""
         sql = _sql()
@@ -97,6 +108,8 @@ class Records:
         sets = [sql.SQL("{0} = EXCLUDED.{0}").format(sql.Identifier(c)) for c in row if c not in key]
         if self.version:
             sets.append(sql.SQL("{0} = t.{0} + 1").format(sql.Identifier(self.version)))
+        if self.touch and sets and self.touch not in row:
+            sets.append(sql.SQL("{} = now()").format(sql.Identifier(self.touch)))
         action = sql.SQL("DO UPDATE SET {}").format(sql.SQL(", ").join(sets)) if sets else sql.SQL("DO NOTHING")
         tx.cur.execute(sql.SQL("INSERT INTO {} AS t ({}) VALUES ({}) ON CONFLICT ({}) {}").format(
             self._name(), sql.SQL(", ").join(map(sql.Identifier, row)), sql.SQL(", ").join([sql.Placeholder()] * len(row)),
@@ -110,6 +123,8 @@ class Records:
         sets = [sql.SQL("{} = %s").format(sql.Identifier(c)) for c in values]
         if self.version:
             sets.append(sql.SQL("{0} = {0} + 1").format(sql.Identifier(self.version)))
+        if self.touch and self.touch not in values:
+            sets.append(sql.SQL("{} = now()").format(sql.Identifier(self.touch)))
         tx.cur.execute(sql.SQL("UPDATE {} SET {} WHERE {}").format(self._name(), sql.SQL(", ").join(sets), where),
                        [*(self._value(c, v) for c, v in values.items()), *found])
         return tx.cur.rowcount
@@ -120,17 +135,30 @@ class Records:
         return tx.cur.rowcount
 
 
+class UnreadableDocument(StoreError):
+    """The stored row says its document could not be read. Not the same as no document; `version` saves over it."""
+
+    def __init__(self, message: str, version: int) -> None:
+        super().__init__(message)
+        self.version = version  # the row's version
+
+
 class Document(Records):
     """F1: one document for each key, saved only over the version that was read."""
 
     def __init__(self, table: str, key: tuple[str, ...], *, body: str, version: str,
-                 json_body: bool = True) -> None:
-        super().__init__(table, key, json_columns=(body,) if json_body else (), version=version)
+                 json_body: bool = True, flag: str | None = None, first: int = 0,
+                 touch: str | None = None) -> None:
+        super().__init__(table, key, json_columns=(body,) if json_body else (), version=version, touch=touch)
         self.body = body                          # column that holds the document
+        self.flag = flag                          # boolean column: the document could not be read
+        self.first = first                        # version of a first save
 
     def read(self, tx: Any, *key: Any, lock: bool = False) -> tuple[Any, int] | None:
-        """`(document, version)`, or None when nothing is stored."""
+        """`(document, version)`, or None when nothing is stored. UnreadableDocument when the row says so."""
         row = self.get(tx, *key, lock=lock)
+        if row is not None and self.flag and row[self.flag]:
+            raise UnreadableDocument(f"{self.table}: the stored document could not be read", row[self.version])
         return None if row is None else (row[self.body], row[self.version])
 
     def save(self, tx: Any, *key: Any, document: Any, expect: int | None) -> bool:
@@ -139,12 +167,13 @@ class Document(Records):
         match = self._key(key)
         if expect is None:
             sql = _sql()
-            row = {**match, self.body: document}
+            row = {**match, self.body: document, self.version: self.first}
             tx.cur.execute(sql.SQL("INSERT INTO {} ({}) VALUES ({}) ON CONFLICT DO NOTHING").format(
                 self._name(), sql.SQL(", ").join(map(sql.Identifier, row)),
                 sql.SQL(", ").join([sql.Placeholder()] * len(row))), [self._value(c, v) for c, v in row.items()])
             return tx.cur.rowcount == 1
-        return self.change(tx, {**match, self.version: expect}, {self.body: document}) == 1
+        values = {self.body: document, **({self.flag: False} if self.flag else {})}
+        return self.change(tx, {**match, self.version: expect}, values) == 1
 
 
 class Journal(Records):
@@ -170,28 +199,30 @@ class Queue(Records):
 
     def claim(self, tx: Any, *, state: str, ready: Iterable[str], taken: str, order: tuple[str, ...],
               due: str | None = None, lease: tuple[str, int] | None = None, limit: int = 1) -> list[dict[str, Any]]:
-        """Move up to `limit` rows whose `state` is in `ready` (and whose `due` time has come) to `taken`, and
-        return them. `lease` is (column, seconds): the column gets now plus that. A row whose lease ran out comes
-        back only if the caller puts `taken` in `ready` and names the lease column as `due`."""
+        """Move up to `limit` rows whose `state` is in `ready` to `taken`, and return them. A row is taken only when
+        its `due` time is NULL or passed and, with `lease` (column, seconds), its lease is NULL or passed; the lease
+        column then gets now plus that. An expired lease comes back only if the caller puts `taken` in `ready`."""
         sql = _sql()
         where, values = self._where({})
         conditions = [where, sql.SQL("{} = ANY(%s)").format(sql.Identifier(state))]
         values.append(list(ready))
-        if due:
-            conditions.append(sql.SQL("{} <= now()").format(sql.Identifier(due)))
-        keys = sql.SQL(", ").join(map(sql.Identifier, (*self.scope, *self.key)))
+        for column in dict.fromkeys(c for c in (due, lease[0] if lease else None) if c):
+            conditions.append(sql.SQL("({0} IS NULL OR {0} <= now())").format(sql.Identifier(column)))
+        key = tuple(dict.fromkeys((*self.scope, *self.key)))
         sets = [sql.SQL("{} = %s").format(sql.Identifier(state))]
         first: list[Any] = [taken]
         if lease:
             sets.append(sql.SQL("{} = now() + make_interval(secs => %s)").format(sql.Identifier(lease[0])))
             first.append(lease[1])
         tx.cur.execute(sql.SQL(
-            "UPDATE {0} SET {1} WHERE ({2}) IN (SELECT {2} FROM {0} WHERE {3} ORDER BY {4} LIMIT %s"
-            " FOR UPDATE SKIP LOCKED) RETURNING *").format(
-                self._name(), sql.SQL(", ").join(sets), keys, sql.SQL(" AND ").join(conditions),
-                sql.SQL(", ").join(map(sql.Identifier, order))), [*first, *values, limit])
-        rows = self._rows(tx.cur)
-        return sorted(rows, key=lambda row: tuple(row[c] for c in order))  # RETURNING has no order of its own
+            "WITH picked AS MATERIALIZED (SELECT {0} FROM {1} WHERE {2} ORDER BY {3} LIMIT %s FOR UPDATE SKIP LOCKED)"
+            " UPDATE {1} AS t SET {4} FROM picked WHERE {5} RETURNING t.*").format(
+                sql.SQL(", ").join(map(sql.Identifier, key)), self._name(), sql.SQL(" AND ").join(conditions),
+                sql.SQL(", ").join(map(sql.Identifier, order)), sql.SQL(", ").join(sets),
+                sql.SQL(" AND ").join(sql.SQL("t.{0} = picked.{0}").format(sql.Identifier(c)) for c in key)),
+            [*values, limit, *first])
+        rows = self._rows(tx.cur)     # RETURNING has no order of its own; NULL sorts last, as in PostgreSQL
+        return sorted(rows, key=lambda row: tuple((row[c] is None, row[c]) for c in order))
 
 
 class Payload:
@@ -207,9 +238,8 @@ class Payload:
         if not data:
             raise ValueError("an empty payload is not stored")
         digest = hashlib.sha256(data).hexdigest()
-        if self.blobs.get(tx, digest) is None:
-            pieces = [data[i:i + CHUNK_BYTES] for i in range(0, len(data), CHUNK_BYTES)]
-            self.blobs.add(tx, {"digest": digest, "byte_length": len(data), "chunk_count": len(pieces)})
+        pieces = [data[i:i + CHUNK_BYTES] for i in range(0, len(data), CHUNK_BYTES)]
+        if self.blobs.add_new(tx, {"digest": digest, "byte_length": len(data), "chunk_count": len(pieces)}):
             for seq, piece in enumerate(pieces):
                 self.chunks.add(tx, {"digest": digest, "seq": seq, "data": piece,
                                      "chunk_sha256": hashlib.sha256(piece).hexdigest()})
@@ -233,17 +263,20 @@ class Payload:
 
 class Sealed:
     """F6: the secrets of one store in `ops.sealed_secret`, sealed with the master key that is not in the database.
-    The web role reads only the stores O16, O17, S08, S09 and C29."""
+    The web role reads only the stores O16, O17, S08, S09 and C29, but the web unit holds no master key: no web
+    store opens a secret until that is decided."""
 
     def __init__(self, store: str) -> None:
         self.store = store                        # store code, one of the table's CHECK
-        self.records = Records("ops.sealed_secret", ("key",), scope={"store": store})  # its rows
+        self.records = Records("ops.sealed_secret", ("key",), scope={"store": store}, touch="updated_at")  # its rows
 
     def _name_of(self, key: str) -> str:
         return f"sealed:{self.store}:{key}"       # bound into the value: a row moved elsewhere does not open
 
     def put(self, tx: Any, key: str, value: str, *, actor: str) -> None:
         from ...secrets_store import encrypt_secret
+        # before the key is chosen: a key rotation holds this table, so no value is sealed under a key it retires
+        tx.cur.execute("LOCK TABLE ops.sealed_secret IN ROW EXCLUSIVE MODE")
         self.records.put(tx, {"key": key, "value_enc": encrypt_secret(self._name_of(key), value), "updated_by": actor})
 
     def get(self, tx: Any, key: str) -> str | None:
