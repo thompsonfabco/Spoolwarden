@@ -635,8 +635,9 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         yield from storage_rows(api_up)
         yield from alerts_rows(cfg)
         yield from siem_rows(cfg)
-    if "enterprise" in on:
+    if "enterprise" in on or _converted():
         yield from enterprise_db_rows(cfg)
+    if "enterprise" in on:
         yield from admin_sign_in_rows(cfg)
 
     station_url = (cfg.get("station") or {}).get("url")

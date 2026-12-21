@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from spoolwarden import config, datastore_mode as dm, update_preflight, updates
+from spoolwarden import config, datastore_mode as dm, events, status, update_preflight, updates
 from spoolwarden.backup import archive, policy
 
 BOUND_MODES = (dm.ENTERPRISE_PG, dm.MIGRATING, dm.RECOVERY_REQUIRED)    # every mode that keeps database protection
@@ -136,3 +136,15 @@ def test_at07_7_the_scheduler_runs_when_bound_and_saved_off(hub, monkeypatch):
     hub(dm.ENTERPRISE_PG, False)
     with pytest.raises(LookupError):
         scheduler.run_once()
+
+
+@pytest.mark.parametrize("last, shown", [("backup.failed", True), ("backup.finished", False)])
+def test_a_converted_hub_shows_a_failed_backup_in_checks(hub, monkeypatch, last, shown):
+    """D497: the nightly writes backup.failed when the dump fails; Checks show it with Enterprise saved off."""
+    hub(dm.ENTERPRISE_PG, False)
+    found = {"events": [{"kind": last, "data": {"reason": "Enterprise database dump failed"}}]}
+    monkeypatch.setattr(events, "read", lambda **_kw: found)
+    rows = list(status.backup_rows())
+    assert [(r.state, "dump failed" in r.text) for r in rows] == ([(status.FAIL, True)] if shown else [])
+    hub(dm.LEGACY_SPLIT, False)
+    assert not list(status.backup_rows())
