@@ -539,8 +539,9 @@
   </table>
   <!-- ================================================================ ops (9 tables) -->
   <table schema="ops" name="inventory_outbox" template="ops" backup="data">
-    <read role="owner helper_r backup service_w service_r" access="direct"/>
+    <read role="owner helper_r helper_w backup service_w service_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="update(seen_at)"/>
   </table>
   <table schema="ops" name="hub_lock" template="ops" backup="schema-only">
     <read role="owner helper_r backup service_w helper_w" access="direct"/>

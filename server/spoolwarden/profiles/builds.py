@@ -1087,6 +1087,12 @@ def _wake_builder() -> None:
     _write_atomic(_dir() / "rebuild-request", b"", 0o644, state_owned=True)
 
 
+def wake_pending() -> None:
+    """ENTERPRISE_PG: start a build for a request that was recorded but not woken (a stop between the two)."""
+    if moved_store.in_database("C05") and _pending_request() is not None:
+        _wake_builder()
+
+
 def _request() -> dict | None:
     """The rebuild request as read (never changed here): {at, live_hash, orca_live_hash}; `at` is the later of its own time and
     the file's mtime, so a bare `touch` counts too. ENTERPRISE_PG: the record, whose `at` is the request's time."""

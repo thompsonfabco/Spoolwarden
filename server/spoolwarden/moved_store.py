@@ -67,12 +67,15 @@ def read(process: str | None = None) -> Iterator[Any]:
 @contextlib.contextmanager
 def write(process: str | None = None) -> Iterator[Any]:
     """One write transaction (root: the helper's; else the service's), committed when the block ends without error.
-    The web unit has no write role. Who acted goes into the rows (`actor`) and into the event the caller records
-    with `tx.event`."""
+    The web unit has no write role: there it raises `Unreachable` (an OSError). Who acted goes into the rows (`actor`)
+    and into the event the caller records with `tx.event`."""
     with _reachable():
         from .enterprise import store
         name = _process(process)
         handle = store.get(name).write
+        if handle is None:
+            from .enterprise.store.errors import Unreachable
+            raise Unreachable("this process has no database write role", reason="no_write_role")
         with (handle.helper() if name == "helper" else handle.task("maintenance")) as tx:
             yield tx
 
