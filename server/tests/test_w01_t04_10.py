@@ -79,11 +79,23 @@ def _row(pg_role_conn):
 def test_rebind_takes_an_epoch_above_both_and_none_from_the_caller(stale, pg_role_conn):
     seen = datastore_rebind.inspect()
     assert (seen.epoch, seen.record.epoch) == (7, 9) and dm.read_mode().record == stale.record
-    record = datastore_rebind.rebind(replace(seen, epoch=9000))     # a caller's number changes nothing
+    with pytest.raises(dm.DatastoreRefused, match="since it was confirmed"):
+        datastore_rebind.rebind(replace(seen, epoch=9000))         # not what the database holds
+    assert dm.read_mode().record == stale.record and _epoch(pg_role_conn) == 7
+    record = datastore_rebind.rebind(seen)
     assert dm.read_mode().record == record
     assert (record.mode, record.reason, record.epoch, record.generation) == (dm.ENTERPRISE_PG, "", 10, 1)
     assert record.cutover_id == stale.bound.cutover_id
     assert _row(pg_role_conn) == (10, 1, "0.0.1")
+
+
+def test_rebind_refuses_a_database_whose_epoch_was_lowered_after_it_was_shown(stale, pg_role_conn):
+    seen = datastore_rebind.inspect()
+    with pg_role_conn("postgres") as conn:      # an older copy now answers at the same address
+        conn.execute("UPDATE sw_meta.datastore_singleton SET epoch = 6")
+    with pytest.raises(dm.DatastoreRefused, match="since it was confirmed"):
+        datastore_rebind.rebind(seen)
+    assert dm.read_mode().record == stale.record and _epoch(pg_role_conn) == 6
 
 
 def test_bind_above_takes_a_swapped_in_copy_with_an_older_row(stale, pg_role_conn):
@@ -101,7 +113,8 @@ def test_the_command_rebinds_only_after_confirmation(stale, pg_role_conn, capsys
     assert dm.read_mode().record == stale.record and _epoch(pg_role_conn) == 7
     assert cli.main(["datastore", "revalidate"]) == 1
     assert cli.main(["datastore", "rebind", "--yes"]) == 0
-    assert "older than the one last used" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "older than the one last used" in out and "Server: " in out
     assert dm.read_mode().record.epoch == _epoch(pg_role_conn) == 10
 
 

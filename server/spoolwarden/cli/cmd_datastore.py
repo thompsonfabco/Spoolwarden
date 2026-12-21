@@ -105,6 +105,7 @@ def _handle_rebind(args, **_kw) -> int:
 
     try:
         seen = datastore_rebind.inspect(args.database or "")
+        print(f"Server: {seen.server}, port {seen.port}")
         print(f"Database: {seen.database_name}" + (f" (the record names {seen.record.database_name})"
                                                    if seen.database_name != seen.record.database_name else ""))
         print(f"Epoch: {seen.epoch} in the database, {seen.record.epoch} in the record; the new one is above both.")

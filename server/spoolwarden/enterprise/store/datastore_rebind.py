@@ -31,6 +31,8 @@ class Binding:
     configured_name: str     # the database database.xml names now
     epoch: int               # the database's epoch
     generation: int          # the cutover row's generation, which the record takes
+    server: str              # the host (remote) or socket folder (local) database.xml names
+    port: int                # the port database.xml names
 
 
 def _refuse(detail: str, *, reason: str = "identity_mismatch", action: str = _VERIFY_ACTION) -> dm.DatastoreRefused:
@@ -105,13 +107,15 @@ def inspect(database_name: str = "") -> Binding:
     if database_name and not _DATABASE_NAME.fullmatch(database_name):
         raise _refuse("not a database name", action="give the name of the database to bind")
     record = _record()
-    configured = conninfo.load_config().dbname
+    cfg = conninfo.load_config()
+    configured = cfg.dbname
     name = database_name or configured
     with _connect(name) as conn, conn.cursor() as cur:
         system, cutover, generation, epoch = _read(cur)
     _same_cluster(system, record)
     _same_dataset(cutover, record)
-    return Binding(record, name, configured, epoch, generation)
+    server = cfg.host or cfg.hostaddr if cfg.mode == "remote" else cfg.socket_dir
+    return Binding(record, name, configured, epoch, generation, server, cfg.port)
 
 
 def _write_database_name(name: str) -> None:
@@ -135,13 +139,15 @@ def _write_database_name(name: str) -> None:
     safe_fs.fsync_dir(path.parent)
 
 
-def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = False) -> dm.Record:
+def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = False,
+               confirmed: tuple[int, int] | None = None) -> dm.Record:
     """Bind `database_name` as the dataset of the record `expected`: raise its epoch above the higher of its own and
     the record's, then write ENTERPRISE_PG with the row's generation and this cluster's system identifier.
 
     The database may be older than the record (a restored or promoted copy). The caller holds the transition lock and
     has established that this database is the intended one; here only the cutover id must match the record's (and,
-    with `same_cluster`, the system identifier). The database is committed before the record is written, so a failure
+    with `same_cluster`, the system identifier). `confirmed` is the (epoch, generation) the owner was shown: a database
+    that no longer has both is refused unchanged. The database is committed before the record is written, so a failure
     in between leaves the old record and the call can be repeated."""
     helper_client.require_root("re-binding the database")
     changed = _refuse("the record changed meanwhile", reason="recovery_required",
@@ -155,6 +161,9 @@ def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = 
         cur.execute("SET LOCAL lock_timeout = '2s'")
         system, cutover, generation, found = _read(cur)
         _same_dataset(cutover, expected)
+        if confirmed is not None and (found, generation) != confirmed:
+            raise _refuse("the database changed since it was confirmed",
+                          action="nothing was re-bound; run `sudo spoolwarden datastore rebind` again")
         if same_cluster:
             _same_cluster(system, expected)
         # The function only adds one, so it is called once for every step up to the new epoch.
@@ -173,10 +182,10 @@ def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = 
 
 
 def rebind(seen: Binding) -> dm.Record:
-    """Bind the database the owner confirmed; it must be on the record's own cluster. The caller holds the
-    transition lock."""
+    """Bind the database the owner confirmed: on the record's own cluster, with the epoch and generation shown. The
+    caller holds the transition lock."""
     helper_client.require_root("re-binding the database")
     if _record() != seen.record:
         raise _refuse("the record changed meanwhile", reason="recovery_required",
                       action="nothing was re-bound; run `sudo spoolwarden datastore rebind` again")
-    return bind_above(seen.database_name, seen.record, same_cluster=True)
+    return bind_above(seen.database_name, seen.record, same_cluster=True, confirmed=(seen.epoch, seen.generation))
