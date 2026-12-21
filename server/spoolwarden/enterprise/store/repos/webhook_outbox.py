@@ -1,7 +1,7 @@
 """Webhook rules (O20) and their delivery outbox (O21) in PostgreSQL: `delivery.webhook_rule`,
 `delivery.webhook_delivery` and the signing keys in `ops.sealed_secret` under O20 (migration 0055). Each rule's
-position in the event log (the last event id it has been queued up to) is kept beside its key under O20, so it is
-durable and moves in the same transaction as the deliveries it queues.
+position in the event log (the last event id it has been queued up to) is its `position` column (migration 0066), so
+it is durable and moves in the same transaction as the deliveries it queues.
 
 Used by `spoolwarden.webhooks` in ENTERPRISE_PG only. Every function takes the transaction of
 `spoolwarden.moved_store.read()` or `write()`. A delivery is claimed with a lease in one short transaction, sent with
@@ -19,7 +19,6 @@ LEASE_SECONDS = 120  # how long a claimed delivery waits before another worker m
 RULES = forms.Records("delivery.webhook_rule", ("id",))  # O20 rules, without their keys
 DELIVERIES = forms.Records("delivery.webhook_delivery", ("id",))  # O21 outbox
 KEYS = forms.Sealed("O20")  # signing key of each rule, keyed by rule id
-POSITION_KEY = "position:{}"  # O20 key of a rule's event-log position; a rule id never holds a colon
 
 
 def lock_rules(tx: Any) -> None:
@@ -50,13 +49,14 @@ def signing_key(tx: Any, rid: str) -> str | None:
 
 def position(tx: Any, rid: str) -> int | None:
     """The last event id rule `rid` has been queued up to; None for a rule saved before positions were kept."""
-    value = KEYS.get(tx, POSITION_KEY.format(rid))
-    return None if value is None else int(value)
+    tx.cur.execute("SELECT position FROM delivery.webhook_rule WHERE id = %s", (rid,))
+    row = tx.cur.fetchone()
+    return None if row is None or row[0] is None else int(row[0])
 
 
-def set_position(tx: Any, rid: str, event_id: int, *, actor: str) -> None:
+def set_position(tx: Any, rid: str, event_id: int) -> None:
     """Move rule `rid` to event id `event_id`, in the caller's transaction (with the deliveries it queued)."""
-    KEYS.put(tx, POSITION_KEY.format(rid), str(int(event_id)), actor=actor)
+    tx.cur.execute("UPDATE delivery.webhook_rule SET position = %s WHERE id = %s", (int(event_id), rid))
 
 
 def disable_rule(tx: Any, rid: str) -> None:

@@ -155,7 +155,7 @@ def _catch_up():
             for rule in outbox.enabled_rules(tx):
                 pos = outbox.position(tx, rule["id"])
                 if pos is None:         # saved before positions were kept: it starts at the head
-                    outbox.set_position(tx, rule["id"], head, actor="webhook delivery")
+                    outbox.set_position(tx, rule["id"], head)
                     continue
                 if since is None or pos < since:
                     behind = True       # saved after the read began, below it: the next pass reads from it
@@ -168,7 +168,7 @@ def _catch_up():
                                                  "version": rule["version"], "event_id": ev["id"],
                                                  "kind": ev["kind"], "stamp": ev["at"],
                                                  "fingerprint": _signature_facts(ev)})
-                outbox.set_position(tx, rule["id"], upto, actor="webhook delivery")
+                outbox.set_position(tx, rule["id"], upto)
         if upto >= head and not behind:
             return
 
@@ -222,7 +222,7 @@ def _configure_database(data, ent, issuer):
         outbox.save_rule(tx, {"id": rid, "version": row["version"] + 1 if row else 1, "url": url, "private_ip": exception,
                               "kinds": kinds, "enabled": True, "enterprise": bool(ent), "issuer": issuer},
                          key, actor="setup console")
-        outbox.set_position(tx, rid, head, actor="setup console")
+        outbox.set_position(tx, rid, head)
         if row:
             outbox.revoke_pending(tx, rid)
     return {"id": rid, "signing_key": key}

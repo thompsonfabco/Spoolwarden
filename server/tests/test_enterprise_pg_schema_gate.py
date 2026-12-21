@@ -301,13 +301,18 @@ COLUMNS = {
     "ops.sealed_secret": "store key value_enc updated_at updated_by",
 }
 
-# 0066: O42 gains its dropped counts and failure times
+# 0066: O42 gains its dropped counts and failure times; O20 rules gain their event-log positions; O16 push
+# subscriptions gain the user they are for
 SEEDS[66] = (
     "INSERT INTO delivery.pm_webhook_dropped (owner_id, dropped) VALUES ('o', 1)",
     "UPDATE delivery.pm_webhook_delivery SET failed_at = now()",
+    "UPDATE delivery.webhook_rule SET position = 1",
+    "UPDATE delivery.push_subscription SET owner_user_id = 'u'",
 )
 COLUMNS["delivery.pm_webhook_delivery"] += "failed_at"
 COLUMNS["delivery.pm_webhook_dropped"] = "owner_id dropped"
+COLUMNS["delivery.webhook_rule"] += " position"
+COLUMNS["delivery.push_subscription"] += " owner_user_id"
 
 # tables whose rows record when and how the migrations ran, not what they made
 LEDGER = {"ops.schema_migration", "ops.schema_state", "ctx.key"}
