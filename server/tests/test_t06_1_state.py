@@ -50,7 +50,7 @@ def _source(tmp_path):
 
 def _telemetry(folder, monkeypatch):
     """One full page, a tail, a daily bucket, a cursor and one retained evidence row, by the real writer."""
-    monkeypatch.setenv("FK_STATE", str(folder))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(folder))
     history = TelemetryHistory(telemetry.build_registry((telemetry.MetricSpec(METRIC, "%", 0, 100),)),
                                capacity=1000)
     assert history.record_many([(METRIC, SOURCE, value % 100) for value in range(300)]) == 300
