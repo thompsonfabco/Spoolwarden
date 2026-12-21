@@ -252,11 +252,11 @@ def test_bound_server_can_plan_after_refused_disable(installation, installed_dat
 
     # Every omitted local operation must have a reason. All unaffected actions keep their arguments and order.
     assert ENTERPRISE_PG_SKIPS == {
-        "native_init": "I01", "native_meta_init": "I02", "import_from_files": "O01",
+        "native_init": "I01", "native_meta_init": "I02", "ensure_fields": "I01", "import_from_files": "O01",
     }
     expected = []
     for a in prepared:
-        if a.kind in ("native_init", "native_meta_init"):
+        if a.kind in ("native_init", "native_meta_init", "ensure_fields"):
             continue
         if a == Action("disable", takeover.UNIT):
             # no listener: planned from the empty database list, marked, and its drop-in removed

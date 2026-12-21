@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 import tarfile
 import time
 from contextlib import ExitStack, contextmanager
@@ -151,15 +152,36 @@ def require_backup(cfg, target):
 
 
 @contextmanager
+def _window():
+    """The inventory's maintenance window for the block; gives its `check`. A window found lost after the block ran to
+    its end only warns: the install is done, and failing now would leave it recorded as failed."""
+    from .enterprise.store.inventory_repo import window
+
+    done = False        # the block ran to its end
+    try:
+        with window.maintenance("update") as check:
+            yield check
+            done = True
+    except (StoreError, moved_store.Unreachable) as exc:
+        if not done:
+            raise
+        print(f"warning: the inventory's maintenance window ended early ({type(exc).__name__})", file=sys.stderr)
+
+
+_IN_MAINTENANCE = "The inventory is in maintenance. Try again in a minute."     # another holder, or the window was lost
+
+
+@contextmanager
 def admission(cfg, version, *, older=False):
+    """Gives `still_held()`, to call just before anything is stopped: ReleaseError when the writers are no longer held
+    back."""
     from . import updates
+    check = None        # the maintenance window's check, where the inventory is in the database
     with ExitStack() as held:
         try:
             held.enter_context(work_admission.lease(work_admission.printer_lock(), exclusive=True))
             if cfg.get("inventory_backend") == "native" and moved_store.in_database("I01"):
-                from .enterprise.store.inventory_repo import window
-
-                held.enter_context(window.maintenance("update"))    # writers finish first, then none until the end
+                check = held.enter_context(_window())    # writers finish first, then none until the end
             elif cfg.get("inventory_backend") == "native":
                 database = native_db()
                 datastore_mode.guard_store("I01", database)
@@ -179,5 +201,15 @@ def admission(cfg, version, *, older=False):
         except work_admission.WorkBusy as exc:
             raise release.ReleaseError("Active managed work prevents updating") from exc
         except (OSError, ValueError, tarfile.TarError, BackupError, StoreError) as exc:
+            if getattr(exc, "reason", None) == "maintenance":
+                raise release.ReleaseError(_IN_MAINTENANCE) from exc
             raise release.ReleaseError("Could not verify the site's update prerequisites") from exc
-        yield
+
+        def still_held():
+            try:
+                if check is not None:
+                    check()
+            except (StoreError, moved_store.Unreachable) as exc:
+                raise release.ReleaseError(_IN_MAINTENANCE) from exc
+
+        yield still_held
