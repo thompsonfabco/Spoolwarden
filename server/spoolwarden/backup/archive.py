@@ -25,7 +25,6 @@ from .policy import (
     SPOOLMAN_DB_FORMAT,
     NATIVE_DB_FORMAT,
     NATIVE_MEMBER,
-    PG_FILE_EXCEPTION_FILES,
     META_DB_FORMAT,
     META_MEMBER,
     meta_db,
@@ -37,6 +36,7 @@ from .policy import (
     _emit_event,
     _excluded,
     _id_name,
+    _kept_class,
     _modules_here,
     _names,
     _octal,
@@ -60,7 +60,7 @@ class _Writer:
 
     def __init__(self, fh):
         self.storage_capture: _StorageCapture | None = None
-        self.narrowed = False     # a converted Hub: only the bootstrap set is walked
+        self.narrowed = False     # a converted Hub: what is in the database is left out, the files are listed by class
         self.left_out: list[tuple[str, str, str]] = []     # (root, path, reason) of each path a narrowed walk skipped
         self.zf = bio.zip_writer(fh)
         self.root = bio.Element("filament-kit-backup", format=FORMAT)
@@ -139,19 +139,24 @@ class _Writer:
             zi.compress_type = self.zf.compression
             zi.external_attr = 0o600 << 16  # what writestr gives a member named by a string
             self.zf.writestr(zi, body)
+        self.zf.close()
 
     def _bootstrap_lists(self) -> None:
-        """<bootstrap-files>: the bootstrap files this archive holds. <left-out>: what the walk skipped, by name."""
+        """<bootstrap-files> and <kept-files>: the files this archive holds, the second also the unregistered ones.
+        <left-out>: what the walk skipped, by name."""
         held = bio.SubElement(self.root, "bootstrap-files")
+        kept = bio.SubElement(self.root, "kept-files")
         for f in self.files.findall("file"):
-            code = _bootstrap_class(f.get("root"), f.get("path"))
-            if code is not None:
-                bio.SubElement(held, "file", {"root": f.get("root"), "path": f.get("path"), "class": code,
-                                              "sha256": f.get("sha256"), "size": f.get("size")})
+            root, rel = f.get("root"), f.get("path")
+            code = _bootstrap_class(root, rel)
+            into = held if code is not None else kept
+            code = code or _kept_class(root, rel)
+            mark = {"class": code} if code is not None else {"registered": "no"}
+            bio.SubElement(into, "file", {"root": root, "path": rel, **mark,
+                                          "sha256": f.get("sha256"), "size": f.get("size")})
         skipped = bio.SubElement(self.root, "left-out")
         for root, rel, reason in self.left_out:
             bio.SubElement(skipped, "file", root=root, path=rel, reason=reason)
-        self.zf.close()
 
 
 def _acl_text(blob: bytes) -> str | None:
@@ -344,11 +349,12 @@ def _leave_out(w: _Writer, name: str, rel: str, reason: str) -> None:
         log.info("not in the backup (%s): %s/%s", reason, name, rel)
 
 
-def _outside_bootstrap(w: _Writer, name: str, rel: str) -> bool:
-    """A narrowed walk skips `rel`, and records it, unless it is a bootstrap file or a file exception."""
-    if not w.narrowed or _bootstrap_class(name, rel) or rel in PG_FILE_EXCEPTION_FILES.get(name, ()):
+def _sealed_off(w: _Writer, name: str, base: Path, rel: str) -> bool:
+    """A narrowed walk skips a sealed store, a file or a folder (`rel` ends "/"), and records it: its content has moved
+    to the database, which the dump holds."""
+    if not w.narrowed or not datastore_mode.is_sealed(base / rel):
         return False
-    _leave_out(w, name, rel, "not-bootstrap")
+    _leave_out(w, name, rel, "in-database")
     return True
 
 
@@ -373,6 +379,7 @@ def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, 
         if st is None:
             continue
         (folders if stat.S_ISDIR(st.st_mode) else files).append((e, st))
+    base = dict(roots())[name]
     keep = []
     for d, dst in folders:
         rel = f"{rel_dir}/{d}" if rel_dir else d
@@ -381,6 +388,8 @@ def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, 
             continue
         if _bad_rel(rel):
             nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
+            continue
+        if _sealed_off(w, name, base, f"{rel}/"):
             continue
         w.folder(name, rel, dst.st_mode, *_names(dst))
         keep.append((d, dst, rel))
@@ -397,7 +406,7 @@ def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, 
         if _bad_rel(rel):
             nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
             continue
-        if _outside_bootstrap(w, name, rel):
+        if _sealed_off(w, name, base, rel):
             continue
         _admit_member(w, name, rel)
         fd = nofollow.open_node(f, dfd, f"{name}/{rel}", dirs=False)
@@ -467,8 +476,6 @@ def _walk_roots(w: _Writer) -> None:
             if name == "var/lib/filament-kit" and rel == WEBHOOK_DB:
                 continue
             if kind == "file":
-                if _outside_bootstrap(w, name, rel):
-                    continue
                 pair = _admit_member(w, name, rel)
                 if pair is not None and hasattr(st, "st_file_attributes"):
                     _walk_windows_storage(w, pair, name, rel, st)
@@ -707,7 +714,7 @@ def _capture_inventory_and_state(w, scratch, step, archive_path):
         step("Collecting the settings and pairings")
         _walk(w)
         if w.narrowed:
-            log.info("the backup holds the bootstrap set; %d paths were left out", len(w.left_out))
+            log.info("%d paths were left out of the backup", len(w.left_out))
         if w.storage_capture is not None:
             w.storage_capture.finish()
 

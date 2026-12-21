@@ -294,11 +294,11 @@ def _excluded(root: str, rel: str) -> bool:
     return any(rx.fullmatch(rel) for rx in EXCLUDE_GLOB.get(root, ()))
 
 
-# The bootstrap set of a converted Hub (DEC-DB-02): root -> (path pattern, class of the data registry). The only files its
-# backup holds beside the database dump and PG_FILE_EXCEPTION_FILES. A class that EXCLUDE names is not listed.
+# The bootstrap set of a converted Hub (DEC-DB-02): root -> (path pattern, class of the data registry). Its backup names
+# these in <bootstrap-files> and every other file it holds in <kept-files>. A class that EXCLUDE names is not listed.
 _ETC_ROOT = HOST_SPOOLS[0][0]             # the settings root's name in an archive
 _STATE_ROOT, _WEB_ROOT = STATE_OWNER      # the Hub state and web state roots' names
-BOOTSTRAP_FILES = {     # what the narrowed walk admits
+BOOTSTRAP_FILES = {     # listed in <bootstrap-files>
     _ETC_ROOT: (
         (re.compile(r"config\.(xml|json)|" + re.escape(config.SPLIT_MARKER)), "S01"),
         (re.compile(r"web_passphrase"), "S21"),
@@ -316,13 +316,36 @@ BOOTSTRAP_FILES = {     # what the narrowed walk admits
     ),
     _WEB_ROOT: ((re.compile(r"\.migrated"), "M23"),),
 }
-# The web unit's event hand-over queue (O18, O19: datastore_mode.PG_FILE_EXCEPTIONS) stays a file in ENTERPRISE_PG.
-PG_FILE_EXCEPTION_FILES = {_WEB_ROOT: ("events-outbox.xml", "events-outbox-rejected.xml")}
+_STATION_ROOT = _ETC_ROOT + "-station"    # the station settings root's name in an archive
+# The other registry classes a converted Hub still keeps as files (D516): a backup loses none of them.
+KEPT_FILES = {       # root -> (path pattern, class)
+    _ETC_ROOT: ((re.compile(r"config\.xml\.unreadable"), "S02"),),
+    _STATE_ROOT: (
+        (re.compile(r"intake_kit_token"), "C32"),
+        (re.compile(r"cli_kit_token"), "C33"),
+        (re.compile(r"printers/[^/]+/printer-report-[^/]+\.xml"), "M06"),
+        (re.compile(r"events/db-high\.xml"), "O04a"),
+    ),
+    _WEB_ROOT: (
+        (re.compile(r"kit_token"), "C31"),
+        (re.compile(r"events-outbox\.xml"), "O18"),
+        (re.compile(r"events-outbox-rejected\.xml"), "O19"),
+    ),
+    _STATION_ROOT: (
+        (re.compile(r"station_server\.xml"), "C22"),
+        (re.compile(r"station_token"), "C23"),
+    ),
+}
 
 
 def _bootstrap_class(root: str, rel: str) -> str | None:
     """The registry class of a bootstrap file, or None for a file outside the bootstrap set."""
     return next((code for rx, code in BOOTSTRAP_FILES.get(root, ()) if rx.fullmatch(rel)), None)
+
+
+def _kept_class(root: str, rel: str) -> str | None:
+    """The registry class of a file outside the bootstrap set, or None for an unregistered file."""
+    return next((code for rx, code in KEPT_FILES.get(root, ()) if rx.fullmatch(rel)), None)
 
 
 def _host_bound(root: str, rel: str, base_too: bool) -> bool:

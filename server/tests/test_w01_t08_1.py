@@ -290,6 +290,8 @@ NOT_BOOTSTRAP = {"C22", "C23", "C31", "C32", "C33", "M06", "O04a", "O18", "O19",
 def test_the_bootstrap_set_is_the_classes_held_as_files():
     for code, (root, rel) in IN_FILES.items():
         assert (policy._bootstrap_class(root, rel) is None) == (code in NOT_BOOTSTRAP), code
+        if code in NOT_BOOTSTRAP:
+            assert policy._kept_class(root, rel) == code
     for _code, (root, rel, _why) in EXCLUDED.items():
         assert policy._bootstrap_class(root, rel) is None or policy._excluded(root, rel)
 
@@ -311,21 +313,31 @@ def made_backup(tmp_path, monkeypatch, files):
 
 
 BOOTSTRAP = [(ETC, "cert.pem"), (ETC, "key.pem"), (ETC, "enterprise/database.xml")]  # bootstrap files of the sample Hub
-QUEUE = (WEB, "events-outbox.xml")                                                  # the file exception
-OTHER = [(WEB, "kit_token"), (STATION, "station_token"), (STATE, "printers/x/printer-report-1.xml")]  # left out
+OTHER = {                                    # the other files of the sample Hub -> class (None: unregistered)
+    (WEB, "kit_token"): "C31", (STATE, "intake_kit_token"): "C32", (STATE, "cli_kit_token"): "C33",
+    (STATION, "station_server.xml"): "C22", (STATION, "station_token"): "C23",
+    (STATE, "printers/x/printer-report-1.xml"): "M06", (WEB, "events-outbox.xml"): "O18",
+    (STATE, "reader-ota.pub"): None,
+}
+SEALED = [(STATE, "moved.json"), (STATE, "moved-folder/rows.xml")]  # stores whose content is in the database
+SEALS = [(STATE, "moved.json" + dm.SEAL_SUFFIX), (STATE, "moved-folder" + dm.SEAL_SUFFIX)]  # their seals, kept
 
 
-def test_a_converted_hub_backs_up_the_bootstrap_set_and_names_the_rest(hub, tmp_path, monkeypatch):
-    root, names = made_backup(tmp_path, monkeypatch, [*BOOTSTRAP, QUEUE, *OTHER, (ETC, "reader-setup.xml")])
-    held = {(f.get("root"), f.get("path")): f for f in root.findall("bootstrap-files/file")}
-    assert set(held) == set(BOOTSTRAP)
-    for (name, rel), entry in held.items():
-        assert entry.get("sha256") == hashlib.sha256(rel.encode()).hexdigest()
-        assert f"files/{name}/{rel}" in names
-    assert f"files/{QUEUE[0]}/{QUEUE[1]}" in names
+def test_a_converted_hub_backs_up_every_file_that_is_not_in_the_database(hub, tmp_path, monkeypatch):
+    files = [*BOOTSTRAP, *OTHER, *SEALED, *SEALS, (ETC, "reader-setup.xml")]
+    root, names = made_backup(tmp_path, monkeypatch, files)
+    for element, expected in (("bootstrap-files", set(BOOTSTRAP)), ("kept-files", set(OTHER) | set(SEALS))):
+        held = {(f.get("root"), f.get("path")): f for f in root.findall(f"{element}/file")}
+        assert set(held) == expected
+        for (name, rel), entry in held.items():
+            assert entry.get("sha256") == hashlib.sha256(rel.encode()).hexdigest()
+            assert f"files/{name}/{rel}" in names
+            if element == "kept-files":
+                code = OTHER.get((name, rel))
+                assert (entry.get("class"), entry.get("registered")) == ((code, None) if code else (None, "no"))
     left = {(f.get("root"), f.get("path")): f.get("reason") for f in root.findall("left-out/file")}
-    for name, rel in OTHER:
-        assert left[(name, rel)] == "not-bootstrap" and f"files/{name}/{rel}" not in names
+    assert left[(STATE, "moved.json")] == left[(STATE, "moved-folder/")] == "in-database"
+    assert not {f"files/{name}/{rel}" for name, rel in SEALED} & names
     assert left[(ETC, "reader-setup.xml")] == "excluded"
     assert left[(STATE, policy.WEBHOOK_DB)] == "in-database"
 
@@ -333,9 +345,9 @@ def test_a_converted_hub_backs_up_the_bootstrap_set_and_names_the_rest(hub, tmp_
 def test_a_hub_before_the_cutover_backs_up_every_file_as_before(hub, tmp_path, monkeypatch):
     record = dm.Record(mode=dm.LEGACY_SPLIT)
     monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.LEGACY_SPLIT, record=record))
-    root, names = made_backup(tmp_path, monkeypatch, [*BOOTSTRAP, *OTHER])
-    assert {f"files/{name}/{rel}" for name, rel in (*BOOTSTRAP, *OTHER)} <= names
-    assert root.find("bootstrap-files") is None and root.find("left-out") is None
+    root, names = made_backup(tmp_path, monkeypatch, [*BOOTSTRAP, *OTHER, *SEALED, *SEALS])
+    assert {f"files/{name}/{rel}" for name, rel in (*BOOTSTRAP, *OTHER, *SEALED)} <= names
+    assert all(root.find(tag) is None for tag in ("bootstrap-files", "kept-files", "left-out"))
 
 
 class StagingCursor:
