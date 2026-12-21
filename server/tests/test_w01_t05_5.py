@@ -1,17 +1,23 @@
 """T05-5 (AT05-5): a lost transaction is run again when that is safe, lock waits and pools are bounded."""
 from __future__ import annotations
 
+import json
 import threading
 from contextlib import closing, contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from spoolwarden import datastore_mode
+from spoolwarden.api import middleware
 from spoolwarden.enterprise.store import conninfo, handles, pool, retry, tx as store_tx
 from spoolwarden.enterprise.store.errors import StoreBusy, StoreUnavailable, TransactionConflict
 from spoolwarden.enterprise.store.inventory_repo import PostgresStoreProvider
 from spoolwarden.enterprise.store.inventory_repo.receipts import Claim
+from spoolwarden.enterprise.store.restore import pg_dump_restore
 from spoolwarden.inventory_database import NativeInventory
+from spoolwarden.station.page import catalogue_text
 
 
 class Lost(Exception):
@@ -236,3 +242,26 @@ def test_a_full_queue_is_busy_while_no_connection_is_taken(monkeypatch):
 def test_every_pool_bounds_its_wait_queue():
     specs = [spec for pair in pool.POOL_SPECS.values() for spec in pair if spec is not None]
     assert all(40 <= spec.max_waiting and 0 < spec.timeout for spec in specs)    # 40 worker threads can ask at once
+
+
+@pytest.mark.parametrize("error, reason", [(StoreBusy(), "pool_exhausted"),
+                                           (TransactionConflict("lost", sqlstate="40001"), "conflict")])
+def test_a_busy_database_answers_503_with_its_reason(error, reason):
+    response = middleware._store_error_response(error)
+    body = json.loads(response.body)
+    assert response.status_code == 503 and response.headers["Retry-After"] == "2"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert body["code"] == "ent_db_unavailable" and body["reason"] == reason
+    assert catalogue_text("ent_db_busy", "") in body.values()
+
+
+def test_every_catalogue_has_the_busy_text():
+    folder = Path(__file__).resolve().parents[2] / "strings"  # the catalogues, one file per language
+    for path in folder.glob("*.json"):
+        assert json.loads(path.read_text(encoding="utf-8"))["ent_db_busy"], path.name
+
+
+@pytest.mark.parametrize("mode, limited", [(datastore_mode.ENTERPRISE_PG, True), (datastore_mode.LEGACY_SPLIT, False)])
+def test_the_dump_lock_wait_is_for_enterprise_pg_only(monkeypatch, mode, limited):
+    monkeypatch.setattr(datastore_mode, "read_mode", lambda: SimpleNamespace(mode=mode))
+    assert pg_dump_restore._dump_lock_wait_args() == (["--lock-wait-timeout=10000"] if limited else [])

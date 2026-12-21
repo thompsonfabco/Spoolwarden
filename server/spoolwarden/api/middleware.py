@@ -93,6 +93,17 @@ def _db_unavailable_response() -> JSONResponse:
                 **datastore_mode.db_unavailable_fields())
 
 
+def _db_busy_response(reason: str) -> JSONResponse:
+    """503 `ent_db_unavailable` for a database that answers but could not do this request now: try again shortly."""
+    from ..station.page import catalogue_text
+
+    resp = _err(503, "ent_db_unavailable", catalogue_text("ent_db_busy", "Enterprise database is busy. Try again."),
+                code="ent_db_unavailable", reason=reason)
+    resp.headers["Retry-After"] = "2"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 def _admins_local_only_message() -> str:
     from ..station.page import catalogue_text
 
@@ -112,13 +123,19 @@ _LEGACY_MFA_CODES = {
 def _store_error_response(e: Exception) -> JSONResponse | None:
     """Translate PostgreSQL store and helper refusal exceptions (never 401 on DB outage)."""
     try:
-        from ..enterprise.store.errors import PermissionDenied, RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+        from ..enterprise.store.errors import (PermissionDenied, RoleCheckError, SchemaIncompatibleError, StoreBusy,
+                                               StoreUnavailable, TransactionConflict)
     except ImportError:
         StoreUnavailable = SchemaIncompatibleError = RoleCheckError = PermissionDenied = ()  # type: ignore[assignment]
+        StoreBusy = TransactionConflict = ()  # type: ignore[assignment]
     try:
         from ..enterprise.auth.helper_client import HelperRefused
     except ImportError:
         HelperRefused = ()  # type: ignore[assignment]
+    if StoreBusy and isinstance(e, StoreBusy):    # before StoreUnavailable, its base
+        return _db_busy_response(e.reason)
+    if TransactionConflict and isinstance(e, TransactionConflict):
+        return _db_busy_response("conflict")
     if (StoreUnavailable and isinstance(e, StoreUnavailable)) or (RoleCheckError and isinstance(e, RoleCheckError)):
         resp = _db_unavailable_response()
         resp.headers["Retry-After"] = "30"
