@@ -54,7 +54,7 @@ def test_import_puts_rows_in_and_stages_the_shared_records(connection, source):
     adapters = (FIRST, STAGED)
     ci.open_run(connection, RUN, "cut-1", adapters)
     before = tree(source.state)
-    done = ci.import_all(connection, RUN, source, adapters)
+    done = ci.import_all(connection, None, RUN, source, adapters)
     assert done.rows == {"A": 1, "B": 1}
     assert count(connection, SELECTION) == 1 and count(connection, "sw_meta.import_pending") == 1
     assert count(connection, "production.artifact_blob") == 0
@@ -69,18 +69,18 @@ def test_an_interrupted_import_continues_without_doubling(connection, source):
     second = core.Adapter(("C",), 1, (SELECTION,), broken)
     ci.open_run(connection, RUN, "cut-1", (FIRST, second))
     with pytest.raises(OSError):
-        ci.import_all(connection, RUN, source, (FIRST, second))
+        ci.import_all(connection, None, RUN, source, (FIRST, second))
     assert count(connection, SELECTION) == 1        # the broken domain left nothing
-    done = ci.import_all(connection, RUN, source, (FIRST, adapter("C", row("b" * 64))))
+    done = ci.import_all(connection, None, RUN, source, (FIRST, adapter("C", row("b" * 64))))
     assert done.rows == {"A": 1, "C": 1} and count(connection, SELECTION) == 2
 
 
 def test_drop_leaves_the_target_as_it_was(connection, source):
     adapters = (FIRST, STAGED)
     ci.open_run(connection, RUN, "cut-1", adapters)
-    ci.import_all(connection, RUN, source, adapters)
-    ci.drop(connection, RUN)
-    ci.drop(connection, RUN)        # a second drop does nothing
+    ci.import_all(connection, None, RUN, source, adapters)
+    ci.drop(connection, None, RUN)
+    ci.drop(connection, None, RUN)        # a second drop does nothing
     assert count(connection, SELECTION) == 0 and count(connection, "sw_meta.import_pending") == 0
     assert ci.current_run(connection) is None
 
@@ -89,7 +89,7 @@ def test_a_refusal_that_stops_commits_nothing_of_its_domain(connection, source):
     bad = adapter("C", row("b" * 64), core.Refused("C", "file 1", "damaged", stops=True))
     ci.open_run(connection, RUN, "cut-1", (bad,))
     with pytest.raises(ci.ImportStopped, match="damaged"):
-        ci.import_all(connection, RUN, source, (bad,))
+        ci.import_all(connection, None, RUN, source, (bad,))
     assert count(connection, SELECTION) == 0
 
 
@@ -104,6 +104,21 @@ def test_a_read_only_target_publishes_nothing(connection, source):
     ci.open_run(connection, RUN, "cut-1", (FIRST,))
     connection.execute("SET default_transaction_read_only = on")
     with pytest.raises(Exception, match="read-only"):
-        ci.import_all(connection, RUN, source, (FIRST,))
+        ci.import_all(connection, None, RUN, source, (FIRST,))
     connection.execute("SET default_transaction_read_only = off")
     assert count(connection, SELECTION) == 0
+
+
+def test_secrets_go_through_the_helper_and_drop_removes_them(connection, source, monkeypatch):
+    from spoolwarden.enterprise import secrets_store
+
+    monkeypatch.setattr(secrets_store, "encrypt_secret", lambda name, value: "sealed")
+    secret = core.Row("ops.sealed_secret", ("S08", ""), {"store": "S08", "key": "", core.SECRET_COLUMN: "v"})
+    adapters = (adapter("S08", secret, table="ops.sealed_secret"),)
+    ci.open_run(connection, RUN, "cut-1", adapters)
+    with pytest.raises(ci.ImportStopped, match="helper"):
+        ci.import_all(connection, None, RUN, source, adapters)
+    assert ci.import_all(connection, connection, RUN, source, adapters).rows == {"S08": 1}
+    assert count(connection, "ops.sealed_secret") == 1
+    ci.drop(connection, connection, RUN)
+    assert count(connection, "ops.sealed_secret") == 0

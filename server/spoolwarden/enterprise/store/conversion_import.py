@@ -2,7 +2,8 @@
 
 Every call takes an `sw_owner` connection in autocommit and makes its own transactions. The source is only read. One
 adapter is one domain and one transaction: its rows and its journal entry are committed together, so an interrupted
-import either has a domain whole or not at all. Rows for tables the running Enterprise also writes (`audit`,
+import either has a domain whole or not at all. Only the helper's role may write `ops.sealed_secret`, so secrets
+go through a second connection, after the journal holds their keys; writing one again is harmless. Rows for tables the running Enterprise also writes (`audit`,
 `production`) and rows of seeded control tables are not put there; they wait in `sw_meta.import_pending` for the
 activation. `drop` removes everything a run put in and leaves the tables as they were."""
 from __future__ import annotations
@@ -23,6 +24,8 @@ from . import import_registry
 STAGED_SCHEMAS = ("audit", "production")    # the running Enterprise's records: staged, never inserted before activation
 PHASE_IMPORT = 5                            # sw_meta.migration_run.phase while rows are imported
 SEQUENCES = "_sequences"                    # journal entry: the counters as they were before this run moved them
+SECRETS = "_secrets"                        # journal entry: [store, key] of every secret written or about to be
+SECRET_TABLE = "ops.sealed_secret"          # written by the helper's role only
 ACTOR = "conversion"                        # updated_by of an imported secret
 
 
@@ -135,7 +138,7 @@ class _Sink:
         if row.table in self.adapter.control or row.table.split(".")[0] in STAGED_SCHEMAS:
             self._stage(row)
         elif core.SECRET_COLUMN in row.values:
-            self._seal(row)
+            pass        # written before this transaction, by the helper (_seal)
         else:
             self._insert(row)
         self.count += 1
@@ -162,14 +165,6 @@ class _Sink:
             "INSERT INTO sw_meta.import_pending (run_id, target_table, source_key, seq, payload, digest)"
             " VALUES (%s, %s, %s, %s, %s, %s)",
             (self.run_id, row.table, _canonical(row.key), seq, payload, hashlib.sha256(payload.encode()).hexdigest()))
-
-    def _seal(self, row: core.Row) -> None:
-        from .repos import forms
-
-        store, key = row.values["store"], row.values["key"]
-        with self.connection.cursor() as cur:
-            forms.Sealed(store).put(_Tx(cur), key, row.values[core.SECRET_COLUMN], actor=ACTOR)
-        self.shared.append(["ops.sealed_secret", {"store": store, "key": key}])
 
     def _insert(self, row: core.Row) -> None:
         from psycopg import sql
@@ -208,7 +203,34 @@ def _domain(adapter: core.Adapter) -> str:
     return " ".join(adapter.codes)
 
 
-def _import_domain(connection, run_id, source, adapter, journal, done: Imported) -> None:
+def _seal(connection, helper, run_id: str, source, adapter) -> None:
+    """Write the domain's secrets: their keys are journalled first, so that `drop` finds them whatever happens next."""
+    from .repos import forms
+
+    secrets: list[core.Row] = []
+    result = core.run(adapter, source, lambda row: secrets.append(row) if core.SECRET_COLUMN in row.values else None)
+    if not secrets or any(r.stops for r in result.refused):
+        return          # nothing to write; a stopping refusal is raised by the import itself
+    if helper is None:
+        raise ImportStopped("secrets can be written only by the helper's role")
+    keys = current_run(connection).domains.get(SECRETS, [])
+    for row in secrets:
+        key = [row.values["store"], row.values["key"]]
+        if key in keys:
+            continue
+        with helper.transaction():
+            if helper.execute("SELECT 1 FROM ops.sealed_secret WHERE store = %s AND key = %s", key).fetchone():
+                raise ImportStopped(f"a secret of store {key[0]} is in the database already")
+        keys.append(key)
+    with connection.transaction():
+        _note(connection, run_id, SECRETS, keys)
+    with helper.transaction(), helper.cursor() as cur:
+        for row in secrets:
+            forms.Sealed(row.values["store"]).put(_Tx(cur), row.values["key"], row.values[core.SECRET_COLUMN],
+                                                  actor=ACTOR)
+
+
+def _import_domain(connection, helper, run_id, source, adapter, journal, done: Imported) -> None:
     name = _domain(adapter)
     if name in journal:     # done before the interruption: the source must still say the same
         again = core.run(adapter, source, lambda row: None)
@@ -217,6 +239,8 @@ def _import_domain(connection, run_id, source, adapter, journal, done: Imported)
         done.rows[name] = journal[name]["rows"]
         done.refused.extend(again.refused)
         return
+    if SECRET_TABLE in adapter.tables:
+        _seal(connection, helper, run_id, source, adapter)
     with connection.transaction():
         sink = _Sink(connection, run_id, adapter, done)
         result = core.run(adapter, source, sink)
@@ -260,8 +284,8 @@ def _advance(connection, run_id: str, source: core.Source, tables: Sequence[str]
         _note(connection, run_id, SEQUENCES, before)
 
 
-def import_all(connection: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS) -> Imported:
-    """Import every domain the journal does not have yet. Call it again after an interruption. ImportStopped or a
+def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS) -> Imported:
+    """Import every domain the journal does not have yet. `helper`: an autocommit connection as the helper's role. Call it again after an interruption. ImportStopped or a
     database error leaves the run open; SourceChanged means nothing of it can be used (`drop` it)."""
     run = current_run(connection)
     if run is None or run.run_id != run_id:
@@ -270,21 +294,28 @@ def import_all(connection: Any, run_id: str, source: core.Source, adapters=impor
     done = Imported()
     with core.unchanged(source):
         for adapter in adapters:
-            _import_domain(connection, run_id, source, adapter, run.domains, done)
+            _import_domain(connection, helper, run_id, source, adapter, run.domains, done)
         _advance(connection, run_id, source, _direct_tables(adapters))
     return done
 
 
-def drop(connection: Any, run_id: str) -> None:
-    """Remove everything the run put into the database, put the counters back and close the run as abandoned. One
-    transaction; nothing to do for a run that is already closed."""
+def drop(connection: Any, helper: Any, run_id: str) -> None:
+    """Remove everything the run put into the database, put the counters back and close the run as abandoned. The
+    secrets go first, by the helper; the rest is one transaction. Nothing to do for a run that is already closed."""
     from psycopg import sql
 
+    run = current_run(connection)
+    if run is None or run.run_id != run_id:
+        return
+    secrets = run.domains.get(SECRETS, [])
+    if secrets:
+        if helper is None:
+            raise ImportStopped("secrets can be removed only by the helper's role")
+        with helper.transaction():
+            for key in secrets:
+                helper.execute("DELETE FROM ops.sealed_secret WHERE store = %s AND key = %s", key)
     with connection.transaction():
-        run = current_run(connection)
-        if run is None or run.run_id != run_id:
-            return
-        entries = [(name, entry) for name, entry in run.domains.items() if name != SEQUENCES]
+        entries = [(name, entry) for name, entry in run.domains.items() if name not in (SEQUENCES, SECRETS)]
         for _name, entry in reversed(entries):
             for table, key in entry["shared"]:
                 where = sql.SQL(" AND ").join(sql.SQL("{} = %s").format(sql.Identifier(c)) for c in key)
