@@ -401,3 +401,9 @@ def test_the_retention_timer_is_installed_and_enabled_whatever_the_modules_are()
                  ("enable", hostlayout.ARCHIVE_EXPIRE_TIMER)):
         assert step in acts, step
     assert f"-I -m {archive.__name__}\n" in service and f"ReadWritePaths=-{archive.ARCHIVE.as_posix()}\n" in service
+
+
+def test_the_archive_step_refuses_a_lock_that_was_released():
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        archive.archive_sources(dm.TransitionLock(-1))
+    assert refused.value.code == "lock"

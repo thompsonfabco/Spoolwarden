@@ -514,6 +514,8 @@ def archive_sources(lock: dm.TransitionLock, live: core.Source | None = None, *,
                     is_active: Callable[[str], bool] = freezer._is_active, archive: Path | None = None) -> list[str]:
     """Step 5 alone, for a caller that holds the transition lock and starts the units itself (T07-8). It starts nothing,
     waits for nothing and keeps the snapshot and the run file: `finish` ends the run once the lock is free."""
+    if lock.fd < 0:
+        raise freezer.FreezeRefused("lock", "the transition lock was released before the archive step: nothing is moved")
     run, _stores = _move_activated(live or core.Source.installed(), run_units, is_active, archive, freezer.WORK)
     if run is None:
         return _stores
