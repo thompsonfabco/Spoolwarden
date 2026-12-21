@@ -303,7 +303,8 @@ class PgEventStore:
                 if not _no_database_yet():
                     raise
                 # A first install before `enterprise_db`: the record still says HOME and there is no database to
-                # refuse for. The event waits in the spool, as in an outage, and the caller goes on.
+                # refuse for. The event waits in the spool, as in an outage; if it cannot,
+                # the refusal goes to the caller.
                 raise StoreUnavailable("the Enterprise database is not set up yet") from exc
             with contextlib.ExitStack() as stack:
                 who = _SPOOL_CALLER.get()
@@ -347,8 +348,9 @@ class PgEventStore:
         except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError) as exc:
             if getattr(exc, "reason", None) in datastore_mode.REASONS:
                 raise                           # a mode or identity refusal: no spool fallback
+            no_database = exc.__cause__ if isinstance(exc.__cause__, datastore_mode.DatastoreRefused) else None
             if not spool:
-                raise
+                raise no_database or exc
             try:
                 audit_spool.spool_event(
                     kind=ev["kind"],
@@ -363,6 +365,8 @@ class PgEventStore:
                 )
             except Exception as exc:  # noqa: BLE001 - best-effort spool fallback
                 log.error("event %s could not be spooled while DB unavailable: %s", ev["kind"], exc)
+                if no_database is not None:     # neither stored nor waiting: the caller is told, never dropped quietly
+                    raise no_database from exc
             raise
 
         ev["id"] = int(event_id) if event_id is not None else 0

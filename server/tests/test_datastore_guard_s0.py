@@ -479,6 +479,13 @@ def test_a_home_event_waits_in_the_spool_only_while_there_is_no_database(rec, mo
     with pytest.raises(dm.DatastoreRefused if configured else StoreUnavailable):
         sink.PgEventStore()._pg_commit(event)
     assert spooled == ([] if configured else ["device.paired"])
+    if not configured:          # a spool that cannot be written (a running Hub before `enterprise_db`)
+        def unwritable(**kw):
+            raise OSError("no state folder")
+
+        monkeypatch.setattr(audit_spool, "spool_event", unwritable)
+        with pytest.raises(dm.DatastoreRefused):
+            sink.PgEventStore()._pg_commit(event)
 
 
 def _bare_add(monkeypatch, write_items):
