@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import csv
 import io
+import json
+import threading
 
 from starlette.testclient import TestClient
 
-from spoolwarden import native_inventory_service as nis
+from spoolwarden import inventory_api_clients, moonraker_takeover, native_inventory_service as nis
 from spoolwarden.inventory_database import NativeInventory
 from test_w01_t03_1 import _without_times
 from test_w01_t03_4 import _fill, both, pg  # noqa: F401
 
+PRINTER, WRITER = "192.168.50.18", "192.168.50.21"    # a registered printer; a listed read-write client
+HOST = f"http://print-hub.home.arpa:{moonraker_takeover.PORT}"    # what a listener's client sends as its host
+LIST = inventory_api_clients.ClientList("0.0.0.0", (inventory_api_clients.Client(WRITER, "Label tool", "read-write"),))  # listed
+EVENT_WAIT = 30    # seconds the whole event stream may take
 # lists with sort and filter edges, an archived spool and sparse ids
 QUERIES = (
     "spool", "spool?allow_archived=true&sort=name:asc", "spool?allow_archived=true&sort=name:desc",
@@ -49,16 +55,28 @@ def _answers(provider, database, base):
             answer = client.get(base + f"export/{kind}?fmt=csv")
             assert answer.status_code == 200, answer.text
             exports.append((answer.text.splitlines()[0], _csv_rows(answer.text)))
-        with client.websocket_connect(f"ws://localhost{base}spool") as socket:
+    # only the printer listener sends events, so the writes and their socket go through it, as a listed client
+    policy = database.parent / "policy.json"
+    policy.write_text(json.dumps({"bind": "0.0.0.0", "clients": [PRINTER], "armed": True}), encoding="utf-8")
+    app = nis.create_app(database, provider=provider, legacy_policy=policy, api_clients=lambda: LIST)
+    with TestClient(app, base_url=HOST, client=(WRITER, 4000)) as client:
+        with client.websocket_connect(f"{base}spool") as socket:
             for method, path, body in WRITES:
                 answer = client.request(method.upper(), base + path, json=body)
                 assert answer.status_code < 300, (path, answer.text)
-            while True:
-                message = socket.receive_json()
-                message.pop("date")
-                events.append(_without_times(message))
-                if message["payload"].get("location") == "end-of-stream":
-                    break
+
+            def drain():
+                while True:
+                    message = socket.receive_json()
+                    message.pop("date")
+                    events.append(_without_times(message))
+                    if message["payload"].get("location") == "end-of-stream":
+                        break
+
+            reader = threading.Thread(target=drain, daemon=True)    # receive_json has no time limit of its own
+            reader.start()
+            reader.join(EVENT_WAIT)
+            assert not reader.is_alive(), f"no end of the event stream within {EVENT_WAIT} s: {events}"
     return lists, exports, events
 
 
