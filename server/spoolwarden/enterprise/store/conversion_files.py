@@ -69,7 +69,8 @@ def write(dir_fd: int, name: str, data: BinaryIO, where: Path, *, mode: int, own
     """`name` with this content, whole or not at all: written beside it, synced, renamed over it. The pending file is
     removed on any error."""
     pending = name + PENDING_SUFFIX
-    safe_fs.unlink_at(dir_fd, pending)          # an earlier attempt's, or a planted name: the name goes, not a target
+    if look(dir_fd, pending, where.with_name(pending)) is not None:     # a planted link is refused, not removed
+        safe_fs.unlink_at(dir_fd, pending)      # an earlier attempt's leftover
     try:
         fd = safe_fs.open_file(dir_fd, pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, where=where)
         with os.fdopen(fd, "wb") as handle:
