@@ -147,6 +147,7 @@ def opens(monkeypatch):
     return seen
 
 
+@pytest.mark.datastore_record      # the `mode` fixture writes a record of its own
 def test_a_separate_adapter_answers_as_the_built_in_provider_does(tmp_path, inventory_api, opens, mode):
     built_in = _store(tmp_path / "a")
     shutil.copytree(tmp_path / "a", tmp_path / "b")
