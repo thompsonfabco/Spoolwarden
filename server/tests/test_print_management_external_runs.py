@@ -8,7 +8,7 @@ import pytest
 from spoolwarden import watch
 from spoolwarden.plugins.print_management import external_runs as ingest
 from test_print_management_fleet import enabled  # noqa: F401
-from test_x0296_live_targets import CASES, Feed
+from test_x0296_live_targets import CASES, START, Feed
 
 
 def test_watch_poll_observes_only_when_enabled(monkeypatch):
@@ -101,6 +101,7 @@ def test_disabled_or_demo_never_opens_store(monkeypatch, demo, enabled):
     (3705, 3600, False), (95, -2, True), (105, -2, False),
 ])
 def test_a_report_from_before_the_enrollment_never_counts(monkeypatch, enabled, source, enrolled, shift, counts):  # noqa: F811
+    enrolled += START                   # the feed's dates start there
     feed = Feed(monkeypatch, source)
     feed.send(CASES[source][0])         # reported at 100
     feed.reader.observe("fixture", generation=1)

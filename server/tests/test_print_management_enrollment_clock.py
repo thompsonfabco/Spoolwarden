@@ -10,7 +10,7 @@ import pytest
 from spoolwarden import elapsed
 from spoolwarden.plugins.print_management import external_runs as ingest
 from test_print_management_fleet import enabled  # noqa: F401
-from test_x0296_live_targets import CASES, Feed
+from test_x0296_live_targets import CASES, START, Feed
 
 HOURS = 3600.0  # seconds
 EPOCH = 10_000_000.0  # the true date and time at mark 0, so that a clock set 20 h back still gives a time after 1970
@@ -18,11 +18,11 @@ EPOCH = 10_000_000.0  # the true date and time at mark 0, so that a clock set 20
 
 class Collector:
     """The real collector on a Feed's printer, with the store reduced to the enrollment and the database's own check.
-    Times given as marks are true times: the date and time of a mark m is EPOCH + m."""
+    Times given as marks are true times: the date and time of a mark m is START + EPOCH + m."""
 
     def __init__(self, monkeypatch, feed, enrolled):
         self.feed = feed
-        self.enrolled = EPOCH + enrolled                # the enrollment's time on the Hub's date and time
+        self.enrolled = START + EPOCH + enrolled        # the enrollment's time on the Hub's date and time
         self.generation = 3                             # the enrollment's number
         self.recorded, self.published, self.managed = [], [], []   # what reached the database, the page and the attempts
         self.asked = []                                 # marks at which the printer was asked for its job state again
@@ -67,7 +67,7 @@ class Collector:
     def enroll(self):
         """A new enrollment now, stamped with the Hub's date and time."""
         self.generation += 1
-        self.enrolled = self.feed.now + self.feed.shift
+        self.enrolled = START + self.feed.now + self.feed.shift
 
     def answer(self, query):        # Moonraker's answer to a direct read of the job state
         self.asked.append(self.feed.now)
@@ -107,8 +107,8 @@ def test_a_report_heard_under_an_early_clock_counts_once_the_clock_is_corrected(
     feed.now = 104.0
     run.set_clock(0)
     run.tick()
-    assert len(run.recorded) == 1 and run.recorded[0].reported_at == EPOCH + 101
-    assert run.managed and run.live() and run.live()[-1].reported_at == EPOCH + 101
+    assert len(run.recorded) == 1 and run.recorded[0].reported_at == START + EPOCH + 101
+    assert run.managed and run.live() and run.live()[-1].reported_at == START + EPOCH + 101
 
 
 @pytest.mark.parametrize("source", sorted(CASES))
@@ -127,8 +127,8 @@ def test_a_report_from_before_the_first_read_is_asked_for_again(monkeypatch, ena
         feed.send(CASES[source][0])     # the printer's answer to the pushall
     feed.now = 104.0
     run.tick()
-    assert len(run.recorded) == 1 and run.recorded[0].reported_at == EPOCH + 102
-    assert len(run.managed) == 1 and run.live()[-1].reported_at == EPOCH + 102
+    assert len(run.recorded) == 1 and run.recorded[0].reported_at == START + EPOCH + 102
+    assert len(run.managed) == 1 and run.live()[-1].reported_at == START + EPOCH + 102
     feed.now = 120.0
     run.tick()
     assert run.asked == [102.0]         # placed: nothing more is asked
