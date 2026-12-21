@@ -34,7 +34,7 @@
 
   <schema name="intake" backup="data" usage="sw_owner sw_helper_r sw_helper_w sw_backup sw_service_r sw_service_w sw_web_r"/>
 
-  <schema name="profiles" backup="data" usage="sw_owner sw_helper_r sw_helper_w sw_backup sw_service_r sw_service_w"/>
+  <schema name="profiles" backup="data" usage="sw_owner sw_helper_r sw_helper_w sw_backup sw_service_r sw_service_w sw_web_r"/>
 
   <schema name="production" backup="data" usage="sw_owner sw_views sw_ctx sw_backup"/>
   <table schema="production" name="artifact_blob_hold" template="ops" backup="data">
@@ -1569,6 +1569,7 @@
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
+    <policy name="hub_document_web" command="select" roles="web_r" mode="restrictive" using="name = 'settings'"/>
   </table>
   <!-- ======== 0054 t04_monitoring -->
   <table schema="monitoring" name="sample" template="ops" backup="data">
@@ -1740,12 +1741,12 @@
   </table>
   <!-- ======== 0057 t04_devices -->
   <table schema="devices" name="hub" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="devices" name="paired_device" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
@@ -1811,12 +1812,12 @@
   </table>
   <!-- ======== 0058 t04_intake -->
   <table schema="intake" name="read_stamp" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="intake" name="order_line" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
@@ -1824,95 +1825,97 @@
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
+    <policy name="failed_read_web" command="select" roles="web_r" mode="restrictive" using="holder = 'web'"/>
   </table>
   <table schema="intake" name="failed_read_photo" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
+    <policy name="failed_read_photo_web" command="select" roles="web_r" mode="restrictive" using="holder = 'web'"/>
   </table>
   <table schema="intake" name="pending_read" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="intake" name="pending_read_photo" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="intake" name="history_record" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="intake" name="history_photo" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <!-- ======== 0059 t04_profiles_library -->
   <table schema="profiles" name="line" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="profiles" name="line_invalid" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="profiles" name="document" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="profiles" name="live_file" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="profiles" name="live_system_file" template="ops" backup="schema-only">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="profiles" name="live_meta" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="profiles" name="build" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="profiles" name="build_file" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="profiles" name="build_held" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="profiles" name="library_version" template="ops" backup="schema-only">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="profiles" name="library_entry" template="ops" backup="schema-only">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="profiles" name="library_control" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="profiles" name="library_local_entry" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
@@ -1934,6 +1937,6 @@
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
-    <policy name="sealed_secret_web" command="select" roles="web_r" mode="restrictive" using="store IN ('O16', 'O17', 'S08', 'C29')"/>
+    <policy name="sealed_secret_web" command="select" roles="web_r" mode="restrictive" using="store IN ('O16', 'O17', 'S08', 'S09', 'C29')"/>
   </table>
 </store-manifest>
