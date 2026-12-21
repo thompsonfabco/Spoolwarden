@@ -21,8 +21,8 @@ PACKAGED = Path(library.__file__).parent / "library_data"  # the empty bundled i
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(library, "BUNDLED", PACKAGED)
     monkeypatch.setattr(library, "_load_cache", None)
-    monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
-    monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
 
 
 @pytest.fixture

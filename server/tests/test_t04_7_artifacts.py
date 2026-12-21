@@ -183,7 +183,7 @@ def test_the_file_mode_keeps_the_files_and_their_modes(uploaders):
 
 
 def test_pg_an_unreachable_database_is_not_a_missing_artifact(moved_unreachable, monkeypatch, tmp_path):
-    monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
     monkeypatch.setattr(private_api.service, "require_capability", lambda *_a, **_kw: None)
     with pytest.raises(StoreUnavailable):
         private_api._download((b"token", "user"), "00000000-0000-0000-0000-000000000001")
