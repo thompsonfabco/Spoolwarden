@@ -15,7 +15,7 @@ from unittest.mock import Mock
 import pytest
 from starlette.testclient import TestClient
 
-from spoolwarden import api, config, datastore_mode as dm, status
+from spoolwarden import api, config, datastore_mode as dm, moved_store, status
 from spoolwarden.api import middleware
 from spoolwarden.enterprise import store
 from spoolwarden.enterprise.auth import helper_client
@@ -172,7 +172,9 @@ def _probe():
 
 
 def _outer_info(client, refused):
-    # The public route may stop at the file-backed Hub ID before consulting policy.
+    # The Hub ID is in the database: a readmitted caller is answered, a refused one still gets 503 and its reason.
+    hub_file = config.paths().state / "pairing_hub_id.xml"
+    kept = hub_file.read_bytes() if hub_file.exists() else None
     with pytest.MonkeyPatch.context() as patch:
         from spoolwarden.api import routes_core
         reader = Mock(wraps=routes_core._enterprise_info)
@@ -180,9 +182,17 @@ def _outer_info(client, refused):
         response = client.get("/api/info")
         reason = response.json().get("reason")
         _event("http", status=response.status_code, reason=reason, enterprise_calls=reader.call_count)
-        assert response.status_code == 503
-        assert reason == ("migrating" if refused else "sealed_source")
-        assert reader.call_count == 0
+        if refused:
+            assert response.status_code == 503
+            assert reason == "migrating"
+            assert reader.call_count == 0
+        else:
+            assert response.status_code == 200
+            assert reader.call_count == 1
+            with moved_store.reading() as tx:
+                stored = moved_store.forms().Records("devices.hub", ("singleton",)).get(tx, True)
+            assert response.json()["hub_id"] == stored["hub_id"]
+    assert (hub_file.read_bytes() if hub_file.exists() else None) == kept        # no file is written
 
 
 def _perform(role, original):
