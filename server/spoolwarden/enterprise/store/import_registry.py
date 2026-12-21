@@ -54,12 +54,18 @@ SEEDED: tuple[tuple[str, str, str], ...] = (
      "apply `web_state` -> web_access.pair -> web.slots.pair_token -> pairing.issue"),
     ("C14", "the used code of that pairing: a spent.json entry made when the web unit claimed it",
      "web.slots.pair_token -> pairing.check -> pairing.authorize, which moves the code to spent.json"),
+    ("O01", "the one `device.paired` event of that pairing (in the database too: conversion_preflight WEB_EVENT)",
+     "pairing.authorize -> event_sink.emit, the real event store under `modules apply` as root"),
+    ("O04b", "the chain starts written with that event: each starts at its id",
+     "event_sink.StoreSink.write -> record_chain_start, before the first security event"),
 )
+WEB_EVENT = "device.paired"     # the event kind the web unit's claim writes (pairing.authorize)
 
 
 class Seeded:
     """Tells the rows and refusals of SEEDED from user data in one census pass over `source`. What it cannot match
-    exactly, or cannot read, is user data. C13 is read before C14 (ADAPTERS order); in another order C14 is data."""
+    exactly, or cannot read, is user data. C13 is read before C14 (ADAPTERS order); in another order C14 is data.
+    O01 and O04b are read before C13: their rows are held and decided by `settle` after the pass."""
 
     def __init__(self, source: core.Source | None):
         self.source = source                    # the stores being read (only C14 is read again here)
@@ -67,6 +73,10 @@ class Seeded:
         self.web_devices = 0                    # how many C13 rows looked like the web unit's pairing
         self.lines: set[str] = set()            # the census lines of seeded refusals (read_sources fills it)
         self._codes: dict | None = None         # place -> entry of spent.json, read when first asked
+        self.web_ids: list[str] = []            # device ids of the C13 rows that looked like the web unit's pairing
+        self._events: list[dict] = []           # O01 rows that may be that pairing's event, decided by settle()
+        self._starts: list[dict] = []           # O04b chain-start rows, decided by settle()
+        self.device: str | None = None          # the web unit's device id once settle() matched its event
 
     def row(self, row: core.Row) -> bool:
         """Whether `row` is one an install writes itself."""
@@ -83,10 +93,34 @@ class Seeded:
             if v.get("name") != slots.DEVICE_NAME or v.get("role") != pairing.WEB_ROLE or v.get("scope") is not None:
                 return False
             self.web_devices += 1
+            self.web_ids.append(v.get("device_id"))
             if v.get("claimed_at") is not None:
                 self.web_claims.add(v["claimed_at"])
             return self.web_devices == 1
+        if row.table == "audit.event":
+            from ...web import slots
+            if (v.get("kind") != WEB_EVENT or v.get("subject_type") != "device"
+                    or v.get("subject_name") != slots.DEVICE_NAME):
+                return False
+            self._events.append(v)
+            return True                         # held: settle() decides
+        if row.table == "audit.chain_start":
+            self._starts.append(v)
+            return True                         # held: settle() decides
         return False
+
+    def settle(self) -> bool:
+        """After the pass: whether every held O01/O04b row is the install's. Only one event, of the one web pairing
+        matched in C13, and chain starts that all begin at that event."""
+        if not self._events and not self._starts:
+            return True
+        if len(self._events) != 1 or len(self.web_ids) != 1:
+            return False
+        event = self._events[0]
+        if event.get("subject_id") != self.web_ids[0] or any(s.get("from_id") != event.get("id") for s in self._starts):
+            return False
+        self.device = self.web_ids[0]
+        return True
 
     def refusal(self, item: core.Refused) -> bool:
         """Whether `item` is the left-out used code of the web unit's own pairing."""

@@ -15,7 +15,7 @@ from spoolwarden import moonraker_takeover as takeover
 from spoolwarden.apply import executor, systemd_units
 from spoolwarden.apply.plan import LISTENER_SOURCE, Action
 from spoolwarden.enterprise.store import (activation_archive, conversion_freeze, conversion_preflight,
-                                          conversion_recovery)
+                                          conversion_recovery, import_registry)
 from spoolwarden.import_adapters import core
 
 BACKUP_TIMER = modules.MODULES["backup"].units[0]  # on in ENTERPRISE_PG whatever the settings say
@@ -196,10 +196,12 @@ def test_an_unreadable_census_keeps_the_hub_split(tmp_path, monkeypatch):
 def _first_install(tmp_path, monkeypatch) -> core.Source:
     """The stores a first install leaves before `datastore_activate_fresh`, written by the program's own code: the
     Getting started list (install.sh `firstrun new`, then the name and storage questions), the empty inventory pair
-    (`native_init`) and the web unit's pairing (`web_state`)."""
-    from spoolwarden import firstrun, native_inventory_service, pairing
+    (`native_init`) and the web unit's pairing (`web_state`), with the real event store as the sink, as `modules apply`
+    as root has it: the pairing's `device.paired` event and its chain starts are written too."""
+    from spoolwarden import event_sink, firstrun, native_inventory_service, pairing
     from spoolwarden.web import slots
 
+    monkeypatch.setattr(event_sink, "_sink", event_sink.StoreSink())     # the root command line's sink
     etc, state, web, inventory = (tmp_path / name for name in ("etc", "state", "web", "inventory"))
     for name, path in (("ETC", etc), ("STATE", state), ("WEB_STATE", web)):
         monkeypatch.setenv(f"FK_{name}", str(path))
@@ -218,9 +220,29 @@ def test_the_real_census_finds_a_first_install_empty(tmp_path, monkeypatch):
     source = _first_install(tmp_path, monkeypatch)
     user_data, stopping, listed = conversion_preflight.read_sources(source)
     assert not user_data and not stopping
+    held = import_registry.Seeded(source)
+    assert not conversion_preflight.read_sources(source, seeded=held)[0]
+    assert held.device and len(held._events) == 1 and held._starts   # the event was written and matched
     monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: source))
     seeded = executor._fresh_census()
     assert seeded is not None and set(listed) == seeded       # only the web pairing's used code is left out
+
+
+GOOD_DB = conversion_preflight.Database(
+    major=17, owner="sw_owner", expected_owner="sw_owner", encoding="UTF8", collation="C.UTF-8", schema=None,
+    cutover_row=False)                                   # a database with nothing in it, as enterprise_db leaves it
+
+
+@pytest.mark.parametrize("records,refused", [(1, False), (2, True)])
+def test_only_the_web_pairings_own_event_needs_no_backup(records, refused):
+    import dataclasses
+    database = dataclasses.replace(GOOD_DB, records=records, web_paired=("abc123",))
+    facts = conversion_preflight.Facts(mode=dm.LEGACY_SPLIT, database=database, user_data=False,
+                                       seeded_device="abc123", free_bytes=10 << 30, backup=None)
+    codes = [r.code for r in conversion_preflight._data_refusals(facts, 0.0)]
+    assert ("backup" in codes) is refused
+    unmatched = dataclasses.replace(facts, seeded_device="other")      # the event of another device: data
+    assert "backup" in [r.code for r in conversion_preflight._data_refusals(unmatched, 0.0)]
 
 
 def _spool(source: core.Source) -> None:
@@ -242,7 +264,12 @@ def _step_done(source: core.Source) -> None:
     firstrun.mark_done("printer")
 
 
-@pytest.mark.parametrize("add", [_spool, _phone, _step_done])
+def _event(source: core.Source) -> None:
+    from spoolwarden import event_sink
+    event_sink.emit("device.paired", {"type": "device", "id": "0123456789ab", "name": "phone"}, {"kind": "phone"})
+
+
+@pytest.mark.parametrize("add", [_spool, _phone, _step_done, _event])
 def test_the_real_census_finds_data_beside_the_install_rows(tmp_path, monkeypatch, add):
     source = _first_install(tmp_path, monkeypatch)
     add(source)
