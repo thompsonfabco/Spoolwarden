@@ -119,7 +119,7 @@ class _Tables:
                 tests.append(sql.SQL("{}::jsonb = %s").format(name))
                 value = Jsonb(value)
             elif types.get(column, "").endswith("[]"):
-                # psycopg types a list by its values (bigint[] for a smallint[] column), so the column's type is named
+                # psycopg types a list by its values (smallint[] for a bigint[] column), so the column's type is named
                 tests.append(sql.SQL("{} = %s::{}").format(name, sql.SQL(types[column])))
             else:
                 tests.append(sql.SQL("{} = %s").format(name))
