@@ -50,7 +50,7 @@ try:
 except ImportError:  # Windows dev PCs: tests only
     fcntl = None
 
-from . import __version__, config, demo, envnames, event_sink, hostlayout, modules, output, release, steps
+from . import __version__, config, datastore_mode, demo, envnames, event_sink, hostlayout, modules, output, release, steps
 from .profiles import statexml
 from . import update_preflight
 from .release import ReleaseError
@@ -916,15 +916,6 @@ def _modules_fit(target: str) -> bool:
     return True
 
 
-def _enterprise_on() -> bool:
-    """True when the Enterprise module is enabled in the hub's settings."""
-    try:
-        raw = config.load_bootstrap()
-    except (OSError, ValueError):
-        return False
-    return "enterprise" in modules.enabled(raw)
-
-
 def _target_schema_requirement(target: str) -> tuple[int, int] | None:
     """Read `(version, compatible_from)` from the kept release `target`'s `schema.xml`, or None if absent."""
     from .enterprise.store import migrate
@@ -967,7 +958,7 @@ def _target_schema_requirement(target: str) -> tuple[int, int] | None:
 
 def _schema_unfit_text(target: str) -> str | None:
     """Why `target` cannot run on the current Enterprise database schema, or None when it fits (or Enterprise is off)."""
-    if not _enterprise_on():
+    if not datastore_mode.database_authoritative():
         return None
     from .enterprise.store import errors as store_errors, migrate
 
