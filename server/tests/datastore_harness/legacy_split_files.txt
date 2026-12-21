@@ -300,6 +300,7 @@ test_w01_t03_9.py
 test_w01_t04_2.py
 test_w01_t06_1.py
 test_w01_t06_2.py
+test_w01_t06_3.py
 test_w01_work_order_audit.py
 test_w4l_srv_a_x0009_egress_lock.py
 test_w4l_srv_a_x0009_policy_version.py
