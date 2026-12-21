@@ -589,12 +589,22 @@ def test_the_network_addresses_are_challenged_only_when_the_listener_binds_them(
     assert takeover._lan_hosts() == hosts
 
 
-def test_an_unreadable_policy_leaves_the_loopback_proof_alone(monkeypatch):
+def test_an_unreadable_policy_still_has_the_network_addresses_challenged(monkeypatch):
+    from spoolwarden import pairing
+    monkeypatch.setattr(pairing, "local_ips", lambda: ["192.0.2.5"])
     def broken(path=None):
         raise OSError("gone")
 
     monkeypatch.setattr(takeover, "read_admission", broken)
-    assert takeover._lan_hosts() == []
+    assert takeover._lan_hosts() == ["192.0.2.5"]
+
+
+def test_a_client_list_makes_a_loopback_policy_listen_on_the_network(monkeypatch):
+    from spoolwarden import pairing
+    monkeypatch.setattr(pairing, "local_ips", lambda: ["192.0.2.5"])
+    monkeypatch.setattr(takeover, "read_admission", lambda path=None: (takeover.Policy("127.0.0.1", ("127.0.0.1",)), True))
+    monkeypatch.setattr(takeover, "_api_clients", lambda: types.SimpleNamespace(clients=("one",), bind=None))
+    assert takeover._lan_hosts() == ["192.0.2.5"]
 
 
 @POSIX

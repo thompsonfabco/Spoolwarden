@@ -196,14 +196,15 @@ def _challenge(host: str, key: str) -> bool:
 
 def _lan_hosts() -> list[str]:
     """The addresses of this computer that printers come in by, when the listener binds all of them; else none (it is then
-    reached on 127.0.0.1 only)."""
+    reached on 127.0.0.1 only). The bind is the listener's own (`listener_bind`: a client list makes it the network); when
+    the policy cannot be read, the addresses are challenged."""
     from . import pairing
 
     try:
         policy, _ = read_admission(POLICY)
     except (OSError, ValueError):
-        return []
-    if policy is not None and policy.bind != "0.0.0.0":
+        return pairing.local_ips()[:8]
+    if listener_bind(policy, _api_clients()) not in (None, "0.0.0.0"):
         return []
     return pairing.local_ips()[:8]
 
