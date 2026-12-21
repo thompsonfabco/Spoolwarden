@@ -539,6 +539,8 @@ def _drill(
 
         bound = (manifest.mode == datastore_mode.ENTERPRISE_PG
                  and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG)
+        if manifest.mode != datastore_mode.ENTERPRISE_PG and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
+            raise StoreError("this archive is from before the move to PostgreSQL: it cannot be drilled on the converted Hub")
         if bound:
             if preview:
                 raise StoreError("a converted Hub's archive has no never-wider preview: no restore of it applies one")

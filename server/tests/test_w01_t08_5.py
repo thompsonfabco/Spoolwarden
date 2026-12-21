@@ -166,8 +166,17 @@ def test_a_converted_archive_gives_no_never_wider_preview(run):
     assert run.calls == []
 
 
+def test_an_older_archive_on_a_converted_hub_is_named_as_from_before_the_move(run):
+    run.manifest.mode = ""
+    result, _restored = drill._drill(run.dump)
+    assert not result.ok and "from before the move" in result.reason
+    assert run.calls == []
+
+
 def test_an_older_archive_still_goes_through_the_restore(run):
     run.manifest.mode = ""
+    state = SimpleNamespace(mode=dm.LEGACY_SPLIT, record=None)    # not converted
+    run.monkeypatch.setattr(dm, "read_mode", lambda: state)
     result, _restored = drill._drill(run.dump)
     assert not result.ok and "older path" in result.reason
     assert [name for name, _ in run.calls] == ["restore"]
