@@ -80,7 +80,7 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
         _admit(connect, record)
         live = record.database_name
         journal = Journal(manifest.sha256, str(manifest.cutover_id), record.mode, record.cutover_id,
-                          record.generation, live, f"{live}_restore", f"{live}_before_restore")
+                          record.generation, live, f"{live}_restore", f"{live}_before_restore", start_epoch=record.epoch)
         with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
             if journal.kept_db in swap.database_names(admin):
                 raise Refused("databases", f"the database {journal.kept_db} of an earlier restore is still there: drop "
@@ -107,6 +107,7 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
                         verifier.verify_audit_chain(cur)
                 _notes().write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
                 journal = restore_journal.completed(journal)
+                _admit(connect, record)             # again, before the swap
             except BaseException:
                 files.undo(journal)                 # staged files hold secrets
                 swap.abandon(admin, journal, bound=False)
@@ -144,20 +145,18 @@ def resume(connect: Connect, archive_sha256: str | None = None) -> list[str]:
             raise Refused("load", "the restore stopped while loading, and a load is never continued: `restore "
                           "--abandon`, then restore again")
         with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
-            if journal.phase == "target-verified":      # nothing renamed yet: everything is asked again
-                _admit(connect, dm.read_mode().record)
+            if journal.phase not in ("swapped", "rebound") \
+                    and restore_journal.swap_state(journal, swap.database_names(admin)) == "before":
+                raise Refused("stale", "the restore stopped before the Hub's database was replaced, and the Hub may "
+                              "have written to it since: `restore --abandon`, then restore again")
             return _forward(admin, journal)
 
 
-def _bound(connect: Connect, journal: Journal) -> bool:
-    """Whether the record and the restored database already agree. An archive's row is older than the record until the
-    re-bind raises it above (D516)."""
+def _bound(journal: Journal) -> bool:
+    """Whether the re-bind wrote its record: only it raises the record's epoch while a restore is unfinished, and it
+    comes after the journal says "rebound"."""
     record = dm.read_mode().record
-    if journal.phase not in ("swapped", "rebound") or record is None or record.mode != dm.ENTERPRISE_PG:
-        return False
-    with contextlib.closing(connect(journal.live_db, True)) as conn:
-        row = conn.execute("SELECT epoch FROM sw_meta.datastore_singleton").fetchone()
-    return row is not None and row[0] >= record.epoch
+    return journal.phase == "rebound" and record is not None and (record.epoch or 0) > journal.start_epoch
 
 
 def abandon(connect: Connect) -> None:
@@ -166,7 +165,7 @@ def abandon(connect: Connect) -> None:
         journal = _unfinished()
         restore_journal.recheck(journal, None, dm.read_mode())
         _services_stopped()
-        bound = _bound(connect, journal)
+        bound = _bound(journal)
         with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
             restore_journal.abandon_steps(journal, swap.database_names(admin), bound=bound)    # refuses first
             files.undo(journal)

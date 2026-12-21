@@ -16,7 +16,7 @@ NAME = "restore-journal.xml"    # in the record's folder
 # in the order they happen; the two renames of the swap are steps of their own
 PHASES = ("verified", "scratch-created", "loaded", "target-verified", "rename-live", "rename-scratch", "swapped",
           "rebound")
-_NUMBERS = ("start_generation",)   # fields read back as integers
+_NUMBERS = ("start_generation", "start_epoch")   # fields read back as integers
 
 
 class Refused(Exception):
@@ -38,6 +38,7 @@ class Journal:
     kept_db: str                # the name the old database gets
     phase: str = "verified"     # the newest step begun
     done: bool = False          # whether that step was seen to hold
+    start_epoch: int = 0        # the record's epoch then; the re-bind writes a higher one
 
 
 def path() -> Path:

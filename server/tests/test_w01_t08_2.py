@@ -92,12 +92,17 @@ class Cluster:
     def __init__(self, *names: str):
         self.names = set(names)         # the databases there are
         self.fail_at = ""               # a statement holding this text raises, as a stop would
+        self.closed: set[str] = set()   # those that take no connection
 
     def execute(self, statement, params=None):
         text = statement if isinstance(statement, str) else statement.as_string(None)
         if self.fail_at and self.fail_at in text:
             raise KeyboardInterrupt
         words = text.split('"')
+        if "ALLOW_CONNECTIONS false" in text:
+            self.closed.add(words[1])
+        elif "ALLOW_CONNECTIONS true" in text:
+            self.closed.discard(words[1])
         if "RENAME TO" in text:
             self.names.remove(words[1])
             self.names.add(words[3])
@@ -116,6 +121,7 @@ def test_a_stopped_swap_is_taken_up_and_keeps_the_old_database(tmp_path, stop):
     cluster.fail_at = ""
     swapped = restore_swap.swap(cluster, restore_journal.load(target), target)
     assert (swapped.phase, swapped.done, cluster.names) == ("swapped", True, DONE)
+    assert LIVE not in cluster.closed
 
 
 @pytest.mark.parametrize("found", [BEFORE, HALF, DONE])

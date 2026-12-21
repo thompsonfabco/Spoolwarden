@@ -53,8 +53,16 @@ def test_a_bound_restore_is_not_abandoned_and_keeps_its_files(monkeypatch):
     undone = []
     monkeypatch.setattr(bound_run.files, "undo", undone.append)
     monkeypatch.setattr(bound_run, "_services_stopped", lambda: None)
-    monkeypatch.setattr(bound_run, "_bound", lambda connect, journal: True)
+    monkeypatch.setattr(bound_run, "_bound", lambda journal: True)
     monkeypatch.setattr(bound_run.swap, "database_names", lambda admin: {"spool", "spool_before_restore"})
     with pytest.raises(restore_journal.Refused) as refused:
         bound_run.abandon(lambda *_a: SimpleNamespace(close=lambda: None))
     assert refused.value.code == "bound" and undone == []
+
+
+@pytest.mark.parametrize("phase,epoch,bound", [("swapped", 9, False), ("rebound", 5, False), ("rebound", 6, True)])
+def test_bound_means_the_re_bind_wrote_its_record(monkeypatch, phase, epoch, bound):
+    monkeypatch.setattr(dm, "read_mode", lambda *a: SimpleNamespace(record=SimpleNamespace(epoch=epoch)))
+    journal = restore_journal.Journal("s", "c1", dm.ENTERPRISE_PG, "c1", 2, "spool", "spool_restore",
+                                      "spool_before_restore", phase, start_epoch=5)
+    assert bound_run._bound(journal) is bound
