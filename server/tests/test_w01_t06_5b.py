@@ -349,3 +349,29 @@ def test_a_true_import_of_a_filled_hub_answers_the_same_to_every_question(split_
     assert report.asked == [q.name for q in import_look.QUESTIONS]
     empty = [name for name, sides in asked.items() if not sides.get(import_look.FILES)]
     assert empty == [], f"the seed holds nothing for {empty}"
+
+
+def test_the_api_replay_catches_what_a_misreading_adapter_imports(connection, source, tmp_path):
+    """D500 4: the inventory service's API reads, replayed in process on both sides, differ for the misread spool."""
+    _inventory(source)
+    _imported(connection, source, (_misreading(I01),))
+    report = import_look.look(connection, source, run_id=RUN, questions=(QUESTION["api replay"],),
+                              work=tmp_path / "look")
+    found = {(d.record, d.field): (d.source, d.target) for d in report.differences}
+    spool = "GET " + import_look.look_replay.SPOOL
+    assert found[(spool.format(5), "body.used_weight")] == ("1.5", "2.5")
+    assert (spool.format(10), "status") not in found                # one past the highest: not found on both sides
+
+
+def test_only_the_look_builds_the_replays_database_provider():
+    """The provider over the look's connection skips the binding check: no service module may import it."""
+    root = Path(import_look.__file__).resolve().parents[1]
+    importers = []
+    for path in root.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+        names |= {alias.name for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom))
+                  for alias in node.names}
+        if any(name.endswith("look_replay") for name in names):
+            importers.append(path.relative_to(root).as_posix())
+    assert importers == ["inventory/import_look.py"]

@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import look_left_out as left_out
+from . import look_left_out as left_out, look_replay
 from .look_copy import copy_tree as _copy, fingerprint as _fingerprint
 
 FILES = "files"             # the side of the file stores (the snapshot)
@@ -349,6 +349,7 @@ QUESTIONS: tuple[Question, ...] = (     # in this order: printers before slot ma
     Question("devices and pairings", _pairings, _PAIRING_SECRETS),
     Question("secrets", _secrets, all_secret=True),
     Question("events", _events),
+    Question("api replay", look_replay.replay),    # the inventory service's API reads, in process (look_replay)
 )
 
 NOT_ASKED = (   # what the look does not compare (the validation still compares their rows through the adapters)
@@ -364,6 +365,8 @@ NOT_ASKED = (   # what the look does not compare (the validation still compares 
     "pending and spent pairing codes (C14, pending.xml, spent.xml): the import never carries them over by design "
     "(a code lasts minutes; it is keyed with the master key): the owner issues a new one",
     "Hub settings (config.xml): the activation stores them, after the look",
+    "the Hub's own /api routes: they answer the inventory through the inventory service, whose API reads are replayed; "
+    "the info answer's db_type differs by design",
 )
 
 
