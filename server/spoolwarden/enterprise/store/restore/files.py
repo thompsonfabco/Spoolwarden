@@ -31,7 +31,7 @@ from .. import activation_archive, conninfo, conversion_files, conversion_freeze
 from ..types import DumpManifest
 from . import journal as restore_journal
 from . import load as restore_load
-from . import run as restore_run
+from . import bound_run
 from . import swap, target
 from .journal import Journal, Refused
 
@@ -465,9 +465,9 @@ def _admit_new(manifest: DumpManifest, state: dm.ModeState) -> None:
                       "nothing was changed")
 
 
-def restore_new(connect: restore_run.Connect, dump_file: Path, manifest: DumpManifest, work_dir: Path) -> list[str]:
-    """`run.start` for a new machine: the same steps to a proven scratch database, then the swap, the seals, the files
-    and the first record of this installation. `run.abandon` takes it back."""
+def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManifest, work_dir: Path) -> list[str]:
+    """`bound_run.start` for a new machine: the same steps to a proven scratch database, then the swap, the seals, the files
+    and the first record of this installation. `bound_run.abandon` takes it back."""
     with dm.transition_lock():
         if restore_journal.load() is not None:
             raise Refused("journal", "a restore is unfinished: `restore --resume` or `restore --abandon`")
@@ -480,7 +480,7 @@ def restore_new(connect: restore_run.Connect, dump_file: Path, manifest: DumpMan
         with contextlib.closing(connect(live, False)) as current:
             if current.execute("SELECT 1 FROM sw_meta.datastore_singleton LIMIT 1").fetchone() is not None:
                 raise Refused("data", "this Hub's database is bound already; nothing was changed")
-        with contextlib.closing(connect(restore_run._ADMIN_DB, True)) as admin:
+        with contextlib.closing(connect(bound_run._ADMIN_DB, True)) as admin:
             if journal.kept_db in swap.database_names(admin):
                 raise Refused("databases", f"the database {journal.kept_db} of an earlier restore is still there: drop "
                               "it, then restore again")
@@ -498,20 +498,20 @@ def restore_new(connect: restore_run.Connect, dump_file: Path, manifest: DumpMan
                     journal = restore_journal.completed(journal)
                     journal = restore_journal.intend(journal, "target-verified")
                     lines = target.make_inert(scratch, work_dir / "artifacts").lines()
-                restore_run._notes().write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+                bound_run._notes().write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
                 journal = restore_journal.completed(journal)
             except BaseException:
                 swap.abandon(admin, journal, bound=False)
                 undo(journal)
-                restore_run._forget()
+                bound_run._forget()
                 raise
             return _forward_new(connect, admin, journal)
 
 
-def resume_new(connect: restore_run.Connect, archive_sha256: str | None = None) -> list[str]:
-    """`run.resume` for a new machine: its record has no cutover id that could be re-bound."""
+def resume_new(connect: bound_run.Connect, archive_sha256: str | None = None) -> list[str]:
+    """`bound_run.resume` for a new machine: its record has no cutover id that could be re-bound."""
     with dm.transition_lock():
-        journal = restore_run._unfinished()
+        journal = bound_run._unfinished()
         if not is_new_machine(journal):
             raise Refused("mode", "this restore did not begin on a new machine")
         restore_journal.recheck(journal, archive_sha256, dm.read_mode())
@@ -519,11 +519,11 @@ def resume_new(connect: restore_run.Connect, archive_sha256: str | None = None) 
                                                                           and not journal.done):
             raise Refused("load", "the restore stopped while loading, and a load is never continued: `restore "
                           "--abandon`, then restore again")
-        with contextlib.closing(connect(restore_run._ADMIN_DB, True)) as admin:
+        with contextlib.closing(connect(bound_run._ADMIN_DB, True)) as admin:
             return _forward_new(connect, admin, journal)
 
 
-def _forward_new(connect: restore_run.Connect, admin, journal: Journal) -> list[str]:
+def _forward_new(connect: bound_run.Connect, admin, journal: Journal) -> list[str]:
     if not (journal.phase == "rebound" and journal.done):
         if journal.phase in ("target-verified", "rename-live", "rename-scratch"):
             journal = swap.swap(admin, journal)
@@ -534,13 +534,13 @@ def _forward_new(connect: restore_run.Connect, admin, journal: Journal) -> list[
         _bind_new(connect, journal)
         journal = restore_journal.completed(journal)
     finish(journal)
-    notes = restore_run._notes()
+    notes = bound_run._notes()
     lines = notes.read_text(encoding="utf-8").splitlines() if notes.exists() else []
-    restore_run._forget()
+    bound_run._forget()
     return lines + [f"The empty database of the install is kept as {journal.kept_db}."]
 
 
-def _bind_new(connect: restore_run.Connect, journal: Journal) -> None:
+def _bind_new(connect: bound_run.Connect, journal: Journal) -> None:
     """The first record of this installation: ENTERPRISE_PG with the archive's cutover id, the row's generation, this
     cluster and a new epoch. The database is committed before the record, so a stop in between is repeated."""
     def plain(cutover: str) -> str:
@@ -575,7 +575,7 @@ def _bind_new(connect: restore_run.Connect, journal: Journal) -> None:
 
 # ---------------------------------------------------------------- the database from before
 
-def drop_kept(connect: restore_run.Connect, confirm: Callable[[str], bool]) -> str | None:
+def drop_kept(connect: bound_run.Connect, confirm: Callable[[str], bool]) -> str | None:
     """Drop the database kept from before a finished restore, and only when `confirm`, shown its name, says yes. The
     name is answered; None when there is none."""
     with dm.transition_lock():
@@ -583,7 +583,7 @@ def drop_kept(connect: restore_run.Connect, confirm: Callable[[str], bool]) -> s
         if record is None or record.mode != dm.ENTERPRISE_PG:
             raise Refused("mode", "the old database is dropped only once the Hub runs on the restored one")
         name = f"{record.database_name}_before_restore"
-        with contextlib.closing(connect(restore_run._ADMIN_DB, True)) as admin:
+        with contextlib.closing(connect(bound_run._ADMIN_DB, True)) as admin:
             if name not in swap.database_names(admin):
                 return None
             if confirm(name) is not True:

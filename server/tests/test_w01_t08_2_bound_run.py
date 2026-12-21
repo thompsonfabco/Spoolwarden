@@ -8,7 +8,7 @@ import pytest
 
 from spoolwarden import datastore_mode as dm
 from spoolwarden.enterprise.store.restore import journal as restore_journal
-from spoolwarden.enterprise.store.restore import run as restore_run
+from spoolwarden.enterprise.store.restore import bound_run
 
 RECORD = SimpleNamespace(mode=dm.ENTERPRISE_PG, cutover_id="c1", generation=2, database_name="spool")  # the Hub's
 
@@ -27,7 +27,7 @@ def _unreached(*_args):
 def test_an_archive_of_another_installation_is_refused_before_anything(tmp_path):
     manifest = SimpleNamespace(cutover_id="c2", sha256="s")
     with pytest.raises(restore_journal.Refused) as refused:
-        restore_run.start(_unreached, tmp_path / "dump", manifest, tmp_path)
+        bound_run.start(_unreached, tmp_path / "dump", manifest, tmp_path)
     assert refused.value.code == "binding" and restore_journal.load() is None
 
 
@@ -35,7 +35,7 @@ def test_a_restore_that_stopped_while_loading_is_not_resumed():
     restore_journal.save(restore_journal.Journal("s", "c1", dm.ENTERPRISE_PG, "c1", 2, "spool", "spool_restore",
                                                  "spool_before_restore", "loaded"))
     with pytest.raises(restore_journal.Refused) as refused:
-        restore_run.resume(_unreached)
+        bound_run.resume(_unreached)
     assert refused.value.code == "load" and restore_journal.load() is not None
 
 
@@ -43,9 +43,9 @@ def test_a_bound_restore_is_not_abandoned_and_keeps_its_files(monkeypatch):
     restore_journal.save(restore_journal.Journal("s", "c1", dm.ENTERPRISE_PG, "c1", 2, "spool", "spool_restore",
                                                  "spool_before_restore", "rebound", True))
     undone = []
-    monkeypatch.setattr(restore_run.files, "undo", undone.append)
-    monkeypatch.setattr(restore_run, "_bound", lambda connect, journal: True)
-    monkeypatch.setattr(restore_run.swap, "database_names", lambda admin: {"spool", "spool_before_restore"})
+    monkeypatch.setattr(bound_run.files, "undo", undone.append)
+    monkeypatch.setattr(bound_run, "_bound", lambda connect, journal: True)
+    monkeypatch.setattr(bound_run.swap, "database_names", lambda admin: {"spool", "spool_before_restore"})
     with pytest.raises(restore_journal.Refused) as refused:
-        restore_run.abandon(lambda *_a: SimpleNamespace(close=lambda: None))
+        bound_run.abandon(lambda *_a: SimpleNamespace(close=lambda: None))
     assert refused.value.code == "bound" and undone == []
