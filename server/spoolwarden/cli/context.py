@@ -167,7 +167,7 @@ def _web_health(port: int) -> tuple[bool, str]:
 def _server_api():
     """The running kit server's API, when it answers, else None."""
     try:
-        port = int(config.load().get("port", 8710))
+        port = int(config.load_bootstrap().get("port", 8710))
     except (OSError, ValueError, TypeError):
         return None
     if not _api_answers(port)[0]:

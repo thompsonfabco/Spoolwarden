@@ -52,7 +52,7 @@ __all__ = [
 
 def is_enabled(cfg: dict | None = None) -> bool:
     """Return True when the `enterprise` module is enabled in configuration."""
-    return "enterprise" in modules.enabled(cfg or config.load())
+    return "enterprise" in modules.enabled(cfg or config.load_bootstrap())
 
 
 def auth_enabled(cfg: dict | None = None, *, on: bool | None = None) -> bool:

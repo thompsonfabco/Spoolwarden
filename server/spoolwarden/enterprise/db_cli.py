@@ -152,7 +152,7 @@ def recovery_applies() -> bool:
     """A forced sign-in policy takes precedence over disabled or unreadable module settings."""
     from .. import config, datastore_mode, modules
 
-    return datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(config.load())
+    return datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(config.load_bootstrap())
 
 
 def _handle_store_error(exc: Exception, *, err_line: Callable[[str], None]) -> int:
