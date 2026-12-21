@@ -1451,4 +1451,50 @@
     <function schema="api"    name="siem_target_update"     args="text, bigint, integer, integer, timestamptz, bigint, timestamptz, bigint, integer, text, bigint"               owner="sw_api" execute="sw_service_w" context="task:siem|task:maintenance"/>
     <function schema="sw_meta" name="raise_datastore_epoch" args="" owner="sw_owner" execute="sw_owner sw_service_w sw_helper_w"/>
   </functions>
+  <!-- ======== 0052 t04_inventory_stores -->
+  <table schema="ops" name="api_client_list" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w inventory_r inventory_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="ops" name="storage_layout" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="ops" name="follow_queue" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="ops" name="equivalence_policy" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="ops" name="recall_list" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="ops" name="health_acknowledged" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="ops" name="inventory_preference" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="ops" name="shopping_policy" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="ops" name="price_currency" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
 </store-manifest>
