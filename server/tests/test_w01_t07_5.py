@@ -104,7 +104,7 @@ def test_at07_7_bound_plan_keeps_the_database_units(hub, tmp_path, monkeypatch, 
 
     monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(tmp_path / "state" / "inventory.db"))
     hub(dm.ENTERPRISE_PG, False)
-    monkeypatch.setattr(inventory_api_clients, "load", lambda: [])
+    monkeypatch.setattr(inventory_api_clients, "load", lambda: inventory_api_clients.ClientList(bind=None))
     cfg = {"modules": {"server": True, "enterprise": False, "backup": optional}}
     modules.native_settings(cfg)
     acts = [(a.kind, a.arg) for a in apply.plan(cfg, resolve=lambda h: [h])]
