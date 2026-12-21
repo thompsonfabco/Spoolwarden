@@ -74,7 +74,7 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
   chip.hidden = true;
   document.querySelector(".topbar__tools").prepend(chip);
   let down = false, lanRefused = false, banner = null, timer = 0, probing = false, answered = Date.now(), tick = 0;
-  let dbDown = false, dbBanner = null, dbMessage = "";
+  let dbDown = false, dbBanner = null, dbMessage = "", dbReason = "";
   const sentence = () => (lanRefused ? SW.t("common_offline_text") : navigator.onLine === false ? SW.t("shell_banner_no_network") : `${SW.t("shell_banner_offline")} ${SW.t("shell_banner_retrying")}`);
   const reasonOf = (b) => SW.t(b.dataset.needsHub === "reach" ? "shell_hub_cannot_be_reached" : "shell_needs_hub");
 
@@ -88,12 +88,12 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
   function paintDbDown(msg) {
     if (msg) dbMessage = msg;
     if (dbBanner) dbBanner.remove();
-    const text = h("span", {}, h("span", { class: "sr" }, SW.t("status_needs_look") + ": "), entDbBannerText(dbMessage) || SW.t("shell_error_status", { status: 503 }));
+    const text = h("span", {}, h("span", { class: "sr" }, SW.t("status_needs_look") + ": "), entDbBannerText(dbMessage, dbReason) || SW.t("shell_error_status", { status: 503 }));
     dbBanner = SW.banner({ kind: "warn", text, inline: true, late: true, actions: SW.btn(SW.t("common_try_now"), { action: "try-now", run: () => probe() }) });
     dbBanner.classList.add("ent-db-banner");
     document.getElementById("main").prepend(dbBanner);
   }
-  function dbUnavailable(msg) { if (down) hubUp(); dbDown = true; paintDbDown(msg); later(); }     // the Hub answered (with its database error): no "offline" banner beside this one
+  function dbUnavailable(msg, reason = "") { if (down) hubUp(); dbDown = true; dbReason = reason; paintDbDown(msg); later(); }     // the Hub answered (with its database error): no "offline" banner beside this one
   function dbRestored() { if (!dbDown) return; dbDown = false; dbMessage = ""; if (dbBanner) dbBanner.remove(); dbBanner = null; if (!down) refreshPlace(); }
   const seen = new MutationObserver(() => marks());
   function marks() {
@@ -120,7 +120,7 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
       const resp = await fetch(BASE + "/api/vendors", { credentials: "same-origin", cache: "no-store", signal: stop.signal });
       if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
         let d = null; try { d = await resp.clone().json(); } catch {}
-        if (resp.status === 503 && d && d.error === "ent_db_unavailable") { lanRefused = false; hubUp(); dbUnavailable(d.message || ""); return; }
+        if (resp.status === 503 && d && d.error === "ent_db_unavailable") { lanRefused = false; hubUp(); dbUnavailable(d.message || "", d.reason || ""); return; }
         if (!(d && (d.error || d.message))) throw new Error("unreachable");
       }
       if (resp.status === 403) {

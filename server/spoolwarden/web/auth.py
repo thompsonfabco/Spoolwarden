@@ -825,6 +825,10 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                 lockout.release(attempt)
                 log.warning("login: Enterprise database unavailable reported by Hub")
                 return _page(_db_unavailable_text(), 503, path=request.url.path)
+            if refused == "ent_db_busy":
+                lockout.release(attempt)
+                log.warning("login: Enterprise database busy reported by Hub")
+                return _page(_say("ent_db_busy"), 503, path=request.url.path)
             if isinstance(refused, dict):       # accepted, with the approver's account id (F-069)
                 approved_by, approval = str(refused.get("id") or ""), str(refused.get("approval") or "")
                 try:

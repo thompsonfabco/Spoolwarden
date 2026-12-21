@@ -445,6 +445,20 @@ class EnterpriseAuthTest {
         )
         assertEquals("active-user-tok", session.config.value?.token)
 
+        // A busy database (503 with a busy reason) says busy, not that sign-in is paused
+        for (reason in listOf("pool_exhausted", "conflict")) {
+            val vmBusy = EnterpriseLoginViewModel(api, session, fakeSettings)
+            server.enqueue(
+                MockResponse(
+                    code = 503,
+                    body = """{"error":"ent_db_unavailable","reason":"$reason"}""",
+                ),
+            )
+            vmBusy.loginWithPassword("alice", "pw") {}
+            await { vmBusy.state.first { !it.busy && it.error != null } }
+            assertEquals("Enterprise database is busy. Try again.", vmBusy.state.value.error)
+        }
+
         // PKCE exchange refused with 403 admins_local_only surfaces the exact policy message
         val vmPkce403 = EnterpriseLoginViewModel(api, session, fakeSettings)
         val authUrl2 = vmPkce403.buildBrowserAuthUrl(session.baseUrl())

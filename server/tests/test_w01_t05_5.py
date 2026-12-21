@@ -1,11 +1,13 @@
 """T05-5 (AT05-5): a lost transaction is run again when that is safe, lock waits and pools are bounded."""
 from __future__ import annotations
 
+import io
 import json
 import threading
 from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 
@@ -18,6 +20,7 @@ from spoolwarden.enterprise.store.inventory_repo.receipts import Claim
 from spoolwarden.enterprise.store.restore import pg_dump_restore
 from spoolwarden.inventory_database import NativeInventory
 from spoolwarden.station.page import catalogue_text
+from spoolwarden.web.app import _approval_error_key
 
 
 class Lost(Exception):
@@ -253,6 +256,13 @@ def test_a_busy_database_answers_503_with_its_reason(error, reason):
     assert response.headers["Cache-Control"] == "no-store"
     assert body["code"] == "ent_db_unavailable" and body["reason"] == reason
     assert catalogue_text("ent_db_busy", "") in body.values()
+
+
+@pytest.mark.parametrize("reason, key", [("pool_exhausted", "ent_db_busy"), ("conflict", "ent_db_busy"),
+                                         ("", "ent_db_unavailable_banner")])
+def test_the_web_sign_in_reads_the_reason_of_the_hub_answer(reason, key):
+    body = json.dumps({"code": "ent_db_unavailable", "reason": reason}).encode()
+    assert _approval_error_key(HTTPError("/api/auth/login", 503, "busy", {}, io.BytesIO(body))) == key
 
 
 def test_every_catalogue_has_the_busy_text():

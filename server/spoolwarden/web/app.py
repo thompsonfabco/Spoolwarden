@@ -269,7 +269,9 @@ def _approval_error_key(exc: urllib.error.HTTPError) -> str:
         body = json.loads(exc.read() or b"{}")
         refused = body.get("code") or body.get("error")
     except (ValueError, AttributeError):
-        refused = None
+        body, refused = {}, None
+    if refused == "ent_db_unavailable" and body.get("reason") in ("pool_exhausted", "conflict"):
+        return "ent_db_busy"
     if exc.code == 503 and refused == datastore_mode.REFUSAL_CODE:
         reason, action = body.get("reason"), body.get("action")
         if isinstance(reason, str) and reason in datastore_mode.REASONS:
