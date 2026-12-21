@@ -11,6 +11,7 @@ import json
 import math
 import re
 import sqlite3
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import asdict
@@ -239,7 +240,9 @@ def _read_hub(source: core.Source) -> Iterator[core.Row | core.Refused]:
 
 def _read_devices(source: core.Source) -> Iterator[core.Row | core.Refused]:
     ids, hashes = set(), set()              # the unique values already yielded
-    for item in _entries("C13", source.state / "devices.json"):
+    entries = list(_entries("C13", source.state / "devices.json"))
+    used = Counter(str(e[2].get("id")) for e in entries if not isinstance(e, core.Refused))    # records per id
+    for item in entries:
         if isinstance(item, core.Refused):
             yield item
             continue
@@ -255,7 +258,8 @@ def _read_devices(source: core.Source) -> Iterator[core.Row | core.Refused]:
             if values["device_id"] in ids or values["token_hash"] in hashes:
                 raise _Bad(TWICE)
         except _Bad as bad:
-            yield core.Refused("C13", _place(name, "device", record.get("id"), number), str(bad))
+            rid = record.get("id") if used[str(record.get("id"))] == 1 else None    # a repeated id names neither
+            yield core.Refused("C13", _place(name, "device", rid, number), str(bad))
             continue
         ids.add(values["device_id"])
         hashes.add(values["token_hash"])
