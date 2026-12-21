@@ -11,7 +11,8 @@ Owners: a subscription a signed-in person makes records their user id (`owner_us
 (`person=` a user id) sees and changes only that person's rows and rows without an owner (made before sign-in was on),
 which the first change makes theirs. A row of someone else is never read into it, written over or removed, though it
 still counts toward the cap. The one exception: subscribing with that row's endpoint and both its keys moves it to the
-person doing so, with fresh preferences (the phone changed hands; only its browser holds the keys). `person=None` (a Hub without sign-in, or the web unit's own sender) sees every row, as
+person doing so, with fresh preferences and one event (the phone changed hands; only its browser holds the keys).
+`person=None` (a Hub without sign-in, or the web unit's own sender) sees every row, as
 today.
 
 A sealed row that cannot be opened is skipped with a log line, so a single damaged row can be subscribed again; when
@@ -144,6 +145,10 @@ class HubSubscriptions(push.Store):
         for ep in self._seen.keys() - subs.keys():
             ROWS.delete(tx, {"endpoint_sha256": digest(ep)})
             SEALED.delete(tx, digest(ep))
+        for ep in moved:
+            tx.event("settings.changed", {"type": "device", "id": digest(ep)[:12], "name": "phone notifications"},
+                     {"type": "user", "id": self.person, "name": self.person},
+                     {"group": "Notifications", "changes": "A phone's notifications moved to the signed-in person."})
         for ep, sub in subs.items():
             old = self._seen.get(ep)
             if old == sub:

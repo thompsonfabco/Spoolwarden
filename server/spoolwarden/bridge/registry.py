@@ -778,7 +778,9 @@ def _write_after_slot_rename(printers: dict[str, Printer], pending: bool) -> Non
     if pending:
         path = _guard_rename()
         if path is None:
-            with moved_store.write() as tx:
+            # inside _locked(): cleared with the registry rows, so a refused change keeps the intent
+            held = _TX.get()
+            with (nullcontext(held) if held is not None else moved_store.write()) as tx:
                 _rename_tables().RENAME_INTENT.delete(tx, {"singleton": True})
         else:
             safe_fs.unlink(path, missing_ok=True)
