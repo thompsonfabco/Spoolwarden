@@ -1,6 +1,7 @@
 -- Undo of 0053_t04_operations.sql
 DROP TABLE ops.hub_document;
 DROP TABLE ops.printer_maintenance_status;
+DROP TABLE ops.printer_maintenance_publication;
 DROP TABLE ops.printer_maintenance_request;
 DROP TABLE ops.command_barrier;
 DROP TABLE ops.assurance_sample;
