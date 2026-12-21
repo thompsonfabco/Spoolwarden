@@ -52,7 +52,7 @@ def test_a_failure_is_kept_for_one_second_and_a_good_read_for_five(clock, monkey
     assert len(reads) == 3
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the Hub with an Enterprise database runs on Linux; on Windows this outage stays a 503 after the restart (cause not found)")
+@pytest.mark.skipif(os.name == "nt", reason="a refused connection takes about 2 s on Windows, so the Hub answers 503 until about 4 s after the restart, past this test's window; no Windows install ships this case (apply/executor.py:683)")
 def test_the_first_request_after_an_outage_is_answered(enterprise_env, pg_cluster):  # noqa: F811
     viewer = users.create_user("vu", "viewer", password=VIEWER_PW)
     _multiuser()
