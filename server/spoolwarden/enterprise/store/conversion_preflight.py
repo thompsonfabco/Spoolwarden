@@ -43,8 +43,8 @@ PREPARE_ACTION = ("set a backup password (sudo spoolwarden backup password), sta
 DATABASE_ACTIONS = {                # why it did not answer -> what to do
     "settings": "restore /etc/spoolwarden/enterprise/database.xml from a backup, or turn the Enterprise module on again",
     "driver": "run the installer again: the PostgreSQL client is missing",
-    "login": "the server answers but refuses the owner: check the login and database in database.xml and the "
-             "server's access rules (pg_hba.conf)",
+    "login": "the server answers but refuses the owner: check the login and database in database.xml, the "
+             "server's access rules (pg_hba.conf) and that it has a free connection",
     "local": "start the database with: sudo spoolwarden enterprise db start",
     "remote": "start the database server or correct the network to it, then check again",
     "check": "report this: the check's own query failed",
@@ -219,10 +219,11 @@ def read_sources(source: core.Source, adapters=import_registry.ADAPTERS):
                     continue
                 stopped_print = item.code == "I27" and item.reason.startswith(STOPPED_PRINT)
                 if item.stops or stopped_print or item.code == INVENTORY_CODE:
-                    action = ("delete that record in the Hub and enter it again" if item.code == INVENTORY_CODE
-                              else "correct it")
-                    stopping.append(Refusal("record", f"{item.place} cannot be imported: {item.reason}.",
-                                            action + ", or restore it from a backup, then check again"))
+                    restore = ", or restore it from a backup, then check again"
+                    action = ("delete that record in the Hub and enter it again" + restore if item.code == INVENTORY_CODE
+                              else "then check again" if stopped_print       # the reason already says to finish it
+                              else "correct it" + restore)
+                    stopping.append(Refusal("record", f"{item.place} cannot be imported: {item.reason}.", action))
                 else:
                     listed.append(f"{item.code} {item.place}: {item.reason}")
         except Exception as e:  # noqa: BLE001 - a store that cannot be read is not an empty one
@@ -336,6 +337,8 @@ def newest_backup() -> Backup | None:
 
     best, rank = None, ()
     for entry in archive.listing():         # newest file first
+        if best is not None and rank[1] and time.time() - entry.at > MAX_BACKUP_AGE:
+            break                           # a fresh one is found and this file and all after it are old
         try:
             result = assurance.inspect_retained(entry.name)
             made = datetime.strptime(result.get("created") or "", "%Y-%m-%dT%H:%M:%S%z").timestamp()
@@ -414,15 +417,19 @@ def _database_facts() -> tuple[bool, Database | None, str]:
         return False, None, "settings"
     remote = cfg.mode == "remote"
     try:
-        with psycopg.connect(**params, connect_timeout=5) as connection:
+        connection = psycopg.connect(**params)     # params carry the connect timeout
+    except psycopg.OperationalError:
+        # a server that takes connections refused this one: its words depend on its language
+        ping = psycopg.pq.PGconn.ping(psycopg.conninfo.make_conninfo(**params).encode())
+        if ping == psycopg.pq.Ping.OK:
+            return remote, None, "login"
+        return remote, None, "remote" if remote else "local"       # silent, or still starting
+    except psycopg.Error:
+        return remote, None, "check"
+    try:
+        with connection:
             connection.read_only = True
             return remote, read_database(connection, dict(cfg.roles)), ""
-    except psycopg.OperationalError:
-        # a server that answers at all refused the login: its words depend on its language
-        silent = psycopg.pq.PGconn.ping(psycopg.conninfo.make_conninfo(**params).encode()) == psycopg.pq.Ping.NO_RESPONSE
-        if not silent:
-            return remote, None, "login"
-        return remote, None, "remote" if remote else "local"
     except psycopg.Error:
         return remote, None, "check"
 
