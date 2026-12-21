@@ -3,6 +3,7 @@ One round trip through each module's own functions and one unreachable case for 
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
 
 import pytest
@@ -11,6 +12,8 @@ from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401
 from spoolwarden import config, firstrun, intake, languages, library, local_reader, moved_store, voice_state
 from spoolwarden.cli import context
 from spoolwarden.enterprise import secrets_store
+from spoolwarden.enterprise.store.errors import PermissionDenied
+from spoolwarden.enterprise.store.repos import intake_state_c
 from spoolwarden.setup_page import shell_html
 from spoolwarden.web import push
 
@@ -20,6 +23,17 @@ def folders(monkeypatch, tmp_path):
     """This test's own state and settings folders: what the moved stores must not write."""
     monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
+
+
+@contextlib.contextmanager
+def _as_root():
+    """The calls inside use root's role, as the helper and `sudo spoolwarden` do."""
+    before = moved_store._NAMED  # the name to go back to
+    moved_store.name_process("helper")
+    try:
+        yield
+    finally:
+        moved_store.name_process(before)
 
 
 def _sealed_value(store: str) -> str:
@@ -71,12 +85,14 @@ def test_voice_unreachable(moved_unreachable):
 
 
 def test_anthropic_key_round_trip(moved_pg):
-    context.write_key("synthetic-key")
+    with _as_root():
+        context.write_key("synthetic-key")
     assert context.read_key() == "synthetic-key"
     assert "synthetic-key" not in _sealed_value("S08")
     assert not (config.paths().etc / context.KEY_FILE).exists()
-    assert context.remove_key() is True
-    assert context.remove_key() is False
+    with _as_root():
+        assert context.remove_key() is True
+        assert context.remove_key() is False
     assert context.read_key() == ""
 
 
@@ -87,11 +103,13 @@ def test_anthropic_key_unreachable(moved_unreachable):
 
 
 def test_reader_token_round_trip(moved_pg):
-    local_reader.write_token("synthetic-token")
+    with _as_root():
+        local_reader.write_token("synthetic-token")
     assert local_reader._token() == "synthetic-token"
     assert "synthetic-token" not in _sealed_value("S09")
     assert not (config.paths().etc / local_reader.TOKEN_FILE).exists()
-    assert local_reader.remove_token() is True
+    with _as_root():
+        assert local_reader.remove_token() is True
     assert local_reader._token() == ""
 
 
@@ -101,11 +119,13 @@ def test_reader_token_unreachable(moved_unreachable):
 
 
 def test_github_token_round_trip(moved_pg):
-    library.write_token("synthetic-token")
+    with _as_root():
+        library.write_token("synthetic-token")
     assert library._token() == "synthetic-token"
     assert "synthetic-token" not in _sealed_value("S26")
     assert not (config.paths().etc / library.TOKEN_FILE).exists()
-    assert library.remove_token() is True
+    with _as_root():
+        assert library.remove_token() is True
     assert library._token() is None
 
 
@@ -130,9 +150,10 @@ def test_push_key_unreachable(moved_unreachable):
 def test_pg_the_setup_page_sees_the_stored_secrets(moved_pg):
     names = ("anthropic_key", "local_intake_token", "github_token")
     assert not any(shell_html._present(name) for name in names)
-    context.write_key("synthetic-key")
-    local_reader.write_token("synthetic-token")
-    library.write_token("synthetic-token")
+    with _as_root():
+        context.write_key("synthetic-key")
+        local_reader.write_token("synthetic-token")
+        library.write_token("synthetic-token")
     assert all(shell_html._present(name, strict=True) for name in names)
 
 
@@ -143,8 +164,9 @@ def test_the_setup_page_does_not_read_no_key_without_a_database(moved_unreachabl
 
 
 def test_pg_the_web_unit_reads_its_secrets_with_the_web_role_and_the_web_key(moved_pg, monkeypatch, tmp_path):
-    context.write_key("synthetic-key")
-    local_reader.write_token("synthetic-token")
+    with _as_root():
+        context.write_key("synthetic-key")
+        local_reader.write_token("synthetic-token")
     made = push.vapid()
     credentials = tmp_path / "credentials"
     credentials.mkdir()
@@ -163,9 +185,10 @@ def test_pg_the_web_unit_reads_its_secrets_with_the_web_role_and_the_web_key(mov
 
 
 def test_pg_a_secret_that_does_not_open_is_set_and_unreadable_not_absent(moved_pg, monkeypatch):
-    context.write_key("synthetic-key")
-    local_reader.write_token("synthetic-token")
-    library.write_token("synthetic-token")
+    with _as_root():
+        context.write_key("synthetic-key")
+        local_reader.write_token("synthetic-token")
+        library.write_token("synthetic-token")
     monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", base64.b64encode(b"\x01" * 32).decode("ascii"))   # another key
     assert context.key_stored()
     assert all(shell_html._present(name, strict=True) for name in ("anthropic_key", "local_intake_token", "github_token"))
@@ -175,3 +198,20 @@ def test_pg_a_secret_that_does_not_open_is_set_and_unreadable_not_absent(moved_p
     assert got.value.code == "bad_key" and "could not be read" in str(got.value)
     with pytest.raises(library.LibraryError):
         library._token()
+
+
+@pytest.mark.parametrize("code", ["S08", "S09", "S26"])
+def test_pg_the_service_role_reads_a_root_secret_and_cannot_change_it(moved_pg, code):
+    with _as_root(), moved_store.write() as tx:
+        intake_state_c.set_secret(tx, code, "synthetic-key")
+    made = _sealed_value(code)
+    with moved_store.reading() as tx:
+        assert intake_state_c.secret(tx, code) == "synthetic-key"
+    with pytest.raises(PermissionDenied), moved_store.write() as tx:
+        intake_state_c.set_secret(tx, code, "other-key")      # an insert, also over the row that is there
+    with moved_store.write() as tx:                           # the policies hide the row from a change
+        tx.cur.execute("UPDATE ops.sealed_secret SET updated_by = 'x' WHERE store = %s", (code,))
+        assert tx.cur.rowcount == 0
+        tx.cur.execute("DELETE FROM ops.sealed_secret WHERE store = %s", (code,))
+        assert tx.cur.rowcount == 0
+    assert _sealed_value(code) == made

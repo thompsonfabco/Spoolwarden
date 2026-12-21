@@ -321,6 +321,12 @@ COLUMNS["delivery.push_subscription"] += " owner_user_id"
 COLUMNS["ops.hub_lock"] = "name"
 COLUMNS["inventory.named_lock"] = "name"
 
+# 0070: the three secrets only root writes
+SEEDS[70] = (
+    "INSERT INTO ops.sealed_secret (store, value_enc, updated_by) VALUES"
+    " ('S08', 'enc:v1:AAAA', 'gate'), ('S09', 'enc:v1:AAAA', 'gate'), ('S26', 'enc:v1:AAAA', 'gate')",
+)
+
 # tables whose rows record when and how the migrations ran, not what they made
 LEDGER = {"ops.schema_migration", "ops.schema_state", "ctx.key"}
 

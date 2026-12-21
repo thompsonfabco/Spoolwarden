@@ -1943,6 +1943,10 @@
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
     <policy name="sealed_secret_web" command="select" roles="web_r" mode="restrictive" using="store IN ('O16', 'O17', 'S08', 'S09', 'C29')"/>
+    <!-- 0070: only root's role writes S08, S09 and S26, as in file mode -->
+    <policy name="sealed_secret_root_insert" command="insert" roles="service_w" mode="restrictive" with-check="store NOT IN ('S08', 'S09', 'S26')"/>
+    <policy name="sealed_secret_root_update" command="update" roles="service_w" mode="restrictive" using="store NOT IN ('S08', 'S09', 'S26')" with-check="store NOT IN ('S08', 'S09', 'S26')"/>
+    <policy name="sealed_secret_root_delete" command="delete" roles="service_w" mode="restrictive" using="store NOT IN ('S08', 'S09', 'S26')"/>
   </table>
   <!-- ======== 0065 t04_artifact_functions -->
   <function schema="api" name="production_upload_put_chunk" args="uuid,bigint,bytea" owner="sw_owner" execute="sw_service_w"/>
