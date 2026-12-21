@@ -4,11 +4,14 @@ Responsibility: the one writer of the phones' subscriptions when they live in Po
 pairing may call these routes (`middleware.WEB_ONLY_PATHS`; `_device_kind` again here). In HOME and LEGACY_SPLIT they
 answer 404 `not_here`: the web unit keeps `push.xml` itself there.
 
-Who reaches which subscription: a phone's subscription is reached by holding it. `add` and `preferences` need the
-endpoint and its keys, `remove` the endpoint (an unguessable address only that browser has); none of them answers
-another subscription. `subs`, `recipients`, `confirmed` and `digest` serve the web unit's own sender (alerts to every
-phone): they open the sealed endpoints and keys for it, so they are the web unit's alone. The table has no owner
-column, so a subscription is not bound to a signed-in person."""
+Who reaches which subscription. A call the web unit makes for a person on its page carries `session`: that person's
+own session token (None on a page without sign-in), as `/api/auth/approver` carries the approval sign-in's. The Hub
+verifies it itself (`enterprise.sessions.validate_session`); no user id from the body is trusted. With sign-in on, a
+person call without a valid token is refused (403 `session_expired`: a 401 would end the unit's pairing), and `add`, `preferences`, `remove` and `subs` reach only that
+person's rows (`owner_user_id`); a new subscription records them as owner. Without sign-in every row is reached, as
+today. `add` and `preferences` also need the endpoint and its keys. A call without `session` is the web unit's own
+sender (`subs`, `remove` of dead endpoints, `recipients`, `confirmed`, `digest`): it serves every phone and opens the
+sealed endpoints and keys for it, so these routes are the web unit's alone."""
 from __future__ import annotations
 
 from starlette.concurrency import run_in_threadpool
@@ -22,6 +25,29 @@ from .router import route
 PREFIX = "/api/push/web/"  # every route of this file
 NOT_HERE = "Push subscriptions are kept by the web unit in this mode."  # the 404 outside ENTERPRISE_PG
 MAX_ENDPOINTS = 32  # endpoints one remove may name (the cap is 10 phones)
+PERSON_ONLY = frozenset({"_add", "_preferences"})  # works that are always made for a person on the page
+EXPIRED = "Your sign-in has ended. Sign in again."  # the refusal of a person call without a valid session
+
+
+class _SignedOut(Exception):
+    """A person call with sign-in on and no valid session token."""
+
+
+def _person(body: dict) -> str | None:
+    """The verified user id a person call is for; None without sign-in. _SignedOut when sign-in is on and the token
+    is missing or no longer valid."""
+    from .middleware import _auth_on
+    if not _auth_on():
+        return None
+    token = body.get("session")
+    if not isinstance(token, str) or not token or len(token) > 512:
+        raise _SignedOut()
+    from ..enterprise import sessions
+    sess = sessions.validate_session(token, touch=False)
+    user_id = (sess or {}).get("user_id")
+    if user_id is None or not str(user_id):
+        raise _SignedOut()
+    return str(user_id)
 
 
 def _info(body: dict, key: str = "subscription") -> dict:
@@ -106,10 +132,16 @@ def _handler(work):
             if not moved_store.in_database("O16"):    # MIGRATING and RECOVERY_REQUIRED raise their refusal
                 return None
             from .. import push_subscriptions
-            return work(push_subscriptions.HubSubscriptions(actor=f"device:{device}"), body)
+            if "session" not in body and work.__name__ in PERSON_ONLY:
+                raise ValueError("session is required: this change is made for a person")
+            person = _person(body) if "session" in body else None
+            return work(push_subscriptions.HubSubscriptions(actor=f"user:{person}" if person else f"device:{device}",
+                                                            person=person), body)
 
         try:
             out = await run_in_threadpool(run)
+        except _SignedOut:
+            return _err(403, "session_expired", EXPIRED)
         except ValueError as e:
             return _err(400, "invalid", str(e))
         if out is None:

@@ -312,10 +312,17 @@ HUB_PATHS = {  # the Hub's routes that keep the subscriptions in ENTERPRISE_PG (
 }
 
 
+UNIT = object()  # `person=` of a call this unit makes for itself (its sender), not for a person on the page
+
+
 class HubStore:
     """ENTERPRISE_PG: the subscriptions are the Hub's (delivery.push_subscription, endpoint and keys sealed under O16,
     opened in the Hub only). Every call asks the Hub through this unit's pairing; nothing is kept here, not even in
-    memory. With the Hub away a call fails with the catalogue's `common_hub_no_answer` and nothing is changed."""
+    memory. With the Hub away a call fails with the catalogue's `common_hub_no_answer` and nothing is changed.
+
+    `person`: the signed-in person's own session token (None on a page without sign-in), sent as `session` as the
+    approver check sends it; the Hub verifies it and reaches only that person's subscriptions. UNIT: this unit's
+    sender, which serves every phone."""
 
     def __init__(self, kit):
         self._kit = kit  # the unit's channel to the Hub (slots.KitApi), or a callable giving it
@@ -338,17 +345,21 @@ class HubStore:
             raise SlotError("the Hub sent an answer this unit does not understand", code="invalid_response", http=502)
         return reply
 
-    def subs(self) -> dict:
-        subs = self._ask("subs", {}).get("subs")
+    @staticmethod
+    def _who(person, body: dict) -> dict:
+        return body if person is UNIT else {**body, "session": person if isinstance(person, str) and person else None}
+
+    def subs(self, *, person=UNIT) -> dict:
+        subs = self._ask("subs", self._who(person, {})).get("subs")
         return subs if isinstance(subs, dict) else {}
 
-    def add(self, info: dict) -> None:
-        self._ask("add", {"subscription": {"endpoint": info["endpoint"], "keys": info["keys"]},
-                          "lang": language_ok(info.get("lang"))})
+    def add(self, info: dict, *, person=None) -> None:
+        self._ask("add", self._who(person, {"subscription": {"endpoint": info["endpoint"], "keys": info["keys"]},
+                                            "lang": language_ok(info.get("lang"))}))
 
-    def preferences(self, info: dict, updates: dict) -> dict:
-        return self._ask("preferences", {"subscription": {"endpoint": info["endpoint"], "keys": info["keys"]},
-                                         "updates": updates})
+    def preferences(self, info: dict, updates: dict, *, person=None) -> dict:
+        return self._ask("preferences", self._who(person, {
+            "subscription": {"endpoint": info["endpoint"], "keys": info["keys"]}, "updates": updates}))
 
     def recipients(self, event: dict, *, notify=True, targets=None):
         reply = self._ask("recipients", {"event": event, "notify": bool(notify), "targets": targets})
@@ -365,8 +376,8 @@ class HubStore:
     def language_of(self, endpoint: str) -> str | None:
         return (self.subs().get(endpoint) or {}).get("lang") or None
 
-    def remove(self, *endpoints: str) -> None:
-        self._ask("remove", {"endpoints": list(endpoints)})
+    def remove(self, *endpoints: str, person=UNIT) -> None:
+        self._ask("remove", self._who(person, {"endpoints": list(endpoints)}))
 
 
 class Subscriptions:
@@ -383,6 +394,23 @@ class Subscriptions:
 
     def __getattr__(self, name):
         return getattr(self.which(), name)
+
+    # The page's calls for a person: the Hub gets who it is; push.xml has no owners, so the files ignore it.
+    def subs(self, *, person=UNIT) -> dict:
+        store = self.which()
+        return store.subs(person=person) if store is self.hub else store.subs()
+
+    def add(self, info: dict, *, person=None) -> None:
+        store = self.which()
+        return store.add(info, person=person) if store is self.hub else store.add(info)
+
+    def preferences(self, info: dict, updates: dict, *, person=None) -> dict:
+        store = self.which()
+        return store.preferences(info, updates, person=person) if store is self.hub else store.preferences(info, updates)
+
+    def remove(self, *endpoints: str, person=UNIT) -> None:
+        store = self.which()
+        return store.remove(*endpoints, person=person) if store is self.hub else store.remove(*endpoints)
 
 
 LANGUAGE = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?")

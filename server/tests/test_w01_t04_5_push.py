@@ -32,9 +32,9 @@ def alert(i: int) -> dict:
             "actor": {}, "data": {}, "condition": None, "alert": True, "title": f"title {i}", "text": f"text {i}"}
 
 
-def _hub(actor: str = f"device:{WEB}"):
+def _hub(actor: str = f"device:{WEB}", person: str | None = None):
     from spoolwarden import push_subscriptions
-    return push_subscriptions.HubSubscriptions(actor)
+    return push_subscriptions.HubSubscriptions(actor, person)
 
 
 class HubKit:
@@ -49,7 +49,7 @@ class HubKit:
         if self.down:
             raise SlotError("the kit server (https://127.0.0.1:1) is not reachable: refused", code="unreachable")
         op = path.rsplit("/", 1)[1]
-        try:
+        try:                                              # a Hub without sign-in: no person is named
             out = getattr(routes_push, f"_{op}")(_hub(), json.loads(json.dumps(body)))
         except ValueError as e:
             raise SlotError(str(e), code="invalid", http=400) from None
@@ -165,15 +165,19 @@ def test_hub_keeps_subscriptions_sealed_and_survives_a_restart(moved_pg):
 
 
 def test_a_phone_reaches_only_its_own_subscription(moved_pg, monkeypatch):
+    monkeypatch.setattr(middleware, "_auth_on", lambda: False)     # a Hub without sign-in: no owners
     c = _app(monkeypatch)
-    assert c.post(push.HUB_PATHS["add"], json={"subscription": sub("a")}).status_code == 200
-    assert c.post(push.HUB_PATHS["add"], json={"subscription": sub("b", {"p256dh": "k2", "auth": "a2"})}).status_code == 200
-    wrong = c.post(push.HUB_PATHS["preferences"], json={"subscription": sub("b"), "updates": {}})   # b's address, a's keys
+    page = {"session": None}  # what the page's calls carry without sign-in
+    assert c.post(push.HUB_PATHS["add"], json={"subscription": sub("a"), **page}).status_code == 200
+    assert c.post(push.HUB_PATHS["add"], json={"subscription": sub("b", {"p256dh": "k2", "auth": "a2"}),
+                                               **page}).status_code == 200
+    wrong = c.post(push.HUB_PATHS["preferences"], json={"subscription": sub("b"), "updates": {}, **page})  # a's keys
     assert wrong.status_code == 400 and wrong.json()["error"] == "invalid"
-    mine = c.post(push.HUB_PATHS["preferences"], json={"subscription": sub("a"), "updates": {}})
+    mine = c.post(push.HUB_PATHS["preferences"], json={"subscription": sub("a"), "updates": {}, **page})
     assert mine.status_code == 200 and set(mine.json()) == {"schedule", "conditions"}
-    assert c.post(push.HUB_PATHS["remove"], json={"endpoints": [sub("a")["endpoint"]]}).status_code == 200
+    assert c.post(push.HUB_PATHS["remove"], json={"endpoints": [sub("a")["endpoint"]], **page}).status_code == 200
     assert list(_hub().subs()) == [sub("b")["endpoint"]]
+    assert [r["owner_user_id"] for r in _rows()] == [None]
 
 
 def test_cap_and_key_rotation_as_in_the_file(moved_pg):
@@ -218,3 +222,77 @@ def test_database_away_is_an_error_never_an_empty_list(moved_unreachable):
         _hub().subs()
     with pytest.raises(moved_store.Unreachable):
         _hub().add(sub("a"))
+
+
+# ---- owners: with sign-in on, each person reaches only their own subscriptions
+
+PEOPLE = {"tok-ann": "u-ann", "tok-bob": "u-bob"}  # session tokens the stand-in Hub accepts, and whose they are
+
+
+@pytest.fixture
+def signed_in(moved_pg, monkeypatch):
+    """Sign-in on; the Hub verifies a session token itself (here: PEOPLE)."""
+    from spoolwarden.enterprise import sessions
+    monkeypatch.setattr(middleware, "_auth_on", lambda: True)
+    monkeypatch.setattr(sessions, "validate_session",
+                        lambda token, **kw: {"user_id": PEOPLE[token]} if token in PEOPLE else None)
+    return _app(monkeypatch)
+
+
+def _as(c, op: str, token, **body):
+    return c.post(push.HUB_PATHS[op], json={**body, "session": token})
+
+
+def test_one_person_never_reaches_anothers_subscription(signed_in):
+    c, a, b = signed_in, sub("a"), sub("b", {"p256dh": "k2", "auth": "a2"})
+    assert _as(c, "add", "tok-ann", subscription=a).status_code == 200
+    assert _as(c, "add", "tok-bob", subscription=b).status_code == 200
+    assert [r["owner_user_id"] for r in _rows()] == ["u-ann", "u-bob"]
+    assert list(_as(c, "subs", "tok-bob").json()["subs"]) == [b["endpoint"]]      # bob's list: his phone only
+    # bob holding ann's endpoint and keys still cannot change, remove or take over her subscription
+    assert _as(c, "preferences", "tok-bob", subscription=a, updates={"schedule": {}}).status_code == 400
+    assert _as(c, "remove", "tok-bob", endpoints=[a["endpoint"]]).status_code == 200
+    assert _as(c, "add", "tok-bob", subscription=a).status_code == 400
+    assert [r["owner_user_id"] for r in _rows()] == ["u-ann", "u-bob"]
+    assert _hub(person="u-ann").subs()[a["endpoint"]]["info"] == a
+    assert "delivery" not in _hub(person="u-ann").subs()[a["endpoint"]]
+    # the web unit's own sender (no session) serves every phone
+    assert list(c.post(push.HUB_PATHS["subs"], json={}).json()["subs"]) == [a["endpoint"], b["endpoint"]]
+    assert _as(c, "remove", "tok-ann", endpoints=[a["endpoint"]]).status_code == 200
+    assert [r["owner_user_id"] for r in _rows()] == ["u-bob"]
+
+
+def test_a_person_call_needs_a_session_the_hub_verifies(signed_in):
+    c = signed_in
+    for token in (None, "", "tok-forged"):
+        r = _as(c, "add", token, subscription=sub("a"))
+        assert r.status_code == 403 and r.json()["error"] == "session_expired"
+    r = c.post(push.HUB_PATHS["add"], json={"subscription": sub("a"), "user_id": "u-ann"})   # an id is not trusted
+    assert r.status_code == 400
+    assert _rows() == []
+
+
+def test_the_cap_counts_everyones_phones(signed_in):
+    c = signed_in
+    for n in range(push.MAX_SUBS):
+        assert _as(c, "add", "tok-ann", subscription=sub(str(n))).status_code == 200
+    assert _as(c, "add", "tok-bob", subscription=sub("bob")).status_code == 400
+
+
+def test_the_page_sends_the_persons_own_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.ENTERPRISE_PG))
+    from spoolwarden import demo
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+    sent = []  # (path, body) the unit sent
+
+    class Kit:
+        def post(self, path, body):
+            sent.append((path, body))
+            return {"ok": True, "subs": {}}
+
+    subs = push.Subscriptions(push.Store(tmp_path / "web" / "push.xml"), Kit())
+    subs.add(sub("a"), person="tok-ann")
+    subs.remove(sub("a")["endpoint"], person="tok-ann")
+    subs.subs(person="tok-ann")
+    subs.subs()
+    assert [b.get("session", "-") for _, b in sent] == ["tok-ann", "tok-ann", "tok-ann", "-"]
