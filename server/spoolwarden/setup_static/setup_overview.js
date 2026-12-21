@@ -322,6 +322,11 @@ function fixCell(r) {
     return h("div", {}, h("p", { textContent: hubText(r.fix) }), h("div", { class: "actions" }, SW.btn(SW.t("check_saves_give_up"),
       { action: "give-up-save", run: () => change(box, `saves/${r.action.split(":")[1]}/give-up`, {}, () => say(box, SW.t("check_saves_given_up"), true)) })));
   }
+  if (r.action === "inventory_not_sent_seen") {      // D457: changes kept before a restore, never sent; they stay as a record
+    const box = boxFor("check:" + r.action);
+    return h("div", {}, h("p", { textContent: hubText(r.fix) }), h("div", { class: "actions" }, SW.btn(SW.t("check_not_sent_seen"),
+      { action: "mark-not-sent-seen", run: () => change(box, "inventory/not-sent/seen", {}, () => say(box, SW.t("check_not_sent_marked"), true)) })));
+  }
   if (r.action === "storage_use") return ovStorageFix();      // the Storage row's panel, whatever its state (setup_overview_alerts.js)
   if (r.state === "ok") return null;
   if (!r.fix) return null;

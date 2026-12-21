@@ -1,6 +1,6 @@
 """Inventory CLI commands (plan 5.2): `inventory import --pending`, `klipper-compat --pending`, `inventory old-data
 [remove]`, `inventory report`, `inventory fields ...`, `inventory set currency`, `inventory vendor edit`,
-`inventory delete`, and `demo start`.
+`inventory delete`, `inventory not-sent [seen]` (D457), and `demo start`.
 
 The root commands run the pending request NI-5's helper jobs write (`inventory_migration.run_pending()`,
 `remove_old_data()`) and return their exit status; the others call the inventory service as the Hub's pages do.
@@ -122,6 +122,39 @@ def cmd_old_data_remove(yes: bool) -> int:
                              word="remove")) is not None:
         return rc
     return int(inventory_migration.remove_old_data())
+
+
+def cmd_not_sent(seen: bool) -> int:
+    """D457: how many inventory changes the Hub kept before a restore were never sent to the restored inventory and are
+    not marked as seen; with `seen`, mark them as seen (they stay in the Hub's records). A database that does not answer
+    is an error, never a count of 0."""
+    from .. import datastore_mode
+    from ..inventory import outbox
+    from ..station.page import catalogue_text
+    try:
+        count = outbox.not_sent_count()
+        if seen and count:
+            outbox.mark_seen()
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        output.error(f"{fields['message']} ({exc.reason})", fields["action"])
+        return output.FAILED
+    except Exception as exc:    # Unreachable, or a database this user may not open: the count is unknown
+        reason = str(getattr(exc, "reason", "") or type(exc).__name__)
+        output.error(catalogue_text("check_not_sent_unknown", "The Hub could not count the inventory changes it did not send after the restore ({reason})", reason=reason),
+                     "run it with sudo when the Hub's database answers.", cmd=f"sudo spoolwarden inventory not-sent{' seen' if seen else ''}")
+        return output.FAILED
+    if seen and count:
+        context._hub_audit(f"{count} inventory changes not sent after a restore marked as seen")
+    output.emit({"not_sent": 0 if seen else count, "marked": count if seen else 0})
+    if not count:
+        output.out(catalogue_text("check_not_sent_none", "No inventory change from before the restore is waiting to be seen."))
+    elif seen:
+        output.result(catalogue_text("check_not_sent_marked", "Marked as seen. They stay in the Hub's records."))
+    else:
+        output.out(catalogue_text("check_not_sent", "{count} inventory changes made before the restore were not sent to the restored inventory", count=str(count)))
+        output.out("Mark them as seen with: sudo spoolwarden inventory not-sent seen")
+    return 0
 
 
 def cmd_report() -> int:
@@ -303,6 +336,10 @@ COMMANDS: tuple[CommandSpec, ...] = (   # the inventory commands this module reg
     CommandSpec(path=("inventory", "old-data", "remove"), help="archive, then delete the old data (root)", args=(YES,),
                 requires_root=True, handler=lambda a, **_kw: cmd_old_data_remove(a.yes)),
     CommandSpec(path=("inventory", "report"), help="the newest import report", handler=lambda _a, **_kw: cmd_report()),
+    CommandSpec(path=("inventory", "not-sent"), help="the inventory changes kept before a restore and never sent",
+                handler=lambda _a, **_kw: cmd_not_sent(False)),
+    CommandSpec(path=("inventory", "not-sent", "seen"), help="mark the changes never sent after a restore as seen",
+                handler=lambda _a, **_kw: cmd_not_sent(True)),
     CommandSpec(path=("inventory", "fields"), help="field definitions: list, set"),
     CommandSpec(path=("inventory", "fields", "list"), help="the field definitions of spool, filament or vendor",
                 args=(ArgSpec(("entity",), {"help": "spool, filament or vendor"}),),

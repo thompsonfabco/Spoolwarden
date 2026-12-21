@@ -16,6 +16,8 @@ currency, vendors. The screens sit at the hashes of INTERFACES-wave1-builder2.md
     GET  inventory/vendors               the vendors with how many filaments each has, and the filaments
     POST inventory/vendors/{id} {code, ...} edit, POST inventory/filaments/{id}/delete, POST inventory/vendors/{id}/delete
                                          {code} (409 `in_use` with `used_by` while a record still refers to it)
+    POST inventory/not-sent/seen {code}  D457: mark the changes kept before a restore, never sent, as seen; {marked: n}.
+                                         The Checks row `hub.inventory-not-sent` offers it (status.not_sent_rows)
 The page's own client sends only GET and POST, so these are POSTs here; the Hub API's twins use PUT, PATCH and DELETE.
 The root jobs (import, "Remove old Spoolman data", the Klipper switch) are started through `POST job` (jobs.py).
 """
@@ -277,6 +279,19 @@ def routes(page) -> list[tuple]:
             return {"ok": True}
         return handler
 
+    async def not_sent_seen(request, body):
+        def mark() -> int:
+            from ..inventory import outbox
+            count = outbox.not_sent_count()     # a database that does not answer raises: the guard's 503, never 0
+            if count:
+                outbox.mark_seen()
+            return count
+        count = await anyio.to_thread.run_sync(mark)
+        page.overview_cache.clear()     # the Checks row goes at once
+        if count:
+            page.audit(request, f"{count} inventory changes not sent after a restore marked as seen")
+        return {"marked": count}
+
     return [("/inventory/state", page.guard(read_state), "GET"),
             ("/inventory/restore-preview", page.guard(restore_preview), "GET"),
             ("/inventory/klipper", page.guard(klipper), "GET"),
@@ -290,4 +305,5 @@ def routes(page) -> list[tuple]:
             ("/inventory/vendors", page.guard(vendors_read), "GET"),
             ("/inventory/vendors/{id:int}", page.guard(vendor_edit, write=True), "POST"),
             ("/inventory/filaments/{id:int}/delete", page.guard(deleter("filament"), write=True), "POST"),
-            ("/inventory/vendors/{id:int}/delete", page.guard(deleter("vendor"), write=True), "POST")]
+            ("/inventory/vendors/{id:int}/delete", page.guard(deleter("vendor"), write=True), "POST"),
+            ("/inventory/not-sent/seen", page.guard(not_sent_seen, write=True), "POST")]
