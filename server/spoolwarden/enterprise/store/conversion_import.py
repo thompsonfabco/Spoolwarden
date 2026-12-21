@@ -29,6 +29,7 @@ PHASE_IMPORT = 5                            # sw_meta.migration_run.phase while 
 SEQUENCES = "_sequences"                    # journal entry: the counters as they were before this run moved them
 SECRETS = "_secrets"                        # journal entry: [store, key] of every secret written or about to be
 SECRET_TABLE = "ops.sealed_secret"          # written by the helper's role only
+REPORT = "_report"                          # journal entry: the collisions of the last check (conversion_validate)
 IDENTITY_TABLE = "ops.inventory_selection"  # holds the identity an imported inventory keeps (I05)
 ACTOR = "conversion"                        # updated_by of an imported secret
 SNAPSHOT_MANIFEST = "snapshot.xml"          # conversion_freeze's list of the copies, beside the source folders
@@ -374,7 +375,7 @@ def drop(connection: Any, helper: Any, run_id: str) -> None:
             for key in secrets:
                 helper.execute("DELETE FROM ops.sealed_secret WHERE store = %s AND key = %s", key)
     with connection.transaction():
-        entries = [(name, entry) for name, entry in run.domains.items() if name not in (SEQUENCES, SECRETS)]
+        entries = [(name, entry) for name, entry in run.domains.items() if name not in (SEQUENCES, SECRETS, REPORT)]
         for _name, entry in reversed(entries):
             for table, key in entry["shared"]:
                 where = sql.SQL(" AND ").join(sql.SQL("{} = %s").format(sql.Identifier(c)) for c in key)
