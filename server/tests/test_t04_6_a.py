@@ -162,7 +162,10 @@ def test_publish_is_one_transaction(moved_pg, tmp_path):
     assert not builds._has_build(STAMP) and builds.current() is None and list(lines.load()) == []
 
 
-def test_install_report_heartbeat_and_status_read_the_records(moved_pg, tmp_path):
+def test_install_report_heartbeat_and_status_read_the_records(moved_pg, pg_role_conn, tmp_path):
+    pg_role_conn("postgres", autocommit=True).execute(    # the sync PC is paired: its reports ask for that (T05-3)
+        "INSERT INTO devices.paired_device (device_id, name, token_hash, paired_at, claimed_at)"
+        " VALUES (%s, 'pc', %s, now(), now())", (PC, "e" * 64))
     builds._store_build(STAMP, tmp_path / "b", make_build(tmp_path / "b"))
     builds._write_json(builds._live() / "meta.json", {"owner": PC})
     builds._write_json(builds._dir() / "current.json", {"stamp": STAMP, "presets": 1})
