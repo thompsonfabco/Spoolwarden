@@ -29,11 +29,12 @@ class Source:
     state: Path                     # the Hub's state folder
     web: Path                       # the web unit's state folder
     inventory: Path                 # the native inventory's folder
+    backups: Path | None = None     # where the follow queues lie; None: the installed place
 
     @classmethod
     def installed(cls) -> "Source":
         paths = config.paths()
-        return cls(paths.etc, paths.state, paths.web, Path("/var/lib/spoolwarden-inventory"))
+        return cls(paths.etc, paths.state, paths.web, Path("/var/lib/spoolwarden-inventory"), paths.backups)
 
 
 @dataclass(frozen=True)

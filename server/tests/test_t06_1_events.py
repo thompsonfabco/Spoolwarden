@@ -120,10 +120,10 @@ def test_notes_become_chain_starts_and_siem_targets(source):
 
 
 def test_the_client_list(source):
-    listed = inventory_api_clients.add(inventory_api_clients.EMPTY, "192.168.1.40", "Home")
+    listed = inventory_api_clients.add(inventory_api_clients.EMPTY, "192.0.2.40", "Home")
     inventory_api_clients.save(listed, source.etc / inventory_api_clients.FILE_NAME)
     assert _rows(_run("I06", source), "ops.api_client_list")[0]["clients"] == [
-        {"address": "192.168.1.40", "name": "Home", "role": "read"}]
+        {"address": "192.0.2.40", "name": "Home", "role": "read"}]
     (source.etc / inventory_api_clients.FILE_NAME).write_bytes(b"<clients>")
     broken = _run("I06", source)
     assert not broken.rows and _reasons(broken) == ["not a valid client list"]

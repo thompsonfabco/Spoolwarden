@@ -421,7 +421,7 @@ def _read_storage(source: core.Source) -> Iterator[core.Row | core.Refused]:
 
 
 def _read_follows(source: core.Source) -> Iterator[core.Row | core.Refused]:
-    backups = config.paths().backups        # core.Source names no backups folder
+    backups = source.backups or config.paths().backups
     number, batch = 0, None
     for code, name in (("I19", "klipper-follow-queue.work"), ("I18", "klipper-follow-queue")):
         try:
