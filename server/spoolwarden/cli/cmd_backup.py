@@ -336,7 +336,7 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `backup` commands this module regis
                                      "help": "with --yes: allow a backup of a Hub with the old external inventory to be imported"}),
             ArgSpec(("--check",), {"action": "store_true",
                                    "help": "with --import: print what importing the backup would bring, change nothing"}),
-            ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "ask nothing, the typed word included"}),
+            ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "ask nothing, the typed word included (--disaster and --without-sealed-secrets still ask)"}),
             ArgSpec(("--without-sealed-secrets",), {"action": "store_true",
                     "help": "the enterprise master key is lost: restore without the secrets it sealed"}),
             ArgSpec(("--disaster",), {"action": "store_true",

@@ -221,10 +221,9 @@ def _certificate_lines() -> list[str]:
 
 
 _DISASTER_LINES = (                                 # said before a --disaster restore is confirmed
-    "DISASTER MODE. It skips:",
-    "  the never-wider rules: accounts, credentials, service accounts, roles and policy come back as the backup has "
-    "them",
-    "  every service-account key and the SCIM token: they are invalidated and must be issued again",
+    "DISASTER MODE. It skips the never-wider rules: accounts, credentials, service accounts, roles and policy come "
+    "back as the backup has them.",
+    "Every service-account key and the SCIM token are invalidated and must be issued again.",
     "All active sessions will end.")
 
 
