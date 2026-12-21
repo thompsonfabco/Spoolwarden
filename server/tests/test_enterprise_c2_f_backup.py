@@ -597,7 +597,10 @@ ATTRIBUTES = {
     "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "load", "paths"},
     "conninfo": {"database_xml_path"},
     # the store guard reads the mode record and checks for a seal; it opens no store and writes nothing
-    "datastore_mode": {"guard_store", "DatastoreRefused", "REASONS"},
+    "datastore_mode": {"guard_store", "DatastoreRefused", "REASONS",
+                       # D517: these read the mode record (and, for database_authoritative, the settings files)
+                       # or look for a seal; they open no store and write nothing. So does in_database below.
+                       "ENTERPRISE_PG", "database_authoritative", "is_sealed", "read_mode", "windows"},
     "demo": {"NOT_IN_DEMO", "is_on"},
     "event_sink": {"current_actor", "emit_stored"},
     "events": {"EventError", "carry", "last_id"},
@@ -607,6 +610,7 @@ ATTRIBUTES = {
     "json": {"loads"},
     "logging": {"getLogger"},
     "modules": {"MODULES", "enabled", "_not_a_remote_url"},
+    "moved_store": {"in_database"},
     "nofollow": {"lstat_at", "open_node", "skipped"},
     "output": {"CANCELLED"},
     "pwd": {"getpwnam"},
