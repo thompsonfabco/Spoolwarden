@@ -1638,3 +1638,52 @@ def test_an_unreadable_new_key_is_an_error_that_names_the_fix(enterprise_env, mo
                  lambda: secrets_store.decrypt_secret("ldap_bind_pw", stored)):
         with pytest.raises(secrets_store.SecretsError, match="rotate-master-key"):
             call()
+
+
+def test_the_first_apply_without_a_master_key_makes_one_and_the_web_key(enterprise_env, monkeypatch):
+    monkeypatch.setattr(secrets_store, "_is_root", lambda: True)
+    assert not secrets_store._master_key_path().exists()
+    assert secrets_store.ensure_key_file() is True and secrets_store.ensure_key_file() is False
+    assert secrets_store.refresh_web_key() is True
+    master = secrets_store._load_or_create_kek(create=False)
+    assert base64.b64decode(secrets_store.web_key_path().read_bytes().strip()) == secrets_store.derive_web_key(master)
+
+
+def test_in_credential_mode_the_web_key_is_a_credential_of_its_own(enterprise_env, fake_creds, monkeypatch):
+    monkeypatch.setattr(secrets_store, "_is_root", lambda: True)
+    users.set_secret("ldap_bind_pw", "bind-pw-11")
+    secrets_store.use_credential()
+    secrets_store.refresh_web_key()
+    assert secrets_store.web_credential_path().is_file() and not secrets_store.web_key_path().exists()
+    assert secrets_store.refresh_web_key() is False
+    secrets_store._write_root_file(secrets_store.web_key_path(), b"left by a crash", 0o600)
+    assert secrets_store.refresh_web_key() is True and not secrets_store.web_key_path().exists()
+    fake = secrets_store._systemd_creds
+
+    def checking(args, data=None):
+        if args[0] == "decrypt" and not Path(args[2]).read_bytes().startswith(b"FAKECRED:"):
+            raise secrets_store.SecretsError("systemd-creds decrypt failed")
+        return fake(args, data)
+
+    monkeypatch.setattr(secrets_store, "_systemd_creds", checking)
+    secrets_store._write_root_file(secrets_store.web_credential_path(), b"does not decrypt", 0o600)
+    assert secrets_store.refresh_web_key() is True and secrets_store.refresh_web_key() is False
+
+
+def test_a_web_key_that_cannot_be_written_does_not_fail_a_finished_rotation(enterprise_env, monkeypatch):
+    users.set_secret("ldap_bind_pw", "bind-pw-12")
+    before = _key_text()
+
+    def boom():
+        raise OSError("disk full")
+
+    monkeypatch.setattr(secrets_store, "refresh_web_key", lambda: False)
+    real = secrets_store.commit_new_kek
+
+    def commit(new_path):
+        monkeypatch.setattr(secrets_store, "refresh_web_key", boom)
+        real(new_path)
+
+    monkeypatch.setattr(secrets_store, "commit_new_kek", commit)
+    assert secrets_store.rotate_all_secrets() >= 1
+    assert _key_text() != before and secrets_store.get_config_secret("ldap_bind_pw") == "bind-pw-12"

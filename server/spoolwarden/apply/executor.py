@@ -741,7 +741,11 @@ def _enterprise_key_mode(ex: _Exec) -> bool:
               f"(it needs systemd {secrets_store.CREDENTIAL_MIN_SYSTEMD} or later with systemd-creds); the key file "
               "stays")
     try:
-        moved = secrets_store.use_credential() if mode == "credential" else secrets_store.use_key_file()
+        if mode == "credential":
+            moved = secrets_store.use_credential()
+        else:
+            moved = secrets_store.use_key_file()
+            moved = secrets_store.ensure_key_file() or moved
     except (secrets_store.SecretsError, OSError) as e:
         print(f"warning: the enterprise master key stays where it is ({e})")
         moved = False

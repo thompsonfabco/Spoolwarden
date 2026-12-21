@@ -159,21 +159,33 @@ def refresh_web_key() -> bool:
             raise
         return False        # no master key yet: nothing is sealed, so there is nothing to deliver
     encoded = base64.b64encode(web) + b"\n"
+    changed = False
     if credential_configured():
         target, other = web_credential_path(), web_key_path()
-        if target.is_file() and _systemd_creds(
-                ["decrypt", f"--name={WEB_CREDENTIAL_NAME}", str(target), "-"]) == encoded:
-            return False
-        _write_root_file(target, _systemd_creds(
-            ["encrypt", f"--name={WEB_CREDENTIAL_NAME}", "-", "-"], encoded), 0o600)
+        if _web_credential_text(target) != encoded:
+            _write_root_file(target, _systemd_creds(
+                ["encrypt", f"--name={WEB_CREDENTIAL_NAME}", "-", "-"], encoded), 0o600)
+            changed = True
     else:
         target, other = web_key_path(), web_credential_path()
-        if _read_root_file(target) == encoded:
-            return False
-        _write_root_file(target, encoded, 0o600)
-    if os.path.lexists(other):
+        if _read_root_file(target) != encoded:
+            _write_root_file(target, encoded, 0o600)
+            changed = True
+    if os.path.lexists(other):      # also when nothing else changed: a crash can leave it, and it would be preferred
         os.unlink(other)
-    return True
+        changed = True
+    return changed
+
+
+def _web_credential_text(path: Path) -> bytes | None:
+    """What the web credential holds; None when there is none or it does not decrypt (it is written again)."""
+    if not path.is_file():
+        return None
+    try:
+        return _systemd_creds(["decrypt", f"--name={WEB_CREDENTIAL_NAME}", str(path), "-"])
+    except SecretsError:
+        log.warning("the web unit's credential %s does not decrypt; writing it again", path)
+        return None
 
 
 def _credential_dir_path() -> Path | None:
@@ -321,6 +333,16 @@ def use_key_file() -> bool:
             raise SecretsError(f"{path} and the systemd credential hold different master keys; nothing was changed")
         _write_root_file(path, base64.b64encode(kek) + b"\n", 0o640)
     os.unlink(credential_path())
+    return True
+
+
+def ensure_key_file() -> bool:
+    """Root (apply, file mode): make the master key now, so the web unit's key can be delivered at the first apply
+    and the Hub, which cannot create a file in that folder, can seal. True when it was made."""
+    if (os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip() or credential_configured()
+            or _read_root_file(_master_key_path()).strip() or os.path.lexists(_new_master_key_path())):
+        return False
+    _load_or_create_kek()
     return True
 
 
@@ -547,7 +569,11 @@ def commit_new_kek(new_path: Path) -> None:
                 except OSError:
                     pass
         os.replace(new_path, path)
-    refresh_web_key()
+    try:
+        refresh_web_key()
+    except (SecretsError, OSError):     # the rotation is complete: only the web unit's copy is behind
+        log.warning("the master key is replaced, but the web unit's key was not written; run: "
+                    "sudo spoolwarden modules apply", exc_info=True)
 
 
 def rotate_all_secrets(*, updated_by: str = "cli", tx: Any = None) -> int:
