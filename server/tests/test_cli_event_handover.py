@@ -64,7 +64,7 @@ def test_an_event_dated_ahead_is_refused_with_400_and_a_near_one_passes(hub, sto
 
 
 def test_a_malformed_hand_over_is_refused(hub, store):  # noqa: F811
-    for body in ({"events": "x"}, {"events": [RENAMED] * 501}, {"events": ["x"]}, {"events": [{**RENAMED, "data": {"nope": 1}}]}):
+    for body in ({"events": "x"}, {"events": [{"kind": "printer.changed"}] * 501}, {"events": ["x"]}, {"events": [{**RENAMED, "data": {"nope": 1}}]}):
         assert hub.post("/api/events/cli", json=body, headers=command_line()).status_code == 400
     assert store.last_id() == 0
 
@@ -77,7 +77,7 @@ def test_the_listed_kinds_are_no_security_kind_and_all_exist():
 def test_the_route_is_the_command_lines_right_and_no_new_one():
     from spoolwarden.enterprise import rbac
     assert rbac.route_permission("POST", "/api/events/cli") == ("printers.manage", rbac.RW)
-    assert rbac.BUILTIN_ROLES["device-cli"]["functions"]["printers.manage"] == rbac.RW
+    assert rbac.DEVICE_ROLES["device-cli"]["functions"]["printers.manage"] == rbac.RW
 
 
 # ---------- the command line's side ----------
@@ -134,7 +134,7 @@ def test_nothing_to_hand_over_never_asks_for_the_hub(capsys):
 def test_a_hand_over_that_does_not_arrive_is_said_with_its_reason(capsys, failure, text):
     sink = sink_with(RENAME)
     event_handover.finish(sink, lambda: None if failure is None else Api(fail=failure))
-    err = capsys.readouterr().err
+    err = flat(capsys.readouterr().err)
     assert "Warning: the change was made, but 1 event log entries were not recorded: " + text in err
     assert "Fix: check that the Hub is running" in err and "not repeated" in err
 
@@ -142,7 +142,7 @@ def test_a_hand_over_that_does_not_arrive_is_said_with_its_reason(capsys, failur
 def test_a_hub_that_does_not_confirm_is_not_taken_for_a_yes(capsys):
     for reply in ({"ok": True, "ids": []}, {"ok": False, "ids": [1]}, "ok"):
         event_handover.finish(sink_with(RENAME), lambda reply=reply: Api(reply=reply))
-        assert "were not recorded" in capsys.readouterr().err
+        assert "were not recorded" in flat(capsys.readouterr().err)
 
 
 def test_an_event_the_command_line_may_not_hand_over_is_named_not_dropped(capsys):
@@ -150,7 +150,7 @@ def test_an_event_the_command_line_may_not_hand_over_is_named_not_dropped(capsys
     api = Api()
     event_handover.finish(sink, lambda: api)
     assert [i["kind"] for i in api.posts[0][1]["events"]] == ["printer.changed"]       # the listed one still goes
-    assert "the command line may not record spool.moved events" in capsys.readouterr().err
+    assert "the command line may not record spool.moved events" in flat(capsys.readouterr().err)
 
 
 def test_a_security_event_is_named_in_the_warning_and_never_handed_over(capsys):
@@ -213,7 +213,7 @@ def test_a_command_whose_event_is_lost_still_succeeds_and_says_so(as_service_use
     monkeypatch.setattr(context, "_server_api", lambda: None)
     _command(monkeypatch, ("printer.changed", {"type": "printer", "id": "SN1", "name": "Annex"}, {"family": "bambu", "names": "name"}))
     assert cli.main(["printer", "list"]) == 0               # the change stands: the exit code is the command's own
-    assert "were not recorded: the Hub is not running or does not answer" in capsys.readouterr().err
+    assert "were not recorded: the Hub is not running or does not answer" in flat(capsys.readouterr().err)
 
 
 def test_a_command_that_reports_nothing_never_asks_for_the_hub(as_service_user, monkeypatch, capsys):
