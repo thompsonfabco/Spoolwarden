@@ -47,7 +47,7 @@ class HubKit:
     def post(self, path, body):
         self.calls.append(path)
         if self.down:
-            raise SlotError("the kit server (https://127.0.0.1:1) is not reachable: refused", code="unreachable")
+            raise SlotError("the Hub server (https://127.0.0.1:1) is not reachable: refused", code="unreachable")
         op = path.rsplit("/", 1)[1]
         try:                                              # a Hub without sign-in: no person is named
             out = getattr(routes_push, f"_{op}")(_hub(), json.loads(json.dumps(body)))

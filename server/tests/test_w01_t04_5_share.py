@@ -14,7 +14,7 @@ OTHER = "ba9876543210"  # a second record id
 
 
 @pytest.fixture(autouse=True)
-def fk_env(tmp_path, monkeypatch):
+def share_env(tmp_path, monkeypatch):
     """Settings and state folders of this test's own."""
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir()

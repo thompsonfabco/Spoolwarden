@@ -17,6 +17,8 @@ from spoolwarden.inventory_client import InventoryError
 from spoolwarden.inventory_database import InventoryInUse, NativeInventory, create_empty
 from test_w01_t03_1 import SCRIPT, _replay, _without_times
 
+BACKEND = "spoolman"  # the outside inventory these cases name
+
 
 @pytest.fixture
 def pg(pg_db):
@@ -203,27 +205,27 @@ def test_the_dataset_id_follows_the_cutover_and_the_rotation_without_a_file(pg_s
     monkeypatch.setattr(inventory_identity, "_in_database", lambda demo_mode: True)
     monkeypatch.setattr(inventory_identity, "_cutover_id", lambda: cutover[0])
     monkeypatch.setattr(inventory_identity, "validate_selection", lambda cfg: None)
-    cfg = {"inventory_backend": "spoolman", "spoolman_url": "http://spools.invalid"}
+    cfg = {"inventory_backend": BACKEND, "spoolman_url": "http://spools.invalid"}
 
     def now():
-        return inventory_identity.dataset_id("spoolman", cfg["spoolman_url"], False)
+        return inventory_identity.dataset_id(BACKEND, cfg["spoolman_url"], False)
 
     first = now()
-    assert now() == first == inventory_identity.peek_dataset_id("spoolman", cfg["spoolman_url"], False)
+    assert now() == first == inventory_identity.peek_dataset_id(BACKEND, cfg["spoolman_url"], False)
     second = inventory_identity.rotate(cfg, expected=first)
     assert second != first and now() == second
     with pytest.raises(ValueError, match="generation changed"):
         inventory_identity.rotate(cfg, expected=first)
     cutover[0] = "cut-2"
     assert now() != second
-    assert not inventory_identity._epoch_path("spoolman", cfg["spoolman_url"], False).exists()
+    assert not inventory_identity._epoch_path(BACKEND, cfg["spoolman_url"], False).exists()
     with store.get("service").read.plain() as tx:
-        assert selection.generation(tx, inventory_identity.selection_key("spoolman", cfg["spoolman_url"], False)) == 1
+        assert selection.generation(tx, inventory_identity.selection_key(BACKEND, cfg["spoolman_url"], False)) == 1
 
 
 def test_an_import_report_comes_back_as_it_went_in(pg_db, pg_role_conn):
     report = {"kind": "file", "finished": "2026-01-01T00:00:00+00:00", "difference": None,
-              "identity": {"kind": "spoolman", "url": None, "version": "1", "cert_sha256": None, "file_sha256": "f"},
+              "identity": {"kind": BACKEND, "url": None, "version": "1", "cert_sha256": None, "file_sha256": "f"},
               "counts": {"vendors": 1, "filaments": 2, "spools": 3}, "fields": {"added": ["a"]},
               "settings": {"imported": []}, "anomalies": {"shared_nfc": [[1, 2]]}, "printers": ["p"],
               "printers_pending": [], "notes": ["n"]}
