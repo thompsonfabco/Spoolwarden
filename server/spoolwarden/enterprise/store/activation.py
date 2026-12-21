@@ -106,6 +106,7 @@ def commit(owner: Any, run: Any, seals: tuple[dict[str, str], ...]) -> None:
     if state.mode != dm.MIGRATING or state.record is None:
         raise FreezeRefused("mode", f"activation runs only while the record says {dm.MIGRATING}, not {state.mode}")
     settings = _keep_settings_copy()
+    run.set_phase("activate")      # the run file goes before the database commit of a phase
     with owner.transaction(), owner.cursor() as cur:
         _release_waiting(cur, run.run_id)
         intake_state_c.save(_Tx(cur), config.SETTINGS_DOCUMENT, settings)

@@ -36,7 +36,7 @@ def run(tmp_path, monkeypatch, connection):
     payload = ci._canonical(ROW)
     connection.execute("INSERT INTO sw_meta.import_pending (run_id, target_table, source_key, seq, payload, digest)"
                        " VALUES (%s, %s, 'k', 1, %s, %s)", (RUN, TABLE, payload, "0" * 64))
-    yield SimpleNamespace(run_id=RUN, cutover_id=CUTOVER)
+    yield SimpleNamespace(run_id=RUN, cutover_id=CUTOVER, set_phase=lambda phase: None)
     dm.forget_cache()
 
 
