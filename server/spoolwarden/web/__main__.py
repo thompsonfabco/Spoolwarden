@@ -11,7 +11,7 @@ import sys
 
 import uvicorn
 
-from .. import config, logging_cfg, modules, moved_store
+from .. import config, logging_cfg, modules, moved_store, station_client
 from . import slots
 from .app import NotConfigured, build_app
 
@@ -30,9 +30,10 @@ def uvicorn_options(cfg: dict) -> dict:
 def kit_api_at_start(cfg: dict):
     """With the printers module on, the printer tools use the kit server's API: pair with it now (or reuse the
     saved token), so an earlier unpair is healed by this start and a failure shows in the log."""
+    kit = slots.KitApi()
+    station_client.use_hub(kit)    # the station pairing and pins, when the Hub keeps them
     if "printers" not in modules.enabled(cfg):
         return None
-    kit = slots.KitApi()
     try:
         kit.ensure_paired()
     except Exception as e:  # noqa: BLE001 - the rest of the unit works without printer slots
@@ -45,7 +46,8 @@ def main() -> int:
     cfg = config.load()
     logging_cfg.configure(cfg)
     try:
-        app = build_app(cfg, kit_api=kit_api_at_start(cfg))
+        kit = kit_api_at_start(cfg)
+        app = build_app(cfg, kit_api=kit)
     except NotConfigured as e:
         print(f"spoolwarden web: {e}", file=sys.stderr)
         return 2

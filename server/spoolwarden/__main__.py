@@ -86,6 +86,7 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
         try:
             epoch_worker.start()
             _make_push_key()
+            _wake_pending_build()
             if saves is not None:
                 saves.start()
             if tracker is not None:
@@ -263,6 +264,15 @@ def _make_push_key() -> None:
             push.vapid()
     except Exception as e:  # noqa: BLE001 - no push key must not stop the Hub
         log.warning("the push key could not be made at start: %s", type(e).__name__)
+
+
+def _wake_pending_build() -> None:
+    """A profile build asked for in the database whose wake was lost. A failure is logged and the start goes on."""
+    try:
+        from .profiles import builds
+        builds.wake_pending()
+    except Exception as e:  # noqa: BLE001 - a lost wake must not stop the Hub
+        log.warning("the pending profile build could not be checked at start: %s", type(e).__name__)
 
 
 def main() -> None:

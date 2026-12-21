@@ -383,6 +383,13 @@ PUSH_WEB_ROUTES = (
     ("POST", "/api/push/web/confirmed"),
     ("POST", "/api/push/web/digest"),
 )
+# the station's fingerprint and the tag pins for the web unit (api/routes_web_station.py); web-unit only
+STATION_WEB_ROUTES = (
+    ("POST", "/api/web/station/info"),
+    ("POST", "/api/web/station/pin"),
+    ("POST", "/api/web/station/pin_first"),
+)
+OAUTH_WEB_ROUTES = (("POST", "/api/oauth/web/state"), ("POST", "/api/oauth/web/change"))  # the web unit's connector sign-ins
 WEB_ROUTES = (  # the kit routes the web unit's token may call
     ("POST", "/api/auth/approver"),
     ("GET", "/api/printers"),
@@ -448,6 +455,8 @@ WEB_ROUTES = (  # the kit routes the web unit's token may call
     ("GET", "/api/inventory/currency"),
     ("PATCH", "/api/vendors/{id:int}"),
     *PUSH_WEB_ROUTES,
+    *STATION_WEB_ROUTES,
+    *OAUTH_WEB_ROUTES,
 )
 def _compile_route_index(routes) -> dict[str, tuple[re.Pattern[str], ...]]:
     by_method: dict[str, list[re.Pattern[str]]] = {}
@@ -468,7 +477,8 @@ HOME_WEB_ROUTES = (("PATCH", "/api/voice"), ("POST", "/api/voice/test"), ("PATCH
 _HOME_WEB_ROUTE_SET = frozenset(HOME_WEB_ROUTES)
 WEB_ONLY_PREFIX = "/api/profiles/web/"
 WEB_ONLY_PATHS = ("/api/events/web", "/api/auth/approver", *(path for _, path in WEB_SAVE_ROUTES),
-                  *(path for _, path in PUSH_WEB_ROUTES))  # kit routes callable only by the web unit
+                  *(path for _, path in PUSH_WEB_ROUTES), *(path for _, path in STATION_WEB_ROUTES),
+                  *(path for _, path in OAUTH_WEB_ROUTES))  # kit routes callable only by the web unit
 _WEB_ONLY_PATH_SET = frozenset(WEB_ONLY_PATHS)
 
 VIEWER_ROUTES = (
@@ -585,7 +595,7 @@ def _auth_on() -> bool:
 
 def _enterprise_on() -> bool:
     try:
-        return "enterprise" in modules.enabled(config.load())
+        return "enterprise" in modules.enabled(config.load_bootstrap())
     except Exception:  # noqa: BLE001
         return True
 
@@ -615,7 +625,7 @@ def _web_save_may(request: Request, device: str) -> bool:
     return (datastore_mode.read_mode().mode == datastore_mode.HOME and not _auth_on() and _own_address(request) is not None
             and not any(name in request.headers for name in FORWARD_HEADERS)
             and not request.headers.get(READER_HEADER) and _device_kind(device, "web") == "web"
-            and "web" in modules.enabled(config.load()))
+            and "web" in modules.enabled(config.load_bootstrap()))
 
 
 def _viewer_may(method: str, path: str) -> bool:
@@ -1220,12 +1230,14 @@ async def _check_device_scope(request: Request, device: str, scope: str, path: s
         return _err(403, "forbidden", "a viewer token may only read Hub status, printers, spools and health")
     if scope == pairing.HA_CONTROL_ROLE and not _ha_control_may(request.method, path):
         return _err(403, "forbidden", "a Home Assistant control token may only read status and control printers")
-    if (
-        scope == "web"
-        and _printer_write(request.method, path)
-        and not await run_in_threadpool(_web_printer_changes_ok, device)
-    ):
-        return _err(403, "public_printer_changes_off", PUBLIC_PRINTER_CHANGES_OFF)
+    if scope == "web" and _printer_write(request.method, path):
+        from ..enterprise.store.errors import StoreUnavailable
+        try:    # the setting is in the database in ENTERPRISE_PG (moved_store.Unreachable is a StoreUnavailable)
+            allowed = await run_in_threadpool(_web_printer_changes_ok, device)
+        except StoreUnavailable:
+            return _db_unavailable_response()
+        if not allowed:
+            return _err(403, "public_printer_changes_off", PUBLIC_PRINTER_CHANGES_OFF)
     if scope != "web" and (path.startswith(WEB_ONLY_PREFIX) or path in _WEB_ONLY_PATH_SET):
         return _err(403, "forbidden", "this route is for the web unit only")
     return None

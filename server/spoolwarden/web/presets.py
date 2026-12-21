@@ -10,10 +10,13 @@ makes) and returns at once.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 
+from .. import datastore_mode
 from .. import library as library_mod
+from ..enterprise.store.errors import StoreUnavailable
 from ..profiles import builds, lines as lines_mod
 from .errors import Problem as PresetProblem
 
@@ -114,26 +117,37 @@ def _filaments(sm, ids) -> list[dict]:
     return [by_id[i] for i in ids]
 
 
-def _join(sm, ls: dict, line, fils: list[dict], notes: list[str]) -> None:
-    """Move the filaments into `line` (out of any other line) and pin them there with `extra.line`."""
+def _one_brand(line, fils: list[dict]) -> None:
     for f in fils:
         if _vendor(f).casefold() != line.vendor.casefold():
             raise PresetProblem(f"filament {f['id']} is {_vendor(f)}, not {line.vendor}: a line is one brand",
                                 param="ids")
-    patched: list[tuple[int, dict, bool]] = []
+
+
+def _join(ls: dict, line, fils: list[dict], notes: list[str]) -> None:
+    """Move the filaments into `line` (out of any other line)."""
+    _one_brand(line, fils)
+    for f in fils:
+        fid = f["id"]
+        for other in ls.values():
+            if other is not line and fid in other.filaments:
+                other.filaments = [i for i in other.filaments if i != fid]
+                notes.append(f"filament {fid} moved from line {_name(other)}")
+        line.filaments = sorted(set(line.filaments) | {fid})
+
+
+def _label(sm, product: str, fils: list[dict]) -> list[int]:
+    """Pin the filaments to the line `product` with `extra.line`; the ids changed. Made before the lines transaction
+    opens, so no database transaction idles while the inventory answers. A failed call puts the earlier ones back."""
+    patched: list[tuple[int, dict, bool]] = []  # (filament id, its extra before, it had a line)
     try:
         for f in fils:
             fid = f["id"]
-            for other in ls.values():
-                if other is not line and fid in other.filaments:
-                    other.filaments = [i for i in other.filaments if i != fid]
-                    notes.append(f"filament {fid} moved from line {_name(other)}")
-            line.filaments = sorted(set(line.filaments) | {fid})
             extra = f.get("extra") or {}
-            if lines_mod._extra_line(f) != line.product:
+            if lines_mod._extra_line(f) != product:
                 prior_extra = dict(extra)
                 had_line = "line" in extra
-                sm.patch(f"filament/{fid}", {"extra": {**extra, "line": json.dumps(line.product)}})
+                sm.patch(f"filament/{fid}", {"extra": {**extra, "line": json.dumps(product)}})
                 patched.append((fid, prior_extra, had_line))
     except Exception:
         for fid, prior_extra, had_line in reversed(patched):
@@ -145,18 +159,48 @@ def _join(sm, ls: dict, line, fils: list[dict], notes: list[str]) -> None:
             except Exception as rb_exc:
                 logging.getLogger(__name__).warning("rollback failed for filament %s: %s", fid, rb_exc)
         raise
+    return [fid for fid, _extra, _had in patched]
+
+
+@contextlib.contextmanager
+def _labelled(sm, product: str, fils: list[dict]):
+    """`_label`, then the block that saves the line. A block, save or commit that fails after filaments were changed
+    says which: they stay, and the same request again finds them labelled and does not change them twice. A database
+    refusal or outage keeps its own type (a 503, not a bad request); the changed filaments go to the log."""
+    changed = _label(sm, product, fils)
+    try:
+        yield
+    except (datastore_mode.DatastoreRefused, StoreUnavailable):
+        if changed:
+            logging.getLogger(__name__).warning("line '%s' was not saved; filaments %s keep extra.line", product, changed)
+        raise
+    except Exception as e:
+        if not changed:
+            raise
+        raise PresetProblem(f"the line was not saved ({e}). Changed in the inventory and kept: filament "
+                            f"{', '.join(map(str, changed))} now has extra.line '{product}'. Repeat the same request to "
+                            "save the line; those filaments are not changed again.") from e
 
 
 def add_ids(sm, line: str, filament_ids: list[int]) -> dict:
     fils = _filaments(sm, filament_ids)
     notes: list[str] = []
-    with lines_mod.transaction() as ls:
+
+    def target(ls: dict):
         ln = _resolve(ls, line)
         dup = [f["id"] for f in fils if f["id"] in ln.filaments]
         if dup:
             raise PresetProblem(f"filament {dup} is already in line {_name(ln)}")
-        builds._request_path()
-        _join(sm, ls, ln, fils, notes)
+        _one_brand(ln, fils)
+        return ln
+
+    product = target(lines_mod.load()).product    # refused before the inventory is changed
+    builds._request_path()
+    with _labelled(sm, product, fils), lines_mod.transaction() as ls:
+        ln = target(ls)
+        if ln.product != product:
+            raise PresetProblem(f"line {_name(ln)} was changed meanwhile: try again")
+        _join(ls, ln, fils, notes)
         view = _view(ln)
     builds.request_rebuild("mcp line add")
     return {**view, "notes": notes, "output": f"added {filament_ids} to {_name(ln)}; a build is requested"}
@@ -181,16 +225,23 @@ def add_line(sm, name: str, vendor: str, filament_ids: list[int], orca_parent: s
     store = builds.system_store()
     lines_mod.check_parent(bs_template, store)
     notes: list[str] = []
-    with lines_mod.transaction() as ls:
+
+    def target(ls: dict, said: list[str]):
         lid = lines_mod.line_id_for(vendor, product)
         if lid in ls:
             raise PresetProblem(f"line {_name(ls[lid])} exists already: use add_filaments_to_line", param="name")
-        builds._request_path()
         ln = lines_mod.ensure(ls, vendor, product, fils[0].get("material") or "", bambu_parent=bs_template or None,
                               library=library_mod.load(), store=store, used_fids=set(),
                               orca_store=builds.orca_store())
-        _set_orca(ls, ln, orca_parent, notes)
-        _join(sm, ls, ln, fils, notes)
+        _set_orca(ls, ln, orca_parent, said)
+        _one_brand(ln, fils)
+        return ln
+
+    named = target(lines_mod.load(), []).product    # refused before the inventory is changed
+    builds._request_path()
+    with _labelled(sm, named, fils), lines_mod.transaction() as ls:
+        ln = target(ls, notes)
+        _join(ls, ln, fils, notes)
         view = _view(ln)
     builds.request_rebuild("mcp line new")
     return {**view, "notes": notes, "output": f"line {_name(ln)} created; a build is requested"}

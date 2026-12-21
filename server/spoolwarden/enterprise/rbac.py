@@ -202,7 +202,7 @@ _PROFILE_ACTIONS = {
 
 def visible_production_actions() -> set[str]:
     """Use local profile approval, independent of live store health or temporary drain."""
-    from .. import config
+    from .. import config, moved_store
     from ..plugins.print_management import service
 
     try:
@@ -210,6 +210,8 @@ def visible_production_actions() -> set[str]:
         if not service.capability_configured("core", cfg):
             return set()
         capabilities = service._effective_capabilities(cfg)
+    except moved_store.Unreachable:    # an OSError, but a database outage is never "no rights"
+        raise
     except (OSError, ValueError, TypeError, AttributeError):
         return set()
     return {"production." + action for cap in capabilities for action in _PROFILE_ACTIONS.get(cap, ())}
@@ -737,8 +739,10 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("analytics.view", RO)
     if clean_path in ("/api/events/batch", "/api/events/web"):
         return ("recent.intake", RW)
-    if clean_path.startswith("/api/push/web/") and upper_method == "POST":
+    if clean_path.startswith(("/api/push/web/", "/api/oauth/web/")) and upper_method == "POST":
         return ("devices.alerts", RW)       # the web unit's push subscriptions (routes_push; device-web holds it)
+    if clean_path.startswith("/api/web/station/") and upper_method == "POST":
+        return ("devices.alerts", RW)       # the web unit's station pairing and pins (routes_web_station)
     if clean_path == "/api/events/cli":
         return ("printers.manage", RW)      # a right the command line's device role has already; the route checks the device
     parts = clean_path.strip("/").split("/")
