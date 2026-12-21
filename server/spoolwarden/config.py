@@ -421,7 +421,11 @@ def load_for_start(own: Path | None = None) -> dict:
         logging.getLogger("spoolwarden.config").warning(
             "starting without the settings in the database: %s", type(e).__name__)
         START_SHORT.set()
-        return _merge(load_bootstrap(), _last_known(own))
+        boot = load_bootstrap()
+        if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG and not _load_files():
+            from . import modules
+            modules.native_settings(boot)       # lost files name no inventory: not a 0.7.x file that names Spoolman
+        return _merge(boot, _last_known(own))
     if _in_database():
         _keep_start_copy(own, cfg)
     return cfg
