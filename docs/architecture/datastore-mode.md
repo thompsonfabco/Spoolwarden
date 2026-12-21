@@ -186,7 +186,8 @@ Rules:
 - A service that cannot read the database starts on the file keys and the last known copy
   (`config.load_for_start()`, `settings-last-known.json`): `server_name`, `web.public_url` and `web.lan`, no secret.
   A save writes the copy in the settings folder, a start that reads the database writes one in the service's own state
-  folder, and the newer one is used. No save reads it. Such a service ends once the settings read again, and systemd
+  folder, and the newer one is used. No save reads it. The sign-in page takes its home ranges from it during an
+  outage. Such a service ends once the settings read again, and systemd
   starts it with all of them.
 - `config.load_bootstrap()` is for a caller that needs file keys only and must not wait for the database: in
   `ENTERPRISE_PG` it gives those keys and nothing else.

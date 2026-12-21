@@ -19,6 +19,13 @@ from .provider import inventory_provider
 
 log = logging.getLogger(__name__)  # this module's logger
 LEFT_OVER_S = 300  # a tag still pending this long after its spool was made: the save did not finish
+LINKED = "linked"  # what `give_up` answers when the save ended with its tag linked
+
+
+
+class Unwritten(Exception):
+    """The history or activity of a save cannot be written now, so the save is not given up."""
+
 
 _SETTLE = threading.Lock()  # one settling of an intent at a time: a request's or the keeper's; taken before _LOCK
 
@@ -45,17 +52,32 @@ def _inventory():
 
 def left_over(sm=None) -> list[dict]:
     """The station saves that did not finish, their tag still reserved: {number, producer, save_id, spool_id,
-    pending_uid, at}. [] where there can be none; an inventory that does not answer raises."""
+    pending_uid, at, linked}; `linked`: the tag is on the spool, so only the history or activity is missing. [] where
+    there can be none; an inventory that does not answer raises."""
     sm = sm if sm is not None else _inventory()
     if sm is None:
         return []
-    return [{**found, "number": records.key_of(found["producer"], found["save_id"])[:records.SHOWN]}
+    return [{**found, "number": records.key_of(found["producer"], found["save_id"])[:records.SHOWN],
+             "linked": _has_tag(sm, found)}
             for found in inventory_provider(sm).left_over_intents(LEFT_OVER_S)]
 
 
-def give_up(number: str, sm=None) -> bool:
+def _has_tag(sm, found: dict) -> bool:
+    """Whether the spool of a left-over save carries its tag."""
+    try:
+        spool = inventory_provider(sm).get_spool(found["spool_id"])
+    except InventoryError as e:
+        if e.status == 404:
+            return False
+        raise
+    return tags.stored(spool) == found["pending_uid"]
+
+
+def give_up(number: str, sm=None) -> bool | str:
     """End the left-over save `number`, as a person asks: the spool stays, the tag is free, and a later resend of the
-    save is answered that its tag is not linked. False: there is no such save."""
+    save is answered that its tag is not linked. Its history and `spool.added` are written first; `Unwritten` when they
+    cannot be, and the save stays. A tag that another process linked meanwhile stays linked, and the answer is `LINKED`.
+    False: there is no such save."""
     sm = sm if sm is not None else _inventory()
     if sm is None:
         return False
@@ -63,9 +85,19 @@ def give_up(number: str, sm=None) -> bool:
         found = next((x for x in left_over(sm) if x["number"] == number), None)
         if found is None:
             return False
-        inventory_provider(sm).end_save_intent(found["producer"], found["save_id"], "conflict")
-    log.warning("the pending tag of spool %s is given up", found["spool_id"])
-    return True
+        scope, save_id = found["producer"], found["save_id"]
+        intent = _find(sm, scope, save_id)
+        if intent is None or intent["link_state"] != "pending":
+            return False
+        spool = _spool_of(sm, intent)
+        if spool is not None:           # a spool that is gone has nothing to report
+            tag = intent["pending_uid"] if tags.stored(spool) == intent["pending_uid"] else None
+            if not _report(sm, intent, scope, save_id, AddResult(), _from_row(tag), None):
+                raise Unwritten()
+        inventory_provider(sm).end_save_intent(scope, save_id, "conflict")     # "linked" when the spool has the tag
+        linked = _find(sm, scope, save_id)["link_state"] == "linked"
+    log.warning("the save of spool %s is given up, its tag %s", found["spool_id"], "linked" if linked else "free")
+    return LINKED if linked else True
 
 
 def save(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: str, scope: str, keep_sealed: bool = False,
@@ -145,10 +177,25 @@ def _take_up(sm, scope: str, save_id: str) -> bool:
             if intent is None or intent["link_state"] != "pending":
                 return False
             state = _finish(sm, intent, scope, save_id, result)
-        # what the row does not keep (the label read and its weight) is left out of this history
-        history = {"source": "station", "device": "intake station", "tag": intent["pending_uid"]}
-        _settle(sm, intent, scope, save_id, state, result, history, None)
+        _settle(sm, intent, scope, save_id, state, result, _from_row(intent["pending_uid"]), None)
     return result.finishing
+
+
+def _from_row(tag: str | None) -> dict:
+    """The history of a save written without its station: what the row does not keep (the label read and its weight) is
+    left out."""
+    return {"source": "station", "device": "intake station", "tag": tag}
+
+
+def _spool_of(sm, intent: dict) -> dict | None:
+    """The spool of this save; None when it is gone or its number names another spool now."""
+    try:
+        spool = inventory_provider(sm).get_spool(intent["spool_id"])
+    except InventoryError as e:
+        if e.status == 404:
+            return None
+        raise
+    return spool if str(spool.get("registered")) == intent["spool_registered"] else None
 
 
 class _Once:
@@ -236,9 +283,18 @@ def _finish(sm, intent: dict, scope: str, save_id: str, result: AddResult) -> st
 
 def _settle(sm, intent: dict, scope: str, save_id: str, state: str, result: AddResult, history: dict,
             item: dict | None) -> None:
-    """Write the history and `spool.added` of this save, once per save key, then settle its intent. What cannot be
-    written now leaves the intent pending: the keeper comes back to it. `item`: the values as added, or None to take them
-    from the spool."""
+    """Write what follows this save, then settle its intent. What cannot be written now leaves the intent pending: the
+    keeper comes back to it."""
+    if not _report(sm, intent, scope, save_id, result, history, item):
+        result.finishing = True
+        save_replay.look_again()
+        return
+    _end(sm, scope, save_id, intent["spool_id"], state)
+
+
+def _report(sm, intent: dict, scope: str, save_id: str, result: AddResult, history: dict, item: dict | None) -> bool:
+    """Write the history and `spool.added` of this save, once per save key. False: they cannot be written now. `item`:
+    the values as added, or None to take them from the spool."""
     sid, key = intent["spool_id"], records.key_of(scope, save_id)
     try:
         spool = inventory_provider(sm).get_spool(sid)
@@ -255,11 +311,7 @@ def _settle(sm, intent: dict, scope: str, save_id: str, state: str, result: AddR
     except Exception as e:  # noqa: BLE001 - the spool is there; what follows it is tried again
         log.warning("the history or activity of spool %s cannot be written now: %s", sid, e)
         told = False
-    if not told:
-        result.finishing = True
-        save_replay.look_again()
-        return
-    _end(sm, scope, save_id, sid, state)
+    return told
 
 
 def _values(spool: dict) -> dict:

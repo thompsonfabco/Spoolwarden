@@ -857,31 +857,6 @@ def test_f007_r2_redaction_names_secret_fields_only():
     assert "s3" not in text and "pw@" not in text and "token=1" not in text
 
 
-def _drop_events(ids):
-    f = _month_file()
-    text = f.read_bytes().decode("utf-8")
-    for m in list(re.finditer(r"<event\b.*?</event>\n?", text, re.S)):
-        if int(re.search(r' id="(\d+)"', m.group(0)).group(1)) in ids:
-            text = text.replace(m.group(0), "")
-    f.write_bytes(text.encode("utf-8"))
-
-
-def _rechain():
-    import xml.etree.ElementTree as ET
-    f = _month_file()
-    text = f.read_bytes().decode("utf-8")
-    prev = events.ZERO_HASH
-    for m in re.finditer(r"<event\b.*?</event>", text, re.S):
-        el = ET.fromstring(m.group(0))
-        if not el.get("hash"):
-            continue
-        new_hash = events.chain_hash(prev, events.chain_payload(events_schema._event(el)))
-        text = text.replace(f'prev-hash="{el.get("prev-hash")}" hash="{el.get("hash")}"',
-                            f'prev-hash="{prev}" hash="{new_hash}"')
-        prev = new_hash
-    f.write_bytes(text.encode("utf-8"))
-
-
 @pytest.mark.parametrize("drop", [{3, 4}, {3}], ids=["truncated", "anchored-event-deleted"])
 def test_f015_r2_a_forged_chain_without_the_anchored_event_fails(collector, drop, pg_role_conn):
     """F-015-1: edit event 2, delete the anchored event in PG, rebuild the chain: verification against anchor fails."""

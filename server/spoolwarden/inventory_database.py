@@ -567,7 +567,25 @@ class NativeInventory:
         if state not in ("linked", "conflict") or not (isinstance(producer, str) and isinstance(save_id, str)):
             raise InventoryError("invalid save intent", status=422)
         with self.repo.write():
+            if state == "conflict" and self._has_pending_tag(installation, producer, save_id):
+                state = "linked"        # another process linked it meanwhile
             self.repo.end_intent(installation, producer, save_id, state)
+
+    def _has_pending_tag(self, installation, producer, save_id) -> bool:
+        """Whether the spool of this save is there and carries the tag the save was to link."""
+        intent = self.repo.intent(installation, producer=producer, save_id=save_id)
+        if intent is None:
+            return False
+        try:
+            spool = self.get_spool(intent["spool_id"])
+        except InventoryError as e:
+            if e.status != 404:
+                raise
+            return False
+        from . import tags
+
+        return (str(spool.get("registered")) == intent["spool_registered"]
+                and tags.stored(spool) == intent["pending_uid"])
 
     def saved_spools(self, save):
         """The spools the save `save` made, archived ones too: [{number, id, registered, digest}] in its own order."""

@@ -42,7 +42,7 @@ class _HubKitAdapter:
         r = getattr(self.client, method.lower())(path, headers=self.headers, **({"json": body} if body is not None else {}))
         data = r.json()
         if r.status_code >= 400:
-            raise SlotError(r.status_code, data.get("message") or data.get("error") or str(r.status_code), body=data)
+            raise SlotError(data.get("message") or data.get("error") or str(r.status_code), http=r.status_code, body=data)
         return data
 
     def get(self, path: str):
