@@ -18,7 +18,7 @@ from .models import (
 from .pg_dump_restore import _query_dump_metadata, restore_data_tables
 from .steps import _append_owner_security_event
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)   # this module's log
 
 
 def verify_drill_counts(
