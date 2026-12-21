@@ -395,6 +395,15 @@ def test_f4_enrollment_refused_when_the_station_is_unpaired_before_the_write(sta
     assert count("SELECT count(*) FROM monitoring.sensor_binding WHERE device = %s", STATION) == 0
 
 
+def test_f4_transfer_refused_when_the_station_is_unpaired_before_the_write(station, monkeypatch):
+    from spoolwarden.plugins.environment_monitoring import observations
+    row = observations.enroll(STATION, "workshop", enroll_form(), {STATION})
+    at_next_write(monkeypatch, station.unpair)
+    with pytest.raises(observations.NotAStation):
+        observations.transfer(STATION, row["epoch"], row["revision"], "usr_t05", "usr_admin")
+    assert count("SELECT count(*) FROM monitoring.sensor_binding WHERE device = %s", STATION) == 1
+
+
 # ---- F6: a sealed row names the person or device the change was made for
 
 PERSON = {"type": "user", "id": "usr_t05", "name": "a person"}  # the actor of the F6 cases

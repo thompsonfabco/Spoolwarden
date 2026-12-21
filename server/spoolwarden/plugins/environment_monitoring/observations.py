@@ -146,15 +146,19 @@ def _calibration(body, now):
             "max_c": tmax, "min_rh": hmin, "max_rh": hmax, "calibrated_at": stamp.isoformat()}
 
 
+class NotAStation(ValueError):
+    """The device is not, or no longer, a paired station, read inside the write that would bind it."""
+
+
 def _still_a_station(device):
-    """The check of `enroll` made again inside its write (T05-3): the station is still paired, read in that
-    transaction and held until it ends, so a station unpaired after the caller's list was read gets no binding. The
-    key (device, revision) already refuses a second writer, whatever its scope."""
+    """The check of `enroll` and `transfer` made again inside their write (T05-3): the station is still paired, read
+    in that transaction and held until it ends, so a station unpaired after the caller's list was read gets no
+    binding. The key (device, revision) already refuses a second writer, whatever its scope."""
     def check(tx):
         from ... import pairing
         d = pairing.paired_in(tx, device)
         if d is None or pairing.device_type(d) != "station":
-            raise ValueError("Choose a paired station")
+            raise NotAStation("Choose a paired station")
     return check
 
 
@@ -219,7 +223,7 @@ def transfer(device, epoch, revision, target, actor):
         row = {**prior, "scope": "user:" + target, "epoch": str(uuid.uuid4()),
                "revision": revision + 1, "effective_at": utc_now().isoformat()}
         versions.append(row)
-        _write_bindings(data, device)
+        _write_bindings(data, device, _still_a_station(device))
         event_sink.emit("settings.changed", {"type": "device", "id": device}, {
             "group": "environment_monitoring",
             "changes": f"Sensor transfer workshop -> {row['scope']}, revision {revision} -> {row['revision']}",
