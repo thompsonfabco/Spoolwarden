@@ -41,7 +41,13 @@ class SpoolmanInventory:
         started_in_demo = demo.is_on()
         origin = dataset_id(backend, self.client.base_url, started_in_demo)
         rows = operation(*args)
-        if started_in_demo != demo.is_on() or origin != dataset_id(backend, self.client.base_url, started_in_demo):
+        try:
+            moved = started_in_demo != demo.is_on() or origin != dataset_id(backend, self.client.base_url, started_in_demo)
+        except Exception:
+            if writing:
+                return rows     # the write is stored, so it is not reported as failed because the identity cannot be read
+            raise
+        if moved:
             if writing:
                 return rows  # Preserve an acknowledged write when its generation cannot be proven.
             raise ValueError("Inventory generation changed during the read.")

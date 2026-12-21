@@ -369,8 +369,9 @@ class NativeInventory:
         self.repo: InventoryRepository = SqliteRepository(store) if isinstance(store, sqlite3.Connection) else store  # the store
         self.compat = compat    # True for the compatible API: new records carry what its clients expect of them
 
-    def _get(self, kind, key):
-        raw = self.repo.document(kind, _id(key))
+    def _get(self, kind, key, *, referred=False):
+        """`referred`: a record that the write at hand refers to and does not change."""
+        raw = (self.repo.reference if referred else self.repo.document)(kind, _id(key))
         if raw is None:
             raise SpoolmanError(f"missing inventory {kind}", status=404)
         return _document(kind, raw)
@@ -467,14 +468,14 @@ class NativeInventory:
             previous = data.pop(parent, None)
             related = body.get(parent + "_id", previous["id"] if previous else None)
             if related is not None or kind == "spool":
-                self._get(parent, related)
+                self._get(parent, related, referred=True)
         if kind == "spool" and "registered" in body:
             raise SpoolmanError("spool registration is assigned at creation", status=422)
         data.update(body)
         if (kind == "spool" or self.compat) and key is None:
             data["registered"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         if self.compat and kind == "spool" and key is None and "spool_weight" not in body:
-            tare = self.get_filament(related).get("spool_weight")
+            tare = self._get("filament", related, referred=True).get("spool_weight")
             if tare is not None:
                 data["spool_weight"] = tare     # a new spool starts with its filament's empty-spool weight
         columns, values = [], []
@@ -487,7 +488,7 @@ class NativeInventory:
             data.pop("remaining_length", None)
             initial = data.get("initial_weight")
             if initial is None:
-                initial = self.get_filament(related).get("weight") or 1000
+                initial = self._get("filament", related, referred=True).get("weight") or 1000
             remaining = data.get("remaining_weight")
             if type(initial) not in (int, float) or not math.isfinite(initial) or initial < 0:
                 raise SpoolmanError("invalid initial weight", status=422)

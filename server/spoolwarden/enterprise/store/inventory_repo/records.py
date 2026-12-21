@@ -41,15 +41,22 @@ def _table(kind: str):
     return sql.Identifier("inventory", kind)
 
 
-def _compose(kind: str, row: tuple) -> dict | None:
-    """The record of a row with its id, and its parent nested as SQLite's `json_set` builds it."""
+def _compose(kind: str, row: tuple, parents: dict | None = None) -> dict | None:
+    """The record of a row with its id, and its parent nested as SQLite's `json_set` builds it. `parents` keeps the
+    ones already built, so that rows of one filament or vendor decode it once and share it."""
     if row[0] is None:
         return None
     document = json.loads(row[1])
     document["id"] = row[0]
     parent = _PARENT[kind]
     if parent:
-        document[parent] = _compose(parent, row[2:])
+        key = (parent, row[2])
+        if parents is None or row[2] is None:
+            document[parent] = _compose(parent, row[2:])
+        else:
+            if key not in parents:
+                parents[key] = _compose(parent, row[2:], parents)
+            document[parent] = parents[key]
     return document
 
 
@@ -57,11 +64,17 @@ def _text(document: dict) -> str:
     return json.dumps(document, ensure_ascii=False)
 
 
+def _by_id_only(selection: Selection) -> bool:
+    """Every record in id order: SQL counts and pages it."""
+    return not (selection.matches or selection.active_only) and all(key.path is None for key in selection.order)
+
+
 class PostgresRepository:
 
     def __init__(self, connection):
         self.connection = connection    # the caller's connection, not in autocommit; the caller returns it
         self._writing = False           # inside `write`: records that are read are locked
+        self._cache: dict | None = None     # kind -> its records, while a snapshot is open
 
     def _all(self, statement, values=()) -> list[tuple]:
         with self.connection.cursor() as cursor:
@@ -93,9 +106,11 @@ class PostgresRepository:
         self.connection.rollback()
         with self.connection.cursor() as cursor:
             cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        self._cache = {}
         try:
             yield
         finally:
+            self._cache = None
             self.connection.rollback()
 
     def document(self, kind, key):
@@ -105,17 +120,38 @@ class PostgresRepository:
         return None if row is None else _text(_compose(kind, row))
 
     def _composed(self, kind) -> list[dict]:
-        return [_compose(kind, row) for row in self._all(sql.SQL(_DOCUMENTS[kind] + _BY_ID[kind]))]
+        """Every record of the kind; inside `snapshot` read once, so a page and its total share them. No caller changes
+        them."""
+        if self._cache is not None and kind in self._cache:
+            return self._cache[kind]
+        parents: dict = {}
+        found = [_compose(kind, row, parents) for row in self._all(sql.SQL(_DOCUMENTS[kind] + _BY_ID[kind]))]
+        if self._cache is not None:
+            self._cache[kind] = found
+        return found
 
     def documents(self, kind, *, active_only=False):
         for document in self._composed(kind):
             if not (active_only and match.archived(document)):
                 yield _text(document)
 
+    def reference(self, kind, key):
+        """The record a write only refers to: held against its removal and change, shared with other such writes."""
+        if self._writing:
+            self._one(sql.SQL("SELECT id FROM {} WHERE id = %s FOR SHARE").format(_table(kind)), (key,))
+        row = self._one(sql.SQL(_DOCUMENTS[kind] + _ONE[kind]), (key,))
+        return None if row is None else _text(_compose(kind, row))
+
     def count(self, kind, selection: Selection):
+        if _by_id_only(selection):
+            return self._one(sql.SQL("SELECT count(*) FROM {}").format(_table(kind)), ())[0]
         return len(match.apply(self._composed(kind), selection))
 
     def select(self, kind, selection: Selection, *, limit, offset):
+        if _by_id_only(selection):      # nothing to decode beyond the page
+            direction = " DESC" if selection.order and selection.order[0].descending else ""
+            rows = self._all(sql.SQL(_DOCUMENTS[kind] + _BY_ID[kind] + direction + " LIMIT %s OFFSET %s"), (limit, offset))
+            return [_text(_compose(kind, row)) for row in rows]
         found = match.apply(self._composed(kind), selection)
         return [_text(d) for d in found[offset:None if limit is None else offset + limit]]
 

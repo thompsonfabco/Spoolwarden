@@ -54,6 +54,9 @@ class InventoryRepository(Protocol):
 
     def document(self, kind: str, key: int) -> str | None: ...
 
+    def reference(self, kind: str, key: int) -> str | None:
+        """`document` of a record that a write only refers to: other writes may refer to it at the same time."""
+
     def documents(self, kind: str, *, active_only: bool = False) -> Iterator[str]:
         """Every document, by id."""
 
