@@ -526,15 +526,6 @@ def _parse_group_rules_xml(parent: ET.Element) -> list[dict[str, str]]:
     return rules
 
 
-def _holds_a_setting(value: Any) -> bool:
-    """Did the parser read anything into `value` (a container counts only when something in it is a value)?"""
-    if isinstance(value, dict):
-        return any(_holds_a_setting(item) for item in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_holds_a_setting(item) for item in value)
-    return True
-
-
 def _parse_xml(raw: bytes | str) -> dict:
     raw_bytes = raw.encode("utf-8") if isinstance(raw, str) else raw
     if not raw_bytes.strip():       # every save writes a whole document, also one with nothing but defaults
@@ -710,9 +701,9 @@ def _parse_xml(raw: bytes | str) -> dict:
                     e.text.strip() for e in sub_el.findall("entry") if e.text and e.text.strip()
                 ]
 
-    # a save writes every section, also with the defaults: a document the parser read nothing from (no elements, only
-    # unknown ones, sections holding only things it does not read) is damage and is never read as the defaults
-    if not _holds_a_setting(data):
+    # every save writes all the toggles, in every release: a document without one known toggle holding a valid value is
+    # damage and is never read as the defaults
+    if not any(_parse_bool(value, None) is not None for value in data["toggles"].values()):
         raise PolicyError("The enterprise policy document holds no settings")
     return _normalize_policy(data)
 
