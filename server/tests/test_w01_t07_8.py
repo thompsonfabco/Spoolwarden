@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import datastore_mode as dm
+from fakes.hub_settings import NATIVE
+from spoolwarden import apply, config, datastore_mode as dm, modules
 from spoolwarden.apply import executor, systemd_units
 from spoolwarden.apply.plan import Action
 from spoolwarden.enterprise.store import activation_archive, conversion_preflight, conversion_recovery
@@ -180,3 +181,25 @@ def test_dry_run_and_a_missing_lock_activate_nothing(tmp_path, monkeypatch):
     ex.dry = True
     assert executor._datastore_activate_fresh(ex, LOCK, True) is False
     assert hub.calls == []
+
+
+def _plan(tmp_path, monkeypatch, *, mode: str, reason: str = "", enterprise: bool) -> list[str]:
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
+    monkeypatch.setattr(dm, "read_mode", lambda path=None: SimpleNamespace(mode=mode, reason=reason))
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, dict(NATIVE)), "server")
+    cfg["modules"]["enterprise"] = enterprise
+    return [a.kind for a in apply.plan(cfg)]
+
+
+@pytest.mark.parametrize("mode,reason", [(dm.HOME, ""), (dm.RECOVERY_REQUIRED, "record_missing")])
+def test_the_plan_places_the_action_after_the_check_enable(tmp_path, monkeypatch, mode, reason):
+    kinds = _plan(tmp_path, monkeypatch, mode=mode, reason=reason, enterprise=True)
+    assert kinds.count("datastore_activate_fresh") == 1
+    at = kinds.index("datastore_activate_fresh")
+    assert kinds.index("datastore_recompute") < kinds.index("datastore_check_enable") == at - 1
+    assert at < kinds.index("ensure_fields") and at < kinds.index("enable")     # before Phase 2 starts anything
+
+
+@pytest.mark.parametrize("mode,enterprise", [(dm.HOME, False), (dm.LEGACY_SPLIT, True), (dm.LEGACY_SPLIT, False)])
+def test_home_and_split_plans_are_unchanged(tmp_path, monkeypatch, mode, enterprise):
+    assert "datastore_activate_fresh" not in _plan(tmp_path, monkeypatch, mode=mode, enterprise=enterprise)
