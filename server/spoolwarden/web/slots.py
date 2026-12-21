@@ -135,7 +135,7 @@ class KitApi:
                  token_file: Path | None = None, device: str = DEVICE_NAME, role: str | None = None):
         """`token_file`, `device`, `role`: another caller's own pairing (the kit server's phone web app keeps one in
         its state folder); by default the web unit's."""
-        cfg = config.load()
+        cfg = config.load_bootstrap()     # the port only, read from the files: the Hub starts with the database away
         self._file, self._device, self._role = token_file, device, role
         port = cfg.get("port", config.DEFAULTS["port"])     # a settings file without one runs on the default port
         self.base = (base_url or f"https://127.0.0.1:{port}").rstrip("/")
