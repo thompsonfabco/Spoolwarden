@@ -16,6 +16,7 @@ import contextlib
 import hashlib
 import os
 import shutil
+import stat
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
@@ -314,18 +315,106 @@ def _cutover(journal: Journal) -> str:
 
 def _sealed_stores() -> list[Path]:
     listing = _own_folder() / conversion_seals.JOURNAL
-    return [Path(e.get("path")) for e in ET.parse(listing).getroot()] if listing.exists() else []
+    return [Path(e.get("path")) for e in ET.parse(listing).getroot().findall("seal")] if listing.exists() else []
+
+
+def _held(live: core.Source, stores: list[Path]) -> list[dict[str, str]]:
+    """Every folder, file and link of the stores before they are archived, with owner, mode and content: the archive
+    keeps no owner and no mode, and an abandon puts back exactly this."""
+    held: list[dict[str, str]] = []
+    todo = [store.with_name(store.name + suffix) for store in stores for suffix in ("", *conversion_freeze._SIDECARS)]
+    while todo:
+        path = todo.pop()
+        if not os.path.isdir(path.parent):
+            continue
+        with conversion_files.folder(live, path.parent) as dfd:
+            try:
+                info = os.stat(path.name, dir_fd=dfd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            entry = {"path": str(path), "uid": str(info.st_uid), "gid": str(info.st_gid),
+                     "mode": str(stat.S_IMODE(info.st_mode))}
+            if stat.S_ISDIR(info.st_mode):
+                with conversion_files.folder(live, path) as inner:
+                    listing = safe_fs.reopen_dir(inner, path)
+                    try:
+                        todo += [path / name for name in os.listdir(listing) if not name.endswith(dm.SEAL_SUFFIX)]
+                    finally:
+                        os.close(listing)
+                entry["kind"] = "folder"
+            elif stat.S_ISLNK(info.st_mode):
+                entry.update(kind="link", link=os.readlink(path.name, dir_fd=dfd))
+            elif stat.S_ISREG(info.st_mode):
+                with activation_archive._regular(dfd, path) as handle:
+                    entry.update(kind="file", sha256=hashlib.file_digest(handle, "sha256").hexdigest())
+            else:
+                continue        # `move_sources` leaves it where it is
+        held.append(entry)
+    return held
+
+
+def _give_back(live: core.Source, cutover: str) -> None:
+    """Put back what `move_sources` took away, from the archive folder, as `_held` recorded it. Nothing that is there is
+    written over."""
+    recorded = ET.parse(_own_folder() / conversion_seals.JOURNAL).getroot().findall("held")
+    archived = activation_archive.ARCHIVE / cutover / "files"
+    for item in sorted(recorded, key=lambda e: Path(e.get("path")).parts):     # a folder before what is in it
+        path, kind = Path(item.get("path")), item.get("kind")
+        owner, mode = _owner(int(item.get("uid")), int(item.get("gid"))), int(item.get("mode"))
+        with conversion_files.folder(live, path.parent) as dfd:
+            try:
+                info = os.stat(path.name, dir_fd=dfd, follow_symlinks=False)
+            except FileNotFoundError:
+                info = None
+            foreign = Refused("foreign", f"{path} was changed during the restore, so the seals stay: move it aside, "
+                              "then run this again")
+            if kind == "folder":
+                if info is None:
+                    os.mkdir(path.name, 0o700, dir_fd=dfd)
+                elif not stat.S_ISDIR(info.st_mode):
+                    raise foreign
+                with conversion_files.folder(live, path) as inner:
+                    fd = safe_fs.reopen_dir(inner, path)
+                    try:
+                        if owner is not None:
+                            os.fchown(fd, *owner)
+                        os.fchmod(fd, mode)
+                    finally:
+                        os.close(fd)
+            elif kind == "link":
+                if info is None:
+                    os.symlink(item.get("link"), path.name, dir_fd=dfd)
+                    if owner is not None:
+                        os.chown(path.name, *owner, dir_fd=dfd, follow_symlinks=False)
+                elif not stat.S_ISLNK(info.st_mode) or os.readlink(path.name, dir_fd=dfd) != item.get("link"):
+                    raise foreign
+            elif info is not None:
+                if not stat.S_ISREG(info.st_mode):
+                    raise foreign
+                with activation_archive._regular(dfd, path) as handle:
+                    if hashlib.file_digest(handle, "sha256").hexdigest() != item.get("sha256"):
+                        raise foreign
+            else:
+                copy = archived / path.relative_to(path.anchor)
+                if not copy.is_file() or bio.sha256_file(copy) != item.get("sha256"):
+                    raise Refused("files", f"{path} is not in the archive folder as it was, so the seals stay")
+                with open(copy, "rb") as data:
+                    conversion_files.write(dfd, path.name, data, path, mode=mode, owner=owner)
+            conversion_files.sync(dfd)
 
 
 def _seal_new(journal: Journal) -> None:
     """A seal beside every store that moved to PostgreSQL, then the install's empty stores into the archive folder, as
-    an activation does (T07 5.1.5). The list is written once, before the first seal."""
+    an activation does (T07 5.1.5). The list, with what the stores hold, is written once, before the first seal."""
     live, cutover = core.Source.installed(), _cutover(journal)
     listing = _own_folder() / conversion_seals.JOURNAL
     if not listing.exists():
         root = ET.Element("seals", version="1")
-        for _name, path in conversion_seals.places(live):
+        places = [path for _name, path in conversion_seals.places(live)]
+        for path in places:
             ET.SubElement(root, "seal", path=str(path))
+        for item in _held(live, places):
+            ET.SubElement(root, "held", item)
         conversion_seals._write(listing, ET.tostring(root, encoding="utf-8", xml_declaration=True), 0o600)
     stores = _sealed_stores()
     foreign = [str(s) for s in stores if dm.is_sealed(s) and dm.read_seal(s) != cutover]
@@ -343,12 +432,13 @@ def _seal_new(journal: Journal) -> None:
 
 
 def _unseal_new(journal: Journal) -> None:
-    """Remove this restore's seals. What was archived stays, under a name of its own, so that a later try archives
-    anew."""
+    """Give the install its archived stores back, then remove this restore's seals. The archive folder stays, under a
+    name of its own, so that a later try archives anew."""
     if not _sealed_stores():
         return
-    cutover = _cutover(journal)
-    conversion_seals.remove(cutover, core.Source.installed())
+    cutover, live = _cutover(journal), core.Source.installed()
+    _give_back(live, cutover)
+    conversion_seals.remove(cutover, live)
     moved = activation_archive.ARCHIVE / cutover
     if moved.is_dir():
         os.replace(moved, moved.with_name(f"{cutover}.abandoned-{uuid.uuid4().hex[:8]}"))
