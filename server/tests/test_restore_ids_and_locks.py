@@ -55,6 +55,17 @@ def test_a_selection_generation_goes_one_past_the_higher_value(live, expected):
     assert cur.writes == [(BUILT_IN, expected)]
 
 
+@pytest.mark.parametrize("live,expected", [
+    ({KEY: 5}, [(KEY, 5)]),                 # rotated since the backup: the old identity does not come back
+    ({"c" * 64: 2}, [("c" * 64, 2)]),       # a selection only the live database has
+    ({KEY: 1}, []), ({KEY: 3}, []), (None, []),
+])
+def test_another_inventory_keeps_the_higher_generation(live, expected):
+    cur = Cursor((True,), [(KEY, 3)])
+    steps._raise_selection_generations(cur, live, steps.ID_GAP if live is None else 0)
+    assert cur.writes == expected
+
+
 class Connection:
     """A live database that answers from a cursor."""
 
