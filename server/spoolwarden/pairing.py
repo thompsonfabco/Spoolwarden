@@ -713,10 +713,10 @@ def _digester():
     if not _list_in_db("pending.json"):
         return _hash
     from .enterprise import secrets_store
-    key = secrets_store._load_or_create_kek(create=False)    # a missing key refuses; it is never made here
+    keyed = secrets_store.keyed_digester(b"spoolwarden pairing code\n")
 
     def digest(code: str) -> str:
-        return hmac.new(key, b"spoolwarden pairing code\n" + _hash(code).encode("ascii"), hashlib.sha256).hexdigest()
+        return keyed(_hash(code).encode("ascii"))
     return digest
 
 

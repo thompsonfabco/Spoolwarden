@@ -5,17 +5,13 @@ seal stays where the store was."""
 from __future__ import annotations
 
 import hashlib
-import http.client
 import json
 import logging
 import os
 import shutil
-import ssl
 import stat
 import tempfile
 import time
-import urllib.error
-import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import replace
@@ -417,25 +413,10 @@ class _NotReady(NamedTuple):
 
 def not_ready(port: int | None = None) -> list[_NotReady]:
     """Plan 5.1.6: /api/ready has to answer 200. Its reason when it does not."""
-    url = f"https://127.0.0.1:{port or config.load()['port']}/api/ready"
-    context = ssl.create_default_context()
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE      # this Hub's own certificate, on this host
-    client = config.paths().etc / "enterprise" / "mtls_client.pem"
-    try:
-        if client.is_file():
-            context.load_cert_chain(client, client.with_suffix(".key"))
-        with urllib.request.urlopen(url, timeout=3, context=context) as answer:
-            return [] if answer.status == 200 else [_NotReady(f"{url} answered {answer.status}")]
-    except urllib.error.HTTPError as error:
-        with error:
-            try:
-                why = json.load(error).get("reason", "")
-            except (ValueError, AttributeError):
-                why = ""
-        return [_NotReady(f"{url} answered {error.code} {why}".rstrip())]
-    except (OSError, ValueError, http.client.HTTPException) as error:
-        return [_NotReady(f"{url} does not answer ({type(error).__name__})")]
+    from ...apply import executor   # the program's loopback readiness client
+
+    why = executor.https_local_refusal(f"https://127.0.0.1:{port or config.load()['port']}/api/ready")
+    return [_NotReady(why)] if why else []
 
 
 def _start_listener() -> None:

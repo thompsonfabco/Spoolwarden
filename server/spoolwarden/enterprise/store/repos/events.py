@@ -425,6 +425,19 @@ def oldest_id(tx: Tx) -> int:
     return int(row[0]) if row and row[0] is not None else 0
 
 
+def ids_between(tx: Tx, first: int, last: int) -> set[int]:
+    """The ids of the events in the table from `first` to `last`."""
+    tx.cur.execute("SELECT id FROM audit.event WHERE id BETWEEN %s AND %s", (first, last))
+    return {row[0] for row in tx.cur.fetchall()}
+
+
+def waiting_payloads(tx: Tx, run_id: Any) -> list[str]:
+    """The payloads of an import run's events that wait to enter the event table."""
+    tx.cur.execute("SELECT payload FROM sw_meta.import_pending WHERE run_id = %s AND target_table = 'audit.event'",
+                   (run_id,))
+    return [payload for (payload,) in tx.cur.fetchall()]
+
+
 def chain_head(tx: Tx) -> ChainHeadRecord:
     """Return the current `audit.chain_head` row."""
     from psycopg import sql

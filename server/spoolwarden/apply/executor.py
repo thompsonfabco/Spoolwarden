@@ -104,6 +104,11 @@ class _DirectProbe(urllib.request.HTTPRedirectHandler):
 
 
 def _https_local_ok(url: str) -> bool:
+    return not https_local_refusal(url)
+
+
+def https_local_refusal(url: str) -> str:
+    """"" when this host's own server answers the probe of `url`; else why it does not."""
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # the kit's own self-signed certificate, on localhost (curl -k today)
@@ -121,12 +126,17 @@ def _https_local_ok(url: str) -> bool:
                                          urllib.request.HTTPSHandler(context=ctx))
     try:
         with opener.open(url, timeout=3) as response:
-            return response.status == 200 if url.endswith("/api/ready") else 200 <= response.status < 300
+            ok = response.status == 200 if url.endswith("/api/ready") else 200 <= response.status < 300
+            return "" if ok else f"{url} answered {response.status}"
     except urllib.error.HTTPError as error:
-        error.close()
-        return False
-    except (OSError, ValueError, http.client.HTTPException):
-        return False
+        with error:
+            try:
+                why = json.load(error).get("reason", "")
+            except (ValueError, AttributeError, OSError):
+                why = ""
+        return f"{url} answered {error.code} {why}".rstrip()
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        return f"{url} does not answer ({type(error).__name__})"
 
 
 def _enable(ex: _Exec, unit: str) -> None:
