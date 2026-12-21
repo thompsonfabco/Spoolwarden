@@ -313,25 +313,33 @@ def test_changing_the_look_raises_no_resize_observer_notice(hub, tmp_path):  # n
     assert log == [{"errors": []}], log
 
 
-# Browser driver steps: in every look, tablet width and text size, scroll a long page and log how far the top bar covers the navigation
+# Browser driver steps: in every look, tablet width and text size, scroll a long page and log how far the top bar (or the
+# Palette pills) covers the navigation and the Settings chips, and the height left for content
 COVERED_STEPS = r"""
 export default async function run(page) {
-  const { looks, widths, sizes } = JSON.parse(page.arg);
+  const { looks, widths, sizes, hash } = JSON.parse(page.arg);
   await page.waitFor("document.querySelectorAll('.shell > .nav .nav__item').length > 3", "the navigation");
+  if (hash) await page.eval(`location.hash = "${hash}"; true`);
   await page.settled();
   for (const look of looks) for (const width of widths) for (const size of sizes) {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
     await page.eval(`SW.setLook("${look}"); document.documentElement.style.fontSize = "${size}%"; true`);
     const seen = await page.eval(`(async () => {
       const frame = () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
-      document.querySelector(".shell__main").style.minHeight = "4000px";
+      (document.querySelector(".settings") || document.querySelector(".shell__main")).style.minHeight = "4000px";
       scrollTo(0, 0);
       await new Promise((ok) => setTimeout(ok, 200));
       scrollTo(0, 900);
       await frame();
-      const nav = document.querySelector(".shell > .nav"), bar = document.querySelector(".topbar").getBoundingClientRect();
-      return { sticky: getComputedStyle(nav).position === "sticky", scrolled: scrollY, bar: bar.height,
-        covered: bar.bottom - nav.getBoundingClientRect().top };
+      const stuck = (el) => !!el && getComputedStyle(el).position === "sticky";
+      const topbar = document.querySelector(".topbar"), nav = document.querySelector(".shell > .nav");
+      const chips = document.querySelector(".settings .subnav"), bar = topbar.getBoundingClientRect(), box = nav.getBoundingClientRect();
+      const pills = document.documentElement.dataset.look === "palette" && stuck(nav);
+      const above = Math.max(0, stuck(topbar) ? bar.bottom : 0, pills ? box.bottom : 0);
+      const list = stuck(chips) ? chips.getBoundingClientRect() : null;
+      return { wrapped: document.documentElement.hasAttribute("data-bar"), scrolled: scrollY, bar: bar.height, barStuck: stuck(topbar),
+        covered: bar.bottom - box.top, chips: !!chips, chipsCovered: list ? above - list.top : 0,
+        room: innerHeight - Math.max(above, list ? list.bottom : 0) };
     })()`);
     page.log({ look, width, size, ...seen });
   }
@@ -339,19 +347,29 @@ export default async function run(page) {
 """
 COVERED_WIDTHS = [601, 700, 768, 1024]  # tablet widths, where the top bar can wrap
 COVERED_SIZES = [100, 150, 200]  # text size in percent of the browser's default
+COVERED_ROOM = 300  # px of the 800 px window that a one-row bar and what sticks with it must leave for content
 
 
-def check_covered(url, tmp_path):
-    views = drive(url, COVERED_STEPS, {"looks": LOOKS, "widths": COVERED_WIDTHS, "sizes": COVERED_SIZES}, tmp_path)
+def check_covered(url, tmp_path, hash=""):
+    arg = {"looks": LOOKS, "widths": COVERED_WIDTHS, "sizes": COVERED_SIZES, "hash": hash}
+    views = drive(url, COVERED_STEPS, arg, tmp_path)
     assert len(views) == len(LOOKS) * len(COVERED_WIDTHS) * len(COVERED_SIZES), len(views)
-    assert all(v["sticky"] and v["scrolled"] > 100 for v in views), [v for v in views if not (v["sticky"] and v["scrolled"] > 100)][:8]
-    covered = [(v["look"], v["width"], v["size"], v["bar"], v["covered"]) for v in views if v["covered"] > 0.5]
-    assert not covered, f"the top bar covers the navigation in {len(covered)} of {len(views)} views: {covered[:12]}"
+
+    def wrong(rule):
+        return [(v["look"], v["width"], v["size"], v) for v in views if not rule(v)][:8]
+
+    assert not wrong(lambda v: v["scrolled"] > 100)
+    assert not wrong(lambda v: v["size"] > 100 or not v["wrapped"])    # one row at 100 percent text
+    assert not wrong(lambda v: v["barStuck"] != v["wrapped"])          # the bar sticks only while it has one row
+    assert not wrong(lambda v: v["covered"] <= 0.5 and v["chipsCovered"] <= 0.5)
+    assert not wrong(lambda v: v["room"] >= (799 if v["wrapped"] and not v["chips"] else COVERED_ROOM))
+    assert not hash or all(v["chips"] for v in views)
 
 
 @pytest.mark.browser_audit
-def test_hub_top_bar_covers_no_navigation(hub, tmp_path):  # noqa: F811
-    check_covered(hub, tmp_path)
+@pytest.mark.parametrize("hash", ["", "#settings"])
+def test_hub_top_bar_covers_no_navigation(hub, tmp_path, hash):  # noqa: F811
+    check_covered(hub, tmp_path, hash)
 
 
 @pytest.mark.browser_audit

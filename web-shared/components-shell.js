@@ -145,10 +145,18 @@ function keepNavFocusVisible(nav, topbar) {
 // ----- the shell (2.1 to 2.5): shell({hub, home, titleOf(section), onSection(section)}) -----
 export function shell(o = {}) {
   const nav = $(".nav"), more = $(".nav__more", nav), frame = nav.parentElement, topbar = $(".topbar", frame);
-  // what sticks below the top bar starts at its real height: at large text the bar wraps and is taller than --top
+  // The bar sticks only while it has one row. What sticks below it starts at the bar's real height (--top there), and at
+  // the window's top when the bar scrolls away.
   if (topbar && typeof ResizeObserver !== "undefined") {
-    new ResizeObserver(() => requestAnimationFrame(() => doc.documentElement.style.setProperty("--bar", topbar.offsetHeight + "px")))
-      .observe(topbar, { box: "border-box" });
+    const below = [nav, $(".shell__main", frame)];
+    new ResizeObserver(() => requestAnimationFrame(() => {
+      const boxes = $$(":scope > :not(.topbar__tools), .topbar__tools > *, .segmented__option", topbar)
+        .map((el) => el.getBoundingClientRect()).filter((box) => box.height > 8);
+      const wrapped = Math.max(...boxes.map((box) => box.top)) >= Math.min(...boxes.map((box) => box.bottom));
+      const height = wrapped ? 0 : topbar.offsetHeight - parseFloat(getComputedStyle(topbar).paddingTop);
+      attr(doc.documentElement, "data-bar", wrapped ? "wrapped" : null);
+      for (const el of below) if (el) el.style.setProperty("--top", height + "px");
+    })).observe(topbar, { box: "border-box" });
   }
   let last = "", drawn = false, via = false, offSet = null;
   if (o.hub != null) conf.hub = o.hub;
