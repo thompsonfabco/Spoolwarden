@@ -203,3 +203,53 @@ def test_f2_connector_change_refused_when_the_web_unit_is_unpaired_before_the_wr
     assert refused.status_code == 403 and refused.json()["error"] == "forbidden"
     assert count("SELECT count(*) FROM devices.connector_client") == 0
     assert count("SELECT count(*) FROM ops.sealed_secret WHERE store = 'C29'") == 0
+
+
+# ---- F3: the sync PC's upload and reports (ENTERPRISE_PG only; HOME and LEGACY_SPLIT keep today's answers)
+
+SYNC_PC = "pc-t05"  # the paired PC of the F3 cases
+
+
+@pytest.fixture
+def sync_pc(moved_pg, pg_role_conn):
+    """A paired PC, and a superuser connection to take its pairing away."""
+    root = pg_role_conn("postgres", autocommit=True)
+    root.execute("INSERT INTO devices.paired_device (device_id, name, token_hash, paired_at, claimed_at)"
+                 " VALUES (%s, 'pc', %s, now(), now())", (SYNC_PC, "e" * 64))
+    return SimpleNamespace(root=root, unpair=lambda: root.execute(
+        "DELETE FROM devices.paired_device WHERE device_id = %s", (SYNC_PC,)))
+
+
+def live_zip() -> bytes:
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("base/x.json", "{}")
+    return buf.getvalue()
+
+
+def test_f3_a_paired_pc_becomes_the_sync_pc(sync_pc):
+    import io
+    from spoolwarden.profiles import builds
+    builds.store_upload("live", io.BytesIO(live_zip()), device_id=SYNC_PC, user_id="1")
+    assert builds.meta()["owner"] == SYNC_PC
+
+
+def test_f3_an_upload_refused_when_the_pc_is_unpaired_before_the_write(sync_pc, monkeypatch):
+    import io
+    from spoolwarden.profiles import builds
+    at_next_write(monkeypatch, sync_pc.unpair)
+    with pytest.raises(builds.NotPaired) as refused:
+        builds.store_upload("live", io.BytesIO(live_zip()), device_id=SYNC_PC, user_id="1")
+    assert refused.value.status == 403 and refused.value.code == "not_paired"
+    assert builds.meta().get("owner") is None
+    assert count("SELECT count(*) FROM profiles.live_file") == 0
+
+
+def test_f3_a_heartbeat_refused_when_the_pc_is_unpaired_before_the_write(sync_pc, monkeypatch):
+    from spoolwarden.profiles import builds, store_tx
+    at_next_write(monkeypatch, sync_pc.unpair)
+    with pytest.raises(builds.NotPaired):
+        builds.record_heartbeat(SYNC_PC, "studio_running", None, "Bambu Studio")
+    assert store_tx.document_row("pc_heartbeat") is None
