@@ -76,11 +76,12 @@ def _probe_database() -> dict[str, str | bool]:
 
 def _probe_inventory() -> dict[str, str | bool] | None:
     """The refusal when the native inventory is configured and does not answer ready; None otherwise. An external
-    backend is not asked. No store is opened here: the service checks its own."""
+    backend is not asked. No store is opened here: the service checks its own. The backend is a bootstrap key, so the
+    files hold it: the database's settings are not read and no guard is called."""
     try:
         from . import config, inventory_backends
 
-        if config.load().get("inventory_backend") != "native":
+        if config.load_files_raw().get("inventory_backend") != "native":
             return None
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # loopback: no proxy
         with opener.open(inventory_backends.NATIVE_URL + "/ready", timeout=_NATIVE_WAIT) as response:
