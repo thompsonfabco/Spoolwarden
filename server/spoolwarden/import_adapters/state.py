@@ -305,7 +305,8 @@ def _telemetry(source):
             return core.Refused(code, place, _ALWAYS)
         natural = (str(values["metric"]), values["source"], str(row.get("at")))
         seen[natural] += 1
-        return _row(code, place, "monitoring.sample", (*natural, seen[natural]), values)
+        return _row(code, place, "monitoring.sample", (*natural, seen[natural]), values,
+                    (("observation.policy_authority", "id"),))
 
     for slot, skip in pages:
         page = telemetry_pages.page_path(path, slot)
@@ -392,7 +393,8 @@ def _projected(place, day, name, row):
                   received_at=_seconds(row.get("received_at")),
                   quality="" if row.get("quality") is None else row["quality"])
     return _row("O09", place, "monitoring.projection_evidence",
-                (name, str(values["epoch"]), str(values["sequence"]), str(values["receiver"])), values)
+                (name, str(values["epoch"]), str(values["sequence"]), str(values["receiver"])), values,
+                (("policy_authority", "id"),))
 
 
 # ---------------------------------------------------------------- O10 to O13 environment
