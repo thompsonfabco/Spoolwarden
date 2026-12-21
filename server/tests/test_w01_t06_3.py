@@ -274,3 +274,33 @@ def test_a_unit_that_does_not_start_leaves_the_others_started(hub, tmp_path):
         frozen = freezer.freeze(lock, hub, run=run, is_active=units.active, proc_root=tmp_path / "none")
         assert frozen.undo() == [hostlayout.HUB_UNIT]
     assert units.running == {hostlayout.WEB_UNIT} and dm.read_mode().mode == dm.LEGACY_SPLIT
+
+
+@posix_only
+def test_a_unit_left_down_does_not_block_the_next_run(hub, tmp_path):
+    units, work = Units(hostlayout.HUB_UNIT), tmp_path / "work"
+
+    def run(command):
+        if command[1] == "stop":
+            units.run(command)          # nothing starts again
+
+    def dump(path, *, holder):
+        raise OSError("disk full")
+
+    with pytest.raises(freezer.FreezeRefused) as stopped, freezer.conversion(
+            hub, work=work, siem_targets=(), dump=dump, run=run, is_active=units.active, proc_root=tmp_path / "none"):
+        pytest.fail("the run must not be handed to the import")
+    assert stopped.value.code == "restart" and hostlayout.HUB_UNIT in stopped.value.message
+    assert dm.read_mode().mode == dm.LEGACY_SPLIT and not freezer.run_file().exists() and not any(work.glob("*"))
+
+
+
+@posix_only
+def test_only_a_split_installation_is_converted(hub, tmp_path):
+    with dm.record_lock():
+        dm.write_record(dm.transition(None, dm.HOME))
+    units = Units(hostlayout.HUB_UNIT)
+    with pytest.raises(freezer.FreezeRefused) as stopped, freezer.conversion(
+            hub, work=tmp_path / "work", siem_targets=(), run=units.run, is_active=units.active):
+        pytest.fail("no run")
+    assert stopped.value.code == "mode" and units.calls == [] and not freezer.run_file().exists()
