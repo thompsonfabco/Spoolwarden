@@ -252,6 +252,11 @@ BOOTSTRAP_KEYS = ("port", "log_level", "modules", "inventory_backend", "inventor
 BOOTSTRAP_PARTS = {"web": ("port",)}                                  # sections split: only these names stay
 SETTINGS_DOCUMENT = "settings"                                        # its row in ops.hub_document
 SPLIT_MARKER = ".settings-in-database"                                # in etc: the files hold the bootstrap keys only
+# The last known copy of the database settings a service needs to start: in etc (written by a save) and in each
+# service's own state folder (written by its start). Never a secret, never saved from.
+START_COPY = "settings-last-known.json"   # its file name in those folders
+START_KEYS = ("server_name",)             # top-level database keys a start needs
+START_WEB_KEYS = ("public_url", "lan")    # and the names in `web`
 
 
 def split_bootstrap(cfg: dict) -> tuple[dict, dict]:
@@ -337,17 +342,58 @@ def load_bootstrap() -> dict:
     return _merge(split_bootstrap(DEFAULTS)[0], split_bootstrap(_load_files())[0])
 
 
-def load_for_start() -> dict:
-    """`load()` for a service's start. With the database away it starts on the bootstrap keys, so the process comes up
-    and answers with its recovery action (design 10.1) instead of restarting over and over."""
-    from . import datastore_mode, moved_store
+def _start_part(cfg: dict) -> dict:
+    """The settings of `cfg` that the last known copy holds (START_KEYS, START_WEB_KEYS), and nothing else."""
+    part = {k: cfg[k] for k in START_KEYS if k in cfg}
+    web = cfg.get("web")
+    if isinstance(web, dict):
+        kept = {k: web[k] for k in START_WEB_KEYS if k in web}
+        if kept:
+            part["web"] = kept
+    return part
+
+
+def _keep_start_copy(folder: Path, cfg: dict) -> None:
+    """Write the last known copy in `folder`. A failure is logged: neither a save nor a start fails over the copy."""
+    data = json.dumps(_start_part(cfg), indent=2).encode("utf-8")
     try:
-        return load()
+        _write(folder / START_COPY, lambda fh: fh.write(data))
+    except OSError as e:
+        import logging
+        logging.getLogger("spoolwarden.config").warning(
+            "the last known copy of the start settings was not written: %s", type(e).__name__)
+
+
+def _last_known(own: Path) -> dict:
+    """The newer of the two copies that reads (the save's in etc, this service's in `own`); {} when neither does."""
+    found = []
+    for f in (paths().etc / START_COPY, own / START_COPY):
+        try:
+            stored = json.loads(f.read_text(encoding="utf-8"))
+            if isinstance(stored, dict):
+                found.append((f.stat().st_mtime_ns, _start_part(stored)))
+        except (OSError, ValueError):
+            continue
+    return max(found, key=lambda x: x[0])[1] if found else {}
+
+
+def load_for_start(own: Path | None = None) -> dict:
+    """`load()` for a service's start; `own` is the folder the service may write (the state folder when not given).
+    With the database away it starts on the bootstrap keys and the last known copy of what a start needs, so the
+    process comes up and answers with its recovery action (design 10.1) instead of restarting over and over. The
+    result is for the start only: `save` never reads the copy."""
+    from . import datastore_mode, moved_store
+    own = paths().state if own is None else own
+    try:
+        cfg = load()
     except (moved_store.Unreachable, datastore_mode.DatastoreRefused) as e:
         import logging
         logging.getLogger("spoolwarden.config").warning(
             "starting without the settings in the database: %s", type(e).__name__)
-        return load_bootstrap()
+        return _merge(load_bootstrap(), _last_known(own))
+    if _in_database():
+        _keep_start_copy(own, cfg)
+    return cfg
 
 
 def _load_files() -> dict:
@@ -631,5 +677,7 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool =
                     _write(managed_marker, lambda fh: fh.write(next_record))
                 elif next_record is None and activation is not None:
                     managed_marker.unlink(missing_ok=True)
+            if in_database:         # after the database committed
+                _keep_start_copy(xf.parent, moved)
         finally:
             _invalidate_load_cache()

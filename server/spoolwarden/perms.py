@@ -46,6 +46,7 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/config.xml", _HUB_READS),
     ("etc/config.json", _HUB_READS),
     (f"etc/{config.SPLIT_MARKER}", _HUB_READS),
+    (f"etc/{config.START_COPY}", _HUB_READS),             # the last known start settings, no secret
     (f"etc/{config.PRINT_ADMISSION_ANCHOR}", _HUB_READS),  # Admission checks read the root-owned host epoch.
     (f"etc/{config.PRINT_MANAGEMENT_MARKER}", _HUB_READS),  # Committed local activation is service-readable.
     ("etc/config.xml.unreadable*", _HUB_READS),          # a set-aside copy keeps what config.xml had
