@@ -75,8 +75,8 @@ class _Tables:
     def types(self, table: str) -> dict:
         if table not in self._types:
             found = self.connection.execute(
-                "SELECT column_name, data_type FROM information_schema.columns"
-                " WHERE table_schema = %s AND table_name = %s", table.split(".")).fetchall()
+                "SELECT a.attname, format_type(a.atttypid, NULL) FROM pg_attribute a"
+                " WHERE a.attrelid = %s::regclass AND a.attnum > 0 AND NOT a.attisdropped", (table,)).fetchall()
             self._types[table] = dict(found)
         return self._types[table]
 
@@ -118,6 +118,9 @@ class _Tables:
             if types.get(column) in ("json", "jsonb"):
                 tests.append(sql.SQL("{}::jsonb = %s").format(name))
                 value = Jsonb(value)
+            elif types.get(column, "").endswith("[]"):
+                # psycopg types a list by its values (bigint[] for a smallint[] column), so the column's type is named
+                tests.append(sql.SQL("{} = %s::{}").format(name, sql.SQL(types[column])))
             else:
                 tests.append(sql.SQL("{} = %s").format(name))
             parameters.append(value)

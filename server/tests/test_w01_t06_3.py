@@ -192,7 +192,8 @@ class _Database:
     """A connection and its cursor, as far as the dump goes before it reads tables."""
 
     def __init__(self):
-        self.answers = [("snapshot-1",), ("spoolwarden",)]  # the exported snapshot, the database's name
+        # the target of the first epoch raise, the exported snapshot, the database's name
+        self.answers = [("spoolwarden",), ("snapshot-1",), ("spoolwarden",)]
 
     def cursor(self):
         return self
