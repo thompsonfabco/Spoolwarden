@@ -124,6 +124,51 @@ def test_f1_replay_refused_when_the_session_ends_before_the_write(webhook_api, m
                  queued["delivery_id"]) == 1
 
 
+def role_gone(api):
+    return lambda: api.root.execute("UPDATE identity.app_user SET role_id = 'viewer' WHERE id = %s", (api.user,))
+
+
+def scope_gone(monkeypatch):
+    """From now on the caller's project and pool scope covers no subscription (as when a project is taken away)."""
+    from spoolwarden.enterprise.store.repos import production_gateway_clients
+    return lambda: monkeypatch.setattr(production_gateway_clients, "scope_match", lambda tx, **kw: False)
+
+
+def queued_delivery(api) -> tuple[dict, dict]:
+    from spoolwarden.plugins.print_management import webhooks
+    sub = json.loads(create(api).body)
+    [queued] = webhooks.enqueue_scoped_event({"event_kind": "job.held", "owner_id": api.user,
+                                              "project_key": "default", "pool_id": POOL, "idempotency_key": "evt-1"})
+    return sub, queued
+
+
+def test_f1_create_refused_when_the_role_goes_before_the_write(webhook_api, monkeypatch):
+    at_next_write(monkeypatch, role_gone(webhook_api))
+    assert create(webhook_api).status_code == 403
+    assert count("SELECT count(*) FROM delivery.pm_webhook_subscription") == 0
+
+
+@pytest.mark.parametrize("take_away,status", [("role", 403), ("scope", 404)])
+def test_f1_revoke_refused_when_the_role_or_scope_goes_before_the_write(webhook_api, monkeypatch, take_away, status):
+    sub = json.loads(create(webhook_api).body)
+    at_next_write(monkeypatch, role_gone(webhook_api) if take_away == "role" else scope_gone(monkeypatch))
+    refused = call(webhook_api, "DELETE", f"/api/production/v1/webhooks/{sub['id']}", sub_id=sub["id"])
+    assert refused.status_code == status, refused.body
+    assert count("SELECT count(*) FROM delivery.pm_webhook_subscription WHERE revoked_at IS NULL") == 1
+
+
+@pytest.mark.parametrize("take_away,status", [("role", 403), ("scope", 404)])
+def test_f1_replay_refused_when_the_role_or_scope_goes_before_the_write(webhook_api, monkeypatch, take_away, status):
+    sub, queued = queued_delivery(webhook_api)
+    at_next_write(monkeypatch, role_gone(webhook_api) if take_away == "role" else scope_gone(monkeypatch))
+    refused = call(webhook_api, "POST", f"/api/production/v1/webhooks/{sub['id']}/replay",
+                   {"delivery_id": queued["delivery_id"]}, sub_id=sub["id"])
+    assert refused.status_code == status, refused.body
+    assert webhook_api.sent == []
+    assert count("SELECT count(*) FROM delivery.pm_webhook_delivery WHERE delivery_id = %s AND lease_until IS NULL",
+                 queued["delivery_id"]) == 1
+
+
 # ---- F2: the web unit's routes (push subscriptions, connector sign-ins)
 
 WEB_UNIT = "dev-t05-web"  # the web unit's paired device id in the F2 cases
