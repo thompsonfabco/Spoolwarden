@@ -306,6 +306,7 @@ test_w01_t06_2.py
 test_w01_t06_3.py
 test_w01_t06_4.py
 test_w01_t06_5.py
+test_w01_t06_5b.py
 test_w01_t06_6.py
 test_w01_t06_7.py
 test_w01_work_order_audit.py

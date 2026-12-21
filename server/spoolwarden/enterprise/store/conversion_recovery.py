@@ -20,7 +20,7 @@ from typing import Any
 from ... import config
 from ... import datastore_mode as dm, safe_fs
 from ...import_adapters import core
-from ...inventory import import_rows
+from ...inventory import import_look, import_rows
 from . import conversion_files as files
 from . import conversion_freeze as freezer
 from . import conversion_import, conversion_preflight, conversion_seals, conversion_validate
@@ -104,7 +104,7 @@ def _verify(owner, run: freezer.Conversion, done, confirm: Callable[[list[str]],
     """What must hold before anything is final: the import matches, and every record left out was shown to the owner
     with its reason."""
     _validate(owner, run)
-    # T06-5b: the independent comparison is called here, and refuses with FreezeRefused.
+    import_look.check_frozen(owner, run)     # the same answers through the program's own readers (T06-5b)
     lines = [f"{r.code} {r.place}: {r.reason}" for r in getattr(done, "refused", ())]
     new = [line for line in lines if _line_digest(line) not in run.accepted]
     if not new:
