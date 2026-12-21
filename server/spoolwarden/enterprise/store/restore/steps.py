@@ -1138,7 +1138,7 @@ def run(
     # including drills, remain closed until activated on their own host.
     serving_host = False
     if target_conninfo is None:
-        flags = config.load().get("modules")
+        flags = config.load_bootstrap().get("modules")     # no database read: its store refuses to open here
         serving_host = (os.path.lexists(config.paths().etc / config.PRINT_ADMISSION_ANCHOR)
                         or (isinstance(flags, dict) and flags.get("print_management") is True))
 

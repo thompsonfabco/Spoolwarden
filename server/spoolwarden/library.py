@@ -628,7 +628,11 @@ class Library:
             if not ROW_PATH.fullmatch(path):
                 e = None
             elif database:      # here `root` is the version's name
-                e = json.loads(_stored_entry(self.root.name, path, row.get("sha256")).decode("utf-8"))
+                try:            # one missing or damaged entry is left out, as when the files are read
+                    e = json.loads(_stored_entry(self.root.name, path, row.get("sha256")).decode("utf-8"))
+                except (LibraryError, UnicodeDecodeError, ValueError) as error:
+                    log.warning("library entry %s is left out: %s", path, error)
+                    e = None
             else:
                 e = _read_json(self.root / path)
             self._cache[path] = e if isinstance(e, dict) else None

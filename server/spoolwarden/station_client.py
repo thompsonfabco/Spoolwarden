@@ -265,22 +265,70 @@ def _pins_table():
     return moved_store.forms().Records("devices.endpoint_pin", ("kind", "key"), touch="updated_at")
 
 
+HUB_PATH = "/api/web/station/"  # the Hub's routes for the web unit (api/routes_web_station.py)
+_hub_channel = None  # the web unit's channel to the Hub, set at its start; None in every other process
+
+
+def use_hub(kit) -> None:
+    """The web unit: ask `kit` for the station pairing and the pins when they live in the database."""
+    global _hub_channel
+    _hub_channel = kit
+
+
+def _from_hub(code: str) -> bool:
+    from . import moved_store
+    return _hub_channel is not None and moved_store._process(None) == "web" and moved_store.in_database(code)
+
+
+def _ask_hub(op: str, body: dict) -> dict:
+    """The Hub's answer. A Hub that does not answer is moved_store.Unreachable: never "no pairing" or "no pin"."""
+    from . import moved_store
+    from .web.slots import SlotError
+    try:
+        reply = _hub_channel.post(HUB_PATH + op, body)
+    except (SlotError, OSError) as e:
+        raise moved_store.Unreachable("the Hub does not answer for the station pairing", reason="hub_unreachable") from e
+    if not isinstance(reply, dict):
+        raise moved_store.Unreachable("the Hub sent an answer this unit does not understand", reason="hub_unreachable")
+    return reply
+
+
 def pin_get(kind: str, key: str) -> str | None:
     """The fingerprint kept for (`kind`, `key`): "tag" with the source's address, "reader" with the reader's. None
     when none is kept. In ENTERPRISE_PG a database that does not answer raises (moved_store.Unreachable): it is never
     "no pin", which would re-pin on first use."""
     from . import moved_store
+    if _from_hub("C21"):
+        return _ask_hub("pin", {"kind": kind, "key": key}).get("fingerprint") or None
     if moved_store.in_database("C21"):
-        with moved_store.read() as tx:
-            row = _pins_table().get(tx, kind, key)
+        from .enterprise.store.errors import PermissionDenied
+        try:
+            with moved_store.read() as tx:
+                row = _pins_table().get(tx, kind, key)
+        except PermissionDenied as e:    # the web unit's role may not read the pins: unknown, never "no pin"
+            raise moved_store.Unreachable("this process may not read the pins", reason="no_read_role") from e
         return (row["fingerprint"] or "").lower() or None if row is not None else None
     return _read_pins().get((kind, key)) or None
+
+
+def pin_keep(kind: str, key: str, fp: str) -> str:
+    """ENTERPRISE_PG, the Hub: keep `fp` only when (`kind`, `key`) has no pin, in one insert, so a pin kept meanwhile is
+    never replaced; the pin that is kept now."""
+    from . import moved_store
+    with moved_store.write() as tx:
+        table = _pins_table()
+        table.add_new(tx, {"kind": kind, "key": key, "fingerprint": fp.lower()})
+        row = table.get(tx, kind, key)
+    return (row["fingerprint"] or "").lower()
 
 
 def pin_set(kind: str, key: str, fp: str | None) -> None:
     """Keep `fp` for (`kind`, `key`), replacing the one there; None drops it (the owner saved the address again).
     State data: XML, written whole and owned like the state folder's other files."""
     from . import datastore_mode, moved_store, pairing
+    if _from_hub("C21"):    # the web unit only ever keeps a pin on first use; the Hub keeps one already there
+        _ask_hub("pin_first", {"kind": kind, "key": key, "fingerprint": fp})
+        return
     if moved_store.in_database("C21"):
         with moved_store.write() as tx:
             if fp:
@@ -307,6 +355,11 @@ def pin_set(kind: str, key: str, fp: str | None) -> None:
 
 def _station_info() -> dict | None:
     from . import pairing
+    if _from_hub("C13"):
+        reply = _ask_hub("info", {})
+        if reply.get("ambiguous"):
+            raise pairing.AmbiguousStation(str(reply["ambiguous"]))
+        return reply.get("station")
     try:
         return pairing.station_info()
     except (OSError, ValueError) as e:
