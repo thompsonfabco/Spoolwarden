@@ -493,10 +493,14 @@ def conversion(live: core.Source, *, work: Path = WORK, siem_targets: tuple[str,
                 run.hashes_complete = True
                 run.set_phase("snapshot")
             except BaseException as exc:
-                shutil.rmtree(folder, ignore_errors=True)
-                if frozen is not None:          # a freeze that failed has put everything back itself
-                    _give_up(frozen, exc)       # raises when a unit stayed down: the run file then names them all
-                run_file(record).unlink(missing_ok=True)
+                with _handled(signal.SIG_IGN):
+                    try:
+                        if frozen is not None:          # a freeze that failed has put everything back itself
+                            _give_up(frozen, exc)       # raises when a unit stayed down, and names it
+                    finally:
+                        shutil.rmtree(folder, ignore_errors=True)
+                        if dm.read_mode().mode != dm.MIGRATING:     # else it is what a recovery goes by
+                            run_file(record).unlink(missing_ok=True)
                 raise
         try:
             yield run
