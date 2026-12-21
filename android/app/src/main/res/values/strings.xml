@@ -4017,7 +4017,10 @@
     <!-- 1=detail -->
     <string name="cli_events_reason_refused">the Hub refused them (%1$s)</string>
     <!-- 1=kinds -->
-    <string name="cli_events_reason_unlisted">the command line may not record %1$s events</string>
+    <string name="cli_events_security_not_recorded">the change was made, but this security event is not in the log: %1$s</string>
+    <!-- 1=kinds -->
+    <string name="cli_events_unlisted_not_recorded">the change was made, but this event is not in the log: %1$s</string>
+    <string name="cli_events_unpair_fix">to have an unpairing in the log, unpair devices on the Hub\'s web page</string>
     <string name="cli_action_access_code">replace Access Code</string>
     <string name="cli_action_address">change address</string>
     <string name="cli_action_api_key">set or replace Moonraker API key</string>

@@ -45,7 +45,7 @@ def test_nobody_else_may_hand_over_command_line_events(hub, store):  # noqa: F81
     assert store.last_id() == 0
 
 
-@pytest.mark.parametrize("kind", ["device.removed", "spool.moved", "auth.denied", "enterprise.session_revoked", "hub.started", "audit.spool_broken"])
+@pytest.mark.parametrize("kind", ["spool.moved", "auth.denied", "enterprise.session_revoked", "hub.started", "audit.spool_broken"])
 def test_only_the_listed_kinds_pass_and_all_or_none(hub, store, kind):  # noqa: F811
     r = hub.post("/api/events/cli", json={"events": [RENAMED, {**RENAMED, "kind": kind}]}, headers=command_line())
     assert r.status_code == 400 and store.last_id() == 0        # not even the good one before it
@@ -61,6 +61,13 @@ def test_an_event_dated_ahead_is_refused_with_400_and_a_near_one_passes(hub, sto
     assert store.last_id() == 0
     r = hub.post("/api/events/cli", json={"events": [{**RENAMED, "at": stamp(timedelta(minutes=4))}]}, headers=command_line())
     assert r.status_code == 200 and store.last_id() == 1
+
+
+def test_an_unpairing_with_data_that_fits_it_is_refused(hub, store):  # noqa: F811
+    unpaired = {"kind": "device.removed", "at": RENAMED["at"], "subject": {"type": "device", "id": "d1", "name": "Phone"},
+                "data": {"kind": "phone"}, "actor": {"type": "cli"}}
+    r = hub.post("/api/events/cli", json={"events": [RENAMED, unpaired]}, headers=command_line())
+    assert r.status_code == 400 and store.last_id() == 0
 
 
 def test_a_malformed_hand_over_is_refused(hub, store):  # noqa: F811
@@ -150,7 +157,9 @@ def test_an_event_the_command_line_may_not_hand_over_is_named_not_dropped(capsys
     api = Api()
     event_handover.finish(sink, lambda: api)
     assert [i["kind"] for i in api.posts[0][1]["events"]] == ["printer.changed"]       # the listed one still goes
-    assert "the command line may not record spool.moved events" in flat(capsys.readouterr().err)
+    err = flat(capsys.readouterr().err)
+    assert "Warning: the change was made, but this event is not in the log: spool.moved" in err
+    assert "check that the Hub is running" not in err and "security" not in err
 
 
 def test_a_security_event_is_named_in_the_warning_and_never_handed_over(capsys):
@@ -158,7 +167,16 @@ def test_a_security_event_is_named_in_the_warning_and_never_handed_over(capsys):
     api = Api()
     event_handover.finish(sink, lambda: api)
     assert [i["kind"] for i in api.posts[0][1]["events"]] == ["printer.changed"]
-    assert "the command line may not record device.removed events" in flat(capsys.readouterr().err)
+    err = flat(capsys.readouterr().err)
+    assert "Warning: the change was made, but this security event is not in the log: device.removed" in err
+    assert "Fix: to have an unpairing in the log, unpair devices on the Hub's web page" in err
+    assert "check that the Hub is running" not in err
+
+
+def test_the_web_page_advice_is_given_for_an_unpairing_only(capsys):
+    event_handover.finish(sink_with(("settings.changed", "hub", {"type": "cli"}, {"group": "general"})), lambda: pytest.fail("the Hub was asked"))
+    err = flat(capsys.readouterr().err)
+    assert "this security event is not in the log: settings.changed" in err and "Fix:" not in err
 
 
 def test_a_failure_of_the_hand_over_itself_is_a_notice_not_a_crash(capsys):
