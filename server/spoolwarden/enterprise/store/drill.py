@@ -6,6 +6,10 @@ against it (reading live security state read-only from the production database),
 verifies row counts (allowing never-wider removals), audit chain integrity,
 start-up self-check, and five sample RLS reads, and tears down the throwaway
 cluster. This module contains no SQL of its own.
+
+A converted Hub (ENTERPRISE_PG) and an archive of that mode take no restore run:
+the archive is loaded and proved against its manifest (counts, digests, artifacts
+in the dump), the live epoch is raised, and the throwaway target is never bound.
 """
 from __future__ import annotations
 
@@ -416,7 +420,7 @@ def never_wider_preview_pinned(
     operator saw listed."""
     sha = restore.dump_sha256(Path(dump_path))
     result, restored = _drill(dump_path, live_state_xml=live_state_xml, check_pending=not resuming,
-                              expect_sha256=sha)
+                              expect_sha256=sha, preview=True)
     if not result.ok or restored is None:
         return result, (), sha
     return result, _wider_rows(result, restored), sha
@@ -475,6 +479,7 @@ def _drill(
     live_state_xml: Path | None = None,
     check_pending: bool = True,
     expect_sha256: str | None = None,
+    preview: bool = False,
 ) -> tuple[DrillResult, RestoreResult | None]:
     started = time.monotonic()
     now = _utc_now()
@@ -524,28 +529,47 @@ def _drill(
         drill_marker = drill_dir / "restore-pending.xml"
         drill_work = drill_dir / "restore-work"
 
-        res = restore.run(
-            actual_dump,
-            allow_wider=False,
-            resume=False,
-            abandon=False,
-            target_conninfo=target_conninfo,
-            live_conninfo=live_conninfo,
-            marker_path=drill_marker,
-            work_dir=drill_work,
-            live_state_xml=live_state_xml,
-            expect_sha256=expect_sha256,
-        )
-        if not res.ok:
-            raise StoreError(f"drill restore did not succeed: {res.details}")
-        restored = res
+        bound = (manifest.mode == datastore_mode.ENTERPRISE_PG
+                 and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG)
+        if bound:
+            if preview:
+                raise StoreError("a converted Hub's archive has no never-wider preview: no restore of it applies one")
+            admin_conninfo = restore.make_conninfo(
+                host=host,
+                port=port,
+                dbname="spoolwarden",
+                user="postgres",
+                application_name="spoolwarden-drill",
+            )
+            drill_work.mkdir(mode=_PRIVATE_DIR_MODE)
+            restore.verify_drill_archive(admin_conninfo, actual_dump, manifest, drill_work)
+        else:
+            res = restore.run(
+                actual_dump,
+                allow_wider=False,
+                resume=False,
+                abandon=False,
+                target_conninfo=target_conninfo,
+                live_conninfo=live_conninfo,
+                marker_path=drill_marker,
+                work_dir=drill_work,
+                live_state_xml=live_state_xml,
+                expect_sha256=expect_sha256,
+            )
+            if not res.ok:
+                raise StoreError(f"drill restore did not succeed: {res.details}")
+            restored = res
+            removed_by_never_wider = restore.verify_drill_counts(target_conninfo, manifest, res)
 
-        removed_by_never_wider = restore.verify_drill_counts(target_conninfo, manifest, res)
         restore.verify_drill_audit_chain(target_conninfo)
         restore.verify_drill_self_check(target_conninfo)
-        rls_passed = restore.verify_drill_rls_samples(target_conninfo)
+        rls_passed = restore.verify_drill_rls_samples(target_conninfo, restore_event=not bound)
         if rls_passed < 5:
             raise StoreError(f"drill RLS sample checks incomplete ({rls_passed}/5)")
+        if bound and dump_path is not None:
+            from . import datastore_epoch
+
+            datastore_epoch.record_epoch(required=True)  # the live epoch only; a dump the drill takes raises it itself
 
         duration_s = time.monotonic() - started
         result = DrillResult(

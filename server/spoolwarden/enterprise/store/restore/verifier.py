@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from .. import migrate, render
 from ..errors import RestorePendingError, RoleCheckError, StoreError
@@ -15,10 +16,67 @@ from .models import (
     _psycopg,
     _to_bytes,
 )
-from .pg_dump_restore import _query_dump_metadata, restore_data_tables
-from .steps import _append_owner_security_event
+from .pg_dump_restore import _query_dump_metadata, inspect_dumped_blobs, restore_data_tables
+from .steps import _append_owner_security_event, _cutover_refusal
 
 log = logging.getLogger(__name__)
+
+
+def verify_drill_target(target_conninfo: str, *, created: str = "") -> str:
+    """Refuse a drill target that is, or may be, the live database, and return the target cluster's system identifier.
+
+    Before the load (``created`` empty) the target must hold no cutover row. After it a copied row is expected, and the
+    cluster must still be the one ``created`` names. The target is never bound: this only reads."""
+    from .... import datastore_mode
+
+    record = datastore_mode.read_mode().record
+    live = record.system_identifier if record is not None else ""
+    conn = _connect(target_conninfo, autocommit=True)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT system_identifier::text FROM pg_catalog.pg_control_system()")
+            system = str(cur.fetchone()[0])
+            if not live or system == live:
+                raise StoreError("drill target refused: it is not shown to be a cluster other than the live database's")
+            if created and system != created:
+                raise StoreError("drill target refused: it is not the cluster this drill loaded")
+            if not created and _cutover_refusal(cur):
+                raise StoreError("drill target refused: it already has a datastore cutover row")
+    finally:
+        conn.close()
+    return system
+
+
+def verify_drill_archive(target_conninfo: str, dump_file: Path, manifest: DumpManifest, work_dir: Path) -> None:
+    """Load a converted Hub's archive into the drill's own cluster and prove it, without binding the target.
+
+    ``target_conninfo`` is the throwaway cluster's superuser. The load is the restore's own, which checks the dump's
+    SHA-256, every loaded table's count and digest and the migrations against the manifest. Then the copied cutover row
+    must still hold the archive's cutover and epoch, and every artifact the manifest names must be whole in the dump."""
+    from . import load as restore_load
+
+    created = verify_drill_target(target_conninfo)
+    conn = _connect(target_conninfo, autocommit=False)
+    try:
+        restore_load.load(conn, dump_file, manifest, work_dir)
+    finally:
+        conn.close()
+    verify_drill_target(target_conninfo, created=created)
+
+    conn = _connect(target_conninfo, autocommit=True)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT cutover_id, epoch FROM sw_meta.datastore_singleton")
+            row = cur.fetchone()
+    finally:
+        conn.close()
+    if row is None or (str(row[0]), int(row[1])) != (manifest.cutover_id, manifest.epoch):
+        raise StoreError("drill check: the restored cutover row does not hold the archive's cutover and epoch")
+
+    states = inspect_dumped_blobs(dump_file, manifest.artifact_blobs, pg_major=manifest.pg_major)
+    bad = sorted(f"{digest}: {state}" for digest, state in states.items() if state != "ok")
+    if bad:
+        raise StoreError("drill check: artifacts are not whole in the dump: " + ", ".join(bad))
 
 
 def verify_drill_counts(
@@ -190,8 +248,11 @@ def verify_drill_self_check(target_conninfo: str) -> None:
             conn.close()
 
 
-def verify_drill_rls_samples(target_conninfo: str) -> int:
-    """Execute 5 sample RLS checks against the restored throwaway database. Returns checks passed (5)."""
+def verify_drill_rls_samples(target_conninfo: str, *, restore_event: bool = True) -> int:
+    """Execute 5 sample RLS checks against the restored throwaway database. Returns checks passed (5).
+
+    ``restore_event`` False: the database was loaded without a restore run, so no ``audit.restored`` event was
+    written; sample 4 then asks for any event."""
     psycopg, _sql, _ts = _psycopg()
     passed = 0
 
@@ -222,9 +283,10 @@ def verify_drill_rls_samples(target_conninfo: str) -> int:
             cur.execute("SELECT ctx.begin_task('siem')")
             if not bool(cur.fetchone()[0]):
                 raise RoleCheckError("RLS sample 4 failed: ctx.begin_task('siem') refused")
-            cur.execute("SELECT count(*) FROM v_auditor.event WHERE kind = 'audit.restored'")
+            cur.execute("SELECT count(*) FROM v_auditor.event" + (" WHERE kind = 'audit.restored'" if restore_event else ""))
             if int(cur.fetchone()[0]) < 1:
-                raise RoleCheckError("RLS sample 4 failed: v_auditor.event missing audit.restored")
+                raise RoleCheckError("RLS sample 4 failed: v_auditor.event missing "
+                                     + ("audit.restored" if restore_event else "events"))
             passed += 1
         conn.rollback()
     finally:
