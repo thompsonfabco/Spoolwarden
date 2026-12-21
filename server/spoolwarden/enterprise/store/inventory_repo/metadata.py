@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
+from .. import named_lock
 from .gate import write_transaction
 
 # a field row in the order of the port; the keys order by their bytes, as in SQLite

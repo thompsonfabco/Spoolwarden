@@ -91,8 +91,10 @@ def set_egress(tx: Any, hosts: Iterable[str]) -> None:
 # ---- subscriptions
 
 def subscription(tx: Any, subscription_id: str, *, lock: bool = False) -> dict[str, Any] | None:
-    tail = " FOR UPDATE" if lock else ""
-    tx.cur.execute(f"SELECT * FROM delivery.pm_webhook_subscription WHERE id = %s{tail}", (subscription_id,))
+    if lock:
+        tx.cur.execute("SELECT * FROM delivery.pm_webhook_subscription WHERE id = %s FOR UPDATE", (subscription_id,))
+    else:
+        tx.cur.execute("SELECT * FROM delivery.pm_webhook_subscription WHERE id = %s", (subscription_id,))
     rows = _rows(tx)
     return _subscription(rows[0]) if rows else None
 
@@ -129,8 +131,10 @@ def revoke(tx: Any, subscription_id: str, now: float) -> None:
 # ---- deliveries
 
 def delivery(tx: Any, delivery_id: str, *, lock: bool = False) -> dict[str, Any] | None:
-    tail = " FOR UPDATE" if lock else ""
-    tx.cur.execute(f"SELECT * FROM delivery.pm_webhook_delivery WHERE delivery_id = %s{tail}", (delivery_id,))
+    if lock:
+        tx.cur.execute("SELECT * FROM delivery.pm_webhook_delivery WHERE delivery_id = %s FOR UPDATE", (delivery_id,))
+    else:
+        tx.cur.execute("SELECT * FROM delivery.pm_webhook_delivery WHERE delivery_id = %s", (delivery_id,))
     rows = _rows(tx)
     return _delivery(rows[0]) if rows else None
 
@@ -170,10 +174,12 @@ def queued_count(tx: Any, subscription_id: str) -> int:
 
 def dead_letters(tx: Any, owner_id: str, subscription_id: str | None = None) -> list[dict[str, Any]]:
     """The owner's dead letters in the order they failed (the order the cap evicts by)."""
-    where, params = "owner_id = %s AND status = %s", [owner_id, DEAD_LETTER]
-    if subscription_id is not None:
-        where, params = where + " AND subscription_id = %s", [*params, subscription_id]
-    tx.cur.execute(f"SELECT * FROM delivery.pm_webhook_delivery WHERE {where} ORDER BY failed_at, seq", params)
+    if subscription_id is None:
+        tx.cur.execute("SELECT * FROM delivery.pm_webhook_delivery WHERE owner_id = %s AND status = %s"
+                       " ORDER BY failed_at, seq", (owner_id, DEAD_LETTER))
+    else:
+        tx.cur.execute("SELECT * FROM delivery.pm_webhook_delivery WHERE owner_id = %s AND status = %s"
+                       " AND subscription_id = %s ORDER BY failed_at, seq", (owner_id, DEAD_LETTER, subscription_id))
     return [_delivery(row) for row in _rows(tx)]
 
 

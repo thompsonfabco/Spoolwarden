@@ -282,6 +282,7 @@ class TokenStore:
             raise TokenFileError([demo.NOT_IN_DEMO])
         if self._db():
             with self._lock, moved_store.write() as tx:
+                tx.cur.execute(LOCK_SEEN)      # first: a "seen" insert holds it while it waits for the token row
                 tx.cur.execute(LOCK_TOKENS)
                 tokens, n = _db_tokens(tx)
                 hit = [t for t in tokens if t["id"] == ref] or [t for t in tokens if t["name"] == ref]
