@@ -469,12 +469,11 @@ def _forget(read_id: str) -> None:
 # ---------- the readers: Claude (cloud) and the local reader (local_reader.py) ----------
 
 def _api_key() -> str:
-    path = config.paths().etc / "anthropic_key"
-    datastore_mode.guard_store("S08", path)
+    from .cli import context
     try:
-        key = path.read_text(encoding="utf-8").strip()
-    except OSError:
-        key = ""
+        key = context.read_key()
+    except OSError:                      # the database does not answer: not the same as no key
+        raise ReadError("bad_key", "the Anthropic API key could not be read") from None
     if not key:
         raise ReadError("bad_key", "no Anthropic API key is set on the server")
     return key
@@ -665,7 +664,7 @@ def _call(sm: InventoryClient, images: list[bytes], hint: str, tag_uid: str | No
         refund = None
         try:
             if charge is not None:
-                if client is None:
+                if client is None and not moved_store.in_database("S08"):
                     datastore_mode.guard_store("S08", config.paths().etc / "anthropic_key")
                 refund = charge()
             raw = _cloud(cfg, fils, vendors, images, hint, tag, when, client, orders)

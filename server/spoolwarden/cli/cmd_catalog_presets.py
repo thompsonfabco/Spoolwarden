@@ -225,7 +225,7 @@ def cmd_library_token(remove: bool, yes: bool = False) -> int:
         return output.USAGE
     from ..setup_page import _present
 
-    library._token_path()
+    library._token_in_database() or library._token_path()
     had = _present(library.TOKEN_FILE)
     try:
         library.write_token(token)

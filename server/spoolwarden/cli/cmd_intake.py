@@ -225,7 +225,7 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
     deleted = None
     cfg = config.load()
     # Even after disabling local intake, the installed reader may still need its switch changed.
-    datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+    local_reader._token_in_database()
     previous = copy.deepcopy(cfg)
     if value is not None:
         want = value == "on"
@@ -272,7 +272,7 @@ def cmd_local_intake_token(remove: bool) -> int:
 
     if not context._is_root() and not context._no_systemd():
         return output.need_sudo(context._sudo_command("sudo spoolwarden local-intake token"))
-    datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+    local_reader._token_in_database()
     if remove:
         print("Reader token removed." if local_reader.remove_token() else "No reader token was set.")
         return 0
@@ -281,7 +281,7 @@ def cmd_local_intake_token(remove: bool) -> int:
     except EOFError:
         return _input_ended()
     try:
-        datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+        local_reader._token_in_database()
         local_reader.write_token(token)
     except ValueError as e:
         _err_line(f"{e}; nothing was changed")

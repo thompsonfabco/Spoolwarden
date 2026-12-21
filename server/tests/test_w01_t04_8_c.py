@@ -9,6 +9,7 @@ import pytest
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401
 from spoolwarden import config, firstrun, languages, library, local_reader, moved_store, voice_state
 from spoolwarden.cli import context
+from spoolwarden.setup_page import shell_html
 from spoolwarden.web import push
 
 
@@ -122,3 +123,18 @@ def test_push_key_round_trip(moved_pg):
 def test_push_key_unreachable(moved_unreachable):
     with pytest.raises(OSError):
         push.vapid()
+
+
+def test_pg_the_setup_page_sees_the_stored_secrets(moved_pg):
+    names = ("anthropic_key", "local_intake_token", "github_token")
+    assert not any(shell_html._present(name) for name in names)
+    context.write_key("synthetic-key")
+    local_reader.write_token("synthetic-token")
+    library.write_token("synthetic-token")
+    assert all(shell_html._present(name, strict=True) for name in names)
+
+
+def test_the_setup_page_does_not_read_no_key_without_a_database(moved_unreachable):
+    assert shell_html._present("anthropic_key") is False
+    with pytest.raises(moved_store.Unreachable):
+        shell_html._present("anthropic_key", strict=True)

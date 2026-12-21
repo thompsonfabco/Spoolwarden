@@ -10,7 +10,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 
-from .. import config, datastore_mode, languages, qr, shared_files
+from .. import config, datastore_mode, languages, moved_store, qr, shared_files
 from ..web.slots import CLI_DEVICE, INTAKE_DEVICE
 
 STATIC = Path(__file__).resolve().parent.parent / "setup_static"
@@ -56,11 +56,21 @@ BUILT_IN_DEVICES = (INTAKE_DEVICE, CLI_DEVICE)
 def _present(name: str, *, strict: bool = False) -> bool:
     """Optional indicators can be unavailable. Writes and preview need the precise refusal."""
     try:
+        if name in ("anthropic_key", "local_intake_token", "github_token") and moved_store.in_database(
+                {"anthropic_key": "S08", "local_intake_token": "S09", "github_token": "S26"}[name]):
+            from .. import library, local_reader
+            from ..cli import context
+            read = {"anthropic_key": context.read_key, "local_intake_token": local_reader._token, "github_token": library._token}
+            return bool(read[name]())
         path = config.paths().etc / name
         if name in ("anthropic_key", "local_intake_token"):
             datastore_mode.guard_store("S08" if name == "anthropic_key" else "S09", path)
         return path.stat().st_size > 0
     except datastore_mode.DatastoreRefused:
+        if strict:
+            raise
+        return False
+    except moved_store.Unreachable:
         if strict:
             raise
         return False
