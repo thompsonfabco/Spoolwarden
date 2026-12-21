@@ -34,7 +34,7 @@ SEEDS = {
     46: ("INSERT INTO inventory.import_report (kind, finished, source_kind, source_version, vendors, filaments, spools,"
          " fields, settings, anomalies) VALUES ('file', '2026-01-01T00:00:00Z', 'native', '1', 1, 1, 1, '{}', '{}', '{}')",),
     47: ("INSERT INTO ops.inventory_outbox (operation_id, producer, method, path, request_body, request_digest, dataset_id)"
-         " VALUES ('op1', 'home-web', 'PUT', '/api/v1/spool/1/use', '{}', repeat('a', 64), repeat('b', 64))",),
+         " VALUES ('op1', 'home-web', 'PUT', '/probe/use', '{}', repeat('a', 64), repeat('b', 64))",),
     48: ("INSERT INTO ops.inventory_selection (selection_key, generation) VALUES (repeat('c', 64), 1)",),
     49: ("INSERT INTO sw_meta.migration_run (run_id, cutover_id) VALUES (repeat('1', 32), 'schema-gate')",),
     50: ("INSERT INTO sw_meta.import_pending (run_id, target_table, source_key, seq, payload, digest)"
