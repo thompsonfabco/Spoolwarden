@@ -225,3 +225,34 @@ def test_the_demo_and_a_changed_inventory_send_nothing(moved_pg, monkeypatch):  
     assert outbox.resend_pending("a" * 64) == 0 and calls == ["K1"]
     with pytest.raises(InventoryError, match="demo"):
         outbox.send("K2", "PUT", "spool/1/use", {"use_weight": 3}, dataset_id="a" * 64)
+
+
+@pytest.mark.parametrize("answer", [{"id": 1}, InventoryError("no such spool", status=404)])
+def test_the_demo_switched_on_during_a_send_marks_nothing(moved_pg, monkeypatch, answer):  # noqa: F811
+    on = []             # not empty once the demo is on
+    calls = []          # the keys sent
+    lost = [True]       # the first request gets no answer
+
+    class Service:
+        def keyed(self, method, path, body, headers):
+            calls.append(headers["Idempotency-Key"])
+            if lost:
+                lost.pop()
+                raise InventoryError("no answer", status=None)
+            on.append(True)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    monkeypatch.setattr(outbox, "_service", Service)
+    monkeypatch.setattr(outbox.demo, "is_on", lambda: bool(on))
+    here = "a" * 64
+    with pytest.raises(InventoryError):
+        outbox.send("K1", "PUT", "spool/1/use", {"use_weight": 3}, dataset_id=here)
+    assert outbox.resend_pending(here) == 0 and calls == ["K1", "K1"]
+    on.clear()
+    with pytest.raises(InventoryError) as stopped:
+        outbox.send("K2", "PUT", "spool/2/use", {"use_weight": 3}, dataset_id=here)
+    assert (stopped.value.status, stopped.value.unsure) == (503, True)
+    on.clear()
+    assert [row[1] for row in outbox._queue(here)] == ["K1", "K2"]
