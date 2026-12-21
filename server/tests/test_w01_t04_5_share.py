@@ -111,3 +111,11 @@ def test_pg_an_unreachable_database_is_never_nothing_queued(moved_unreachable):
         share_queue._write(RID, {"entries": {}, "failed": None})
     with pytest.raises(moved_store.Unreachable):
         share_queue.forget([RID])
+
+
+def test_forget_without_the_records_folder_keeps_every_row(moved_pg, tmp_path, monkeypatch):
+    share_queue._write(RID, {"entries": {RID: "e1"}, "failed": None})
+    monkeypatch.setattr(intake_history, "_root", lambda: tmp_path / "not-mounted")    # not seen is not deleted
+    assert share_queue.forget([]) == 0
+    assert share_queue.state(RID)["entries"] == 1
+    assert share_queue.forget([RID]) == 1    # a record said to be deleted still goes

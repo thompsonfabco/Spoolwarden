@@ -211,13 +211,14 @@ def claim_due(tx: Any, *, now: float, lease_until: float, limit: int | None) -> 
     """Lease up to `limit` (None: all) due queued deliveries of active subscriptions, in queue order. A delivery
     under another sender's unexpired lease is not due; rows another transaction holds are skipped, not waited for."""
     tx.cur.execute(
-        "UPDATE delivery.pm_webhook_delivery d SET lease_until = %s WHERE d.delivery_id IN ("
-        " SELECT q.delivery_id FROM delivery.pm_webhook_delivery q"
+        "WITH picked AS MATERIALIZED (SELECT q.delivery_id FROM delivery.pm_webhook_delivery q"
         " JOIN delivery.pm_webhook_subscription s ON s.id = q.subscription_id"
         " WHERE q.status = ANY(%s) AND s.revoked_at IS NULL"
         " AND (q.next_attempt_at IS NULL OR q.next_attempt_at <= %s) AND (q.lease_until IS NULL OR q.lease_until <= %s)"
-        " ORDER BY q.seq LIMIT %s FOR UPDATE OF q SKIP LOCKED) RETURNING d.*",
-        (at(lease_until), list(QUEUED), at(now), at(now), limit))
+        " ORDER BY q.seq LIMIT %s FOR UPDATE OF q SKIP LOCKED)"
+        " UPDATE delivery.pm_webhook_delivery d SET lease_until = %s FROM picked WHERE d.delivery_id = picked.delivery_id"
+        " RETURNING d.*",
+        (list(QUEUED), at(now), at(now), limit, at(lease_until)))
     rows = sorted(_rows(tx), key=lambda row: row["seq"])  # RETURNING has no order of its own
     return [_delivery(row) for row in rows]
 

@@ -435,6 +435,7 @@ def start():
     stop = threading.Event()
     def work():
         refused = None                                  # the reason last logged, so a refusal is one line, not a flood
+        failed = None                                   # the kind of fault last logged
         while not stop.is_set():
             try:
                 delivered = pump_one()
@@ -448,8 +449,10 @@ def start():
                     fields = datastore_mode.refusal_fields(e)
                     log.warning("webhook delivery paused: %s %s", fields["message"], fields["action"])
                     refused = e.reason
-            except Exception:
-                pass
+            except Exception as e:
+                if type(e).__name__ != failed:          # say each kind of fault once, keep trying
+                    log.warning("webhook delivery failed, will retry: %s", type(e).__name__)
+                    failed = type(e).__name__
             stop.wait(5)
     worker = threading.Thread(target=work, daemon=True, name="webhook-delivery")
     worker.start()
