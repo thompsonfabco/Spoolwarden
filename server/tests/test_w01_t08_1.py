@@ -235,6 +235,7 @@ def hub(tmp_path, monkeypatch):
     record = dm.Record(mode=dm.ENTERPRISE_PG, cutover_id=CUTOVER)
     monkeypatch.setattr(dm, "windows", lambda: False)
     monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.ENTERPRISE_PG, record=record))
+    monkeypatch.setattr(config, "_in_database", lambda: False)   # there is no database: settings come from the files
 
     def saved(enterprise):
         def load():
@@ -254,6 +255,7 @@ def test_at08_1_the_update_needs_a_dump_of_this_cutover(hub, monkeypatch, cutove
     evidence = {"created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "source": "made", "integrity": "verified",
                 "enterprise": {"integrity": "verified", **({"cutover_id": cutover} if cutover else {})}}
     monkeypatch.setattr(migrate, "read_schema_state", lambda: None)
+    monkeypatch.setattr(update_preflight.updates, "_target_schema_requirement", lambda target: None)  # no release kept
     monkeypatch.setattr(update_preflight.moved_store, "in_database", lambda code: True)
     monkeypatch.setattr(update_preflight, "listing", lambda: [archive.Entry("b.zip.enc", "b.zip.enc", 1, 0, "made")])
     monkeypatch.setattr(update_preflight.assurance, "inspect_retained", lambda name: evidence)

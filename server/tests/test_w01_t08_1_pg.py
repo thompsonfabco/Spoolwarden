@@ -16,6 +16,8 @@ from spoolwarden.enterprise.secrets_store import encrypt_secret
 from spoolwarden.enterprise.store import render, restore
 from spoolwarden.enterprise.store.errors import StoreError
 
+pytestmark = pytest.mark.datastore_record      # the epg fixture binds a record of its own
+
 ETC, STATE, WEB, STATION = (name for name, _ in policy.roots())  # backup roots: settings, Hub state, web state, station
 TABLE = "inventory.vendor"                     # the dumped table whose row security policy is the planted fault
 DUMP = "enterprise/spoolwarden.dump"           # the dump's member in the archive
