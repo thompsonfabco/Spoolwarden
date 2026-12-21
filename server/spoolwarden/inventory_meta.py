@@ -39,7 +39,6 @@ DEFAULT_CURRENCY = "EUR"            # what GET /setting/currency reports until o
 SETTING_TYPES = {"currency": "string", "locations_spoolorders": "object"}
 _KEY = re.compile(r"[a-z0-9_]{1,64}\Z")      # a field key
 _CURRENCY = re.compile(r"[A-Z]{3}\Z")       # a currency code
-_FIELD_COLUMNS = ("name", "order", "unit", "field_type", "default_value", "choices", "multi_choice")  # editable parts
 _SCHEMA = (     # the three tables of the meta file
     "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     'CREATE TABLE field(entity TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, "order" INTEGER NOT NULL DEFAULT 0, '
@@ -95,7 +94,7 @@ def create(path: Path) -> None:
 
 
 def open_meta(path: Path = PATH, *, write: bool = False) -> sqlite3.Connection:
-    """Open the meta file and check its format. ValueError on a file that is not one. Autocommit: see `_tx`.
+    """Open the meta file and check its format. ValueError on a file that is not one. Autocommit: a writer opens its own transaction.
     DatastoreRefused, before the open, when the database mode refuses the store (I02): reads and writes."""
     datastore_mode.guard_store("I02", path)
     uri = Path(path).resolve().as_uri() + ("?mode=rw" if write else "?mode=ro")

@@ -9,7 +9,6 @@ import sqlite3
 import math
 from pathlib import Path
 from itertools import zip_longest
-from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from . import datastore_mode
