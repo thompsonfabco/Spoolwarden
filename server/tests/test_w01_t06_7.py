@@ -2,6 +2,8 @@
 installation comes back with its sources unchanged and no seal left. Made-up folders; the database is a stand-in."""
 from __future__ import annotations
 
+import errno
+
 import pytest
 from test_w01_t06_3 import Units, hub, posix_only  # noqa: F401 - hub is a fixture
 from test_w01_t06_6 import _dump, database  # noqa: F401 - database is a fixture
@@ -164,11 +166,22 @@ def test_every_imported_store_refuses_the_programs_own_guard_after_sealing(hub):
 
 @posix_only
 def test_a_seal_that_cannot_be_looked_at_counts(monkeypatch, tmp_path):
+    def broken(path, **_kw):
+        raise OSError(errno.EIO, "read error", str(path))
+
+    monkeypatch.setattr(dm.os, "lstat", broken)
+    assert dm.is_sealed(tmp_path / "store")
+
+
+@posix_only
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM])
+def test_a_folder_without_access_is_not_called_sealed(hub, monkeypatch, code):
     def denied(path, **_kw):
-        raise PermissionError(13, "denied", str(path))
+        raise PermissionError(code, "denied", str(path))
 
     monkeypatch.setattr(dm.os, "lstat", denied)
-    assert dm.is_sealed(tmp_path / "store")
+    assert not dm.is_sealed(hub.state / "reads.xml")
+    dm.guard_store("S10", hub.state / "reads.xml")     # HOME and LEGACY_SPLIT: the store's own error comes next
 
 
 @posix_only

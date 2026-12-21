@@ -819,13 +819,14 @@ def seal_path(store: Path | str) -> Path:
 
 def is_sealed(store: Path | str) -> bool:
     """A seal exists beside `store` (anything at that name counts: a seal is never ignored because it is odd). One that
-    cannot be looked at counts as there."""
+    cannot be looked at counts as there, except for a caller without access: that one cannot reach the store either, and
+    is told so by the store's own error."""
     try:
         os.lstat(seal_path(store))
     except (FileNotFoundError, NotADirectoryError, ValueError):
         return False
     except OSError as e:
-        return e.errno != errno.ENAMETOOLONG        # such a name was never written
+        return e.errno not in (errno.EACCES, errno.EPERM, errno.ENAMETOOLONG)    # the last: never written
     return True
 
 
