@@ -246,6 +246,12 @@ def apply(journal: Journal) -> None:
         _unchanged_by_others(entries)
         folder = _own_folder()
         for number, entry in enumerate(entries):
+            target = dict(policy.roots())[entry["root"]] / entry["path"]
+            if not entry["prior"] and any(dm.is_sealed(place) for place in dm._with_parents(target)):
+                entry["prior"] = "kept"     # nothing is written beside or below a seal
+                _save(entries)
+            if entry["prior"] == "kept":
+                continue
             perm = _perm(entry["root"], entry["path"])
             with _beside(entry["root"], entry["path"], make=True) as (dir_fd, path):
                 if not entry["prior"]:

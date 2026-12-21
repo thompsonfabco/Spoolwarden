@@ -148,6 +148,18 @@ def test_an_abandoned_new_machine_gets_its_archived_stores_back(host, monkeypatc
     assert not (host.tmp / "archive" / CUTOVER).exists()
 
 
+def test_a_file_in_a_sealed_place_is_left_out(host, monkeypatch):
+    monkeypatch.setattr(dm, "seal_roots", lambda: tuple(host.roots.values()))
+    (host.roots[STATE] / ("events" + dm.SEAL_SUFFIX)).write_text("id\n")
+    _archive(host, {(STATE, "events/db-high.xml"): b"high", (STATE, "events/sub/log"): b"x"})
+    restore_files.prepare(_journal("verified"), _manifest(), host.work)
+    restore_files.apply(_journal())
+    restore_files.apply(_journal())
+    assert not (host.roots[STATE] / "events").exists()
+    restore_files.undo(_journal())
+    assert not host.own.exists()
+
+
 def test_seals_locks_and_host_files_are_never_written(host):
     seal = host.roots[STATE] / ("events" + dm.SEAL_SUFFIX)
     seal.write_text("this run\n")
