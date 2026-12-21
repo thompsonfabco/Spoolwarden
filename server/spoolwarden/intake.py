@@ -257,7 +257,7 @@ class ReadCap:
         if not isinstance(ticket, str) or not ticket:
             raise RefundRefused("a refund needs the ticket its take returned")
         if _stamps_in_database():
-            with self._lock, moved_store.transaction("S10 reads") as tx:
+            with self._lock, moved_store.transaction("S10") as tx:
                 if _repo().refund_stamp(tx, _hash(ticket), device, time.time() - TICKET_TTL):
                     return
             raise self._no_refund()
@@ -273,7 +273,7 @@ class ReadCap:
         raise self._no_refund()
 
     def _take_in_database(self, device: str | None) -> str:
-        with self._lock, moved_store.transaction("S10 reads") as tx:
+        with self._lock, moved_store.transaction("S10") as tx:
             now = time.time()
             _repo().drop_stamps(tx, now - 86400)
             if _repo().stamps_since(tx, now - 86400) >= self.per_day:
@@ -402,7 +402,7 @@ def _write_new(path: Path, data: bytes) -> None:
 def _sweep_failed() -> None:
     if _failed_in_database():
         if not _web_unit():
-            with moved_store.transaction("S13 failed") as tx:
+            with moved_store.transaction("S13") as tx:
                 _repo().sweep_failed(tx, "hub", time.time() - KEEP_FAILED_SECONDS)
         return
     root = _failed_dir()
@@ -442,7 +442,7 @@ def _kept_meta(d: Path) -> dict:
 def _keep(read_id: str, images: list[bytes], hint: str, tag_uid: str | None) -> None:
     if _failed_in_database():
         if not _web_unit():
-            with moved_store.transaction("S13 failed") as tx:
+            with moved_store.transaction("S13") as tx:
                 _repo().keep_failed(tx, "hub", read_id, images, hint, tag_uid)
         return
     d = _guard_failed(_failed_dir() / read_id)
@@ -458,7 +458,7 @@ def _forget(read_id: str) -> None:
     if _failed_in_database():
         if not _web_unit():
             try:
-                with moved_store.transaction("S13 failed") as tx:
+                with moved_store.transaction("S13") as tx:
                     _repo().forget_failed(tx, "hub", read_id)
             except moved_store.Unreachable as e:     # as a folder that cannot be removed: the sweep takes it later
                 log.warning("a read's kept photos were not removed: %s", e)

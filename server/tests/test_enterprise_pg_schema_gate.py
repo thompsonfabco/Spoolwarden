@@ -172,7 +172,7 @@ SEEDED_ROWS = (
     ("SELECT selection_key, generation FROM ops.inventory_selection WHERE selection_key <> repeat('c', 64)",
      [("bed8cf0df73383473e11ddeaac9a8637acffddc5f022889e9db4e2a81fcb254e", 0)]),
     ("SELECT name FROM ops.hub_lock ORDER BY name COLLATE \"C\"",
-     [(name,) for name in "I06 I08 I18 M13 M14 M15 M19 M20 selection".split()]),
+     [(name,) for name in "I06 I08 I18 M03 M08 M13 M14 M15 M19 M20 S10 S12 S13 S14 S15 firstrun languages selection vapid voice".split()]),
     ("SELECT name FROM inventory.named_lock ORDER BY name", [("field",), ("rating",)]),
 )
 

@@ -190,7 +190,7 @@ def _version(rec: dict) -> int:
 def _save(rec: dict) -> None:
     d = _guard_record(_dir(rec["id"]))
     if _records_in_database():
-        with moved_store.transaction("S15 history") as tx:
+        with moved_store.transaction("S15") as tx:
             _repo().save_record(tx, {**rec, "version": _version(rec)}, time.time())
         return
     make_state_dir(d)
@@ -259,7 +259,7 @@ def prune(cfg: dict | None = None) -> list[str]:
 def _prune_in_database(n: int) -> list[str]:
     """Records, photos and share state of the oldest go in one transaction."""
     from . import share_queue
-    with _LOCK, moved_store.transaction("S15 history") as tx:
+    with _LOCK, moved_store.transaction("S15") as tx:
         gone = _repo().record_ids(tx)[n:]
         _repo().delete_records(tx, gone)
         for rid in gone:
@@ -278,7 +278,7 @@ def _pending(read_id: str) -> Path:
 
 def _sweep_pending() -> None:
     if _pending_in_database():
-        with moved_store.transaction("S14 pending") as tx:
+        with moved_store.transaction("S14") as tx:
             _repo().sweep_pending(tx, time.time() - PENDING_TTL)
         return
     root = _root() / PENDING
@@ -316,7 +316,7 @@ def stash_read(read_id: str, images: list[bytes], result: dict, hint: str = "", 
                     "hint": hint or "", "tag": tag, "engine": result.get("engine"),
                     "confidence_rated": result.get("confidence_rated")}
             if in_db:
-                with moved_store.transaction("S14 pending") as tx:
+                with moved_store.transaction("S14") as tx:
                     _repo().stash(tx, read_id, body, images, time.time())
                 return
             # one release: v0.6.2 reads read.json when a save names the read, as it wrote it: json.dumps(body), no indent
@@ -429,7 +429,7 @@ def _publish_in_database(rid: str, read_id: str | None, saved: list[dict], *, sa
                          **facts) -> dict | None:
     """The record, its photos and the end of the read set aside, in one transaction. None: an earlier try of this
     save made the record."""
-    with _LOCK, moved_store.transaction("S15 history") as tx:
+    with _LOCK, moved_store.transaction("S15") as tx:
         if save_key is not None:
             earlier = _repo().record(tx, rid)
             if earlier is not None:

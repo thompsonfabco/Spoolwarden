@@ -213,7 +213,7 @@ _last_updated = 0.0
 
 def _held(serial: str):
     """The database's hold on one printer's slot map, for other processes; in the file modes `_SAVE_LOCK` is all."""
-    return moved_store.transaction(f"M03 {serial}") if moved_store.in_database("M03") else contextlib.nullcontext()
+    return moved_store.transaction("M03") if moved_store.in_database("M03") else contextlib.nullcontext()
 
 
 def save_map(serial: str, m: SlotMap) -> None:
