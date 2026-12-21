@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]  # the repository
 SCRIPTS = ("get.sh", "install/install.sh")  # both carry the check
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake installed program is a shell script")
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake installed program is a shell script")  # posix only
 
 
 def check_source(name: str) -> str:
