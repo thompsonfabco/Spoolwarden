@@ -54,12 +54,15 @@ def _no_dns(host: str) -> list[str]:
 
 def _plan_error(cfg: dict) -> str | None:
     """cli._plan_error without name lookups (see _no_dns)."""
-    from spoolwarden import apply
+    from spoolwarden import apply, inventory_api_clients, moved_store
     try:
         modules.check_enterprise_disable(cfg)
         apply.plan(cfg, resolve=_no_dns)
     except modules.ModuleError as e:
         return str(e)
+    except (moved_store.Unreachable, inventory_api_clients.ClientsError) as e:
+        return (f"The setup could not be read from the database: {e}. After an update, run "
+                "`sudo spoolwarden modules apply` first.")
     return None
 
 
