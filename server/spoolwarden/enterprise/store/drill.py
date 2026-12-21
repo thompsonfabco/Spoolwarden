@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import tempfile
 import time
@@ -73,6 +75,8 @@ _DRILL_PORT = 5432  # the throwaway cluster's port; it listens on its private so
 _SOCKET_PATH_MAX = 107  # longest socket file path postgres accepts: sockaddr_un.sun_path is 108 bytes with its NUL
 _SHORT_SOCKET_ROOTS = (Path("/tmp"), Path("/var/tmp"))  # short roots for the socket folder when the drill's is too long
 _SHORT_SOCKET_PREFIX = "swd-"  # name prefix of such a socket folder; mkdtemp adds 8 random characters
+_DRILL_DIR_RE = re.compile(r"spoolwarden-drill-[0-9a-f]{16}")  # the only names a drill gives its folder
+_DRILL_LOCK_NAME = "drill.lock"  # in the drill's folder: locked while that drill lives, holds an outside socket folder
 
 
 def _drill_base_dir() -> Path:
@@ -162,6 +166,79 @@ def _run_pg_cmd(
     if res.returncode != 0:
         err = (res.stderr or res.stdout or "").strip() if capture else ""
         raise StoreError(f"drill {label} exited {res.returncode}" + (f": {err}" if err else ""))
+
+
+def _hold_drill_lock(drill_dir: Path) -> int | None:
+    """Lock this drill's folder for as long as the process lives and return the open lock file (POSIX; else None).
+
+    The file takes its name only once it is locked, so a later drill never finds a living drill's file unlocked."""
+    if os.name == "nt":
+        return None
+    import fcntl
+
+    new = drill_dir / f"{_DRILL_LOCK_NAME}.new"
+    fd = os.open(new, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.rename(new, drill_dir / _DRILL_LOCK_NAME)
+    return fd
+
+
+def _server_runs_on(pgdata: Path) -> bool:
+    """Whether the process ``postmaster.pid`` names is a server on this data dir (a postmaster works in its data
+    dir). A pid another process has since taken is not."""
+    try:
+        pid = int((pgdata / "postmaster.pid").read_text(encoding="utf-8").split()[0])
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+    except FileNotFoundError:
+        return False
+    return Path(cwd) == pgdata.resolve()
+
+
+def _remove_earlier_drills(base: Path) -> None:
+    """Stop and remove what killed drills left below ``base``, ``opened.dump`` (a plain copy) included.
+
+    Only a folder with a drill's name, owned by this user, whose lock file no process holds: anything else is left.
+    Without ``/proc`` a server cannot be told from another process, so nothing is touched."""
+    if os.name == "nt" or not os.path.isdir("/proc/self"):
+        return
+    import fcntl
+
+    try:
+        found = [path for path in base.iterdir() if _DRILL_DIR_RE.fullmatch(path.name)]
+    except OSError:
+        log.warning("drill: cannot look for earlier drill folders below %s", base, exc_info=True)
+        return
+    for drill_dir in found:
+        try:
+            info = drill_dir.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+                continue
+            fd = os.open(drill_dir / _DRILL_LOCK_NAME, os.O_RDWR | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _remove_leftover_drill(drill_dir, fd)
+        except BlockingIOError:
+            pass  # that drill is running
+        except (OSError, ValueError, IndexError):
+            log.warning("drill: could not remove the earlier drill folder %s", drill_dir, exc_info=True)
+        finally:
+            os.close(fd)
+
+
+def _remove_leftover_drill(drill_dir: Path, lock_fd: int) -> None:
+    """Stop the server of one dead drill and remove its folders; both stay while that server still runs."""
+    pgdata = drill_dir / "pgdata"
+    if _server_runs_on(pgdata):
+        _stop_throwaway_cluster(pgdata, as_postgres=_postgres_uid_gid() is not None)
+        if _server_runs_on(pgdata):
+            return
+    sock_dir = Path(os.fsdecode(os.read(lock_fd, 4096)))
+    if (sock_dir.name.startswith(_SHORT_SOCKET_PREFIX) and sock_dir.parent in _SHORT_SOCKET_ROOTS
+            and not sock_dir.is_symlink() and sock_dir.is_dir()):
+        _remove_drill_dir(sock_dir)
+    _remove_drill_dir(drill_dir)
 
 
 def _result_records():
@@ -497,6 +574,7 @@ def _drill(
     prev_failures = prev.failures_in_a_row if prev is not None else 0
 
     base = _drill_base_dir()
+    _remove_earlier_drills(base)
     drill_dir = base / f"spoolwarden-drill-{secrets.token_hex(8)}"
     drill_dir.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=False)
 
@@ -508,7 +586,9 @@ def _drill(
     restored: RestoreResult | None = None
     live_conninfo: str | None = None
     record = True  # False for a refused preview: no archive was tested
+    lock_fd: int | None = None  # held until the folder is gone, so no other drill takes it for a leftover
     try:
+        lock_fd = _hold_drill_lock(drill_dir)
         live_conninfo = restore.default_live_conninfo("backup")
         # never on a half-restored database: the host marker or the database row (either one) means one is unfinished
         if check_pending and (
@@ -539,6 +619,8 @@ def _drill(
             raise StoreError("a converted Hub's archive has no never-wider preview: no restore of it applies one")
 
         sock_dir = _make_socket_dir(drill_dir)
+        if lock_fd is not None and sock_dir.parent != drill_dir:
+            os.write(lock_fd, os.fsencode(sock_dir))  # a later drill removes it too, should this one be killed
         run_id = secrets.token_hex(16)  # this run's identity, which only its own cluster is started with
         pgdata, host, port, as_postgres = _bootstrap_throwaway_cluster(drill_dir, sock_dir, run_id=run_id)
         target_conninfo = restore.make_conninfo(
@@ -623,6 +705,8 @@ def _drill(
         if sock_dir is not None and sock_dir.parent != drill_dir:
             _remove_drill_dir(sock_dir)
         _remove_drill_dir(drill_dir)
+        if lock_fd is not None:
+            os.close(lock_fd)
 
     if not record:
         return result, restored

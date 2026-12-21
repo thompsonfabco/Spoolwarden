@@ -151,6 +151,51 @@ def test_a_drill_pointed_elsewhere_neither_loads_restores_nor_raises(monkeypatch
     assert restored is None and calls == []
 
 
+def _leftover(base: Path, digit: str, *, lock: bool = True) -> Path:
+    """A folder as a killed drill leaves it."""
+    folder = base / f"spoolwarden-drill-{digit * 16}"
+    (folder / "pgdata").mkdir(parents=True)
+    (folder / "restore-work").mkdir()
+    (folder / "restore-work" / "opened.dump").write_bytes(b"x")
+    if lock:
+        (folder / "drill.lock").write_bytes(b"")
+    return folder
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="leftovers are removed only where /proc names a server")
+def test_only_a_dead_drills_folder_is_removed(tmp_path):
+    dead = _leftover(tmp_path, "a")
+    unproven = _leftover(tmp_path, "b", lock=False)
+    living = _leftover(tmp_path, "c", lock=False)
+    held = drill._hold_drill_lock(living)
+    foreign = tmp_path / "spoolwarden-drill-mine"
+    foreign.mkdir()
+    (foreign / "drill.lock").write_bytes(b"")
+    try:
+        drill._remove_earlier_drills(tmp_path)
+        assert sorted(tmp_path.iterdir()) == sorted([unproven, living, foreign]), dead
+    finally:
+        os.close(held)
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="leftovers are removed only where /proc names a server")
+@pytest.mark.parametrize("ours", [True, False])  # the pid is the dead drill's server, or another process has it now
+def test_a_dead_drills_server_is_stopped_before_its_folder_goes(tmp_path, monkeypatch, ours):
+    dead = _leftover(tmp_path, "a")
+    pgdata = dead / "pgdata"
+    (pgdata / "postmaster.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+    monkeypatch.chdir(pgdata if ours else tmp_path)  # this process stands in for the server
+    stopped: list = []
+
+    def stop(path, *, as_postgres):
+        stopped.append(path)
+        (path / "postmaster.pid").unlink()
+
+    monkeypatch.setattr(drill, "_stop_throwaway_cluster", stop)
+    drill._remove_earlier_drills(tmp_path)
+    assert stopped == ([pgdata] if ours else []) and not dead.exists()
+
+
 def test_a_live_restore_stays_refused_on_a_converted_hub(monkeypatch):
     _serve(monkeypatch, Target(None, LIVE))
     assert restore.destination_refusal(target_conninfo="live").startswith("Restore refused for ENTERPRISE_PG")
