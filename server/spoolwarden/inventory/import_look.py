@@ -323,11 +323,8 @@ def _events(side: Side) -> dict:
     below = head.pruned_below or 0
     held: set[int] = set()
     if ids:
-        side.tx.cur.execute("SELECT id FROM audit.event WHERE id BETWEEN %s AND %s", (ids[0], ids[-1]))
-        held = {row[0] for row in side.tx.cur.fetchall()}
-    side.tx.cur.execute("SELECT payload FROM sw_meta.import_pending WHERE run_id = %s AND target_table = 'audit.event'",
-                        (side.run_id,))
-    for (payload,) in side.tx.cur.fetchall():
+        held = events_repo.ids_between(side.tx, ids[0], ids[-1])
+    for payload in events_repo.waiting_payloads(side.tx, side.run_id):
         staged = json.loads(payload).get("id")
         if type(staged) is not int:
             raise LookFailed("events", "a waiting event has no id")

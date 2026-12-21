@@ -149,10 +149,10 @@ def test_a_later_resume_leaves_what_the_hub_wrote_since(hub, sources, activated,
 @pytest.mark.parametrize("code,body,said", [(503, b'{"reason": "listener_pending"}', "listener_pending"),
                                            (502, b"<html>", "502")])
 def test_readiness_gives_the_reason_of_api_ready(monkeypatch, code, body, said):
-    def answers(url, **kwargs):
+    def answers(opener, url, *args, **kwargs):
         raise urllib.error.HTTPError(url, code, "no", {}, io.BytesIO(body))
 
-    monkeypatch.setattr(urllib.request, "urlopen", answers)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", answers)
     [row] = archive.not_ready(1)
     assert "/api/ready" in row.text and said in row.text
 
