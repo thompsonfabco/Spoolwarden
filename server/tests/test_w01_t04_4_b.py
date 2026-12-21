@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
-from spoolwarden import config, moved_store, telemetry
+from spoolwarden import config, moved_store, telemetry, telemetry_projection_pages
 from spoolwarden.plugins.environment_monitoring import battery, manual, observations, policies
 from spoolwarden.telemetry_history import TelemetryHistory
 
@@ -102,3 +102,15 @@ def test_a_policy_document(moved_pg):
 def test_an_unreachable_database_is_never_empty(moved_unreachable, call):
     with pytest.raises(moved_store.Unreachable):
         call()
+
+
+def test_rows_outside_the_window_do_not_use_up_the_read_limit(moved_pg, monkeypatch):
+    history = _history()
+    observation = _observation()
+    at = observation["observed_at_estimate"]
+    for number, observed in ((1, at - 2 * 86400 + 60), (2, at)):
+        history.record_observation(METRIC, SOURCE, 40, {**observation, "observed_at_estimate": observed},
+                                   epoch="e" * 36, sequence=number, aggregate_value=40.0, retain_projection=True)
+    monkeypatch.setattr(telemetry_projection_pages, "READ_LIMIT", 1)
+    rows = history.projection_evidence(METRIC, {SOURCE}, at - 60, at + 60)
+    assert [row["sequence"] for row in rows] == [2]

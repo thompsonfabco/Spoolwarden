@@ -305,7 +305,8 @@ class TelemetryHistory:
                 first = max(int((start - 86400) // 86400), self._first_day(now))
                 with moved_store.read() as tx:
                     stored = operations_b.evidence(tx, metric, sources, first, int((end + 86400) // 86400),
-                                                   telemetry_projection_pages.READ_LIMIT + 1)
+                                                   telemetry_projection_pages.READ_LIMIT + 1,
+                                                   observed=(start - 86400, end), received_after=now - self.retention)
                 for row in stored:
                     include(row)
             for day, series in days.items():
