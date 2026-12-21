@@ -15,6 +15,8 @@ _cache: tuple[dm.Record, float, dict[str, str | bool]] | None = None  # Binding,
 STORE_ACTIONS = {       # what to do about a database that answers and cannot be used
     "schema_mismatch": "update this Hub, or finish the database update: sudo spoolwarden update",
     "privilege_missing": "rights of the database were changed: run `sudo spoolwarden modules apply`",
+    "restore_pending": "finish the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)",
+    "write_unavailable": "the database takes no writes: make it writable (a standby or a read-only setting)",
 }
 LISTENER_ACTION = ("wait a few seconds for the printer listener to restart with the new settings; if it stays pending, "
                    "run `sudo spoolwarden modules apply`")  # What to do while the listener serves an older policy.
