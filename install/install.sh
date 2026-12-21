@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Spoolwarden installer for Ubuntu 24.04 or newer.
 # Run as root: sudo ./install.sh [--mode MODE | --modules a,b,c [--set KEY=VALUE]...] [--server NAME-OR-IP]
-#                                [--restore BACKUP.zip|.enc] [--password-file FILE]
+#                                [--restore BACKUP.zip|.enc] [--password-file FILE] [--key-file FILE]
 # MODE: server (default), station, all-in-one. A first install at a terminal asks first whether to finish in the
 # browser (Guided Setup: the usual choices, no other question), else for the mode (and offers custom). A first install
 # of the Hub takes port 443 when it is free; when it is not (or Remote access, which uses 443, is chosen) the terminal
@@ -32,7 +32,7 @@ say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 # get.sh deletes its unpacked folder, so telling people to rerun this script would point at nothing
 AGAIN='curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh'
-usage() { echo "usage: sudo ./install.sh [--mode server|station|all-in-one | --modules a,b,c [--set KEY=VALUE]...] [--server NAME-OR-IP] [--restore BACKUP.zip|.enc [--password-file FILE]]" >&2; echo "       sudo ./install.sh --migrate [--import-anyway] [--trust-cert SHA256] [--repoint-printers]" >&2; exit 2; }
+usage() { echo "usage: sudo ./install.sh [--mode server|station|all-in-one | --modules a,b,c [--set KEY=VALUE]...] [--server NAME-OR-IP] [--restore BACKUP.zip|.enc [--password-file FILE] [--key-file FILE]]" >&2; echo "       sudo ./install.sh --migrate [--import-anyway] [--trust-cert SHA256] [--repoint-printers]" >&2; exit 2; }
 # one host name or address: station.allow never takes a range
 bad_addr() { case "$1" in "" | */* | *"*"* | *" "*) return 0 ;; esac; return 1; }
 # The once-only line: printed at the end of an install that replaces a release still called
@@ -162,7 +162,7 @@ preparation_done() {
 # Only these parsed values cross the late standalone handoff, as separate
 # arguments. The phase protocol never accepts a command or a shell expression.
 INSTALL_FIELDS=(SELF_DIR MIGRATE_PREFLIGHT SAVED_ETC STATE_DIR OPT_DIR LIB_DIR HUB_CLI MIGRATE
-                MODE CUSTOM SERVER_ADDR SETS RESTORE PASSWORD_FILE GUIDED GUIDED_DEFAULT ASKED
+                MODE CUSTOM SERVER_ADDR SETS RESTORE PASSWORD_FILE KEY_FILE GUIDED GUIDED_DEFAULT ASKED
                 HUB_PORT STATION_PORT SAVED_DIR HERE RES WHEEL STUB_WHEEL FIRST_INSTALL
                 PYVER FK_MARKER OLD_NAME)
 
@@ -475,6 +475,7 @@ SETS=""
 SERVER_ADDR=""
 RESTORE=""
 PASSWORD_FILE=""
+KEY_FILE=""                # --key-file: a `enterprise key-export` file, imported between the set-up and the restore
 GUIDED=0                   # 1: the first question was answered Yes
 GUIDED_DEFAULT=y           # open point 5: the answer Enter gives (y or n)
 ASKED=""                   # the first-run marks this run earns by asking (firstrun.py): features
@@ -496,6 +497,8 @@ while [ $# -gt 0 ]; do
         --restore=*) RESTORE="${1#--restore=}"; shift ;;
         --password-file) [ $# -ge 2 ] || usage; PASSWORD_FILE="$2"; shift 2 ;;
         --password-file=*) PASSWORD_FILE="${1#--password-file=}"; shift ;;
+        --key-file) [ $# -ge 2 ] || usage; KEY_FILE="$2"; shift 2 ;;
+        --key-file=*) KEY_FILE="${1#--key-file=}"; shift ;;
         --migrate) MIGRATE=1; shift ;;
         --migrate-run) MIGRATE=2; shift ;;         # started by --migrate, as the unit
         --migrate-steps) MIGRATE=3; shift ;;       # started by --migrate-run: the work itself
@@ -518,6 +521,15 @@ if [ -n "$PASSWORD_FILE" ]; then
     [ -n "$RESTORE" ] || die "--password-file requires --restore"
     [ -f "$PASSWORD_FILE" ] || die "$PASSWORD_FILE: no such password file"
     PASSWORD_FILE="$(cd "$(dirname "$PASSWORD_FILE")" && pwd)/$(basename "$PASSWORD_FILE")"
+fi
+if [ -n "$KEY_FILE" ]; then   # refused here, before anything is set up
+    case ",$CUSTOM," in
+        *,enterprise,*) [ -n "$RESTORE" ] || die "--key-file requires --restore" ;;
+        *) die "--key-file goes with --restore and --modules ...,enterprise" ;;
+    esac
+    [ -f "$KEY_FILE" ] || die "$KEY_FILE: no such key file"
+    [ -t 0 ] || die "--key-file asks for the key file's passphrase: run this at a terminal"
+    KEY_FILE="$(cd "$(dirname "$KEY_FILE")" && pwd)/$(basename "$KEY_FILE")"
 fi
 case "$MODE" in            # the Hub's setup names are the old words under new names
     hub) MODE=server ;;
@@ -1025,6 +1037,10 @@ def supervise(fd):
             if named(fd, ["modules", "apply", *(["--no-pair"] if setup else [])]):
                 return fd, ["failed"]
             phase = "set-up" if setup else "applied"
+        elif phase == "set-up" and len(fields) == 2 and fields[0] == "key-import" and os.path.isabs(fields[1]):
+            # --key-file: the command asks for the passphrase and the confirmation itself; neither is in argv.
+            if named(fd, ["enterprise", "key-import", fields[1]]):
+                return fd, ["failed"]
         elif phase == "applied" and fields == ["finished"]:
             return fd, fields
         elif ((phase == "install" and fields in (["modules"], ["guided"])) or
@@ -1302,6 +1318,10 @@ RESTORE_SETUP=0
 case ",${CUSTOM:-}," in
     *,enterprise,*) [ -z "${RESTORE:-}" ] || RESTORE_SETUP=1 ;;
 esac
+if [ "$RESTORE_SETUP" -eq 1 ] && [ -z "${KEY_FILE:-}" ]; then
+    echo "note: if the backup's stored secrets need the master key of its Hub, give the key-export file with --key-file FILE;"
+    echo "      without it the restore stops after the set-up: then run enterprise key-import FILE and restore."
+fi
 if [ -n "${RESTORE:-}" ] && [ "$RESTORE_SETUP" -eq 0 ]; then
     if [ "$OLD_NAME" -eq 1 ]; then renamed_note; fi
     if [ -n "${PASSWORD_FILE:-}" ]; then
@@ -1558,6 +1578,7 @@ esac
 [ "$MIGRATE" -ne 3 ] || migrate_finish
 if (( RESTORE_SETUP )); then
     request_phase enterprise
+    [ -z "${KEY_FILE:-}" ] || request_phase key-import "$KEY_FILE"
     if [ -n "${PASSWORD_FILE:-}" ]; then
         request_phase restore "$RESTORE" "$PASSWORD_FILE"
     else

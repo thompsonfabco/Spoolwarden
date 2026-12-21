@@ -100,7 +100,7 @@ def test_installer_owner_and_shell_calls_stay_visible():
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux") or not BASH, reason="Linux installer owner and Bash")
-@pytest.mark.parametrize("case", ["restore", "protected", "modules", "guided", "migration"])
+@pytest.mark.parametrize("case", ["restore", "protected", "keyed", "modules", "guided", "migration"])
 def test_installer_request_order_and_exec_identity(tmp_path, case):
     """Keep real owner dispatch and rename sites with inert preparation, preflight and CLI."""
     text = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
@@ -130,6 +130,7 @@ prepare_install() {
     case "$CASE" in
         restore) RESTORE="$PWD/old backup.zip" ;;
         protected) RESTORE="$PWD/old backup.enc" PASSWORD_FILE="$PWD/password file" ;;
+        keyed) RESTORE="$PWD/old backup.zip" CUSTOM=enterprise KEY_FILE="$PWD/key file" ;;
         guided) GUIDED=1 ;;
         migration) MIGRATE=3; MIGRATE_FLAGS=(--import-anyway --repoint-printers) ;;
     esac
@@ -167,6 +168,14 @@ prepare_install() {
         argv = ["restore", "--yes", *(["--password-file", *password] if password else []), backup]
         assert lines[2:] == [*(f"request <{s}>" for s in request), f"exec {proc.pid}",
                              *(f"arg <{s}>" for s in argv), "guided <>"]
+    elif case == "keyed":       # the key is imported after the set-up and before the restore
+        asked = [line for line in lines[2:] if line.startswith(("request ", "arg "))]
+        key, backup = str(tmp_path / "key file"), str(tmp_path / "old backup.zip")
+        assert asked == [
+            "request <enterprise>", "arg <modules>", "arg <apply>", "arg <--no-pair>",
+            "request <key-import>", f"request <{key}>", "arg <enterprise>", "arg <key-import>", f"arg <{key}>",
+            "request <restore>", f"request <{backup}>", "arg <restore>", "arg <--yes>", f"arg <{backup}>",
+        ]
     else:
         guided = "1" if case == "guided" else ""
         assert lines[2:] == [f"request <{case}>", f"exec {proc.pid}", "arg <modules>", "arg <apply>",
