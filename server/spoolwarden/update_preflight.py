@@ -6,13 +6,14 @@ import tarfile
 import time
 from contextlib import ExitStack, contextmanager
 
-from . import datastore_mode
+from . import datastore_mode, moved_store
 from . import config, inventory_backends, operational_state, release, telemetry_history, telemetry_pages, work_admission
 from .iso_time import parse_utc
 from .inventory_identity import authority_id
 from .backup import assurance, listing
 from .backup.policy import BackupError, native_db, spoolman_db
 from .bridge import registry
+from .enterprise.store.errors import StoreError
 
 BACKUP_MAX_AGE = 86400  # A verified inventory recovery point must be within the last daily backup cycle.
 RESERVE = 64 << 20  # Leave room for installation bookkeeping after extracting the signed package.
@@ -97,10 +98,11 @@ def require_backup(cfg, target):
     backend = cfg.get("inventory_backend", "spoolman")
     local = backend == "native" or (backend == "spoolman" and modules._not_a_remote_url(cfg.get("spoolman_url") or ""))
     database = native_db() if backend == "native" else spoolman_db()
-    if backend == "native":
+    in_database = backend == "native" and moved_store.in_database("I01")    # the inventory is in the database dump
+    if backend == "native" and not in_database:
         datastore_mode.guard_store("I01", database)
-    need_inventory = local and (database.exists() or backend == "native")
-    need_enterprise = False
+    need_inventory = not in_database and local and (database.exists() or backend == "native")
+    need_enterprise = in_database
     if updates._enterprise_on():
         from .enterprise.store import migrate
         current = migrate.read_schema_state()
@@ -108,7 +110,7 @@ def require_backup(cfg, target):
         if current and required:
             if required[1] > current[0]:
                 raise release.ReleaseError("The target migration would prevent rollback to the installed database schema")
-            need_enterprise = required[0] > current[0]
+            need_enterprise = in_database or required[0] > current[0]
     if not (need_inventory or need_enterprise):
         return
     expected = authority_id(cfg) if need_inventory else None
@@ -135,7 +137,11 @@ def admission(cfg, version, *, older=False):
     with ExitStack() as held:
         try:
             held.enter_context(work_admission.lease(work_admission.printer_lock(), exclusive=True))
-            if cfg.get("inventory_backend") == "native":
+            if cfg.get("inventory_backend") == "native" and moved_store.in_database("I01"):
+                from .enterprise.store.inventory_repo import window
+
+                held.enter_context(window.maintenance("update"))    # writers finish first, then none until the end
+            elif cfg.get("inventory_backend") == "native":
                 database = native_db()
                 datastore_mode.guard_store("I01", database)
                 if not database.is_file():
@@ -153,6 +159,6 @@ def admission(cfg, version, *, older=False):
             raise release.ReleaseError(refusal_text(exc)) from exc
         except work_admission.WorkBusy as exc:
             raise release.ReleaseError("Active managed work prevents updating") from exc
-        except (OSError, ValueError, tarfile.TarError, BackupError) as exc:
+        except (OSError, ValueError, tarfile.TarError, BackupError, StoreError) as exc:
             raise release.ReleaseError("Could not verify the site's update prerequisites") from exc
         yield
