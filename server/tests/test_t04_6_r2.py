@@ -58,6 +58,7 @@ def test_the_web_unit_never_reads_a_silent_hub_as_no_pairing(monkeypatch, answer
 
     monkeypatch.setattr(moved_store, "in_database", lambda code: True)
     monkeypatch.setattr(station_client, "_hub_channel", Kit())
+    monkeypatch.setattr(moved_store, "_process", lambda process: "web")
     for ask in (station_client._station_info, lambda: station_client.pin_get("tag", "https://reader.test")):
         with pytest.raises(moved_store.Unreachable):
             ask()
@@ -73,6 +74,7 @@ def test_the_web_unit_takes_the_station_and_the_pins_from_the_hub(monkeypatch):
 
     monkeypatch.setattr(moved_store, "in_database", lambda code: True)
     monkeypatch.setattr(station_client, "_hub_channel", Kit())
+    monkeypatch.setattr(moved_store, "_process", lambda process: "web")
     assert station_client._station_info() == {"fp": "ab", "port": 443}
     assert station_client.pin_get("tag", "https://reader.test") == "cd"
     assert asked == ["/api/web/station/info", "/api/web/station/pin"]

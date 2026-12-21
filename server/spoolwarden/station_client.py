@@ -277,7 +277,7 @@ def use_hub(kit) -> None:
 
 def _from_hub(code: str) -> bool:
     from . import moved_store
-    return _hub_channel is not None and moved_store.in_database(code)
+    return _hub_channel is not None and moved_store._process(None) == "web" and moved_store.in_database(code)
 
 
 def _ask_hub(op: str, body: dict) -> dict:
