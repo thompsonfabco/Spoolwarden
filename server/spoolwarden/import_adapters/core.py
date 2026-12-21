@@ -130,29 +130,42 @@ def _canonical(value):
     raise TypeError(f"a {type(value).__name__} has no canonical form")
 
 
-def digest(rows: Iterable[Row]) -> str:
-    """SHA-256 over the rows in a fixed order: the same for the rows of the source and those read from the target."""
-    lines = sorted(json.dumps([r.table, _canonical(list(r.key)), _canonical(r.values)], sort_keys=True,
-                              separators=(",", ":"), ensure_ascii=True) for r in rows)
+def _line(row: Row) -> str:
+    """One row as its digest sees it; bytes enter as their digest, so a line stays small."""
+    return json.dumps([row.table, _canonical(list(row.key)), _canonical(row.values)], sort_keys=True,
+                      separators=(",", ":"), ensure_ascii=True)
+
+
+def _sum(lines: Iterable[str]) -> str:
     out = hashlib.sha256()
-    for line in lines:
+    for line in sorted(lines):
         out.update(line.encode("ascii") + b"\n")
     return out.hexdigest()
 
 
+def digest(rows: Iterable[Row]) -> str:
+    """SHA-256 over the rows in a fixed order: the same for the rows of the source and those read from the target."""
+    return _sum(map(_line, rows))
+
+
 @dataclass
 class Result:
-    rows: list[Row] = field(default_factory=list)             # what to import
+    rows: list[Row] = field(default_factory=list)             # what to import; empty when a sink took them
     refused: list[Refused] = field(default_factory=list)      # for the report
+    lines: list[str] = field(default_factory=list)            # what the digest is made of, one per row
 
     @property
     def digest(self) -> str:
-        return digest(self.rows)
+        return _sum(self.lines)
 
 
-def run(adapter: Adapter, source: Source) -> Result:
-    """All of one adapter's rows. A second row with a key already seen, or one outside its tables, is refused."""
+def run(adapter: Adapter, source: Source, sink: Callable[[Row], None] | None = None) -> Result:
+    """All of one adapter's rows. A second row with a key already seen, or one outside its tables, is refused.
+
+    With a `sink` each row is handed to it as it is read and not kept, so artifact and build bytes are held one row
+    at a time."""
     result, seen = Result(), set()
+    keep = result.rows.append if sink is None else sink
     for item in adapter.read(source):
         if isinstance(item, Refused):
             result.refused.append(item)
@@ -164,5 +177,6 @@ def run(adapter: Adapter, source: Source) -> Result:
             result.refused.append(Refused(adapter.codes[0], place, "a second record with this key"))
         else:
             seen.add((item.table, repr(item.key)))
-            result.rows.append(item)
+            result.lines.append(_line(item))
+            keep(item)
     return result

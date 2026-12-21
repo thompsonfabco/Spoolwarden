@@ -6,6 +6,7 @@ import dataclasses
 import pytest
 
 from spoolwarden.enterprise.store import import_registry as registry
+from spoolwarden.import_adapters import core
 
 
 def test_the_census_has_the_104_stores_that_move():
@@ -38,3 +39,14 @@ def test_a_store_outside_the_census_is_refused():
 def test_the_abandon_list_has_no_control_table():
     control = {t for a in registry.ADAPTERS for t in a.control}
     assert not control & set(registry.import_tables())
+
+
+def test_a_sink_takes_the_rows_one_at_a_time_and_the_digest_is_the_same():
+    rows = [core.Row("t.a", (i,), {"id": i, "data": bytes([i]) * 1000}) for i in range(3)]
+    adapter = core.Adapter(("Z99",), 1, ("t.a",), lambda _source: iter(rows))
+    taken = []
+    streamed = core.run(adapter, None, taken.append)
+    kept = core.run(adapter, None)
+    assert taken == rows and streamed.rows == [] and kept.rows == rows
+    assert streamed.digest == kept.digest == core.digest(rows)
+    assert core.digest(rows[:2]) != streamed.digest
