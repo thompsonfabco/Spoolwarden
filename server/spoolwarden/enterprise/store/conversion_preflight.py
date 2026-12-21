@@ -331,7 +331,10 @@ def second_names(source: core.Source) -> tuple[Refusal, ...]:
         paths = [root] if root.is_file() else (Path(where) / name for where, _folders, found
                                                in os.walk(root, onerror=_raise_unless_absent) for name in found)
         for path in paths:
-            info = os.lstat(path)
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                continue        # the Hub works while this runs: a file listed is gone again
             if not stat.S_ISREG(info.st_mode):
                 continue
             if info.st_nlink > 1:
