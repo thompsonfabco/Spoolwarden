@@ -5,6 +5,7 @@ Not covered here: AT08-1's populated guest (planted secrets searched in the decr
 plain, hex and base64 form; row counts against the superuser's) needs a PostgreSQL guest with a converted Hub."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import re
 import time
@@ -17,7 +18,7 @@ import pytest
 import spoolwarden
 from spoolwarden import backup_crypt, config, datastore_mode as dm, update_preflight
 from spoolwarden.backup import archive, policy
-from spoolwarden.enterprise.store import import_registry, render, restore
+from spoolwarden.enterprise.store import datastore_epoch, import_registry, render, restore
 from spoolwarden.enterprise.store.errors import StoreError
 from spoolwarden.enterprise.store.types import ChainHeadRecord, DumpManifest
 
@@ -360,3 +361,30 @@ def test_a_dump_needs_the_conversion_staging_inactive(runs, rows):
             check(StagingCursor(runs, rows), spec)
     else:
         check(StagingCursor(runs, rows), spec)
+
+
+@pytest.mark.parametrize("mode,raised", [(dm.ENTERPRISE_PG, True), (dm.LEGACY_SPLIT, False)], ids=["converted", "split"])
+def test_the_epoch_is_raised_and_recorded_before_the_snapshot(monkeypatch, mode, raised):
+    dumper = restore.pg_dump_restore
+    source = datastore_epoch.VerifiedTarget(mode, "made-up", None, CUTOVER, 1, 7)
+    steps = []  # what happened, in order
+    monkeypatch.setattr(dumper, "verify_target", lambda cur, holder=None: (steps.append("verify"), source)[1])
+    monkeypatch.setattr(dumper.datastore_epoch, "record_epoch", lambda **kw: steps.append(("raise", kw)))
+
+    class Conn:
+        cursor = staticmethod(lambda: contextlib.nullcontext(None))
+        rollback = staticmethod(lambda: steps.append("rollback"))
+
+    dumper._raise_before_snapshot(Conn(), None)
+    assert steps == ["verify", "rollback"] + ([("raise", {"source": source, "required": True})] if raised else [])
+
+
+def test_a_first_raise_that_fails_stops_the_dump_with_the_reason(hub, monkeypatch):
+    def offline(source):
+        raise OSError("offline")
+
+    monkeypatch.setattr(datastore_epoch, "_raise_epoch", offline)
+    monkeypatch.setattr(datastore_epoch, "_warning", lambda **kw: None)
+    with pytest.raises(StoreError, match="offline.*no dump was made"):
+        datastore_epoch.record_epoch(required=True)
+    datastore_epoch.record_epoch()      # the raise after a dump keeps the finished dump

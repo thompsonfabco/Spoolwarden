@@ -585,6 +585,16 @@ def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path)
     return list_path, tables
 
 
+def _raise_before_snapshot(conn: Any, holder: datastore_mode.TransitionLock | None) -> None:
+    """The first of a dump's two epoch raises (D516). The copy is taken at this epoch; the raise after the dump then
+    makes it older than the record, so the product's own copy is refused as stale."""
+    with conn.cursor() as cur:
+        source = verify_target(cur, holder=holder)      # a wrong target raises nothing
+    conn.rollback()                                     # the snapshot's transaction starts after the raise
+    if source.mode == datastore_mode.ENTERPRISE_PG:
+        datastore_epoch.record_epoch(source=source, required=True)
+
+
 def dump_to_file(out_path: Path, *, conn: Any | None = None,
                  holder: datastore_mode.TransitionLock | None = None) -> DumpManifest:
     """Write a manifest-driven, snapshot-consistent data-only PostgreSQL custom dump.
@@ -626,6 +636,8 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
 
     tmp_path = out_path.with_name(f".{out_path.name}.{secrets.token_hex(6)}.tmp")
     try:
+        if not datastore_mode.windows():
+            _raise_before_snapshot(snap_conn, holder)
         with snap_conn.cursor() as cur:
             cur.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             cur.execute("SELECT pg_export_snapshot()")
