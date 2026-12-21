@@ -1020,6 +1020,7 @@
   <table schema="audit" name="event" template="audit" partition="month" partition-key="stored_at"
          retention="audit_keep_days" backup="data">
     <column name="written_by" class="internal"/>
+    <column name="unchained_security" class="internal"/>
     <write role="service_w" access="api" functions="event_append"/>
     <write role="helper_w" access="api" functions="event_append"/>
     <write role="inventory_w" access="api" functions="event_append"/>
