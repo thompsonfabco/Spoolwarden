@@ -88,7 +88,7 @@ def test_installer_owner_and_shell_calls_stay_visible():
     commands = sorted(words for _, words in _owner_calls(text))
     assert set(commands) <= _paths()
     assert commands == [
-        ("modules", "apply"), ("modules", "apply"), ("restore",), ("update-migrate", "run"),
+        ("enterprise", "key-import"), ("modules", "apply"), ("modules", "apply"), ("restore",), ("update-migrate", "run"),
     ]
     shell = {words for where, words in _calls() if where.startswith("install.sh:") and "owner line" not in where}
     assert {("backup", "create"), ("update-migrate", "recover"), ("update-migrate", "failing"),
@@ -100,12 +100,13 @@ def test_installer_owner_and_shell_calls_stay_visible():
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux") or not BASH, reason="Linux installer owner and Bash")
-@pytest.mark.parametrize("case", ["restore", "protected", "modules", "guided", "migration"])
+@pytest.mark.parametrize("case", ["restore", "protected", "keyed", "key-refused", "modules", "guided", "migration"])
 def test_installer_request_order_and_exec_identity(tmp_path, case):
     """Keep real owner dispatch and rename sites with inert preparation, preflight and CLI."""
     text = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
     prefix = text[:text.index("prepare_install() {")]
     prefix = prefix.replace("/etc/spoolwarden-authority", "$PWD").replace("ETC=/etc/filament-kit", "ETC=$PWD")
+    prefix = prefix.replace('VENV="$OPT/venv"', 'VENV="$PWD/venv"')
     owner = text[text.index("# BEGIN INSTALLER OWNER"):text.index("# Earlier versions bundled")]
     assert owner.count('cli = "/usr/local/bin/spoolwarden"') == 1
     owner = owner.replace('cli = "/usr/local/bin/spoolwarden"', 'cli = "./record"')
@@ -119,6 +120,10 @@ printf 'arg <%s>\n' "$@"
 printf 'guided <%s>\n' "${FK_GUIDED:-}"
 """, encoding="utf-8")
     record.chmod(0o700)
+    checker = tmp_path / "venv" / "bin" / "python"   # stands in for the --key-file check of the installed package
+    checker.parent.mkdir(parents=True)
+    checker.write_text(f"#!/bin/bash\nexit {int(case == 'key-refused')}\n", encoding="utf-8")
+    checker.chmod(0o700)
     # Trace the existing request function before its real write and blocking acknowledgement.
     prefix = prefix.replace("request_phase() {", 'request_phase() {\n    printf \'request <%s>\\n\' "$@"')
     body = prefix + r"""
@@ -130,6 +135,7 @@ prepare_install() {
     case "$CASE" in
         restore) RESTORE="$PWD/old backup.zip" ;;
         protected) RESTORE="$PWD/old backup.enc" PASSWORD_FILE="$PWD/password file" ;;
+        keyed | key-refused) RESTORE="$PWD/old backup.zip" CUSTOM=enterprise KEY_FILE="$PWD/key file" ;;
         guided) GUIDED=1 ;;
         migration) MIGRATE=3; MIGRATE_FLAGS=(--import-anyway --repoint-printers) ;;
     esac
@@ -146,6 +152,10 @@ prepare_install() {
         except subprocess.TimeoutExpired:
             proc.kill()
             raise
+    if case == "key-refused":   # nothing is set up, imported or restored
+        assert proc.returncode != 0 and "--key-file is not accepted" in stderr, (stdout, stderr)
+        assert "request <enterprise>" not in stdout and "arg <" not in stdout
+        return
     assert proc.returncode == 0 and not stderr, (stdout, stderr)
     notice = "filament-kit is now called Spoolwarden. The command is spoolwarden; filament-kit still works for now."
     lines = [line for line in stdout.splitlines() if line and not line.startswith("==> ")]
@@ -167,6 +177,14 @@ prepare_install() {
         argv = ["restore", "--yes", *(["--password-file", *password] if password else []), backup]
         assert lines[2:] == [*(f"request <{s}>" for s in request), f"exec {proc.pid}",
                              *(f"arg <{s}>" for s in argv), "guided <>"]
+    elif case == "keyed":       # the key is imported after the set-up and before the restore
+        asked = [line for line in lines[2:] if line.startswith(("request ", "arg "))]
+        key, backup = str(tmp_path / "key file"), str(tmp_path / "old backup.zip")
+        assert asked == [
+            "request <enterprise>", "arg <modules>", "arg <apply>", "arg <--no-pair>",
+            "request <key-import>", f"request <{key}>", "arg <enterprise>", "arg <key-import>", f"arg <{key}>",
+            "request <restore>", f"request <{backup}>", "arg <restore>", "arg <--yes>", f"arg <{backup}>",
+        ]
     else:
         guided = "1" if case == "guided" else ""
         assert lines[2:] == [f"request <{case}>", f"exec {proc.pid}", "arg <modules>", "arg <apply>",

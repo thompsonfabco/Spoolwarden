@@ -587,12 +587,14 @@ def refuse_bound_archive(rows: int) -> None:
         )
 
 
-def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path) -> tuple[Path, set[tuple[str, str]]]:
+def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path, *,
+                          bound_allowed: bool = False) -> tuple[Path, set[tuple[str, str]]]:
     """Check the dump's table of contents and load script; return the ``--use-list`` file and its tables.
 
-    A dump whose sidecar counts a datastore identity row is refused here, before anything is changed."""
+    A dump whose sidecar counts a datastore identity row is refused here, before anything is changed, unless
+    `bound_allowed`: the isolated restore of a PostgreSQL dataset loads its own."""
     sidecar = manifest_sidecar_path(dump_path)
-    if sidecar.is_file():
+    if sidecar.is_file() and not bound_allowed:
         refuse_bound_archive(read_dump_manifest(sidecar).row_counts.get(".".join(DATASTORE_SINGLETON), 0))
     toc_lines = _verify_dump_toc(pg_restore_bin, dump_path)
     list_path = work_dir / "restore.list"
@@ -670,6 +672,16 @@ def _raise_before_snapshot(conn: Any, holder: datastore_mode.TransitionLock | No
     conn.rollback()                                     # the snapshot's transaction starts after the raise
     if source.mode == datastore_mode.ENTERPRISE_PG:
         datastore_epoch.record_epoch(source=source, required=True)
+
+
+def _master_key_fingerprint() -> str:
+    """"" when the key cannot be read: a backup is still made, and its restore proves the key on the loaded secrets."""
+    from ... import secrets_store
+    try:
+        return secrets_store.key_fingerprint()
+    except Exception as exc:  # noqa: BLE001 - never a reason to have no backup
+        log.warning("dump: the master key fingerprint was not recorded (%s)", type(exc).__name__)
+        return ""
 
 
 def dump_to_file(out_path: Path, *, conn: Any | None = None,
@@ -796,6 +808,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             database_name=database_name,
             system_identifier_sha256=identifier_hash,
             table_digests=table_digests,
+            key_fingerprint=_master_key_fingerprint(),
         )
         write_dump_manifest(manifest_sidecar_path(out_path), manifest)
         if source is not None:

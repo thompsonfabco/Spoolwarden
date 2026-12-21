@@ -118,6 +118,14 @@ def test_a_hub_that_never_answers_is_reported_and_nothing_goes_back(hub, sources
 
 
 @posix_only
+def test_a_second_move_after_a_finished_one_says_it_is_finished(hub, sources, activated, tmp_path):
+    _finish(hub, activated, tmp_path)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.start(hub, accept=lambda report: True)
+    assert refused.value.code == "finished" and "--abandon" not in refused.value.message
+
+
+@posix_only
 def test_a_stale_record_does_not_reopen_a_sealed_store(hub, sources, activated, tmp_path, monkeypatch):
     monkeypatch.setattr(dm, "find_seals", _FIND_SEALS)      # `database` stubs the scan; the seals are what count here
     _finish(hub, activated, tmp_path)

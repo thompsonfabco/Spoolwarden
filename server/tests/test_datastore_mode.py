@@ -1379,3 +1379,15 @@ def test_a_folder_seal_at_the_deepest_level_is_found(tmp_path):
     (deep / "g.db.moved-to-postgresql").write_text("c", encoding="utf-8")
     (deep / "below" / "h.db.moved-to-postgresql").mkdir(parents=True)
     assert dm.find_seals([tmp_path]) == [deep / "f.db.moved-to-postgresql", deep / "g.db.moved-to-postgresql"]
+
+
+@posix_only
+def test_check_start_names_restore_resume_while_a_restore_is_open(rec_dir):
+    from spoolwarden.enterprise.store.restore import journal
+
+    assert dm._RESTORE_JOURNAL_NAME == journal.NAME
+    _write(dm.Record(mode=dm.HOME, generation=1))
+    assert "restore --resume" not in dm.check_start()[1]
+    (rec_dir / journal.NAME).write_text("open", encoding="utf-8")
+    status, line = dm.check_start()
+    assert status == 0 and "restore --resume" in line

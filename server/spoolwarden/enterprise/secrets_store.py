@@ -411,6 +411,12 @@ def keyed_digester(label: bytes) -> Callable[[bytes], str]:
     return lambda data: hmac.new(key, label + data, hashlib.sha256).hexdigest()
 
 
+def key_fingerprint() -> str:
+    """Names the master key in use here without giving anything of it away (it is 32 random bytes): a backup records
+    it, so a restore can tell the right key before it writes. SecretsError when there is no key; none is made."""
+    return keyed_digester(b"spoolwarden-master-key-fingerprint")(b"")
+
+
 def _encrypt_with_kek(kek: bytes, key_name: str, plaintext: str) -> str:
     nonce = secrets.token_bytes(_NONCE_LEN)
     aes = AESGCM(_key_for(kek, key_name))

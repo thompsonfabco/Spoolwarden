@@ -1,0 +1,177 @@
+"""The restore of the database in ENTERPRISE_PG, step by step under the journal (T08-2, DB-01-T08 5.2): scratch
+database, load and proof, nothing left to send, swap by rename, the archive's files (files.py), re-bind above both
+high-waters.
+
+No command calls it yet. Before one does it also needs the admission check, the never-wider check against the live
+accounts and the privilege and audit-chain check; the caller keeps the services stopped and puts the decrypted archive
+at `work_dir`/files.ARCHIVE. `connect(database_name, autocommit)` gives root's superuser connection."""
+from __future__ import annotations
+
+import contextlib
+from pathlib import Path
+from typing import Any, Callable
+
+from .... import datastore_mode as dm
+from .. import conversion_freeze, datastore_rebind
+from ..types import DumpManifest
+from ..render import rls_policies
+from . import files
+from . import journal as restore_journal
+from . import key_check
+from . import load as restore_load
+from . import swap, target, verifier
+from .journal import Journal, Refused
+
+Connect = Callable[[str, bool], Any]     # (database name, autocommit) to a superuser connection
+NOTES = "restore-notes.txt"              # beside the journal: what was switched off, so a resumed restore says it too
+_ADMIN_DB = "postgres"                   # the maintenance database the renames are made from
+
+
+def _notes() -> Path:
+    return restore_journal.path().parent / NOTES
+
+
+def _services_stopped() -> None:
+    """Refused while a unit that writes, or a job of the Hub, runs."""
+    units = (*dm.freeze_units(), *conversion_freeze._JOBS)
+    active = [unit for unit in units if conversion_freeze._is_active(unit)]
+    if active:
+        raise Refused("services", "stop these first, then run this again: " + ", ".join(active))
+
+
+def _admit(connect: Connect, record) -> None:
+    """Before the first write and again before the swap, under the transition lock: the services are stopped, the
+    Hub's database is still the one the record names, and no other restore is half done in it."""
+    _services_stopped()
+    with contextlib.closing(connect(record.database_name, True)) as conn, conn.cursor() as cur:
+        system, cutover, _generation, _epoch = datastore_rebind._read(cur)
+        if (system, str(cutover).replace("-", "")) != (record.system_identifier, record.cutover_id.replace("-", "")):
+            raise Refused("target", "the database is not the one the record names; nothing was changed")
+        cur.execute("SELECT to_regclass('restore_state.restore_pending')")
+        if cur.fetchone()[0] is not None:
+            cur.execute("SELECT EXISTS (SELECT 1 FROM restore_state.restore_pending)")
+            if cur.fetchone()[0]:
+                raise Refused("pending", "an earlier restore of this database is unfinished: `spoolwarden enterprise "
+                              "db restore --resume` or `--abandon` first")
+
+
+def _unfinished() -> Journal:
+    journal = restore_journal.load()
+    if journal is None:
+        raise Refused("none", "no restore is unfinished")
+    return journal
+
+
+def _forget() -> None:
+    _notes().unlink(missing_ok=True)
+    restore_journal.path().unlink(missing_ok=True)
+
+
+def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: Path) -> list[str]:
+    """Restore `dump_file` (already opened) over this installation's database; the lines are for the owner. A failure
+    before the first rename drops the scratch database and leaves the Hub's own untouched."""
+    with dm.transition_lock():
+        if restore_journal.load() is not None:
+            raise Refused("journal", "a restore is unfinished: `restore --resume` or `restore --abandon`")
+        record = dm.read_mode().record
+        if record is None or record.mode != dm.ENTERPRISE_PG:
+            raise Refused("mode", "this restores the database of a Hub on PostgreSQL; nothing was changed")
+        if str(manifest.cutover_id).replace("-", "") != record.cutover_id.replace("-", ""):
+            raise Refused("binding", "the archive is of another installation; nothing was changed")
+        _admit(connect, record)
+        live = record.database_name
+        journal = Journal(manifest.sha256, str(manifest.cutover_id), record.mode, record.cutover_id,
+                          record.generation, live, f"{live}_restore", f"{live}_before_restore", start_epoch=record.epoch)
+        with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
+            if journal.kept_db in swap.database_names(admin):
+                raise Refused("databases", f"the database {journal.kept_db} of an earlier restore is still there: drop "
+                              "it once that restore is confirmed, then restore again")
+            if journal.scratch_db in swap.database_names(admin):     # not ours: it would be dropped
+                raise Refused("databases", f"there is already a database {journal.scratch_db}: rename or drop it, then "
+                              "restore again")
+            journal = restore_journal.completed(journal)
+            try:
+                files.prepare(journal, manifest, work_dir)      # nothing live changes; staged beside the journal
+                journal = restore_journal.intend(journal, "scratch-created")
+                swap.create_scratch(admin, journal.scratch_db)
+                with contextlib.closing(connect(journal.scratch_db, False)) as scratch:
+                    swap.lock_down_scratch(scratch)
+                    scratch.commit()
+                    journal = restore_journal.completed(journal)
+                    journal = restore_journal.intend(journal, "loaded")
+                    restore_load.load(scratch, dump_file, manifest, work_dir)      # proves what it loaded
+                    key_check.check_key_opens(scratch, manifest)
+                    journal = restore_journal.completed(journal)
+                    journal = restore_journal.intend(journal, "target-verified")
+                    lines = target.make_inert(scratch, work_dir / "artifacts").lines()
+                    with scratch.transaction(), scratch.cursor() as cur:
+                        verifier.verify_audit_chain(cur)
+                        restore_load._as_owner(cur)     # as the superuser every policy reads as different
+                        rls_policies.check_rls_gate(scratch)        # privileges and row security as this release has them
+                _notes().write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+                journal = restore_journal.completed(journal)
+                _admit(connect, record)             # again, before the swap
+            except BaseException:
+                files.undo(journal)                 # staged files hold secrets
+                swap.abandon(admin, journal, bound=False)
+                _forget()
+                raise
+            return _forward(admin, journal)
+
+
+def _forward(admin, journal: Journal) -> list[str]:
+    """From a proven scratch database to the bound one. Each call takes the record as it now stands, so a stop, a
+    record marked stale meanwhile or a half-written one is taken up by the next call."""
+    if journal.phase in ("target-verified", "rename-live", "rename-scratch"):
+        _services_stopped()
+        journal = swap.swap(admin, journal)
+    if journal.phase == "swapped" and not journal.done:    # stopped between its two journal writes
+        journal = restore_journal.completed(journal)
+    swap.open_database(admin, journal.live_db)      # a stop may have left it closed, whatever the phase says
+    files.apply(journal)        # before the journal says "rebound": from then on it places nothing
+    journal = restore_journal.intend(journal, "rebound")
+    datastore_rebind.bind_above(journal.live_db, dm.read_mode().record, same_cluster=True)
+    journal = restore_journal.completed(journal)
+    files.finish(journal)
+    lines = _notes().read_text(encoding="utf-8").splitlines() if _notes().exists() else []
+    _forget()
+    return lines + [f"The database from before the restore is kept as {journal.kept_db}."]
+
+
+def resume(connect: Connect, archive_sha256: str | None = None) -> list[str]:
+    if files.is_new_machine(_unfinished()):       # it takes the lock itself; there is no record to re-bind
+        return files.resume_new(connect, archive_sha256)
+    with dm.transition_lock():
+        journal = _unfinished()
+        restore_journal.recheck(journal, archive_sha256, dm.read_mode())
+        if journal.phase in ("verified", "scratch-created", "loaded") or (journal.phase == "target-verified"
+                                                                          and not journal.done):
+            raise Refused("load", "the restore stopped while loading, and a load is never continued: `restore "
+                          "--abandon`, then restore again")
+        with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
+            if journal.phase not in ("swapped", "rebound") \
+                    and restore_journal.swap_state(journal, swap.database_names(admin)) == "before":
+                raise Refused("stale", "the restore stopped before the Hub's database was replaced, and the Hub may "
+                              "have written to it since: `restore --abandon`, then restore again")
+            return _forward(admin, journal)
+
+
+def _bound(journal: Journal) -> bool:
+    """Whether the re-bind wrote its record: only it raises the record's epoch while a restore is unfinished, and it
+    comes after the journal says "rebound"."""
+    record = dm.read_mode().record
+    return journal.phase == "rebound" and record is not None and (record.epoch or 0) > journal.start_epoch
+
+
+def abandon(connect: Connect) -> None:
+    """Back to the database from before the restore. Refused once the restored one is bound."""
+    with dm.transition_lock():
+        journal = _unfinished()
+        restore_journal.recheck(journal, None, dm.read_mode())
+        _services_stopped()
+        bound = _bound(journal)
+        with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
+            restore_journal.abandon_steps(journal, swap.database_names(admin), bound=bound)    # refuses first
+            files.undo(journal)
+            swap.abandon(admin, journal, bound=bound)
+        _forget()

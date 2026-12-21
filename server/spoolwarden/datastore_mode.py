@@ -102,6 +102,7 @@ RECORD_ACTIONS = {                         # a RECOVERY_REQUIRED record's reason
 AUTHORITY_DIR = Path("/etc/spoolwarden-authority")    # root-owned 0755, outside every restore root; no override
 RECORD_NAME = "datastore-mode.xml"         # the record's file name in AUTHORITY_DIR
 TRANSITION_LOCK_NAME = "transition.lock"   # the mode-transition lock's file name (root-only, 0600)
+_RESTORE_JOURNAL_NAME = "restore-journal.xml"   # restore/journal.NAME: beside the record while a database restore is open
 RECORD_LOCK_NAME = "record.lock"           # the innermost record lock's file name (root-only, 0600)
 FORMAT_VERSION = 1                         # the record format this code reads and writes
 MAX_RECORD_BYTES = 64 * 1024               # a larger file is not a record
@@ -1466,6 +1467,9 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
             finally:
                 lock.release()
         out = establish(recompute=True, path=path, probe=probe, roots=roots, refuse_leftover=False)
+        if (p.parent / _RESTORE_JOURNAL_NAME).is_file():
+            return 0, (f"{out.message}; a database restore is unfinished: sudo spoolwarden restore --resume (or "
+                       "--abandon)")
         return 0, out.message
     except Exception as e:  # noqa: BLE001 - the boot is never failed by this check
         log.error("datastore check-start: %s: %s", type(e).__name__, e)

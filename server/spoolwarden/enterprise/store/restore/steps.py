@@ -80,7 +80,7 @@ from .pg_dump_restore import (
     refuse_bound_archive,
 )
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)    # restore events
 
 
 def _month_bounds(year: int, month: int) -> tuple[str, str]:
@@ -732,6 +732,69 @@ def _call_capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
     return live_state._capture_live_state(live_conninfo, live_xml_path)
 
 
+def _load_data(conn: Any, pg_restore_bin: Path, dump_file: Path, list_path: Path, toc_tables: set[tuple[str, str]],
+               dump_ver: int, *, bound: bool) -> None:
+    """Step 3 into an emptied schema at `dump_ver`, in the caller's transaction, with the triggers that would rewrite
+    history off. `bound`: the archive of this PostgreSQL dataset, whose identity row is loaded with it."""
+    _psycopg_mod, sql, _ts = _psycopg()
+    # COPY preserves original private cursors and delivery receipts. Replaying the insert
+    # triggers here would renumber history and enqueue effects already recorded by the dump.
+    if ("production", "private_event") in toc_tables:
+        with conn.cursor() as cur:
+            cur.execute("ALTER TABLE production.private_event DISABLE TRIGGER production_event_sequence")
+            cur.execute("ALTER TABLE production.private_event DISABLE TRIGGER production_event_outbox")
+    # Profile COPY restores historical rows. Only subsequent live edits should advance
+    # this installation's endpoint review generations. Older dumps lack the trigger.
+    restore_gateway_profiles = dump_ver >= 13 and ("production", "printer_profile") in toc_tables
+    if restore_gateway_profiles:
+        with conn.cursor() as cur:
+            cur.execute("ALTER TABLE production.printer_profile DISABLE TRIGGER invalidate_endpoint_reviews")
+    # Validate live allocations on admission. A fenced historical restore can contain terminal or paused attempts.
+    restore_attempts = dump_ver >= 18 and ("production", "attempt") in toc_tables
+    if restore_attempts:
+        with conn.cursor() as cur:
+            cur.execute("ALTER TABLE production.attempt DISABLE TRIGGER attempt_allocation_guard")
+    # COPY cannot write a table whose owner is held to row security. The table is empty or the dump is refused.
+    restore_singleton = DATASTORE_SINGLETON in toc_tables
+    singleton_table = sql.SQL("{}.{}").format(*map(sql.Identifier, DATASTORE_SINGLETON))
+    if restore_singleton:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("ALTER TABLE {} NO FORCE ROW LEVEL SECURITY").format(singleton_table))
+    _load_restore_data(conn, pg_restore_bin, dump_file, list_path, toc_tables)
+    if restore_singleton:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("SELECT count(*) FROM {}").format(singleton_table))
+            rows = int(cur.fetchone()[0])
+            if not bound:
+                refuse_bound_archive(rows)
+            cur.execute(sql.SQL("ALTER TABLE {} FORCE ROW LEVEL SECURITY").format(singleton_table))
+    if restore_attempts:
+        with conn.cursor() as cur:
+            cur.execute("ALTER TABLE production.attempt ENABLE TRIGGER attempt_allocation_guard")
+    if restore_gateway_profiles:
+        with conn.cursor() as cur:
+            cur.execute("ALTER TABLE production.printer_profile ENABLE TRIGGER invalidate_endpoint_reviews")
+    if ("production", "private_event") in toc_tables:
+        with conn.cursor() as cur:
+            cur.execute("ALTER TABLE production.private_event ENABLE TRIGGER production_event_sequence")
+            cur.execute("ALTER TABLE production.private_event ENABLE TRIGGER production_event_outbox")
+
+
+def _clear_gateway_reviews(cur: Any) -> None:
+    """Endpoints and their bindings are off until reviewed again."""
+    # A binding review describes the installation before the backup. Require a fresh review here.
+    cur.execute("SELECT to_regclass('production.gateway_endpoint') IS NOT NULL")
+    if cur.fetchone()[0]:
+        cur.execute(
+            "WITH cleared AS (UPDATE production.gateway_endpoint "
+            "SET enabled=false, binding_digest=NULL, revision=revision+1 "
+            "WHERE enabled OR binding_digest IS NOT NULL RETURNING endpoint_id, revision) "
+            "UPDATE production.endpoint_binding b SET enabled=false, revision=c.revision "
+            "FROM cleared c WHERE b.endpoint_id=c.endpoint_id"
+        )
+        cur.execute("UPDATE production.endpoint_binding SET enabled=false, revision=revision+1 WHERE enabled")
+
+
 def _execute_steps_2_to_5(
     *,
     restore_id: str,
@@ -837,45 +900,7 @@ def _execute_steps_2_to_5(
             builtin_seed = _read_builtin_roles(cur)
             _delete_migration_seeded_rows(cur, toc_tables)
 
-        # COPY preserves original private cursors and delivery receipts. Replaying the insert
-        # triggers here would renumber history and enqueue effects already recorded by the dump.
-        if ("production", "private_event") in toc_tables:
-            with conn.cursor() as cur:
-                cur.execute("ALTER TABLE production.private_event DISABLE TRIGGER production_event_sequence")
-                cur.execute("ALTER TABLE production.private_event DISABLE TRIGGER production_event_outbox")
-        # Profile COPY restores historical rows. Only subsequent live edits should advance
-        # this installation's endpoint review generations. Older dumps lack the trigger.
-        restore_gateway_profiles = dump_ver >= 13 and ("production", "printer_profile") in toc_tables
-        if restore_gateway_profiles:
-            with conn.cursor() as cur:
-                cur.execute("ALTER TABLE production.printer_profile DISABLE TRIGGER invalidate_endpoint_reviews")
-        # Validate live allocations on admission. A fenced historical restore can contain terminal or paused attempts.
-        restore_attempts = dump_ver >= 18 and ("production", "attempt") in toc_tables
-        if restore_attempts:
-            with conn.cursor() as cur:
-                cur.execute("ALTER TABLE production.attempt DISABLE TRIGGER attempt_allocation_guard")
-        # COPY cannot write a table whose owner is held to row security. The table is empty or the dump is refused.
-        restore_singleton = DATASTORE_SINGLETON in toc_tables
-        singleton_table = sql.SQL("{}.{}").format(*map(sql.Identifier, DATASTORE_SINGLETON))
-        if restore_singleton:
-            with conn.cursor() as cur:
-                cur.execute(sql.SQL("ALTER TABLE {} NO FORCE ROW LEVEL SECURITY").format(singleton_table))
-        _load_restore_data(conn, pg_restore_bin, dump_file, list_path, toc_tables)
-        if restore_singleton:
-            with conn.cursor() as cur:
-                cur.execute(sql.SQL("SELECT count(*) FROM {}").format(singleton_table))
-                refuse_bound_archive(int(cur.fetchone()[0]))
-                cur.execute(sql.SQL("ALTER TABLE {} FORCE ROW LEVEL SECURITY").format(singleton_table))
-        if restore_attempts:
-            with conn.cursor() as cur:
-                cur.execute("ALTER TABLE production.attempt ENABLE TRIGGER attempt_allocation_guard")
-        if restore_gateway_profiles:
-            with conn.cursor() as cur:
-                cur.execute("ALTER TABLE production.printer_profile ENABLE TRIGGER invalidate_endpoint_reviews")
-        if ("production", "private_event") in toc_tables:
-            with conn.cursor() as cur:
-                cur.execute("ALTER TABLE production.private_event ENABLE TRIGGER production_event_sequence")
-                cur.execute("ALTER TABLE production.private_event ENABLE TRIGGER production_event_outbox")
+        _load_data(conn, pg_restore_bin, dump_file, list_path, toc_tables, dump_ver, bound=False)
         with conn.cursor() as cur:
             cur.execute("UPDATE restore_state.restore_pending SET step = 'loaded' WHERE singleton")
         committing = True
@@ -993,17 +1018,7 @@ def _execute_steps_2_to_5(
                             "ON CONFLICT (singleton) DO UPDATE SET enabled=false,revision=excluded.revision",
                             (max(0, live_revision, scoped[0] if scoped else 0) + 1,))
 
-            # A binding review describes the installation before the backup. Require a fresh review here.
-            cur.execute("SELECT to_regclass('production.gateway_endpoint') IS NOT NULL")
-            if cur.fetchone()[0]:
-                cur.execute(
-                    "WITH cleared AS (UPDATE production.gateway_endpoint "
-                    "SET enabled=false, binding_digest=NULL, revision=revision+1 "
-                    "WHERE enabled OR binding_digest IS NOT NULL RETURNING endpoint_id, revision) "
-                    "UPDATE production.endpoint_binding b SET enabled=false, revision=c.revision "
-                    "FROM cleared c WHERE b.endpoint_id=c.endpoint_id"
-                )
-                cur.execute("UPDATE production.endpoint_binding SET enabled=false, revision=revision+1 WHERE enabled")
+            _clear_gateway_reviews(cur)
             _sync_identity_sequences(cur, live.get("identity_values"), _ids_gap(live))
             _raise_selection_generations(cur, live.get("selection_generations"), _ids_gap(live))
 

@@ -1131,7 +1131,7 @@ Sync keep working without pairing again.
 
 On a machine with **another computer name**, the Hub makes a new certificate, and the phones and Slicer Sync need
 pairing again (**Devices**). With a release tarball, `sudo ./install.sh --restore <zip>` installs and restores in one
-step.
+step. For a backup of a Hub on PostgreSQL add `--modules server,enterprise`.
 
 ### Your own printer data (override)
 

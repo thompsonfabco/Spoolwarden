@@ -186,6 +186,8 @@ def start(live: core.Source | None = None, *, accept: Callable[[conversion_prefl
     the record stays MIGRATING and abandon returns the installation. `accept` is shown the preflight's
     report before anything stops, and may decline."""
     live = live or core.Source.installed()
+    if dm.read_mode().mode == dm.ENTERPRISE_PG:    # asked before the preflight, which would advise --abandon
+        raise freezer.FreezeRefused("finished", "the move to PostgreSQL is finished: the Hub is already on it")
     report = conversion_preflight.check(live)
     if report.refusals:
         raise freezer.FreezeRefused("preflight", " ".join(f"{r.message} {r.action}" for r in report.refusals))
