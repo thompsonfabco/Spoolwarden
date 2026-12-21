@@ -247,7 +247,7 @@ def prune(cfg: dict | None = None) -> list[str]:
             share_queue._guard_path(rid)
             shutil.rmtree(_guard_record(_dir(rid)), ignore_errors=True)
             _RECORD_LOCKS.pop(rid, None)
-        try:   # ENTERPRISE_PG: the rows of the records gone, and orphans an earlier failure left
+        try:   # ENTERPRISE_PG: the rows of the records gone
             share_queue.forget(gone)
         except share_queue.moved_store.Unreachable as exc:
             log.warning("intake history: share state of deleted records kept until the next pruning: %s", exc)

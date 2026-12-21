@@ -88,7 +88,7 @@ def test_pg_a_write_keeps_what_another_process_added_meanwhile(moved_pg):
     assert share_queue._read(RID) == {"entries": {RID + ".1": "e2"}, "failed": None}
 
 
-def test_pg_both_empty_removes_the_row_and_forget_takes_orphans(moved_pg):
+def test_pg_both_empty_removes_the_row_and_forget_takes_only_the_named_records(moved_pg):
     _record()
     _record(OTHER)
     share_queue._write(RID, {"entries": {RID: "e1"}, "failed": None})
@@ -96,11 +96,11 @@ def test_pg_both_empty_removes_the_row_and_forget_takes_orphans(moved_pg):
     assert _rows(RID) == []
     share_queue._write(RID, {"entries": {RID: "e1"}, "failed": None})
     share_queue._write(OTHER, {"entries": {OTHER: "e2"}, "failed": None})
-    orphan = "aaaaaaaaaaaa"   # a row whose record folder is gone
+    orphan = "aaaaaaaaaaaa"   # a row with no record folder, as every record in the database has
     with moved_store.write() as tx:
         share_queue._TABLE.put(tx, {"record_id": orphan, "entries": {orphan: "e3"}})
-    assert share_queue.forget([RID]) == 2
-    assert _rows(RID) == [] and _rows(orphan) == [] and len(_rows(OTHER)) == 1
+    assert share_queue.forget([RID]) == 1
+    assert _rows(RID) == [] and len(_rows(orphan)) == 1 and len(_rows(OTHER)) == 1
 
 
 def test_pg_an_unreachable_database_is_never_nothing_queued(moved_unreachable):
@@ -113,7 +113,7 @@ def test_pg_an_unreachable_database_is_never_nothing_queued(moved_unreachable):
         share_queue.forget([RID])
 
 
-def test_forget_without_the_records_folder_keeps_every_row(moved_pg, tmp_path, monkeypatch):
+def test_forget_without_the_records_folder_keeps_every_other_row(moved_pg, tmp_path, monkeypatch):
     share_queue._write(RID, {"entries": {RID: "e1"}, "failed": None})
     monkeypatch.setattr(intake_history, "_root", lambda: tmp_path / "not-mounted")    # not seen is not deleted
     assert share_queue.forget([]) == 0
