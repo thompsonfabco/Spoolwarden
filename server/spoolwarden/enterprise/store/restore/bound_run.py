@@ -12,12 +12,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .... import datastore_mode as dm
-from .. import datastore_rebind
+from .. import conversion_freeze, datastore_rebind
 from ..types import DumpManifest
+from ..render import rls_policies
 from . import files
 from . import journal as restore_journal
 from . import load as restore_load
-from . import swap, target
+from . import swap, target, verifier
 from .journal import Journal, Refused
 
 Connect = Callable[[str, bool], Any]     # (database name, autocommit) to a superuser connection
@@ -27,6 +28,30 @@ _ADMIN_DB = "postgres"                   # the maintenance database the renames 
 
 def _notes() -> Path:
     return restore_journal.path().parent / NOTES
+
+
+def _services_stopped() -> None:
+    """Refused while a unit that writes, or a job of the Hub, runs."""
+    units = (*dm.freeze_units(), *conversion_freeze._JOBS)
+    active = [unit for unit in units if conversion_freeze._is_active(unit)]
+    if active:
+        raise Refused("services", "stop these first, then run this again: " + ", ".join(active))
+
+
+def _admit(connect: Connect, record) -> None:
+    """Before the first write and again before the swap, under the transition lock: the services are stopped, the
+    Hub's database is still the one the record names, and no other restore is half done in it."""
+    _services_stopped()
+    with contextlib.closing(connect(record.database_name, True)) as conn, conn.cursor() as cur:
+        system, cutover, _generation, _epoch = datastore_rebind._read(cur)
+        if (system, str(cutover).replace("-", "")) != (record.system_identifier, record.cutover_id.replace("-", "")):
+            raise Refused("target", "the database is not the one the record names; nothing was changed")
+        cur.execute("SELECT to_regclass('restore_state.restore_pending')")
+        if cur.fetchone()[0] is not None:
+            cur.execute("SELECT EXISTS (SELECT 1 FROM restore_state.restore_pending)")
+            if cur.fetchone()[0]:
+                raise Refused("pending", "an earlier restore of this database is unfinished: `spoolwarden enterprise "
+                              "db restore --resume` or `--abandon` first")
 
 
 def _unfinished() -> Journal:
@@ -52,6 +77,7 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
             raise Refused("mode", "this restores the database of a Hub on PostgreSQL; nothing was changed")
         if str(manifest.cutover_id).replace("-", "") != record.cutover_id.replace("-", ""):
             raise Refused("binding", "the archive is of another installation; nothing was changed")
+        _admit(connect, record)
         live = record.database_name
         journal = Journal(manifest.sha256, str(manifest.cutover_id), record.mode, record.cutover_id,
                           record.generation, live, f"{live}_restore", f"{live}_before_restore")
@@ -73,6 +99,9 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
                     journal = restore_journal.completed(journal)
                     journal = restore_journal.intend(journal, "target-verified")
                     lines = target.make_inert(scratch, work_dir / "artifacts").lines()
+                    with scratch.transaction(), scratch.cursor() as cur:
+                        rls_policies.check_rls_gate(scratch)        # privileges and row security as this release has them
+                        verifier.verify_audit_chain(cur)
                 _notes().write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
                 journal = restore_journal.completed(journal)
             except BaseException:
@@ -87,6 +116,7 @@ def _forward(admin, journal: Journal) -> list[str]:
     """From a proven scratch database to the bound one. Each call takes the record as it now stands, so a stop, a
     record marked stale meanwhile or a half-written one is taken up by the next call."""
     if journal.phase in ("target-verified", "rename-live", "rename-scratch"):
+        _services_stopped()
         journal = swap.swap(admin, journal)
     if journal.phase == "swapped" and not journal.done:    # stopped between its two journal writes
         journal = restore_journal.completed(journal)
@@ -111,6 +141,8 @@ def resume(connect: Connect, archive_sha256: str | None = None) -> list[str]:
             raise Refused("load", "the restore stopped while loading, and a load is never continued: `restore "
                           "--abandon`, then restore again")
         with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
+            if journal.phase == "target-verified":      # nothing renamed yet: everything is asked again
+                _admit(connect, dm.read_mode().record)
             return _forward(admin, journal)
 
 
@@ -130,6 +162,7 @@ def abandon(connect: Connect) -> None:
     with dm.transition_lock():
         journal = _unfinished()
         restore_journal.recheck(journal, None, dm.read_mode())
+        _services_stopped()
         bound = _bound(connect, journal)
         with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
             restore_journal.abandon_steps(journal, swap.database_names(admin), bound=bound)    # refuses first
