@@ -206,6 +206,25 @@ def test_second_pc_refused(env):
     assert builds.owner() == "b"
 
 
+def test_an_owner_unpaired_during_its_upload_cannot_finish_it_or_record_an_install(env, monkeypatch):
+    pair("a")
+    builds.store_upload("live", io.BytesIO(zip_of({"base/x.json": "{}"})), device_id="a", user_id="1")
+    real = builds._receive
+
+    def unpair_while_receiving(src, path, cap):     # the owner is unpaired after its upload began
+        real(src, path, cap)
+        assert pairing.revoke("a")
+
+    monkeypatch.setattr(builds, "_receive", unpair_while_receiving)
+    with pytest.raises(builds.ProfileError) as e:
+        builds.store_upload("live", io.BytesIO(zip_of({"base/y.json": "{}"})), device_id="a", user_id="1")
+    assert e.value.status == 403 and e.value.code == "unpaired"
+    assert builds.owner() is None
+    with pytest.raises(builds.ProfileError) as e:
+        builds.record_installed("20990101-000000", "a")
+    assert e.value.code == "unpaired"
+
+
 # ---------- builds ----------
 
 def test_no_system_presets_fails_cleanly(env):

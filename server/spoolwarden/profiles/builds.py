@@ -759,8 +759,11 @@ def owner() -> str | None:
     return o if o in {d["id"] for d in pairing.devices()} else None
 
 
-def check_owner(device_id: str) -> None:
-    """Raise OtherPc when another paired device is the sync PC."""
+def check_owner(device_id: str, *, paired: bool = False) -> None:
+    """Raise OtherPc when another paired device is the sync PC. `paired`: also refuse (403 unpaired) a sender that is
+    no longer paired, for the writes under a lock: an owner that was unpaired during its upload reads as no owner."""
+    if paired and device_id not in {d["id"] for d in pairing.devices()}:
+        raise ProfileError(403, "unpaired", "this PC is no longer paired; pair it again")
     o = owner()
     if o is not None and o != device_id:
         raise OtherPc(o)
@@ -1003,7 +1006,7 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
             raise ProfileError(400, "bad_request", "the system upload has no presets; the stored ones are kept")
         h = tree_hash(tree)
         with _locked("live.lock"):
-            check_owner(device_id)
+            check_owner(device_id, paired=True)
             guard_upload()
             database = moved_store.in_database("C02")
             if not database:
@@ -1777,7 +1780,7 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
     database = moved_store.in_database("C06")
     with _locked("live.lock"), _locked("state.lock"), \
             store_tx.writing(*store_tx.DOCUMENTS, *store_tx.LIVE) if database else nullcontext() as tx:
-        check_owner(device_id)
+        check_owner(device_id, paired=not database)
         if database:
             _still_paired(tx, device_id)
         prev = _installed() or {}

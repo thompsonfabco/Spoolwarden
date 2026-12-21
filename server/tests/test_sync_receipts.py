@@ -94,6 +94,7 @@ def test_a_bad_id_is_refused(both, bad):
 
 
 def test_another_pc_is_refused_before_its_id_is_looked_up(both):
+    TB.pair("a", "b")
     stamp = _build(both)
     builds.record_installed(stamp, "a", ["base"], install_id=ID_A)
     with pytest.raises(builds.OtherPc):
