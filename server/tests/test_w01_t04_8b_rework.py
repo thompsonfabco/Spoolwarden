@@ -29,3 +29,11 @@ def test_a_service_starts_on_the_bootstrap_keys_while_the_database_is_away(moved
     cfg = config.load_for_start()
     assert cfg["port"] == config.DEFAULTS["port"] and cfg["web"]["port"] == config.DEFAULTS["web"]["port"]
     assert "server_name" not in cfg            # missing, never a default
+
+
+def test_abandon_reads_no_setting_from_the_database(moved_unreachable, monkeypatch, tmp_path):
+    from spoolwarden.enterprise.store.errors import StoreError
+    from spoolwarden.enterprise.store.restore import steps
+    monkeypatch.setattr(steps, "_build_conninfo_for_role", lambda role: ("", {}, "owner"))
+    with pytest.raises(StoreError, match="no restore-pending marker"):
+        steps.run(None, abandon=True, marker_path=tmp_path / "no-marker")
