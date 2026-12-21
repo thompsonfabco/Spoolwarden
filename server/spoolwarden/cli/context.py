@@ -292,8 +292,9 @@ def _page_call():
                 try:
                     return asyncio.run(fn(req, body or {}))
                 except Refused as e:
-                    raise SlotError(e.status, e.message, body={"error": e.code or "refused", "message": e.message}) from e
-        raise SlotError(404, f"unknown route: {method} {path}")
+                    code = e.extra.get("code") or "refused"
+                    raise SlotError(e.message, http=e.status, code=code, body={"error": code, "message": e.message}) from e
+        raise SlotError(f"unknown route: {method} {path}", http=404, code="not_found")
 
     return call
 

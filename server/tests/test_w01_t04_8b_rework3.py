@@ -77,11 +77,24 @@ def test_a_short_start_ends_once_the_settings_read(monkeypatch):
     assert stopped.wait(5) and back.is_set()
 
 
-def test_the_sign_in_gate_and_home_ranges_answer_with_the_database_away(moved_unreachable):
-    from spoolwarden.setup_page import proxy
-    assert proxy.sign_in_gate() == (False, None)
-    nets, damaged = proxy.home_nets()
-    assert nets and damaged is not None
+def test_the_enterprise_gate_answers_with_the_database_away(moved_unreachable, monkeypatch):
+    from spoolwarden import datastore_mode
+    from spoolwarden.enterprise.store import break_glass, network_lkg
+    from spoolwarden.enterprise.store.errors import StoreUnavailable
+    from spoolwarden.setup_page import app, proxy
+    monkeypatch.setattr(datastore_mode, "windows", lambda: False)     # the Windows Hub has no Enterprise sign-in
+    monkeypatch.setattr(network_lkg, "read", lambda: {"mtls_enabled": False, "admin_allowlist": [],
+                                                      "trusted_proxies": ["192.168.7.2/32"]})
+    monkeypatch.setattr(break_glass, "is_active", lambda: True)
+    monkeypatch.setattr(proxy, "_proxy_cache", {"until": 0.0, "gen": -1, "glass": False, "nets": None, "last": None})
+    _write_copy(config.paths().state, SAVED)
+    assert proxy.sign_in_gate() == (True, None)
+    assert [str(n) for n in proxy.trusted_proxy_nets()] == ["192.168.7.2/32"]       # the last known proxies
+    problem, glass = proxy.policy_read_state()
+    assert isinstance(problem, StoreUnavailable) and glass
+    for address, home in (("192.168.7.20", True), ("192.168.8.20", False)):         # break-glass, the saved ranges
+        page = Mock(_effective_client_ip=Mock(return_value=address))
+        assert app.SetupPage._lan(page, Mock()) is home
 
 
 def test_a_left_over_save_is_given_up_in_checks(client, monkeypatch):
@@ -121,3 +134,24 @@ def test_a_recovery_that_keeps_failing_is_logged_once_an_hour(monkeypatch, caplo
     monkeypatch.setattr(mapper, "_recover_once", fail)
     mapper._recover("01S00A000000001", 1)
     assert len(tries) == 3 and len([r for r in caplog.records if "snapshot recovery failed" in r.getMessage()]) == 1
+
+
+def test_a_short_start_keeps_waiting_after_any_error(monkeypatch):
+    answers = [moved_store.StoreError("conflict"), RuntimeError("denied")]  # what the first reads raise
+
+    def read():
+        if answers:
+            raise answers.pop(0)
+
+    monkeypatch.setattr(config, "SETTINGS_RETRY_S", 0)
+    monkeypatch.setattr(config, "load", read)
+    stopped = threading.Event()
+    config.when_settings_return(stopped.set)
+    assert stopped.wait(5) and not answers
+
+
+def test_home_ranges_are_the_last_known_ones_with_the_database_away(moved_unreachable):
+    from spoolwarden.setup_page import proxy
+    _write_copy(config.paths().state, SAVED)
+    nets, damaged = proxy.home_nets()
+    assert [str(n) for n in nets] == SAVED["web"]["lan"] and damaged is not None

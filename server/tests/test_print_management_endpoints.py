@@ -116,11 +116,16 @@ def test_private_endpoints_and_reviewed_binding(pg_role_conn, pg_store, tmp_path
     restricted.execute("SELECT ctx.begin_user(%s)", (hashlib.sha256(legacy.encode()).digest(),))
     assert restricted.execute("SELECT outcome FROM api.production_configure_endpoint(%s,3,NULL,NULL,NULL,NULL,NULL)",
                               (eid,)).fetchone() == ("denied",)
-    reader = pg_role_conn("sw_web_r")
+    reader = pg_role_conn("sw_service_r")
     reader.execute("SELECT ctx.begin_user(%s)", (hashlib.sha256(other.encode()).digest(),))
     assert reader.execute("SELECT count(*) FROM v_self.production_gateway_endpoint").fetchone() == (0,)
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         reader.execute("SELECT * FROM production.gateway_endpoint")
+    web = pg_role_conn("sw_web_r")      # the web unit reads no production data: neither the view nor the table
+    web.execute("SELECT ctx.begin_user(%s)", (hashlib.sha256(other.encode()).digest(),))
+    for relation in ("v_self.production_gateway_endpoint", "production.gateway_endpoint"):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            web.execute(f"SELECT * FROM {relation}")
 
 def test_restored_endpoint_requires_new_review(pg_cluster, pg_db, pg_role_conn, tmp_path):
     from test_enterprise_pg_restore_scope import _dump, _release, _run, _seed_policy, _seed_user

@@ -13,7 +13,6 @@ from . import config, inventory, storage
 from .bridge import registry
 from .inventory_backends import configured_client
 from .inventory_port import inventory_provider
-from .spoolman import Spoolman
 
 KINDS = ("location", "printer")     # the two renames that record a plan
 UNREADABLE = "unreadable"           # the token of a printer plan nobody can read
@@ -39,7 +38,7 @@ def _token(plan: dict) -> str:
 def _positions() -> dict[int, str] | None:
     """Where each spool is now; None when the inventory cannot be asked."""
     try:
-        sm = configured_client(config.load(), default=Spoolman)
+        sm = configured_client(config.load())
         return {row["id"]: row.get("location") or "" for row in inventory_provider(sm).list_spools(archived=True)}
     except Exception:  # noqa: BLE001 - discarding must work while the inventory is away
         return None

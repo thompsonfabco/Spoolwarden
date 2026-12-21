@@ -8300,7 +8300,12 @@
     <string name="check_station_save">The tag %1$s is still to be linked to spool %2$s, added on %3$s. The save did not finish</string>
     <!-- 1=number -->
     <string name="check_station_save_fix">save it again on the Weigh Station, or end it, which keeps the spool and frees the tag: Give up, in Checks on the Hub page, or: sudo spoolwarden inventory end-save %1$s</string>
+    <!-- 1=tag 2=id 3=at -->
+    <string name="check_station_save_unrecorded">The tag %1$s is on spool %2$s, added on %3$s, but the history or activity of the save is not written yet</string>
+    <string name="check_station_save_unrecorded_fix">check that the Hub\'s database answers and its state folder is writable; the Hub then finishes the save by itself</string>
     <string name="check_station_save_ended">The save is ended. The spool stays and its tag is free.</string>
+    <string name="check_station_save_linked">The save is ended. The spool stays and has its tag.</string>
+    <string name="check_station_save_unwritten">The save was not ended: its history and activity cannot be written now</string>
     <!-- 1=reason -->
     <string name="check_station_saves_unknown">The Hub could not look for unfinished Weigh Station saves (%1$s)</string>
     <string name="save_unsupported">This inventory cannot recognise a repeated save. Nothing was saved.</string>
