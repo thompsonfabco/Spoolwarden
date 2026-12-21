@@ -293,3 +293,14 @@ def test_a_unit_left_down_does_not_block_the_next_run(hub, tmp_path):
     assert stopped.value.code == "restart" and hostlayout.HUB_UNIT in stopped.value.message
     assert dm.read_mode().mode == dm.LEGACY_SPLIT and not freezer.run_file().exists() and not any(work.glob("*"))
 
+
+
+@posix_only
+def test_only_a_split_installation_is_converted(hub, tmp_path):
+    with dm.record_lock():
+        dm.write_record(dm.transition(None, dm.HOME))
+    units = Units(hostlayout.HUB_UNIT)
+    with pytest.raises(freezer.FreezeRefused) as stopped, freezer.conversion(
+            hub, work=tmp_path / "work", siem_targets=(), run=units.run, is_active=units.active):
+        pytest.fail("no run")
+    assert stopped.value.code == "mode" and units.calls == [] and not freezer.run_file().exists()
