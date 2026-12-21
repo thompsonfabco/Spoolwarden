@@ -14,7 +14,7 @@ from ....backup import policy, restore_flow, verifier
 from .. import conninfo, conversion_freeze
 from ..errors import StoreError
 from ..types import DumpManifest
-from . import bound_run, files, key_check
+from . import bound_run, files, key_check, lost_key
 from . import journal as restore_journal
 from .journal import Refused
 from .models import _psycopg, parse_dump_manifest
@@ -133,7 +133,7 @@ def _reported(action: Callable[[], int], out) -> int:
 
 
 def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, lost: bool,
-               ask: Callable[[str], str], out) -> bool:
+               ask: Callable[[str], str], out, sign_in: list[str] | None = None) -> bool:
     out(f"Backup of {found.host or 'a Hub'} made {found.created} by Spoolwarden {found.kit}:\n"
         f"{found.summary()['files']} files and the Enterprise database.")
     out("This replaces the database and the files of this Hub. The database from before is kept beside it.")
@@ -143,6 +143,8 @@ def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, l
             else "The backup holds no sealed secrets.")
         for kind in kinds:
             out(f"  {kind}")
+        for line in sign_in or ():
+            out(line)
     elif yes:
         return True
     word = _LOST_WORD if lost else _WORD       # the lost key is confirmed by hand, whatever --yes says
@@ -198,11 +200,15 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 bio.extract_member(zf, _DUMP_MEMBER, dump_file)
             with key_check.without_sealed_secrets() if without_sealed_secrets else contextlib.nullcontext():
                 key_check.check_key(manifest)       # before anything is stopped or written
-                if not _confirmed(manifest, found, yes=yes, lost=without_sealed_secrets, ask=ask, out=out):
+                # who can sign in afterwards, read from the dump before the owner is asked
+                sign_in = (lost_key.report(lost_key.dump_rows(dump_file, manifest)) if without_sealed_secrets
+                           else [])
+                if not _confirmed(manifest, found, yes=yes, lost=without_sealed_secrets, ask=ask, out=out,
+                                  sign_in=sign_in):
                     out("Nothing changed.")
                     return output.CANCELLED
                 call = bound_run.start if dm.read_mode().mode == dm.ENTERPRISE_PG else files.restore_new
-                return _with_services_stopped(lambda: call(connect, dump_file, manifest, work), run, out)
+                return _with_services_stopped(lambda: [*call(connect, dump_file, manifest, work), *sign_in], run, out)
 
     rc = _reported(action, out)
     return (None, other[0]) if other and rc == 0 else (rc, None)
