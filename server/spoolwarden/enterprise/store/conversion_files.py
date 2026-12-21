@@ -13,7 +13,7 @@ from typing import BinaryIO
 from ... import config, safe_fs
 from ...import_adapters import core
 
-PENDING_SUFFIX = ".tmp"         # the name a file has until it is whole
+PENDING_SUFFIX = ".conversion-pending"      # the name a file has until it is whole; never a source
 
 
 def _roots(live: core.Source) -> list[Path]:

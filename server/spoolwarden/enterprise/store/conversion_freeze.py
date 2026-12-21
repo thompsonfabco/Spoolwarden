@@ -25,6 +25,7 @@ from ... import hostlayout, work_admission
 from ...import_adapters import core
 from ...inventory import import_rows
 from . import conversion_preflight
+from . import conversion_files as files
 
 MANIFEST = "snapshot.xml"                       # written last: without it the hashes are not complete
 DUMP = "database.dump"                          # the database as it was before the conversion
@@ -206,7 +207,8 @@ def freeze(lock: dm.TransitionLock, source: core.Source, *, record: Path | None 
 def _walk(source: core.Source) -> Iterator[tuple[str, Path, os.stat_result]]:
     """(name in the snapshot, path, lstat) of everything that is copied, in a fixed order, folders before content."""
     def one(name: str, path: Path):
-        yield name, path, os.lstat(path)
+        if not path.name.endswith(files.PENDING_SUFFIX):    # a write of root's that did not end
+            yield name, path, os.lstat(path)
 
     for root_name in _ROOTS:
         root = getattr(source, root_name)
