@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 
-from ...import_adapters import core, delivery, events, payload, state
+from ...import_adapters import core, delivery, devices, events, payload, state
 from ...inventory import import_rows
 
 REGISTRY_VERSION = 1        # raised when a store is added, removed or given another disposition
@@ -32,13 +32,13 @@ NO_ROWS: dict[str, str] = {     # store -> why it has no adapter of its own
 }
 
 # Stores whose batch is not on the line yet; their adapters come with it. (C09 and M18 moved early with T04-7.)
-PENDING: tuple[str, ...] = tuple(("C01 C03 C05 C06 C07 C08 C11 C12 C13 C14 C15 C16 C17 C18 C19 C21 C36 S04 "
-                                  + CENSUS["T04-8"]).split())
+PENDING: tuple[str, ...] = tuple(CENSUS["T04-8"].split())
 
 SHARED_TABLES = ("ops.sealed_secret",)      # one table, several stores: the row's `store` column tells them apart
 
 ADAPTERS: tuple[core.Adapter, ...] = (      # parents before children
-    *import_rows.ADAPTERS, *events.ADAPTERS, *state.ADAPTERS, *delivery.ADAPTERS, *payload.ADAPTERS)
+    *import_rows.ADAPTERS, *events.ADAPTERS, *state.ADAPTERS, *delivery.ADAPTERS, *payload.ADAPTERS,
+    *devices.ADAPTERS)
 
 
 class RegistryError(Exception):
