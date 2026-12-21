@@ -66,7 +66,7 @@ is running. For storage readiness, read `X-Spoolwarden-Datastore-Mode` and
 | `cutover_unreadable` | The Hub could not check whether PostgreSQL contains a cutover row. |
 | `migrating` | The Hub is in maintenance while data moves. |
 | `recovery_required` | The owner must check the database mode before work can resume. |
-| `migration_interrupted` | A migration stopped after changing data beyond the point of safe rollback. |
+| `migration_interrupted` | A conversion to PostgreSQL stopped and has to be resumed or abandoned. |
 
 See the [datastore mode contract](architecture/datastore-mode.md#availability-and-errors) for the action
 associated with each code.
@@ -78,8 +78,13 @@ or writing the host record.
 
 - If the record is missing, resolve any settings or permissions error first, then restart the Hub or run
   `sudo spoolwarden modules apply`.
-- For `migration_interrupted`, stop and follow the migration recovery instructions. Revalidation cannot
-  clear an interrupted migration.
+- For `migration_interrupted`, run `sudo spoolwarden datastore migrate --resume`, or `--abandon` to go back to
+  how the Hub was before. Revalidation cannot clear an interrupted conversion.
+
+  `--abandon` never puts an older file over a newer one: it restores only a source that is missing or damaged,
+  and lists what it restored. Unless every source is identical to the snapshot (content, owner, mode), it keeps the snapshot.
+  Folders it names at the end (under `/var/lib/spoolwarden-conversion`) may hold
+  secrets; the message gives the command that removes them, and `uninstall.sh --purge` removes them too.
 - If the installation reports `sealed_source`, use `verify` to list the seals. Revalidation refuses while
   any seal remains. If an individual store reports `sealed_source`, use its verified PostgreSQL destination.
 - Run `sudo spoolwarden datastore revalidate` only when `verify` recommends it after the cause is fixed.

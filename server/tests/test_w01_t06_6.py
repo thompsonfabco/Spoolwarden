@@ -1,0 +1,330 @@
+"""T06-6: resume and abandon an interrupted conversion, and the boot check's part. Made-up folders and units; the
+database is a stand-in that records what was asked of it."""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import shutil
+
+import pytest
+from test_w01_t06_3 import Units, hub, posix_only  # noqa: F401 - hub is a fixture
+
+from spoolwarden import datastore_mode as dm, hostlayout
+from spoolwarden.cli import cmd_datastore
+from spoolwarden.enterprise.store import conversion_freeze as freezer
+from spoolwarden.enterprise.store import conversion_import, conversion_recovery as recovery
+from spoolwarden.enterprise.store import conversion_preflight, conversion_validate
+from spoolwarden.import_adapters import core
+
+
+class Database:
+    """The import's journal as far as recovery uses it, and the answer about the cutover row."""
+
+    def __init__(self):
+        self.answer = dm.DB_NO_ROW     # what the cutover probe says
+        self.dropped: list[str] = []   # run ids whose rows were removed
+        self.imported: list[str] = []  # run ids imported
+        self.findings: list = []       # what validation finds
+        self.chosen: list[tuple] = []  # (table, key, keep) recorded
+        self.run = None                # the database's run row
+
+    def probe(self, _database_xml):
+        return self.answer, ""
+
+
+@pytest.fixture
+def database(hub, monkeypatch) -> Database:
+    db = Database()
+
+    @contextlib.contextmanager
+    def connections():
+        yield None, None
+
+    monkeypatch.setattr(recovery, "_connections", connections)
+    monkeypatch.setattr(conversion_import, "current_run", lambda owner: db.run)
+    monkeypatch.setattr(conversion_import, "drop", lambda owner, helper, run_id: db.dropped.append(run_id))
+    monkeypatch.setattr(conversion_import, "import_frozen",
+                        lambda owner, helper, run: db.imported.append(run.run_id))
+    monkeypatch.setattr(conversion_validate, "validate_frozen",
+                        lambda owner, run: conversion_validate.Report(1, list(db.findings)))
+    monkeypatch.setattr(conversion_validate, "resolve", lambda owner, run_id, revision, table, key, keep:
+                        db.chosen.append((table, key, keep)))
+    monkeypatch.setattr(dm, "probe_database", db.probe)
+    monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: hub))
+    monkeypatch.setattr(dm, "find_seals", lambda *a, **k: [])
+    monkeypatch.setattr(freezer, "WORK", hub.etc.parent / "work")
+    return db
+
+
+def _dump(path, *, holder):
+    path.write_bytes(b"dump")
+
+
+def _interrupted(hub, tmp_path, units) -> freezer.Conversion:
+    """A run that stopped in the import: MIGRATING, units stopped, a complete snapshot."""
+    with pytest.raises(RuntimeError), freezer.conversion(
+            hub, work=tmp_path / "work", siem_targets=("syslog",), dump=_dump, run=units.run, is_active=units.active,
+            proc_root=tmp_path / "none"):
+        raise RuntimeError("killed")
+    return freezer.load_run()
+
+
+def _gone(run) -> bool:
+    return not run.source.state.parent.exists() and not freezer.run_file().exists()
+
+
+@posix_only
+def test_the_run_file_tells_a_later_process_everything(hub, database, tmp_path):
+    run = _interrupted(hub, tmp_path, Units(hostlayout.HUB_UNIT))
+    assert (run.earlier, run.hashes_complete, run.active, run.siem_targets) == (
+        dm.LEGACY_SPLIT, True, (hostlayout.HUB_UNIT,), ("syslog",))
+
+
+@posix_only
+def test_abandon_keeps_newer_files_and_restores_missing_and_damaged_ones(hub, database, tmp_path):
+    for name in ("newer.xml", "gone.xml", "damaged.xml"):
+        (hub.state / name).write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    (hub.state / "newer.xml").write_text("<later/>")
+    (hub.state / "gone.xml").unlink()
+    (hub.state / "damaged.xml").write_text("<hal")
+    (hub.state / "new.xml").write_text("<new/>")
+    told = " ".join(recovery.abandon(run=units.run, is_active=units.active))
+    assert [(hub.state / n).read_text() for n in ("newer.xml", "gone.xml", "damaged.xml", "new.xml")] == [
+        "<later/>", "<a/>", "<a/>", "<new/>"]
+    assert "missing or damaged: state/damaged.xml, state/gone.xml." in told and "state/newer.xml" in told
+    assert "sudo rm -rf -- " in told and "secrets" in told          # the damaged file was kept aside
+    assert database.dropped == [run.run_id] and dm.read_mode().mode == dm.LEGACY_SPLIT
+    assert units.running == {hostlayout.HUB_UNIT} and not freezer.run_file().exists()
+    assert (run.source.state / "newer.xml").read_text() == "<a/>"      # something differs: the copies stay
+
+
+@posix_only
+def test_an_emptied_file_is_restored_and_a_changed_mode_keeps_the_snapshot(hub, database, tmp_path):
+    (hub.state / "token").write_text("secret")
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    (hub.state / "token").write_text("")
+    (hub.state / "a.xml").chmod(0o640 if (hub.state / "a.xml").stat().st_mode & 0o777 != 0o640 else 0o600)
+    (hub.state / "token.conversion-pending").write_text("half")
+    told = " ".join(recovery.abandon(run=units.run, is_active=units.active))
+    assert (hub.state / "token").read_text() == "secret" and not (hub.state / "token.conversion-pending").exists()
+    assert "state/a.xml" in told and run.source.state.parent.exists()
+
+
+@posix_only
+def test_a_record_that_was_not_shown_is_asked_about_before_the_run_goes_on(hub, database, tmp_path, monkeypatch):
+    units = Units(hostlayout.HUB_UNIT)
+    _interrupted(hub, tmp_path, units)
+    left = conversion_import.Imported(refused=[core.Refused("I01", "spool 7", "a second record with this key")])
+    monkeypatch.setattr(conversion_import, "import_frozen", lambda owner, helper, run: left)
+    again = dict(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.resume(**again)
+    assert refused.value.code == "left_out" and "spool 7" in refused.value.message
+    asked: list = []
+    recovery.resume(confirm=lambda lines: not asked.extend(lines), **again)
+    recovery.resume(confirm=lambda lines: not asked.extend(lines), **again)
+    assert asked == ["I01 spool 7: a second record with this key"]       # asked once, then remembered
+
+
+@posix_only
+def test_a_run_whose_drop_began_is_not_resumed(hub, database, tmp_path):
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    database.run = conversion_import.Run(run.run_id, run.cutover_id, 5, {conversion_import.DROPPING: True})
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
+    assert refused.value.code == "dropping" and "--abandon" in refused.value.message
+
+
+@posix_only
+def test_abandon_after_a_kill_during_the_copy_leaves_the_sources_alone(hub, database, tmp_path):
+    (hub.state / "a.xml").write_text("<a/>")
+    folder = tmp_path / "work" / ("a" * 32)
+    (folder / "state").mkdir(parents=True)
+    (folder / "state" / "a.xml").write_text("<half")
+    with dm.transition_lock() as lock:
+        source = freezer.snapshot_source(folder)
+        run = freezer.Conversion("a" * 32, "c" * 32, dm.LEGACY_SPLIT, source, active=(hostlayout.WEB_UNIT,))
+        run.set_phase("freeze")
+        dm.enter_migrating(lock)
+    units = Units()
+    recovery.abandon(run=units.run, is_active=units.active)
+    assert (hub.state / "a.xml").read_text() == "<a/>" and dm.read_mode().mode == dm.LEGACY_SPLIT
+    assert units.running == {hostlayout.WEB_UNIT} and _gone(run)
+
+
+@posix_only
+@pytest.mark.parametrize("answer,code", [(dm.DB_NO_ANSWER, "database"), (dm.DB_UNREADABLE, "database"),
+                                         (dm.DB_ROW, "activated")])
+def test_abandon_is_refused_when_the_cutover_cannot_be_ruled_out(hub, database, tmp_path, answer, code):
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    database.answer = answer
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.abandon(run=units.run, is_active=units.active)
+    assert refused.value.code == code and dm.read_mode().mode == dm.MIGRATING and not database.dropped
+    assert freezer.run_file().exists() and run.source.state.parent.exists() and units.running == set()
+
+
+@posix_only
+def test_the_boot_check_gives_the_earlier_mode_back_and_abandon_then_touches_no_source(hub, database, tmp_path):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    assert dm.check_start()[0] == 0 and dm.read_mode().mode == dm.LEGACY_SPLIT
+    (hub.state / "a.xml").write_text("<written since/>")
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.resume(run=units.run, is_active=units.active)
+    assert refused.value.code == "restored"
+    recovery.abandon(run=units.run, is_active=units.active)
+    assert (hub.state / "a.xml").read_text() == "<written since/>" and database.dropped == [run.run_id] and _gone(run)
+
+
+@posix_only
+@pytest.mark.parametrize("why", ["no answer", "a source changed"])
+def test_the_boot_check_stays_frozen_when_it_cannot_be_sure(hub, database, tmp_path, why):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    if why == "no answer":
+        database.answer = dm.DB_NO_ANSWER
+    else:
+        (hub.state / "a.xml").write_text("<outside/>")
+    dm.check_start()
+    state = dm.read_mode()
+    assert (state.mode, state.reason) == (dm.RECOVERY_REQUIRED, "migration_interrupted")
+    database.answer = dm.DB_NO_ROW
+    recovery.abandon(run=units.run, is_active=units.active)
+    assert (hub.state / "a.xml").read_text() == "<a/>" and dm.read_mode().mode == dm.LEGACY_SPLIT and _gone(run)
+
+
+@posix_only
+def test_resume_leaves_recovery_and_imports_the_same_snapshot(hub, database, tmp_path):
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    database.answer = dm.DB_NO_ANSWER
+    dm.check_start()
+    database.answer = dm.DB_NO_ROW
+    recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
+    assert database.imported == [run.run_id] and dm.read_mode().mode == dm.MIGRATING and units.running == set()
+
+
+@posix_only
+def test_resume_refuses_a_changed_source_and_stays_frozen(hub, database, tmp_path):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    _interrupted(hub, tmp_path, units)
+    (hub.state / "a.xml").write_text("<outside/>")
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
+    assert refused.value.code == "changed" and "state/a.xml" in refused.value.message
+    assert dm.read_mode().mode == dm.MIGRATING and units.running == set() and not database.imported
+
+
+@posix_only
+def test_resume_takes_the_snapshot_again_when_it_was_never_complete(hub, database, tmp_path):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    shutil.rmtree(run.source.state.parent)
+    run.hashes_complete = False
+    run.set_phase("freeze")
+    recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none", dump=_dump)
+    assert (run.source.state / "a.xml").read_text() == "<a/>" and freezer.load_run().hashes_complete
+    assert database.imported == [run.run_id]
+
+
+@posix_only
+def test_a_finding_stops_the_run_frozen_and_its_collision_can_be_resolved(hub, database, tmp_path):
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    database.findings = [conversion_validate.Finding("S01", "ops.a", '["1"]', "missing"),
+                         conversion_validate.Finding("S02", "ops.b", '["2"]', "collision", "s", "t")]
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
+    report = run.source.state.parent / recovery.REPORT
+    assert refused.value.code == "validation" and str(report) in refused.value.message
+    assert dm.read_mode().mode == dm.MIGRATING and len(json.loads(report.read_text())["findings"]) == 2
+    with pytest.raises(freezer.FreezeRefused):
+        recovery.resolve(report, "existing", [1])      # not a collision
+    assert len(recovery.resolve(report, "existing")) == 1 and database.chosen == [("ops.b", '["2"]', "existing")]
+
+
+@posix_only
+def test_a_new_conversion_shows_the_report_and_stops_nothing_when_declined(hub, database, monkeypatch):
+    report = conversion_preflight.Report(listed=("S01 a.xml: damaged",), notes=("not measured",))
+    monkeypatch.setattr(conversion_preflight, "check", lambda source=None: report)
+    shown, units = [], Units(hostlayout.HUB_UNIT)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.start(hub, accept=lambda r: shown.append(r) is not None, run=units.run, is_active=units.active)
+    assert refused.value.code == "declined" and shown == [report] and units.calls == []
+    assert dm.read_mode().mode == dm.LEGACY_SPLIT and not freezer.run_file().exists()
+
+
+@posix_only
+@pytest.mark.parametrize("error", [OSError("No space left on device"), RuntimeError("server closed the connection"),
+                                   freezer.Interrupted("SIGHUP")])
+def test_any_failure_of_the_command_names_the_way_out(hub, database, tmp_path, monkeypatch, capsys, error):
+    _interrupted(hub, tmp_path, Units(hostlayout.HUB_UNIT))
+
+    def fail():
+        raise error
+
+    monkeypatch.setattr(recovery, "resume", fail)
+    monkeypatch.setattr(cmd_datastore, "_require_root", lambda: True)
+    args = argparse.Namespace(resume=True, abandon=False, resolve=None, keep=None, row=None, yes=True)
+    assert cmd_datastore._handle_migrate(args) == 1
+    said = "".join(capsys.readouterr())
+    assert str(error) in said and "--resume" in said and "--abandon" in said
+
+
+@posix_only
+def test_abandon_without_the_snapshot_gives_the_hub_back_and_restores_nothing(hub, database, tmp_path):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    shutil.rmtree(run.source.state.parent)
+    (hub.state / "a.xml").write_text("<later/>")
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
+    assert refused.value.code == "snapshot_gone"
+    dm.check_start()
+    assert dm.read_mode().mode == dm.RECOVERY_REQUIRED
+    told = recovery.abandon(run=units.run, is_active=units.active)
+    assert "could not be compared" in told[0] and (hub.state / "a.xml").read_text() == "<later/>"
+    assert dm.read_mode().mode == dm.LEGACY_SPLIT and units.running == {hostlayout.HUB_UNIT}
+    assert not freezer.run_file().exists()
+
+
+@posix_only
+def test_a_planted_link_is_refused_by_name_and_its_target_stays(hub, database, tmp_path):
+    (hub.state / "a.xml").write_text("<a/>")
+    outside = tmp_path / "outside"
+    outside.write_text("root's own")
+    units = Units(hostlayout.HUB_UNIT)
+    _interrupted(hub, tmp_path, units)
+    (hub.state / "a.xml").unlink()
+    (hub.state / "a.xml").symlink_to(outside)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.abandon(run=units.run, is_active=units.active)
+    assert refused.value.code == "link" and "a.xml" in refused.value.message
+    assert outside.read_text() == "root's own" and (hub.state / "a.xml").is_symlink()
+    assert freezer.run_file().exists()
+
+
+@posix_only
+def test_after_the_mode_was_given_back_a_missing_source_is_listed_and_the_snapshot_kept(hub, database, tmp_path):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    dm.check_start()
+    (hub.state / "a.xml").unlink()
+    told = " ".join(recovery.abandon(run=units.run, is_active=units.active))
+    assert "state/a.xml" in told and "sudo rm -rf -- " in told and not (hub.state / "a.xml").exists()
+    assert (run.source.state / "a.xml").read_text() == "<a/>" and not freezer.run_file().exists()
+

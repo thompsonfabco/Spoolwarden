@@ -6,7 +6,7 @@ import sys
 from .. import output
 from .context import _hub_place
 
-_HELP_GROUPS = [('Everyday',
+_HELP_GROUPS = [('Everyday',  # the command list that help prints, by group
   [('status', 'What works and what needs a look'),
    ('printer', 'List, test, map and manage printers'),
    ('klipper', 'The Klipper add-on'),
@@ -180,7 +180,7 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
  ('`inventory import --from-url URL` or `--from-file PATH` `[--trust-cert HEX] [--import-anyway] --yes`', 'Import an old inventory from an address or a file (root)', 'Inventory: Import'),
  ('`inventory import --pending [--yes]`', 'Run the pending import the console left (root)', 'Inventory: Import'),
  ('`update-migrate run`, `update-migrate finish`, `update-migrate recover` or `update-migrate failing`', 'The 0.8.0 steps of the update to the built-in inventory, run by install.sh (root)', '(none)'),
- ('`datastore show`, `datastore verify`, `datastore check-start`, `datastore establish`, `datastore revalidate`, `datastore clear [--yes]`, `datastore discard-rename [--yes]` or `datastore prepare-backup`', 'The database mode: show it, check it, the boot check, write a missing record, leave RECOVERY_REQUIRED, remove a leftover record, give up an unfinished rename, back up with the database before a conversion (root)', '(none)'),
+ ('`datastore show`, `datastore verify`, `datastore check-start`, `datastore establish`, `datastore revalidate`, `datastore clear [--yes]`, `datastore discard-rename [--yes]`, `datastore prepare-backup` or `datastore migrate [--resume | --abandon | --resolve REPORT --keep existing|source] [--row N] [--yes]`', 'The database mode: show it, check it, the boot check, write a missing record, leave RECOVERY_REQUIRED, remove a leftover record, give up an unfinished rename, back up with the database before a conversion, convert to PostgreSQL or resume or abandon that (root)', '(none)'),
  ('`klipper-compat --pending [--yes]`', 'Run the pending Klipper compatibility request the console left (root)', 'Inventory: Klipper compatibility'),
  ('`inventory old-data`', 'List the old inventory data kept on this machine', 'Inventory: Old data'),
  ('`inventory old-data remove [--yes]`', 'Archive, then delete the old data (root)', 'Inventory: Old data'),
@@ -352,7 +352,7 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
  ('`print-management gateway-client [args...]`', 'Manage print-management gateway client credentials (root)', '(none)'),
  ('`print-management gateway-qualification [args...]`', 'Manage print-management gateway qualification records (root)', '(none)')]
 
-_ALIASES = [('pair --pc', 'pair --slicer-sync'),
+_ALIASES = [('pair --pc', 'pair --slicer-sync'),  # other names help accepts for a command
  ('pair --station', 'pair --weigh-station'),
  ('station pair [--local]', 'weigh-station pair [--local]'),
  ('station flash-panel', 'weigh-station flash-display'),

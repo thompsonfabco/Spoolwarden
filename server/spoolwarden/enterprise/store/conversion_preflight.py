@@ -210,10 +210,8 @@ def read_sources(source: core.Source, adapters=import_registry.ADAPTERS):
     user_data, stopping, listed = False, [], []
     for adapter in adapters:
         try:
-            for item in adapter.read(source):
-                if not isinstance(item, core.Refused):
-                    user_data = user_data or item.table not in adapter.control
-                    continue
+            tables: set[str] = set()                # of the rows read
+            for item in core.run(adapter, source, lambda row: tables.add(row.table)).refused:
                 user_data = True
                 if item.code in OWN_REFUSALS:
                     continue
@@ -226,6 +224,7 @@ def read_sources(source: core.Source, adapters=import_registry.ADAPTERS):
                     stopping.append(Refusal("record", f"{item.place} cannot be imported: {item.reason}.", action))
                 else:
                     listed.append(f"{item.code} {item.place}: {item.reason}")
+            user_data = user_data or bool(tables - set(adapter.control))
         except Exception as e:  # noqa: BLE001 - a store that cannot be read is not an empty one
             user_data = True
             stopping.append(Refusal("record", f"The store {' '.join(adapter.codes)} cannot be read ({type(e).__name__}).",

@@ -25,6 +25,7 @@ from ... import hostlayout, work_admission
 from ...import_adapters import core
 from ...inventory import import_rows
 from . import conversion_preflight
+from . import conversion_files as files
 
 MANIFEST = "snapshot.xml"                       # written last: without it the hashes are not complete
 DUMP = "database.dump"                          # the database as it was before the conversion
@@ -100,6 +101,10 @@ class Frozen:
         cannot be written back nothing is started: it stays MIGRATING, which `datastore check-start` recovers."""
         self.release()
         dm.leave_migrating(self.lock, path=self.record)
+        return self.start()
+
+    def start(self) -> list[str]:
+        """Start the units that ran; answers those that did not."""
         failed = []
         for unit in self.active:        # every one is tried, whatever an earlier one does
             try:
@@ -155,16 +160,21 @@ def _unfinished(source: core.Source) -> list[str]:
 
 def freeze(lock: dm.TransitionLock, source: core.Source, *, record: Path | None = None,
            run: Callable[[list[str]], None] = _systemctl, is_active: Callable[[str], bool] = _is_active,
-           proc_root: Path = Path("/proc"), note: Callable[[tuple[str, ...]], None] | None = None) -> Frozen:
+           proc_root: Path = Path("/proc"), note: Callable[[tuple[str, ...]], None] | None = None,
+           resumed: Conversion | None = None) -> Frozen:
     """Freeze the Hub for the conversion, or FreezeRefused with everything as it was before. `note` is told which units
-    run, before anything changes."""
+    run, before anything changes. A `resumed` run keeps the units it noted, and a failure leaves the Hub frozen: rows
+    of the run may be in the database, so only resume or abandon go on from there."""
     units = dm.freeze_units()
-    active = tuple(unit for unit in units if is_active(unit))
+    active = tuple(unit for unit in units if is_active(unit)) if resumed is None else resumed.active
     if note is not None:
         note(active)
     frozen = Frozen(lock, active, record, run, is_active)
     try:
-        dm.enter_migrating(lock, path=record)
+        if resumed is None:
+            dm.enter_migrating(lock, path=record)
+        elif dm.read_mode().mode != dm.MIGRATING:       # the boot check had left RECOVERY_REQUIRED
+            dm.enter_migrating(lock, path=record, resume_of=resumed.earlier)
         still = dm.stop_units(units, run, is_active)
         if still:
             raise FreezeRefused("unit", "still running after the stop: " + ", ".join(still))
@@ -184,7 +194,10 @@ def freeze(lock: dm.TransitionLock, source: core.Source, *, record: Path | None 
         if unfinished:
             raise FreezeRefused("unfinished", " ".join(unfinished))
     except BaseException as exc:
-        _give_up(frozen, exc)
+        if resumed is None:
+            _give_up(frozen, exc)
+        else:
+            frozen.release()
         raise
     return frozen
 
@@ -194,7 +207,8 @@ def freeze(lock: dm.TransitionLock, source: core.Source, *, record: Path | None 
 def _walk(source: core.Source) -> Iterator[tuple[str, Path, os.stat_result]]:
     """(name in the snapshot, path, lstat) of everything that is copied, in a fixed order, folders before content."""
     def one(name: str, path: Path):
-        yield name, path, os.lstat(path)
+        if not path.name.endswith(files.PENDING_SUFFIX):    # a write of root's that did not end
+            yield name, path, os.lstat(path)
 
     for root_name in _ROOTS:
         root = getattr(source, root_name)
@@ -390,6 +404,8 @@ def _differences(root: ET.Element, source: core.Source) -> list[str]:
     found, out = set(), []
     for name, path, info in _walk(source):
         if _sidecar(path):
+            if path.name.endswith("-wal") and info.st_size:     # a write the database file does not hold yet
+                out.append(name)
             continue
         found.add(name)
         entry = recorded.get(name)
@@ -427,6 +443,7 @@ class Conversion:
     phase: str = "freeze"               # what the run file says
     active: tuple[str, ...] = ()        # the units that ran before: what resume and abandon start again
     record: Path | None = None          # the mode record; None: the installed one
+    accepted: tuple[str, ...] = ()      # digests of the left-out records the owner was shown and accepted
 
     @property
     def siem_targets(self) -> tuple[str, ...]:
@@ -441,7 +458,8 @@ class Conversion:
         self.phase = phase
         root = ET.Element("migration-run", version="1", run_id=self.run_id, cutover_id=self.cutover_id,
                           earlier_mode=self.earlier, phase=phase, hashes_complete=str(int(self.hashes_complete)),
-                          snapshot=str(self.source.state.parent), units=" ".join(self.active))
+                          snapshot=str(self.source.state.parent), units=" ".join(self.active),
+                          siem_targets=" ".join(self.siem_targets), accepted=" ".join(self.accepted))
         path = run_file(self.record)
         pending = path.with_name(path.name + ".tmp")
         with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
@@ -455,6 +473,26 @@ class Conversion:
                 os.fsync(folder)
             finally:
                 os.close(folder)
+
+
+def load_run(record: Path | None = None) -> Conversion | None:
+    """The unfinished run the run file describes; None when there is none. A damaged file is refused."""
+    path = run_file(record)
+    if not os.path.lexists(path):
+        return None
+    try:
+        root = ET.parse(path).getroot()
+        run_id, folder = root.attrib["run_id"], Path(root.attrib["snapshot"])
+        if folder.name != run_id or root.attrib["earlier_mode"] != dm.LEGACY_SPLIT:
+            raise ValueError("unexpected values")
+        source = replace(snapshot_source(folder), siem_targets=tuple(root.attrib["siem_targets"].split()))
+        return Conversion(run_id, root.attrib["cutover_id"], root.attrib["earlier_mode"], source,
+                          hashes_complete=root.attrib["hashes_complete"] == "1", phase=root.attrib["phase"],
+                          active=tuple(root.attrib["units"].split()), record=record,
+                          accepted=tuple(root.attrib.get("accepted", "").split()))
+    except (OSError, ET.ParseError, KeyError, ValueError) as exc:
+        raise FreezeRefused("run_file", f"the run file {path} cannot be read ({type(exc).__name__}): move it away, "
+                            "then `sudo systemctl restart spoolwarden-datastore-check` gives the earlier mode back") from exc
 
 
 def _siem_targets() -> tuple[str, ...]:
@@ -475,7 +513,8 @@ def conversion(live: core.Source, *, work: Path = WORK, siem_targets: tuple[str,
     targets = _siem_targets() if siem_targets is None else siem_targets
     with dm.transition_lock() as lock:
         if os.path.lexists(run_file(record)):
-            raise FreezeRefused("run", f"an earlier conversion is not finished: {run_file(record)}")
+            raise FreezeRefused("run", f"an earlier conversion is not finished ({run_file(record)}): "
+                                "`sudo spoolwarden datastore migrate --resume` or `--abandon`")
         mode = dm.read_mode().mode
         if mode != dm.LEGACY_SPLIT:     # read under the lock; only a split installation is converted
             raise FreezeRefused("mode", f"only a {dm.LEGACY_SPLIT} installation is converted, this one is {mode}")

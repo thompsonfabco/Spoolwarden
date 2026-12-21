@@ -64,7 +64,7 @@ REASONS = {                                # reason code -> one plain sentence
     "migrating": "The database is being moved (maintenance window).",
     "recovery_required": "The database mode needs a check by the owner before anything is written.",
     "cutover_unreadable": "The Hub could not check whether PostgreSQL contains a cutover row.",
-    "migration_interrupted": "A migration stopped after it had changed data past the point of no return.",
+    "migration_interrupted": "A conversion to PostgreSQL stopped and has to be resumed or abandoned.",
 }
 ACTIONS = {                                # reason code -> the one action that helps
     "record_missing": "restart the Hub, or run `sudo spoolwarden modules apply`",
@@ -75,13 +75,14 @@ ACTIONS = {                                # reason code -> the one action that 
     "sealed_source": "use the verified target: this store has moved to PostgreSQL",
     "cutover_row": "this installation was moved to PostgreSQL and its record was lost: `sudo spoolwarden datastore "
                    "verify` shows the facts; revalidate refuses while the row exists",
-    "migrating": "finish the migration with its resume command, or run "
-                 "`sudo systemctl restart spoolwarden-datastore-check`",
+    "migrating": "when no conversion is running: `sudo spoolwarden datastore migrate --resume` or `--abandon`, or "
+                 "`sudo systemctl restart spoolwarden-datastore-check` (which starts no unit)",
     "recovery_required": "`sudo spoolwarden datastore verify` shows the facts; when they are right, "
                          "`sudo spoolwarden datastore revalidate`",
     "cutover_unreadable": "check the database roles and the cutover table, then run "
                           "`sudo spoolwarden datastore revalidate`",
-    "migration_interrupted": "follow the migration's recovery instructions; `datastore revalidate` refuses this record",
+    "migration_interrupted": "end the migration with `sudo spoolwarden datastore migrate --resume` or `--abandon`; "
+                             "`datastore revalidate` refuses this record",
 }
 HOME_PG_ACTION = ("`sudo spoolwarden datastore verify` shows the facts; `sudo spoolwarden modules apply` (or a restart) "
                   "works the mode out again from the settings")   # a PostgreSQL store under a HOME record
@@ -1327,25 +1328,36 @@ def open_handles_inside(folders: Iterable[Path], proc_root: Path = Path("/proc")
     return hits
 
 
-def enter_migrating(lock: TransitionLock, *, path: Path | None = None) -> Record:
+def enter_migrating(lock: TransitionLock, *, path: Path | None = None, resume_of: str = "") -> Record:
     """Freeze step 2, for the migration tool only: under the held transition lock, write MIGRATING with the
-    current mode as the earlier mode. Only the conversion's freeze calls it; no command of this release does."""
+    current mode as the earlier mode. Only the conversion's freeze calls it. `resume_of` is the earlier mode a resumed
+    run had: it alone leaves the RECOVERY_REQUIRED that an interrupted conversion was given."""
     if lock.fd < 0:
         raise TransitionBusy("the transition lock is not held")
     p = Path(path) if path is not None else record_path()
     with _record_lock_at(p):
         cur = _current(p)
         rec = cur.record
-        if rec is None or rec.mode not in (HOME, LEGACY_SPLIT, ENTERPRISE_PG):
+        if resume_of == LEGACY_SPLIT and _interrupted(rec):
+            earlier = resume_of
+        elif rec is None or rec.mode not in (HOME, LEGACY_SPLIT, ENTERPRISE_PG):
             raise cur.refusal() if not cur.ok else DatastoreRefused("migrating", "already migrating", mode=cur.mode)
-        new = transition(rec, MIGRATING, earlier_mode=rec.mode)
+        else:
+            earlier = rec.mode
+        new = transition(rec, MIGRATING, earlier_mode=earlier)
         write_record(new, p)
         return new
 
 
-def leave_migrating(lock: TransitionLock, *, path: Path | None = None) -> Record:
+def _interrupted(rec: Record | None) -> bool:
+    """A RECOVERY_REQUIRED record that an interrupted conversion was given."""
+    return rec is not None and rec.mode == RECOVERY_REQUIRED and rec.reason == "migration_interrupted"
+
+
+def leave_migrating(lock: TransitionLock, *, path: Path | None = None, abandoned: str = "") -> Record:
     """Undo a freeze that changed no data: back to the earlier mode, under the held transition lock. A record that
-    never reached MIGRATING is left as it is."""
+    never reached MIGRATING is left as it is. `abandoned` is the earlier mode of a run being abandoned: with it an
+    interrupted conversion's RECOVERY_REQUIRED is left too."""
     if lock.fd < 0:
         raise TransitionBusy("the transition lock is not held")
     p = Path(path) if path is not None else record_path()
@@ -1353,9 +1365,12 @@ def leave_migrating(lock: TransitionLock, *, path: Path | None = None) -> Record
         rec = _current(p).record
         if rec is None:
             raise DatastoreRefused("migrating", "no migration to leave", mode=_current(p).mode)
-        if rec.mode != MIGRATING:
+        if abandoned == LEGACY_SPLIT and _interrupted(rec):
+            new = transition(rec, abandoned)
+        elif rec.mode != MIGRATING:
             return rec
-        new = transition(rec, rec.earlier_mode, earlier_mode="")
+        else:
+            new = transition(rec, rec.earlier_mode, earlier_mode="")
         write_record(new, p)
         return new
 
@@ -1363,9 +1378,11 @@ def leave_migrating(lock: TransitionLock, *, path: Path | None = None) -> Record
 # ---- check-start ----
 
 def past_point_of_no_return(rec: Record) -> bool:
-    """Whether an interrupted migration already touched data past the point of no return. The migration tool will define that
-    point; until then no migration exists, so nothing is past it."""
-    return False
+    """Whether the boot check must not give an interrupted conversion's earlier mode back: the database holds the
+    cutover row (the point of no return, TF-24), cannot be asked, or a source changed after its snapshot. Without a
+    conversion's run file nothing was converted."""
+    from .enterprise.store import conversion_recovery
+    return conversion_recovery.stays_frozen()
 
 
 def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]] | None = None,
