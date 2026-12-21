@@ -487,6 +487,13 @@
     <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
     <write role="inventory_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- inventory_w may lock the row (FOR SHARE) but never change it; only root opens a maintenance window. -->
+  <table schema="inventory" name="write_gate" template="ops" backup="data">
+    <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
+    <write role="inventory_w" access="direct" ops="update(state)"/>
+    <write role="helper_w" access="direct" ops="update"/>
+    <policy name="write_gate_lock_only" command="update" roles="inventory_w" using="true" with-check="false" mode="restrictive"/>
+  </table>
 
   <!-- ================================================================ ops (9 tables) -->
   <table schema="ops" name="workshop_center" template="ops" backup="data">
