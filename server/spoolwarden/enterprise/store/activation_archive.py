@@ -18,11 +18,12 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from ... import config, datastore_mode as dm, hostlayout, hub_ready, safe_fs
+from ... import config, datastore_mode as dm, hostlayout, hub_ready, moonraker_takeover, safe_fs
 from ...import_adapters import core
 from . import conversion_files as files
 from . import conversion_freeze as freezer
@@ -388,13 +389,16 @@ def activate(handover) -> None:
     from . import activation
 
     check_archivable(core.Source.installed(), handover.seals, handover.run.source.state.parent)
+    record_run(handover.run)
     activation.activate(handover)
 
 
 def start_units(active: tuple[str, ...], run_units: Callable[[list[str]], None],
                 is_active: Callable[[str], bool]) -> list[str]:
-    """The boot check, then the units that ran, in the order their dependencies need; those that did not start."""
+    """The boot check, then the units that ran, in the order their dependencies need; those that did not start. The
+    printer listener is not among them: `_start_listener` brings it up."""
     order = [u for u in _ORDER if u in active] + [u for u in active if u not in _ORDER]
+    order = [u for u in order if u != moonraker_takeover.UNIT]
     failed = []
     for unit in (hostlayout.DATASTORE_CHECK_UNIT, *order):
         try:
@@ -434,20 +438,59 @@ def not_ready(port: int | None = None) -> list[_NotReady]:
         return [_NotReady(f"{url} does not answer ({type(error).__name__})")]
 
 
+def _start_listener() -> None:
+    """Rewrite the listener's unit setting from the database's lists and start it; returns when it answers. Its setting
+    from before names the client list's file as a credential, and that file is in the archive now."""
+    from ... import inventory_api_clients
+
+    moonraker_takeover.sync_clients(config.load(), inventory_api_clients.load())
+
+
+def _from_journal(folder: Path, cutover: str) -> freezer.Conversion:
+    """The activated run as the archive's journal kept it, for a run file that is lost."""
+    root = _Journal(folder, cutover, date.today()).root
+    run_id, snapshot, units = root.get("run_id"), root.get("snapshot"), root.get("units")
+    if not run_id or not snapshot or units is None:
+        raise freezer.FreezeRefused("run_lost", "the Hub is on PostgreSQL, but neither a run file nor the archive's "
+                                    f"journal in {folder} says what is left: see that the units run (`sudo spoolwarden "
+                                    "modules apply`), and look for the old files and the conversion's snapshot in "
+                                    f"their folders and in {freezer.WORK}")
+    source = replace(freezer.snapshot_source(Path(snapshot)), siem_targets=())
+    return freezer.Conversion(run_id, cutover, dm.LEGACY_SPLIT, source, active=tuple(units.split()))
+
+
+def record_run(run: freezer.Conversion, archive: Path | None = None) -> None:
+    """Before the commit: what finishing needs, kept beside the archive too."""
+    folder = (archive or ARCHIVE) / run.cutover_id
+    _make(folder)
+    journal = _Journal(folder, run.cutover_id, date.today())
+    journal.root.set("run_id", run.run_id)
+    journal.root.set("snapshot", str(run.source.state.parent))
+    journal.root.set("units", " ".join(run.active))
+    journal.save()
+
+
 def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], None] = freezer._systemctl,
            is_active: Callable[[str], bool] = freezer._is_active, failing: Callable[[], list] | None = None,
            archive: Path | None = None, ready_seconds: float = READY_SECONDS, clock=time.monotonic,
-           sleep=time.sleep) -> list[str]:
-    """Steps 5 to 7 for the activated run; lines for the owner. Nothing to do without a run file. Call it outside the
+           sleep=time.sleep, listener: Callable[[], None] = _start_listener) -> list[str]:
+    """Steps 5 to 7 for the activated run; lines for the owner. Without a run file the archive's journal says what is
+    left. Call it outside the
     conversion's locks: the units' own start checks take them. FreezeRefused("ready") when the Hub does not answer in
     time: the run file stays, so `--resume` tries again."""
     live = live or core.Source.installed()
     with dm.transition_lock():
         run = freezer.load_run()
-        if run is None:
-            return []
         state = dm.read_mode()
         cutover = state.record.cutover_id.replace("-", "") if state.record else ""
+        if run is None:
+            if state.mode != dm.ENTERPRISE_PG or not cutover:
+                return []
+            folder = (archive or ARCHIVE) / cutover
+            journal = _Journal(folder, cutover, date.today()).root
+            if journal.get("finished") == "yes" and not Path(journal.get("snapshot", "")).is_dir():
+                return ["The conversion is complete: nothing is left to move or start."]
+            run = _from_journal(folder, cutover)
         if state.mode != dm.ENTERPRISE_PG or cutover != run.cutover_id.replace("-", ""):
             raise freezer.FreezeRefused("order", f"the record says {state.mode}, not this run's activation: nothing "
                                         "is moved or started")
@@ -463,6 +506,11 @@ def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], 
         stores = [Path(item.get("path")) for item in _Journal(kept, run.cutover_id, date.today()).root.findall("store")]
     told = [f"The old files are in {kept}, read-only, for {RETENTION_DAYS} days."]
     failed = start_units(run.active, run_units, is_active)
+    if moonraker_takeover.UNIT in run.active:
+        try:
+            listener()
+        except Exception as exc:  # noqa: BLE001 - reported with the rest; --resume tries again
+            failed.append(f"{moonraker_takeover.UNIT} ({type(exc).__name__}: {exc})")
     asked = failing or (lambda: hub_ready.failing() or not_ready())
 
     def look() -> list:
@@ -476,6 +524,8 @@ def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], 
     while bad and clock() < deadline:
         sleep(POLL_SECONDS)
         bad = look()
+    # on before, so on now: a unit that fell over while the Hub was coming up counts too
+    failed += [u for u in run.active if u != moonraker_takeover.UNIT and not is_active(u) and u not in failed]
     if failed or bad:
         why = [f"unit {u} did not start" for u in failed] + [row.text for row in bad]
         raise freezer.FreezeRefused("ready", "the Hub is on PostgreSQL, which stays the authority, but it is not ready: "
