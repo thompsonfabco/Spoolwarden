@@ -508,8 +508,11 @@ def owner() -> str | None:
     return o if o in {d["id"] for d in pairing.devices()} else None
 
 
-def check_owner(device_id: str) -> None:
-    """Raise OtherPc when another paired device is the sync PC."""
+def check_owner(device_id: str, *, paired: bool = False) -> None:
+    """Raise OtherPc when another paired device is the sync PC. `paired`: also refuse (403 unpaired) a sender that is
+    no longer paired, for the writes under a lock: an owner that was unpaired during its upload reads as no owner."""
+    if paired and device_id not in {d["id"] for d in pairing.devices()}:
+        raise ProfileError(403, "unpaired", "this PC is no longer paired; pair it again")
     o = owner()
     if o is not None and o != device_id:
         raise OtherPc(o)
@@ -741,7 +744,7 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
             raise ProfileError(400, "bad_request", "the system upload has no presets; the stored ones are kept")
         h = tree_hash(tree)
         with _locked("live.lock"):
-            check_owner(device_id)
+            check_owner(device_id, paired=True)
             guard_upload()
             make_state_dir(_live())
             dest = _live().joinpath(*sub.split("/"))
@@ -1438,7 +1441,7 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
 
     guard_install()
     with _locked("live.lock"), _locked("state.lock"):
-        check_owner(device_id)
+        check_owner(device_id, paired=True)
         prev = _installed() or {}
         seen = [i for i in prev.get("install_ids") or [] if isinstance(i, str)]
         if install_id is not None and install_id in seen:
