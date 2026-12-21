@@ -234,3 +234,174 @@ def test_a_hyphenated_label_is_read_and_found_as_one_word(hub, tmp_path):  # noq
     assert len(views) == len(LOOKS) * len(WIDTHS)
     wrong = [view for view in views if not view["name"].startswith(word) or not view["found"]]
     assert not wrong, wrong
+
+
+# Browser driver steps: in every look, window width and text size, open each section and log how far the page is wider than the window
+SIDEWAYS_STEPS = r"""
+export default async function run(page) {
+  const { lang, looks, widths, sizes } = JSON.parse(page.arg), sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const ready = "window.__old !== true && document.querySelectorAll('.shell > .nav .nav__item').length > 3";
+  await page.waitFor(ready, "the navigation");
+  if (lang !== "en") {
+    await page.eval(`window.__old = true; document.cookie = "spoolwarden_lang=${lang}; path=/"; setTimeout(() => location.reload(), 0); true`);
+    await sleep(300);
+    await page.waitFor(ready, "the navigation in " + lang);
+  }
+  await page.settled();
+  const sections = await page.eval(`[...new Set([...document.querySelectorAll(".shell > .nav .nav__group a.nav__item")].map((a) => a.hash))]`);
+  for (const look of looks) for (const width of widths) for (const size of sizes) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.eval(`SW.setLook("${look}"); document.documentElement.style.fontSize = "${size}%"; true`);
+    for (const section of sections) {
+      const wider = await page.eval(`(async () => {
+        location.hash = ${JSON.stringify(section)};
+        await new Promise((ok) => setTimeout(ok, 150));
+        await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+        const root = document.documentElement;
+        return Math.max(root.scrollWidth, document.body.scrollWidth) - root.clientWidth;
+      })()`);
+      page.log({ look, width, size, section, wider });
+    }
+  }
+}
+"""
+SIDEWAYS_WIDTHS = [320, 375, 601, 768, 1024, 1280]  # from the narrowest phone to a wide window, both sides of each layout change
+SIDEWAYS_SIZES = [100, 150, 200]  # text size in percent of the browser's default
+
+
+def check_sideways(url, lang, tmp_path):
+    views = drive(url, SIDEWAYS_STEPS, {"lang": lang, "looks": LOOKS, "widths": SIDEWAYS_WIDTHS, "sizes": SIDEWAYS_SIZES}, tmp_path)
+    assert len(views) >= len(LOOKS) * len(SIDEWAYS_WIDTHS) * len(SIDEWAYS_SIZES) * 3, len(views)
+    wide = [(v["look"], v["width"], v["size"], v["section"], v["wider"]) for v in views if v["wider"] > 0]
+    worst = {}  # (look, width, size) -> the widest overshoot in px and the sections that show it
+    for look, width, size, section, wider in wide:
+        top, names = worst.get((look, width, size), (0, []))
+        worst[(look, width, size)] = (max(top, wider), names + [section])
+    assert not wide, f"{len(wide)} of {len(views)} views scroll sideways: {worst}"
+
+
+@pytest.mark.browser_audit
+@pytest.mark.parametrize("lang", ["en", "de"])
+def test_hub_pages_do_not_scroll_sideways(hub, lang, tmp_path):  # noqa: F811
+    check_sideways(hub, lang, tmp_path)
+
+
+@pytest.mark.browser_audit
+@pytest.mark.parametrize("lang", ["en", "de"])
+def test_web_pages_do_not_scroll_sideways(web, lang, tmp_path):
+    check_sideways(web, lang, tmp_path)
+
+
+# Browser driver steps: change the look and the window width in turn and log every error the page reports
+OBSERVER_STEPS = r"""
+export default async function run(page) {
+  const { looks, widths } = JSON.parse(page.arg);
+  await page.waitFor("document.querySelectorAll('.shell > .nav .nav__item').length > 3", "the navigation");
+  await page.eval(`window.__errors = []; addEventListener("error", (e) => window.__errors.push(String(e.message))); true`);
+  for (const look of looks) for (const width of widths) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.eval(`SW.setLook("${look}"); new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => ok(true), 100))))`);
+  }
+  page.log({ errors: await page.eval("window.__errors") });
+}
+"""
+
+
+@pytest.mark.browser_audit
+def test_changing_the_look_raises_no_resize_observer_notice(hub, tmp_path):  # noqa: F811
+    log = drive(hub, OBSERVER_STEPS, {"looks": LOOKS * 2, "widths": [601, 1024]}, tmp_path)
+    assert log == [{"errors": []}], log
+
+
+# Browser driver steps: in every look, tablet width and text size, scroll a long page and log how far the top bar (or the
+# Palette pills) covers the navigation and the Settings chips, and the height left for content
+COVERED_STEPS = r"""
+export default async function run(page) {
+  const { looks, widths, sizes, hash } = JSON.parse(page.arg);
+  await page.waitFor("document.querySelectorAll('.shell > .nav .nav__item').length > 3", "the navigation");
+  if (hash) await page.eval(`location.hash = "${hash}"; true`);
+  await page.settled();
+  for (const look of looks) for (const width of widths) for (const size of sizes) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.eval(`SW.setLook("${look}"); document.documentElement.style.fontSize = "${size}%"; true`);
+    const seen = await page.eval(`(async () => {
+      const frame = () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+      (document.querySelector(".settings") || document.querySelector(".shell__main")).style.minHeight = "4000px";
+      scrollTo(0, 0);
+      await new Promise((ok) => setTimeout(ok, 200));
+      scrollTo(0, 900);
+      await frame();
+      const stuck = (el) => !!el && getComputedStyle(el).position === "sticky";
+      const topbar = document.querySelector(".topbar"), nav = document.querySelector(".shell > .nav");
+      const chips = document.querySelector(".settings .subnav"), bar = topbar.getBoundingClientRect(), box = nav.getBoundingClientRect();
+      const pills = document.documentElement.dataset.look === "palette" && stuck(nav);
+      const above = Math.max(0, stuck(topbar) ? bar.bottom : 0, pills ? box.bottom : 0);
+      const shown = !!chips && chips.getClientRects().length > 0 && chips.getBoundingClientRect().height > 0;
+      const list = shown && stuck(chips) ? chips.getBoundingClientRect() : null;
+      return { wrapped: document.querySelector(".shell").hasAttribute("data-bar"), shown, scrolled: scrollY, bar: bar.height, barStuck: stuck(topbar),
+        covered: bar.bottom - box.top, chips: !!chips, chipsCovered: list ? above - list.top : 0,
+        room: innerHeight - Math.max(above, list ? list.bottom : 0) };
+    })()`);
+    page.log({ look, width, size, ...seen });
+  }
+}
+"""
+# Browser driver steps: open a printer's detail in the Panes look on a wide window with large text, at the top of the page,
+# and log how far the top bar covers the pane
+PANE_STEPS = r"""
+export default async function run(page) {
+  await page.waitFor("document.querySelectorAll('.shell > .nav .nav__item').length > 3", "the navigation");
+  await page.eval(`location.hash = "#printers"; true`);
+  await page.waitFor("document.querySelector('.coll--printers .coll__expand')", "the printers list");
+  for (const width of [1025, 1280]) for (const size of [100, 150, 200]) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.eval(`SW.setLook("panes"); document.documentElement.style.fontSize = "${size}%"; scrollTo(0, 0); true`);
+    await page.eval(`(() => { const b = document.querySelector(".coll--printers .coll__expand");
+      if (b.getAttribute("aria-expanded") !== "true") b.click(); return true; })()`);
+    const seen = await page.eval(`(async () => {
+      await new Promise((ok) => setTimeout(ok, 300));
+      const pane = document.querySelector(".coll--printers .coll__row--detail:not([hidden])").getBoundingClientRect();
+      return { covered: document.querySelector(".topbar").getBoundingClientRect().bottom - pane.top };
+    })()`);
+    page.log({ width, size, ...seen });
+  }
+}
+"""
+
+
+@pytest.mark.browser_audit
+def test_hub_top_bar_leaves_the_detail_pane_in_view(hub, tmp_path):  # noqa: F811
+    views = drive(hub, PANE_STEPS, {}, tmp_path)
+    assert len(views) == 6 and all(v["covered"] <= 1.5 for v in views), views
+
+
+COVERED_WIDTHS = [601, 700, 768, 1024]  # tablet widths, where the top bar can wrap
+COVERED_SIZES = [100, 150, 200]  # text size in percent of the browser's default
+COVERED_ROOM = 300  # px of the 800 px window that a one-row bar and what sticks with it must leave for content
+
+
+def check_covered(url, tmp_path, hash=""):
+    arg = {"looks": LOOKS, "widths": COVERED_WIDTHS, "sizes": COVERED_SIZES, "hash": hash}
+    views = drive(url, COVERED_STEPS, arg, tmp_path)
+    assert len(views) == len(LOOKS) * len(COVERED_WIDTHS) * len(COVERED_SIZES), len(views)
+
+    def wrong(rule):
+        return [(v["look"], v["width"], v["size"], v) for v in views if not rule(v)][:8]
+
+    assert not wrong(lambda v: v["scrolled"] > 100)
+    assert not wrong(lambda v: v["size"] > 100 or not v["wrapped"])    # one row at 100 percent text
+    assert not wrong(lambda v: v["barStuck"] != v["wrapped"])          # the bar sticks only while it has one row
+    assert not wrong(lambda v: v["covered"] <= 0.5 and v["chipsCovered"] <= 0.5)
+    assert not wrong(lambda v: v["room"] >= (799 if v["wrapped"] and not v["shown"] else COVERED_ROOM))
+    assert not hash or all(v["chips"] for v in views)
+
+
+@pytest.mark.browser_audit
+@pytest.mark.parametrize("hash", ["", "#settings"])
+def test_hub_top_bar_covers_no_navigation(hub, tmp_path, hash):  # noqa: F811
+    check_covered(hub, tmp_path, hash)
+
+
+@pytest.mark.browser_audit
+def test_web_top_bar_covers_no_navigation(web, tmp_path):
+    check_covered(web, tmp_path)

@@ -364,7 +364,7 @@ def test_the_time_grows_with_the_size_only_for_pairs_of_pieces(first):
 @pytest.mark.parametrize("lines", ["password\n-----END PRIVATE KEY-----\n", "abc\n-----END PRIVATE KEY-----\nx y\n"])
 def test_many_ends_of_keys_take_no_longer_than_their_size(lines):
     small, large = (_cpu(lines * (size // len(lines))) for size in (60_000, 240_000))
-    assert large < 9 * small, (small, large)
+    assert large < 0.1 or large < 9 * small, (small, large)      # Windows counts CPU time in steps of about 16 ms
 
 
 @pytest.mark.parametrize("piece", PIECES)

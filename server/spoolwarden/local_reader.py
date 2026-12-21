@@ -283,16 +283,24 @@ _OPENER = urllib.request.build_opener(_NoRedirect)
 class _Watch:
     """The sockets of one question that must end by its time, and whether that time has run out."""
 
-    def __init__(self):
+    def __init__(self, deadline: float):
+        self.deadline = deadline              # the time.monotonic() at which the whole question must have ended
         self.socks: list = []                 # the sockets opened for the question, to be shut when its time runs out
         self.late = threading.Event()         # set when the time has run out
 
 
 class _Watched:
-    """A connection that hands its socket to `watch` (set by the handler that made it) once it is connected."""
+    """A connection that hands its socket to `watch` (set by the handler that made it) as soon as it is connected to
+    something: before a proxy's CONNECT answer and the TLS handshake, so those cannot outlast the question's limit."""
     watch: _Watch | None = None               # the question's watch
 
     def connect(self):
+        def open_socket(address, *_ignored):        # one deadline for the lookup and for every address tried
+            sock = station_client._connect_before(address, self.watch.deadline)
+            self.watch.socks.append(sock.dup())     # a copy: TLS takes over the original, shutting the copy still ends it
+            return sock
+
+        self._create_connection = open_socket
         super().connect()
         self.watch.socks.append(self.sock)
         if self.watch.late.is_set():          # the time ran out while the address was looked up or the connection made
@@ -371,7 +379,7 @@ def _refuses_token(url: str, headers: dict, timeout: float) -> bool:
     base, found, _rest = url.partition("/v1/")
     if not found:
         return False
-    watch = _Watch()
+    watch = _Watch(time.monotonic() + timeout)
     opener, _pin = _opener_for(url, watch)
 
     def give_up():                                   # ends a step that waits past the limit of the whole question
@@ -401,6 +409,8 @@ def _refuses_token(url: str, headers: dict, timeout: float) -> bool:
         return False
     finally:
         timer.cancel()
+        for sock in watch.socks:                     # the copies too; closing a finished socket again does nothing
+            sock.close()
 
 
 def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False, method: str | None = None,
