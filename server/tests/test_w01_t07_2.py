@@ -64,7 +64,9 @@ def test_every_source_ends_in_one_place_and_the_seals_stay(hub, sources, activat
     started = [unit for _verb, unit in activated.calls]
     assert started == [hostlayout.DATASTORE_CHECK_UNIT, hostlayout.HUB_UNIT, hostlayout.WEB_UNIT,
                        hostlayout.BACKUP_TIMER]
-    assert not freezer.run_file().exists() and "secrets" in told[-1]
+    assert not freezer.run_file().exists()
+    records = folder / archive.RECORDS
+    assert (records / freezer.DUMP).exists() and (records / freezer.MANIFEST).exists()
     assert _finish(hub, activated, tmp_path) == []      # nothing left to do
 
 
@@ -121,10 +123,43 @@ def test_the_archive_lies_outside_every_seal_root_and_backup_root():
         assert not archive.ARCHIVE.is_relative_to(root) and not Path(root).is_relative_to(archive.ARCHIVE), root
 
 
-def test_only_an_archive_past_its_date_is_removed(tmp_path):
+def _snapshot(tmp_path, content: str):
+    """A snapshot of one file, and an archive that holds that file with `content`."""
+    snapshot, kept = tmp_path / "work" / "run", tmp_path / "archive" / "cut"
+    source = tmp_path / "live" / "reads.xml"
+    (snapshot / "state").mkdir(parents=True)
+    (snapshot / "state" / "reads.xml").write_text("<reads/>")
+    (snapshot / freezer.DUMP).write_bytes(b"dump")
+    (snapshot / archive.conversion_seals.JOURNAL).write_text("<seals/>")
+    (snapshot / freezer.MANIFEST).write_text(
+        f'<snapshot><entry name="state/reads.xml" source="{source}" kind="file"/></snapshot>')
+    moved = kept / "files" / source.relative_to(source.anchor)
+    moved.parent.mkdir(parents=True)
+    moved.write_text(content)
+    return snapshot, kept
+
+
+@posix_only
+def test_the_snapshot_goes_only_when_the_archive_holds_all_of_it(tmp_path):
+    snapshot, kept = _snapshot(tmp_path, "<reads/>")
+    assert "removed" in archive.drop_snapshot(snapshot, kept) and not snapshot.exists()
+    assert (kept / archive.RECORDS / freezer.DUMP).read_bytes() == b"dump"
+    assert "removed" in archive.drop_snapshot(snapshot, kept)       # a stop in between is finished
+
+
+@posix_only
+def test_a_file_that_differs_keeps_the_snapshot(tmp_path):
+    snapshot, kept = _snapshot(tmp_path, "<reads>newer</reads>")
+    told = archive.drop_snapshot(snapshot, kept)
+    assert "state/reads.xml" in told and "sudo rm -rf" in told and snapshot.exists()
+
+
+def test_only_a_finished_archive_past_its_date_is_removed(tmp_path):
     today = date(2026, 1, 1)
-    for name, until in (("old", today - timedelta(days=1)), ("new", today), ("odd", None)):
+    past = today - timedelta(days=1)
+    for name, until, finished in (("old", past, "yes"), ("new", today, "yes"), ("odd", None, "yes"), ("half", past, "")):
         (tmp_path / name).mkdir()
-        (tmp_path / name / archive.JOURNAL).write_text(f'<archive retain_until="{until or ""}"/>')
+        (tmp_path / name / archive.JOURNAL).write_text(
+            f'<archive retain_until="{until or ""}" finished="{finished}"/>')
     assert [p.name for p in archive.expire(tmp_path, today)] == ["old"]
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["new", "odd"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["half", "new", "odd"]

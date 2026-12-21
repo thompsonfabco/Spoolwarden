@@ -30,6 +30,8 @@ READY_SECONDS = 300.0       # how long the started Hub has to answer
 POLL_SECONDS = 3.0          # between two looks
 JOURNAL = "archive.xml"     # in the run's archive folder: what has moved, with the digest of every file
 _BLOCK = 1 << 20            # bytes read at a time
+RECORDS = "snapshot"        # in the run's archive folder: the database dump and the snapshot's own lists
+REMOVING = "removing"       # in RECORDS: the snapshot was proven redundant, its removal may be half done
 _ORDER = (hostlayout.HUB_UNIT, hostlayout.INVENTORY_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT, hostlayout.WEB_UNIT,
           hostlayout.STATION_UNIT)      # then whatever else ran: the timers and paths
 
@@ -69,6 +71,10 @@ class _Journal:
                 break
         else:
             ET.SubElement(self.root, "file", source=str(source), sha256=digest)
+        self.save()
+
+    def save(self) -> None:
+        """Write the journal; it is on the disk on return."""
         pending = self.path.with_name(self.path.name + ".tmp")
         with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
             ET.ElementTree(self.root).write(handle, encoding="utf-8", xml_declaration=True)
@@ -161,15 +167,75 @@ def move_sources(live: core.Source, run: freezer.Conversion, archive: Path | Non
     return folder
 
 
+def _keep_records(snapshot: Path, kept: Path) -> None:
+    """The dump and the snapshot's lists into the archive, each proven and on the disk."""
+    records = kept / RECORDS
+    records.mkdir(mode=0o700, exist_ok=True)
+    for name in (freezer.DUMP, freezer.MANIFEST, conversion_seals.JOURNAL):
+        fd = os.open(snapshot, os.O_RDONLY)
+        try:
+            _copy(fd, snapshot / name, records / name)
+        finally:
+            os.close(fd)
+    _sync_folder(kept)
+
+
+def _without_copy(snapshot: Path, journal: _Journal) -> list[str]:
+    """The snapshot's files that the archive does not hold with the same content (D493): any one keeps the snapshot."""
+    listing = ET.parse(snapshot / freezer.MANIFEST).getroot()
+    entries = {e.get("name"): e for e in listing.findall("entry")}
+    records = journal.folder / RECORDS
+    missing = []
+    for path in sorted(snapshot.rglob("*")):
+        if path.is_dir() and not path.is_symlink():
+            continue
+        name = path.relative_to(snapshot).as_posix()
+        entry = entries.get(name)
+        if name in (freezer.DUMP, freezer.MANIFEST, conversion_seals.JOURNAL):
+            copy = records / name
+        else:
+            copy = journal.target(Path(entry.get("source"))) if entry is not None else None
+        try:
+            if copy is None:
+                same = False
+            elif path.is_symlink():
+                same = copy.is_symlink() and os.readlink(copy) == os.readlink(path)
+            else:
+                same = not copy.is_symlink() and _digest(copy) == _digest(path)
+        except OSError:
+            same = False
+        if not same:
+            missing.append(name)
+    return missing
+
+
+def drop_snapshot(snapshot: Path, kept: Path) -> str:
+    """Remove the conversion's snapshot when the archive holds everything in it; the line for the owner."""
+    marker = kept / RECORDS / REMOVING
+    if not marker.exists():
+        _keep_records(snapshot, kept)
+        missing = _without_copy(snapshot, _Journal(kept, kept.name, date.today()))
+        if missing:
+            return (f"The conversion's snapshot is kept in {snapshot}: {len(missing)} of its files have no identical "
+                    f"copy in the archive, the first is {missing[0]}. It holds secrets and the database as it was. "
+                    f"When you no longer need it: sudo rm -rf -- {snapshot}")
+        marker.touch(mode=0o600)
+        _sync_folder(marker.parent)
+    if snapshot.exists():
+        shutil.rmtree(snapshot)
+    return "The conversion's snapshot is removed: the archive holds its files and the database dump."
+
+
 def expire(archive: Path | None = None, today: date | None = None) -> list[Path]:
-    """Delete the archives whose retention date has passed. One whose date cannot be read stays."""
+    """Delete the finished archives whose retention date has passed. One whose journal or date cannot be read stays."""
     gone = []
     for folder in sorted((archive or ARCHIVE).glob("*")):
         try:
-            until = date.fromisoformat(ET.parse(folder / JOURNAL).getroot().get("retain_until", ""))
+            listed = ET.parse(folder / JOURNAL).getroot()
+            until = date.fromisoformat(listed.get("retain_until", ""))
         except (OSError, ET.ParseError, ValueError):
             continue
-        if until < (today or date.today()):
+        if listed.get("finished") == "yes" and until < (today or date.today()):
             shutil.rmtree(folder)
             log.info("removed the archive %s, kept until %s", folder, until)
             gone.append(folder)
@@ -209,9 +275,13 @@ def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], 
         if state.mode != dm.ENTERPRISE_PG or cutover != run.cutover_id.replace("-", ""):
             raise freezer.FreezeRefused("order", f"the record says {state.mode}, not this run's activation: nothing "
                                         "is moved or started")
-        stores = [Path(item.get("path")) for item in
-                  ET.parse(run.source.state.parent / conversion_seals.JOURNAL).getroot().findall("seal")]
-        kept = move_sources(live, run, archive)
+        snapshot = run.source.state.parent
+        kept = (archive or ARCHIVE) / run.cutover_id
+        removing = (kept / RECORDS / REMOVING).exists()     # all moved, the removal was stopped
+        listed = (kept / RECORDS if removing else snapshot) / conversion_seals.JOURNAL
+        stores = [Path(item.get("path")) for item in ET.parse(listed).getroot().findall("seal")]
+        if not removing:
+            move_sources(live, run, archive)
     told = [f"The old files are in {kept}, read-only, for {RETENTION_DAYS} days."]
     failed = start_units(run.active, run_units, is_active)
     look = failing or hub_ready.failing
@@ -228,7 +298,10 @@ def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], 
     opened = dm.open_handles_inside(stores)
     if opened:
         told.append("A process has an old, sealed path open: " + ", ".join(f"{pid} {path}" for pid, path in opened))
-    told.append(f"The conversion's snapshot is in {run.source.state.parent}; it holds secrets and the database as it "
-                f"was. When you no longer need it: sudo rm -rf -- {run.source.state.parent}")
+    with dm.transition_lock():
+        journal = _Journal(kept, run.cutover_id, date.today())
+        journal.root.set("finished", "yes")     # every source is in; only now may retention remove it
+        journal.save()
+        told.append(drop_snapshot(snapshot, kept))
     freezer.run_file().unlink(missing_ok=True)
     return told
