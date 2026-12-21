@@ -20,7 +20,8 @@ from ... import datastore_mode as dm
 from ...import_adapters import core, events
 from ...inventory import save_records
 from . import conversion_files
-from . import import_registry
+from . import damaged_records, import_registry
+from .damaged_records import DAMAGED, damaged       # noqa: F401 - one rule for the preflight and the discard command
 
 MAX_BACKUP_AGE = 24 * 3600.0        # seconds; the newest verified backup may be this old
 CLOCK_SLACK = 300.0                 # seconds a backup may seem to come from the future
@@ -37,16 +38,6 @@ JOURNAL_TABLES = ("sw_meta.migration_run", "sw_meta.import_pending")    # the co
 KEPT_SCHEMAS = ("audit", "production")      # hold the running Enterprise's records; the conversion stages beside them
 PRINTER_RENAME = "printer-slot-rename.json"     # an unfinished printer rename, in the state folder (M07)
 DISCARD_ACTION = "sudo spoolwarden datastore discard-rename"      # gives up either kind of rename
-
-DAMAGED = {     # stores whose damaged record stops (D514): code -> (the store's name, its file under (state|inventory))
-    "M20": ("shopping list", "state", "shopping-list.json"),
-    "M14": ("recall list", "state", "inventory-recalls.json"),
-    "M19": ("inventory preferences", "state", "inventory-preferences.sqlite3"),
-    "M03": ("slot map", "state", "printers/<the printer's folder>/slotmap.xml"),
-    "I02": ("extra fields and settings", "inventory", "inventory-meta.db"),
-}
-DAMAGED_ACTION = ("the Hub cannot show or remove a damaged record of it: restore {path} from a backup, or repair or "
-                  "remove the record in that file, then check again")      # their pages and commands read the record first
 
 BACKUP_ACTION = "sudo spoolwarden backup"     # the action a backup refusal names
 PREPARE_ACTION = ("set a backup password (sudo spoolwarden backup password), start the database, then: "
@@ -219,12 +210,6 @@ def evaluate(facts: Facts, *, now: float, schema: int, majors: tuple[int, ...]) 
 
 # ---------------------------------------------------------------- reading the Hub
 
-def damaged(item: core.Refused) -> bool:
-    """A record of a DAMAGED store that the import leaves out. Not: an XML form passed over for the JSON form beside it
-    (that is imported), nor a fact about the meta file itself (not a field or setting)."""
-    return item.code in DAMAGED and item.reason != core.TORN and " meta record " not in item.place
-
-
 def read_sources(source: core.Source, adapters=import_registry.ADAPTERS, seeded: import_registry.Seeded | None = None):
     """One pass over every store: (whether there is a row an install does not seed, refusals that stop, records that
     will be left out). A row of a control table, or one import_registry.SEEDED names (`seeded` tells them, row by
@@ -245,10 +230,8 @@ def read_sources(source: core.Source, adapters=import_registry.ADAPTERS, seeded:
                 if item.code in OWN_REFUSALS:
                     continue
                 stopped_print = item.code == "I27" and item.reason.startswith(STOPPED_PRINT)
-                if damaged(item):
-                    store, root, name = DAMAGED[item.code]
-                    stopping.append(Refusal("record", f"The {store} record {item.place} cannot be imported: "
-                                            f"{item.reason}.", DAMAGED_ACTION.format(path=getattr(source, root) / name)))
+                if damaged(item):           # D514; what to do: D519
+                    stopping.append(Refusal("record", *damaged_records.refusal(item, source)))
                 elif item.stops or stopped_print or item.code == INVENTORY_CODE:
                     restore = ", or restore it from a backup, then check again"
                     action = ("delete that record in the Hub and enter it again" + restore if item.code == INVENTORY_CODE

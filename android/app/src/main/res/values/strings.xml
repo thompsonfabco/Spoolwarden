@@ -8278,6 +8278,15 @@
     <string name="check_rename_discard_ask">Discard the unfinished rename? The spools stay where they are and it cannot be resumed.</string>
     <string name="check_rename_discarded">Discarded. The spools stayed where they are.</string>
     <string name="check_rename_none">No rename is unfinished.</string>
+    <!-- 1=count -->
+    <string name="check_damaged_records">%1$d damaged records would stop a conversion to PostgreSQL</string>
+    <string name="check_damaged_records_fix">run: sudo spoolwarden datastore discard-damaged. It lists them, keeps a copy of each file and removes only them; a file it cannot read as a whole it leaves for a restore from a backup</string>
+    <!-- 1=fix -->
+    <string name="check_damaged_records_slot_map">for a slot map, mapping that printer\'s slots again in the Hub is enough. Otherwise %1$s</string>
+    <!-- 1=path 2=fix -->
+    <string name="check_damaged_records_unfinished">a write to %1$s was left unfinished, for example by a power cut, and the Hub finishes or undoes it by itself at its next save: open the Hub\'s page or try again in a moment, and restore that file from a backup only if this stays. Otherwise %2$s</string>
+    <!-- 1=reason -->
+    <string name="check_damaged_unread">Damaged records could not be looked for (%1$s)</string>
     <string name="check_saves_none">This save is finished or gone.</string>
     <!-- 1=count -->
     <string name="check_not_sent">%1$d inventory changes made before the restore were not confirmed and are not sent again</string>
