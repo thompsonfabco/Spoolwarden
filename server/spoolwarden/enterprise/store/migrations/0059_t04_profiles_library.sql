@@ -25,11 +25,17 @@ CREATE TABLE profiles.document (  -- C03 C05 C06 C07 C08
 );
 
 CREATE TABLE profiles.live_file (  -- C02
-  tree text NOT NULL CHECK (tree IN ('user', 'system', 'orca/user', 'orca/system')),  -- which tree
+  tree text NOT NULL CHECK (tree IN ('user', 'orca/user', 'orca/system')),  -- which tree
   rel_path text NOT NULL CHECK (length(rel_path) <= 512),  -- path in the tree
   content bytea NOT NULL CHECK (octet_length(content) <= 4194304),  -- the file
   sha256 text NOT NULL,  -- digest
   PRIMARY KEY (tree, rel_path)
+);
+
+CREATE TABLE profiles.live_system_file (  -- C02; the live/system tree, which backups leave out
+  rel_path text PRIMARY KEY CHECK (length(rel_path) <= 512),  -- path in the tree
+  content bytea NOT NULL CHECK (octet_length(content) <= 4194304),  -- the file
+  sha256 text NOT NULL  -- digest
 );
 
 CREATE TABLE profiles.live_meta (  -- C02

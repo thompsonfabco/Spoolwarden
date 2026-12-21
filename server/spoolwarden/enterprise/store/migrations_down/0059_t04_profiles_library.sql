@@ -7,6 +7,7 @@ DROP TABLE profiles.build_held;
 DROP TABLE profiles.build_file;
 DROP TABLE profiles.build;
 DROP TABLE profiles.live_meta;
+DROP TABLE profiles.live_system_file;
 DROP TABLE profiles.live_file;
 DROP TABLE profiles.document;
 DROP TABLE profiles.line_invalid;
