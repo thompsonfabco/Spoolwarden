@@ -221,3 +221,40 @@ def test_a_save_and_a_stopped_print_are_refused_once():
     save = core.Refused("I30", "save 1", "unfinished", stops=True)
     adapter = core.Adapter(("X",), 1, ("s.data",), lambda source: iter([stopped, save]))
     assert [r.message for r in cp.read_sources(None, [adapter])[1]] == [f"s1 cannot be imported: {stopped.reason}."]
+
+
+def test_the_database_is_asked_with_the_settings_parameters(pg_db, pg_cluster, monkeypatch):
+    from types import SimpleNamespace
+
+    import psycopg
+
+    from spoolwarden.enterprise.store import conninfo
+
+    params = psycopg.conninfo.conninfo_to_dict(pg_cluster.conninfo(dbname=pg_db, user="postgres"))
+    params["connect_timeout"] = "10"        # build_conninfo_params always sets it
+    monkeypatch.setattr(conninfo, "load_config", lambda: SimpleNamespace(mode="local", roles={}))
+    monkeypatch.setattr(conninfo, "build_conninfo_params", lambda cfg, role: dict(params))
+    remote, database, note = cp._database_facts()
+    assert (remote, note) == (False, "") and database.schema == SCHEMA
+
+
+def test_the_backup_search_stops_at_old_files_once_a_fresh_one_is_found(monkeypatch):
+    import time
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from spoolwarden.backup import archive, assurance, policy
+
+    now = time.time()
+    files = [SimpleNamespace(name="new", at=now), SimpleNamespace(name="old", at=now - 3 * cp.MAX_BACKUP_AGE)]
+    opened = []
+
+    def inspect(name):
+        opened.append(name)
+        return {"created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S%z"), "integrity": "verified",
+                "host": "h", "enterprise": False, "inventory": ""}
+
+    monkeypatch.setattr(archive, "listing", lambda: files)
+    monkeypatch.setattr(assurance, "inspect_retained", inspect)
+    monkeypatch.setattr(policy, "host", lambda: "h")
+    assert cp.newest_backup() is not None and opened == ["new"]
