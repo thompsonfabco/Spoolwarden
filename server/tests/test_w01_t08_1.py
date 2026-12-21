@@ -235,6 +235,7 @@ def hub(tmp_path, monkeypatch):
     record = dm.Record(mode=dm.ENTERPRISE_PG, cutover_id=CUTOVER)
     monkeypatch.setattr(dm, "windows", lambda: False)
     monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.ENTERPRISE_PG, record=record))
+    monkeypatch.setattr(config, "_in_database", lambda: False)   # there is no database: settings come from the files
 
     def saved(enterprise):
         def load():
@@ -249,11 +250,13 @@ def hub(tmp_path, monkeypatch):
 @pytest.mark.parametrize("cutover,accepted", [(CUTOVER, True), ("", False), ("cutover-other", False)],
                          ids=["this-cutover", "pre-cutover", "other-cutover"])
 def test_at08_1_the_update_needs_a_dump_of_this_cutover(hub, monkeypatch, cutover, accepted):
+    from spoolwarden import updates
     from spoolwarden.enterprise.store import migrate
 
     evidence = {"created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "source": "made", "integrity": "verified",
                 "enterprise": {"integrity": "verified", **({"cutover_id": cutover} if cutover else {})}}
     monkeypatch.setattr(migrate, "read_schema_state", lambda: None)
+    monkeypatch.setattr(updates, "_target_schema_requirement", lambda target: None)  # no release kept
     monkeypatch.setattr(update_preflight.moved_store, "in_database", lambda code: True)
     monkeypatch.setattr(update_preflight, "listing", lambda: [archive.Entry("b.zip.enc", "b.zip.enc", 1, 0, "made")])
     monkeypatch.setattr(update_preflight.assurance, "inspect_retained", lambda name: evidence)
@@ -328,6 +331,7 @@ def test_a_converted_hub_backs_up_every_file_that_is_not_in_the_database(hub, tm
     root, names = made_backup(tmp_path, monkeypatch, files)
     for element, expected in (("bootstrap-files", set(BOOTSTRAP)), ("kept-files", set(OTHER) | set(SEALS))):
         held = {(f.get("root"), f.get("path")): f for f in root.findall(f"{element}/file")}
+        held.pop((STATE, "inventory-generation.lock"), None)    # the run's own lock file, empty: kept like any file
         assert set(held) == expected
         for (name, rel), entry in held.items():
             assert entry.get("sha256") == hashlib.sha256(rel.encode()).hexdigest()

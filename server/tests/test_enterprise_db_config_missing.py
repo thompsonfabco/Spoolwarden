@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden import config, event_kinds
+from spoolwarden import config, datastore_mode, event_kinds
 from spoolwarden.enterprise import store
 from spoolwarden.enterprise.store import admin_ops, audit_spool, cluster, conninfo, drill, health, pool, restore
 from spoolwarden.enterprise.store.errors import StoreUnavailable
@@ -122,6 +122,14 @@ def test_one_event_per_process_until_the_file_is_back(no_db_xml):
             pool.open_store("service")
     assert len(_spooled()) == 1
     assert no_db_xml == []
+
+
+def test_a_first_install_without_a_database_yet_writes_no_event(no_db_xml, monkeypatch):
+    """The record says HOME: no database was ever set up, so none is missing."""
+    home = datastore_mode.ModeState(datastore_mode.HOME)     # what a first install's record says
+    monkeypatch.setattr(datastore_mode, "read_mode", lambda path=None: home)
+    assert conninfo.config_missing_refusal(process="owner").reason == "config_missing"
+    assert _spooled() == []
 
 
 def test_enterprise_off_still_refuses_but_writes_no_event(no_db_xml):

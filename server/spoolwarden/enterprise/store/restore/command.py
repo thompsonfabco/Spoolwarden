@@ -4,22 +4,19 @@ from __future__ import annotations
 
 import contextlib
 import os
-import shutil
-import stat
 import subprocess
-import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from .... import backup_crypt, backup_io as bio, config, datastore_mode as dm, demo, output
+from .... import backup_crypt, backup_io as bio, config, datastore_mode as dm, demo, output, pairing
 from ... import secrets_store
 from ....apply import executor
 from ....backup import policy, restore_flow, verifier
 from .. import conninfo, conversion_freeze
 from ..errors import StoreError
 from ..types import DumpManifest
-from . import bound_run, files, key_check, lost_key
+from . import bound_run, files, key_check, leftovers, lost_key
 from . import journal as restore_journal
 from .journal import Refused
 from .models import _psycopg, parse_dump_manifest
@@ -28,7 +25,6 @@ from .models import _psycopg, parse_dump_manifest
 RESTORE_COMMAND_OPEN = False
 _NOT_FINISHED = "restoring a Hub on PostgreSQL is not finished in this release. Nothing was changed."     # while closed
 _DUMP_MEMBER = "enterprise/spoolwarden.dump"     # the database dump inside a backup
-_WORK_PREFIX = ".restore-db-"        # the start of a restore's work folder name
 _WORD = "restore"                                # typed before a database is restored
 _LOST_WORD = "without secrets"                   # typed before one is restored without its sealed secrets
 _SUPERUSER = "postgres"     # the local cluster's superuser, reached only by peer authentication of its own account
@@ -121,51 +117,6 @@ def database_hub() -> bool:
             and conninfo.database_xml_path().is_file())
 
 
-def _held(folder: Path) -> int | None:
-    """An exclusive lock on a work folder itself, as its open descriptor; None when a running restore holds it, or it is
-    not a folder of this account. The lock goes with the process, however it ends."""
-    import fcntl
-    try:
-        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        return None
-    try:
-        if stat.S_ISDIR(os.fstat(fd).st_mode) and os.fstat(fd).st_uid == os.geteuid():
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return fd
-    except OSError:
-        pass
-    os.close(fd)
-    return None
-
-
-def _remove_dead_work() -> None:
-    """A killed restore leaves its work folder, with the opened backup in it: remove every one no process holds."""
-    if os.name == "nt":
-        return
-    parent = policy._scratch_parent() or Path(tempfile.gettempdir())
-    for folder in parent.glob(f"{_WORK_PREFIX}*"):
-        fd = _held(folder)
-        if fd is None:
-            continue
-        try:
-            shutil.rmtree(folder, ignore_errors=True)
-        finally:
-            os.close(fd)
-
-
-@contextlib.contextmanager
-def _work_folder() -> Iterator[Path]:
-    """This run's own work folder, held for as long as it runs and removed afterwards."""
-    with bio.scratch_dir(policy._scratch_parent(), _WORK_PREFIX) as work:
-        fd = None if os.name == "nt" else _held(work)
-        try:
-            yield work
-        finally:
-            if fd is not None:
-                os.close(fd)
-
-
 def _manifest(found: verifier.Manifest) -> DumpManifest | None:
     """The dump manifest of the backup of a Hub on PostgreSQL; None for any other backup."""
     if found.enterprise_db is None or not found.enterprise_db_xml:
@@ -254,8 +205,23 @@ def _reported(action: Callable[[], int], out) -> int:
     return 1
 
 
+def _certificate_lines() -> list[str]:
+    """A new machine keeps its own certificate (D547): said before the confirmation and again when the restore ends."""
+    try:
+        fp = pairing.fingerprint((config.paths().etc / "cert.pem").read_bytes())
+    except (OSError, ValueError):
+        shown = ["  it could not be read here: `sudo spoolwarden certificate` shows it"]
+    else:
+        groups = [fp[i:i + 4] for i in range(0, len(fp), 4)]
+        shown = ["  " + " ".join(groups[i:i + 8]) for i in range(0, len(groups), 8)]
+    return ["This machine has its own certificate; the backup's is not restored.",
+            "Paired devices will notice the change and must be paired again. Compare this fingerprint on each device "
+            "before you trust the certificate:", *shown]
+
+
 def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, lost: bool,
-               ask: Callable[[str], str], out, sign_in: list[str] | None = None) -> bool:
+               ask: Callable[[str], str], out, sign_in: list[str] | None = None,
+               certificate: list[str] | tuple[str, ...] = ()) -> bool:
     out(f"Backup of {found.host or 'a Hub'} made {found.created} by Spoolwarden {found.kit}:\n"
         f"{found.summary()['files']} files and the Enterprise database.")
     out("This replaces the database and the files of this Hub. The database from before is kept beside it.")
@@ -267,7 +233,9 @@ def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, l
             out(f"  {kind}")
         for line in sign_in or ():
             out(line)
-    elif yes:
+    for line in certificate:
+        out(line)
+    if not lost and yes:
         return True
     word = _LOST_WORD if lost else _WORD       # the lost key is confirmed by hand, whatever --yes says
     try:
@@ -293,8 +261,8 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
     def action() -> int:
         if demo.is_on() or not database_hub():
             return not_ours(None)
-        _remove_dead_work()
-        with _work_folder() as work:
+        leftovers.remove()
+        with leftovers.work_folder() as work:
             opened_with = None
             job_password = restore_flow._take_job_password(Path(zip_path))
             try:
@@ -326,12 +294,15 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 # who can sign in afterwards, read from the dump before the owner is asked
                 sign_in = (lost_key.report(lost_key.dump_rows(dump_file, manifest)) if without_sealed_secrets
                            else [])
+                new_machine = dm.read_mode().mode != dm.ENTERPRISE_PG
+                certificate = _certificate_lines() if new_machine else []
                 if not _confirmed(manifest, found, yes=yes, lost=without_sealed_secrets, ask=ask, out=out,
-                                  sign_in=sign_in):
+                                  sign_in=sign_in, certificate=certificate):
                     out("Nothing changed.")
                     return output.CANCELLED
-                call = bound_run.start if dm.read_mode().mode == dm.ENTERPRISE_PG else files.restore_new
-                return _with_services_stopped(lambda: [*call(connect, dump_file, manifest, work), *sign_in], run, out)
+                call = files.restore_new if new_machine else bound_run.start
+                return _with_services_stopped(
+                    lambda: [*call(connect, dump_file, manifest, work), *sign_in, *certificate], run, out)
 
     rc = _reported(action, out)
     return (None, other[0]) if other and rc == 0 else (rc, None)
@@ -346,9 +317,11 @@ def _unfinished_restore() -> None:
 def resume(*, out, run: Callable[[list[str]], int] | None = None) -> int:
     """`restore --resume`: finish a restore that stopped after its load."""
     def action() -> int:
-        _remove_dead_work()
         _unfinished_restore()
-        return _with_services_stopped(lambda: bound_run.resume(connect), run, out)
+        certificate = _certificate_lines() if files.is_new_machine(restore_journal.load()) else []
+        rc = _with_services_stopped(lambda: [*bound_run.resume(connect), *certificate], run, out)
+        leftovers.remove()          # the folder of the run that was stopped, now that nothing resumes it
+        return rc
 
     return _reported(action, out)
 
@@ -356,13 +329,14 @@ def resume(*, out, run: Callable[[list[str]], int] | None = None) -> int:
 def abandon(*, out, run: Callable[[list[str]], int] | None = None) -> int:
     """`restore --abandon`: back to what was here before the restore."""
     def action() -> int:
-        _remove_dead_work()
         _unfinished_restore()
 
         def back() -> list[str]:
             bound_run.abandon(connect)
             return ["The restore was abandoned: the Hub is as it was before."]
 
-        return _with_services_stopped(back, run, out)
+        rc = _with_services_stopped(back, run, out)
+        leftovers.remove()
+        return rc
 
     return _reported(action, out)

@@ -18,6 +18,7 @@ from spoolwarden import datastore_mode as dm, inventory_database
 from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.enterprise.store import conversion_import as ci
 from spoolwarden.enterprise.store import conversion_validate as cv
+from spoolwarden.enterprise.store import import_registry
 from spoolwarden.import_adapters import core
 from spoolwarden.inventory import import_look, import_rows
 
@@ -69,7 +70,7 @@ def _misreading(adapter: core.Adapter) -> core.Adapter:
 
 def _imported(connection, source, adapters) -> None:
     ci.open_run(connection, RUN, "cut-5b", adapters)
-    ci.import_all(connection, None, RUN, source, adapters)
+    ci.import_all(connection, connection, RUN, source, adapters)    # secrets need the second connection
 
 
 def test_a_misreading_adapter_passes_the_validation_and_the_look_catches_it(connection, source, tmp_path):
@@ -147,6 +148,21 @@ def test_token_hashes_and_code_digests_never_show(source, monkeypatch):
     saved = (source.state.parent / import_look.REPORT).read_text(encoding="utf-8")
     for text in (str(refused.value), saved, repr(found)):
         assert left not in text and right not in text
+
+
+def test_a_security_event_leaves_the_look_only_as_counts(connection, source, tmp_path, monkeypatch):
+    """D534: the look reads security events for the root command line; no kind, actor or text reaches the owner."""
+    from spoolwarden.events.sqlite_backend import EventStore
+
+    EventStore(source.state / "events").write("auth.login_failed", "hub", {"type": "user", "name": "canary-actor"},
+                                              {"username": "canary-text", "method": "local"})
+    report = import_look.look(connection, source, run_id=RUN, questions=(QUESTION["events"],), work=tmp_path / "look")
+    assert report.differences      # the event is in the files and not in the database
+    monkeypatch.setattr(import_look, "look", lambda owner, src, run_id=None, left_out_by=(): report)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        import_look.check_frozen(None, SimpleNamespace(source=source, run_id=RUN))
+    for text in (import_look.describe(report), str(refused.value)):
+        assert not any(word in text for word in ("auth.login_failed", "canary-actor", "canary-text"))
 
 
 def test_numbers_and_flags_are_compared_as_values():
@@ -334,8 +350,9 @@ def test_a_true_import_of_a_filled_hub_answers_the_same_to_every_question(split_
 
     _every_compared_store(split_enterprise)
     paths = config.paths()
-    source = core.Source(paths.etc, paths.state, paths.web, split_enterprise.inventory, paths.backups)
-    _imported(connection, source, import_rows.ADAPTERS)
+    live = core.Source(paths.etc, paths.state, paths.web, split_enterprise.inventory, paths.backups)
+    source = import_look._copy(live, tmp_path / "snapshot")    # the inventory service still runs: freeze as a move does
+    _imported(connection, source, import_registry.ADAPTERS)    # every store, as the conversion imports them
     asked, ask = {}, import_look._ask
 
     def counted(question, side, mode):

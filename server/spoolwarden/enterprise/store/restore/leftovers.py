@@ -1,0 +1,116 @@
+"""The work folder of a database restore holds the opened, unencrypted backup. A killed run leaves it (D546): it is
+removed by the next restore or drill, and by the resume or abandon that ends the restore.
+
+Only a folder this program made: the work folder's name, this account (root) as owner, mode 0700 and the run's own mark
+inside; never through a link, never one a running process holds, and none while a restore can still be resumed."""
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import shutil
+import stat
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+
+from .... import backup_io as bio
+from ....backup import policy
+from . import journal as restore_journal
+from .journal import Refused
+
+log = logging.getLogger(__name__)
+
+PREFIX = ".restore-db-"                 # the start of a work folder's name
+MARK = ".restore-work"                  # the file in a work folder that says this program made it
+_MARK_TEXT = b"spoolwarden database restore\n"   # what that file holds
+
+
+def _parent() -> Path:
+    return policy._scratch_parent() or Path(tempfile.gettempdir())
+
+
+def _lock(folder: Path) -> int | None:
+    """An exclusive lock on the folder itself, as its open descriptor; None for a link, a folder of another account or
+    of other rights, or one a running restore holds. The lock goes with the process, however it ends."""
+    import fcntl
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def _marked(fd: int) -> bool:
+    try:
+        mark = os.open(MARK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except OSError:
+        return False
+    try:
+        return stat.S_ISREG(os.fstat(mark).st_mode) and os.read(mark, len(_MARK_TEXT) + 1) == _MARK_TEXT
+    finally:
+        os.close(mark)
+
+
+def _dead() -> Iterator[Path]:
+    """Every work folder left by a run that no longer exists, each held while the caller has it."""
+    if os.name == "nt":
+        return
+    for folder in _parent().glob(f"{PREFIX}*"):
+        fd = _lock(folder)
+        if fd is None:
+            continue
+        try:
+            if _marked(fd):
+                yield folder
+        finally:
+            os.close(fd)
+
+
+def _resumable() -> bool:
+    try:
+        return restore_journal.load() is not None
+    except (Refused, OSError):
+        return True             # what cannot be read is taken for unfinished
+
+
+def remove() -> None:
+    """Remove what killed runs left. Nothing while a restore is unfinished."""
+    if _resumable():
+        return
+    for folder in _dead():
+        shutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
+            log.warning("restore: could not remove the work folder %s of an earlier run", folder)
+
+
+def notice() -> str:
+    """For check-start: the folders killed runs left, named; "" when there is none."""
+    found = [str(folder) for folder in _dead()]
+    if not found:
+        return ""
+    return ("a stopped database restore left its unencrypted work folder, which the next restore or restore drill "
+            "removes (after --resume or --abandon when one is unfinished): " + ", ".join(found))
+
+
+@contextlib.contextmanager
+def work_folder() -> Iterator[Path]:
+    """This run's own work folder, held and marked for as long as it runs and removed afterwards."""
+    with bio.scratch_dir(policy._scratch_parent(), PREFIX) as work:
+        fd = None if os.name == "nt" else _lock(work)
+        if fd is None and os.name != "nt":      # without the lock another run could remove it while it is in use
+            raise Refused("work", f"the work folder {work} could not be held; nothing was changed")
+        try:
+            (work / MARK).write_bytes(_MARK_TEXT)
+            yield work
+        finally:
+            if fd is not None:
+                os.close(fd)

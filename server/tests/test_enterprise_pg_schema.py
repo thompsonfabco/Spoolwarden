@@ -71,7 +71,6 @@ EXPECTED_TABLES_0001: frozenset[tuple[str, str]] = frozenset({
     ("ops", "schema_migration"),
     ("ops", "process"),
     ("ops", "process_role"),
-    ("ops", "hub_lock"),
     ("ops", "task"),
     ("ops", "task_grant"),
     ("ops", "note"),
@@ -138,6 +137,7 @@ WORKSHOP_WRITES = {
 # Baseline and subsequently migrated durable tables.
 EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
     ("sw_meta", "datastore_singleton"),
+    ("ops", "hub_lock"),
     ("production", "control"), ("production", "printer_profile"), ("production", "endpoint_binding"),
     ("production", "work_guard"), ("production", "private_event"), ("production", "private_outbox"),
     ("production", "health_projection"), ("production", "job"), ("production", "artifact"),
@@ -349,11 +349,11 @@ def test_0001_base_sql_ddl_lint_and_structure():
     assert created_schemas == set(EXPECTED_SCHEMAS) - {"production", "sw_meta", "inventory", "monitoring", "delivery", "printer",
                                                     "devices", "intake", "profiles"}
 
-    # Exact 55 tables created in 0001_base.sql (ctx.key is created in 0002_ctx_rls.sql)
+    # Exact 54 tables created in 0001_base.sql (ctx.key is created in 0002_ctx_rls.sql)
     created_tables = set(
         re.findall(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_]+)\.([a-z_]+)\s*\(", code)
     )
-    assert len(EXPECTED_TABLES_0001) == 55
+    assert len(EXPECTED_TABLES_0001) == 54
     assert created_tables == EXPECTED_TABLES_0001
     assert ("ctx", "key") not in created_tables
     assert ("ops", "restore_pending") not in created_tables

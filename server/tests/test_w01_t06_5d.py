@@ -1,5 +1,5 @@
 """T06-5d: a damaged record of the shopping list, recalls, preferences, slot maps or extra fields and settings stops the
-conversion in the preflight, all of them at once (ruling D514); the look names a line by its position and a device id
+conversion in the preflight, all of them at once; the look names a line by its position and a device id
 that stands twice names neither device (review points 7 and 8)."""
 from __future__ import annotations
 
@@ -191,3 +191,27 @@ def test_a_refused_line_whose_id_stands_twice_is_named_by_its_position(source, t
     database = {k: v for k, v in files.items() if k != unloaded[0]}
     report = import_look.judge((question,), {question.name: (files, database)}, side.notes, accepted)
     assert report.ok and [d.record for d in report.left_out] == unloaded
+
+
+@pytest.mark.parametrize("line_id", [[], {}])
+def test_a_line_id_that_is_not_text_does_not_stop_the_look(source, tmp_path, line_id):
+    """L1: a list or an object as line_id is a row that does not load, not a failed question."""
+    _json(source.state / "profiles" / "lines.json", {"version": 2, "lines": [LINE, {**LINE, "line_id": line_id}]})
+    side = import_look.Side(import_look.FILES, source=import_look._copy(source, tmp_path / "look"))
+    files = import_look._ask(QUESTION["lines"], side, dm.LEGACY_SPLIT)
+    assert "line example-pla" in files
+    assert len([label for label in files if label.startswith(import_look.left_out.UNLOADED)]) == 1
+
+
+@pytest.mark.parametrize("record", [{**LINE, "line_id": []}, {**LINE, "line_id": {}}, {**LINE, "line_id": 7},
+                                    {k: v for k, v in LINE.items() if k != "line_id"}])
+def test_a_line_without_a_text_id_stops_before_the_conversion(source, record):
+    """D537: it is named by file and position, with what to do, and never reaches the import or the look."""
+    from spoolwarden.enterprise.store import damaged_records
+    from spoolwarden.import_adapters import devices
+
+    _json(source.state / "profiles" / "lines.json", {"version": 2, "lines": [LINE, record]})
+    found, = [r for r in devices._read_lines(source) if isinstance(r, core.Refused)]
+    assert (found.place, found.reason, found.stops) == ("lines.json line number 2", devices.LINE_ID, True)
+    what, action = damaged_records.line_id_refusal(found, source)
+    assert "line number 2" in what and str(source.state / "profiles" / "lines.json") in action

@@ -138,3 +138,19 @@ def test_the_trail_is_checked_while_the_record_says_migrating(connection, monkey
         planted.execute("INSERT INTO audit.event (id, at, kind, severity, subject_type, actor_type, security,"
                         " chain_version) VALUES (1, now(), 'auth.login', 'info', 'hub', 'user', false, 2)")
     assert not cv._database_trail(connection)     # a security kind without a hash
+
+
+@pytest.mark.parametrize("spools", [[1, 2], []])
+def test_an_array_column_is_compared_by_its_own_type(connection, source, spools):
+    sessions = "monitoring.drying_session"       # spool_ids is bigint[]; psycopg types small numbers smaller
+
+    def read(_source):
+        return iter([core.Row(sessions, ("s", "a", "1"), {
+            "scope": "s", "authority": "a", "id": "1", "spool_ids": spools, "state": "running",
+            "started_at": datetime(2026, 1, 1, tzinfo=timezone.utc)})])
+
+    adapters = (core.Adapter(("A",), 1, (sessions,), read),)
+    imported(connection, source, adapters)
+    assert check(connection, source, adapters).ok
+    connection.execute(f"UPDATE {sessions} SET spool_ids = '{{2,1}}'")
+    assert kinds(check(connection, source, adapters)) == [(sessions, "differs")]

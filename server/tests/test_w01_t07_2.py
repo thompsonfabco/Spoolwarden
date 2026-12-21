@@ -170,6 +170,22 @@ def test_readiness_gives_the_reason_of_api_ready(monkeypatch, code, body, said):
     assert "/api/ready" in row.text and said in row.text
 
 
+def test_an_error_body_cut_short_does_not_escape_the_probe(monkeypatch):
+    """The Hub stops in the middle of a 503 body: the probe answers with the status and does not raise."""
+    import http.client
+
+    class Cut(io.BytesIO):
+        def read(self, *a):
+            raise http.client.IncompleteRead(b'{"rea', 20)
+
+    def answers(opener, url, *args, **kwargs):
+        raise urllib.error.HTTPError(url, 503, "no", {}, Cut())
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", answers)
+    [row] = archive.not_ready(1)
+    assert row.text.endswith("answered 503")
+
+
 @posix_only
 def test_a_database_copy_counts_when_its_original_is_archived(tmp_path):
     snapshot, kept = _snapshot(tmp_path, "the original")

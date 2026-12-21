@@ -204,7 +204,7 @@ def _lines(side: Side) -> dict:
     out = {f"line {key}": _plain(line) for key, line in found.items()}
     out.update((label, _plain(row)) for label, row in left_out.unloaded(found.invalid))
     if side.kind == FILES:
-        left_out.note_lines(side.notes)     # each row by its position, and by its id when that stands once
+        left_out.note_lines(side.notes, found.rows)     # each row by its position, and by its id when it stands once
     return out
 
 
@@ -310,7 +310,7 @@ def _events(side: Side) -> dict:
         store = EventStore(side.source.state / "events")
         with store._reader() as folder:
             found = [] if folder is None else store._events_after(
-                0, (), d=folder, audit=audit_read.token("store-bookkeeping"))
+                0, (), d=folder, audit=audit_read.token("cli"))    # the root command line reads; only ids leave
         ids = sorted({e["id"] for e in found})
         side.notes["event ids"] = ids
         return {"events": {"count": len(ids), "last id": ids[-1] if ids else 0}}

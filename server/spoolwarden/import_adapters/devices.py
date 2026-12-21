@@ -51,6 +51,7 @@ MAX_CONFIG_FILE = 128 * 1024                             # reader_config.MAX_BYT
 BAD_FILE = "not a readable state file"                   # a damaged file
 BAD_RECORD = "not a record this store holds"             # a record of the wrong shape
 BAD_VALUE = "a value the database cannot store"          # NUL, lone surrogate or a number that is not finite
+LINE_ID = "the line's id is missing or is not text"     # a lines row nothing can name: it stops the conversion (D537)
 BAD_TIME = "a time is missing or not a time"             # an epoch value that cannot be used
 TWICE = "a second record with this key"                  # a unique value used again
 PAIRING_CODE = ("a pairing code is not carried over (it lasts minutes and is stored keyed with the master key); "
@@ -612,7 +613,9 @@ def _read_lines(source: core.Source) -> Iterator[core.Row | core.Refused]:
     used = Counter(r.get("line_id") for r in data["lines"] if isinstance(r, dict) and isinstance(r.get("line_id"), str))
     for number, record in enumerate(data["lines"], 1):
         line = lines._row(record)
-        if not _storable(record):
+        if isinstance(record, dict) and not isinstance(record.get("line_id"), str):
+            yield core.Refused("C01", _place(holder.name, "line", None, number), LINE_ID, stops=True)
+        elif not _storable(record):
             rid = record.get("line_id") if isinstance(record, dict) else None
             rid = rid if isinstance(rid, str) and used[rid] == 1 else None      # a repeated id names neither row
             yield core.Refused("C01", _place(holder.name, "line", rid, number), BAD_VALUE)

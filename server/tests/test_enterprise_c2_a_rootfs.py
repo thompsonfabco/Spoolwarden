@@ -1877,6 +1877,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/break_glass.py": ETC,
     "enterprise/store/cluster.py": SYS + " (local PostgreSQL cluster config and setgid socket)",
     "enterprise/store/conninfo.py": ETC + " (database.xml read only)",
+    "enterprise/store/datastore_rebind.py": ETC + " (database.xml rewritten by root when the database name changed)",
     "enterprise/store/drill.py": ROOTONLY + " (throwaway drill cluster under /var/tmp)",
     "enterprise/store/event_import.py": READ + " (base-install XML event store import/carry via safe_fs)",
     "plugins/environment_monitoring/source_fixture.py": READ + " (operator-selected bounded offline capture)",
@@ -1920,6 +1921,7 @@ PG_MODULE_REASONS: dict[str, str] = {
                                          "folders through safe_fs and folder descriptors",
     "enterprise/store/restore/journal.py": "the restore journal in the authority folder (root's)",
     "enterprise/store/restore/command.py": ROOTONLY + " (the restore command and its superuser connection)",
+    "enterprise/store/restore/leftovers.py": ROOTONLY + " (the work folder a restore holds, and those killed runs left)",
     "enterprise/store/restore/key_check.py": ROOTONLY + " (master key check of a restore)",
     "enterprise/store/restore/lost_key.py": ROOTONLY + " (restore without the sealed secrets)",
     "enterprise/store/restore/models.py": ROOTONLY + " (restore-pending marker, database.xml, pg binary lookup)",
@@ -1939,6 +1941,11 @@ PG_MODULE_REASONS: dict[str, str] = {
                                                "snapshot, report and run file, and read-only checks of the sources",
     "enterprise/store/conversion_seals.py": "seals in source folders go through safe_fs; by path only the journal in "
                                             "the root-only snapshot",
+    "enterprise/store/damaged_discard.py": "writes source folders only through descriptors (safe_fs, the Hub's own "
+                                           "writer of the JSON file, which walks descriptors as root); by path as root "
+                                           "only the root-only copies' folder, a private temporary copy (O_EXCL, "
+                                           "O_NOFOLLOW) and read-only checks and SQLite reads of a file lstat found "
+                                           "regular; a SQLite store is changed only in a process run as its owner",
     "enterprise/store/inventory_repo/provider.py": NOFILE + " (`.open` is the database connection)",
     "import_adapters/core.py": READ + " (digests of regular files; read_bytes does not follow a link)",
     "import_adapters/delivery.py": READ + " (immutable SQLite read of a regular file)",

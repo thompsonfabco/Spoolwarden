@@ -21,6 +21,7 @@ from ...import_adapters import core, events
 from ...inventory import save_records
 from . import conversion_files
 from . import damaged_records, import_registry
+from ...import_adapters import devices
 from .damaged_records import DAMAGED, damaged       # noqa: F401 - one rule for the preflight and the discard command
 
 MAX_BACKUP_AGE = 24 * 3600.0        # seconds; the newest verified backup may be this old
@@ -232,6 +233,8 @@ def read_sources(source: core.Source, adapters=import_registry.ADAPTERS, seeded:
                 stopped_print = item.code == "I27" and item.reason.startswith(STOPPED_PRINT)
                 if damaged(item):           # D514; what to do: D519
                     stopping.append(Refusal("record", *damaged_records.refusal(item, source)))
+                elif item.reason == devices.LINE_ID:
+                    stopping.append(Refusal("record", *damaged_records.line_id_refusal(item, source)))
                 elif item.stops or stopped_print or item.code == INVENTORY_CODE:
                     restore = ", or restore it from a backup, then check again"
                     action = ("delete that record in the Hub and enter it again" + restore if item.code == INVENTORY_CODE

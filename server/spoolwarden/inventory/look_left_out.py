@@ -12,7 +12,6 @@ import hashlib
 import json
 from collections import Counter
 from collections.abc import Iterable, Iterator
-from pathlib import Path
 
 KINDS = {   # store code -> (file name without its suffix, the word naming one record in a refusal's place)
     "S04": ("printers", "printer"),
@@ -68,22 +67,15 @@ def unloaded(rows: Iterable) -> Iterator[tuple[str, object]]:
         yield f"{UNLOADED} {digest}" + (f" ({seen[digest]})" if seen[digest] > 1 else ""), row
 
 
-def note_lines(notes: dict) -> None:
-    """Note each row of the lines file the program read (in the readers' copy) by its position, and by its line id when
-    that stands once: a loaded line under "line <id>", any other row under its `unloaded` label."""
-    from ..profiles import lines, statexml
+def note_lines(notes: dict, rows: list) -> None:
+    """Note each row of the lines file by its position, and by its line id when that stands once: a loaded line under
+    "line <id>", any other row under its `unloaded` label. `rows`: the rows of the program's own read (`LineSet.rows`),
+    never a second read: that first read of an older Hub's lines.json writes lines.xml, whose text can differ (a
+    control character the XML form cannot hold), so a second read would label an unloaded row by another digest."""
+    from ..profiles import lines
 
-    path = lines._path()
-    xml = statexml.xml_path(path)
-    if xml.exists():
-        data = statexml.loads(xml.read_bytes(), "lines", keep_version=True)
-    elif path.exists():
-        data = json.loads(path.read_bytes().decode("utf-8"))
-    else:
-        return
-    rows = data.get("lines") if isinstance(data, dict) else None
-    rows = rows if isinstance(rows, list) else []
     ids = [row.get("line_id") if isinstance(row, dict) else None for row in rows]
+    ids = [rid if isinstance(rid, str) else None for rid in ids]    # as the importer: only text names a row
     single, loaded, invalid = once(ids), set(), []
     for number, (row, rid) in enumerate(zip(rows, ids), 1):
         line = lines._row(row)

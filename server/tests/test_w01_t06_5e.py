@@ -1,4 +1,4 @@
-"""T06-5e: `datastore discard-damaged` (ruling D519). It removes exactly the records the preflight calls damaged, in the
+"""T06-5e: `datastore discard-damaged`. It removes exactly the records the preflight calls damaged, in the
 shopping list, recalls, preferences, slot maps and extra fields and settings, after a root-only copy of the whole file,
 and leaves the sound records as they were; and a link among the printer folders is named as a link (review point 11)."""
 from __future__ import annotations
@@ -160,7 +160,7 @@ def test_a_slot_map_is_not_removed_while_the_hub_runs(source, monkeypatch):
     _slot_map(source, PRINTER, {"slots": "A", "updated": 5.0})
     monkeypatch.setattr(conversion_freeze, "_is_active", lambda unit: unit == dm.freeze_units()[0])
     plan, = dd.survey(source)
-    with pytest.raises(dd.Refused, match="map that printer's slots again"):
+    with pytest.raises(dd.Refused, match="Map that printer's slots again"):
         dd.discard(plan, source)
     assert (source.state / "printers" / PRINTER / "slotmap.xml").exists() and not dd.KEEP.exists()
 

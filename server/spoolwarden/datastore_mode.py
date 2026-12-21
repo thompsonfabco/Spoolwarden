@@ -1469,11 +1469,22 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
         out = establish(recompute=True, path=path, probe=probe, roots=roots, refuse_leftover=False)
         if (p.parent / _RESTORE_JOURNAL_NAME).is_file():
             return 0, (f"{out.message}; a database restore is unfinished: sudo spoolwarden restore --resume (or "
-                       "--abandon)")
-        return 0, out.message
+                       "--abandon)" + _restore_leftovers())
+        return 0, out.message + _restore_leftovers()
     except Exception as e:  # noqa: BLE001 - the boot is never failed by this check
         log.error("datastore check-start: %s: %s", type(e).__name__, e)
         return 0, f"check-start did not finish ({type(e).__name__}: {e}); the record was left as it is"
+
+
+def _restore_leftovers() -> str:
+    """What check-start adds about the work folders killed database restores left; never a failure."""
+    try:
+        from .enterprise.store.restore import leftovers
+        found = leftovers.notice()
+    except Exception as e:  # noqa: BLE001 - a Hub without the Enterprise packages, or a folder that cannot be read
+        log.debug("datastore check-start: restore leftovers not looked for: %s", e)
+        return ""
+    return f"; {found}" if found else ""
 
 
 def _take_lock_at(p: Path) -> TransitionLock:
