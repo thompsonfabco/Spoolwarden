@@ -35,7 +35,9 @@ SNAPSHOT_MANIFEST = "snapshot.xml"          # conversion_freeze's list of the co
 
 
 class ImportStopped(Exception):
-    """The import cannot go on; what is committed stays for `drop`. The text names no stored value."""
+    """The import cannot go on; what is committed stays for `drop`. The text names no stored value. `done` is what the
+    call had done and refused when it stopped."""
+    done: "Imported | None" = None
 
 
 @dataclass
@@ -170,7 +172,7 @@ class _Sink:
         if self.connection.execute("SELECT 1 FROM audit.event WHERE id = %s", (ident,)).fetchone():
             return False
         anchor = self.connection.execute("SELECT coalesce(max(below_id), 0) FROM audit.prune_log").fetchone()[0]
-        if ident >= anchor:
+        if ident > anchor:      # below_id is the last id that retention removed
             raise ImportStopped(f"event {ident} is missing from the database and was not removed by retention")
         self.done.pruned.append(ident)
         return False
@@ -256,18 +258,21 @@ def _import_domain(connection, helper, run_id, source, adapter, journal, done: I
             raise ImportStopped(f"the source of {name} changed since it was imported")
         done.rows[name] = journal[name]["rows"]
         done.refused.extend(again.refused)
+        done.pruned.extend(journal[name]["pruned"])
         return
     if SECRET_TABLE in adapter.tables:
         _seal(connection, helper, run_id, source, adapter)
     with connection.transaction():
         sink = _Sink(connection, run_id, adapter, done)
+        pruned = len(done.pruned)
         result = core.run(adapter, source, sink)
         stopping = [r for r in result.refused if r.stops]
         if stopping:
+            done.refused.extend(result.refused)
             raise ImportStopped(f"{stopping[0].place}: {stopping[0].reason}")
         _note(connection, run_id, name,
               {"rows": sink.count, "source": result.digest, "tables": sink.tables, "shared": sink.shared,
-               "identities": sink.identities})
+               "identities": sink.identities, "pruned": done.pruned[pruned:]})
     done.rows[name] = sink.count
     done.refused.extend(result.refused)
 
@@ -283,24 +288,23 @@ def _serial_columns(connection, table: str):
 
 def _advance(connection, run_id: str, source: core.Source, tables: Sequence[str]) -> None:
     """Move the counters past every imported id, and past ids the source used and deleted. The old positions are
-    journalled first, so that `drop` puts them back."""
+    committed first: `setval` is never rolled back, and `drop` puts them back."""
     from psycopg import sql
 
     used = import_rows.sequences(source)
+    found = [(table, column, sequence) for table in tables for column, sequence in _serial_columns(connection, table)]
     with connection.transaction():
-        run = current_run(connection)
-        before = dict(run.domains.get(SEQUENCES, {}))
-        for table in tables:
-            for column, sequence in _serial_columns(connection, table):
-                name = sql.SQL(sequence)
-                before.setdefault(sequence, list(connection.execute(
-                    sql.SQL("SELECT last_value, is_called FROM {}").format(name)).fetchone()))
-                top = connection.execute(sql.SQL("SELECT coalesce(max({}), 0) FROM {}").format(
-                    sql.Identifier(column), _identifier(table))).fetchone()[0]
-                top = max(int(top), used.get(table, 0))
-                if top:
-                    connection.execute("SELECT setval(%s, %s)", (sequence, top))
+        before = dict(current_run(connection).domains.get(SEQUENCES, {}))
+        for _table, _column, sequence in found:
+            before.setdefault(sequence, list(connection.execute(
+                sql.SQL("SELECT last_value, is_called FROM {}").format(sql.SQL(sequence))).fetchone()))
         _note(connection, run_id, SEQUENCES, before)
+    for table, column, sequence in found:
+        top = connection.execute(sql.SQL("SELECT coalesce(max({}), 0) FROM {}").format(
+            sql.Identifier(column), _identifier(table))).fetchone()[0]
+        top = max(int(top), used.get(table, 0))
+        if top:
+            connection.execute("SELECT setval(%s, %s)", (sequence, top))
 
 
 def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS) -> Imported:
@@ -311,10 +315,14 @@ def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, a
         raise ImportStopped("there is no open run with this id")
     set_phase(connection, run_id, PHASE_IMPORT)
     done = Imported()
-    with core.unchanged(source):
-        for adapter in adapters:
-            _import_domain(connection, helper, run_id, source, adapter, run.domains, done)
-        _advance(connection, run_id, source, _direct_tables(adapters))
+    try:
+        with core.unchanged(source):
+            for adapter in adapters:
+                _import_domain(connection, helper, run_id, source, adapter, run.domains, done)
+            _advance(connection, run_id, source, _direct_tables(adapters))
+    except ImportStopped as e:
+        e.done = done
+        raise
     return done
 
 
