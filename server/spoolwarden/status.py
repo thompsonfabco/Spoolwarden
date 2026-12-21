@@ -697,6 +697,33 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
         for i, f in enumerate(failed[:5]):
             grams = "" if f["grams"] is None else f" {f['grams']:g} g"
             yield Row(DETAIL, f"{f['printer']}{grams} at {f['at']}", group="Hub", key=f"hub.failed-usage.{i}")
+    yield from not_sent_rows()
+
+
+NOT_SENT_KEY = "hub.inventory-not-sent"         # the row of the changes kept before a restore and never sent (D457)
+NOT_SENT_ACTION = "inventory_not_sent_seen"     # the Overview's button for it: POST inventory/not-sent/seen
+
+
+def not_sent_rows() -> Iterator[Row]:
+    """D457: the inventory changes the Hub kept before a restore and never sent to the restored inventory, while they
+    are not marked as seen. Nothing outside ENTERPRISE_PG or when there are none. A database that does not answer is
+    a row that says so, never a silent 0, and never an error that stops the status."""
+    from .inventory import outbox
+    try:
+        count = outbox.not_sent_count()
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, NOT_SENT_KEY, "Hub")
+        return
+    except Exception as exc:    # Unreachable, or any other database error: the count is unknown, not 0
+        reason = str(getattr(exc, "reason", "") or type(exc).__name__)
+        yield Row(FAIL, catalogue_text("check_not_sent_unknown", "The Hub could not count the inventory changes it did not send after the restore ({reason})", reason=reason),
+                  catalogue_text("check_not_sent_unknown_fix", "the Hub's database did not answer; look again when it answers"),
+                  group="Hub", key=NOT_SENT_KEY)
+        return
+    if count:
+        yield Row(FAIL, catalogue_text("check_not_sent", "{count} inventory changes made before the restore were not sent to the restored inventory", count=str(count)),
+                  catalogue_text("check_not_sent_fix", "the Hub keeps them as a record. Check that the inventory is as you want it, then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo {command} inventory not-sent seen"),
+                  action=NOT_SENT_ACTION, group="Hub", key=NOT_SENT_KEY)
 
 
 def _forwarded_loopback_rows() -> Iterator[Row]:
