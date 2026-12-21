@@ -156,8 +156,8 @@ def change_delivery(tx: Any, delivery_id: str, values: Mapping[str, Any]) -> int
 
     sets = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(c)) for c in values)
     params = [at(v) if c in _TIMES else v for c, v in values.items()]
-    tx.cur.execute(sql.SQL("UPDATE delivery.pm_webhook_delivery SET {} WHERE delivery_id = %s").format(sets),
-                   [*params, delivery_id])
+    statement = sql.SQL("UPDATE delivery.pm_webhook_delivery SET {} WHERE delivery_id = %s").format(sets)
+    tx.cur.execute(statement, [*params, delivery_id])
     return tx.cur.rowcount
 
 
