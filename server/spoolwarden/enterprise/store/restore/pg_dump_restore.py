@@ -674,6 +674,16 @@ def _raise_before_snapshot(conn: Any, holder: datastore_mode.TransitionLock | No
         datastore_epoch.record_epoch(source=source, required=True)
 
 
+def _master_key_fingerprint() -> str:
+    """"" when the key cannot be read: a backup is still made, and its restore proves the key on the loaded secrets."""
+    from ... import secrets_store
+    try:
+        return secrets_store.key_fingerprint()
+    except Exception as exc:  # noqa: BLE001 - never a reason to have no backup
+        log.warning("dump: the master key fingerprint was not recorded (%s)", type(exc).__name__)
+        return ""
+
+
 def dump_to_file(out_path: Path, *, conn: Any | None = None,
                  holder: datastore_mode.TransitionLock | None = None) -> DumpManifest:
     """Write a manifest-driven, snapshot-consistent data-only PostgreSQL custom dump.
@@ -798,6 +808,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             database_name=database_name,
             system_identifier_sha256=identifier_hash,
             table_digests=table_digests,
+            key_fingerprint=_master_key_fingerprint(),
         )
         write_dump_manifest(manifest_sidecar_path(out_path), manifest)
         if source is not None:
