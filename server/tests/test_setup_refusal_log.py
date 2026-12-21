@@ -86,15 +86,27 @@ WRONG_HOST = {"Host": "attacker.example.net"}  # refused before any sign-in
     ("/setup/api/printers/A/camera/%0DERROR%20spoolwarden:%20administrator%20signed%20in%1B%5B2J/A",
      "/setup/api/printers/{serial}/camera/{name:path}"),
     ("/setup/api/printers/A/camera/" + "x" * 20_000 + "/A", "/setup/api/printers/{serial}/camera/{name:path}"),
-    ("/setup/api/state%0A", "/setup/api/state"),
-    ("/setup/api/state%0A?code=query-secret", "/setup/api/state"),
-], ids=["control_codes", "long", "line_feed", "query"])
+], ids=["control_codes", "long"])
 def test_a_caller_without_sign_in_puts_no_text_in_the_line(app, env, caplog, path, route):  # noqa: F811
     with caplog.at_level(logging.INFO, logger="spoolwarden"):
         assert client(app).get(path, headers=WRONG_HOST).status_code == 403
     line, = _hub_lines(caplog)
     assert line.isprintable() and len(line) < 200 and "administrator" not in line and "query-secret" not in line
     assert _hub_lines(caplog) == [f"setup: refused GET {route}: status=403 reason=wrong_host"]
+
+
+@pytest.mark.parametrize("path", ["/setup/api/state%0A", "/setup/api/state%0A?code=query-secret"],
+                         ids=["line_feed", "query"])
+def test_a_path_with_a_trailing_line_feed_reaches_no_route(app, env, caplog, path):  # noqa: F811
+    """The path check answers it as a path the Hub does not have, before the page's Host check, with one clean line."""
+    with caplog.at_level(logging.INFO, logger="spoolwarden"):
+        answer = client(app).get(path, headers=WRONG_HOST)
+        lines = [r.getMessage() for r in caplog.records if r.name.startswith("spoolwarden")]
+        unknown = client(app).get("/setup/api/no-such-path", headers=WRONG_HOST)
+    assert (answer.status_code, answer.text) == (404, unknown.text) and unknown.status_code == 404
+    assert _hub_lines(caplog) == []
+    line, = [text for text in lines if "control character" in text]
+    assert line.isprintable() and len(line) < 200 and "query-secret" not in line
 
 
 def test_a_flood_writes_one_line_and_the_next_one_counts_the_rest(app, env, monkeypatch, caplog):  # noqa: F811
