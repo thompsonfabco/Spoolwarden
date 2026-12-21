@@ -19,6 +19,7 @@ BROWSER_LANE = (      # file name patterns of the tests that run on the browser 
     "test_alerts_ui.py",
     "test_menu_ui.py",
     "test_web_app_audit.py",
+    "test_web_add_two_tabs.py",
     "test_webapp_offline_marks.py",
     "test_languages.py",
     "test_vodev_devices.py",
