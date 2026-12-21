@@ -310,6 +310,13 @@ def test_the_real_census_finds_data_beside_the_install_rows(tmp_path, monkeypatc
     assert executor._fresh_census() is None
 
 
+def test_a_phone_paired_with_enterprise_on_is_data_though_its_event_is_only_spooled(tmp_path, monkeypatch):
+    source = _first_install(tmp_path, monkeypatch, enterprise=True, add=_phone)
+    assert conversion_preflight.read_sources(source)[0]     # the device row counts; the census never reads the spool
+    monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: source))
+    assert executor._fresh_census() is None
+
+
 @pytest.mark.parametrize("case", ["split_before", "database_on_before", "enterprise_pg"])
 def test_a_later_apply_does_nothing(tmp_path, monkeypatch, case):
     if case == "split_before":           # an existing LEGACY_SPLIT Hub, even with Enterprise off and on again
