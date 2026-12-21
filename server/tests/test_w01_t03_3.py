@@ -219,7 +219,7 @@ def test_the_demo_and_a_changed_inventory_send_nothing(moved_pg, monkeypatch):  
     calls = _service(monkeypatch, [InventoryError("no answer", status=None)])
     with pytest.raises(InventoryError):
         outbox.send("K1", "PUT", "spool/1/use", {"use_weight": 3}, dataset_id="a" * 64)
-    with pytest.raises(InventoryError, match="another request"):
+    with pytest.raises(InventoryError, match="another inventory"):
         outbox.send("K1", "PUT", "spool/1/use", {"use_weight": 3}, dataset_id="b" * 64)
     monkeypatch.setattr(outbox.demo, "is_on", lambda: True)
     assert outbox.resend_pending("a" * 64) == 0 and calls == ["K1"]

@@ -45,7 +45,13 @@ def _queue(dataset_id: str) -> list[tuple]:
         return outbox.pending(tx.cur, dataset_id)
 
 
+def _refuse_demo() -> None:
+    if demo.is_on():
+        raise InventoryError("the demo keeps no inventory requests", status=409)
+
+
 def _deliver(producer: str, operation_id: str, method: str, path: str, body):
+    _refuse_demo()      # here too: the demo may be switched on while older requests are being sent
     headers = {"Idempotency-Key": operation_id, "X-Spoolwarden-Producer": producer}
     try:
         answer = _service().keyed(method, path, body, headers)
@@ -53,6 +59,7 @@ def _deliver(producer: str, operation_id: str, method: str, path: str, body):
         if exc.status in _REFUSALS or exc.status == _GONE:
             _settle(producer, operation_id, "confirmed" if exc.status == _GONE else "refused")
         raise
+    _refuse_demo()      # an answer the demo gave confirms nothing
     try:
         _settle(producer, operation_id, "confirmed")
     except StoreUnavailable:        # the write is done: it stays pending, and the same key answers it again
@@ -65,8 +72,7 @@ def send(operation_id: str, method: str, path: str, body: dict, *, dataset_id: s
     it was done before."""
     from ..enterprise.store.inventory_repo import outbox, receipts
 
-    if demo.is_on():
-        raise InventoryError("the demo keeps no inventory requests", status=409)
+    _refuse_demo()
     if not _KEY.fullmatch(operation_id):
         raise InventoryError("invalid idempotency key", status=422)
     if reverses is not None:
@@ -76,8 +82,11 @@ def send(operation_id: str, method: str, path: str, body: dict, *, dataset_id: s
            "request_digest": receipts.digest(f"{method} {path}", body)}
     with moved_store.write() as tx:
         kept = outbox.add(tx.cur, row)
-    if kept != (row["request_digest"], dataset_id):
+    if kept[0] != row["request_digest"]:
         raise InventoryError("this key was another request", status=409)
+    if kept[1] != dataset_id:       # the same request, kept before the inventory was restored or replaced
+        raise InventoryError("this request was kept for another inventory and is not sent", status=409,
+                             body={"code": "outbox_other_dataset"})
     for producer, older, verb, where, text in _queue(dataset_id):
         if (producer, older) == (PRODUCER, operation_id):
             break
