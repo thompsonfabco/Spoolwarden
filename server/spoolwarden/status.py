@@ -1007,7 +1007,9 @@ def backup_rows() -> Iterator[Row]:
     except Exception:  # noqa: BLE001 - a status view never fails because one row could not be built
         yield Row(FAIL, "the result of the last backup cannot be read", journal, group="Hub", key="hub.backup")
         return
-    if ours and ours[-1]["kind"] == "backup.failed":
+    if not ours:
+        yield Row(FAIL, "no backup result has been recorded yet", journal, group="Hub", key="hub.backup")
+    elif ours[-1]["kind"] == "backup.failed":
         reason = (ours[-1].get("data") or {}).get("reason") or "no reason recorded"
         yield Row(FAIL, f"the last backup failed: {reason}", journal, group="Hub", key="hub.backup")
     elif old:

@@ -291,7 +291,7 @@ def _start_again(run, services: list[str], timers: list[str]) -> None:
             print(f"error: could not start {', '.join(group)}: {e}", file=sys.stderr)
 
 
-def _install(cfg: dict, version: str, run: Callable[[list[str]], int]) -> bool:
+def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False) -> bool:
     """Re-verify the kept release, unpack it, stop the module timers and services, run its install.sh (whose
     `modules apply` starts them again). Unless install.sh succeeded, whatever happened (a failure, an exception,
     SIGTERM), the stopped units are started again before this returns or raises."""
@@ -310,10 +310,11 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int]) -> bool:
         shutil.rmtree(work, ignore_errors=True)
         return False
     try:
-        problem = _mode_unfit_text(version)      # again under the lock: a conversion may have ended meanwhile
+        # again under the lock: a conversion may have ended meanwhile. Not when the old version is put back after a
+        # failed install: the database may be stopped or half migrated, and the Hub would stay half installed
+        problem = None if put_back else _mode_unfit_text(version)
         if problem:
-            print(f"error: {problem}", file=sys.stderr)
-            return False
+            raise ReleaseError(problem)
         with _sigterm_exits():
             root = release.extract(tarball, version, work)
             print(f"stopping {', '.join(timers + services) or 'nothing'}; installing Spoolwarden {version}")
@@ -378,10 +379,10 @@ def _remove_units_left_behind(before: set[str], version: str, run: Callable[[lis
         print(f"Removed {', '.join(removed)}: Spoolwarden {version} does not have them.")
 
 
-def _install_older(cfg: dict, version: str, run: Callable[[list[str]], int]) -> bool:
+def _install_older(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False) -> bool:
     """`_install` going back to `version`, then the unit files only the version it replaced had are removed."""
     before = _shipped_units()
-    ok = _install(cfg, version, run)
+    ok = _install(cfg, version, run, put_back=put_back)
     if ok:
         _remove_units_left_behind(before, version, run)
     return ok
@@ -874,7 +875,7 @@ def _restore(cfg: dict, cur: str, kept: bool, old_previous, run) -> int:
         return 1
     print(f"reinstalling Spoolwarden {cur}", file=sys.stderr)
     try:
-        restored = _install_older(cfg, cur, run)
+        restored = _install_older(cfg, cur, run, put_back=True)
     except ReleaseError as e:
         print(f"error: {e}", file=sys.stderr)
         restored = False
@@ -987,13 +988,16 @@ def _mode_unfit_text(target: str) -> str | None:
         data = _target_schema_xml(target)
         if data is None or datastore_mode.ENTERPRISE_PG not in migrate.parse_datastore_modes(data):
             return f"Spoolwarden {target} does not declare that it understands ENTERPRISE_PG. {EXPORT_ACTION}"
-        minimum = migrate.read_minimum_release() if mode == datastore_mode.ENTERPRISE_PG else None
+        try:
+            minimum = migrate.read_minimum_release() if mode == datastore_mode.ENTERPRISE_PG else None
+        except Exception as e:  # noqa: BLE001 - not shown to fit: refuse
+            return (f"cannot verify that Spoolwarden {target} fits this Hub's database: {e}. "
+                    "Start the database, then try again.")
         if minimum and release.parse_version(target) < release.parse_version(minimum):
             return (f"Spoolwarden {target} is older than {minimum}, the oldest release this database allows. "
                     f"{EXPORT_ACTION}")
     except Exception as e:  # noqa: BLE001 - not shown to fit: refuse
-        return (f"cannot verify that Spoolwarden {target} fits this Hub's database: {e}. "
-                "Start the database, then try again.")
+        return f"cannot verify that the kept Spoolwarden {target} can be read: {e}"
     return None
 
 

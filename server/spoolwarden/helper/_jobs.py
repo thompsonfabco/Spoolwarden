@@ -519,7 +519,7 @@ def _probe_mtls(cfg: dict) -> bool:
 
     try:
         required = enterprise.policy.get_toggles().get("mtls_enabled")
-    except StoreUnavailable:
+    except (StoreUnavailable, datastore_mode.DatastoreRefused):
         from spoolwarden.enterprise.store import network_lkg
 
         required = network_lkg.fallback().get("mtls_enabled")

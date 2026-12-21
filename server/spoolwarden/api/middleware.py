@@ -595,7 +595,7 @@ def _auth_on() -> bool:
 
 def _enterprise_on() -> bool:
     try:
-        return "enterprise" in modules.enabled(config.load_bootstrap())
+        return datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(config.load_bootstrap())
     except Exception:  # noqa: BLE001
         return True
 

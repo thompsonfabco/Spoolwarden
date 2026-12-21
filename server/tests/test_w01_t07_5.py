@@ -186,3 +186,44 @@ def test_protection_and_account_pages_follow_a_converted_hub(hub, monkeypatch, m
     assert siem_config.audit_state(saved)["module"] is kept
     assert conninfo._enterprise_on() is kept
     assert pages._enterprise_on() is kept
+
+
+def test_a_converted_hub_with_no_backup_result_shows_it(hub, monkeypatch):
+    hub(dm.ENTERPRISE_PG, False)
+    monkeypatch.setattr(events, "read", lambda **_kw: {"events": []})
+    row, = status.backup_rows()
+    assert row.state == status.FAIL
+
+
+@pytest.mark.parametrize("mode", [dm.RECOVERY_REQUIRED, dm.MIGRATING])
+def test_the_client_certificate_probe_survives_a_refused_store(hub, monkeypatch, mode):
+    from spoolwarden import enterprise
+    from spoolwarden.enterprise.store import network_lkg
+    from spoolwarden.helper import _jobs
+
+    hub(mode, False)
+
+    def refused():
+        raise dm.DatastoreRefused("recovery_required", "refused", mode=mode)
+
+    monkeypatch.setattr(enterprise.policy, "get_toggles", refused)
+    monkeypatch.setattr(network_lkg, "fallback", lambda: {"mtls_enabled": False})
+    assert _jobs._probe_mtls({"modules": {}}) is False
+
+
+@pytest.mark.parametrize("put_back", [True, False])
+def test_putting_the_old_version_back_is_not_refused(hub, tmp_path, monkeypatch, put_back):
+    """A failed update leaves the database stopped or half migrated; the old version must still go back."""
+    hub(dm.ENTERPRISE_PG, False)
+    monkeypatch.setattr(updates, "store", lambda: tmp_path / "releases")
+    monkeypatch.setattr(updates.release, "verify_dir", lambda *a: tmp_path / "kit.tar.gz")
+    monkeypatch.setattr(updates.release, "extract", lambda *a: tmp_path)
+    monkeypatch.setattr(updates, "_units", lambda cfg: ([], []))
+    monkeypatch.setattr(updates, "_take_transition_lock", lambda: None)
+    monkeypatch.setattr(updates, "_mode_unfit_text", lambda version: "cannot verify")
+    monkeypatch.setattr(updates, "_InstallerCommand", lambda *a: type("Cmd", (list,), {"take_lock": lambda self: None})())
+    if put_back:
+        assert updates._install({}, "1.0.0", lambda argv: 0, put_back=True)
+    else:
+        with pytest.raises(updates.ReleaseError, match="cannot verify"):
+            updates._install({}, "1.0.0", lambda argv: 0)

@@ -360,7 +360,7 @@ def serve_options(cfg: dict, etc) -> dict:
         ca_path = etc / "enterprise" / "mtls_ca.pem"
         try:
             mtls = enterprise.policy.get_toggles().get("mtls_enabled")
-        except StoreUnavailable as exc:
+        except (StoreUnavailable, datastore_mode.DatastoreRefused) as exc:
             # the base functions run with the database down (design 10.1): the server starts with the last known
             # network policy's client-certificate setting (network-lkg.xml); with none, it asks for client
             # certificates wherever they could be on (mTLS cannot be turned on without the Enterprise CA)
