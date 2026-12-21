@@ -2,7 +2,7 @@
 
 The listener's client list (I06) is read from the database; its drop-in names a policy generation instead of a
 credential file; `/api/ready` answers 503 `listener_pending` until the listener reports that generation; a Moonraker
-usage report on 7912 is billed once with its receipt. HOME and LEGACY_SPLIT keep their plans (the SHA test in
+usage report on the printer listener is billed once with its receipt. HOME and LEGACY_SPLIT keep their plans (the SHA test in
 test_datastore_bound_apply.py) and their drop-in."""
 from __future__ import annotations
 
@@ -232,14 +232,15 @@ def test_the_ready_route_answers_503_listener_pending(bound_ready, monkeypatch):
     assert response.headers["cache-control"] == "no-store"
 
 
-# ---------- Moonraker usage through 7912: billed once, with its receipt (PostgreSQL) ----------
+# ---------- Moonraker usage through the printer listener: billed once, with its receipt (PostgreSQL) ----------
 
 LISTENER_PRINTER = "192.168.50.18"      # the printer that reports usage in the receipt tests
+SPOOL = "/api/v1/spool"                 # the route Moonraker itself calls
 
 
 @pytest.fixture
 def printer_listener(pg, tmp_path, monkeypatch):
-    """The 7912 listener on the PostgreSQL inventory (spool 1, 100 g, of a filament with density and diameter)."""
+    """The printer listener on the PostgreSQL inventory (spool 1, 100 g, of a filament with density and diameter)."""
     from starlette.testclient import TestClient
 
     from spoolwarden import native_inventory_service as nis
@@ -254,7 +255,7 @@ def printer_listener(pg, tmp_path, monkeypatch):
     policy.write_text(json.dumps({"bind": "0.0.0.0", "clients": [LISTENER_PRINTER], "armed": True}), encoding="utf-8")
     app = nis.create_app(tmp_path / "inventory.db", legacy_policy=policy, provider=pg,
                          api_clients=lambda: clients_mod.EMPTY)
-    with TestClient(app, base_url="http://print-hub.home.arpa:7912", client=(LISTENER_PRINTER, 4000)) as printer:
+    with TestClient(app, base_url=f"http://print-hub.home.arpa:{takeover.PORT}", client=(LISTENER_PRINTER, 4000)) as printer:
         yield printer
 
 
@@ -264,23 +265,23 @@ def _receipts(pg_role_conn) -> list:
 
 
 def _left(printer) -> float:
-    return printer.get("/api/v1/spool/1").json()["remaining_weight"]
+    return printer.get(f"{SPOOL}/1").json()["remaining_weight"]
 
 
 def test_a_moonraker_report_is_billed_once_with_its_receipt(printer_listener, pg_role_conn):
-    assert printer_listener.put("/api/v1/spool/1/use", json={"use_length": 1000}).json() == {"id": 1}
+    assert printer_listener.put(f"{SPOOL}/1/use", json={"use_length": 1000}).json() == {"id": 1}
     once = _left(printer_listener)
     assert 96.9 < once < 97.1       # 1000 mm of 1.75 mm PLA at 1.24 g/cm3 is about 2.98 g
     assert _receipts(pg_role_conn) == [(f"moonraker:{LISTENER_PRINTER}", "use", "1")]
-    printer_listener.put("/api/v1/spool/1/use", json={"use_length": 1000})
+    printer_listener.put(f"{SPOOL}/1/use", json={"use_length": 1000})
     assert len(_receipts(pg_role_conn)) == 2 and _left(printer_listener) < once     # a second report is a second use
 
 
 def test_a_refused_report_leaves_no_receipt_and_a_resent_key_bills_once(printer_listener, pg_role_conn):
-    assert printer_listener.put("/api/v1/spool/99/use", json={"use_length": 10}).status_code == 404
+    assert printer_listener.put(f"{SPOOL}/99/use", json={"use_length": 10}).status_code == 404
     assert _receipts(pg_role_conn) == []
     for _ in range(2):
-        assert printer_listener.put("/api/v1/spool/1/use", json={"use_length": 1000},
+        assert printer_listener.put(f"{SPOOL}/1/use", json={"use_length": 1000},
                                     headers={"Idempotency-Key": "report-1"}).status_code == 200
     assert len(_receipts(pg_role_conn)) == 1 and 96.9 < _left(printer_listener) < 97.1
 
@@ -293,10 +294,8 @@ def test_web_state_runs_from_the_database_without_touching_store_files(tmp_path,
 
     from spoolwarden import web_access
 
-    for name in ("FK_STATE", "SPOOLWARDEN_STATE"):
-        monkeypatch.setenv(name, str(tmp_path / "state"))
-    for name in ("FK_WEB_STATE", "SPOOLWARDEN_WEB_STATE"):
-        monkeypatch.setenv(name, str(tmp_path / "web"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))     # the new name is read first
+    monkeypatch.setenv("SPOOLWARDEN_WEB_STATE", str(tmp_path / "web"))
     monkeypatch.setattr(moved_store, "in_database", lambda code: code == "C17")
     me = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
     monkeypatch.setattr(pwd, "getpwnam", lambda user: me)
@@ -318,10 +317,8 @@ def test_web_state_stops_when_the_database_does_not_answer(tmp_path, monkeypatch
 
     from spoolwarden import web_access
 
-    for name in ("FK_STATE", "SPOOLWARDEN_STATE"):
-        monkeypatch.setenv(name, str(tmp_path / "state"))
-    for name in ("FK_WEB_STATE", "SPOOLWARDEN_WEB_STATE"):
-        monkeypatch.setenv(name, str(tmp_path / "web"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))     # the new name is read first
+    monkeypatch.setenv("SPOOLWARDEN_WEB_STATE", str(tmp_path / "web"))
     monkeypatch.setattr(moved_store, "in_database", lambda code: code == "C17")
     monkeypatch.setattr(pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid()))
     monkeypatch.setattr(web_access, "shared_files", lambda *a: None)
