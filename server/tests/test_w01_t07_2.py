@@ -252,8 +252,45 @@ def test_a_lost_run_file_is_made_good_from_the_archive_journal(hub, sources, act
 def test_a_lost_run_file_without_a_journal_is_an_error(hub, sources, activated, tmp_path):
     freezer.run_file().unlink()
     with pytest.raises(freezer.FreezeRefused) as refused:
-        _finish(hub, activated, tmp_path)
+        _finish(hub, activated, tmp_path, work=tmp_path / "work")      # the snapshot is still there
     assert refused.value.code == "run_lost" and "modules apply" in refused.value.message
+
+
+@posix_only
+def test_a_healthy_converted_hub_without_journal_or_snapshot_has_nothing_left(hub, sources, activated, tmp_path):
+    shutil.rmtree(freezer.load_run().source.state.parent)
+    freezer.run_file().unlink()
+    assert "complete" in _finish(hub, activated, tmp_path, work=tmp_path / "work")[0]
+
+
+@posix_only
+def test_the_archive_step_alone_runs_under_the_callers_lock_and_starts_nothing(hub, sources, activated, tmp_path):
+    with dm.transition_lock() as lock:
+        archive.archive_sources(lock, hub, run_units=activated.run, is_active=activated.active,
+                                archive=tmp_path / "archive")
+    assert not any(path.exists() for path in sources) and freezer.run_file().exists()
+    assert {verb for verb, _unit in activated.calls} == {"stop"}
+    assert _finish(hub, activated, tmp_path) and not freezer.run_file().exists()
+
+
+@posix_only
+def test_a_conversion_takes_the_lock_its_caller_holds(hub, sources, database, tmp_path):
+    units = Units(hostlayout.HUB_UNIT)
+    with dm.transition_lock() as lock:
+        recovery.start(hub, accept=lambda report: True, work=tmp_path / "work", siem_targets=(), dump=_dump,
+                       run=units.run, is_active=units.active, proc_root=tmp_path / "none", activate=_activate,
+                       lock=lock)
+    assert dm.read_mode().mode == dm.ENTERPRISE_PG
+
+
+def test_abandon_removes_only_an_archive_folder_that_holds_nothing(tmp_path):
+    for name, files in (("unused", [archive.JOURNAL]), ("used", [archive.JOURNAL, archive.FILES])):
+        (tmp_path / name).mkdir()
+        for file in files:
+            (tmp_path / name / file).write_text("<archive/>")
+        archive.forget(name, tmp_path)
+    archive.forget("never-made", tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == ["used"]
 
 
 def test_the_archive_lies_outside_every_seal_root_and_backup_root():

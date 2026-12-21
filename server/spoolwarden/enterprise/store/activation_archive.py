@@ -470,40 +470,72 @@ def record_run(run: freezer.Conversion, archive: Path | None = None) -> None:
     journal.save()
 
 
+def forget(cutover_id: str, archive: Path | None = None) -> None:
+    """Remove the archive folder of a run that never activated: it holds the run's journal and nothing else."""
+    folder = (archive or ARCHIVE) / cutover_id
+    if folder.is_dir() and not {p.name for p in folder.iterdir()} - {JOURNAL, JOURNAL + ".tmp"}:
+        shutil.rmtree(folder)
+
+
+def _move_activated(live: core.Source, run_units, is_active, archive: Path | None,
+                    work: Path) -> tuple[freezer.Conversion | None, list[str]]:
+    """Step 5 under the caller's transition lock: the activated run and the stores it sealed, all moved; or no run and
+    the line that says why there is nothing to do."""
+    run = freezer.load_run()
+    state = dm.read_mode()
+    cutover = state.record.cutover_id.replace("-", "") if state.record else ""
+    if run is None:
+        if state.mode != dm.ENTERPRISE_PG or not cutover:
+            return None, []
+        folder = (archive or ARCHIVE) / cutover
+        journal = _Journal(folder, cutover, date.today()).root
+        snapshot = journal.get("snapshot")
+        # no journal: it has aged out, or this Hub never converted; then only a snapshot could be left to see to
+        left = Path(snapshot).is_dir() if snapshot else any(p.is_dir() for p in work.glob("*"))
+        if not left and (journal.get("finished") == "yes" or snapshot is None):
+            return None, ["The conversion is complete: nothing is left to move or start."]
+        run = _from_journal(folder, cutover)
+    if state.mode != dm.ENTERPRISE_PG or cutover != run.cutover_id.replace("-", ""):
+        raise freezer.FreezeRefused("order", f"the record says {state.mode}, not this run's activation: nothing is "
+                                    "moved or started")
+    kept = (archive or ARCHIVE) / run.cutover_id
+    if _Journal(kept, run.cutover_id, date.today()).root.get("moved") != "yes":
+        for unit in run.active:     # one started by a reboot would write into the folders being moved
+            run_units(["systemctl", "stop", unit])
+            if is_active(unit):
+                raise freezer.FreezeRefused("units", f"{unit} did not stop, so nothing is moved: stop it, then "
+                                            "`sudo spoolwarden datastore migrate --resume`")
+        move_sources(live, run, archive)
+    return run, [item.get("path") for item in _Journal(kept, run.cutover_id, date.today()).root.findall("store")]
+
+
+def archive_sources(lock: dm.TransitionLock, live: core.Source | None = None, *,
+                    run_units: Callable[[list[str]], None] = freezer._systemctl,
+                    is_active: Callable[[str], bool] = freezer._is_active, archive: Path | None = None) -> list[str]:
+    """Step 5 alone, for a caller that holds the transition lock and starts the units itself (T07-8). It starts nothing,
+    waits for nothing and keeps the snapshot and the run file: `finish` ends the run once the lock is free."""
+    run, _stores = _move_activated(live or core.Source.installed(), run_units, is_active, archive, freezer.WORK)
+    if run is None:
+        return _stores
+    return [f"The old files are in {(archive or ARCHIVE) / run.cutover_id}, read-only, for {RETENTION_DAYS} days."]
+
+
 def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], None] = freezer._systemctl,
            is_active: Callable[[str], bool] = freezer._is_active, failing: Callable[[], list] | None = None,
            archive: Path | None = None, ready_seconds: float = READY_SECONDS, clock=time.monotonic,
-           sleep=time.sleep, listener: Callable[[], None] = _start_listener) -> list[str]:
+           sleep=time.sleep, listener: Callable[[], None] = _start_listener,
+           work: Path = freezer.WORK) -> list[str]:
     """Steps 5 to 7 for the activated run; lines for the owner. Without a run file the archive's journal says what is
-    left. Call it outside the
-    conversion's locks: the units' own start checks take them. FreezeRefused("ready") when the Hub does not answer in
-    time: the run file stays, so `--resume` tries again."""
+    left. Call it with none of the
+    conversion's locks held: the units' own start checks take them. FreezeRefused("ready") when the Hub is late in
+    answering: the run file stays, so `--resume` tries again."""
     live = live or core.Source.installed()
     with dm.transition_lock():
-        run = freezer.load_run()
-        state = dm.read_mode()
-        cutover = state.record.cutover_id.replace("-", "") if state.record else ""
-        if run is None:
-            if state.mode != dm.ENTERPRISE_PG or not cutover:
-                return []
-            folder = (archive or ARCHIVE) / cutover
-            journal = _Journal(folder, cutover, date.today()).root
-            if journal.get("finished") == "yes" and not Path(journal.get("snapshot", "")).is_dir():
-                return ["The conversion is complete: nothing is left to move or start."]
-            run = _from_journal(folder, cutover)
-        if state.mode != dm.ENTERPRISE_PG or cutover != run.cutover_id.replace("-", ""):
-            raise freezer.FreezeRefused("order", f"the record says {state.mode}, not this run's activation: nothing "
-                                        "is moved or started")
-        snapshot = run.source.state.parent
-        kept = (archive or ARCHIVE) / run.cutover_id
-        if _Journal(kept, run.cutover_id, date.today()).root.get("moved") != "yes":
-            for unit in run.active:     # one started by a reboot would write into the folders being moved
-                run_units(["systemctl", "stop", unit])
-                if is_active(unit):
-                    raise freezer.FreezeRefused("units", f"{unit} did not stop, so nothing is moved: stop it, then "
-                                                "`sudo spoolwarden datastore migrate --resume`")
-            move_sources(live, run, archive)
-        stores = [Path(item.get("path")) for item in _Journal(kept, run.cutover_id, date.today()).root.findall("store")]
+        run, found = _move_activated(live, run_units, is_active, archive, work)
+    if run is None:
+        return found
+    snapshot, kept = run.source.state.parent, (archive or ARCHIVE) / run.cutover_id
+    stores = [Path(path) for path in found]
     told = [f"The old files are in {kept}, read-only, for {RETENTION_DAYS} days."]
     failed = start_units(run.active, run_units, is_active)
     if moonraker_takeover.UNIT in run.active:
