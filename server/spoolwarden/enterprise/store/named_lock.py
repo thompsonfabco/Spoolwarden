@@ -10,7 +10,18 @@ WAIT = "2s"                          # how long a lock is waited for
 
 def take(cursor, table: str, name: str) -> None:
     """Hold the lock `name` of `table` until the transaction ends."""
+    from psycopg import sql
+
     cursor.execute("SELECT set_config('lock_timeout', %s, true)", (WAIT,))
-    cursor.execute(f"SELECT 1 FROM {table} WHERE name = %s FOR UPDATE", (name,))    # `table` is HUB or INVENTORY
+    cursor.execute(sql.SQL("SELECT 1 FROM {} WHERE name = %s FOR UPDATE").format(sql.Identifier(*table.split("."))),
+                   (name,))
     if cursor.fetchone() is None:
         raise LookupError(f"{table} has no lock named {name!r}")
+
+
+def lock_tables(cursor, tables) -> None:
+    """Lock each "schema.table" in SHARE ROW EXCLUSIVE mode, in the order given, until the transaction ends."""
+    from psycopg import sql
+
+    for table in tables:
+        cursor.execute(sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE").format(sql.Identifier(*table.split("."))))

@@ -15,7 +15,7 @@ from test_w01_t03_4 import pg  # noqa: F401  (fixture)
 
 SAVE_ID = "8efe3008-fde2-4e3b-b9a0-e8e7305f35db"  # the station's save
 OTHER_ID = "5b0c9a52-52a4-4a53-9d0e-2f4f3c1a7b10"  # another save
-UID = "04AABBCCDD"  # the tag saved with it
+UID = "4:aa:bb:cc:dd"  # the tag saved with it, in the stored form
 ITEM = {"vendor": "SUNLU", "name": "PLA+ Grey", "material": "PLA", "color_hex": "8A8C8E", "net": 1000, "tare": 213,
         "density": 1.27, "count": 1, "sealed": False, "gross": 900}  # the recognised spool
 RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2, "overflow": "Overflow",

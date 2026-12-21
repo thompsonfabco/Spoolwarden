@@ -37,9 +37,9 @@ def published(version: int, colour: str, products: tuple = ()):
         {"vendor": "SUNLU", "product": "PLA+ 2.0", "material": "PLA", "path": PATH,
          "sha256": hashlib.sha256(raw).hexdigest(), "updated": "2026-11-01"}]}
     files = {URL + PATH: raw}
-    for number, product in enumerate(products):
-        path = PATH.replace(".json", f"-{number}.json")
+    for product in products:
         other = json.dumps({**entry, "product": product}).encode("utf-8")
+        path = library.rel_path({**entry, "product": product})      # the only place an update accepts it
         index["entries"].append({**index["entries"][0], "product": product, "path": path,
                                  "sha256": hashlib.sha256(other).hexdigest()})
         files[URL + path] = other

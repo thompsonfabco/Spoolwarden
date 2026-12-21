@@ -33,18 +33,12 @@ def _verify_pool_visible(tx, pool_id: str) -> None:
         if not any(p.get("pool_id") == pool_id for p in (printers or [])):
             raise webhooks.WebhookNotFoundError("pool_id not found")
         return
-    offset = 0
-    while True:
-        data, code = production_fleet.read(tx, None, None, offset, 100)
-        if code == 403 or data is None:
-            raise store.PermissionDenied("production.fleet.view required")
-        printers = data.get("printers") or []
-        if any(p.get("pool_id") == pool_id for p in printers):
-            return
-        if not data.get("more") or not printers:
-            break
-        offset += len(printers)
-    raise webhooks.WebhookNotFoundError("pool_id not found")
+    # also inside the change's write transaction, whose role has no fleet view (0075)
+    visible = production_fleet.pool_visible(tx, pool_id)
+    if visible is None:
+        raise store.PermissionDenied("production.fleet.view required")
+    if not visible:
+        raise webhooks.WebhookNotFoundError("pool_id not found")
 
 
 def _sub_visible(tx, principal: companion_auth.PrincipalProof, owner_id: str, sub: dict[str, Any]) -> bool:

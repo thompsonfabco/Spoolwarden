@@ -1130,6 +1130,7 @@
     <function schema="v_self" name="read_production_endpoint" args="" owner="sw_views" execute="sw_service_r"/>
     <function schema="v_self" name="read_production_run" args="" owner="sw_views" execute="sw_service_r"/>
     <function schema="ctx" name="production_printer_control_state" args="text" owner="sw_ctx" execute="sw_service_r"/>
+    <function schema="ctx" name="production_pool_visible" args="text" owner="sw_ctx" execute="sw_service_r sw_service_w"/>
     <function schema="ctx" name="production_execution_actor" args="text,text" owner="sw_ctx" execute="sw_owner"/>
     <function schema="ctx" name="production_actor_authorized_for_dispatch" args="text,text,text,text,text,text" owner="sw_ctx" execute="sw_owner"/>
     <function schema="ctx" name="production_command_get" args="uuid" owner="sw_ctx" execute="sw_service_r"/>

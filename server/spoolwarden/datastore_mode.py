@@ -658,7 +658,7 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
     if files and absolute is not None:
         from . import safe_fs
         # A seal beside either the configured name or its symlink target closes the store.
-        for source in dict.fromkeys((absolute, safe_fs.seal_target(path))):
+        for source in dict.fromkeys(p for named in (absolute, safe_fs.seal_target(path)) for p in _with_parents(named)):
             if is_sealed(source):
                 raise DatastoreRefused("sealed_source", f"{where} (sealed: {read_seal(source) or 'no cutover id'})",
                                        mode=state.mode)
@@ -835,8 +835,28 @@ def seal_path(store: Path | str) -> Path:
 
 
 def is_sealed(store: Path | str) -> bool:
-    """A seal exists beside `store` (anything at that name counts: a seal is never ignored because it is odd)."""
-    return os.path.lexists(seal_path(store))
+    """A seal exists beside `store` (anything at that name counts: a seal is never ignored because it is odd). One that
+    cannot be looked at counts as there, except for a caller without access: that one cannot reach the store either, and
+    is told so by the store's own error."""
+    try:
+        os.lstat(seal_path(store))
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False
+    except OSError as e:
+        return e.errno not in (errno.EACCES, errno.EPERM, errno.ENAMETOOLONG)    # the last: never written
+    return True
+
+
+def _with_parents(store: Path) -> list[Path]:
+    """`store` and each folder above it that lies below the state folder it is in: a folder store is sealed as one, and
+    its seal closes what is inside. Nothing at or above the state folder is looked at."""
+    from . import config
+
+    for root in (*seal_roots(), config.paths().backups):
+        root = Path(os.path.abspath(root))
+        if root in store.parents:
+            return [store, *(p for p in store.parents if root in p.parents)]
+    return [store]
 
 
 def read_seal(store: Path | str) -> str:
@@ -1394,12 +1414,12 @@ def leave_migrating(lock: TransitionLock, *, path: Path | None = None, abandoned
 
 # ---- check-start ----
 
-def past_point_of_no_return(rec: Record) -> bool:
+def past_point_of_no_return(rec: Record, probe: Callable[[Path], tuple[str, str]] | None = None) -> bool | None:
     """Whether the boot check must not give an interrupted conversion's earlier mode back: the database holds the
     cutover row (the point of no return, TF-24), cannot be asked, or a source changed after its snapshot. Without a
     conversion's run file nothing was converted."""
     from .enterprise.store import conversion_recovery
-    return conversion_recovery.stays_frozen()
+    return conversion_recovery.stays_frozen(probe)
 
 
 def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]] | None = None,
@@ -1431,7 +1451,10 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
                     rec = again.record
                     if rec is None or rec.mode != MIGRATING:
                         return 0, f"the record changed meanwhile ({again.mode}); left as it is"
-                    back = RECOVERY_REQUIRED if past_point_of_no_return(rec) else rec.earlier_mode
+                    frozen = past_point_of_no_return(rec) if probe is None else past_point_of_no_return(rec, probe)
+                    if frozen is None:
+                        return 0, "MIGRATING: no run file and the database does not answer; the record is left as it is"
+                    back = RECOVERY_REQUIRED if frozen else rec.earlier_mode
                     why = "migration_interrupted" if back == RECOVERY_REQUIRED else ""    # revalidate refuses it
                     write_record(transition(rec, back, reason=why), p)
                     return 0, f"MIGRATING with no migration running: mode {back} restored"

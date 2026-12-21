@@ -4,6 +4,8 @@ A settings file that says Enterprise off, or cannot be read, neither drops the d
 update check nor lets them run unencrypted. HOME and LEGACY_SPLIT keep the module-flag rule."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 
 from spoolwarden import config, datastore_mode as dm, events, status, update_preflight, updates
@@ -83,6 +85,8 @@ def test_at07_9_the_update_checks_read_the_database_schema(hub, monkeypatch, sav
     hub(dm.ENTERPRISE_PG, saved)
     read = []    # one entry per schema-state read
     monkeypatch.setattr(migrate, "read_schema_state", lambda: read.append(1) or (9, 4))
+    monkeypatch.setattr(migrate, "read_minimum_release", lambda: None)     # the mode check: a release that declares
+    monkeypatch.setattr(updates, "_target_schema_xml", lambda target: migrate.SCHEMA_XML.read_bytes())
     monkeypatch.setattr(updates, "_target_schema_requirement", lambda target: (3, 3))
     assert "requires schema 3" in updates._schema_unfit_text("1.0.0")
     monkeypatch.setattr(update_preflight.moved_store, "in_database", lambda code: False)
@@ -142,9 +146,84 @@ def test_at07_7_the_scheduler_runs_when_bound_and_saved_off(hub, monkeypatch):
 def test_a_converted_hub_shows_a_failed_backup_in_checks(hub, monkeypatch, last, shown):
     """D497: the nightly writes backup.failed when the dump fails; Checks show it with Enterprise saved off."""
     hub(dm.ENTERPRISE_PG, False)
-    found = {"events": [{"kind": last, "data": {"reason": "Enterprise database dump failed"}}]}
+    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    found = {"events": [{"kind": last, "at": at, "data": {"reason": "Enterprise database dump failed"}},
+                        {"kind": "backup.failed", "at": at, "data": {"reason": "the uploaded backup was refused: x"}}]}
     monkeypatch.setattr(events, "read", lambda **_kw: found)
     rows = list(status.backup_rows())
     assert [(r.state, "dump failed" in r.text) for r in rows] == ([(status.FAIL, True)] if shown else [])
     hub(dm.LEGACY_SPLIT, False)
     assert not list(status.backup_rows())
+
+
+def test_a_nightly_that_stopped_writing_shows(hub, monkeypatch):
+    hub(dm.ENTERPRISE_PG, False)
+    found = {"events": [{"kind": "backup.finished", "at": "2000-01-01T00:00:00Z", "data": {}}]}
+    monkeypatch.setattr(events, "read", lambda **_kw: found)
+    row, = status.backup_rows()
+    assert row.state == status.FAIL and "since 2000-01-01" in row.text
+
+
+def test_an_update_stops_the_units_kept_for_the_database(hub):
+    from spoolwarden import hostlayout
+
+    hub(dm.ENTERPRISE_PG, False)
+    _services, timers = updates._units({"modules": {}})
+    assert hostlayout.BACKUP_TIMER in timers
+
+
+@pytest.mark.parametrize("mode, kept", [(dm.ENTERPRISE_PG, True), (dm.HOME, False)])
+def test_protection_and_account_pages_follow_a_converted_hub(hub, monkeypatch, mode, kept):
+    """D503: with Enterprise saved off, audit forwarding, the config-missing record and the account pages stay."""
+    from spoolwarden.enterprise.siem import config as siem_config
+    from spoolwarden.enterprise.store import conninfo
+    from spoolwarden.setup_console import enterprise as pages
+
+    hub(mode, False)
+    saved = {"modules": {"server": True, "enterprise": False}}
+    monkeypatch.setattr(config, "load", lambda: saved)
+    monkeypatch.setattr(siem_config.policy, "load_policy", lambda *a, **k: {})
+    assert siem_config.audit_state(saved)["module"] is kept
+    assert conninfo._enterprise_on() is kept
+    assert pages._enterprise_on() is kept
+
+
+def test_a_converted_hub_with_no_backup_result_shows_it(hub, monkeypatch):
+    hub(dm.ENTERPRISE_PG, False)
+    monkeypatch.setattr(events, "read", lambda **_kw: {"events": []})
+    row, = status.backup_rows()
+    assert row.state == status.FAIL
+
+
+@pytest.mark.parametrize("mode", [dm.RECOVERY_REQUIRED, dm.MIGRATING])
+def test_the_client_certificate_probe_survives_a_refused_store(hub, monkeypatch, mode):
+    from spoolwarden import enterprise
+    from spoolwarden.enterprise.store import network_lkg
+    from spoolwarden.helper import _jobs
+
+    hub(mode, False)
+
+    def refused():
+        raise dm.DatastoreRefused("recovery_required", "refused", mode=mode)
+
+    monkeypatch.setattr(enterprise.policy, "get_toggles", refused)
+    monkeypatch.setattr(network_lkg, "fallback", lambda: {"mtls_enabled": False})
+    assert _jobs._probe_mtls({"modules": {}}) is False
+
+
+@pytest.mark.parametrize("put_back", [True, False])
+def test_putting_the_old_version_back_is_not_refused(hub, tmp_path, monkeypatch, put_back):
+    """A failed update leaves the database stopped or half migrated; the old version must still go back."""
+    hub(dm.ENTERPRISE_PG, False)
+    monkeypatch.setattr(updates, "store", lambda: tmp_path / "releases")
+    monkeypatch.setattr(updates.release, "verify_dir", lambda *a: tmp_path / "kit.tar.gz")
+    monkeypatch.setattr(updates.release, "extract", lambda *a: tmp_path)
+    monkeypatch.setattr(updates, "_units", lambda cfg: ([], []))
+    monkeypatch.setattr(updates, "_take_transition_lock", lambda: None)
+    monkeypatch.setattr(updates, "_mode_unfit_text", lambda version: "cannot verify")
+    monkeypatch.setattr(updates, "_InstallerCommand", lambda *a: type("Cmd", (list,), {"take_lock": lambda self: None})())
+    if put_back:
+        assert updates._install({}, "1.0.0", lambda argv: 0, put_back=True)
+    else:
+        with pytest.raises(updates.ReleaseError, match="cannot verify"):
+            updates._install({}, "1.0.0", lambda argv: 0)

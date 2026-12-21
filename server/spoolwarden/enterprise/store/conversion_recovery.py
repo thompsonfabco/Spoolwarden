@@ -3,7 +3,6 @@ check may undo by itself. The point of no return is the cutover row and nothing 
 the authority and abandon gives the earlier installation back."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -13,18 +12,23 @@ import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from ... import config
 from ... import datastore_mode as dm, safe_fs
 from ...import_adapters import core
-from ...inventory import import_rows
+from ...inventory import import_look, import_rows
 from . import conversion_files as files
 from . import conversion_freeze as freezer
-from . import conversion_import, conversion_preflight, conversion_validate
+from . import conversion_import, conversion_preflight, conversion_seals, conversion_validate
 
 _START_DATABASE = "start the database, then run this again"  # what to do when the database is down
 REPORT = "report.json"                          # the last validation's findings, in the run's folder
+
+
+RESTORED = "restored.txt"    # in the snapshot folder: what an abandon has put back
 
 
 def _cutover(probe: Callable[[Path], tuple[str, str]] | None) -> str:
@@ -59,32 +63,25 @@ def _connections():
             connection.close()
 
 
-def _seals_of(cutover_id: str) -> list[Path]:
-    return [seal for seal in dm.find_seals()
-            if dm.read_seal(seal.with_name(seal.name.removesuffix(dm.SEAL_SUFFIX))) == cutover_id]
-
-
-def _remove_seals(cutover_id: str) -> None:
-    """This run's seals and no other's."""
-    for seal in _seals_of(cutover_id):
-        seal.unlink()
-
-
-def stays_frozen(probe: Callable[[Path], tuple[str, str]] | None = None) -> bool:
+def stays_frozen(probe: Callable[[Path], tuple[str, str]] | None = None) -> bool | None:
     """For the boot check, under a dead conversion's MIGRATING record: False when the earlier mode can simply be given
-    back (this run's seals are then removed). It never writes the database."""
+    back (this run's seals are then removed). None when there is no run file and the database does not answer:
+    the record is left for the next check. It never writes the database."""
     run = freezer.load_run()
-    if run is None:
-        return False
-    if _cutover(probe) != dm.DB_NO_ROW:
+    if run is None and probe is None and not (config.paths().etc / "enterprise" / "database.xml").exists():
+        return False        # no database was ever set up: there was nothing to convert
+    found = _cutover(probe)     # asked first: a lost run file says nothing about the database
+    if found == dm.DB_ROW or (run is not None and found != dm.DB_NO_ROW):
         return True
+    if run is None:
+        return False if found == dm.DB_NO_ROW else None
     if run.hashes_complete:
         try:
             if freezer.changed(run.source.state.parent, core.Source.installed()):
                 return True
         except (OSError, ET.ParseError):        # without the manifest nothing can be shown to be unchanged
             return True
-    _remove_seals(run.cutover_id)
+    conversion_seals.remove(run.cutover_id, core.Source.installed())
     return False
 
 
@@ -106,23 +103,53 @@ def _validate(owner, run: freezer.Conversion) -> None:
 
 
 def _line_digest(line: str) -> str:
-    return hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()
+    return conversion_validate.line_digest(line)
 
 
 def _verify(owner, run: freezer.Conversion, done, confirm: Callable[[list[str]], bool] | None) -> None:
-    """What must hold before anything is final: the import matches, and every record left out was shown to the owner
-    with its reason."""
+    """What must hold before anything is final: every record left out was shown to the owner with its reason and
+    accepted; the import matches, where a record an adapter refuses passes only when accepted; then the same answers
+    through the program's own readers (T06-5b), where a record is missing only when an accepted refusal names it."""
+    refused = [(r, conversion_validate.refusal_line(r)) for r in getattr(done, "refused", ())]
+    new = [line for _r, line in refused if _line_digest(line) not in run.accepted]
+    if new:
+        if confirm is None or not confirm(new):
+            raise freezer.FreezeRefused("left_out", "these records would be left out and were not accepted:\n  "
+                                        + "\n  ".join(new))
+        run.accepted += tuple(_line_digest(line) for line in new)
+        run.set_phase(run.phase)
     _validate(owner, run)
-    # T06-5b: the independent comparison is called here, and refuses with FreezeRefused.
-    lines = [f"{r.code} {r.place}: {r.reason}" for r in getattr(done, "refused", ())]
-    new = [line for line in lines if _line_digest(line) not in run.accepted]
-    if not new:
-        return
-    if confirm is None or not confirm(new):
-        raise freezer.FreezeRefused("left_out", "these records would be left out and were not accepted:\n  "
-                                    + "\n  ".join(new))
-    run.accepted += tuple(_line_digest(line) for line in new)
-    run.set_phase(run.phase)
+    agreed = [r for r, line in refused if _line_digest(line) in run.accepted]
+    import_look.check_frozen(owner, run, agreed)
+
+
+@dataclass(frozen=True)
+class Handover:
+    """What activation (T07) takes over, in this process, with the Hub still frozen."""
+    run: freezer.Conversion             # run and cutover id, the snapshot's copies, the units that ran
+    lock: dm.TransitionLock             # the held transition lock
+    owner: Any                          # the owner's connection, autocommit
+    helper: Any                         # the helper's connection, autocommit
+    seals: tuple[dict[str, str], ...]   # the journal: path, run id, cutover id, source digest
+
+
+def _record_seals(owner, run_id: str, journal: list[dict[str, str]]) -> None:
+    from psycopg.types.json import Jsonb
+
+    owner.execute("UPDATE sw_meta.migration_run SET seals = %s, phase = 7, updated_at = clock_timestamp()"
+                  " WHERE run_id = %s", (Jsonb(journal), run_id))
+
+
+def _finish(owner, helper, live: core.Source, run: freezer.Conversion, done,
+            confirm: Callable[[list[str]], bool] | None, activate: Callable[[Handover], None] | None) -> None:
+    """After the import: check it, seal, and hand over. Without `activate` the run stays sealed and frozen, and abandon
+    still gives the earlier installation back."""
+    _verify(owner, run, done, confirm)
+    run.set_phase("seal")
+    journal = conversion_seals.seal(live, run)
+    _record_seals(owner, run.run_id, journal)
+    if activate is not None:
+        activate(Handover(run, run.lock, owner, helper, tuple(journal)))
 
 
 def resolve(report: Path, keep: str, rows: list[int] | None = None) -> list[tuple[str, str]]:
@@ -151,9 +178,10 @@ def resolve(report: Path, keep: str, rows: list[int] | None = None) -> list[tupl
 
 
 def start(live: core.Source | None = None, *, accept: Callable[[conversion_preflight.Report], bool],
+          activate: Callable[[Handover], None] | None = None,
           confirm: Callable[[list[str]], bool] | None = None, **conversion) -> conversion_import.Imported:
-    """A new conversion: preflight, then freeze, snapshot, import and validation. It ends with the record MIGRATING:
-    seals and activation follow in later tasks, and abandon returns the installation. `accept` is shown the preflight's
+    """A new conversion: preflight, then freeze, snapshot, import, validation and seals, then `activate`. Without it
+    the record stays MIGRATING and abandon returns the installation. `accept` is shown the preflight's
     report before anything stops, and may decline."""
     live = live or core.Source.installed()
     report = conversion_preflight.check(live)
@@ -165,7 +193,7 @@ def start(live: core.Source | None = None, *, accept: Callable[[conversion_prefl
         run.accepted = tuple(_line_digest(line) for line in report.listed)
         run.set_phase(run.phase)
         done = conversion_import.import_frozen(owner, helper, run)
-        _verify(owner, run, done, confirm)
+        _finish(owner, helper, live, run, done, confirm, activate)
         return done
 
 
@@ -177,11 +205,18 @@ def _unfinished_run() -> freezer.Conversion:
 
 
 def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None = None,
+           activate: Callable[[Handover], None] | None = None,
            confirm: Callable[[list[str]], bool] | None = None, **freezing) -> conversion_import.Imported:
     """Go on with the unfinished run. Without a complete snapshot it is taken again; with one, the sources must be as
     they were. `freezing` goes to `conversion_freeze.freeze`."""
     live = live or core.Source.installed()
     with dm.transition_lock() as lock:
+        if activate is not None and _cutover(probe) == dm.DB_ROW:     # activated: only the record is left to write
+            from . import activation
+
+            with _connections() as (owner, _helper):
+                activation.publish(owner, freezer.load_run())
+            return conversion_import.Imported()
         run = _unfinished_run()
         state = dm.read_mode()
         if state.mode == run.earlier:
@@ -212,7 +247,8 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
                         raise freezer.FreezeRefused("changed", "these changed after the snapshot, abandon this run, "
                                                     "then start again: " + ", ".join(moved))
                 done = conversion_import.import_frozen(owner, helper, run)
-                _verify(owner, run, done, confirm)
+                run.lock = lock
+                _finish(owner, helper, live, run, done, confirm, activate)
                 return done
             finally:
                 frozen.release()
@@ -291,7 +327,7 @@ def _drop_pending(folder: Path, live: core.Source) -> None:
         path = Path(entry.get("source"))
         if os.path.isdir(path.parent):
             with files.folder(live, path.parent) as dfd:
-                safe_fs.unlink_at(dfd, path.name + files.PENDING_SUFFIX)
+                safe_fs.unlink_at(dfd, files.pending_name(path.name))
 
 
 def _set_aside(live: core.Source, path: Path, target: Path) -> None:
@@ -305,6 +341,22 @@ def _set_aside(live: core.Source, path: Path, target: Path) -> None:
             copy.flush()
             os.fsync(copy.fileno())
         safe_fs.unlink_at(dfd, path.name)
+
+
+def _restored_line(folder: Path) -> str:
+    """What this and earlier abandons of the run put back, as a sentence; "" for nothing."""
+    try:
+        names = (folder / RESTORED).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return ""
+    return f"Restored from the snapshot, missing or damaged: {', '.join(sorted(set(names)))}."
+
+
+def _note_restored(folder: Path, name: str) -> None:
+    with open(folder / RESTORED, "a", encoding="utf-8") as noted:
+        noted.write(name + "\n")
+        noted.flush()
+        os.fsync(noted.fileno())
 
 
 def _restore(folder: Path, live: core.Source, names: list[str]) -> Path:
@@ -332,6 +384,7 @@ def _restore(folder: Path, live: core.Source, names: list[str]) -> Path:
                         os.fchown(fd, *owner)
                     finally:
                         os.close(fd)
+                _note_restored(folder, name)
                 continue
             aside = [path.name]
             if kind == "database":                              # a log left beside it belongs to the changed file
@@ -345,6 +398,7 @@ def _restore(folder: Path, live: core.Source, names: list[str]) -> Path:
                 with open(folder / name, "rb") as copy:
                     files.write(dfd, path.name, copy, path, mode=int(entry.get("mode")), owner=owner,
                                 mtime_ns=int(entry.get("mtime_ns")))
+        _note_restored(folder, name)        # a later refusal must still be able to say what was put back
     if not any(evidence.iterdir()):
         evidence.rmdir()
     return evidence
@@ -381,21 +435,26 @@ def abandon(live: core.Source | None = None, *, probe=None,
                         lost = _lost(folder, freezer.changed(folder, live))
                         if lost:
                             _restore(folder, live, lost)
-                            told.append(f"Restored from the snapshot, missing or damaged: {', '.join(lost)}.")
                     unlike = _unlike(folder, live)
                     if unlike:
                         identical = False
                         told.append(("Left as they are" if frozen else "The Hub has run since, so no source was touched")
                                     + f"; these differ from the snapshot, which is kept: {', '.join(unlike)}.")
                 except safe_fs.Refused as exc:
-                    raise freezer.FreezeRefused("link", str(exc)) from exc
+                    raise freezer.FreezeRefused("link", " ".join(filter(None, (str(exc), _restored_line(folder))))) from exc
                 except (OSError, ET.ParseError) as exc:
                     identical = False
                     told.append(f"The sources could not be compared with the snapshot ({type(exc).__name__}): nothing "
-                                "was restored, they are as they are now.")
+                                "further was restored, they are as they are now.")
+            if restored := _restored_line(folder):
+                told.append(restored)
             if hasattr(os, "sync"):
                 os.sync()       # what was restored or moved is on the disk before the record and the copies go
-        _remove_seals(conversion.cutover_id)
+        conversion_seals.remove(conversion.cutover_id, live)
+        from . import activation_archive
+
+        activation_archive.forget(conversion.cutover_id)     # made before a commit that did not happen
+        shutil.rmtree(import_look.leftover(folder), ignore_errors=True)    # a killed look's copy: never the only one
         if frozen:
             dm.leave_migrating(lock, abandoned=conversion.earlier)
         if identical:

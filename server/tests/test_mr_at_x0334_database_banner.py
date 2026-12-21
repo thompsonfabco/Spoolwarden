@@ -88,3 +88,22 @@ def test_a_database_error_does_not_stack_on_the_offline_banner(served_web, tmp_p
     print("BANNER TRACE", edges)
     assert out == {"offline": 0, "db": 1}, out
 
+
+
+ARM_BUSY = """
+window.__fake["GET /intake/api/storage"] = () => ({ status: 503, json: { error: "ent_db_unavailable", reason: "__REASON__", message: "Busy." } });
+"""  # transport control: one page read answers 503 ent_db_unavailable with a busy reason
+
+DRIVE_BUSY = """
+await until(() => $(".add__bar"), "the Add spools screen");
+api("storage").catch(() => {});
+await until(() => $(".ent-db-banner"), "the database banner");
+return { text: $(".ent-db-banner").textContent, busy: SW.t("ent_db_busy") };
+"""  # page script: the database banner's words for a busy answer
+
+
+@pytest.mark.parametrize("reason", ["pool_exhausted", "conflict"])
+@pytest.mark.parametrize("served_web", ["waiting"], indirect=True)
+def test_a_busy_database_banner_says_busy(served_web, tmp_path, reason):
+    out = drive_web(served_web.url, tmp_path, DRIVE_BUSY, ARM_BUSY.replace("__REASON__", reason))
+    assert out["busy"] in out["text"], out

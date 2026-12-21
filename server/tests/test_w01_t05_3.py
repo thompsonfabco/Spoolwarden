@@ -265,7 +265,7 @@ def test_f2_push_change_refused_when_the_web_unit_is_unpaired_before_the_write(w
     monkeypatch.setattr(middleware, "_auth_on", lambda: False)
     assert add_phone(web_unit).status_code == 200
     before = phones()
-    body = ({"subscription": PHONE, "updates": {"schedule": {}}} if op == "preferences"
+    body = ({"subscription": PHONE, "updates": {"schedule": {}}, "session": None} if op == "preferences"    # a person call
             else {"endpoints": [PHONE["endpoint"]]})
     at_next_write(monkeypatch, unpair(web_unit))
     refused = web_unit.client.post(push.HUB_PATHS[op], json=body)
@@ -324,9 +324,9 @@ def test_f3_an_upload_refused_when_the_pc_is_unpaired_before_the_write(sync_pc, 
     import io
     from spoolwarden.profiles import builds
     at_next_write(monkeypatch, sync_pc.unpair)
-    with pytest.raises(builds.NotPaired) as refused:
+    with pytest.raises(builds.ProfileError) as refused:    # the check under the lock or the one in the write
         builds.store_upload("live", io.BytesIO(live_zip()), device_id=SYNC_PC, user_id="1")
-    assert refused.value.status == 403 and refused.value.code == "not_paired"
+    assert refused.value.status == 403 and refused.value.code == "unpaired"
     assert builds.meta().get("owner") is None
     assert count("SELECT count(*) FROM profiles.live_file") == 0
 

@@ -188,11 +188,14 @@ def map_refusal_to_outcome(exc: HelperRefused) -> SignInOutcome:
 
     status = int(exc.status)
     if status == 503:
+        from ..store.errors import busy_reason
+
         return SignInOutcome(
             state="REFUSED",
             http_status=503,
             error_code=exc.code or "ent_db_unavailable",
             datastore_refusal=exc.datastore_fields(),
+            busy_reason=busy_reason(exc) or "",
         )
     if status == 429:
         raw_wait = exc.extra.get("wait_s")

@@ -394,9 +394,10 @@ def test_cli_modules_units(capsys):
               "filament-kit-egress.timer", "filament-kit-egress.service",     # Enterprise's hourly egress refresh
               "filament-kit-db-maint.timer", "filament-kit-db-maint.service",   # Enterprise's database upkeep
               "filament-kit-ldap-sync.timer", "filament-kit-ldap-sync.service",  # Enterprise's root LDAP pass
+              "spoolwarden-archive-expire.timer", "spoolwarden-archive-expire.service",   # the conversion archive
               "spoolwarden-datastore-check.service"):   # the database mode check, no module's
         assert u in units
-    assert len(units) == len(set(units)) == 27
+    assert len(units) == len(set(units)) == 29
 
 
 def test_cli_modules_apply_dry(tmp_path, monkeypatch, capsys):

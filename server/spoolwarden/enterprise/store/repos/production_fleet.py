@@ -67,3 +67,9 @@ def read(tx, printer_id, status, offset, limit):
                            "state": state} for rid, start, end, state in runs[:limit]]
         result["more"] = len(runs) > limit
     return result, 200
+
+
+def pool_visible(tx, pool_id: str) -> bool | None:
+    """Whether the caller's fleet scope holds a printer of the pool; None without the fleet right."""
+    tx.cur.execute("SELECT ctx.production_pool_visible(%s)", (pool_id,))
+    return tx.cur.fetchone()[0]

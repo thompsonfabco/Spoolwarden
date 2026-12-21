@@ -117,6 +117,7 @@ def inspect_retained(name, drill=False):
                         production_blobs = bio.verify_isolated_production_blobs(
                             manifest.enterprise_db_xml,
                             isolated / "var/lib/filament-kit/production/artifacts",
+                            isolated / "enterprise.dump",
                         )
         except (ValueError, bio.SqliteError, backup_crypt.WrongPasswordOrDamaged) as exc:
             raise BackupError("the archived data could not be verified") from exc

@@ -10,7 +10,7 @@ export function assurancePanel() {
   async function load() {
     const mine = ++generation;
     const [ops, devices, pg] = await Promise.allSettled([api("operations/assurance"), api("operations/devices"),
-      S.modules?.some(m => m.name === "enterprise" && m.on) ? api("operations/enterprise-capacity") : null]);
+      S.enterprise?.enabled || S.modules?.some(m => m.name === "enterprise" && m.on) ? api("operations/enterprise-capacity") : null]);
     if (generation !== mine || !panel.open) return;
     const children = [];
     if (ops.status === "fulfilled") {

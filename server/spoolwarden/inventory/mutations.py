@@ -370,9 +370,9 @@ def link_tag(sm: Spoolman | InventoryProvider, spool_id: int, uid: str, force: b
     with event_sink.capture() as cap:
         with event_sink.held(), _LOCK:
             target = inventory_provider(sm).get_spool(spool_id)
-            if tags.stored(target) == uid:
+            if tags.holds(target, uid):
                 return LinkResult(spool_id, uid, noop=True, dry=dry)
-            others = [s for s in _all_spools(sm) if tags.stored(s) == uid and s["id"] != spool_id]
+            others = [s for s in _all_spools(sm) if tags.holds(s, uid) and s["id"] != spool_id]
             if others and not force:
                 raise TagConflict(others[0], f"tag {uid} is already linked to {describe(others[0])}")
             if tags.stored(target) and not force:
@@ -394,7 +394,7 @@ def link_tag(sm: Spoolman | InventoryProvider, spool_id: int, uid: str, force: b
                 inventory_provider(sm).update_spool(s['id'], {"extra": {**(s.get("extra") or {}), "nfc_id": json.dumps("")}})
             inventory_provider(sm).update_spool(spool_id,
                      {**patch, "extra": {**(target.get("extra") or {}), "nfc_id": json.dumps(uid)}})
-            if tags.stored(inventory_provider(sm).get_spool(spool_id)) != uid:
+            if not tags.holds(inventory_provider(sm).get_spool(spool_id), uid):
                 raise RuntimeError("tag did not land")
             if _events and patch:                        # sealed before, opened now
                 with event_sink.batch_scope():

@@ -411,8 +411,10 @@ _MISSING_LOCK = threading.Lock()
 def _enterprise_on() -> bool:
     """The module is enabled. Only then is the refusal also spooled; with it off (or its state unknown) nothing is
     written, no event, no spool file and no folder, as the base install without Enterprise."""
+    from ... import datastore_mode
+
     try:
-        return "enterprise" in modules.enabled(config.load_bootstrap())
+        return datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(config.load_bootstrap())
     except Exception:  # noqa: BLE001 - not shown to be on: the refusal stands, nothing is spooled
         return False
 

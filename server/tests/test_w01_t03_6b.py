@@ -24,8 +24,8 @@ from spoolwarden.inventory_client import InventoryError
 from spoolwarden.inventory_database import NativeInventory
 from spoolwarden.plugins.print_management import usage_cutover
 from test_w01_t03_4 import pg  # noqa: F401  (fixture)
-from test_w01_t03_6 import (AT, DATASET, SERIAL, History, _capture, _count, _entry, _job, _left, _plan,  # noqa: F401
-                            _restart, service)
+from test_w01_t03_6 import (AT, DATASET, SERIAL, History, _count, _entry, _job, _left, _plan, _restart,  # noqa: F401
+                            service)
 
 KLIPPER = "ender"       # a Klipper printer of the Hub
 
@@ -387,11 +387,15 @@ def test_usage_audit_rows_follow_the_activity_audit_switch(service, pg_role_conn
 
 # --------------------------------------------------------------------------------- D472: production enrolment
 
+ORIGIN = "0" * 64     # an authority id of the length the epoch review takes
+
+
 @pytest.fixture
 def enrolment(service, pg, pg_role_conn, monkeypatch, tmp_path):  # noqa: F811
     """`inventory-authority` as root on the built-in inventory in ENTERPRISE_PG, with every file path forbidden."""
     with pg.open() as repo:
-        _, capture = _capture(NativeInventory(repo))
+        inv = NativeInventory(repo)
+        capture = {"vendors": inv.list_vendors(), "filaments": inv.list_filaments(), "spools": inv.list_spools(archived=True)}
     snapshot = tmp_path / "capture.json"
     snapshot.write_text(json.dumps(capture))
     ca = tmp_path / "ca.pem"
@@ -412,8 +416,8 @@ def enrolment(service, pg, pg_role_conn, monkeypatch, tmp_path):  # noqa: F811
             return service.get(path)
 
     monkeypatch.setattr(usage_cutover, "configured_client", lambda cfg: Client())
-    monkeypatch.setattr(usage_cutover.inventory_identity, "authority_id", lambda cfg: "origin-1")
-    monkeypatch.setattr(usage_cutover.inventory_identity, "observation", lambda s: {"inventory_authority": "origin-1"})
+    monkeypatch.setattr(usage_cutover.inventory_identity, "authority_id", lambda cfg: ORIGIN)
+    monkeypatch.setattr(usage_cutover.inventory_identity, "observation", lambda s: {"inventory_authority": ORIGIN})
 
     @contextlib.contextmanager
     def owner():

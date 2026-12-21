@@ -170,6 +170,7 @@ def test_zip_checks_effective_destination_before_swap(kit, monkeypatch, probe, l
         connect.assert_not_called()
     else:
         assert "cutover row" in text and "reverse export" in text
+        assert "not restored over a sealed store" in text and "--abandon" not in text      # D489, D491
         connect.assert_called_once_with(OWNER, autocommit=True)
     assert not run.cmds and sorted((kit / "backups").iterdir()) == kept
     assert {p: p.read_bytes() for p in before} == before

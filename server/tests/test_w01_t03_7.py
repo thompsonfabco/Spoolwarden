@@ -12,13 +12,13 @@ from spoolwarden import config, datastore_mode as dm, inventory_backends, readin
 @pytest.fixture
 def hub(monkeypatch):
     """A Hub in ENTERPRISE_PG whose database binding is fine; the settings it reads."""
-    settings = {"inventory_backend": "native"}      # what config.load gives
+    settings = {"inventory_backend": "native"}      # what the settings files hold
     state = dm.ModeState(dm.ENTERPRISE_PG, record=dm.Record(dm.ENTERPRISE_PG, generation=1))
     monkeypatch.setattr(dm, "read_mode", lambda: state)
     monkeypatch.setattr(readiness, "_probe_database", lambda: {"ready": True, "mode": dm.ENTERPRISE_PG})
     monkeypatch.setattr(readiness, "_cache", None)
     monkeypatch.setattr(readiness, "_listener_pending", lambda: False)
-    monkeypatch.setattr(config, "load", lambda: settings)
+    monkeypatch.setattr(config, "load_files_raw", lambda: settings)
     return settings
 
 

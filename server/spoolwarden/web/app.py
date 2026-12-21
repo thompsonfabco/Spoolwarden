@@ -269,7 +269,9 @@ def _approval_error_key(exc: urllib.error.HTTPError) -> str:
         body = json.loads(exc.read() or b"{}")
         refused = body.get("code") or body.get("error")
     except (ValueError, AttributeError):
-        refused = None
+        body, refused = {}, None
+    if refused == "ent_db_unavailable" and body.get("reason") in ("pool_exhausted", "conflict"):
+        return "ent_db_busy"
     if exc.code == 503 and refused == datastore_mode.REFUSAL_CODE:
         reason, action = body.get("reason"), body.get("action")
         if isinstance(reason, str) and reason in datastore_mode.REASONS:
@@ -340,6 +342,9 @@ def hub_admin_approval(kit_factory, username: str, password: str, code: str, cli
         try:
             status = _approval_session_status(token)
         except Exception as exc:  # noqa: BLE001
+            from ..enterprise.store.errors import busy_reason
+            if busy_reason(exc):
+                return "ent_db_busy"
             if _is_store_unavailable(exc):
                 return "ent_db_unavailable_banner"
             raise   # a DatastoreRefused: web/auth.py answers 503 with its reason and action

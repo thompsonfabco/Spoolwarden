@@ -16,7 +16,7 @@ import subprocess
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -207,16 +207,17 @@ def freeze(lock: dm.TransitionLock, source: core.Source, *, record: Path | None 
 def _walk(source: core.Source) -> Iterator[tuple[str, Path, os.stat_result]]:
     """(name in the snapshot, path, lstat) of everything that is copied, in a fixed order, folders before content."""
     def one(name: str, path: Path):
-        if not path.name.endswith(files.PENDING_SUFFIX):    # a write of root's that did not end
+        # seals are the run's own, written after the snapshot; a pending name is a write of root's that did not end
+        if not path.name.endswith((dm.SEAL_SUFFIX, files.PENDING_SUFFIX)):
             yield name, path, os.lstat(path)
 
     for root_name in _ROOTS:
         root = getattr(source, root_name)
         if not root.is_dir():
             continue
-        for folder, folders, files in os.walk(root):
+        for folder, folders, names in os.walk(root):    # not `files`: `one` reads the module of that name
             folders.sort()
-            for name in sorted(folders + files):
+            for name in sorted(folders + names):
                 path = Path(folder) / name
                 yield from one(f"{root_name}/{path.relative_to(root).as_posix()}", path)
     for name in FOLLOW_QUEUES:
@@ -443,6 +444,7 @@ class Conversion:
     phase: str = "freeze"               # what the run file says
     active: tuple[str, ...] = ()        # the units that ran before: what resume and abandon start again
     record: Path | None = None          # the mode record; None: the installed one
+    lock: dm.TransitionLock | None = None       # the held transition lock, for the hand-over to activation
     accepted: tuple[str, ...] = ()      # digests of the left-out records the owner was shown and accepted
 
     @property
@@ -505,13 +507,14 @@ def _siem_targets() -> tuple[str, ...]:
 
 @contextmanager
 def conversion(live: core.Source, *, work: Path = WORK, siem_targets: tuple[str, ...] | None = None,
-               record: Path | None = None, dump: Callable | None = None,
+               record: Path | None = None, dump: Callable | None = None, lock: dm.TransitionLock | None = None,
                **freezing) -> Iterator[Conversion]:
     """Freeze, snapshot and yield the run for the import. A failure before the yield leaves the Hub as it was. After
     it the record stays MIGRATING and the units stay stopped, whatever happens in the block: the run is resumed or
-    abandoned (T06-6). `freezing` goes to `freeze`."""
+    abandoned (T06-6). `lock`: the transition lock the caller holds already (a second take fails); it stays the
+    caller's. `freezing` goes to `freeze`."""
     targets = _siem_targets() if siem_targets is None else siem_targets
-    with dm.transition_lock() as lock:
+    with (dm.transition_lock() if lock is None else nullcontext(lock)) as lock:
         if os.path.lexists(run_file(record)):
             raise FreezeRefused("run", f"an earlier conversion is not finished ({run_file(record)}): "
                                 "`sudo spoolwarden datastore migrate --resume` or `--abandon`")
@@ -529,7 +532,7 @@ def conversion(live: core.Source, *, work: Path = WORK, siem_targets: tuple[str,
                 frozen = freeze(lock, live, record=record, note=run.note_units, **freezing)
                 work.mkdir(mode=0o700, parents=True, exist_ok=True)
                 snapshot(frozen, live, folder, dump=dump)
-                run.hashes_complete = True
+                run.hashes_complete, run.lock = True, lock
                 run.set_phase("snapshot")
             except BaseException as exc:
                 with _handled(signal.SIG_IGN):
