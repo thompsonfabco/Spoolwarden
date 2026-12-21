@@ -43,3 +43,12 @@ def test_a_running_drain_stops_the_bound_restore(monkeypatch):
 def test_a_host_that_admits_no_prints_gets_no_epoch(monkeypatch, tmp_path):
     monkeypatch.setattr(bound_live.config, "paths", lambda: SimpleNamespace(etc=tmp_path))
     bound_live.fence(None, "spool")      # no database is opened
+
+
+def test_a_revocation_while_loading_stops_before_the_swap(monkeypatch, tmp_path):
+    before = {"mode": "same_host", "devices": {"paired": [("d1", "h1")]}}      # the reading before the load
+    monkeypatch.setattr(bound_live, "capture", lambda work_dir: {"mode": "same_host"})
+    monkeypatch.setattr(bound_live, "read_devices", lambda connect, database: {"paired": []})
+    with pytest.raises(Refused) as refused:
+        bound_live.unchanged(tmp_path, before, None, "spool")
+    assert refused.value.code == "changed"

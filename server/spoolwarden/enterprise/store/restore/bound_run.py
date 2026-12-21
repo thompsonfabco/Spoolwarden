@@ -119,6 +119,7 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
                 raise Refused("databases", f"there is already a database {journal.scratch_db}: rename or drop it, then "
                               "restore again")
             live_now = bound_live.capture(work_dir, disaster=disaster)     # before anything is replaced
+            live_now["devices"] = bound_live.read_devices(connect, live) if not disaster else None
             journal = restore_journal.completed(journal)
             try:
                 files.prepare(journal, manifest, work_dir)      # nothing live changes; staged beside the journal
@@ -143,6 +144,7 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
                 _notes().write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
                 journal = restore_journal.completed(journal)
                 _admit(connect, record)             # again, before the swap
+                bound_live.unchanged(work_dir, live_now, connect, live)
             except BaseException:
                 files.undo(journal)                 # staged files hold secrets
                 swap.abandon(admin, journal, bound=False)
