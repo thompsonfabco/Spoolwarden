@@ -89,7 +89,7 @@ def recover(sm) -> bool:
     again = False
     for row in rows:
         try:
-            _take_up(sm, row["producer"], row["save_id"])
+            again |= _take_up(sm, row["producer"], row["save_id"])
         except save_replay.SaveLost:        # settled as a conflict
             log.warning("the spool %s of a save is gone: its tag is free", row["spool_id"])
         except Exception as e:  # noqa: BLE001 - one save's trouble must not keep the others waiting
@@ -98,18 +98,19 @@ def recover(sm) -> bool:
     return again
 
 
-def _take_up(sm, scope: str, save_id: str) -> None:
-    """Finish one intent, unless a request settled it meanwhile."""
+def _take_up(sm, scope: str, save_id: str) -> bool:
+    """Finish one intent, unless a request settled it meanwhile. True: something is left of it."""
     result = AddResult()
     with _SETTLE:
         with event_sink.held(), _LOCK:
             intent = _find(sm, scope, save_id)
             if intent is None or intent["link_state"] != "pending":
-                return
+                return False
             state = _finish(sm, intent, scope, save_id, result)
         # what the row does not keep (the label read and its weight) is left out of this history
         history = {"source": "station", "device": "intake station", "tag": intent["pending_uid"]}
         _settle(sm, intent, scope, save_id, state, result, history, None)
+    return result.finishing
 
 
 class _Once:

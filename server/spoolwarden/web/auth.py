@@ -86,8 +86,7 @@ OLD_FORMAT = {}   # v0.6.2 wrote oauth.json with json.dump(d, f): compact, no ne
 request_refusals: ContextVar[list[datastore_mode.DatastoreRefused] | None] = ContextVar("oauth_refusals", default=None)
 
 
-# The same for a Hub that did not answer (`hub_unreachable`), so the request is answered 503.
-request_silences: ContextVar[list[slots.SlotError] | None] = ContextVar("oauth_silences", default=None)
+request_silences: ContextVar[list[slots.SlotError] | None] = ContextVar("oauth_silences", default=None)  # no Hub answer
 
 
 def _note_silence(exc: slots.SlotError) -> None:
