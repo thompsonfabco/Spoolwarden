@@ -22,6 +22,7 @@ from .errors import (
     RestorePendingError,
     RoleCheckError,
     SchemaIncompatibleError,
+    StoreBusy,
     StoreUnavailable,
     translate_db_error,
 )
@@ -43,6 +44,7 @@ class PoolSpec:
     timeout: float = 2.0
     max_idle: float = 300.0
     max_lifetime: float = 3600.0
+    max_waiting: int = 16  # requests that may wait for a connection of a full pool; the next one is refused at once
 
 
 POOL_SPECS: dict[ProcessName, tuple[PoolSpec, PoolSpec | None]] = {    # (read pool, write pool) of each process
@@ -468,6 +470,8 @@ class _PooledConnector:
         self.self_check_info: SelfCheckInfo | None = None
         self.open_wait = 0.0  # seconds that the last open() waited for the pool's first connection
         self._checkout = threading.local()
+        self._taken = 0  # connections that callers hold now
+        self._taken_lock = threading.Lock()  # guards _taken
 
     def _check_checkout(self, conn: Any) -> None:
         """The pool's check on every checkout, in the caller's thread: the liveness round trip also reads
@@ -530,6 +534,7 @@ class _PooledConnector:
             min_size=0,
             max_size=self._spec.max_size,
             timeout=self._spec.timeout,
+            max_waiting=self._spec.max_waiting,
             max_idle=self._spec.max_idle,
             max_lifetime=self._spec.max_lifetime,
             check=self._check_checkout,
@@ -567,8 +572,12 @@ class _PooledConnector:
             raise StoreUnavailable("connection pool is closed", reason="pool_closed")
         _check_before_connect()
         self._checkout.pending = None
+        held = False  # whether this caller got a connection
         try:
             with self._pool.connection(timeout=self._spec.timeout) as conn:
+                with self._taken_lock:
+                    self._taken += 1
+                held = True
                 pending = getattr(self._checkout, "pending", None)
                 if pending is not None:
                     raise RestorePendingError(
@@ -583,10 +592,17 @@ class _PooledConnector:
                     check_binding(cur)
                 yield conn
         except Exception as exc:
+            # A database that does not answer also times out here: only a pool whose callers hold all of it is busy.
+            if not held and type(exc).__name__ in ("PoolTimeout", "TooManyRequests") and self._taken >= self._spec.max_size:
+                raise StoreBusy() from exc
             translated = translate_db_error(exc)
             if translated is not None and translated is not exc:
                 raise translated from exc
             raise
+        finally:
+            if held:
+                with self._taken_lock:
+                    self._taken -= 1
 
     def stats(self) -> dict[str, int]:
         if self._closed or self._pool is None:
@@ -702,7 +718,7 @@ class _OnDemandConnector:
     def connection(self) -> Iterator[Any]:
         acquired = self._lock.acquire(timeout=self._spec.timeout)
         if not acquired:
-            raise StoreUnavailable("on-demand connection busy (timeout)", reason="pool_timeout")
+            raise StoreBusy()
         try:
             conn = self._ensure_connected_locked()
             self._in_use = True
