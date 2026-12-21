@@ -106,7 +106,7 @@ def test_a_path_with_a_control_character_reaches_no_route(app, env, caplog, path
     assert (answer.status_code, answer.text) == (404, unknown.text) and unknown.status_code == 404
     assert _hub_lines(caplog) == []
     line, = [text for text in lines if "control character" in text]
-    assert line.isprintable() and len(line) < 200 and "query-secret" not in line
+    assert line == "refused a path with a control character: status=404"    # no text of the request
 
 
 def test_a_flood_writes_one_line_and_the_next_one_counts_the_rest(app, env, monkeypatch, caplog):  # noqa: F811

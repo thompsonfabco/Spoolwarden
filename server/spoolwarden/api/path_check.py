@@ -6,12 +6,11 @@ from __future__ import annotations
 import re
 
 from starlette.exceptions import HTTPException
-from starlette.requests import Request
 
-from .middleware import _http_error, _peer, log
+from ..setup_page.refusal_log import log_path_refusal
+from .middleware import _http_error
 
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")    # every control character (C0, DEL, C1)
-LOGGED_PATH = 200                                # characters of a refused path that the log line holds
 
 
 class RefuseControlPaths:
@@ -24,9 +23,7 @@ class RefuseControlPaths:
         if scope["type"] not in ("http", "websocket") or not CONTROL.search(scope["path"]):
             await self.app(scope, receive, send)
             return
-        # ascii() escapes every control character, so the line stays one line
-        log.warning("refused a path with a control character from %s: %s %s", _peer(Request({**scope, "type": "http"})),
-                    scope.get("method", "?"), ascii(scope["path"][:LOGGED_PATH]))
+        log_path_refusal()
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 1008})
             return

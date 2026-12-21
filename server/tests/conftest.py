@@ -538,11 +538,11 @@ def _no_running_kit_server(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _fresh_refusal_lines():
-    """The Setup page writes one refusal line a minute for a route and reason; each test starts with none written."""
+    """The Hub writes one refusal line a minute (Setup route and reason; path check); each test starts with none written."""
     import sys
     mod = sys.modules.get("spoolwarden.setup_page.refusal_log")
     if mod is not None:
-        mod._LINES, mod._DATASTORE_LINES = mod.RefusalLines(), mod.RefusalLines()
+        mod._LINES, mod._DATASTORE_LINES, mod._PATH_LINES = mod.RefusalLines(), mod.RefusalLines(), mod.RefusalLines()
 
 
 @pytest.fixture(autouse=True)
