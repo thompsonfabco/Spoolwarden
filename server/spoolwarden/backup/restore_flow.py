@@ -1093,9 +1093,12 @@ def _verify_pending_zip(path: Path) -> Manifest:
     return m
 
 
+UPLOAD_REFUSED = "the uploaded backup was refused"      # begins the reason of a backup.failed that no backup caused
+
+
 def _refuse_pending(e: BackupError) -> None:
     forget_pending()
-    _emit_event("backup.failed", "hub", {"reason": f"the uploaded backup was refused: {e}", "nightly": "false"})
+    _emit_event("backup.failed", "hub", {"reason": f"{UPLOAD_REFUSED}: {e}", "nightly": "false"})
 
 
 def _open_upload() -> int:

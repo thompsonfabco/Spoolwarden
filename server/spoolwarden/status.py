@@ -991,20 +991,27 @@ def _converted() -> bool:
 
 
 def backup_rows() -> Iterator[Row]:
-    """On a converted Hub a backup that was not written, the database dump included, shows here (D497)."""
+    """On a converted Hub a backup that was not written, the database dump included, shows here (D497): the newest
+    result when it is a failure, and a nightly that has stopped writing."""
     if not _converted():
         return
     from . import events
+    from .backup.restore_flow import UPLOAD_REFUSED
+    journal = f"sudo journalctl -u {hostlayout.BACKUP_UNIT}"
     try:
-        found = events.read(newest=1, kinds=["backup.failed", "backup.finished"])["events"]
+        found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished"])["events"]
+        ours = [e for e in found      # a refused upload is not a backup of this Hub that failed
+                if not str((e.get("data") or {}).get("reason") or "").startswith(UPLOAD_REFUSED)]
+        done = [e for e in ours if e["kind"] == "backup.finished"]
+        old = bool(done) and datetime.now(timezone.utc) - iso_time.parse_utc(done[-1]["at"]) > BACKUP_STALE
     except Exception:  # noqa: BLE001 - a status view never fails because one row could not be built
-        yield Row(FAIL, "the result of the last backup cannot be read", "sudo spoolwarden backup create",
-                  group="Hub", key="hub.backup")
+        yield Row(FAIL, "the result of the last backup cannot be read", journal, group="Hub", key="hub.backup")
         return
-    if found and found[0]["kind"] == "backup.failed":
-        reason = (found[0].get("data") or {}).get("reason") or "no reason recorded"
-        yield Row(FAIL, f"the last backup failed: {reason}", "sudo spoolwarden backup create",
-                  group="Hub", key="hub.backup")
+    if ours and ours[-1]["kind"] == "backup.failed":
+        reason = (ours[-1].get("data") or {}).get("reason") or "no reason recorded"
+        yield Row(FAIL, f"the last backup failed: {reason}", journal, group="Hub", key="hub.backup")
+    elif old:
+        yield Row(FAIL, f"no backup was finished since {done[-1]['at']}", journal, group="Hub", key="hub.backup")
 
 
 def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:

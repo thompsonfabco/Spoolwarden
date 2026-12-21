@@ -4,6 +4,8 @@ A settings file that says Enterprise off, or cannot be read, neither drops the d
 update check nor lets them run unencrypted. HOME and LEGACY_SPLIT keep the module-flag rule."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 
 from spoolwarden import config, datastore_mode as dm, events, status, update_preflight, updates
@@ -83,6 +85,8 @@ def test_at07_9_the_update_checks_read_the_database_schema(hub, monkeypatch, sav
     hub(dm.ENTERPRISE_PG, saved)
     read = []    # one entry per schema-state read
     monkeypatch.setattr(migrate, "read_schema_state", lambda: read.append(1) or (9, 4))
+    monkeypatch.setattr(migrate, "read_minimum_release", lambda: None)     # the mode check: a release that declares
+    monkeypatch.setattr(updates, "_target_schema_xml", lambda target: migrate.SCHEMA_XML.read_bytes())
     monkeypatch.setattr(updates, "_target_schema_requirement", lambda target: (3, 3))
     assert "requires schema 3" in updates._schema_unfit_text("1.0.0")
     monkeypatch.setattr(update_preflight.moved_store, "in_database", lambda code: False)
@@ -142,9 +146,27 @@ def test_at07_7_the_scheduler_runs_when_bound_and_saved_off(hub, monkeypatch):
 def test_a_converted_hub_shows_a_failed_backup_in_checks(hub, monkeypatch, last, shown):
     """D497: the nightly writes backup.failed when the dump fails; Checks show it with Enterprise saved off."""
     hub(dm.ENTERPRISE_PG, False)
-    found = {"events": [{"kind": last, "data": {"reason": "Enterprise database dump failed"}}]}
+    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    found = {"events": [{"kind": last, "at": at, "data": {"reason": "Enterprise database dump failed"}},
+                        {"kind": "backup.failed", "at": at, "data": {"reason": "the uploaded backup was refused: x"}}]}
     monkeypatch.setattr(events, "read", lambda **_kw: found)
     rows = list(status.backup_rows())
     assert [(r.state, "dump failed" in r.text) for r in rows] == ([(status.FAIL, True)] if shown else [])
     hub(dm.LEGACY_SPLIT, False)
     assert not list(status.backup_rows())
+
+
+def test_a_nightly_that_stopped_writing_shows(hub, monkeypatch):
+    hub(dm.ENTERPRISE_PG, False)
+    found = {"events": [{"kind": "backup.finished", "at": "2000-01-01T00:00:00Z", "data": {}}]}
+    monkeypatch.setattr(events, "read", lambda **_kw: found)
+    row, = status.backup_rows()
+    assert row.state == status.FAIL and "since 2000-01-01" in row.text
+
+
+def test_an_update_stops_the_units_kept_for_the_database(hub):
+    from spoolwarden import hostlayout
+
+    hub(dm.ENTERPRISE_PG, False)
+    _services, timers = updates._units({"modules": {}})
+    assert hostlayout.BACKUP_TIMER in timers
