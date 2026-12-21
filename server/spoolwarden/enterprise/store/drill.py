@@ -252,7 +252,8 @@ def _bootstrap_throwaway_cluster(
 
     ``sock_dir`` is the private socket folder from ``_make_socket_dir`` (``<drill_dir>/sock`` when not given).
     The server is started with ``run_id`` (a fresh one when not given), and the bootstrap writes nothing to a server
-    that does not hold it. Returns ``(pgdata, host, port, as_postgres)``: ``host`` is the private socket folder, or on Windows (no Unix
+    that does not hold it.
+    Returns ``(pgdata, host, port, as_postgres)``: ``host`` is the private socket folder, or on Windows (no Unix
     socket folder, as in ``conninfo._local_host``) 127.0.0.1 on a free port.
     """
     pgdata = drill_dir / "pgdata"
