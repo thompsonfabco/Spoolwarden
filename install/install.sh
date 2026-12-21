@@ -166,6 +166,77 @@ INSTALL_FIELDS=(SELF_DIR MIGRATE_PREFLIGHT SAVED_ETC STATE_DIR OPT_DIR LIB_DIR H
                 HUB_PORT STATION_PORT SAVED_DIR HERE RES WHEEL STUB_WHEEL FIRST_INSTALL
                 PYVER FK_MARKER OLD_NAME)
 
+# A Hub whose data is in its database refuses a release older than the oldest that database allows, when this
+# script is run directly (the updater checks before it hands over). The same check is in get.sh.
+refuse_older_release() {
+    local record="$AUTHORITY_DIR/datastore-mode.xml" version="${WHEEL##*/}"
+    [ -e "$record" ] || [ -L "$record" ] || return 0
+    command -v python3 >/dev/null 2>&1 || die "python3 is missing, so the database mode cannot be checked; nothing was changed"
+    version=${version#*-}
+    python3 -I - "$record" "$VENV" "${version%%-*}" <<'SW_MINIMUM_PY'
+import glob
+import os
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+record, venv, target = sys.argv[1:4]
+
+
+def refuse(why):
+    sys.exit(f"error: {why}; nothing was changed")
+
+
+def number(text):
+    found = re.match(r"(\d+)\.(\d+)\.(\d+)", text)
+    return tuple(map(int, found.groups())) if found else None
+
+
+wanted = number(target)
+if wanted is None:
+    sys.exit(0)  # the release lookup reports a malformed version itself
+try:
+    with open(record, "rb") as handle:
+        data = handle.read(65537)
+except FileNotFoundError:
+    sys.exit(0)
+except OSError as exc:
+    refuse(f"the database mode record cannot be read ({exc})")
+try:
+    if len(data) > 65536 or b"<!DOCTYPE" in data:
+        raise ValueError("not a mode record")
+    root = ET.fromstring(data)
+    modes = root.findall("mode")
+    if root.tag != "datastore-mode" or len(modes) != 1:
+        raise ValueError("not a mode record")
+    mode = (modes[0].text or "").strip()
+    if mode not in ("HOME", "LEGACY_SPLIT", "MIGRATING", "ENTERPRISE_PG", "RECOVERY_REQUIRED"):
+        raise ValueError(f"unknown mode {mode!r}")
+except (ET.ParseError, ValueError, LookupError) as exc:
+    refuse(f"the database mode record cannot be read ({exc})")
+if mode in ("HOME", "LEGACY_SPLIT"):
+    sys.exit(0)
+found = glob.glob(venv + "/lib/python*/site-packages/spoolwarden-*.dist-info")
+installed = [number(os.path.basename(path)[len("spoolwarden-"):]) for path in found]
+if installed and all(installed) and wanted >= max(installed):
+    sys.exit(0)  # the installed release runs on this database, so the oldest it allows is not above it
+query = "from spoolwarden.enterprise.store import migrate\nprint(migrate.read_minimum_release() or '')\n"
+try:
+    done = subprocess.run([venv + "/bin/python", "-I", "-c", query], capture_output=True, text=True, timeout=60,
+                          check=False)
+    problem = "" if done.returncode == 0 else (done.stderr.strip().splitlines() or ["no reason given"])[-1]
+except (OSError, subprocess.SubprocessError) as exc:
+    problem = str(exc)
+if problem:
+    refuse(f"cannot read the oldest release this Hub's database allows ({problem}), "
+           f"so Spoolwarden {target} cannot be checked")
+minimum = done.stdout.strip()
+if minimum and (number(minimum) is None or wanted < number(minimum)):
+    refuse(f"Spoolwarden {target} is older than {minimum}, the oldest release this Hub's database allows")
+SW_MINIMUM_PY
+}
+
 prepare_install() {
 # ---- the update-time migration (plan 2.7): the refusal comes first, then the pieces of `--migrate` ----
 SELF_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -540,6 +611,7 @@ fi
 if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
     echo "note: this is WSL, which is not a supported server: a phone on your network cannot reach a server inside it."
 fi
+refuse_older_release || exit 1
 [ "$MIGRATE" -ne 1 ] || migrate_start
 [ "$MIGRATE" -ne 2 ] || migrate_run
 
