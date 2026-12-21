@@ -15,9 +15,9 @@ from ..types import DumpManifest
 from .journal import Refused
 from .pg_dump_restore import _query_dump_origin, restore_data_tables, table_digest
 
-# a project webhook's delivery that has not reached its end: it is not sent from a restored database
 # meta of the slicer's system profiles, whose files (profiles.live_system_file) no dump holds
 _SYSTEM_META = tuple(f"{prefix}system_{name}" for prefix in ("", "orca_") for name in ("hash", "at", "presets"))
+# a project webhook's delivery that has not reached its end: it is not sent from a restored database
 _PM_UNSENT = ("queued", "retrying", "sending")
 
 
