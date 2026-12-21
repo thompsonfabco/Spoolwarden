@@ -5,7 +5,7 @@ misreads passes it. This look asks the same questions twice through the program'
 and the inventory service answer with: once of the file stores, as LEGACY_SPLIT reads them, and once of the imported
 database, as ENTERPRISE_PG will read it. It never uses the adapters (inventory/import_rows.py, import_adapters/).
 
-It runs under the freeze, holding the transition lock, and reads only: the readers see a private linked copy of the
+It runs under the freeze, holding the transition lock, and reads only: the readers see a private copy of the
 snapshot (some of them take a lock file or move a JSON form to XML on the way), the snapshot is checked unchanged
 afterwards, and the database session is read only. A difference names the question, the record, the field and both
 values (a secret: only "differs"). A reader that fails, or a database that does not answer, is a failure (LookFailed),
@@ -134,7 +134,9 @@ def _program(mode: str, side: Side) -> Iterator[None]:
 
 
 def _copy(source: Any, tree: Path) -> Any:
-    """A linked copy of the snapshot's folders under `tree` (a file is copied where it cannot be linked)."""
+    """A private copy of the snapshot's folders under `tree`: every file is copied, never linked (as root the readers
+    refuse a file with a second name, safe_fs st_nlink > 1), with its mode, times and, as root, its owner."""
+    root_owned = hasattr(os, "geteuid") and os.geteuid() == 0
     tree.mkdir(mode=0o700)
     copied = {}
     for root in _ROOTS:
@@ -151,17 +153,17 @@ def _copy(source: Any, tree: Path) -> Any:
             target.mkdir(exist_ok=True)
             info = here.stat()
             os.chmod(target, info.st_mode & 0o7777)
-            if hasattr(os, "chown") and hasattr(os, "geteuid") and os.geteuid() == 0:
+            if root_owned:
                 os.chown(target, info.st_uid, info.st_gid)
             for name in files + [d for d in folders if (here / d).is_symlink()]:
                 path, made = here / name, target / name
                 if path.is_symlink():
                     os.symlink(os.readlink(path), made)
                 elif path.is_file():
-                    try:
-                        os.link(path, made)
-                    except OSError:
-                        shutil.copy2(path, made)
+                    shutil.copy2(path, made, follow_symlinks=False)
+                    if root_owned:
+                        held = path.stat()
+                        os.chown(made, held.st_uid, held.st_gid)
     return dataclasses.replace(source, **copied)
 
 

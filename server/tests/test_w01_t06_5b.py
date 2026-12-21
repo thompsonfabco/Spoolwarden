@@ -174,6 +174,29 @@ def test_a_failed_look_keeps_the_run_frozen(source, monkeypatch):
         import_look.check_frozen(None, SimpleNamespace(source=source, run_id=RUN))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="root and second file names are POSIX")
+def test_the_readers_copy_has_no_second_names_and_root_reads_it(source, tmp_path, monkeypatch):
+    """As root safe_fs refuses a file with two names; the look's copy must be a real copy (review 1)."""
+    from spoolwarden import pairing, safe_fs, storage
+
+    for root, name in (("etc", "SPOOLWARDEN_ETC"), ("state", "SPOOLWARDEN_STATE")):
+        monkeypatch.setenv(name, str(getattr(source, root)))
+    loc = storage.Location
+    storage.save(storage.Storage([loc("Shelf", limit=10, fill=storage.ANY),
+                                  loc("Overflow", overflow=True, default_overflow=True),
+                                  loc("Sealed", sealed=True)]))
+    pairing._write("devices.json", [{"id": "0123456789ab", "name": "bench", "hash": "ab" * 32, "paired": 1000.0}])
+    assert (source.state / "storage.xml").is_file() and (source.state / "devices.xml").is_file()
+    copied = import_look._copy(source, tmp_path / "look")
+    files = [Path(folder) / name for folder, _dirs, names in os.walk(tmp_path / "look") for name in names]
+    assert files and all(path.stat().st_nlink == 1 for path in files)
+    monkeypatch.setattr(safe_fs, "_as_root", lambda: True)
+    side = import_look.Side(import_look.FILES, source=copied)
+    assert import_look._ask(QUESTION["storage locations"], side, dm.LEGACY_SPLIT)["storage locations"]
+    devices = import_look._ask(QUESTION["devices and pairings"], side, dm.LEGACY_SPLIT)
+    assert "devices 0123456789ab" in devices
+
+
 def test_the_look_uses_neither_the_adapters_nor_their_rows():
     tree = ast.parse(Path(import_look.__file__).read_text(encoding="utf-8"))
     names = {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
