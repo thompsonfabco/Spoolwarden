@@ -134,3 +134,11 @@ def test_every_lock_name_in_the_hub_code_is_seeded():
             for name in re.findall(r"moved_store\.(?:transaction|lock)\((?:\w+, )?f?[\"']([^\"']+)[\"']",
                                    source.read_text(encoding="utf-8"))}
     assert used and used <= set(HUB_NAMES.split())
+
+
+def test_a_restore_keeps_the_seeded_lock_rows_and_does_not_refuse_them():
+    from spoolwarden.enterprise.store.restore import models, pg_dump_restore
+
+    locks = {("ops", "hub_lock"), ("inventory", "named_lock")}  # the tables of migration 0067
+    assert locks <= set(models._SEEDED_TABLES)
+    assert not locks & set(pg_dump_restore._schema_only_tables())
