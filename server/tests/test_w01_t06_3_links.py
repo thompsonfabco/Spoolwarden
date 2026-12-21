@@ -139,6 +139,20 @@ def test_a_copy_that_fails_does_not_call_the_newer_source_damaged(source, tmp_pa
         raise OSError(errno.ENOSPC, "no space left")
 
     monkeypatch.setattr(conversion_recovery, "_private_copy", full)
-    with pytest.raises(OSError):
-        conversion_recovery._lost(tmp_path / "snapshot", ["state/sub/a.xml"], source)
+    unchecked: list[str] = []
+    assert conversion_recovery._lost(tmp_path / "snapshot", ["state/sub/a.xml"], source, unchecked) == []
+    assert len(unchecked) == 1 and "a.xml" in unchecked[0] and "no space left" in unchecked[0]
     assert (source.state / "sub" / "a.xml").read_text() == "<newer/>"
+
+
+def test_a_file_that_goes_after_the_listing_is_skipped(source, monkeypatch):
+    listed = os.walk
+
+    def then_remove(*args, **kwargs):
+        for found in listed(*args, **kwargs):
+            if "a.xml" in found[2]:
+                os.unlink(os.path.join(found[0], "a.xml"))
+            yield found
+
+    monkeypatch.setattr(conversion_preflight.os, "walk", then_remove)
+    assert conversion_preflight.second_names(source) == ()
