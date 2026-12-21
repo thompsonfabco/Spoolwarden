@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import stat
+import time
 import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -766,6 +767,23 @@ def _write_root(st: Storage, f: Path, keep_unreadable: bool) -> None:
         os.close(dfd)
 
 
+# Windows refuses a rename over a file that a reader has open (the Hub's own reads); elsewhere one try is all it takes
+REPLACE_TRIES = 40 if os.name == "nt" else 1  # how often the new list's rename is tried
+REPLACE_PAUSE = 0.025                         # seconds between two tries, so about one second in all
+
+
+def _replace(src, dst) -> None:
+    """os.replace, waiting out a short read of `dst` on Windows."""
+    for left in range(REPLACE_TRIES - 1, -1, -1):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(REPLACE_PAUSE)
+
+
 def _write(st: Storage, keep_unreadable: bool = False) -> None:
     """Write the list to a new file that only this process made (O_EXCL | O_NOFOLLOW), owned like the state folder,
     then rename it over storage.xml. A link at storage.xml is refused, never written through. As root (the command
@@ -816,7 +834,7 @@ def _write(st: Storage, keep_unreadable: bool = False) -> None:
         if keep_unreadable and os.path.lexists(f):
             os.replace(f, kept)
             moved = True
-        os.replace(tmp, f)
+        _replace(tmp, f)
     except BaseException:
         if moved:
             try:
