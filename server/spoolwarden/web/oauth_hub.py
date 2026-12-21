@@ -32,5 +32,5 @@ class HubState:
             raise SlotError("the Hub sent an answer this unit does not understand", code="invalid_response", http=502)
         return {name: reply[name] for name in names}
 
-    def change(self, put: dict, remove: dict) -> None:
-        self._ask(CHANGE_PATH, {"put": put, "remove": remove})
+    def change(self, put: dict, remove: dict, *, revocation: bool = False) -> None:
+        self._ask(CHANGE_PATH, {"put": put, "remove": remove, **({"revocation": True} if revocation else {})})

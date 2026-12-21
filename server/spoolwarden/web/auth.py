@@ -86,6 +86,16 @@ OLD_FORMAT = {}   # v0.6.2 wrote oauth.json with json.dump(d, f): compact, no ne
 request_refusals: ContextVar[list[datastore_mode.DatastoreRefused] | None] = ContextVar("oauth_refusals", default=None)
 
 
+# The same for a Hub that did not answer (`hub_unreachable`), so the request is answered 503.
+request_silences: ContextVar[list[slots.SlotError] | None] = ContextVar("oauth_silences", default=None)
+
+
+def _note_silence(exc: slots.SlotError) -> None:
+    silences = request_silences.get()
+    if exc.code == "hub_unreachable" and silences is not None and not silences:
+        silences.append(exc)
+
+
 def _note_refusal(exc: datastore_mode.DatastoreRefused) -> None:
     refusals = request_refusals.get()
     if refusals is not None and not refusals:
@@ -181,10 +191,16 @@ class Store:
             raise
 
     def _hub_read(self) -> dict[str, dict[str, Any]]:
-        return self.hub.read(_KEYS)
+        try:
+            return self.hub.read(_KEYS)
+        except slots.SlotError as exc:
+            _note_silence(exc)
+            raise
 
-    def _hub_save(self) -> None:
-        """Send what this edit added, replaced and removed. Expired entries are left to the Hub."""
+    def _hub_save(self, *, revocation: bool = False) -> None:
+        """Send what this edit added, replaced and removed. Expired entries are left to the Hub, but a code or refresh
+        token taken out is always sent: the Hub checks that it is used once. `revocation`: an entry that is gone already
+        is no refusal."""
         if self._shared is None:
             raise RuntimeError("save() needs edit()")
         now, data, put, remove = time.time(), self._shared, {}, {}
@@ -195,7 +211,7 @@ class Store:
         for k in _KEYS:
             old = self._base[k]
             added = {t: v for t, v in data[k].items() if live(k, v) and old.get(t) != v}
-            gone = [t for t, v in old.items() if t not in data[k] and live(k, v)]
+            gone = [t for t, v in old.items() if t not in data[k] and (k in ("codes", "refresh") or live(k, v))]
             if added:
                 put[k] = added
             if gone:
@@ -203,11 +219,12 @@ class Store:
         if not put and not remove:
             return
         try:
-            self.hub.change(put, remove)
+            self.hub.change(put, remove, revocation=revocation)
         except slots.SlotError as exc:
             if exc.code == "oauth_used":
                 raise TokenError("invalid_grant", "already used") from None
             if exc.code != "hub_unreachable" or not self._hub_has(put):
+                _note_silence(exc)
                 raise
         self._base = {k: data[k].copy() for k in _KEYS}
 
@@ -217,7 +234,7 @@ class Store:
         if not put:
             return False
         try:
-            state = self._hub_read()
+            state = self.hub.read(_KEYS)
         except slots.SlotError:
             return False
 
@@ -268,11 +285,12 @@ class Store:
                   file=sys.stderr, flush=True)
         return d
 
-    def save(self) -> None:
-        """Drop expired entries and write atomically; the file is 0600 from the moment it exists."""
+    def save(self, *, revocation: bool = False) -> None:
+        """Drop expired entries and write atomically; the file is 0600 from the moment it exists. `revocation`: the
+        edit only takes tokens away (see `_hub_save`)."""
         self.guard()
         if self.in_hub():
-            self._hub_save()
+            self._hub_save(revocation=revocation)
             return
         now = time.time()
         data = self.d
@@ -483,7 +501,7 @@ class Provider:
         with st.edit():
             for k in ("access", "refresh"):
                 st.d[k] = {t: v for t, v in st.d[k].items() if v["client_id"] != client_id}
-            st.save()
+            st.save(revocation=True)
         print(f"refresh token replay for client {client_id}: all its tokens revoked; reconnect in Claude",
               file=sys.stderr, flush=True)
 
@@ -509,7 +527,7 @@ class Provider:
             for k, v in list(st.d["refresh"].items()):  # revoking an access token ends its refresh token too
                 if v.get("access") == key:
                     st.d["refresh"].pop(k)
-            st.save()
+            st.save(revocation=True)
 
 
 def auth_settings(public_url: str) -> AuthSettings:
