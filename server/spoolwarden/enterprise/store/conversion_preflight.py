@@ -12,15 +12,23 @@ import shutil
 import stat
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
+from ... import config, storage
 from ... import datastore_mode as dm
-from ... import storage
 from ...import_adapters import core, events
 from ...inventory import save_records
 from . import import_registry
 
 MAX_BACKUP_AGE = 24 * 3600.0        # seconds; the newest verified backup may be this old
+CLOCK_SLACK = 300.0                 # seconds a backup may seem to come from the future
+NATIVE = "native"                   # the only inventory a conversion imports
+INVENTORY_CODE = "I01"              # the inventory file: a record of it that is refused stops the conversion
+OWN_REFUSALS = ("I08", "I30")       # stores whose refusals another check names (storage list, saves)
+STOPPED_PRINT = "a print that stopped"      # how I27's reason starts for a print without amounts
+UNMEASURED = "The database's own disk was not measured: see that it has room for a second copy of the data."  # said in every report
+PROVIDERS = ("c", "b")              # collation providers that sort by bytes here (libc, builtin); "i" is ICU
 STAGING_FACTOR = 4                  # free bytes needed per source byte; not yet measured on the fixtures
 SPACE_FLOOR = 512 * 1024 * 1024     # free bytes needed even for an empty source
 COLLATIONS = ("C", "C.UTF-8", "C.utf8")     # what the Hub's own cluster is made with: byte order
@@ -30,7 +38,17 @@ PRINTER_RENAME = "printer-slot-rename.json"     # an unfinished printer rename, 
 DISCARD_ACTION = "sudo spoolwarden datastore discard-rename"      # gives up either kind of rename
 
 BACKUP_ACTION = "sudo spoolwarden backup"     # the action a backup refusal names
-START_ACTION = "start the database with: sudo spoolwarden enterprise db start"    # when it does not answer
+PREPARE_ACTION = ("set a backup password (sudo spoolwarden backup password), start the database, then: "
+                  "sudo spoolwarden datastore prepare-backup")     # also works while Enterprise is saved off
+DATABASE_ACTIONS = {                # why it did not answer -> what to do
+    "settings": "restore /etc/spoolwarden/enterprise/database.xml from a backup, or turn the Enterprise module on again",
+    "driver": "run the installer again: the PostgreSQL client is missing",
+    "login": "the server answers but refuses the owner: check the login and database in database.xml, the "
+             "server's access rules (pg_hba.conf) and that it has a free connection",
+    "local": "start the database with: sudo spoolwarden enterprise db start",
+    "remote": "start the database server or correct the network to it, then check again",
+    "check": "report this: the check's own query failed",
+}
 
 
 @dataclass(frozen=True)
@@ -45,6 +63,7 @@ class Backup:
     """The newest backup that could be verified."""
     at: float           # when it was made, epoch seconds
     database: bool      # it holds the Enterprise database
+    inventory: str = NATIVE     # what its inventory is: "native", "missing", ...
 
 
 @dataclass(frozen=True)
@@ -60,7 +79,8 @@ class Database:
     missing_tables: tuple[str, ...] = ()    # of JOURNAL_TABLES
     missing_roles: tuple[str, ...] = ()     # role names database.xml expects
     leftovers: tuple[str, ...] = ()         # import-target tables that hold rows
-    records: int = 0                        # rows of the running Enterprise (audit events)
+    records: int = 0                        # rows of the running Enterprise (audit events, accounts)
+    provider: str = "c"                     # collation provider
 
 
 @dataclass(frozen=True)
@@ -69,18 +89,23 @@ class Facts:
     seals: tuple[str, ...] = ()             # seal files found
     remote: bool = False                    # the database is on another machine
     database: Database | None = None        # None: it did not answer, see `database_note`
-    database_note: str = ""                 # why it did not
+    database_note: str = ""                 # why it did not: a key of DATABASE_ACTIONS
+    backend: str = NATIVE                   # the inventory the settings name
+    inventory_file: bool = True             # its file is there
     user_data: bool = True                  # a source store holds more than an install puts there
     source_bytes: int = 0                   # size of the source stores
     free_bytes: int = 0                     # free on the state folder's disk
     backup: Backup | None = None            # None: no backup could be verified
     unfinished: tuple[Refusal, ...] = ()    # half-done work and refused files that must be settled first
+    listed: tuple[str, ...] = ()            # records that will be left out, for the person to accept
 
 
 @dataclass(frozen=True)
 class Report:
     refusals: tuple[Refusal, ...] = ()      # empty: the conversion may start
     writers: tuple[str, ...] = field(default_factory=dm.freeze_units)   # the units the conversion will stop
+    listed: tuple[str, ...] = ()            # records the conversion will leave out
+    notes: tuple[str, ...] = (UNMEASURED,)  # what the check did not look at
 
     @property
     def ok(self) -> bool:
@@ -102,20 +127,23 @@ def _record_refusals(facts: Facts):
 def _database_refusals(facts: Facts, schema: int, majors: tuple[int, ...]):
     db = facts.database
     if db is None:
-        yield Refusal("database", f"The database cannot be read: {facts.database_note}", START_ACTION)
+        yield Refusal("database", f"The database cannot be read ({facts.database_note}).",
+                      DATABASE_ACTIONS.get(facts.database_note, DATABASE_ACTIONS["check"]))
         return
     if db.cutover_row:
         yield Refusal("cutover_row", "The database already holds a finished conversion.",
                       "see: sudo spoolwarden datastore verify")
     if db.major not in majors:
         yield Refusal("pg_version", f"PostgreSQL {db.major} is not supported.",
-                      f"move the database to PostgreSQL {', '.join(map(str, majors))}")
+                      f"move the database to PostgreSQL {', '.join(map(str, majors))}"
+                      + ("" if facts.remote else " with: sudo spoolwarden enterprise db upgrade"))
     if db.owner != db.expected_owner:
         yield Refusal("owner", f"The database belongs to {db.owner}, not {db.expected_owner}.",
                       f"have the database administrator give it to {db.expected_owner}")
-    if db.encoding != "UTF8" or db.collation not in COLLATIONS:
-        yield Refusal("locale", f"The database has encoding {db.encoding} and collation {db.collation}.",
-                      "make the database again with encoding UTF8 and collation C.UTF-8")
+    if db.encoding != "UTF8" or db.collation not in COLLATIONS or db.provider not in PROVIDERS:
+        yield Refusal("locale", f"The database has encoding {db.encoding}, collation {db.collation} and provider "
+                      f"{db.provider}.", "back up, make the database again with encoding UTF8 and the libc collation "
+                      "C.UTF-8, then restore into it")
     if db.missing_roles:
         action = ("have the database administrator run the script from: sudo spoolwarden enterprise db dba-script"
                   if facts.remote else "sudo spoolwarden modules apply")
@@ -125,10 +153,20 @@ def _database_refusals(facts: Facts, schema: int, majors: tuple[int, ...]):
         if db.missing_tables:
             found += "; missing " + ", ".join(db.missing_tables)
         yield Refusal("schema", f"The database is not at this version's layout ({found}).",
-                      "update the Hub and let the database upgrade finish: sudo spoolwarden enterprise db upgrade")
+                      "bring the layout up to date with: sudo spoolwarden enterprise db migrate")
     if db.leftovers:
         yield Refusal("leftovers", "Rows from an earlier conversion are still in: " + ", ".join(db.leftovers),
                       "sudo spoolwarden datastore migrate --abandon")
+
+
+def _inventory_refusals(facts: Facts):
+    if facts.backend != NATIVE:
+        yield Refusal("inventory_backend", f"The settings name the inventory {facts.backend!r}; only the built-in one "
+                      "is converted.", "move the stock into the built-in inventory first: sudo spoolwarden inventory "
+                      "import, then check again")
+    elif not facts.inventory_file:
+        yield Refusal("inventory_missing", "The built-in inventory's file is not there.",
+                      "mount its disk or restore it from a backup: sudo spoolwarden backup restore")
 
 
 def _data_refusals(facts: Facts, now: float):
@@ -140,30 +178,59 @@ def _data_refusals(facts: Facts, now: float):
     if not facts.user_data and not records:
         return          # nothing that could be lost
     if facts.backup is None:
-        yield Refusal("backup", "No verified backup was found.", BACKUP_ACTION)
+        yield Refusal("backup", "No verified backup of this Hub was found.", BACKUP_ACTION)
+    elif facts.backup.at > now + CLOCK_SLACK:
+        yield Refusal("backup_future", "The newest verified backup is dated in the future.",
+                      "set the clock right, then: " + BACKUP_ACTION)
+    elif facts.backup.inventory != NATIVE:
+        yield Refusal("backup_inventory", "The newest verified backup does not hold the inventory.", BACKUP_ACTION)
     elif now - facts.backup.at > MAX_BACKUP_AGE:
         yield Refusal("backup_old", f"The newest verified backup is older than {MAX_BACKUP_AGE / 3600:g} hours.",
                       BACKUP_ACTION)
     elif records and not facts.backup.database:
         yield Refusal("backup_database", "The newest verified backup does not hold the Enterprise database.",
-                      BACKUP_ACTION + " (with Enterprise saved off, use the conversion's own backup step)")
+                      PREPARE_ACTION)
 
 
 def evaluate(facts: Facts, *, now: float, schema: int, majors: tuple[int, ...]) -> Report:
     """Every reason not to start, in the order they are best dealt with."""
-    return Report(refusals=(*_record_refusals(facts), *facts.unfinished, *_database_refusals(facts, schema, majors),
-                            *_data_refusals(facts, now)))
+    missing = import_registry.PENDING
+    pending = () if not missing else (Refusal("stores", "Stores without an import: " + " ".join(missing),
+                                              "update the Hub to a release that imports them"),)
+    return Report(refusals=(*_record_refusals(facts), *pending, *_inventory_refusals(facts), *facts.unfinished,
+                            *_database_refusals(facts, schema, majors), *_data_refusals(facts, now)),
+                  listed=facts.listed)
 
 
 # ---------------------------------------------------------------- reading the Hub
 
-def has_user_data(source: core.Source, adapters=import_registry.ADAPTERS) -> bool:
-    """Whether any adapter finds a row an install does not seed, or a record it cannot read."""
+def read_sources(source: core.Source, adapters=import_registry.ADAPTERS):
+    """One pass over every store: (whether there is a row an install does not seed, refusals that stop, records that
+    will be left out)."""
+    user_data, stopping, listed = False, [], []
     for adapter in adapters:
-        for item in adapter.read(source):
-            if isinstance(item, core.Refused) or item.table not in adapter.control:
-                return True
-    return False
+        try:
+            for item in adapter.read(source):
+                if not isinstance(item, core.Refused):
+                    user_data = user_data or item.table not in adapter.control
+                    continue
+                user_data = True
+                if item.code in OWN_REFUSALS:
+                    continue
+                stopped_print = item.code == "I27" and item.reason.startswith(STOPPED_PRINT)
+                if item.stops or stopped_print or item.code == INVENTORY_CODE:
+                    restore = ", or restore it from a backup, then check again"
+                    action = ("delete that record in the Hub and enter it again" + restore if item.code == INVENTORY_CODE
+                              else "then check again" if stopped_print       # the reason already says to finish it
+                              else "correct it" + restore)
+                    stopping.append(Refusal("record", f"{item.place} cannot be imported: {item.reason}.", action))
+                else:
+                    listed.append(f"{item.code} {item.place}: {item.reason}")
+        except Exception as e:  # noqa: BLE001 - a store that cannot be read is not an empty one
+            user_data = True
+            stopping.append(Refusal("record", f"The store {' '.join(adapter.codes)} cannot be read ({type(e).__name__}).",
+                                    "correct the folder's rights or restore it from a backup"))
+    return user_data, tuple(stopping), tuple(listed)
 
 
 def unfinished_saves(state: Path):
@@ -205,11 +272,15 @@ def unfinished_renames(source: core.Source):
         names = ", ".join(f"{old!r} to {new!r}" for old, new, _ in plan["renames"])
         yield Refusal("location_rename", f"The location rename {names} is not finished.",
                       f"save the storage list again with the Hub running to finish it, or give it up: {DISCARD_ACTION}")
+    from ...bridge import registry
+
     path = source.state / PRINTER_RENAME
     if not os.path.lexists(path):
         return
     try:
         intent = json.loads(core.read_bytes(path))
+        if not registry._sound_plan(intent):
+            raise ValueError
         what = f"of printer {intent['serial']} from {intent['old']!r} to {intent['new']!r}"
         action = (f"finish it with: sudo spoolwarden printer rename {intent['serial']} \"{intent['new']}\", or give it up: "
                   f"{DISCARD_ACTION}")
@@ -223,8 +294,9 @@ def refused_storage(source: core.Source):
     for item in events._read_storage(source):
         if isinstance(item, core.Refused):
             yield Refusal("storage", f"{item.place} cannot be imported: {item.reason}.",
-                          f"restore {source.state / item.place} from a backup, or move it away to build the list again "
-                          "from the old settings")
+                          f"restore {source.state / item.place} from a backup. Moving storage.xml away instead builds "
+                          "the list from the old settings, and later location changes are lost; a damaged set-aside "
+                          "copy (.unreadable) can be moved away")
 
 
 def unfinished_work(source: core.Source) -> tuple[Refusal, ...]:
@@ -235,12 +307,18 @@ def unfinished_work(source: core.Source) -> tuple[Refusal, ...]:
                         "correct the folder's rights, then check again"),)
 
 
+def _raise_unless_absent(error: OSError) -> None:
+    if not isinstance(error, FileNotFoundError):
+        raise error
+
+
 def source_size(source: core.Source) -> int:
-    """Bytes of the regular files under the source folders, each file once, without the backups."""
+    """Bytes of the regular files under the source folders, each file once, without the backups. OSError when a folder
+    cannot be listed."""
     skip = os.path.abspath(source.backups) if source.backups is not None else None
     seen: dict[tuple[int, int], int] = {}       # (device, inode) -> size
     for root in (source.etc, source.state, source.web, source.inventory):
-        for folder, names, files in os.walk(root):
+        for folder, names, files in os.walk(root, onerror=_raise_unless_absent):
             names[:] = [n for n in names if os.path.abspath(os.path.join(folder, n)) != skip]
             for name in files:
                 try:
@@ -253,17 +331,30 @@ def source_size(source: core.Source) -> int:
 
 
 def newest_backup() -> Backup | None:
+    """The newest verified backup of this Hub, by the time its manifest states."""
     from ...backup import archive, assurance
-    from ...backup.policy import BackupError
+    from ...backup.policy import BackupError, host
 
-    for entry in archive.listing():         # newest first
+    best, rank = None, ()
+    for entry in archive.listing():         # newest file first
+        if best is not None and rank[1] and time.time() - entry.at > MAX_BACKUP_AGE:
+            break                           # a fresh one is found and this file and all after it are old
         try:
             result = assurance.inspect_retained(entry.name)
-        except BackupError:
+            made = datetime.strptime(result.get("created") or "", "%Y-%m-%dT%H:%M:%S%z").timestamp()
+        except (BackupError, ValueError):
             continue
-        if result.get("integrity") == "verified":
-            return Backup(entry.at, bool(result.get("enterprise")))
-    return None
+        if result.get("integrity") != "verified" or result.get("host") != host():
+            continue
+        found = Backup(made, bool(result.get("enterprise")), result.get("inventory") or "")
+        age = time.time() - found.at
+        # not from the future, then fresh, then holding the inventory and the database, then the newest
+        of = (age >= -CLOCK_SLACK, age <= MAX_BACKUP_AGE, found.inventory == NATIVE, found.database, found.at)
+        if best is None or of > rank:
+            best, rank = found, of
+        if all(of[:4]):
+            break
+    return best
 
 
 def read_database(connection, roles: dict[str, str]) -> Database:
@@ -274,8 +365,8 @@ def read_database(connection, roles: dict[str, str]) -> Database:
 
     with connection.cursor() as cur:
         cur.execute("SELECT current_setting('server_version_num')::int / 10000, pg_get_userbyid(datdba),"
-                    " pg_encoding_to_char(encoding), datcollate FROM pg_database WHERE datname = current_database()")
-        major, owner, encoding, collation = cur.fetchone()
+                    " pg_encoding_to_char(encoding), datcollate, datlocprovider FROM pg_database WHERE datname = current_database()")
+        major, owner, encoding, collation, provider = cur.fetchone()
 
         def exists(table: str) -> bool:
             cur.execute("SELECT to_regclass(%s) IS NOT NULL", (table,))
@@ -298,34 +389,49 @@ def read_database(connection, roles: dict[str, str]) -> Database:
         targets = [t for t in import_registry.import_tables()
                    if t not in import_registry.SHARED_TABLES and t.split(".")[0] not in KEPT_SCHEMAS]
         records = 0
-        if exists("audit.event"):
-            cur.execute("SELECT count(*) FROM audit.event")
-            records = cur.fetchone()[0]
+        for table in ("audit.event", "identity.app_user"):
+            if exists(table):
+                cur.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(*table.split("."))))
+                records += cur.fetchone()[0]
         return Database(
             major=major, owner=owner, expected_owner=names["owner"], encoding=encoding, collation=collation,
             schema=schema, cutover_row=filled(f"{dm.SINGLETON_SCHEMA}.{dm.SINGLETON_NAME}"),
             missing_tables=tuple(t for t in JOURNAL_TABLES if not exists(t)),
             missing_roles=tuple(sorted(set(names.values()) - present)),
             leftovers=tuple(t for t in (*targets, "sw_meta.import_pending") if filled(t)),
-            records=records)
+            records=records, provider=provider)
 
 
 def _database_facts() -> tuple[bool, Database | None, str]:
     """(remote, what it answered, why it did not)."""
     from . import conninfo
 
-    remote = False
     try:
         import psycopg
-
+    except ImportError:
+        return False, None, "driver"
+    try:
         cfg = conninfo.load_config()
-        remote = cfg.mode == "remote"
         params = conninfo.build_conninfo_params(cfg, "owner")
-        with psycopg.connect(**params) as connection:
+    except Exception:  # noqa: BLE001 - no settings to connect with
+        return False, None, "settings"
+    remote = cfg.mode == "remote"
+    try:
+        connection = psycopg.connect(**params)     # params carry the connect timeout
+    except psycopg.OperationalError:
+        # a server that takes connections refused this one: its words depend on its language
+        ping = psycopg.pq.PGconn.ping(psycopg.conninfo.make_conninfo(**params).encode())
+        if ping == psycopg.pq.Ping.OK:
+            return remote, None, "login"
+        return remote, None, "remote" if remote else "local"       # silent, or still starting
+    except psycopg.Error:
+        return remote, None, "check"
+    try:
+        with connection:
             connection.read_only = True
             return remote, read_database(connection, dict(cfg.roles)), ""
-    except Exception as e:  # noqa: BLE001 - whatever stops the read is the refusal; the type names it, not the values
-        return remote, None, type(e).__name__
+    except psycopg.Error:
+        return remote, None, "check"
 
 
 def gather(source: core.Source | None = None) -> Facts:
@@ -335,17 +441,23 @@ def gather(source: core.Source | None = None) -> Facts:
         seals = tuple(str(p) for p in dm.find_seals())
     except OSError as e:
         seals = (f"(the seal search failed: {type(e).__name__})",)
+    user_data, stopping, listed = read_sources(source)
+    unfinished = (*unfinished_work(source), *stopping)
     try:
-        user_data = has_user_data(source)
-    except Exception:  # noqa: BLE001 - a store that cannot be read is not an empty one
-        user_data = True
+        size = source_size(source)
+    except OSError as e:
+        size = 0
+        unfinished += (Refusal("unreadable", f"A source folder cannot be listed ({type(e).__name__}).",
+                               "correct the folder's rights, then check again"),)
     remote, database, note = _database_facts()
     state = Path(source.state)
     return Facts(
         mode=dm.read_mode().mode, seals=seals, remote=remote, database=database, database_note=note,
-        user_data=user_data, source_bytes=source_size(source),
+        backend=config.load().get("inventory_backend") or "spoolman",    # unset is the old outside inventory
+        inventory_file=(source.inventory / "inventory.db").is_file(),
+        user_data=user_data, source_bytes=size,
         free_bytes=shutil.disk_usage(state if state.exists() else state.parent).free,
-        backup=newest_backup(), unfinished=unfinished_work(source))
+        backup=newest_backup(), unfinished=unfinished, listed=listed)
 
 
 def check(source: core.Source | None = None) -> Report:

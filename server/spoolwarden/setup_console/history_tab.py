@@ -3,7 +3,7 @@
     GET  /setup/api/activity                  (open)     activity events with actor/subject/kind filters
     POST /setup/api/events/{id}/undo          (code)     undo a reversible event
     POST /setup/api/saves/{id}/give-up        (code)     end an unfinished save of new spools that Checks shows
-    POST /setup/api/renames/discard           (code)     give up the unfinished renames that Checks shows
+    POST /setup/api/renames/{kind}/discard    (code)     give up an unfinished rename that Checks shows
     GET  /setup/api/health                    (open)     check health history (days=7|30)
     GET  /setup/api/export/{set}.csv          (code)     CSV export download
     POST /setup/api/import/spools             (code)     CSV spool import (raw body, X-Setup-Code)
@@ -287,11 +287,15 @@ def routes(page) -> list[tuple]:
 
     async def discard_rename_route(request, body):
         from .. import rename_discard
-        found, copy = await anyio.to_thread.run_sync(rename_discard.discard)
-        if not found:
+        kind = request.path_params.get("kind", "")
+        if not await anyio.to_thread.run_sync(rename_discard.unfinished):
             raise Refused(404, say("check_rename_none"))
-        page.audit(request, "unfinished rename discarded")
-        return {"discarded": [item.text for item in found], "left": [x for item in found for x in item.left], "copy": copy}
+        try:
+            item, copy = await anyio.to_thread.run_sync(rename_discard.discard, kind, str(body.get("token") or ""))
+        except rename_discard.Changed as e:
+            raise Refused(409, str(e)) from None
+        page.audit(request, f"unfinished {kind} rename discarded")
+        return {"discarded": item.text, "left": [*item.left, *item.moved], "copy": copy}
 
     async def health_route(request, body):
         days = _parse_int(request.query_params.get("days"), "days")
@@ -427,7 +431,7 @@ def routes(page) -> list[tuple]:
         ("/activity", g(activity), "GET"),
         ("/events/{id}/undo", w(undo_route), "POST"),
         ("/saves/{id}/give-up", w(give_up_route), "POST"),
-        ("/renames/discard", w(discard_rename_route), "POST"),
+        ("/renames/{kind}/discard", w(discard_rename_route), "POST"),
         ("/health", g(health_route), "GET"),
         ("/export/{set}.csv", g(export_csv), "GET"),
         ("/import/spools", rw(import_spools), "POST"),

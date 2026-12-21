@@ -695,6 +695,10 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("spools.inventory", RO)       # the inventory screens' reads; their writes keep the settings fallback
     if upper_method == "POST" and _PAGE_VENDOR_RENAME.fullmatch(clean_path):
         return ("spools.inventory", RW)       # a vendor rename, as its Hub API twin PATCH /api/vendors/{id}
+    if upper_method == "POST" and clean_path == "/setup/api/renames/location/discard":
+        return ("spools.storage", RW)         # who may rename a location may give the rename up
+    if upper_method == "POST" and clean_path == "/setup/api/renames/printer/discard":
+        return ("printers.manage", RW)
     if clean_path == "/setup/api/operations/devices":
         return ("devices.paired", RO)
     if clean_path in ("/setup/api/operations/assurance", "/setup/api/environment/sensors",
