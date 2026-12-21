@@ -39,7 +39,7 @@ CREATE TABLE intake.failed_read (  -- S13
 CREATE TABLE intake.failed_read_photo (  -- S13
   holder text NOT NULL DEFAULT 'hub' CHECK (holder IN ('hub', 'web')),  -- whose folder it was: the web role sees its own only
   read_id text NOT NULL REFERENCES intake.failed_read (read_id) ON DELETE CASCADE,  -- whose photo
-  n integer NOT NULL CHECK (n BETWEEN 0 AND 7),  -- order
+  n integer NOT NULL CHECK (n BETWEEN 1 AND 8),  -- photo number as the files count it
   jpeg bytea NOT NULL CHECK (octet_length(jpeg) <= 3145728),  -- the photo
   PRIMARY KEY (read_id, n)
 );
@@ -52,7 +52,7 @@ CREATE TABLE intake.pending_read (  -- S14
 
 CREATE TABLE intake.pending_read_photo (  -- S14
   read_id text NOT NULL REFERENCES intake.pending_read (read_id) ON DELETE CASCADE,  -- whose photo
-  n integer NOT NULL CHECK (n BETWEEN 0 AND 7),  -- order
+  n integer NOT NULL CHECK (n BETWEEN 1 AND 8),  -- photo number as the files count it
   jpeg bytea NOT NULL CHECK (octet_length(jpeg) <= 3145728),  -- the photo
   PRIMARY KEY (read_id, n)
 );
@@ -68,7 +68,7 @@ CREATE INDEX history_record_published_idx ON intake.history_record (published_at
 
 CREATE TABLE intake.history_photo (  -- S15
   record_id text NOT NULL REFERENCES intake.history_record (record_id) ON DELETE CASCADE,  -- whose photo
-  n integer NOT NULL CHECK (n BETWEEN 0 AND 7),  -- order
+  n integer NOT NULL CHECK (n BETWEEN 1 AND 8),  -- photo number as the files count it
   jpeg bytea NOT NULL CHECK (octet_length(jpeg) <= 3145728),  -- the photo
   PRIMARY KEY (record_id, n)
 );
