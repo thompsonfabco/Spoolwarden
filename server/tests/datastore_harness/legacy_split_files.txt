@@ -197,6 +197,7 @@ test_enterprise_workshop.py
 test_enterprise_workshop_pagination.py
 test_enterprise_workshop_usage.py
 test_environment_visibility_upstream.py
+test_epg_fixture.py
 test_hub_enterprise_lock.py
 test_hub_enterprise_passkeys.py
 test_journal_commit.py

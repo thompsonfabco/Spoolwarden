@@ -57,6 +57,7 @@ from .systemd_units import (
     _write_enterprise_db_dropins,
     inventory_remote_dropins,
     _write_enterprise_key_dropins,
+    _write_web_key_dropin,
     run_checked,
     write_avahi,
     write_hub_dropin,
@@ -604,6 +605,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         if info is not None:
             ex.ok(["systemctl", "disable", "--now", cluster.cluster_unit(info.major)])
         _write_enterprise_key_dropins(ex, False)
+        _write_web_key_dropin(ex, False)
         _write_enterprise_db_dropins(ex, on=False)
         if info is not None:
             # an `auto` cluster starts with postgresql.service at boot; `manual` keeps the kept cluster down. The
@@ -739,12 +741,21 @@ def _enterprise_key_mode(ex: _Exec) -> bool:
               f"(it needs systemd {secrets_store.CREDENTIAL_MIN_SYSTEMD} or later with systemd-creds); the key file "
               "stays")
     try:
-        moved = secrets_store.use_credential() if mode == "credential" else secrets_store.use_key_file()
+        if mode == "credential":
+            moved = secrets_store.use_credential()
+        else:
+            moved = secrets_store.use_key_file()
+            moved = secrets_store.ensure_key_file() or moved
     except (secrets_store.SecretsError, OSError) as e:
         print(f"warning: the enterprise master key stays where it is ({e})")
         moved = False
     have = os.path.lexists(secrets_store.credential_path())
     changed = _write_enterprise_key_dropins(ex, have)
+    try:
+        moved = secrets_store.refresh_web_key() or moved
+    except (secrets_store.SecretsError, OSError) as e:
+        print(f"warning: the web unit's key was not written ({e})")
+    changed = _write_web_key_dropin(ex, True) or changed
     if moved:
         print("Enterprise master key: " + ("an encrypted systemd credential (no key file is kept)" if have
                                            else f"the key file {secrets_store._master_key_path()}"))
@@ -758,7 +769,7 @@ def refresh_enterprise_key_mode(*, run: Callable[[list[str]], None] = run_checke
     changed = _enterprise_key_mode(ex)
     try:
         ex.cmd(["systemctl", "daemon-reload"])
-        ex.cmd(["systemctl", "try-restart", "filament-kit.service"])
+        ex.cmd(["systemctl", "try-restart", "filament-kit.service", "filament-kit-web.service"])
     except (subprocess.CalledProcessError, OSError) as e:
         raise ApplyError(f"enterprise master key: {e}") from e
     return changed
