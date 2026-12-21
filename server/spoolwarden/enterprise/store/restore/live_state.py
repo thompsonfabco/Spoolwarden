@@ -79,9 +79,69 @@ def _append_field_el(parent: ET.Element, name: str, val: Any) -> None:
         f.text = text
 
 
-def _write_disaster_live_state(live_xml_path: Path) -> str:
+def _identity_values(cur: Any) -> list[tuple[str, str, str, int]]:
+    """(schema, table, column, last value given out or 0) of each listed identity column the database has."""
+    from .steps import _IDENTITY_COLUMNS  # steps imports this module
+
+    out: list[tuple[str, str, str, int]] = []  # one entry per column that exists
+    for sch, tbl, col in _IDENTITY_COLUMNS:
+        cur.execute("SELECT to_regclass(%s)", (f"{sch}.{tbl}",))
+        if cur.fetchone()[0] is None:
+            continue
+        cur.execute("SELECT coalesce(pg_catalog.pg_sequence_last_value("
+                    "pg_catalog.pg_get_serial_sequence(%s, %s)::regclass), 0)", (f"{sch}.{tbl}", col))
+        out.append((sch, tbl, col, int(cur.fetchone()[0])))
+    return out
+
+
+def _append_given_ids(root: ET.Element, cur: Any) -> None:
+    """Add what the database has given out (identity values, selection generations) to `root`. A read that fails adds
+    nothing, and the restore then leaves a gap; the savepoint keeps the capture's transaction usable."""
+    try:
+        cur.execute("SAVEPOINT given_ids")
+        values = _identity_values(cur)
+        generations: list[Any] = []
+        cur.execute("SELECT to_regclass('ops.inventory_selection') IS NOT NULL")
+        if cur.fetchone()[0]:
+            cur.execute("SELECT selection_key, generation FROM ops.inventory_selection ORDER BY selection_key")
+            generations = list(cur.fetchall())
+        given = ET.Element("given-ids")
+        for sch, tbl, col, last in values:
+            ET.SubElement(given, "identity", schema=sch, table=tbl, column=col, last=str(last))
+        for key, generation in generations:
+            ET.SubElement(given, "selection", key=str(key), generation=str(int(generation)))
+        cur.execute("RELEASE SAVEPOINT given_ids")
+    except Exception:  # noqa: BLE001 - "cannot be read" is an answer here
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT given_ids")
+        except Exception:  # noqa: BLE001
+            pass
+        return
+    root.append(given)
+
+
+def _append_given_ids_of_damaged(root: ET.Element, live_conninfo: str) -> None:
+    """Disaster mode: read the ids if the database still answers and is one that was in use. An empty rebuilt database
+    says nothing about what the old one gave out, so it adds nothing."""
+    try:
+        conn = _connect(live_conninfo, autocommit=False)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT EXISTS (SELECT 1 FROM policy.document)")
+                if cur.fetchone()[0] is True:
+                    _append_given_ids(root, cur)
+            conn.rollback()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return
+
+
+def _write_disaster_live_state(live_xml_path: Path, live_conninfo: str | None = None) -> str:
     """``live.xml`` for disaster mode, which only the caller's explicit request selects (revision 5 §11.5)."""
     root = ET.Element("live-security-state", version="1", mode="disaster", file_last_id=str(_file_store_last_id()))
+    if live_conninfo is not None:
+        _append_given_ids_of_damaged(root, live_conninfo)
     ET.indent(root)
     _atomic_write_bytes(live_xml_path, ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n", 0o600)
     return "disaster"
@@ -132,6 +192,7 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
                 )
 
             root.set("mode", "same_host")
+            _append_given_ids(root, cur)
             cur.execute("SELECT to_regclass('production.scope_deployment')")
             scope_revision = 0
             if cur.fetchone()[0] is not None:
@@ -450,6 +511,14 @@ def _read_live_state(live_xml_path: Path) -> dict[str, Any]:
         el.get("id") or "": int(el.get("floor") or "1")
         for el in root.findall("production-printer-floors/printer")
         if el.get("id")
+    }
+    given = root.find("given-ids")
+    out["identity_values"] = None if given is None else {
+        (el.get("schema") or "", el.get("table") or "", el.get("column") or ""): int(el.get("last") or "0")
+        for el in given.findall("identity")
+    }
+    out["selection_generations"] = None if given is None else {
+        el.get("key") or "": int(el.get("generation") or "0") for el in given.findall("selection")
     }
     if mode != "same_host":
         return out
