@@ -38,8 +38,7 @@ ARCHIVE = "archive.zip"            # in work_dir: the opened (decrypted) archive
 FOLDER = "restore-files"           # beside the journal, root only: staged files, prior versions and their state
 STATE = "state.xml"                # in FOLDER: every file of the restore and how far it is
 
-_ETC, _STATE, _WEB, _STATION = (  # the archive's names of the four roots
-    "etc/filament-kit", "var/lib/filament-kit", "var/lib/filament-kit-web", "etc/filament-kit-station")
+_ETC, _STATE, _WEB, _STATION = (name for name, _ in policy.roots())    # the archive's names of the four roots
 _TABLE_KEY = {_ETC: "etc", _STATE: "state"}    # the roots perms.TABLE knows, by the prefix of its keys
 # (file, folder) where the table has no entry
 _DEFAULT = {

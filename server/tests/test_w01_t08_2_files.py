@@ -19,8 +19,7 @@ from spoolwarden.import_adapters import core
 
 pytestmark = pytest.mark.skipif(not safe_fs.supported(), reason="the files are restored on a Linux Hub only")    # safe_fs needs folder descriptors
 
-ETC, STATE, WEB, STATION = ("etc/filament-kit", "var/lib/filament-kit", "var/lib/filament-kit-web",
-                            "etc/filament-kit-station")    # the archive's root names
+ETC, STATE, WEB, STATION = (name for name, _ in policy.roots())    # the archive's root names
 DUMP = b"dump"                                             # the database part of every archive here
 CUTOVER = "0f8fad5b-d9cb-469f-a165-70867728950e"           # the installation the archives are of
 
