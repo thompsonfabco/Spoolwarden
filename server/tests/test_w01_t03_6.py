@@ -132,8 +132,9 @@ def _plan(*rows):
             "outcome": "finished", "pct": 100.0, "at": AT, "run": None, "printer_name": "P1S"}
     settlement.working(plan)
     for grams, send in rows:
-        settlement.make_row(plan, _entry(grams) if send else _entry(None, None), send=send, used_before=0,
-                            material="PLA")
+        entry = _entry(grams) if send else _entry(None, None)
+        del entry["id"]     # as the Hub's own rows (usage.py): `make_row` gives the entry its row's id
+        settlement.make_row(plan, entry, send=send, used_before=0, material="PLA")
     return plan
 
 

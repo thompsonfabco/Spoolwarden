@@ -186,8 +186,9 @@ def check_use(entry, spool_id: int, spool: dict, measurement: dict) -> dict:
 
 def debited(cursor, claim, row: dict, grams: float) -> dict:
     """Book the debit that was just made in this transaction: its row (planned rows become confirmed), audit row and
-    receipt link. A row with a final state is refused, so the transaction and its debit roll back."""
-    row = {**row, "grams": round(grams, 2) if row["grams"] is None else row["grams"]}
+    receipt link. A row with a final state is refused, so the transaction and its debit roll back. A length's grams are
+    kept as the spool took them, to the thousandth its weights keep, so a reversal gives back exactly that."""
+    row = {**row, "grams": round(grams, 3) if row["grams"] is None else row["grams"]}
     found = _insert(cursor, row, attempt=1, final=(
         "DO UPDATE SET state = 'confirmed', attempt = inventory.usage_entry.attempt + 1, error = NULL"
         " WHERE inventory.usage_entry.state IN ('planned', 'sending', 'uncertain')"))

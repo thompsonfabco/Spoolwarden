@@ -68,7 +68,7 @@ def test_a_row_that_waits_for_the_owner_survives_a_restart(service):
 def test_the_last_print_note_survives_a_restart(service):
     """H3: a print reported again after a restart is known as the last one, not billed as a new print."""
     note = last_print.LastPrint(SERIAL)
-    note._note({"job": "cube", "plate": 1, "task_id": "", "subtask_id": ""}, settled=True, print_id="p1")
+    note._note({"job": "cube", "plate": "1", "task_id": "", "subtask_id": ""}, settled=True, print_id="p1")
     _forget_process()
     again = last_print.LastPrint(SERIAL)
     again.refresh()
