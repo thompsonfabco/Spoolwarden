@@ -103,10 +103,9 @@ def privilege_mismatches(conn: Any) -> list[str]:
         owner = roles["owner"]
         managed = [r for r in _present_roles((*_DEFINER_KEYS, *_PROCESS_KEYS), roles) if r != owner]
         base_tables = _existing_base_tables(cur)
-        tables = base_tables & set(manifest.tables)
-        expected = _expected_rights(cur, sql, manifest, base_tables, roles)
-
+        tables = base_tables.keys() & set(manifest.tables)
         judged = {*managed, "PUBLIC"}
+        expected = {r for r in _expected_rights(cur, sql, manifest, base_tables, roles) if r[3] in judged}
         actual: set[_Right] = set()
         for schema, table, column, role, privilege, grantable in _actual_rights(cur):
             if (schema, table) not in tables or role not in judged:

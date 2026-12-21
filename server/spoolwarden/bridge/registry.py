@@ -70,6 +70,7 @@ _lock = threading.Lock()
 # moved_store.Unreachable and is never "no printers".
 LOCK_SQL = "LOCK TABLE printer.registry IN SHARE ROW EXCLUSIVE MODE"  # one registry change at a time
 _TX: contextvars.ContextVar = contextvars.ContextVar("registry_tx", default=None)  # the open locked write of _locked()
+_ACTOR: contextvars.ContextVar = contextvars.ContextVar("registry_actor", default=None)  # who the open change is for
 _SECRET_FIELDS = ("access_code", "api_key")  # Printer fields kept sealed, never in `body`
 _BODY_TEXT = ("name", "model", "ip", "cert_fp", "host")  # Printer text fields kept in `body`
 
@@ -290,8 +291,10 @@ def _db_body(p: Printer) -> dict:
 
 
 def _db_actor() -> str:
-    """Who changed a sealed row: the root helper (the CLI) or the Hub's service."""
-    return "helper" if hasattr(os, "geteuid") and os.geteuid() == 0 else "service"
+    """Who changed a sealed row: the actor the change was made for (the caller's `actor`, else the request's
+    `acting` block), else the root helper (the CLI) or the Hub's service."""
+    process = "helper" if hasattr(os, "geteuid") and os.geteuid() == 0 else "service"
+    return event_sink.actor_ref(_ACTOR.get(), default=process)
 
 
 def _db_write(tx, printers: dict[str, Printer]) -> None:
@@ -412,7 +415,7 @@ def _write(printers: dict[str, Printer]) -> None:
 
 
 @contextmanager
-def _write_with_event(printers: dict[str, Printer], pending: bool = False):
+def _write_with_event(printers: dict[str, Printer], pending: bool = False, actor=None):
     """Keep registry changes and their audit event together under the caller's registry lock.
 
     A rename may already have moved inventory slots. Restore its pending intent as well so a
@@ -420,7 +423,11 @@ def _write_with_event(printers: dict[str, Printer], pending: bool = False):
     In the database the rows go back with the transaction of `_locked()`, which the refusal ends.
     """
     if _db():
-        _write_after_slot_rename(printers, pending)
+        token = _ACTOR.set(actor)    # the sealed rows name who the change is for (T05-3)
+        try:
+            _write_after_slot_rename(printers, pending)
+        finally:
+            _ACTOR.reset(token)
         try:
             yield
         except datastore_mode.DatastoreRefused:
@@ -544,7 +551,7 @@ def add_extension(p: Printer, *, actor=None) -> Printer:
             raise AlreadyConfigured(p.serial)
         p = replace(p, name=_free_name(p.name, printers))
         printers[p.serial] = p
-        with _write_with_event(printers):
+        with _write_with_event(printers, actor=actor):
             if actor is not None or event_sink._actor.get() is not None:
                 event_sink.emit("printer.added", {"type": "printer", "id": p.serial, "name": display_name(p)},
                                 {"family": p.family}, actor=actor)
@@ -573,7 +580,7 @@ def remove(serial: str, *, actor=None) -> bool:
         _check_reset_allowed(serial)
         old = printers[serial]
         del printers[serial]
-        with _write_with_event(printers):
+        with _write_with_event(printers, actor=actor):
             if old.configured and (actor is not None or event_sink._actor.get() is not None):
                 event_sink.emit("printer.removed", {"type": "printer", "id": serial, "name": display_name(old)},
                                 {"family": old.family}, actor=actor)
@@ -859,7 +866,7 @@ def rename_with_result(serial: str, name: str, *, actor=None, inventory_client=N
         if not pending and p.name == name:
             return RenameResult(previous, previous, False)
         p.name = name
-        with _write_with_event(printers, pending):
+        with _write_with_event(printers, pending, actor=actor):
             if p.configured and (actor is not None or event_sink._actor.get() is not None):
                 event_sink.emit("printer.changed", {"type": "printer", "id": serial, "name": display_name(p)},
                                 {"family": p.family, "names": "name"}, actor=actor)
@@ -931,7 +938,7 @@ def set_code(serial: str, code: str, name: str | None = None, replace: bool = Fa
         p.configured = True
         p.cert_fp = ""          # adding the printer again with its code = trust the leaf it presents next
         printers[serial] = p
-        with _write_with_event(printers, pending):
+        with _write_with_event(printers, pending, actor=actor):
             if actor is not None or event_sink._actor.get() is not None:
                 event_sink.emit("printer.added" if first else "printer.changed",
                                 {"type": "printer", "id": serial, "name": display_name(p)},
@@ -957,7 +964,7 @@ def add_bambu(serial: str, name: str, model: str, ip: str, code: str, *, actor=N
             name = _free_name(given or serial, printers, serial)
         p = Printer(serial, name, model, ip, code, True)
         printers[serial] = p
-        with _write_with_event(printers, pending):
+        with _write_with_event(printers, pending, actor=actor):
             if actor is not None or event_sink._actor.get() is not None:
                 event_sink.emit("printer.added" if (old is None or not old.configured) else "printer.changed",
                                 {"type": "printer", "id": serial, "name": display_name(p)},
@@ -1046,7 +1053,7 @@ def add_klipper(name: str, host: str, port: int = 7125, *, actor=None) -> Printe
             p = Printer(serial=slug(name, set(printers)), name=_free_name(name, printers), family="klipper",
                         host=host, port=int(port), configured=True)
         printers[p.serial] = p
-        with _write_with_event(printers):
+        with _write_with_event(printers, actor=actor):
             if actor is not None or event_sink._actor.get() is not None:
                 event_sink.emit("printer.added", {"type": "printer", "id": p.serial, "name": display_name(p)},
                                 {"family": "klipper"}, actor=actor)
@@ -1062,7 +1069,7 @@ def set_api_key(pid: str, key: str, *, actor=None) -> bool:
         if p is None or p.family != "klipper":
             return False
         p.api_key = key.strip()
-        with _write_with_event(printers):
+        with _write_with_event(printers, actor=actor):
             if p.configured and (actor is not None or event_sink._actor.get() is not None):
                 event_sink.emit("printer.changed", {"type": "printer", "id": pid, "name": display_name(p)},
                                 {"family": p.family, "names": "api_key"}, actor=actor)
@@ -1079,7 +1086,7 @@ def configure_klipper(pid: str, name: str = "", *, actor=None) -> bool:
         first = not p.configured
         p.configured = True
         p.name = name.strip() or p.name
-        with _write_with_event(printers):
+        with _write_with_event(printers, actor=actor):
             if first and (actor is not None or event_sink._actor.get() is not None):
                 event_sink.emit("printer.added", {"type": "printer", "id": pid, "name": display_name(p)},
                                 {"family": p.family}, actor=actor)
@@ -1101,7 +1108,7 @@ def set_address(serial: str, host: str, port: int | None = None, *, actor=None) 
             p.port = int(port) if port else p.port
         else:
             p.ip = host
-        with _write_with_event(printers):
+        with _write_with_event(printers, actor=actor):
             if p.configured and (actor is not None or event_sink._actor.get() is not None):
                 event_sink.emit("printer.changed", {"type": "printer", "id": serial, "name": display_name(p)},
                                 {"family": p.family, "names": "address"}, actor=actor)
@@ -1125,7 +1132,7 @@ def set_lane_data(pid: str, mode: str, *, actor=None) -> bool:
         if p is None or p.family != "klipper":
             return False
         p.lane_data = mode
-        with _write_with_event(printers):
+        with _write_with_event(printers, actor=actor):
             if p.configured and (actor is not None or event_sink._actor.get() is not None):
                 event_sink.emit("printer.changed", {"type": "printer", "id": pid, "name": display_name(p)},
                                 {"family": p.family, "names": "lane_data"}, actor=actor)

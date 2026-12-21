@@ -25,8 +25,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
 
 
-def published(version: int, colour: str):
-    """An opener that serves one library version."""
+def published(version: int, colour: str, products: tuple = ()):
+    """An opener that serves one library version, with a further entry for each of `products`."""
     entry = {"schema_version": 1, "vendor": "SUNLU", "product": "PLA+ 2.0", "material": "PLA", "colors": [colour],
              "bambu_parent": "Bambu PLA Tough+",
              "fields": {"nozzle_temperature_range_low": ["205"], "nozzle_temperature_range_high": ["245"]},
@@ -36,7 +36,15 @@ def published(version: int, colour: str):
     index = {"schema_version": 1, "library_version": version, "count": 1, "entries": [
         {"vendor": "SUNLU", "product": "PLA+ 2.0", "material": "PLA", "path": PATH,
          "sha256": hashlib.sha256(raw).hexdigest(), "updated": "2026-11-01"}]}
-    files = {URL + "index.json": json.dumps(index).encode("utf-8"), URL + PATH: raw}
+    files = {URL + PATH: raw}
+    for number, product in enumerate(products):
+        path = PATH.replace(".json", f"-{number}.json")
+        other = json.dumps({**entry, "product": product}).encode("utf-8")
+        index["entries"].append({**index["entries"][0], "product": product, "path": path,
+                                 "sha256": hashlib.sha256(other).hexdigest()})
+        files[URL + path] = other
+    index["count"] = len(index["entries"])
+    files[URL + "index.json"] = json.dumps(index).encode("utf-8")
 
     def opener(request, timeout=None):
         if request.full_url not in files:
@@ -86,12 +94,18 @@ def test_pg_adopt_installs_into_the_database(moved_pg, tmp_path):
     assert library.adopt(src) is None
 
 
-def test_pg_a_damaged_entry_is_never_served(moved_pg):
-    install(1, "Red")
+def test_pg_a_damaged_entry_is_never_served(moved_pg, caplog):
+    """D469: it is left out and named in the log, as in file mode; the others stay."""
+    assert library.update(URL, opener=published(1, "Red", ("PETG Other",))).changed
     with moved_store.write() as tx:
-        tx.cur.execute("UPDATE profiles.library_entry SET content = %s", (b"{}",))
-    with pytest.raises(library.LibraryError, match="damaged"):
-        colours()
+        tx.cur.execute("UPDATE profiles.library_entry SET content = %s WHERE path = %s", (b"{}", PATH))
+    found = library.load()
+    damaged = found.lookup("SUNLU", "PLA+ 2.0")
+    assert damaged is None or damaged.library is None
+    assert found.lookup("SUNLU", "PETG Other").library["colors"] == ["Red"]
+    assert any(PATH in record.getMessage() for record in caplog.records)
+    with pytest.raises(library.LibraryError, match="damaged"):     # asked for by itself it says why
+        library._stored_entry(found.root.name, PATH, hashlib.sha256(b"other").hexdigest())
 
 
 def test_pg_a_damaged_index_is_never_served(moved_pg):

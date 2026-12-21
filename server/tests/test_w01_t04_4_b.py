@@ -28,6 +28,9 @@ def _observation():
 def _enroll(monkeypatch):
     monkeypatch.setattr(config, "load", lambda: {"inventory_backend": "native",
                                                  "modules": {"server": True, "environment_monitoring": True}})
+    with moved_store.write() as tx:    # a paired station: enroll checks it again inside its write (T05-3)
+        tx.cur.execute("INSERT INTO devices.paired_device (device_id, name, token_hash, scope, paired_at, claimed_at)"
+                       " VALUES ('station1', 'station', %s, 'station', now(), now()) ON CONFLICT DO NOTHING", ("d" * 64,))
     at = datetime.now(timezone.utc) - timedelta(hours=1)
     form = {"revision": 0, "location": "Cabinet", "firmware": "1.2", "model": "AHT20", "reference": "fixture",
             "calibrated_at": (at - timedelta(days=1)).isoformat(), "min_c": 0, "max_c": 60, "min_rh": 0,

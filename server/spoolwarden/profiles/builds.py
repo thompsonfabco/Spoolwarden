@@ -147,6 +147,11 @@ class OtherPc(ProfileError):
                                           "(spoolwarden unpair <id>)", owner=owner)
 
 
+class NotPaired(ProfileError):
+    def __init__(self):
+        super().__init__(403, "not_paired", "this PC is no longer paired with this server; pair it again")
+
+
 class BadZip(ProfileError):
     def __init__(self, message: str):
         super().__init__(400, "bad_zip", message)
@@ -761,6 +766,14 @@ def check_owner(device_id: str) -> None:
         raise OtherPc(o)
 
 
+def _still_paired(tx, device_id: str) -> None:
+    """ENTERPRISE_PG: refuse (NotPaired) unless `device_id` itself is still paired, read in `tx`, the transaction
+    that makes the change. `check_owner` lets an owner that is no longer paired pass (`owner()` is then None), so a PC
+    unpaired during its upload or install report would otherwise be stored as the sync PC again (T05-3)."""
+    if pairing.paired_in(tx, device_id) is None:
+        raise NotPaired()
+
+
 # ---------- uploads ----------
 
 def _check_part(name: str, part: str) -> None:
@@ -1022,7 +1035,7 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
                     raise
             try:
                 # ENTERPRISE_PG: the old PC's records and the new tree and meta change in one transaction
-                with store_tx.writing(*store_tx.DOCUMENTS, *store_tx.LIVE) if database else nullcontext():
+                with store_tx.writing(*store_tx.DOCUMENTS, *store_tx.LIVE) if database else nullcontext() as tx:
                     now = time.time()
                     if changing_pc or fresh:
                         _forget_old_pc(meta)
@@ -1040,6 +1053,7 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
                         meta.update({prefix + "system_hash": h, prefix + "system_at": now, prefix + "system_presets": jsons})
                     if database:
                         _store_live(sub, tree, meta)
+                        _still_paired(tx, device_id)    # last, so an unpairing waits for this commit only
                     else:
                         _write_json(_live() / "meta.json", meta)
             except datastore_mode.DatastoreRefused:
@@ -1066,15 +1080,20 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
 
 # ---------- rebuild requests ----------
 
-def request_rebuild(reason: str, live_hash: str | None = None, *, orca_live_hash: str | None = None) -> None:
+def request_rebuild(reason: str, live_hash: str | None = None, *, orca_live_hash: str | None = None,
+                    device_id: str | None = None) -> None:
     """Ask for a build: (re)write `profiles/rebuild-request`, which filament-kit-build.path watches. The hashes
     are the PC's live folders the request was made from (Bambu Studio, Orca: ). ENTERPRISE_PG: the request is the
-    record `rebuild_request`; the file is then only touched, empty, to wake the path unit (_wake_builder)."""
+    record `rebuild_request`; the file is then only touched, empty, to wake the path unit (_wake_builder). A request
+    of the sync PC (`device_id`) is refused with NotPaired when that PC is no longer paired, read in the write."""
     _request_path()
     make_state_dir(_dir())
     data = {"at": time.time(), "reason": str(reason), "live_hash": live_hash, "orca_live_hash": orca_live_hash}
     if _record(_request_path()) is not None:
-        store_tx.put_document("rebuild_request", data)
+        with store_tx.writing(*store_tx.DOCUMENTS) as tx:
+            store_tx.put_document("rebuild_request", data)
+            if device_id is not None:
+                _still_paired(tx, device_id)    # last, so an unpairing waits for this commit only
         _wake_builder()
         return
     _write_atomic(_request_path(), (json.dumps(data) + "\n").encode("utf-8"), 0o644, state_owned=True)
@@ -1757,8 +1776,10 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
     # ENTERPRISE_PG: installed, updates, meta and owner edits change in one transaction (read under its locks)
     database = moved_store.in_database("C06")
     with _locked("live.lock"), _locked("state.lock"), \
-            store_tx.writing(*store_tx.DOCUMENTS, *store_tx.LIVE) if database else nullcontext():
+            store_tx.writing(*store_tx.DOCUMENTS, *store_tx.LIVE) if database else nullcontext() as tx:
         check_owner(device_id)
+        if database:
+            _still_paired(tx, device_id)
         prev = _installed() or {}
         seen = [i for i in prev.get("install_ids") or [] if isinstance(i, str)]
         if install_id is not None and install_id in seen:
@@ -1974,8 +1995,11 @@ def record_heartbeat(device_id: str, outcome: str, waiting_since: float | None, 
     check_owner(device_id)
     rec = {"device_id": device_id, "at": time.time(), "outcome": outcome, "waiting_since": waiting_since, "app": app,
            "stamp": (current() or {}).get("stamp")}
-    with _locked("live.lock"):
+    database = _record(_dir() / HEARTBEAT) is not None
+    with _locked("live.lock"), store_tx.writing(*store_tx.DOCUMENTS) if database else nullcontext() as tx:
         check_owner(device_id)
+        if database:
+            _still_paired(tx, device_id)
         _guard_states(HEARTBEAT)
         _write_json(_dir() / HEARTBEAT, rec)
     return rec

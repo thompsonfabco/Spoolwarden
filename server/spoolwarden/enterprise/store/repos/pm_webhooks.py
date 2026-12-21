@@ -102,8 +102,8 @@ def subscription(tx: Any, subscription_id: str, *, lock: bool = False) -> dict[s
 def subscriptions(tx: Any, owner_id: str, *, active: bool = False) -> list[dict[str, Any]]:
     """The owner's subscriptions in the order they were made."""
     where = " AND revoked_at IS NULL" if active else ""
-    tx.cur.execute("SELECT * FROM delivery.pm_webhook_subscription WHERE owner_id = %s" + where
-                   + " ORDER BY created_at, id", (owner_id,))
+    statement = "SELECT * FROM delivery.pm_webhook_subscription WHERE owner_id = %s" + where + " ORDER BY created_at, id"
+    tx.cur.execute(statement, (owner_id,))
     return [_subscription(row) for row in _rows(tx)]
 
 
@@ -156,8 +156,8 @@ def change_delivery(tx: Any, delivery_id: str, values: Mapping[str, Any]) -> int
 
     sets = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(c)) for c in values)
     params = [at(v) if c in _TIMES else v for c, v in values.items()]
-    tx.cur.execute(sql.SQL("UPDATE delivery.pm_webhook_delivery SET {} WHERE delivery_id = %s").format(sets),
-                   [*params, delivery_id])
+    statement = sql.SQL("UPDATE delivery.pm_webhook_delivery SET {} WHERE delivery_id = %s").format(sets)
+    tx.cur.execute(statement, [*params, delivery_id])
     return tx.cur.rowcount
 
 

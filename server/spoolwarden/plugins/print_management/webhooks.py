@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import http.client
@@ -116,6 +117,17 @@ def _in_db() -> bool:
 def _pg() -> Any:
     from ...enterprise.store.repos import pm_webhooks
     return pm_webhooks
+
+
+def in_database() -> bool:
+    """True when the state is in PostgreSQL: a caller's right can then be checked inside the write (`opener`)."""
+    return _in_db()
+
+
+def _opened(opener: Callable[[], Any] | None) -> Any:
+    """The write transaction of a change: `opener()` when the caller gave one (it checks the caller's right inside
+    the transaction it opens, webhooks_api), else the service's own (`moved_store.write`)."""
+    return opener() if opener is not None else moved_store.write()
 
 
 def _sealed() -> Any:
@@ -464,8 +476,10 @@ def create_subscription(
     project_key: str = "default",
     pool_id: str = "default",
     description: str = "",
+    opener: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
-    """Create a scoped webhook subscription and return its signing secret once."""
+    """Create a scoped webhook subscription and return its signing secret once. `opener` (PostgreSQL only) opens the
+    write transaction with the caller's right checked inside it."""
     if not isinstance(owner_id, str):
         raise WebhookValidationError("owner_id is required")
     owner_id = owner_id.strip()
@@ -482,7 +496,7 @@ def create_subscription(
     if len(set(event_kinds)) != len(event_kinds):
         raise WebhookValidationError("event_kinds must not contain duplicates")
     if _in_db():
-        return _pg_create_subscription(owner_id, url, event_kinds, project_key, pool_id, description)
+        return _pg_create_subscription(owner_id, url, event_kinds, project_key, pool_id, description, opener)
 
     with _LOCK:
         state = _load_state()
@@ -522,10 +536,19 @@ def create_subscription(
     return out
 
 
-def list_subscriptions(owner_id: str) -> list[dict[str, Any]]:
-    """List webhook subscriptions owned by owner_id without exposing secret material."""
+def _reading(tx: Any) -> Any:
+    """The caller's open transaction (`tx`), so its rows and the caller's scope come from one snapshot; else a read
+    of its own."""
+    if tx is not None:
+        return contextlib.nullcontext(tx)
+    return moved_store.read()
+
+
+def list_subscriptions(owner_id: str, *, tx: Any = None) -> list[dict[str, Any]]:
+    """List webhook subscriptions owned by owner_id without exposing secret material. `tx` (PostgreSQL only): read in
+    the caller's transaction."""
     if _in_db():
-        with moved_store.read() as tx:
+        with _reading(tx) as tx:
             subs = [_public_subscription(sub) for sub in _pg().subscriptions(tx, owner_id)]
         subs.sort(key=lambda item: item["created_at"])
         return subs
@@ -540,11 +563,12 @@ def list_subscriptions(owner_id: str) -> list[dict[str, Any]]:
     return subs
 
 
-def get_subscription(subscription_id: str, owner_id: str) -> dict[str, Any] | None:
-    """Return a single subscription and its dead-letter entries if owned by owner_id."""
+def get_subscription(subscription_id: str, owner_id: str, *, tx: Any = None) -> dict[str, Any] | None:
+    """Return a single subscription and its dead-letter entries if owned by owner_id. `tx` (PostgreSQL only): read
+    in the caller's transaction."""
     if _in_db():
         pg = _pg()
-        with moved_store.read() as tx:
+        with _reading(tx) as tx:
             sub = pg.subscription(tx, subscription_id)
             if sub is None or sub["owner_id"] != owner_id:
                 return None
@@ -567,11 +591,13 @@ def get_subscription(subscription_id: str, owner_id: str) -> dict[str, Any] | No
         return out
 
 
-def revoke_subscription(subscription_id: str, owner_id: str) -> dict[str, Any] | None:
-    """Revoke a subscription, purge queued deliveries, and block future delivery or replay."""
+def revoke_subscription(subscription_id: str, owner_id: str, *,
+                        opener: Callable[[], Any] | None = None) -> dict[str, Any] | None:
+    """Revoke a subscription, purge queued deliveries, and block future delivery or replay. `opener` (PostgreSQL
+    only) opens the write transaction with the caller's right checked inside it."""
     if _in_db():
         pg = _pg()
-        with moved_store.write() as tx:
+        with _opened(opener) as tx:
             pg.lock_owner(tx, owner_id)    # before the subscription, in enqueue's order
             sub = pg.subscription(tx, subscription_id, lock=True)
             if sub is None or sub["owner_id"] != owner_id:
@@ -894,12 +920,15 @@ def replay_delivery(
     *,
     sender: Callable[[str, dict[str, str], bytes], int | tuple[int, str]] | None = None,
     now: float | None = None,
+    opener: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
-    """Replay a queued or dead-lettered delivery with a fresh timestamp and the same idempotency key."""
+    """Replay a queued or dead-lettered delivery with a fresh timestamp and the same idempotency key. `opener`
+    (PostgreSQL only) opens the transaction that leases the delivery, with the caller's right checked inside it; the
+    send itself happens after that transaction ended."""
     tx_sender = sender or _default_sender
     current_time = float(time.time() if now is None else now)
     if _in_db():
-        return _pg_replay_delivery(subscription_id, delivery_id, owner_id, tx_sender, current_time)
+        return _pg_replay_delivery(subscription_id, delivery_id, owner_id, tx_sender, current_time, opener)
     with _LOCK:
         state = _load_state()
         sub = state["subscriptions"].get(subscription_id)
@@ -1004,9 +1033,9 @@ def get_dead_letter_queue(owner_id: str, subscription_id: str | None = None) -> 
 # that dies after the receiver took the delivery leaves the lease; once it runs out the same delivery id is sent again.
 
 def _pg_create_subscription(owner_id: str, url: str, event_kinds: list[str], project_key: str, pool_id: str,
-                            description: str) -> dict[str, Any]:
+                            description: str, opener: Callable[[], Any] | None = None) -> dict[str, Any]:
     pg = _pg()
-    with moved_store.write() as tx:
+    with _opened(opener) as tx:
         pg.lock_owner(tx, owner_id)
         validated_url = validate_destination_url(url, allowlist=pg.egress(tx))
         if pg.count_active(tx, owner_id) >= MAX_SUBSCRIPTIONS_PER_OWNER:
@@ -1147,7 +1176,7 @@ def _pg_deliver_pending(tx_sender: Callable[[str, dict[str, str], bytes], int | 
 
 def _pg_replay_delivery(subscription_id: str, delivery_id: str, owner_id: str,
                         tx_sender: Callable[[str, dict[str, str], bytes], int | tuple[int, str]],
-                        current_time: float) -> dict[str, Any]:
+                        current_time: float, opener: Callable[[], Any] | None = None) -> dict[str, Any]:
     pg = _pg()
     lease = pg.exact(current_time + CLAIM_LEASE_S)
 
@@ -1165,7 +1194,7 @@ def _pg_replay_delivery(subscription_id: str, delivery_id: str, owner_id: str,
             raise WebhookNotFoundError("webhook delivery not found")
         return rec
 
-    with moved_store.write() as tx:
+    with _opened(opener) as tx:
         sub = _subscription(tx)
         allowlist = pg.egress(tx)
         rec = _delivery(tx)

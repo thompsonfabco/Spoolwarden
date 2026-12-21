@@ -11,7 +11,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from ... import datastore_mode, demo, event_sink, hubport, lan, modules, pairing, shared_files, storage
+from ... import config, datastore_mode, demo, event_sink, hubport, lan, modules, moved_store, pairing, shared_files, storage
 from ...intake import CapReached, ReadError
 from ...inventory import save_request
 from ...inventory.save_replay import SaveError
@@ -71,7 +71,10 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         self.tag_cache: dict = {}
         self._kit_cache: dict = {}
         self.station: list = [None, None]
-        cfg = tools.cfg()
+        try:
+            cfg = tools.cfg()
+        except (moved_store.Unreachable, datastore_mode.DatastoreRefused):
+            cfg = config.load_bootstrap()     # `modules` from the files; the service restarts once the settings read
         self._kit = kit_api
         self.printers = None
         if "printers" in modules.enabled(cfg):

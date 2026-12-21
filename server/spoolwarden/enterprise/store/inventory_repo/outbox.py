@@ -4,13 +4,17 @@ from __future__ import annotations
 
 
 def add(cursor, row: dict) -> tuple[str, str]:
-    """Keep the request; the (digest, dataset id) kept under this key, which the caller compares with its own. The same
+    """Keep the request and who asked for it (`requested_by`); the (digest, dataset id) kept under
+    this key, which the caller compares with its own. The same
     request kept again after it ended as refused (withdrawn, or refused by the service) is pending again."""
     cursor.execute(
         "INSERT INTO ops.inventory_outbox (operation_id, producer, method, path, request_body, request_digest,"
-        " dataset_id) VALUES (%(operation_id)s, %(producer)s, %(method)s, %(path)s, %(request_body)s,"
-        " %(request_digest)s, %(dataset_id)s) ON CONFLICT (producer, operation_id) DO UPDATE"
-        " SET state = 'pending', updated_at = clock_timestamp() WHERE ops.inventory_outbox.state = 'refused'"
+        " dataset_id, requested_by) VALUES (%(operation_id)s, %(producer)s, %(method)s, %(path)s, %(request_body)s,"
+        " %(request_digest)s, %(dataset_id)s, %(requested_by)s) ON CONFLICT (producer, operation_id) DO UPDATE"
+        " SET state = 'pending', updated_at = clock_timestamp(), requested_by = CASE WHEN EXCLUDED.requested_by ="
+        " EXCLUDED.producer THEN coalesce(ops.inventory_outbox.requested_by, EXCLUDED.requested_by)"  # a retry by the Hub
+        " ELSE EXCLUDED.requested_by END"                                                             # keeps who asked
+        " WHERE ops.inventory_outbox.state = 'refused'"
         " AND ops.inventory_outbox.request_digest = EXCLUDED.request_digest"
         " AND ops.inventory_outbox.dataset_id = EXCLUDED.dataset_id", row)    # kept again: pending again (a
     # withdrawn request the owner then wants sent stays due over a restart until it has a clear answer)

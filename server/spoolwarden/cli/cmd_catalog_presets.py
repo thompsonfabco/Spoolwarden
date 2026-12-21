@@ -31,11 +31,8 @@ def _catalog_command(fn):
     """Report the mode's recovery action even when a later store open is refused."""
     @functools.wraps(fn)
     def run(*args, **kwargs):
-        from .. import moved_store
         try:
             return fn(*args, **kwargs)
-        except moved_store.Unreachable:
-            return _failed_row("The database does not answer.", "start PostgreSQL, then run the command again.")
         except library.LibraryError as exc:     # a damaged stored library
             return _failed_row(str(exc))
         except datastore_mode.DatastoreRefused as exc:

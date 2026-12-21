@@ -1,6 +1,7 @@
 """Scoped HTTP API for opt-in print management webhook subscriptions and replay."""
 from __future__ import annotations
 
+import contextlib
 import json
 from typing import Any
 
@@ -67,7 +68,7 @@ def _sub_visible(tx, principal: companion_auth.PrincipalProof, owner_id: str, su
 def _visible_or_none(tx, principal: companion_auth.PrincipalProof, actor: dict[str, Any], sub_id: str):
     """Return the caller's subscription, or None when it is missing or outside the caller's scope."""
     owner = _owner_from(principal, actor)
-    sub = webhooks.get_subscription(sub_id, owner)
+    sub = webhooks.get_subscription(sub_id, owner, tx=tx)
     if sub is None or not _sub_visible(tx, principal, owner, sub):
         return None
     return sub
@@ -76,10 +77,28 @@ def _visible_or_none(tx, principal: companion_auth.PrincipalProof, actor: dict[s
 def _owner_in_scope(tx, principal: companion_auth.PrincipalProof, actor: dict[str, Any], sub_id: str) -> str:
     """Return the caller's owner id once the subscription is known to sit inside the caller's scope."""
     owner = _owner_from(principal, actor)
-    sub = webhooks.get_subscription(sub_id, owner)
+    sub = webhooks.get_subscription(sub_id, owner, tx=tx)
     if sub is not None and not _sub_visible(tx, principal, owner, sub):
         raise webhooks.WebhookNotFoundError("webhook subscription not found")
     return owner
+
+
+def _checked_write(principal: companion_auth.PrincipalProof, owner_id: str, check, *, project: str | None = None):
+    """PostgreSQL: the opener of a change's write transaction, in the caller's own context. The session, the role and
+    `check(tx, actor)` (the project, pool or subscription scope) are read again inside the transaction that makes the
+    change, so a right taken away after the first check refuses it (403 or 404) and nothing is written. The owner
+    must still be `owner_id`, the one the first check gave. None for the file store: it keeps its single check."""
+    if not webhooks.in_database():
+        return None
+
+    @contextlib.contextmanager
+    def opener():
+        with companion_auth.scoped_write(principal, action="production.gateway.manage", min_level=2, op="status",
+                                         project=project) as (tx, actor):
+            if check(tx, actor) != owner_id:
+                raise store.PermissionDenied("the owner changed between the check and the write")
+            yield tx
+    return opener
 
 
 def _extract_sub_id(request) -> str | None:
@@ -127,7 +146,7 @@ def _handle_sync(request, body_bytes: bytes):
                 op="read_own",
                 callback=lambda tx, actor: [
                     sub
-                    for sub in webhooks.list_subscriptions(_owner_from(principal, actor))
+                    for sub in webhooks.list_subscriptions(_owner_from(principal, actor), tx=tx)
                     if _sub_visible(tx, principal, _owner_from(principal, actor), sub)
                 ],
             )
@@ -190,6 +209,7 @@ def _handle_sync(request, body_bytes: bytes):
                 project_key=project_key,
                 pool_id=pool_id,
                 description=payload.get("description", ""),
+                opener=_checked_write(principal, owner_id, _authorize_in_tx, project=scoped_project),
             )
             return _reply(sub, 201)
 
@@ -204,7 +224,8 @@ def _handle_sync(request, body_bytes: bytes):
                 op="status",
                 callback=lambda tx, actor: _owner_in_scope(tx, principal, actor, sub_id),
             )
-            sub = webhooks.revoke_subscription(sub_id, owner_id)
+            sub = webhooks.revoke_subscription(sub_id, owner_id, opener=_checked_write(
+                principal, owner_id, lambda tx, actor: _owner_in_scope(tx, principal, actor, sub_id)))
             if sub is None:
                 return _reply({"error": "not_found"}, 404)
             return _reply(sub)
@@ -224,7 +245,8 @@ def _handle_sync(request, body_bytes: bytes):
                 op="status",
                 callback=lambda tx, actor: _owner_in_scope(tx, principal, actor, sub_id),
             )
-            res = webhooks.replay_delivery(sub_id, delivery_id, owner_id)
+            res = webhooks.replay_delivery(sub_id, delivery_id, owner_id, opener=_checked_write(
+                principal, owner_id, lambda tx, actor: _owner_in_scope(tx, principal, actor, sub_id)))
             return _reply(res)
 
         return _reply({"error": "not_found"}, 404)

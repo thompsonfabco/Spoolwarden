@@ -13,6 +13,7 @@ pytest.importorskip("mcp")
 
 from mcp.server.auth.provider import TokenError  # noqa: E402
 from starlette.applications import Starlette  # noqa: E402
+from starlette.routing import Route  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: E402,F401 - fixtures
@@ -131,7 +132,15 @@ def test_an_unreachable_database_raises(moved_unreachable):
 @pytest.mark.parametrize("kind", ["phone", None])
 def test_the_routes_refuse_every_other_caller(monkeypatch, kind):
     monkeypatch.setattr(routes_oauth, "_device_kind", lambda device, scope: kind)
-    with TestClient(Starlette(routes=list(routes_oauth.ROUTES))) as client:
+
+    def paired(handler):     # the request as the access check hands it on: a paired device
+        async def run(request):
+            request.state.device = "d1"
+            return await handler(request)
+        return run
+
+    routes = [Route(s.path, paired(s.handler), methods=[s.method]) for s in routes_oauth.ROUTES]
+    with TestClient(Starlette(routes=routes)) as client:
         for name in ("state", "change"):
             assert client.post(routes_oauth.PREFIX + name, json={}).status_code == 403
 
