@@ -115,17 +115,18 @@ def test_spooling_an_event_marks_the_transaction(monkeypatch):
 
 def _table(pg_role_conn):
     with pg_role_conn("postgres") as conn:
-        conn.execute("CREATE TABLE public.t055 (id int PRIMARY KEY, n int NOT NULL)")
-        conn.execute("INSERT INTO public.t055 VALUES (1, 0), (2, 0)")
+        conn.execute("CREATE SCHEMA t055")
+        conn.execute("CREATE TABLE t055.counter (id int PRIMARY KEY, n int NOT NULL)")
+        conn.execute("INSERT INTO t055.counter VALUES (1, 0), (2, 0)")
 
 
 def _values(pg_role_conn):
     with pg_role_conn("postgres") as conn:
-        return conn.execute("SELECT n FROM public.t055 ORDER BY id").fetchall()
+        return conn.execute("SELECT n FROM t055.counter ORDER BY id").fetchall()
 
 
 def _add(conn, key):
-    conn.execute("UPDATE public.t055 SET n = n + 1 WHERE id = %s", (key,))
+    conn.execute("UPDATE t055.counter SET n = n + 1 WHERE id = %s", (key,))
 
 
 def test_a_forced_deadlock_commits_each_unit_once(pg_db, pg_role_conn):
@@ -164,7 +165,7 @@ def test_a_forced_serialization_failure_commits_once(pg_db, pg_role_conn):
         runs.append(1)
         with pg_role_conn("postgres") as conn, conn.transaction():
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            conn.execute("SELECT n FROM public.t055 WHERE id = 1").fetchone()
+            conn.execute("SELECT n FROM t055.counter WHERE id = 1").fetchone()
             if len(runs) == 1:
                 with pg_role_conn("postgres") as other:
                     _add(other, 1)

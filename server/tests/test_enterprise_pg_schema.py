@@ -71,6 +71,7 @@ EXPECTED_TABLES_0001: frozenset[tuple[str, str]] = frozenset({
     ("ops", "schema_migration"),
     ("ops", "process"),
     ("ops", "process_role"),
+    ("ops", "hub_lock"),
     ("ops", "task"),
     ("ops", "task_grant"),
     ("ops", "note"),

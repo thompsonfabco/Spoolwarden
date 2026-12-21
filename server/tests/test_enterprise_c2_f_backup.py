@@ -594,7 +594,8 @@ ATTRIBUTES = {
             "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "sync_file", "take_note", "tar_writer", "temp_file",
             "tostring", "unit_enabled", "unlink", "unlink_at", "write_all", "write_atomic", "write_file",
             "xattrs_fd", "zip_writer"},
-    "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "load", "paths"},
+    "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "START_COPY", "load",
+               "load_bootstrap", "paths"},
     "conninfo": {"database_xml_path"},
     # the store guard reads the mode record and checks for a seal; it opens no store and writes nothing
     "datastore_mode": {"guard_store", "DatastoreRefused", "REASONS"},

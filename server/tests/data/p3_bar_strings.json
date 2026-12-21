@@ -115,6 +115,12 @@
    "\\d{4}-(?:0[1-9]|1[0-2])\\.xml"
   ]
  },
+ "cli/cmd_datastore.py::_handle_migrate": {
+  "reason": "command-line usage text",
+  "values": [
+   "use one of --resume, --abandon or --resolve <report> --keep existing|source"
+  ]
+ },
  "cli/help_text.py::<module>": {
   "reason": "command table text (Markdown, escaped bars)",
   "values": [
@@ -147,7 +153,8 @@
    "`enterprise egress [--proxy HOST:PORT \\| --no-proxy]`",
    "modules set server\\|station\\|all-in-one [--server ADDR]",
    "features setup hub\\|weigh-station\\|hub-with-weigh-station [--hub ADDRESS]",
-   "`enterprise key-mode [auto\\|credential\\|file]`"
+   "`enterprise key-mode [auto\\|credential\\|file]`",
+   "`datastore show`, `datastore verify`, `datastore check-start`, `datastore establish`, `datastore revalidate`, `datastore clear [--yes]`, `datastore discard-rename [--yes]`, `datastore prepare-backup` or `datastore migrate [--resume | --abandon | --resolve REPORT --keep existing|source] [--row N] [--yes]`"
   ]
  },
  "cli/help_text.py::_markdown_table": {
