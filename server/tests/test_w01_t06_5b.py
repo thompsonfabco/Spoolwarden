@@ -294,3 +294,58 @@ def test_the_conversion_asks_the_look_before_anything_is_final():
     verify = text[text.index("def _verify"):text.index("def resolve")]
     assert verify.index("_validate(owner, run)") < verify.index("import_look.check_frozen(owner, run, agreed)")
     assert verify.index("run.accepted +=") < verify.index("import_look.check_frozen(owner, run, agreed)")
+
+
+SERIAL = "01S00A000000001"                                              # the seeded printer
+
+
+def _every_compared_store(hub) -> None:
+    """What split_enterprise lacks of the stores the look compares: a printer and its slot map, a line, a preference,
+    a station request and the three single secrets. Each through the program's own writer."""
+    from spoolwarden import library, local_reader, pairing
+    from spoolwarden.bridge import ams, registry
+    from spoolwarden.cli import context
+    from spoolwarden.inventory_client import InventoryClient
+    from spoolwarden.profiles import lines
+    from spoolwarden.setup_console import inventory_preferences_tab as preferences
+
+    registry.upsert(registry.Printer(SERIAL, name="Bench", model="X1C", ip="192.168.1.50", access_code="12345678",
+                                     configured=True))
+    ams.save_map(SERIAL, ams.SlotMap(slots={"A1": {"ams_id": 0, "tray_id": 0, "global_id": 0}}, calibrated=True))
+    with lines.locked():
+        lines.save({"acme-pla": lines.Line("acme-pla", "Acme", "PLA", "PLA", None, "none", "P0a1b2c3",
+                                           "2026-01-02T03:04:05Z", [1])})
+    client = InventoryClient(hub.url)
+    first = preferences.preferences(client, "account:source-admin", hub.authority)
+    preferences.preferences(client, "account:source-admin", hub.authority,
+                            {"authority": hub.authority, "revision": first["revision"], "action": "favorite",
+                             "filament_id": 1})
+    pairing._write("station-requests.json", [{"id": "0123456789ab", "request_id": "ef" * 32, "state": "approved",
+                                              "expires": 4102444800.0, "name": "bench"}])
+    context.write_key("look-test-key")
+    local_reader.write_token("look-reader-token")
+    library.write_token("look-library-token")
+
+
+def test_a_true_import_of_a_filled_hub_answers_the_same_to_every_question(split_enterprise, connection, tmp_path,
+                                                                          monkeypatch):
+    """Review 5: every compared store holds a record, all adapters import it, and the look finds no difference."""
+    from spoolwarden import config
+
+    _every_compared_store(split_enterprise)
+    paths = config.paths()
+    source = core.Source(paths.etc, paths.state, paths.web, split_enterprise.inventory, paths.backups)
+    _imported(connection, source, import_rows.ADAPTERS)
+    asked, ask = {}, import_look._ask
+
+    def counted(question, side, mode):
+        found = ask(question, side, mode)
+        asked.setdefault(question.name, {})[side.kind] = len(found)
+        return found
+
+    monkeypatch.setattr(import_look, "_ask", counted)
+    report = import_look.look(connection, source, run_id=RUN, work=tmp_path / "look")
+    assert report.differences == [] and report.left_out == []
+    assert report.asked == [q.name for q in import_look.QUESTIONS]
+    empty = [name for name, sides in asked.items() if not sides.get(import_look.FILES)]
+    assert empty == [], f"the seed holds nothing for {empty}"
