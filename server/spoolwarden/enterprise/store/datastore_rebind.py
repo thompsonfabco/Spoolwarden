@@ -16,7 +16,7 @@ import defusedxml.ElementTree as DET
 
 from ... import __version__, datastore_mode as dm, release, safe_fs
 from ..auth import helper_client
-from . import conninfo, datastore_copy
+from . import conninfo, datastore_copy, migrate
 
 _DATABASE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,62}")    # what may be written into database.xml
 _VERIFY_ACTION = "run `sudo spoolwarden datastore verify` and check which database database.xml names"    # wrong target
@@ -76,11 +76,12 @@ def _read(cursor: Any) -> tuple[str, str, int, int]:
                       action="grant the database owner EXECUTE on pg_control_system(), then run this again")
     cursor.execute("SELECT system_identifier::text FROM pg_catalog.pg_control_system()")
     system = cursor.fetchone()[0]
-    cursor.execute("SELECT cutover_id, generation, epoch, minimum_release FROM sw_meta.datastore_singleton LIMIT 2")
+    cursor.execute("SELECT cutover_id, generation, epoch FROM sw_meta.datastore_singleton LIMIT 2")
     rows = cursor.fetchall()
     if len(rows) != 1:
         raise _refuse("the database holds no cutover row")
-    cutover, generation, epoch, minimum = rows[0]
+    cutover, generation, epoch = rows[0]
+    minimum = migrate.read_minimum_release(cursor)
     if minimum and release.parse_version(minimum) > release.parse_version(__version__):
         raise _refuse(f"the database needs release {minimum} or newer",
                       action=f"install release {minimum} or newer, then run this again")
