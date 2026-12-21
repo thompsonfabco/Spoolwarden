@@ -77,6 +77,14 @@ def swap(admin, journal: restore_journal.Journal, target=None) -> restore_journa
     return journal
 
 
+def drop_kept(admin, live_db: str) -> None:
+    """Drop the database kept from before a finished restore, once the owner has confirmed. Refused while one is
+    unfinished."""
+    if restore_journal.load() is not None:
+        raise restore_journal.Refused("journal", "a restore is unfinished: the old database is still needed")
+    _drop(admin, f"{live_db}_before_restore")
+
+
 def abandon(admin, journal: restore_journal.Journal, *, bound: bool) -> None:
     """Give the databases their names back and drop the scratch one. Refused once the restored one is bound. A stop in
     between is taken up by the next call: each step is taken from the names there are."""
