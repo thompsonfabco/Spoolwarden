@@ -582,6 +582,11 @@ def db_unavailable_text(banner: str) -> str:
     return f"{banner} {REASONS.get(fields['reason'], fields['reason'])} {fields['action']}"
 
 
+def postgres_bound() -> bool:
+    """ENTERPRISE_PG: the database's units and scheduled work keep running whatever the settings say (D184 Q4 A)."""
+    return not windows() and read_mode().mode == ENTERPRISE_PG
+
+
 def database_authoritative() -> bool:
     """Whether the data paths (backup, restore, update) must treat the database as holding data: the mode is anything
     but HOME or LEGACY_SPLIT, whatever the settings say, or the Enterprise module is on. It grants no write."""

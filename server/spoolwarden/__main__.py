@@ -295,7 +295,7 @@ def main() -> None:
     providers = extra_printer_providers(sm, cfg)
     ent_kw: dict = {"extra_providers": tuple(providers.values())} if providers else {}
     ent_kw["saves"] = save_replay.Keeper(sm)
-    if "enterprise" in on:
+    if "enterprise" in on or datastore_mode.postgres_bound():
         from . import enterprise
         ent_sched = getattr(enterprise, "scheduler", None)
         if ent_sched is not None:

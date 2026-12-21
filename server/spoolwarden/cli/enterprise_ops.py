@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-from .. import apply, config, event_sink, modules, output, secret_input
+from .. import apply, config, datastore_mode, event_sink, modules, output, secret_input
 from . import context
 from .common import _ask_new_password, _err_line, _input_ended
 
@@ -242,7 +242,7 @@ def _enterprise_key(args, sub: str) -> int:
 
 def _enterprise_egress(args, policy) -> int:
     if getattr(args, "scheduled", False):
-        if "enterprise" not in modules.enabled(config.load()):
+        if not datastore_mode.postgres_bound() and "enterprise" not in modules.enabled(config.load()):
             return 0
         try:
             changed = apply.refresh_enterprise_egress()

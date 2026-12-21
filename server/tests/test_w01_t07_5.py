@@ -90,5 +90,49 @@ def test_at07_9_the_update_checks_read_the_database_schema(hub, monkeypatch, sav
     monkeypatch.setattr(update_preflight, "listing", lambda: [])
     monkeypatch.setattr(updates, "_target_schema_requirement", lambda target: (10, 4))
     with pytest.raises(update_preflight.release.ReleaseError, match="would prevent rollback|verified backup"):
-        update_preflight.require_backup({"inventory_backend": "spoolman", "spoolman_url": ""}, "1.0.0")
+        update_preflight.require_backup({"inventory_backend": "none"}, "1.0.0")
     assert len(read) == 2
+
+
+@pytest.mark.parametrize("optional", [False, True], ids=["all-off", "backup-on"])
+def test_at07_7_bound_plan_keeps_the_database_units(hub, tmp_path, monkeypatch, optional):
+    from spoolwarden import apply, inventory_api_clients, modules
+
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(tmp_path / "state" / "inventory.db"))
+    hub(dm.ENTERPRISE_PG, False)
+    monkeypatch.setattr(inventory_api_clients, "load", lambda: [])
+    cfg = {"modules": {"server": True, "enterprise": False, "backup": optional}}
+    acts = [(a.kind, a.arg) for a in apply.plan(cfg, resolve=lambda h: [h])]
+    for name in ("enterprise", "backup"):
+        for unit in modules.MODULES[name].units:
+            assert ("enable", unit) in acts and ("disable", unit) not in acts
+    assert ("enterprise_db", "on") in acts and ("enterprise_db", "off") not in acts
+    assert ("enterprise_egress_dropin", "on") in acts
+
+
+def test_at07_7_split_plan_still_turns_enterprise_off(hub, tmp_path, monkeypatch):
+    from spoolwarden import apply, modules
+
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(tmp_path / "state" / "inventory.db"))
+    hub(dm.LEGACY_SPLIT, False)
+    acts = [(a.kind, a.arg) for a in apply.plan({"modules": {"server": True, "enterprise": False}},
+                                                resolve=lambda h: [h])]
+    assert ("enterprise_db", "off") in acts
+    assert all(("disable", unit) in acts for unit in modules.MODULES["enterprise"].units)
+
+
+def test_at07_7_the_scheduler_runs_when_bound_and_saved_off(hub, monkeypatch):
+    from spoolwarden.enterprise import scheduler
+
+    monkeypatch.setattr(config, "load", lambda: {"modules": {"server": True, "enterprise": False}})
+    monkeypatch.setattr(scheduler.demo, "is_on", lambda: False)
+
+    def reached():
+        raise LookupError("policy read")
+
+    monkeypatch.setattr(scheduler.policy, "load_policy", reached)
+    hub(dm.LEGACY_SPLIT, False)
+    assert scheduler.run_once() == {"skipped": "module_off"}
+    hub(dm.ENTERPRISE_PG, False)
+    with pytest.raises(LookupError):
+        scheduler.run_once()
