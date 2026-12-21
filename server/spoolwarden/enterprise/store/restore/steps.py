@@ -248,15 +248,23 @@ def _sync_identity_sequences(cur: Any, live_ids: dict[tuple[str, str, str], int]
 
 
 def _raise_selection_generations(cur: Any, live: dict[str, int] | None, gap: int) -> None:
-    """Every inventory selection's generation goes one past the higher of the restored and the live one; with no live
-    value (None) only the restored one counts. `gap` is added."""
+    """The built-in inventory's selection, whose data a restore brings back, goes one past the higher of the restored
+    and the live generation; with no live value (None) only the restored one counts. `gap` is added. Another inventory's
+    server was not restored (D472): it keeps the higher of the two, so that no rotation is taken back."""
     cur.execute("SELECT to_regclass('ops.inventory_selection') IS NOT NULL")
     if not cur.fetchone()[0]:
         return
     cur.execute("SELECT selection_key, generation FROM ops.inventory_selection")
     restored = {str(key): int(generation) for key, generation in cur.fetchall()}
+    from ....inventory_backends import NATIVE_URL
+    from ....inventory_identity import selection_key     # not at the top: it reaches back into the store package
+    built_in = selection_key("native", NATIVE_URL, False)
     for key in sorted(restored.keys() | (live or {}).keys()):
-        generation = max(restored.get(key, 0), (live or {}).get(key, 0)) + 1 + gap
+        generation = max(restored.get(key, 0), (live or {}).get(key, 0))
+        if key == built_in:
+            generation += 1 + gap
+        elif restored.get(key) == generation:
+            continue        # nothing to take forward
         cur.execute("INSERT INTO ops.inventory_selection (selection_key, generation) VALUES (%s, %s) "
                     "ON CONFLICT (selection_key) DO UPDATE SET generation = excluded.generation", (key, generation))
 

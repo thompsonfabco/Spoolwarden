@@ -3,7 +3,7 @@
 They read the files HOME and LEGACY_SPLIT keep and yield the rows of schema `inventory`, ids kept. Nothing here writes,
 locks or guards. The modules that own the file formats are imported inside the readers, for their parsing only.
 
-No adapter: I05 is retired (the cutover row identifies the dataset), I14 is the importer's staging pair (no target
+No adapter: I14 is the importer's staging pair (no target
 table) and S16 is the save receipt and spool effect of I01."""
 from __future__ import annotations
 
@@ -212,8 +212,7 @@ def _table_rows(db, code: str, name: str, table: str, columns: dict, keys: tuple
             yield core.Refused(code, f"{name} {source_table} record {number}",
                                f"the column {bad} holds a value the database cannot take")
             continue
-        identity = (("authority", "id"), (f"key.{keys.index('authority')}", "id")) if "authority" in keys else ()
-        yield core.Row(table, tuple(values[k] for k in keys), values, identity)
+        yield core.Row(table, tuple(values[k] for k in keys), values)
 
 
 def _read_meta(source: core.Source):
@@ -256,6 +255,34 @@ def _read_observations(source: core.Source):
                 yield from _table_rows(db, "I03", _OBSERVATIONS, f"inventory.{table}", columns, keys, "rowid")
     except core.Unreadable as exc:
         yield core.Refused("I03", path.name, str(exc))
+
+
+# ---------------------------------------------------------------- I05: the identity of each inventory selection
+
+_HEX64 = re.compile(r"[0-9a-f]{64}")     # a selection key, and an identity
+
+
+def _read_identities(source: core.Source) -> Iterator[core.Row | core.Refused]:
+    """state/inventory-epochs/<selection key>. The loader writes each with `selection.keep_imported`, which binds it to
+    the generation the database has then."""
+    folder = source.state / "inventory-epochs"
+    try:
+        paths = list(core.entries(folder))
+    except core.Unreadable as exc:
+        yield core.Refused("I05", folder.name, str(exc), stops=True)
+        return
+    for path in paths:
+        if not _HEX64.fullmatch(path.name):
+            continue    # the lock beside them, and what a stopped write left
+        try:
+            value = (core.read_bytes(path, 65) or b"").decode("ascii")
+        except (core.Unreadable, UnicodeDecodeError):
+            value = ""
+        if not _HEX64.fullmatch(value):     # without it, chained events and undo would no longer match their spools
+            yield core.Refused("I05", f"{folder.name}/{path.name}", "not an inventory generation record", stops=True)
+            continue
+        yield core.Row("ops.inventory_selection", (path.name,),
+                       {"selection_key": path.name, "imported_identity": value})
 
 
 # ---------------------------------------------------------------- import reports
@@ -577,7 +604,7 @@ class _Log:
             if reason:
                 self.refuse(code, place, reason)
                 continue
-            yield core.Row("inventory.usage_entry", (self.serial, key), values, (("inventory_authority", "id"),))
+            yield core.Row("inventory.usage_entry", (self.serial, key), values)
         for key, (_, code, place, _path) in self.undone.items():
             if key not in self.entries:
                 self.refuse(code, place, "an undo of an entry that is not there")
@@ -744,7 +771,7 @@ def _read_klipper(source: core.Source):
             else:
                 seen[key] = element.attrib
                 values["month"] = values["ended"].strftime("%Y-%m")
-                yield core.Row("inventory.usage_entry", (serial, key), values, (("inventory_authority", "id"),))
+                yield core.Row("inventory.usage_entry", (serial, key), values)
 
 
 def _read_usage(source: core.Source):
@@ -757,6 +784,7 @@ ADAPTERS: tuple[core.Adapter, ...] = (      # parents before children
     core.Adapter(("I01",), 1, ("inventory.vendor", "inventory.filament", "inventory.spool"), _read_inventory),
     core.Adapter(("I02",), 1, ("inventory.field", "inventory.setting"), _read_meta),
     core.Adapter(("I03",), 1, ("inventory.tare_v1", "inventory.rating_v1"), _read_observations),
+    core.Adapter(("I05",), 1, ("ops.inventory_selection",), _read_identities, control=("ops.inventory_selection",)),
     core.Adapter(("I16", "I15"), 1, ("inventory.import_report",), _read_reports),
     core.Adapter(("I22", "I23", "I24", "I25", "I26", "I27", "I28"), 1, ("inventory.usage_entry",), _read_usage),
 )

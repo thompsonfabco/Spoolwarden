@@ -45,11 +45,25 @@ def test_a_sequence_goes_past_the_live_value(monkeypatch, live, expected):
     assert cur.writes == [("s", "t", "id", expected)]
 
 
-@pytest.mark.parametrize("live,expected", [({KEY: 9}, 10), ({KEY: 1}, 4), (None, 1004)])
+BUILT_IN = "bed8cf0df73383473e11ddeaac9a8637acffddc5f022889e9db4e2a81fcb254e"  # the native service's selection
+
+
+@pytest.mark.parametrize("live,expected", [({BUILT_IN: 9}, 10), ({BUILT_IN: 1}, 4), (None, 1004)])
 def test_a_selection_generation_goes_one_past_the_higher_value(live, expected):
+    cur = Cursor((True,), [(BUILT_IN, 3), (KEY, 3)])     # KEY: another server's selection, which keeps its generation
+    steps._raise_selection_generations(cur, live, steps.ID_GAP if live is None else 0)
+    assert cur.writes == [(BUILT_IN, expected)]
+
+
+@pytest.mark.parametrize("live,expected", [
+    ({KEY: 5}, [(KEY, 5)]),                 # rotated since the backup: the old identity does not come back
+    ({"c" * 64: 2}, [("c" * 64, 2)]),       # a selection only the live database has
+    ({KEY: 1}, []), ({KEY: 3}, []), (None, []),
+])
+def test_another_inventory_keeps_the_higher_generation(live, expected):
     cur = Cursor((True,), [(KEY, 3)])
     steps._raise_selection_generations(cur, live, steps.ID_GAP if live is None else 0)
-    assert cur.writes == [(KEY, expected)]
+    assert cur.writes == expected
 
 
 class Connection:
