@@ -132,6 +132,11 @@ def test_page_call_shows_the_hubs_refusal_and_unknown_route_as_slot_errors():
     assert unknown.value.http == 404 and "unknown route" in str(unknown.value)
 
 
+def test_report_features_lists_the_default_modules_when_none_are_saved():
+    from spoolwarden import report
+    assert report._features_section({}) == sorted(modules.enabled({}))
+
+
 # ---------- c: catalog local, catalog local remove, catalog add --ask ----------
 
 def test_catalog_local_remove_and_add_ask_are_mounted(spoolman_url, monkeypatch, capsys):
