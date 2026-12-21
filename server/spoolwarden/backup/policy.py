@@ -40,7 +40,7 @@ EXCLUDE = {
     # `enterprise key-export` (I14)
     "etc/filament-kit": (
         "backup_password", "reader-setup.json", "reader-setup.xml", "corrections-send.xml", "enterprise/session_seals.xml",
-        "enterprise/session_seals.lock", "enterprise/master.key", "enterprise/master.key.new",
+        "enterprise/session_seals.lock", "enterprise/master.key", "enterprise/master.key.new", "enterprise/web.key",
         "enterprise/key_mode", "enterprise/db", "enterprise/restore-pending.xml",
         "enterprise/break-glass.xml", "enterprise/network-lkg.xml", "enterprise/setup_code_fallback",
         "enterprise/audit-spool", ROOT_MFA, "test-fault",

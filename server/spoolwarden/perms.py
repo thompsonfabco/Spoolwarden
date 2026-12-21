@@ -85,6 +85,7 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/enterprise/csr_key.pem", _ROOT_ONLY),
     ("etc/enterprise/master.key.new", _ROOT_ONLY),        # becomes master.key's entry when it is committed
     ("etc/enterprise/master.key", _HUB_READS),
+    ("etc/enterprise/web.key", _ROOT_ONLY),               # the web unit's own key: systemd hands it over
     ("etc/enterprise/key_mode", _ROOT_ONLY),              # the I13 switch: root writes and reads it (secrets_store)
     ("etc/enterprise/mtls_ca.pem", Perm(ROOT, KIT, 0o644)),
     ("etc/enterprise/mtls_client.pem", _HUB_READS),       # the loopback health check's client pair (__main__.py)

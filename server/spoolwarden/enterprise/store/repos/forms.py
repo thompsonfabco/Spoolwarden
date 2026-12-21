@@ -263,8 +263,8 @@ class Payload:
 
 class Sealed:
     """F6: the secrets of one store in `ops.sealed_secret`, sealed with the master key that is not in the database.
-    The web role reads only the stores O16, O17, S08, S09 and C29, but the web unit holds no master key: no web
-    store opens a secret until that is decided."""
+    The web role reads only the stores O16, O17, S08, S09 and C29; those are sealed with the web key derived from
+    the master key, which is the only key the web unit has (secrets_store, D456.2)."""
 
     def __init__(self, store: str) -> None:
         self.store = store                        # store code, one of the table's CHECK

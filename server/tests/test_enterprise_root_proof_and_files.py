@@ -1559,3 +1559,63 @@ def test_a_broken_off_rotation_leaves_every_secret_readable(enterprise_env, monk
     assert secrets_store.get_config_secret("ldap_bind_pw") == "bind-pw-8"
     with get_store("helper").write.helper() as tx:
         assert sealed.get(tx, "private") == "kept"
+
+
+# ---------------------------------------------------------------- the web unit's key (D456.2)
+
+
+def _as_web_unit(monkeypatch, tmp_path: Path, name: str) -> Path:
+    """A credentials folder holding what the web unit's drop-in hands it from `web.key`, and nothing else."""
+    cred = tmp_path / name
+    cred.mkdir()
+    (cred / secrets_store.WEB_CREDENTIAL_NAME).write_bytes(secrets_store.web_key_path().read_bytes())
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(cred))
+    monkeypatch.setattr(secrets_store, "_master_key_path", lambda: tmp_path / "not-given" / "master.key")
+    return cred
+
+
+def test_the_web_unit_opens_its_sealed_secrets_with_its_own_key_only(enterprise_env, monkeypatch, tmp_path):
+    from spoolwarden.enterprise.store.repos import forms
+    web_store, other = forms.Sealed("O17"), forms.Sealed("O20")
+    with get_store("helper").write.helper() as tx:
+        web_store.put(tx, "private", "web-value", actor="test")
+        other.put(tx, "private", "server-value", actor="test")
+        sealed_for_server = other.records.get(tx, "private")["value_enc"]
+    users.set_secret("ldap_bind_pw", "bind-pw-9")
+    monkeypatch.setattr(secrets_store, "_is_root", lambda: True)
+    assert secrets_store.refresh_web_key() is True and secrets_store.refresh_web_key() is False
+    master = secrets_store._load_or_create_kek(create=False)
+    assert base64.b64decode(secrets_store.web_key_path().read_bytes().strip()) != master
+    monkeypatch.setattr(secrets_store, "_is_root", lambda: False)
+    _as_web_unit(monkeypatch, tmp_path, "cred")
+    with get_store("web").read.plain() as tx:
+        assert web_store.get(tx, "private") == "web-value"
+    with pytest.raises(secrets_store.SecretsError):
+        secrets_store.decrypt_secret("sealed:O20:private", sealed_for_server)
+    assert not (tmp_path / "not-given").exists()
+
+
+def test_a_master_key_change_renews_the_web_key_too(enterprise_env, monkeypatch, tmp_path):
+    from spoolwarden.enterprise.store.repos import forms
+    web_store = forms.Sealed("O17")
+    with get_store("helper").write.helper() as tx:
+        web_store.put(tx, "private", "web-value", actor="test")
+    monkeypatch.setattr(secrets_store, "_is_root", lambda: True)
+    secrets_store.refresh_web_key()
+    old = secrets_store.web_key_path().read_bytes()
+    secrets_store.rotate_all_secrets()
+    assert secrets_store.web_key_path().read_bytes() != old
+    monkeypatch.setattr(secrets_store, "_is_root", lambda: False)
+    _as_web_unit(monkeypatch, tmp_path, "cred")
+    with get_store("web").read.plain() as tx:
+        assert web_store.get(tx, "private") == "web-value"
+
+
+def test_the_web_unit_gets_its_key_and_never_the_master_keys(enterprise_env, monkeypatch):
+    from spoolwarden.apply import systemd_units
+    assert systemd_units.web_key_dropin_text() is None
+    secrets_store._write_root_file(secrets_store.web_key_path(), base64.b64encode(b"w" * 32), 0o600)
+    text = systemd_units.web_key_dropin_text()
+    assert f"LoadCredential={secrets_store.WEB_CREDENTIAL_NAME}:{secrets_store.web_key_path()}" in text
+    assert secrets_store.CREDENTIAL_NAME not in text and "master.key" not in text
+    assert systemd_units.WEB_UNIT not in systemd_units.ENTERPRISE_KEY_UNITS

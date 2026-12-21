@@ -5,6 +5,8 @@ import argparse
 from datetime import datetime, timezone
 import json
 import os
+import shutil
+import subprocess
 
 from .. import config, demo, modules, output
 from . import context, enterprise_ops
@@ -129,6 +131,16 @@ def _mfa_enrol_code(args, users) -> int:
     return 0
 
 
+def _restart_web_for_its_key() -> None:
+    """The web unit reads its key when it starts, so a new master key reaches it with a restart."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0 or not shutil.which("systemctl"):
+        return
+    try:
+        subprocess.run(["systemctl", "try-restart", "filament-kit-web.service"], check=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        _err_line("Restart filament-kit-web.service so that it gets its new key.")
+
+
 def _rotate_master_key(args, users) -> int:
     from ..enterprise import secrets_store
     from ..enterprise.store import get as get_store
@@ -144,6 +156,7 @@ def _rotate_master_key(args, users) -> int:
         committed = True
     finally:
         secrets_store.finish_key_rotation(committed=committed)
+    _restart_web_for_its_key()
     output.emit({"rotated": True, "secrets_count": count})
     output.result(f"Enterprise secrets master key rotated ({count} secret(s) re-encrypted).")
     return 0

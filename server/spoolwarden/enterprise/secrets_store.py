@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from ..envnames import env_for_old
 from .. import config, pairing, perms as perm_table, safe_fs
@@ -50,6 +52,13 @@ CREDENTIAL_MIN_SYSTEMD = 250
 MODE_ENV = "SPOOLWARDEN_KEY_MODE"      # "credential" in every unit the drop-in gives the credential to
 
 _KEY_LOCK = threading.RLock()
+
+
+# D456.2: the web unit never gets the master key. The sealed stores it reads are sealed with a key derived from the
+# master key, and only that key is delivered to it, as a systemd credential in both key modes.
+WEB_SEALED_STORES = ("O16", "O17", "S08", "S09", "C29")  # stores of ops.sealed_secret the web role reads
+WEB_CREDENTIAL_NAME = "enterprise_web_key"               # the credential the web unit loads
+_WEB_KEY_INFO = b"spoolwarden web secrets v1"            # what the derived key is for
 
 
 class SecretsError(ValueError):
@@ -105,6 +114,66 @@ def _check_rotatable() -> None:
             "Cannot rotate master key while it is a systemd credential "
             "(sudo spoolwarden enterprise key-mode file, rotate, then key-mode auto)"
         )
+
+
+def web_key_path() -> Path:
+    """The web unit's key in file mode: root only; systemd hands it to the unit."""
+    return config.paths().etc / "enterprise" / "web.key"
+
+
+def web_credential_path() -> Path:
+    """The web unit's key in credential mode, beside the master key's credential."""
+    return credential_path().with_name("spoolwarden-enterprise-web-key")
+
+
+def derive_web_key(kek: bytes) -> bytes:
+    return HKDF(algorithm=hashes.SHA256(), length=_KEY_LEN, salt=None, info=_WEB_KEY_INFO).derive(kek)
+
+
+def _is_web_name(key_name: str) -> bool:
+    parts = key_name.split(":", 2)
+    return len(parts) == 3 and parts[0] == "sealed" and parts[1] in WEB_SEALED_STORES
+
+
+def _key_for(kek: bytes, key_name: str) -> bytes:
+    """The key that seals `key_name` while `kek` is the master key."""
+    return derive_web_key(kek) if _is_web_name(key_name) else kek
+
+
+def _loaded_web_key() -> bytes | None:
+    """The web key this process was given (the web unit only)."""
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    path = Path(cred_dir) / WEB_CREDENTIAL_NAME if cred_dir else None
+    return _parse_kek_bytes(path.read_bytes(), str(path)) if path is not None and path.is_file() else None
+
+
+def refresh_web_key() -> bool:
+    """Root: put the web key that belongs to the master key in use where the web unit's drop-in takes it from (the
+    encrypted credential in credential mode, else the root-only file) and remove the other. True when it changed."""
+    if not _is_root() or os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip():
+        return False
+    try:
+        web = derive_web_key(_load_or_create_kek(create=False))
+    except SecretsError:
+        if credential_configured() or _read_root_file(_master_key_path()).strip():
+            raise
+        return False        # no master key yet: nothing is sealed, so there is nothing to deliver
+    encoded = base64.b64encode(web) + b"\n"
+    if credential_configured():
+        target, other = web_credential_path(), web_key_path()
+        if target.is_file() and _systemd_creds(
+                ["decrypt", f"--name={WEB_CREDENTIAL_NAME}", str(target), "-"]) == encoded:
+            return False
+        _write_root_file(target, _systemd_creds(
+            ["encrypt", f"--name={WEB_CREDENTIAL_NAME}", "-", "-"], encoded), 0o600)
+    else:
+        target, other = web_key_path(), web_credential_path()
+        if _read_root_file(target) == encoded:
+            return False
+        _write_root_file(target, encoded, 0o600)
+    if os.path.lexists(other):
+        os.unlink(other)
+    return True
 
 
 def _credential_dir_path() -> Path | None:
@@ -313,7 +382,7 @@ def _load_or_create_kek(*, create: bool = True) -> bytes:
 
 def _encrypt_with_kek(kek: bytes, key_name: str, plaintext: str) -> str:
     nonce = secrets.token_bytes(_NONCE_LEN)
-    aes = AESGCM(kek)
+    aes = AESGCM(_key_for(kek, key_name))
     ct = aes.encrypt(nonce, str(plaintext).encode("utf-8"), key_name.encode("utf-8"))
     # Standard base64 matches policy.config_secret CHECK (^enc:v1:[A-Za-z0-9+/=]+$).
     token = base64.b64encode(nonce + ct).decode("ascii")
@@ -359,9 +428,15 @@ def decrypt_secret(key_name: str, stored: str) -> str:
         raise SecretsError(f"Truncated encrypted secret for {key_name!r}")
     nonce, ct = blob[:_NONCE_LEN], blob[_NONCE_LEN:]
     aad = key_name.encode("utf-8")
+    web = _loaded_web_key() if _is_web_name(key_name) else None
+    if web is not None:     # the web unit: it has this key and no other
+        try:
+            return AESGCM(web).decrypt(nonce, ct, aad).decode("utf-8")
+        except InvalidTag as exc:
+            raise SecretsError(f"Failed to decrypt secret {key_name!r}") from exc
     kek = _load_or_create_kek(create=False)
     try:
-        pt = AESGCM(kek).decrypt(nonce, ct, aad)
+        pt = AESGCM(_key_for(kek, key_name)).decrypt(nonce, ct, aad)
     except InvalidTag as exc:
         new_path = _new_master_key_path()
         if new_path.is_file():
@@ -369,7 +444,7 @@ def decrypt_secret(key_name: str, stored: str) -> str:
                 fallback_raw = _read_root_file(new_path)
                 if fallback_raw.strip():
                     fallback_kek = _parse_kek_bytes(fallback_raw, str(new_path))
-                    pt = AESGCM(fallback_kek).decrypt(nonce, ct, aad)
+                    pt = AESGCM(_key_for(fallback_kek, key_name)).decrypt(nonce, ct, aad)
                     return pt.decode("utf-8")
             except (InvalidTag, SecretsError):
                 pass
@@ -462,6 +537,7 @@ def commit_new_kek(new_path: Path) -> None:
                 except OSError:
                     pass
         os.replace(new_path, path)
+    refresh_web_key()
 
 
 def rotate_all_secrets(*, updated_by: str = "cli", tx: Any = None) -> int:
@@ -534,10 +610,9 @@ def _opens_with(kek: bytes, stored: str, sealed: dict[str, str] | None = None) -
         return False
     if len(blob) < _NONCE_LEN + 16:
         return False
-    aes = AESGCM(kek)
     for name in _names_for(stored, sealed or {}):
         try:
-            aes.decrypt(blob[:_NONCE_LEN], blob[_NONCE_LEN:], name.encode("utf-8"))
+            AESGCM(_key_for(kek, name)).decrypt(blob[:_NONCE_LEN], blob[_NONCE_LEN:], name.encode("utf-8"))
             return True
         except InvalidTag:
             continue
@@ -566,6 +641,7 @@ def finish_key_rotation(*, committed: bool) -> bool:
     from .store.repos import secrets as secrets_repo
 
     new_path = _new_master_key_path()
+    refresh_web_key()       # a change that broke off after the key file was replaced left the old web key behind
     with _KEY_LOCK:
         new_raw = _read_root_file(new_path)
         cur_raw = _read_root_file(_master_key_path())
@@ -607,7 +683,7 @@ def finish_key_rotation(*, committed: bool) -> bool:
                     return stored
                 for cand in _names_for(stored, sealed):
                     try:
-                        pt = AESGCM(cur_kek).decrypt(*_split_blob(stored), cand.encode("utf-8"))
+                        pt = AESGCM(_key_for(cur_kek, cand)).decrypt(*_split_blob(stored), cand.encode("utf-8"))
                     except InvalidTag:
                         continue
                     return _encrypt_with_kek(new_kek, cand, pt.decode("utf-8"))
@@ -696,6 +772,7 @@ def install_kek(kek: bytes) -> str:
     if credential_configured():
         _write_credential(kek)
         _remove_key_files()
+        refresh_web_key()
         return "credential"
     path = _master_key_path()
     with _KEY_LOCK:
@@ -704,6 +781,7 @@ def install_kek(kek: bytes) -> str:
             _new_master_key_path().unlink()
         except FileNotFoundError:
             pass
+    refresh_web_key()
     return "file"
 
 

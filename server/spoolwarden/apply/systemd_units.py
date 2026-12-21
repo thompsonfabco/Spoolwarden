@@ -306,6 +306,37 @@ def enterprise_key_dropin_text() -> str:
     return text
 
 
+def web_key_dropin_text() -> str | None:
+    """The drop-in that gives the web unit its own key (D456.2), None when there is no key to give."""
+    from ..enterprise import secrets_store
+    head = "# Written by spoolwarden modules apply: the key of the web unit's sealed secrets, never the master key\n[Service]\n"
+    name = secrets_store.WEB_CREDENTIAL_NAME
+    if os.path.lexists(secrets_store.web_credential_path()):
+        text = (f"{head}LoadCredentialEncrypted={name}:{secrets_store.web_credential_path()}\n"
+                f"Environment={secrets_store.MODE_ENV}=credential\n")
+    elif os.path.lexists(secrets_store.web_key_path()):
+        text = f"{head}LoadCredential={name}:{secrets_store.web_key_path()}\n"
+    else:
+        return None
+    _check_unit_text(text)
+    return text
+
+
+def _write_web_key_dropin(ex: _Exec, on: bool) -> bool:
+    """The web unit's key drop-in written or removed; True when it changed."""
+    dest = ENTERPRISE_KEY_DROPIN.format(unit=WEB_UNIT)
+    f = _under(ex.root, dest)
+    old = _read_text(f)
+    text = web_key_dropin_text() if on else None
+    if text is not None and old != text:
+        ex.write(dest, text.encode("utf-8"), int(FileMode.PUBLIC_FILE))
+        return True
+    if text is None and old is not None and not ex.dry:
+        f.unlink()
+        return True
+    return False
+
+
 def _write_enterprise_key_dropins(ex: _Exec, on: bool) -> bool:
     """Each ENTERPRISE_KEY_UNITS drop-in written (`on`) or removed; True when one changed. Also removes any stale
     master-key drop-in left on retired units such as filament-kit-backup.service."""
