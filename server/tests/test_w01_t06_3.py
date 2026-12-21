@@ -141,3 +141,90 @@ def test_a_run_gives_the_import_the_copies_and_stays_migrating_when_the_import_f
         raise RuntimeError("the import failed")
     assert dm.read_mode().mode == dm.MIGRATING and units.running == set()
     assert 'phase="import"' in freezer.run_file().read_text(encoding="utf-8")
+
+
+@posix_only
+def test_the_copy_keeps_times_links_and_interrupted_imports(hub, tmp_path):
+    """Review findings 2 to 5: what the import reads from the live folders it reads from the copy."""
+    (hub.state / "labels").mkdir()
+    (hub.state / "labels" / "a.xml").write_text("<a/>")
+    (hub.state / "elsewhere").symlink_to(tmp_path / "other-disk")
+    with closing(sqlite3.connect(hub.state / "s.sqlite3")) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE t(x)")
+    (hub.state / "s.sqlite3-wal").write_bytes(b"")         # left by a killed Hub
+    stage = hub.inventory.parent / ".native-import-1"
+    stage.mkdir()
+    (stage / "report.pending.xml").write_text("<report/>")
+    (stage / "inventory.db").write_bytes(b"half written")
+    (stage / "other").write_text("not asked for")
+    old = 1_600_000_000_000_000_000
+    for path in (hub.state / "labels" / "a.xml", hub.state / "labels", hub.state / "s.sqlite3",
+                 stage / "report.pending.xml"):
+        os.utime(path, ns=(old, old))
+    units, folder = Units(), tmp_path / "run"
+
+    def dump(path, *, holder):
+        path.write_bytes(b"dump")
+
+    with dm.transition_lock() as lock:
+        frozen = freezer.freeze(lock, hub, run=units.run, is_active=units.active, proc_root=tmp_path / "none")
+        freezer.snapshot(frozen, hub, folder, dump=dump)
+        frozen.release()
+    for name in ("state/labels/a.xml", "state/labels", "state/s.sqlite3", ".native-import-1/report.pending.xml"):
+        assert (folder / name).stat().st_mtime_ns == old, name
+    assert os.readlink(folder / "state" / "elsewhere") == str(tmp_path / "other-disk")
+    assert (folder / ".native-import-1" / "inventory.db").read_bytes() == b"half written"
+    assert not (folder / ".native-import-1" / "other").exists()
+    assert freezer.changed(folder, hub) == []
+
+
+class _Reached(Exception):
+    """The dump got past its guards."""
+
+
+class _Database:
+    """A connection and its cursor, as far as the dump goes before it reads tables."""
+
+    def __init__(self):
+        self.answers = [("snapshot-1",), ("spoolwarden",)]  # the exported snapshot, the database's name
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def execute(self, _query):
+        pass
+
+    def fetchone(self):
+        return self.answers.pop(0)
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+@posix_only
+def test_the_real_dump_is_admitted_for_the_holder_under_migrating(hub, tmp_path, monkeypatch):
+    from spoolwarden.enterprise.store.restore import pg_dump_restore
+
+    def reached(*_args):
+        raise _Reached
+
+    monkeypatch.setattr(pg_dump_restore, "_psycopg", lambda: (None, None, None))
+    monkeypatch.setattr(pg_dump_restore, "_build_conninfo_for_role", lambda role: ("", {}, role))
+    monkeypatch.setattr(pg_dump_restore, "_connect", lambda *a, **k: _Database())
+    monkeypatch.setattr(pg_dump_restore, "_query_dump_metadata", reached)
+    with dm.transition_lock() as lock:
+        dm.enter_migrating(lock)
+        with pytest.raises(_Reached):
+            pg_dump_restore.dump_to_file(tmp_path / "database.dump", holder=lock)
+        with pytest.raises(dm.DatastoreRefused):
+            pg_dump_restore.dump_to_file(tmp_path / "database.dump")

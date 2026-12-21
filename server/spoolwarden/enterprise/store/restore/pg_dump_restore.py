@@ -534,7 +534,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             cur.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             cur.execute("SELECT pg_export_snapshot()")
             snapshot_id = str(cur.fetchone()[0])
-            source = None if datastore_mode.windows() else verify_target(cur)
+            source = None if datastore_mode.windows() else verify_target(cur, holder=holder)
 
             pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges = (
                 _query_dump_metadata(cur, spec)

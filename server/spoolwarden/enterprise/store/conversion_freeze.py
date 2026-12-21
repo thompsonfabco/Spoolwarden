@@ -156,10 +156,25 @@ def _walk(source: core.Source) -> Iterator[tuple[str, Path, os.stat_result]]:
     for name in FOLLOW_QUEUES:
         if source.backups is not None and os.path.lexists(source.backups / name):
             yield from one(f"backups/{name}", source.backups / name)
+    yield from _staged(source)
+
+
+def _staged(source: core.Source) -> Iterator[tuple[str, Path, os.stat_result]]:
+    """The folders of interrupted inventory imports (I15), which lie beside the inventory folder: their report, and the
+    database whose presence says that the import did not finish. In the snapshot they lie beside its inventory too."""
+    for stage in sorted(source.inventory.parent.glob(import_rows._STAGE + "*")):
+        if stage.name.endswith(import_rows._SEALED):
+            continue
+        yield stage.name, stage, os.lstat(stage)
+        if stage.is_dir() and not stage.is_symlink():
+            for name in (import_rows._PENDING_REPORT, import_rows._DATABASE):
+                if os.path.lexists(stage / name):
+                    yield f"{stage.name}/{name}", stage / name, os.lstat(stage / name)
 
 
 def _is_database(path: Path, info: os.stat_result) -> bool:
-    if not stat.S_ISREG(info.st_mode):
+    """Whether it is copied as a database. A staged one is not: it may be half written, and is only asked to exist."""
+    if not stat.S_ISREG(info.st_mode) or path.parent.name.startswith(import_rows._STAGE):
         return False
     with open(path, "rb") as handle:
         return handle.read(len(_SQLITE)) == _SQLITE
@@ -229,6 +244,8 @@ def _entry(name: str, path: Path, info: os.stat_result, folder: Path) -> ET.Elem
     if stat.S_ISLNK(info.st_mode):
         entry.set("kind", "link")
         entry.set("target", os.readlink(path))      # recorded, never followed
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(entry.get("target"), target)     # so that the import refuses and names it, as on the live folders
     elif stat.S_ISDIR(info.st_mode):
         entry.set("kind", "folder")
         target.mkdir(parents=True, exist_ok=True)
@@ -243,10 +260,20 @@ def _entry(name: str, path: Path, info: os.stat_result, folder: Path) -> ET.Elem
             was, copy = _copy_file(path, target)
             entry.set("sha256", was)
             entry.set("copy_sha256", copy)
-        entry.set("size", str(info.st_size))
+        entry.set("size", str(path.stat().st_size))     # after the checkpoint
     else:
         entry.set("kind", "other")                  # a socket or pipe holds no data
     return entry
+
+
+def _set_time(target: Path, when: int) -> None:
+    """The source's time on the copy: the import takes times from files and folders."""
+    if not os.path.lexists(target):
+        return                                      # a socket or pipe has no copy
+    if not target.is_symlink():
+        os.utime(target, ns=(when, when))
+    elif os.utime in os.supports_follow_symlinks:
+        os.utime(target, ns=(when, when), follow_symlinks=False)
 
 
 def snapshot_source(folder: Path) -> core.Source:
@@ -264,16 +291,30 @@ def snapshot(frozen: Frozen, source: core.Source, folder: Path, *, dump: Callabl
         raise FreezeRefused("place", f"the snapshot folder {folder} lies inside a source folder")
     folder.mkdir(mode=0o700)        # it must be new: nothing of an earlier run is mixed in
     try:
-        for _name, path, info in _walk(source):
-            if _is_database(path, info):
+        folders: list[tuple[Path, int]] = []        # (copy, source time): set after their content
+        for root_name in (*_ROOTS, "backups"):
+            top = getattr(source, root_name)
+            if top is not None and top.is_dir():
+                (folder / root_name).mkdir()
+                folders.append((folder / root_name, top.stat().st_mtime_ns))
+        # Listed before the checkpoints: they remove leftover journals and give a database a new time.
+        items = list(_walk(source))
+        for _name, path, info in items:
+            if not _sidecar(path) and _is_database(path, info):
                 _checkpoint(path)
         root = ET.Element("snapshot", version="1")
-        for name, path, info in _walk(source):
+        for name, path, info in items:
             if _sidecar(path):
                 continue
             if any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in str(path)):
                 raise FreezeRefused("name", f"a file name cannot be recorded: {str(path)!r}")
             root.append(_entry(name, path, info, folder))
+            if stat.S_ISDIR(info.st_mode):
+                folders.append((folder / name, info.st_mtime_ns))
+            else:
+                _set_time(folder / name, info.st_mtime_ns)
+        for target, when in sorted(folders, key=lambda pair: len(pair[0].parts), reverse=True):
+            _set_time(target, when)
         dump(folder / DUMP, holder=frozen.lock)
         ET.SubElement(root, "database", name=DUMP, sha256=_sha(folder / DUMP))
         moved = _differences(root, source)
