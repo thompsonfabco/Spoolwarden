@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import datastore_mode as dm
+from spoolwarden import backup, backup_crypt, datastore_mode as dm
 from spoolwarden.enterprise.store import datastore_epoch, drill, restore
 from spoolwarden.enterprise.store.errors import StoreError
 from spoolwarden.enterprise.store.restore import verifier
@@ -119,9 +119,10 @@ def run(monkeypatch, tmp_path):
     restore.manifest_sidecar_path(dump).write_bytes(b"x")
     manifest = _manifest()
     monkeypatch.setattr(drill, "last_result", lambda: None)
-    monkeypatch.setattr(drill, "_save_last_result", lambda result: None)
+    monkeypatch.setattr(drill, "_save_last_result", lambda result: calls.append(("saved", result.ok)))
     monkeypatch.setattr(drill, "_make_socket_dir", lambda drill_dir: drill_dir / "sock")
-    monkeypatch.setattr(drill, "_bootstrap_throwaway_cluster", lambda d, s: (d / "pgdata", "host", 5432, False))
+    monkeypatch.setattr(drill, "_bootstrap_throwaway_cluster",
+                        lambda d, s: calls.append(("cluster", "")) or (d / "pgdata", "host", 5432, False))
     monkeypatch.setattr(drill, "_stop_throwaway_cluster", lambda pgdata, as_postgres: None)
     for name, value in {
         "default_live_conninfo": lambda role: "live",
@@ -129,11 +130,12 @@ def run(monkeypatch, tmp_path):
         "_restore_pending_row_state": lambda conninfo: False,
         "read_dump_manifest": lambda sidecar: manifest,
         "make_conninfo": lambda **params: params["user"],
-        "verify_drill_archive": lambda target, path, found, work: calls.append(("load", target)),
+        "verify_drill_archive": lambda target, path, found, work: calls.extend(
+            [("load", target), ("dump", path.parent == work and path.read_bytes())]),
         "verify_drill_audit_chain": lambda target: None,
         "verify_drill_self_check": lambda target: None,
         "verify_drill_rls_samples": lambda target, restore_event: 5,
-        "record_drill_event": lambda **event: None,
+        "record_drill_event": lambda **event: calls.append(("event", event["reason"])),
         "run": lambda *args, **kwargs: calls.append(("restore", kwargs["target_conninfo"]))
         or SimpleNamespace(ok=False, details="older path"),
     }.items():
@@ -146,7 +148,35 @@ def test_the_drill_of_a_converted_archive_raises_the_live_epoch_and_never_restor
     result, restored = drill._drill(run.dump)
     assert result.ok, result.reason
     assert restored is None and result.removed_by_never_wider == {}
-    assert run.calls == [("load", "postgres"), ("raise live", True)]
+    assert "live datastore epoch was raised" in result.reason
+    assert run.calls == [("cluster", ""), ("load", "postgres"), ("dump", b"x"), ("raise live", True),
+                         ("saved", True), ("event", result.reason)]
+
+
+def test_a_sealed_dump_is_opened_into_the_drill_folder(run):
+    run.monkeypatch.setattr(backup, "read_password", lambda: "made-up-password")
+    plain = run.dump.with_name("plain")
+    plain.write_bytes(b"opened bytes")
+    backup_crypt.encrypt_file(plain, run.dump, "made-up-password")
+    plain.unlink()
+    beside = sorted(run.dump.parent.iterdir())
+    result, _restored = drill._drill(run.dump)
+    assert result.ok, result.reason
+    assert ("dump", b"opened bytes") in run.calls
+    assert [p for p in sorted(run.dump.parent.iterdir()) if p.name != "base"] == beside
+
+
+def test_a_failed_epoch_raise_after_a_good_drill_does_not_speak_of_a_dump(run):
+    def fail(required):
+        try:
+            raise OSError("record not writable")
+        except OSError as exc:
+            raise StoreError("the epoch could not be raised; no dump was made") from exc
+
+    run.monkeypatch.setattr(datastore_epoch, "record_epoch", fail)
+    result, _restored = drill._drill(run.dump)
+    assert not result.ok and "live epoch could not be raised" in result.reason
+    assert "record not writable" in result.reason and "no dump" not in result.reason
 
 
 def test_a_refused_target_fails_the_drill_without_a_live_raise(run):
@@ -156,12 +186,17 @@ def test_a_refused_target_fails_the_drill_without_a_live_raise(run):
     run.monkeypatch.setattr(restore, "verify_drill_archive", refuse)
     result, _restored = drill._drill(run.dump)
     assert not result.ok and "live alias" in result.reason and result.failures_in_a_row == 1
-    assert run.calls == []
+    assert [name for name, _ in run.calls] == ["cluster", "saved", "event"]
 
 
-def test_a_converted_archive_gives_no_never_wider_preview(run):
+@pytest.mark.parametrize("mode,message", [
+    (dm.ENTERPRISE_PG, "no never-wider preview"),
+    ("", "from before the move"),
+])
+def test_a_preview_on_a_converted_hub_is_refused_before_the_cluster_and_not_recorded(run, mode, message):
+    run.manifest.mode = mode
     result, _restored = drill._drill(run.dump, preview=True)
-    assert not result.ok and "no never-wider preview" in result.reason
+    assert not result.ok and message in result.reason and result.failures_in_a_row == 0
     assert run.calls == []
 
 
@@ -169,7 +204,8 @@ def test_an_older_archive_on_a_converted_hub_is_named_as_from_before_the_move(ru
     run.manifest.mode = ""
     result, _restored = drill._drill(run.dump)
     assert not result.ok and "from before the move" in result.reason
-    assert run.calls == []
+    assert "The next backup can be tested." in result.reason
+    assert [name for name, _ in run.calls] == ["saved", "event"]
 
 
 def test_an_older_archive_still_goes_through_the_restore(run):
@@ -178,4 +214,4 @@ def test_an_older_archive_still_goes_through_the_restore(run):
     run.monkeypatch.setattr(dm, "read_mode", lambda: state)
     result, _restored = drill._drill(run.dump)
     assert not result.ok and "older path" in result.reason
-    assert [name for name, _ in run.calls] == ["restore"]
+    assert [name for name, _ in run.calls] == ["cluster", "restore", "saved", "event"]
