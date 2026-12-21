@@ -197,6 +197,20 @@ def test_the_readers_copy_has_no_second_names_and_root_reads_it(source, tmp_path
     assert "devices 0123456789ab" in devices
 
 
+def test_pairing_codes_are_not_asked_and_say_why(source, tmp_path, monkeypatch):
+    """The import never carries pending and spent codes over (C14): they are no difference (review 2)."""
+    from spoolwarden import pairing
+
+    for root, name in (("etc", "SPOOLWARDEN_ETC"), ("state", "SPOOLWARDEN_STATE")):
+        monkeypatch.setenv(name, str(getattr(source, root)))
+    pairing._write("pending.json", [{"code": "123456", "device": "d1", "expires": 1000.0, "attempts": 0}])
+    pairing._write("spent.json", [{"hash": "cd" * 32, "at": 1000.0}])
+    side = import_look.Side(import_look.FILES, source=import_look._copy(source, tmp_path / "look"))
+    assert import_look._ask(QUESTION["devices and pairings"], side, dm.LEGACY_SPLIT) == {}
+    assert any("C14" in line and "pairing codes" in line for line in import_look.NOT_ASKED)
+    assert any(line.startswith("Hub settings") for line in import_look.NOT_ASKED)
+
+
 def test_the_look_uses_neither_the_adapters_nor_their_rows():
     tree = ast.parse(Path(import_look.__file__).read_text(encoding="utf-8"))
     names = {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}

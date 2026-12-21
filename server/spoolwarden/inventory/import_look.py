@@ -311,8 +311,8 @@ def _slot_maps(side: Side) -> dict:
     return {f"slot map {serial}": _plain(ams.load_map(serial)) for serial in sorted(side.notes.get("printers", ()))}
 
 
-_LISTS = ("devices.json", "pending.json", "spent.json", "station-requests.json")   # the pairing state lists compared
-_LIST_KEYS = {"devices.json": "id", "pending.json": "digest", "spent.json": "hash"}  # the field naming a list's record
+_LISTS = ("devices.json", "station-requests.json")   # the pairing state lists compared (codes: see NOT_ASKED)
+_LIST_KEYS = {"devices.json": "id"}                 # the field naming a list's record
 
 
 def _pairings(side: Side) -> dict:
@@ -397,6 +397,9 @@ NOT_ASKED = (   # what the look does not compare (the validation still compares 
     "intake stores (S10-S15), Klipper detection and maps (M26, M27), manual map offers (M04, M05, M07, M08)",
     "device hub, reader configs, endpoint pins, layouts (C12, C17-C21, C36), the follow queue (I18, I19)",
     "event contents beyond count and newest id: the validation compares every row and both chains",
+    "pending and spent pairing codes (C14, pending.xml, spent.xml): the import never carries them over by design "
+    "(a code lasts minutes; it is keyed with the master key): the owner issues a new one",
+    "Hub settings (config.xml): the activation stores them, after the look",
 )
 
 
