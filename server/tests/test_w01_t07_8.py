@@ -268,7 +268,32 @@ def test_a_later_apply_finishes_an_unfinished_activation(tmp_path, monkeypatch):
     hub = _Hub(monkeypatch, tmp_path, mode=dm.ENTERPRISE_PG)
     hub.run_file.write_text("run", encoding="utf-8")
     _run(tmp_path)
-    assert hub.calls == ["release", "finish"] and not hub.run_file.exists()
+    assert hub.calls == [("archive", None, hub.lock), "release", "finish"] and not hub.run_file.exists()
+
+
+def test_a_left_run_is_archived_before_phase_2_starts_a_unit(tmp_path, monkeypatch):
+    hub = _Hub(monkeypatch, tmp_path, mode=dm.ENTERPRISE_PG)
+    hub.run_file.write_text("run", encoding="utf-8")        # an archive that failed in the first apply left it
+    started: list[Action] = []                              # the units started when the archive ran
+    fake = activation_archive.archive_sources
+
+    def archive(lock, live=None):
+        started.extend(a for a in hub.ran if a.kind == "enable")
+        return fake(lock, live)
+
+    monkeypatch.setattr(activation_archive, "archive_sources", archive)
+    _run(tmp_path)
+    assert started == [] and "enable" in hub.kinds()
+    assert hub.calls == [("archive", None, hub.lock), "release", "finish"]
+
+
+def test_a_left_run_that_cannot_be_archived_starts_nothing(tmp_path, monkeypatch):
+    hub = _Hub(monkeypatch, tmp_path, mode=dm.ENTERPRISE_PG)
+    hub.run_file.write_text("run", encoding="utf-8")
+    hub.fail_at = "archive"
+    with pytest.raises(systemd_units.ApplyError, match="--resume"):
+        _run(tmp_path)
+    assert hub.ran == [] and hub.calls == [("archive", None, hub.lock), "release"] and hub.run_file.exists()
 
 
 def test_a_migrating_run_is_left_to_the_conversion_tool(tmp_path, monkeypatch):
@@ -334,7 +359,7 @@ def test_a_lock_still_held_by_the_parent_leaves_the_run_and_does_not_fail(tmp_pa
         _run(tmp_path)                                          # the real finish() meets TransitionBusy
     finally:
         os.close(parent)
-    assert hub.calls == ["release"] and hub.run_file.exists() and hub.mode == dm.ENTERPRISE_PG
+    assert hub.calls == [("archive", None, hub.lock), "release"] and hub.run_file.exists()
     out = capsys.readouterr().out
     assert "--resume" in out and "FAIL" not in out
 

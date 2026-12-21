@@ -905,6 +905,26 @@ def _after_activation(rest: list[Action]) -> list[Action]:
     return [*head, *kept[:at], *start, *kept[at:], *(Action("enable", u) for u in backup)]
 
 
+def _archive_left_run(ex: _Exec, lock) -> None:
+    """Step 5.1.5 of a run an earlier apply (or `datastore migrate`) left unfinished, under the held lock and before
+    Phase 2 starts a unit: a fresh activation's run names no unit for the archive to stop, so a unit started first
+    would be running while its folders are moved. Repeatable: the archive's journal says what is moved already.
+    `_finish_activation` still ends the run after Phase 2."""
+    from .. import datastore_mode
+    from ..enterprise.store import activation_archive, conversion_freeze
+    if ex.dry or lock is None or datastore_mode.windows():
+        return
+    if not os.path.lexists(conversion_freeze.run_file(_under(ex.root, str(datastore_mode.record_path())))):
+        return
+    try:
+        for line in activation_archive.archive_sources(lock):
+            print(line)
+    except Exception as e:  # noqa: BLE001 - FreezeRefused and the rest: nothing is started on unmoved folders
+        _fail(Action("datastore_activate_fresh"),
+              ApplyError(f"the old files of the unfinished move to the database were not archived: {e}; see "
+                         "`sudo spoolwarden datastore show`, then `sudo spoolwarden datastore migrate --resume`"))
+
+
 def _finish_activation(ex: _Exec) -> None:
     """Steps 5.1.6-5.1.7 and the end of the run, after Phase 2 and with the transition lock released
     (`activation_archive.finish` takes it itself): only when the record says ENTERPRISE_PG and an activated run is
@@ -1186,6 +1206,7 @@ def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | Non
         current = datastore_mode.read_mode(_under(ex.root, str(datastore_mode.record_path())))
         if current.mode == datastore_mode.ENTERPRISE_PG:
             actions = bound_actions(actions)
+            _archive_left_run(ex, lock)
         fresh_eligible = current.mode == datastore_mode.HOME or current.reason == "record_missing"
     after_recompute: list[Callable[[], None]] = []
     i = 0
