@@ -21,7 +21,10 @@ export const entFmtTime = (v) => {
 export function entAuthErrorText(err) {
   if (err && err.name === "NotAllowedError") return SW.t("ent_passkey_cancelled");
   const code = (err && err.data && (err.data.code || err.data.error)) || (err && err.message) || "";
-  if (code === "ent_db_unavailable") return SW.t("ent_db_unavailable_banner");
+  if (code === "ent_db_unavailable") {
+    const busy = ["pool_exhausted", "conflict"].includes(err?.data?.reason);
+    return SW.t(busy ? "ent_db_busy" : "ent_db_unavailable_banner");
+  }
   if (code === "admins_local_only") return SW.t("ent_auth_admins_local_only_denied");
   if (code === "step_up_unavailable") return SW.t("ent_auth_step_up_unavailable");
   return (err && err.message) || SW.t("ent_signin_failed");

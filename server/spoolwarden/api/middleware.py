@@ -93,6 +93,17 @@ def _db_unavailable_response() -> JSONResponse:
                 **datastore_mode.db_unavailable_fields())
 
 
+def _db_busy_response(reason: str) -> JSONResponse:
+    """503 `ent_db_unavailable` for a database that answers but could not do this request now: try again shortly."""
+    from ..station.page import catalogue_text
+
+    resp = _err(503, "ent_db_unavailable", catalogue_text("ent_db_busy", "Enterprise database is busy. Try again."),
+                code="ent_db_unavailable", reason=reason)
+    resp.headers["Retry-After"] = "2"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 def _admins_local_only_message() -> str:
     from ..station.page import catalogue_text
 
@@ -112,13 +123,20 @@ _LEGACY_MFA_CODES = {
 def _store_error_response(e: Exception) -> JSONResponse | None:
     """Translate PostgreSQL store and helper refusal exceptions (never 401 on DB outage)."""
     try:
-        from ..enterprise.store.errors import PermissionDenied, RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+        from ..enterprise.store.errors import (PermissionDenied, RoleCheckError, SchemaIncompatibleError, StoreBusy,
+                                               StoreUnavailable, TransactionConflict, busy_reason)
     except ImportError:
         StoreUnavailable = SchemaIncompatibleError = RoleCheckError = PermissionDenied = ()  # type: ignore[assignment]
+        StoreBusy = TransactionConflict = ()  # type: ignore[assignment]
+        busy_reason = lambda _exc: None  # noqa: E731 - no Enterprise store, nothing is busy
     try:
         from ..enterprise.auth.helper_client import HelperRefused
     except ImportError:
         HelperRefused = ()  # type: ignore[assignment]
+    if StoreBusy and isinstance(e, StoreBusy):    # before StoreUnavailable, its base
+        return _db_busy_response(e.reason)
+    if TransactionConflict and isinstance(e, TransactionConflict):
+        return _db_busy_response("conflict")
     if (StoreUnavailable and isinstance(e, StoreUnavailable)) or (RoleCheckError and isinstance(e, RoleCheckError)):
         resp = _db_unavailable_response()
         resp.headers["Retry-After"] = "30"
@@ -140,7 +158,8 @@ def _store_error_response(e: Exception) -> JSONResponse | None:
         if e.status == 503:
             code = e.code or "ent_db_unavailable"
             if code == "ent_db_unavailable":
-                return _db_unavailable_response()
+                reason = busy_reason(e)
+                return _db_busy_response(reason) if reason else _db_unavailable_response()
             return _err(503, code, e.error or "service unavailable", code=code)
         extra = dict(e.extra)
         code = e.code or ("rate_limited" if e.status == 429 else "forbidden")
@@ -1234,8 +1253,8 @@ async def _check_device_scope(request: Request, device: str, scope: str, path: s
         from ..enterprise.store.errors import StoreUnavailable
         try:    # the setting is in the database in ENTERPRISE_PG (moved_store.Unreachable is a StoreUnavailable)
             allowed = await run_in_threadpool(_web_printer_changes_ok, device)
-        except StoreUnavailable:
-            return _db_unavailable_response()
+        except StoreUnavailable as exc:
+            return _store_error_response(exc)
         if not allowed:
             return _err(403, "public_printer_changes_off", PUBLIC_PRINTER_CHANGES_OFF)
     if scope != "web" and (path.startswith(WEB_ONLY_PREFIX) or path in _WEB_ONLY_PATH_SET):

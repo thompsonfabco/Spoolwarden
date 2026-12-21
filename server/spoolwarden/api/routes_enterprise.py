@@ -23,6 +23,7 @@ from .middleware import (
     BadRequest,
     _admins_local_only_message,
     _client_address,
+    _db_busy_response,
     _db_unavailable_response,
     _device_kind,
     _err,
@@ -137,7 +138,8 @@ def _format_refused_outcome(outcome, *, exchange_shape: bool, legacy_mfa: bool) 
     if status == 503 and getattr(outcome, "datastore_refusal", None):
         return JSONResponse({"error": code, **outcome.datastore_refusal}, 503, headers={"Cache-Control": "no-store"})
     if status == 503 or code == "ent_db_unavailable":
-        return _db_unavailable_response()
+        busy = getattr(outcome, "busy_reason", "")
+        return _db_busy_response(busy) if busy else _db_unavailable_response()
     if code == "admins_local_only":
         return _err(403, "admins_local_only", _admins_local_only_message(), code="admins_local_only")
     if code == "admin_ip_denied" and status == 403:

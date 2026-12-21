@@ -196,6 +196,15 @@ def _policy_unreadable(exc: BaseException | None) -> bool:
     return getattr(exc, "reason", None) in POLICY_REPAIRABLE
 
 
+def _busy_reason(exc: BaseException | None) -> str | None:
+    """The reason of a busy database (errors.busy_reason), else None; None without the Enterprise store."""
+    try:
+        from ...enterprise.store.errors import busy_reason
+    except ImportError:
+        return None
+    return busy_reason(exc) if exc is not None else None
+
+
 class IntakeStateMixin:
     """Enterprise auth, RBAC, step-up, LAN/host gating, language, and cache helpers."""
 
@@ -277,9 +286,10 @@ class IntakeStateMixin:
         if datastore_mode.refusal_from(exc) is not None:   # a database mode refusal: 503 with its reason (NV13)
             return True
         try:
-            from ...enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+            from ...enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable, busy_reason
 
-            return isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
+            return (isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
+                    or busy_reason(exc) is not None)
         except Exception:  # noqa: BLE001
             return False
 
@@ -287,8 +297,10 @@ class IntakeStateMixin:
         from ... import datastore_mode
         refused = datastore_mode.refusal_from(exc) if exc is not None else None
         fields = datastore_mode.refusal_fields(refused) if refused is not None else None
-        return HTMLResponse(pages.db_unavailable(self.shared, self.base, fields, damaged_policy=_policy_unreadable(exc)),
-                            503, headers=HEADERS)
+        busy = refused is None and _busy_reason(exc) is not None
+        return HTMLResponse(pages.db_unavailable(self.shared, self.base, fields, damaged_policy=_policy_unreadable(exc),
+                                                 busy=busy),
+                            503, headers={**HEADERS, "Retry-After": "2", "Cache-Control": "no-store"} if busy else HEADERS)
 
     @staticmethod
     def _datastore_refusal_json(refused, source: BaseException | None = None) -> JSONResponse:
@@ -308,6 +320,15 @@ class IntakeStateMixin:
         refused = datastore_mode.refusal_from(exc) if exc is not None else None
         if refused is not None:
             return IntakeStateMixin._datastore_refusal_json(refused, exc)
+
+        reason = _busy_reason(exc)
+        if reason:
+            return JSONResponse(
+                {"error": "ent_db_unavailable", "code": "ent_db_unavailable",
+                 "message": catalogue_text("ent_db_busy", "Enterprise database is busy. Try again."), "reason": reason},
+                status_code=503,
+                headers={"Cache-Control": "no-store", "Retry-After": "2"},
+            )
 
         damaged = _policy_unreadable(exc)
         msg = (catalogue_text(
@@ -368,7 +389,8 @@ class IntakeStateMixin:
     def _session_user(self, request: Request) -> dict | None:
         from ...enterprise import store
         from ...enterprise.sessions import session_token
-        from ...enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+        from ...enterprise.store.errors import (RoleCheckError, SchemaIncompatibleError, StoreUnavailable,
+                                                TransactionConflict)
 
         tok = session_token(request.cookies)
         if not tok:
@@ -379,7 +401,7 @@ class IntakeStateMixin:
                 if row is None:
                     return None
                 return self._row_to_session_user(row)
-        except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError):
+        except (StoreUnavailable, TransactionConflict, RoleCheckError, SchemaIncompatibleError):
             raise
         except Exception:  # noqa: BLE001 - invalid/expired session cookie -> None
             return None

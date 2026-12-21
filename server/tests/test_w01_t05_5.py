@@ -1,17 +1,40 @@
 """T05-5 (AT05-5): a lost transaction is run again when that is safe, lock waits and pools are bounded."""
 from __future__ import annotations
 
+import io
+import json
+import shutil
+import subprocess
 import threading
 from contextlib import closing, contextmanager
+from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 
+from spoolwarden import datastore_mode
+from spoolwarden.api import middleware
+from spoolwarden.api.routes_enterprise import _format_api_outcome
+from spoolwarden.enterprise.auth import helper_client, signin
+from spoolwarden.enterprise.auth.signin import factor_dispatch as signin_fd
+from spoolwarden.enterprise.auth.types import Kind
 from spoolwarden.enterprise.store import conninfo, handles, pool, retry, tx as store_tx
 from spoolwarden.enterprise.store.errors import StoreBusy, StoreUnavailable, TransactionConflict
 from spoolwarden.enterprise.store.inventory_repo import PostgresStoreProvider
 from spoolwarden.enterprise.store.inventory_repo.receipts import Claim
+from spoolwarden.enterprise.store.restore import pg_dump_restore
 from spoolwarden.inventory_database import NativeInventory
+from spoolwarden.helper import server as helper_server
+from spoolwarden.setup_console.enterprise.context import EnterpriseRouteCtx
+from spoolwarden.station.page import catalogue_text
+from spoolwarden.setup_page import auth_gate
+from spoolwarden.web import auth as web_auth
+from spoolwarden.web.app import _approval_error_key
+from spoolwarden.web.intake.state import IntakeStateMixin
+from test_enterprise_auth_engine import _DummyProvider, _InMemoryHarness, isolated_registry  # noqa: F401 - fixture
+from test_enterprise_auth_engine import _client as _sign_in_client
+from test_setup_page import client, env, make, post  # noqa: F401 - env is a fixture
 
 
 class Lost(Exception):
@@ -234,6 +257,169 @@ def test_a_full_queue_is_busy_while_no_connection_is_taken(monkeypatch):
     assert caught.value.reason == "pool_exhausted"
 
 
+@pytest.mark.parametrize("error, reason", [(StoreBusy(), "pool_exhausted"), (TransactionConflict("lost"), "conflict")])
+def test_the_setup_helper_names_a_busy_database(error, reason):
+    refused = helper_server._translate_store_error(error)
+    assert refused.status == 503 and refused.extra["code"] == "ent_db_unavailable" and refused.extra["reason"] == reason
+
+
 def test_every_pool_bounds_its_wait_queue():
     specs = [spec for pair in pool.POOL_SPECS.values() for spec in pair if spec is not None]
     assert all(40 <= spec.max_waiting and 0 < spec.timeout for spec in specs)    # 40 worker threads can ask at once
+
+
+@pytest.mark.parametrize("error, reason", [(StoreBusy(), "pool_exhausted"),
+                                           (TransactionConflict("lost", sqlstate="40001"), "conflict")])
+def test_a_busy_database_answers_503_with_its_reason(error, reason):
+    response = middleware._store_error_response(error)
+    body = json.loads(response.body)
+    assert response.status_code == 503 and response.headers["Retry-After"] == "2"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert body["code"] == "ent_db_unavailable" and body["reason"] == reason
+    assert catalogue_text("ent_db_busy", "") in body.values()
+
+
+@pytest.mark.parametrize("reason, key", [("pool_exhausted", "ent_db_busy"), ("conflict", "ent_db_busy"),
+                                         ("", "ent_db_unavailable_banner")])
+def test_the_web_sign_in_reads_the_reason_of_the_hub_answer(reason, key):
+    body = json.dumps({"code": "ent_db_unavailable", "reason": reason}).encode()
+    assert _approval_error_key(HTTPError("/api/auth/login", 503, "busy", {}, io.BytesIO(body))) == key
+
+
+def test_every_catalogue_has_the_busy_text():
+    folder = Path(__file__).resolve().parents[2] / "strings"  # the catalogues, one file per language
+    for path in folder.glob("*.json"):
+        assert json.loads(path.read_text(encoding="utf-8"))["ent_db_busy"], path.name
+
+
+@pytest.mark.parametrize("mode, limited", [(datastore_mode.ENTERPRISE_PG, True), (datastore_mode.LEGACY_SPLIT, False)])
+def test_the_dump_lock_wait_is_for_enterprise_pg_only(monkeypatch, mode, limited):
+    monkeypatch.setattr(datastore_mode, "read_mode", lambda: SimpleNamespace(mode=mode))
+    assert pg_dump_restore._dump_lock_wait_args() == (["--lock-wait-timeout=10000"] if limited else [])
+
+
+BUSY = [(StoreBusy(), "pool_exhausted"), (TransactionConflict("lost", sqlstate="40001"), "conflict")]  # error, reason
+
+
+@pytest.mark.parametrize("error, reason", BUSY)
+def test_the_setup_and_web_services_answer_their_own_busy_reads_with_the_reason(error, reason):
+    for response in (auth_gate._store_error_json(error), IntakeStateMixin._db_unavailable_json(error)):
+        body = json.loads(response.body)
+        assert response.status_code == 503 and response.headers["Retry-After"] == "2"
+        assert response.headers["Cache-Control"] == "no-store"
+        assert body["code"] == "ent_db_unavailable" and body["reason"] == reason
+        assert body["message"] == catalogue_text("ent_db_busy", "")
+    assert IntakeStateMixin._is_store_unavailable(error) and web_auth._is_store_unavailable(error)
+
+
+@pytest.mark.parametrize("error, reason", BUSY)
+def test_the_web_sign_in_page_says_busy_for_its_own_busy_reads(error, reason):
+    response = web_auth._db_page("/login", error)
+    assert response.status_code == 503 and response.headers["Retry-After"] == "2"
+    assert catalogue_text("ent_db_busy", "") in response.body.decode("utf-8")
+
+
+def _js_function(name: str, start: str) -> str:
+    """The source of one top-level function of a setup page module, from `start` to its closing brace."""
+    text = (Path(auth_gate.__file__).resolve().parents[1] / "setup_static" / name).read_text(encoding="utf-8")
+    at = text.index(start)
+    return text[at:text.index("\n}\n", at) + 3].replace("export ", "")
+
+
+@pytest.mark.parametrize("reason, key", [("pool_exhausted", "ent_db_busy"), ("conflict", "ent_db_busy"),
+                                         ("", "ent_db_unavailable_banner")])
+def test_the_setup_page_texts_follow_the_reason(tmp_path, reason, key):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is not installed")
+    script = tmp_path / "reason.js"  # the two functions with a catalogue that answers each key with itself
+    script.write_text(
+        "const SW = { t: (k) => k };\n"
+        + _js_function("setup_enterprise_auth.js", "export function entAuthErrorText(")
+        + _js_function("setup_regions.js", "function enterpriseReadText(")
+        + f"const data = {{ code: 'ent_db_unavailable', reason: '{reason}' }};\n"
+        + "console.log(JSON.stringify([entAuthErrorText({ data }), enterpriseReadText({ status: 503, data })]));\n",
+        encoding="utf-8")
+    run = subprocess.run([node, str(script)], capture_output=True, encoding="utf-8", timeout=60)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == [key, key]
+
+
+def _setup_sign_in_answer(outcome):
+    """The setup page's own answer to a sign-in outcome."""
+    return EnterpriseRouteCtx.format_hub_outcome(None, SimpleNamespace(cookies={}), outcome)
+
+
+def _assert_busy_answer(response, reason):
+    body = json.loads(response.body)
+    assert response.status_code == 503 and response.headers["Retry-After"] == "2"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert body["code"] == "ent_db_unavailable" and body["reason"] == reason
+    assert catalogue_text("ent_db_busy", "") in body.values()
+
+
+def _helper_reply(error):
+    """What the root helper writes back when its store raises `error`."""
+    refused = helper_server._translate_store_error(error)
+    return {"ok": False, "status": refused.status, "error": refused.message, **refused.extra}
+
+
+@pytest.mark.parametrize("error, reason", BUSY)
+def test_a_busy_helper_refusal_reaches_every_final_answer(error, reason):
+    reply = _helper_reply(error)
+    helper_client.set_transport(lambda req: dict(reply))
+    try:
+        with pytest.raises(helper_client.HelperRefused) as caught:
+            helper_client.call("check")
+    finally:
+        helper_client.set_transport(None)
+    outcome = helper_client.map_refusal_to_outcome(caught.value)
+    for response in (middleware._store_error_response(caught.value), auth_gate._store_error_json(caught.value),
+                     _format_api_outcome(outcome), _setup_sign_in_answer(outcome)):
+        _assert_busy_answer(response, reason)
+
+
+@pytest.mark.parametrize("error, reason", BUSY)
+def test_a_busy_helper_reply_reaches_the_setup_page_answer(env, error, reason):
+    reply = _helper_reply(error)
+    page = make(env, lambda req: dict(reply))
+    _assert_busy_answer(post(client(page), "code/check"), reason)
+
+
+def test_only_the_busy_reasons_are_taken_from_the_helper():
+    refused = helper_client.HelperRefused(503, "x", code="ent_db_unavailable", extra={"reason": "57014"})
+    assert helper_client.map_refusal_to_outcome(refused).busy_reason == ""
+    for response in (middleware._store_error_response(refused), auth_gate._store_error_json(refused)):
+        body = json.loads(response.body)
+        assert response.status_code == 503 and "reason" not in body
+        assert catalogue_text("ent_db_busy", "") not in body.values()
+
+
+@pytest.mark.parametrize("step", ["begin_identify", "begin"])
+def test_a_busy_store_inside_sign_in_reaches_every_final_answer(isolated_registry, monkeypatch, step):
+    _assert_busy_sign_in(isolated_registry, monkeypatch, step, StoreBusy(), "pool_exhausted")
+
+
+@pytest.mark.parametrize("step", ["begin_identify", "begin"])
+def test_a_lost_transaction_inside_sign_in_answers_busy(isolated_registry, monkeypatch, step):
+    _assert_busy_sign_in(isolated_registry, monkeypatch, step, TransactionConflict("lost", sqlstate="40001"), "conflict")
+
+
+def _assert_busy_sign_in(registry, monkeypatch, step, error, reason):
+    """A sign-in whose account read raises `error` answers busy through the API and the setup page."""
+    _InMemoryHarness().install(monkeypatch)
+    monkeypatch.setattr(signin_fd, "_store_unavailable_exc", lambda: StoreUnavailable)  # the harness puts in its own
+    registry.register(_DummyProvider("dummy_first", kind=Kind.KNOWLEDGE, roles=frozenset({"first"}),
+                                     credential_type="dummy_first_cred"))
+
+    def busy(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(signin_fd, "_lookup_account", busy)
+    proof = {"username": "alice", "password": "ok", "secret": "ok"}  # read by either step
+    if step == "begin":
+        outcome = signin.begin("dummy_first", proof, _sign_in_client("client", "api"))
+    else:
+        outcome = signin.begin_identify(proof, _sign_in_client("client", "api"))
+    for response in (_format_api_outcome(outcome), _setup_sign_in_answer(outcome)):
+        _assert_busy_answer(response, reason)

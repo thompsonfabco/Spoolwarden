@@ -55,13 +55,36 @@ def _db_unavailable_banner() -> str:
     ) + _root_recovery_hint()
 
 
-def db_unavailable_page_text() -> str:
+def _busy_reason(exc: BaseException | None) -> str | None:
+    try:
+        from ..enterprise.store.errors import busy_reason
+    except ImportError:
+        return None
+    return busy_reason(exc) if exc is not None else None
+
+
+def _db_busy_banner() -> str:
+    from ..station.page import catalogue_text
+    return catalogue_text("ent_db_busy", "Enterprise database is busy. Try again.")
+
+
+def db_unavailable_headers(exc: BaseException | None = None) -> dict[str, str]:
+    """The headers of a 503 `ent_db_unavailable`: a busy database is tried again sooner than one that is down."""
+    return {**DB_UNAVAILABLE_HEADERS, "Retry-After": "2"} if _busy_reason(exc) else DB_UNAVAILABLE_HEADERS
+
+
+def db_unavailable_page_text(exc: BaseException | None = None) -> str:
     """The banner as a page shows it: with the reason and the action when the Hub settings are lost too."""
+    if _busy_reason(exc):
+        return _db_busy_banner()
     return datastore_mode.db_unavailable_text(_db_unavailable_banner())
 
 
-def db_unavailable_body() -> dict[str, str]:
-    """The JSON body of every 503 `ent_db_unavailable` of the setup page and console."""
+def db_unavailable_body(exc: BaseException | None = None) -> dict[str, str]:
+    """The JSON body of every 503 `ent_db_unavailable` of the setup page and console; a busy `exc` adds its reason."""
+    reason = _busy_reason(exc)
+    if reason:
+        return {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_busy_banner(), "reason": reason}
     return {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner(),
             **datastore_mode.db_unavailable_fields()}
 
@@ -73,16 +96,16 @@ def asset_unavailable(exc: BaseException) -> Response:
     return Response(status_code=503)
 
 
-def db_unavailable_reply(request: Request, *, page: bool = False) -> Response:
+def db_unavailable_reply(request: Request, *, page: bool = False, exc: BaseException | None = None) -> Response:
     if page and "text/html" in (request.headers.get("accept") or "").lower():
         return HTMLResponse(
             "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'><title>Sign in</title></head>"
-            f"<body><main><p>{html.escape(db_unavailable_page_text())}</p></main></body></html>",
+            f"<body><main><p>{html.escape(db_unavailable_page_text(exc))}</p></main></body></html>",
             503,
-            headers={**HEADERS, **DB_UNAVAILABLE_HEADERS},
+            headers={**HEADERS, **db_unavailable_headers(exc)},
         )
-    return JSONResponse(db_unavailable_body(), 503, headers=DB_UNAVAILABLE_HEADERS)
+    return JSONResponse(db_unavailable_body(exc), 503, headers=db_unavailable_headers(exc))
 
 
 def _grant_denied_text() -> str:
@@ -96,7 +119,8 @@ def _grant_denied_text() -> str:
 def _is_store_unavailable(exc: BaseException) -> bool:
     try:
         from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
-        return isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
+        return (isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
+                or _busy_reason(exc) is not None)
     except ImportError:
         return False
 
@@ -128,8 +152,9 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
         from ..enterprise.auth.helper_client import HelperRefused
     except ImportError:
         HelperRefused = ()  # type: ignore[assignment]
-    if (StoreUnavailable and isinstance(exc, StoreUnavailable)) or (RoleCheckError and isinstance(exc, RoleCheckError)):
-        return JSONResponse(db_unavailable_body(), 503, headers=DB_UNAVAILABLE_HEADERS)
+    if ((StoreUnavailable and isinstance(exc, StoreUnavailable)) or (RoleCheckError and isinstance(exc, RoleCheckError))
+            or _busy_reason(exc)):
+        return JSONResponse(db_unavailable_body(exc), 503, headers=db_unavailable_headers(exc))
     if SchemaIncompatibleError and isinstance(exc, SchemaIncompatibleError):
         return JSONResponse(
             {"error": "schema_incompatible", "code": "schema_incompatible", "message": str(exc) or "schema_incompatible"},
@@ -149,7 +174,8 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
                 return _helper_refusal_json(fields)
             code = exc.code or "ent_db_unavailable"
             if code == "ent_db_unavailable":
-                return JSONResponse(db_unavailable_body(), 503, headers={"Cache-Control": "no-store"})
+                headers = db_unavailable_headers(exc) if _busy_reason(exc) else {"Cache-Control": "no-store"}
+                return JSONResponse(db_unavailable_body(exc), 503, headers=headers)
             msg = exc.error or "service unavailable"
             return JSONResponse({"error": code, "code": code, "message": msg}, 503, headers={"Cache-Control": "no-store"})
         extra = dict(exc.extra)
