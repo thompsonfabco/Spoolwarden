@@ -194,7 +194,7 @@ EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
     "hub_document sealed_secret ").split()} | {("monitoring", table) for table in (
     "sample observation_day observation_cursor projection_evidence sensor_binding battery_state "
     "drying_session environment_policy alert_settings alert_schedule ").split()} | {("delivery", table) for table in (
-    "push_subscription web_event_outbox web_event_rejected webhook_rule webhook_delivery share_state "
+    "push_subscription webhook_rule webhook_delivery share_state "
     "pm_webhook_subscription pm_webhook_delivery pm_webhook_seen pm_webhook_egress ").split()} | {("printer", table) for table in (
     "registry slot_map manual_map_offer mapping_status slot_rename_intent slot_snapshot "
     "klipper_detection klipper_slot_map care_record care_entry care_meter_reading observed_interval "
@@ -208,9 +208,8 @@ EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
     "library_version library_entry library_control library_local_entry ").split()} | {("production", table) for table in (
     "artifact_blob artifact_chunk upload_chunk ").split()}
 
-# 0066: the web unit's event outboxes leave the database; O42 gains its dropped counts
-EXPECTED_TABLES_ALL = (EXPECTED_TABLES_ALL - {("delivery", "web_event_outbox"), ("delivery", "web_event_rejected")}) | {
-    ("delivery", "pm_webhook_dropped")}
+# 0066: O42 gains its dropped counts
+EXPECTED_TABLES_ALL = EXPECTED_TABLES_ALL | {("delivery", "pm_webhook_dropped")}
 
 NEW_SECURITY_KINDS = frozenset({
     "auth.factor_enrolled",
