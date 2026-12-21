@@ -1,0 +1,124 @@
+"""T04-8 group C: the Hub's own documents and one-value secrets in PostgreSQL (M12, M16, M22, O17, S08, S09, S26).
+One round trip through each module's own functions and one unreachable case for each."""
+from __future__ import annotations
+
+import copy
+
+import pytest
+
+from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401
+from spoolwarden import config, firstrun, languages, library, local_reader, moved_store, voice_state
+from spoolwarden.cli import context
+from spoolwarden.web import push
+
+
+@pytest.fixture(autouse=True)
+def folders(monkeypatch, tmp_path):
+    """This test's own state and settings folders: what the moved stores must not write."""
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
+
+
+def _sealed_value(store: str) -> str:
+    with moved_store.read() as tx:
+        tx.cur.execute("SELECT value_enc FROM ops.sealed_secret WHERE store = %s AND key = ''", (store,))
+        return tx.cur.fetchone()[0]
+
+
+def test_first_run_round_trip(moved_pg):
+    assert firstrun.load().present is False
+    assert firstrun.install_first(["name"]) is True
+    assert firstrun.install_first() is False
+    firstrun.mark_done("storage")
+    got = firstrun.load()
+    assert got.shows and got.answered == {"name"} and got.done == {"storage"}
+    assert not (config.paths().state / firstrun.FILE).exists()
+
+
+def test_first_run_unreachable(moved_unreachable):
+    assert firstrun.load() == firstrun.FirstRun()
+    assert firstrun.set_hidden(True) is False
+
+
+def test_language_round_trip(moved_pg):
+    code = next(x["code"] for x in languages.status()["languages"] if x["code"] != "en")
+    assert languages.set_hub_language(code)["hub"] == code
+    assert languages.status()["hub"] == code
+    assert not (config.paths().state / languages.STATE_FILE).exists()
+
+
+def test_language_unreachable(moved_unreachable):
+    with pytest.raises(OSError):
+        languages.status()
+    assert languages.hub_code() is None
+
+
+def test_voice_round_trip(moved_pg):
+    cfg = copy.deepcopy(config.DEFAULTS)
+    assert voice_state.save({"volume": 30}, cfg) is True
+    assert voice_state.save({"speech": False}, cfg) is True
+    assert voice_state.stored(cfg) == {"volume": 30, "speech": False}
+    assert not (config.paths().state / voice_state.FILE).exists()
+
+
+def test_voice_unreachable(moved_unreachable):
+    cfg = copy.deepcopy(config.DEFAULTS)
+    assert voice_state.save({"volume": 30}, cfg) is False
+    assert voice_state.stored(cfg) == {}
+
+
+def test_anthropic_key_round_trip(moved_pg):
+    context.write_key("synthetic-key")
+    assert context.read_key() == "synthetic-key"
+    assert "synthetic-key" not in _sealed_value("S08")
+    assert not (config.paths().etc / context.KEY_FILE).exists()
+    assert context.remove_key() is True
+    assert context.remove_key() is False
+    assert context.read_key() == ""
+
+
+def test_anthropic_key_unreachable(moved_unreachable):
+    with pytest.raises(OSError):
+        context.read_key()
+    assert context.check_key() == (False, "Anthropic key not read: the database does not answer")
+
+
+def test_reader_token_round_trip(moved_pg):
+    local_reader.write_token("synthetic-token")
+    assert local_reader._token() == "synthetic-token"
+    assert "synthetic-token" not in _sealed_value("S09")
+    assert not (config.paths().etc / local_reader.TOKEN_FILE).exists()
+    assert local_reader.remove_token() is True
+    assert local_reader._token() == ""
+
+
+def test_reader_token_unreachable(moved_unreachable):
+    with pytest.raises(OSError):
+        local_reader._token()
+
+
+def test_github_token_round_trip(moved_pg):
+    library.write_token("synthetic-token")
+    assert library._token() == "synthetic-token"
+    assert "synthetic-token" not in _sealed_value("S26")
+    assert not (config.paths().etc / library.TOKEN_FILE).exists()
+    assert library.remove_token() is True
+    assert library._token() is None
+
+
+def test_github_token_unreachable(moved_unreachable):
+    with pytest.raises(OSError):
+        library._token()
+
+
+def test_push_key_round_trip(moved_pg):
+    signer, public = push.vapid()
+    assert push.vapid() == (signer, public)
+    stored = _sealed_value("O17")
+    assert stored.startswith("enc:v1:") and "PRIVATE KEY" not in stored and signer not in stored
+    assert not (push.state_dir() / "vapid.pem").exists()
+
+
+def test_push_key_unreachable(moved_unreachable):
+    with pytest.raises(OSError):
+        push.vapid()
