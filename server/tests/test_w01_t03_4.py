@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
 
 import pytest
 from starlette.testclient import TestClient
@@ -14,6 +15,7 @@ from spoolwarden.enterprise.store.inventory_repo import PostgresStoreProvider, r
 from spoolwarden.inventory import observations
 from spoolwarden.inventory.sqlite_repository import SqliteStoreProvider
 from spoolwarden.inventory_client import InventoryError
+from spoolwarden.enterprise.store.inventory_repo.records import PostgresRepository
 from spoolwarden.inventory_database import InventoryInUse, NativeInventory, create_empty
 from test_w01_t03_1 import SCRIPT, _replay, _without_times
 
@@ -311,3 +313,28 @@ def test_the_time_of_a_list_of_5000_spools(both, capsys):
             assert (len(page), total) == (50, 5000)
     with capsys.disabled():
         print(f"\npage of 50 of 5000 spools, seconds: {times}")
+
+
+def test_one_save_sent_twice_at_once_makes_one_spool(pg, monkeypatch):
+    with pg.open() as repo:
+        filament = NativeInventory(repo).create_filament({"name": "PLA"})["id"]
+    both_looked = threading.Barrier(2)      # neither writer creates before both found no spool
+    waited = threading.local()              # a writer waits on its first lookup only
+    look = PostgresRepository.spool_by_save
+
+    def looked(repo, save, number):
+        row = look(repo, save, number)
+        if not getattr(waited, "done", False):
+            waited.done = True
+            both_looked.wait(timeout=10)
+        return row
+
+    monkeypatch.setattr(PostgresRepository, "spool_by_save", looked)
+
+    def save(_):
+        with pg.open() as repo:
+            return NativeInventory(repo).save_spool_once({"filament_id": filament}, save="5" * 64, number=0, digest="d" * 64)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        made = list(pool.map(save, range(2)))
+    assert made[0]["id"] == made[1]["id"] and sorted(bool(one.get("replayed")) for one in made) == [False, True]

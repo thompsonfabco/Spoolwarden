@@ -51,11 +51,17 @@ def once(cursor, claim: Claim, apply):
     """`apply()` under the key, or the recorded answer of the first time. The caller holds the write transaction."""
     key = (claim.installation, claim.producer, claim.operation_id)
     asked = digest(claim.target, claim.body, claim.reverses)
-    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (json.dumps(["receipt", *key]),))
-    cursor.execute("SELECT request_digest, response FROM inventory.receipt"
-                   " WHERE installation = %s AND producer = %s AND operation_id = %s", key)
-    row = cursor.fetchone()
-    if row is not None:
+    # The key is taken first: a second writer of it waits here for the first to end and then reads its row.
+    cursor.execute(
+        "INSERT INTO inventory.receipt (installation, producer, operation_id, operation_kind, request_digest,"
+        " dataset_generation, outcome, reversed_operation_id) VALUES (%s, %s, %s, %s, %s, 0, 'committed', %s)"
+        " ON CONFLICT DO NOTHING", (*key, claim.kind, asked, claim.reverses))
+    if cursor.rowcount != 1:
+        cursor.execute("SELECT request_digest, response FROM inventory.receipt"
+                       " WHERE installation = %s AND producer = %s AND operation_id = %s", key)
+        row = cursor.fetchone()
+        if row is None:         # the key is free, so it is the debit that has its reversal already
+            raise InventoryError("this use was given back already", status=409)
         if row[0] != asked:
             raise InventoryError("this key was another request", status=409)
         if not row[1]:
@@ -63,13 +69,7 @@ def once(cursor, claim: Claim, apply):
                                  body={"code": "receipt_answer_gone"})
         return json.loads(row[1])
     if claim.reverses is not None:
-        _check_reversal(cursor, claim)
-    cursor.execute(
-        "INSERT INTO inventory.receipt (installation, producer, operation_id, operation_kind, request_digest,"
-        " dataset_generation, outcome, reversed_operation_id) VALUES (%s, %s, %s, %s, %s, 0, 'committed', %s)"
-        " ON CONFLICT DO NOTHING", (*key, claim.kind, asked, claim.reverses))
-    if cursor.rowcount != 1:        # the key was free above, so the debit has its reversal already
-        raise InventoryError("this use was given back already", status=409)
+        _check_reversal(cursor, claim)     # a refusal rolls the key back with the transaction
     answer = apply()
     cursor.execute(
         "UPDATE inventory.receipt SET result_kind = %s, result_id = %s, response_status = 200, response = %s,"

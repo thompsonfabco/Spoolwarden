@@ -45,21 +45,24 @@ def _queue(dataset_id: str) -> list[tuple]:
         return outbox.pending(tx.cur, dataset_id)
 
 
-def _refuse_demo() -> None:
+def _refuse_demo(*, kept: bool = False) -> None:
+    """Nothing is sent or marked while the demo answers. Once the request is `kept` this is no refusal: it stays
+    pending and may have been written, so it must not read as "nothing was done"."""
     if demo.is_on():
-        raise InventoryError("the demo keeps no inventory requests", status=409)
+        raise InventoryError("the demo keeps no inventory requests", status=503 if kept else 409, unsure=kept)
 
 
 def _deliver(producer: str, operation_id: str, method: str, path: str, body):
-    _refuse_demo()      # here too: the demo may be switched on while older requests are being sent
+    _refuse_demo(kept=True)     # here too: the demo may be switched on while older requests are being sent
     headers = {"Idempotency-Key": operation_id, "X-Spoolwarden-Producer": producer}
     try:
         answer = _service().keyed(method, path, body, headers)
     except InventoryError as exc:
+        _refuse_demo(kept=True)     # a refusal the demo gave says nothing about the real spool
         if exc.status in _REFUSALS or exc.status == _GONE:
             _settle(producer, operation_id, "confirmed" if exc.status == _GONE else "refused")
         raise
-    _refuse_demo()      # an answer the demo gave confirms nothing
+    _refuse_demo(kept=True)     # an answer the demo gave confirms nothing
     try:
         _settle(producer, operation_id, "confirmed")
     except StoreUnavailable:        # the write is done: it stays pending, and the same key answers it again
