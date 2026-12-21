@@ -85,6 +85,8 @@ CREATE TABLE ops.printer_maintenance_status (  -- O29; replaced as a whole with 
 
 CREATE TABLE ops.hub_document (  -- M12 M16 M22 S01
   name text PRIMARY KEY CHECK (name IN ('firstrun', 'languages', 'voice', 'settings')),  -- which document
-  doc jsonb NOT NULL,  -- its content
-  version bigint NOT NULL DEFAULT 0  -- raised on each change
+  doc jsonb,  -- its content; absent fields stay absent
+  unreadable boolean NOT NULL DEFAULT false,  -- the file could not be read; not the same as no document
+  version bigint NOT NULL DEFAULT 0,  -- raised on each change
+  CHECK (unreadable OR doc IS NOT NULL)
 );

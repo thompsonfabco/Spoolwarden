@@ -23,16 +23,16 @@ CREATE TABLE devices.paired_device (  -- C13
 );
 
 CREATE TABLE devices.pairing_invite (  -- C14
-  code_hash text PRIMARY KEY,  -- digest of the code
-  device_id text NOT NULL REFERENCES devices.paired_device (device_id) ON DELETE CASCADE,  -- for whom
+  code_hmac text PRIMARY KEY CHECK (code_hmac ~ '^[0-9a-f]{64}$'),  -- keyed digest (master key): a plain digest of six digits can be reversed
+  device_id text NOT NULL REFERENCES devices.paired_device (device_id),  -- for whom; no cascade: a code is recorded as spent before its device goes
   expires_at timestamptz NOT NULL,  -- expiry
   attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5)  -- wrong tries
 );
 
 CREATE TABLE devices.pairing_spent_code (  -- C14
-  code_hash text NOT NULL,  -- digest of a used code
+  code_hmac text NOT NULL CHECK (code_hmac ~ '^[0-9a-f]{64}$'),  -- keyed digest of a used code
   spent_at timestamptz NOT NULL,  -- when used
-  PRIMARY KEY (code_hash, spent_at)
+  PRIMARY KEY (code_hmac, spent_at)
 );
 
 CREATE TABLE devices.station_request (  -- C15
@@ -47,7 +47,7 @@ CREATE UNIQUE INDEX station_request_open_idx ON devices.station_request (request
 
 CREATE TABLE devices.pc_sync_binding (  -- C16
   session_hash text PRIMARY KEY,  -- digest of the session
-  device_id text REFERENCES devices.paired_device (device_id) ON DELETE CASCADE,  -- device
+  device_id text,  -- device; the binding may outlive it
   verified_at timestamptz NOT NULL  -- checked
 );
 
@@ -99,7 +99,7 @@ CREATE TABLE devices.connector_client (  -- C29
 CREATE TABLE devices.connector_token (  -- C29
   token_hash text PRIMARY KEY,  -- digest of the code or token
   kind text NOT NULL CHECK (kind IN ('code', 'access', 'refresh', 'used')),  -- which
-  client_id text NOT NULL REFERENCES devices.connector_client (client_id) ON DELETE CASCADE,  -- client
-  expires_at timestamptz NOT NULL,  -- expiry
+  client_id text NOT NULL,  -- client; no reference: used rows outlive an idle client and hold the replay check
+  expires_at timestamptz,  -- expiry; absent in some entries
   body jsonb NOT NULL  -- scopes, resource, approval
 );

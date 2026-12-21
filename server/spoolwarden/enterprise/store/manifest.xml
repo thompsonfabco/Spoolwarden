@@ -1856,6 +1856,11 @@
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <table schema="profiles" name="line_invalid" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
   <table schema="profiles" name="document" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
@@ -1886,12 +1891,12 @@
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
-  <table schema="profiles" name="library_version" template="ops" backup="data">
+  <table schema="profiles" name="library_version" template="ops" backup="schema-only">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
-  <table schema="profiles" name="library_entry" template="ops" backup="data">
+  <table schema="profiles" name="library_entry" template="ops" backup="schema-only">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>

@@ -9,5 +9,6 @@ DROP TABLE profiles.build;
 DROP TABLE profiles.live_meta;
 DROP TABLE profiles.live_file;
 DROP TABLE profiles.document;
+DROP TABLE profiles.line_invalid;
 DROP TABLE profiles.line;
 DROP SCHEMA profiles;
