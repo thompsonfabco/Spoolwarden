@@ -376,10 +376,10 @@ def test_a_read_error_while_comparing_names_the_file_and_moving_it_away_goes_thr
     (hub.state / "a.xml").write_text("<a/>")
     units = Units(hostlayout.HUB_UNIT)
     _interrupted(hub, tmp_path, units)
-    digest = hashlib.file_digest
+    digest, unreadable = hashlib.file_digest, (hub.state / "a.xml").stat().st_ino    # that file, not its replacement
 
     def failing(handle, name):
-        if os.path.exists(hub.state / "a.xml") and os.fstat(handle.fileno()).st_ino == (hub.state / "a.xml").stat().st_ino:
+        if os.fstat(handle.fileno()).st_ino == unreadable:
             raise OSError(5, "Input/output error")
         return digest(handle, name)
 
