@@ -362,6 +362,12 @@ def read_key() -> str:
         return ""
 
 
+def key_stored() -> bool:
+    """ENTERPRISE_PG: a key is stored. It is not opened. `Unreachable` when the database does not answer."""
+    with moved_store.reading() as tx:
+        return _key_db().has_secret(tx, "S08")
+
+
 def check_key(client_factory=None) -> tuple[bool, str]:
     """(ok, text) for the stored Anthropic key; never includes the key."""
     if demo.is_on():
@@ -370,6 +376,8 @@ def check_key(client_factory=None) -> tuple[bool, str]:
         key = read_key()
     except OSError:
         return False, "Anthropic key not read: the database does not answer"
+    except ValueError:      # stored, but it does not open (a wrong or missing master key)
+        return False, "Anthropic key not read: the stored key cannot be opened"
     if not key:
         return False, f"Anthropic key missing ({config.paths().etc / KEY_FILE})"
     try:

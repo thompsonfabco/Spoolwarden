@@ -465,7 +465,7 @@ def _key_check(client_factory, live_key: bool) -> Iterator[Row]:
     if not live_key:        # a look at the page spends no call: the Check button in Settings does that
         key = config.paths().etc / cli.KEY_FILE
         try:
-            if context.read_key() if in_db else key.stat().st_size > 0:
+            if context.key_stored() if in_db else key.stat().st_size > 0:
                 yield Row(OK, "Anthropic key set (Check it under Settings)", key="label-reader.anthropic-key")
                 return
         except moved_store.Unreachable:

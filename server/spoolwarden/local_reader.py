@@ -78,6 +78,7 @@ ASK_AGAIN_CAP = 65536            # bytes of the answer to that question that are
 ENFORCE_HTTPS = False            # True once the reader serves HTTPS: an http:// address on another machine is then refused
 TEXT_TOKEN = ("the local reader's token is wrong or missing (set it on the setup page or with sudo spoolwarden "
               "local-intake token)")    # the reader answered 401
+TEXT_TOKEN_UNOPENED = "the reader's token cannot be read: the stored token cannot be opened"  # sealed, wrong key
 TEXT_NEEDS_HTTPS = "A Label Reader on another machine needs an https address."
 TEXT_NOT_HTTPS_NOTE = "The Label Reader at {address} is not using HTTPS. A later Label Reader version adds it."
 TEXT_NOT_HTTPS_ROW = "The Label Reader at {address} is not using HTTPS."      # with the switch on
@@ -418,7 +419,10 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
     data = None if body is None else json.dumps(body).encode("utf-8")
     headers = {"Accept": "application/json" if raw_cap is None else "*/*",
                **({"Content-Type": "application/json"} if body is not None else {})}
-    token = _token() if auth else ""
+    try:
+        token = _token() if auth else ""
+    except ValueError:          # stored, but it does not open: not the same as no token
+        raise LocalReaderError("unauthorized", TEXT_TOKEN_UNOPENED) from None
     if token:
         headers["Authorization"] = f"Bearer {token}"
     deadline = time.monotonic() + timeout
@@ -645,6 +649,9 @@ def health(cfg: dict, timeout: float = HEALTH_TIMEOUT) -> dict:
         return _refused_health(s["url"], exc)
     except OSError:                              # Unreachable: the token is in the database, which does not answer
         out["ok"], out["error"] = False, "the reader's token cannot be read: the database does not answer"
+        return out
+    except ValueError:
+        out["ok"], out["error"] = False, TEXT_TOKEN_UNOPENED
         return out
     if needs_token:
         out["ok"], out["error"] = False, ("the local reader needs a token: set it on the setup page (Settings, Local "

@@ -178,7 +178,7 @@ def reader(cfg: dict, *, failures=None) -> dict:
     def key_present():
         from .cli import context
         if context._key_in_database():
-            return bool(context.read_key())
+            return context.key_stored()
         path = config.paths().etc / cli.KEY_FILE
         try:
             return path.stat().st_size > 0
