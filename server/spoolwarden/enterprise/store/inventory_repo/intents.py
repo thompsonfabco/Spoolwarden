@@ -57,9 +57,11 @@ def pending(cursor, installation: str) -> list[dict]:
 
 
 def end(cursor, installation: str, producer: str, save_id: str, state: str) -> None:
-    """Settle a pending intent; one that is settled already stays as it is."""
+    """Settle a pending intent. One that is settled already stays as it is, but for a "conflict" whose tag another
+    process linked after it: that becomes "linked"."""
     cursor.execute(
         "UPDATE inventory.save_intent SET link_state = %s,"
         " linked_at = CASE WHEN %s = 'linked' THEN clock_timestamp() END"
-        " WHERE installation = %s AND producer = %s AND save_id = %s AND link_state = 'pending'",
-        (state, state, installation, producer, save_id))
+        " WHERE installation = %s AND producer = %s AND save_id = %s"
+        " AND (link_state = 'pending' OR (link_state = 'conflict' AND %s = 'linked'))",
+        (state, state, installation, producer, save_id, state))

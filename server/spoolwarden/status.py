@@ -792,6 +792,12 @@ def station_save_rows() -> Iterator[Row]:
         return
     for rec in waiting:
         number = rec["number"]
+        if rec["linked"]:       # nothing to give up: the Hub writes what is missing once it can
+            yield Row(FAIL, catalogue_text("check_station_save_unrecorded", "The tag {tag} is on spool {id}, added on {at}, but the history or activity of the save is not written yet",
+                                           tag=rec["pending_uid"], id=str(rec["spool_id"]), at=rec["at"]),
+                      catalogue_text("check_station_save_unrecorded_fix", "check that the Hub's database answers and its state folder is writable; the Hub then finishes the save by itself"),
+                      group="Hub", key=f"hub.station-saves.{number}")
+            continue
         yield Row(FAIL, catalogue_text("check_station_save", "The tag {tag} is still to be linked to spool {id}, added on {at}. The save did not finish",
                                        tag=rec["pending_uid"], id=str(rec["spool_id"]), at=rec["at"]),
                   catalogue_text("check_station_save_fix", "save it again on the Weigh Station, or end it, which keeps the spool and frees the tag: Give up, in Checks on the Hub page, or: sudo {command} inventory end-save {number}",
