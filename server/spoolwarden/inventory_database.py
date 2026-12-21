@@ -13,6 +13,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from . import datastore_mode
+from .inventory.repository import SAVE_MARK, InventoryRepository, Match, Selection, SortKey
+from .inventory.sqlite_repository import SqliteRepository
 from .inventory_client import InventoryError, names_as_text
 from .spoolman import SpoolmanError
 
@@ -122,7 +124,6 @@ def _id(value):
     return value
 
 
-SAVE_MARK = "_sw_save"  # the payload key that says which save made a spool; no answer of the service shows it
 _SAVE_KEY = re.compile("[a-f0-9]{64}")  # a save's key and the digest of its request
 
 
@@ -208,12 +209,6 @@ def verify_import(db: sqlite3.Connection, *, vendors, filaments, spools):
         db.rollback()
 
 
-_VENDOR = "SELECT id, json_set(payload, '$.id', id) AS doc FROM vendor"   # a vendor row as one document
-_FILAMENT = f"""SELECT f.id, json_set(f.payload, '$.id', f.id, '$.vendor', json(v.doc)) AS doc
-                FROM filament f LEFT JOIN ({_VENDOR}) v ON v.id=f.vendor_id"""   # a filament row with its vendor nested
-_SPOOL = f"""SELECT s.id, json_set(s.payload, '$.id', s.id, '$.filament', json(f.doc)) AS doc
-             FROM spool s JOIN ({_FILAMENT}) f ON f.id=s.filament_id"""   # a spool row with its filament (and vendor) nested
-_QUERIES = {"vendor": _VENDOR, "filament": _FILAMENT, "spool": _SPOOL}   # the document query of each kind
 _PARENT = {"spool": "filament", "filament": "vendor"}   # the parent kind of each kind
 
 
@@ -246,11 +241,11 @@ def _document(kind, raw):
     return doc
 
 
-# Fields a list may be sorted by, with the JSON path each reads from a document of a kind.
-_SORT_FIELDS = {"id": None, "registered": "$.registered", "name": "$.name", "remaining_weight": "$.remaining_weight",
-                "last_used": "$.last_used"}
+# Fields a list may be sorted by, with the document path each reads from a document of a kind.
+_SORT_FIELDS = {"id": None, "registered": "registered", "name": "name", "remaining_weight": "remaining_weight",
+                "last_used": "last_used"}
 # A spool has no name of its own: it sorts by its filament's.
-_SPOOL_NAME = "$.filament.name"
+_SPOOL_NAME = "filament.name"
 
 
 # What a client of the compatible API may sort by: the stored fields of each kind (the parent's are reached as `filament.x`).
@@ -263,17 +258,17 @@ _SORTABLE = {
 }
 # The filters of each list: query name -> (path in the document, "int" or "text"). Older names stay as aliases.
 LIST_FILTERS = {
-    "vendor": {"name": ("$.name", "text"), "external_id": ("$.external_id", "text")},
-    "filament": {"name": ("$.name", "text"), "material": ("$.material", "text"), "article_number": ("$.article_number", "text"),
-                 "external_id": ("$.external_id", "text"), "color_hex": ("$.color_hex", "text"),
-                 "vendor.name": ("$.vendor.name", "text"), "vendor_name": ("$.vendor.name", "text"),
-                 "vendor.id": ("$.vendor.id", "int"), "vendor_id": ("$.vendor.id", "int")},
-    "spool": {"filament.name": ("$.filament.name", "text"), "filament_name": ("$.filament.name", "text"),
-              "filament.material": ("$.filament.material", "text"), "filament_material": ("$.filament.material", "text"),
-              "filament.id": ("$.filament.id", "int"), "filament_id": ("$.filament.id", "int"),
-              "filament.vendor.name": ("$.filament.vendor.name", "text"), "vendor_name": ("$.filament.vendor.name", "text"),
-              "filament.vendor.id": ("$.filament.vendor.id", "int"), "vendor_id": ("$.filament.vendor.id", "int"),
-              "location": ("$.location", "text"), "lot_nr": ("$.lot_nr", "text")},
+    "vendor": {"name": ("name", "text"), "external_id": ("external_id", "text")},
+    "filament": {"name": ("name", "text"), "material": ("material", "text"), "article_number": ("article_number", "text"),
+                 "external_id": ("external_id", "text"), "color_hex": ("color_hex", "text"),
+                 "vendor.name": ("vendor.name", "text"), "vendor_name": ("vendor.name", "text"),
+                 "vendor.id": ("vendor.id", "int"), "vendor_id": ("vendor.id", "int")},
+    "spool": {"filament.name": ("filament.name", "text"), "filament_name": ("filament.name", "text"),
+              "filament.material": ("filament.material", "text"), "filament_material": ("filament.material", "text"),
+              "filament.id": ("filament.id", "int"), "filament_id": ("filament.id", "int"),
+              "filament.vendor.name": ("filament.vendor.name", "text"), "vendor_name": ("filament.vendor.name", "text"),
+              "filament.vendor.id": ("filament.vendor.id", "int"), "vendor_id": ("filament.vendor.id", "int"),
+              "location": ("location", "text"), "lot_nr": ("lot_nr", "text")},
 }
 _INT_LIST = re.compile(r"-?\d+(,-?\d+)*\Z")      # a comma-separated list of whole numbers
 _KIND_NAME = {"vendor": "Vendor", "filament": "Filament", "spool": "Spool"}   # how an error names a kind
@@ -283,7 +278,7 @@ _LOOKUPS = {"location": ("spool", "location"), "material": ("filament", "materia
 
 
 def _compat_order(kind, sort):
-    """The ORDER BY text for a client's `sort`: `field:asc|desc[,...]`, parents as `filament.name`, empty values last."""
+    """The order for a client's `sort`: `field:asc|desc[,...]`, parents as `filament.name`, empty values last."""
     parts = []
     for item in sort.split(","):
         field, colon, direction = item.partition(":")
@@ -297,38 +292,32 @@ def _compat_order(kind, sort):
             raise InventoryError(f"Invalid field name '{field}', '{field}' is not a valid field on '{_KIND_NAME[kind]}'.", status=400)
         if direction.lower() not in ("asc", "desc"):
             raise InventoryError(f"Invalid sort direction '{direction}' for field '{field}', expected 'asc' or 'desc'.", status=400)
-        column = "id" if field == "id" else f"json_extract(doc, '$.{field}')"
-        parts.append(f"({column} IS NULL) ASC, {column} {direction.upper()}")
-    return ", ".join(parts + ["id ASC"])
+        parts.append(SortKey(None if field == "id" else field, direction.lower() == "desc", empty_last=True))
+    return tuple(parts)
 
 
 def _compat_filters(kind, query):
-    """(WHERE terms, parameters) for the filters a client named in `query` (a dict of query name -> text)."""
-    terms, params = [], []
+    """The matches for the filters a client named in `query` (a dict of query name -> text)."""
+    matches = []
     for name, (path, how) in LIST_FILTERS[kind].items():
         if name not in query:
             continue
         value = query[name]
-        column = f"json_extract(doc, '{path}')"
         if how == "int":
             if not _INT_LIST.match(value):
                 raise InventoryError(f"Value of '{name}' must be a comma-separated list of whole numbers.", status=422)
-            numbers = [int(part) for part in value.split(",")]
-            terms.append(f"{column} IN ({','.join('?' for _ in numbers)})")
-            params.extend(numbers)
+            matches.append(Match(path, tuple(("number", int(part)) for part in value.split(","))))
             continue
         options = []
         for part in value.split(","):
             if part == "":
-                options.append(f"{column} IS NULL")
+                options.append(("empty", None))
             elif len(part) >= 2 and part[0] == part[-1] == '"':
-                options.append(f"{column} = ?")       # quoted: the whole value, same case
-                params.append(part[1:-1])
+                options.append(("equals", part[1:-1]))      # quoted: the whole value, same case
             else:
-                options.append(f"{column} LIKE ? ESCAPE '!'")      # unquoted: contains, any case
-                params.append("%" + part.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%")
-        terms.append("(" + " OR ".join(options) + ")")
-    return terms, params
+                options.append(("contains", part))          # unquoted: contains, any case
+        matches.append(Match(path, tuple(options)))
+    return tuple(matches)
 
 
 def compat_record(kind, doc):
@@ -361,7 +350,7 @@ _REFERENCED_BY = {"filament": "spool", "vendor": "filament"}
 
 
 def _order(kind, sort):
-    """The ORDER BY text for `field:asc|desc[,field:...]`; the fields are a whitelist, never user text."""
+    """The order for `field:asc|desc[,field:...]`; the fields are a whitelist, never user text."""
     parts = []
     for item in sort.split(","):
         field, _, direction = item.strip().partition(":")
@@ -369,43 +358,37 @@ def _order(kind, sort):
         if field not in _SORT_FIELDS or direction not in ("asc", "desc"):
             raise ValueError(f"cannot sort by {item.strip()!r}")
         path = _SPOOL_NAME if kind == "spool" and field == "name" else _SORT_FIELDS[field]
-        column = "id" if path is None else f"json_extract(doc, '{path}')"
-        if field == "name":
-            column += " COLLATE NOCASE"
-        parts.append(f"{column} {direction.upper()}")
-    return ", ".join(parts + ["id ASC"])
+        parts.append(SortKey(path, direction == "desc", nocase=field == "name"))
+    return tuple(parts)
 
 
 class NativeInventory:
-    """Semantic inventory operations on a dedicated, caller-owned connection."""
+    """Semantic inventory operations on a store: an `InventoryRepository`, or a dedicated, caller-owned SQLite
+    connection to a v1 store."""
 
-    def __init__(self, db, *, compat=False):
-        if db.in_transaction:
-            raise ValueError("expected a migrated inventory database")
-        self.db = db
-        self._check_version()
-        db.execute("PRAGMA foreign_keys=ON")
+    def __init__(self, store, *, compat=False):
+        self.repo: InventoryRepository = SqliteRepository(store) if isinstance(store, sqlite3.Connection) else store  # the store
         self.compat = compat    # True for the compatible API: new records carry what its clients expect of them
 
     def _get(self, kind, key):
-        row = self.db.execute(f"SELECT doc FROM ({_QUERIES[kind]}) WHERE id=?", (_id(key),)).fetchone()
-        if row is None:
+        raw = self.repo.document(kind, _id(key))
+        if raw is None:
             raise SpoolmanError(f"missing inventory {kind}", status=404)
-        return _document(kind, row[0])
+        return _document(kind, raw)
 
-    def _list(self, kind, condition=""):
-        return list(self._rows(kind, condition))
+    def _list(self, kind, *, active_only=False):
+        return list(self._rows(kind, active_only=active_only))
 
-    def _rows(self, kind, condition=""):
-        for row in self.db.execute(f"SELECT doc FROM ({_QUERIES[kind]}) {condition} ORDER BY id"):
-            yield _document(kind, row[0])
+    def _rows(self, kind, *, active_only=False):
+        for raw in self.repo.documents(kind, active_only=active_only):
+            yield _document(kind, raw)
 
     def export_rows(self, kind):
-        """Read all records, including archived spools, under one SQLite statement snapshot."""
+        """Read all records, including archived spools, under one statement snapshot."""
         return (names_as_text(row) for row in self._rows({"spools": "spool", "filaments": "filament"}[kind]))
 
     def list_spools(self, *, archived=False):
-        return names_as_text(self._list("spool", "" if archived else "WHERE COALESCE(json_extract(doc,'$.archived'),0)=0"))
+        return names_as_text(self._list("spool", active_only=not archived))
 
     def list_filaments(self):
         return names_as_text(self._list("filament"))
@@ -417,40 +400,31 @@ class NativeInventory:
         """One page of documents and the total before paging (spools nested as get_spool). `filters` (the compatible
         API's query names and texts) also selects the client rules: a negative limit or offset is ignored, `sort` may
         name parent fields, and empty values sort last."""
-        if kind not in _QUERIES:
+        if kind not in _KIND_NAME:
             raise ValueError(f"unknown inventory kind {kind!r}")
         if filters is not None:
             limit = None if limit is not None and limit < 0 else limit
             offset = max(offset, 0) if limit is not None else 0     # without a limit the whole list comes back
         if (limit is not None and (type(limit) is not int or limit < 0)) or type(offset) is not int or offset < 0:
             raise ValueError("limit and offset must be whole numbers, not below 0")
-        terms, params = [], []
+        matches = ()
         if filters is None:
             order = _order(kind, sort)
         else:
             order = _compat_order(kind, sort)
-            terms, params = _compat_filters(kind, filters)
-        if kind == "spool" and not allow_archived:
-            terms.append("COALESCE(json_extract(doc,'$.archived'),0)=0")
-        condition = "WHERE " + " AND ".join(terms) if terms else ""
-        owned = not self.db.in_transaction
-        if owned:
-            self.db.execute("BEGIN")    # one read snapshot for the total and the page
-        try:
-            total = self.db.execute(f"SELECT COUNT(*) FROM ({_QUERIES[kind]}) {condition}", params).fetchone()[0]
-            rows = self.db.execute(f"SELECT doc FROM ({_QUERIES[kind]}) {condition} ORDER BY {order} LIMIT ? OFFSET ?",
-                                   (*params, -1 if limit is None else limit, offset)).fetchall()
-        finally:
-            if owned:
-                self.db.rollback()
-        return names_as_text([_document(kind, row[0]) for row in rows]), total
+            matches = _compat_filters(kind, filters)
+        selection = Selection(matches, order, active_only=kind == "spool" and not allow_archived)
+        with self.repo.snapshot():      # one read snapshot for the total and the page
+            total = self.repo.count(kind, selection)
+            rows = self.repo.select(kind, selection, limit=limit, offset=offset)
+        return names_as_text([_document(kind, raw) for raw in rows]), total
 
     def lookup(self, name):
         """The values in use for a lookup route (`location`, `material`, `lot-number`), each once, in the order the
         records were made."""
         table, key = _LOOKUPS[name]
         seen = {}
-        for (value,) in self.db.execute(f"SELECT json_extract(payload, '$.{key}') FROM {table} ORDER BY id"):
+        for value in self.repo.payload_values(table, key):
             if isinstance(value, str) and value:
                 seen.setdefault(value, None)
         return list(seen)
@@ -467,13 +441,7 @@ class NativeInventory:
             except ValueError:
                 return None
 
-        self.db.create_function("normalized_tag_uid", 1, canonical, deterministic=True)
-        rows = self.db.execute(
-            "SELECT id, filament_id FROM spool "
-            "WHERE COALESCE(json_extract(payload, '$.archived'), 0) = 0 "
-            "AND normalized_tag_uid(json_extract(payload, '$.extra.nfc_id')) = ? LIMIT 2",
-            (uid,),
-        ).fetchall()
+        rows = self.repo.active_spools_by_tag(canonical, uid)
         if not rows:
             raise SpoolmanError("no active spool linked to that tag", status=404)
         if len(rows) != 1:
@@ -489,23 +457,6 @@ class NativeInventory:
 
     def get_vendor(self, vendor_id):
         return names_as_text(self._get("vendor", vendor_id))
-
-    def _check_version(self):
-        # 503, not 422: the store is unavailable to this program and the caller's record is not at fault.
-        if self.db.execute("PRAGMA user_version").fetchone()[0] != 1:
-            raise InventoryError("expected a migrated inventory database", status=503)
-
-    @contextmanager
-    def _write(self):
-        self.db.execute("BEGIN IMMEDIATE")
-        try:
-            # Another process may have changed the format since __init__; under the write lock it no longer can.
-            self._check_version()
-            yield
-            self.db.commit()
-        except BaseException:
-            self.db.rollback()
-            raise
 
     def _save(self, kind, body, key=None, *, mark=None):
         parent = _PARENT.get(kind)
@@ -552,30 +503,29 @@ class NativeInventory:
             data.update(initial_weight=initial, remaining_weight=remaining, used_weight=round(initial - remaining, 3))
             data.pop(SAVE_MARK, None)           # a client never sets it, and a change never loses it
             if key is not None:
-                raw, = self.db.execute("SELECT payload FROM spool WHERE id=?", (key,)).fetchone()
+                raw = self.repo.payload("spool", key)
                 mark = json.loads(raw).get(SAVE_MARK)
             if mark:
                 data[SAVE_MARK] = mark
         columns.append("payload")
         values.append(json.dumps(data, allow_nan=False))
+        record = dict(zip(columns, values))
         if key is None:
-            marks = ",".join("?" for _ in columns)
-            key = self.db.execute(f"INSERT INTO {kind} ({','.join(columns)}) VALUES ({marks})", values).lastrowid
+            key = self.repo.insert(kind, record)
         else:
-            assignments = ",".join(col + "=?" for col in columns)
-            self.db.execute(f"UPDATE {kind} SET {assignments} WHERE id=?", (*values, key))
+            self.repo.update(kind, key, record)
         return self._get(kind, key)
 
     def create_vendor(self, body):
-        with self._write():
+        with self.repo.write():
             return self._save("vendor", body)
 
     def create_filament(self, body):
-        with self._write():
+        with self.repo.write():
             return self._save("filament", body)
 
     def create_spool(self, body):
-        with self._write():
+        with self.repo.write():
             return self._save("spool", body)
 
     def save_spool_once(self, body, *, save, number, digest):
@@ -584,11 +534,8 @@ class NativeInventory:
         if (not all(isinstance(x, str) and _SAVE_KEY.fullmatch(x) for x in (save, digest))
                 or type(number) is not int or number < 0):
             raise InventoryError("invalid save mark", status=422)
-        with self._write():
-            row = self.db.execute(
-                f"SELECT id, json_extract(payload, '$.{SAVE_MARK}.digest') FROM spool "
-                f"WHERE json_extract(payload, '$.{SAVE_MARK}.save')=? AND json_extract(payload, '$.{SAVE_MARK}.number')=?",
-                (save, number)).fetchone()
+        with self.repo.write():
+            row = self.repo.spool_by_save(save, number)
             if row is None:
                 return self._save("spool", body, mark={"save": save, "number": number, "digest": digest})
             if row[1] != digest:
@@ -599,32 +546,28 @@ class NativeInventory:
         """The spools the save `save` made, archived ones too: [{number, id, registered, digest}] in its own order."""
         if not isinstance(save, str) or not _SAVE_KEY.fullmatch(save):
             raise InventoryError("invalid save mark", status=422)
-        rows = self.db.execute(
-            f"SELECT json_extract(payload, '$.{SAVE_MARK}.number') AS number, id, json_extract(payload, '$.registered'), "
-            f"json_extract(payload, '$.{SAVE_MARK}.digest') FROM spool "
-            f"WHERE json_extract(payload, '$.{SAVE_MARK}.save')=? ORDER BY number, id", (save,))
-        return [dict(zip(("number", "id", "registered", "digest"), row)) for row in rows]
+        return [dict(zip(("number", "id", "registered", "digest"), row)) for row in self.repo.spools_of_save(save)]
 
     def update_spool(self, spool_id, body):
-        with self._write():
+        with self.repo.write():
             return self._save("spool", body, spool_id)
 
     def update_filament(self, filament_id, body):
-        with self._write():
+        with self.repo.write():
             return self._save("filament", body, filament_id)
 
     def update_vendor(self, vendor_id, body):
-        with self._write():
+        with self.repo.write():
             return self._save("vendor", body, vendor_id)
 
     def _delete_unused(self, kind, key):
         child = _REFERENCED_BY[kind]
-        with self._write():
+        with self.repo.write():
             self._get(kind, key)
-            used = self.db.execute(f"SELECT COUNT(*) FROM {child} WHERE {kind}_id=?", (key,)).fetchone()[0]
+            used = self.repo.references(child, kind, key)
             if used:
                 raise InventoryInUse(kind, key, used)
-            self.db.execute(f"DELETE FROM {kind} WHERE id=?", (key,))
+            self.repo.delete(kind, key)
 
     def delete_filament(self, filament_id):
         """Delete a filament no spool (archived included) references."""
@@ -636,14 +579,14 @@ class NativeInventory:
 
     def archive_spool(self, spool_id):
         """Spools are never deleted (D11): this marks the spool archived."""
-        with self._write():
+        with self.repo.write():
             return self._save("spool", {"archived": True}, spool_id)
 
     def measure(self, spool_id, weight):
         """Set what is left from the weighed spool: `weight` is the whole spool (filament and empty spool) in grams."""
         if type(weight) not in (float, int) or not math.isfinite(weight):
             raise InventoryError("invalid measured weight", status=422)
-        with self._write():
+        with self.repo.write():
             spool = self.get_spool(spool_id)
             initial = spool.get("initial_weight")
             if initial is None:
@@ -658,7 +601,7 @@ class NativeInventory:
     def record_usage(self, spool_id, grams=None, *, length_mm=None):
         if (grams is None) == (length_mm is None):
             raise SpoolmanError("provide one usage measurement", status=422)
-        with self._write():
+        with self.repo.write():
             spool = self.get_spool(spool_id)
             if length_mm is not None:
                 factor = _grams_per_mm(spool["filament"])
