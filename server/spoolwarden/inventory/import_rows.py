@@ -599,6 +599,11 @@ class _Log:
                     or _problem(row.get("material"), "text", False) or _problem(row["attempt"], "int", True)
                     or _problem(row.get("used_before"), "float", False)):
                 return None, "a value of its settlement the database cannot take"
+            why = row.get("why", values["why"])
+            earlier = values["earlier"] if values["earlier"] is not None else plan.get("earlier")
+            if _problem(why, "text", False) or not _print_ids(earlier):
+                return None, "a value of its settlement the database cannot take"
+            values.update(why=why, earlier=earlier)
             values.update(print_row=row.get("n"), run=plan.get("run"), attempt=row["attempt"],
                           used_before=row.get("used_before"), event_published=row["published"],
                           event_material=row.get("material"))
@@ -624,17 +629,24 @@ class _Log:
         return values, None
 
 
+def _print_ids(value) -> bool:
+    """None, or a list of print ids the database can take."""
+    return value is None or isinstance(value, list) and all(isinstance(v, str) and _storable(v) for v in value)
+
+
 def _usage_values(kind: str, printer: str, key: str, record: dict) -> dict | None:
     """Every column of inventory.usage_entry with what the record itself says; None when a value does not fit."""
     values = {"source_kind": kind, "printer_id": printer, "id": key, "month": None, "at": None, "started": None,
               "ended": None, "outcome": record.get("outcome"), "spool_id": record.get("spool_id"),
               "observe": record.get("observe", False), "print_row": None, "run": None, "state": "noted", "attempt": 0,
               "used_before": None, "event_published": False, "event_material": None, "undone_at": None,
-              "credit_state": None}
+              "credit_state": None,
+              "why": record.get("why"), "earlier": record.get("earlier")}
     values.update({name: record.get(name) for name in (*_USAGE_TEXT, *_USAGE_FLOAT)})
     if any(_problem(values[n], "text", False) for n in _USAGE_TEXT) \
             or any(_problem(values[n], "float", False) for n in _USAGE_FLOAT) \
             or _problem(values["spool_id"], "int", False) or type(values["observe"]) is not bool \
+            or _problem(values["why"], "text", False) or not _print_ids(values["earlier"]) \
             or values["outcome"] not in (None, "finished", "failed", "cancelled", "unknown"):
         return None
     for name in ("started", "ended"):

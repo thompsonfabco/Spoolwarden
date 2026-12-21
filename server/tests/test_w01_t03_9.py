@@ -27,7 +27,7 @@ def source(tmp_path, monkeypatch):
     found = core.Source(tmp_path / "etc", tmp_path / "state", tmp_path / "web", tmp_path / "var" / "inventory")
     for folder in (found.etc, found.state, found.web, found.inventory):
         folder.mkdir(parents=True)
-    monkeypatch.setenv("FK_STATE", str(found.state))    # where the file-side writers write
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(found.state))    # where the file-side writers write
     return found
 
 
@@ -284,3 +284,10 @@ def test_a_linked_source_is_refused(source, tmp_path):
     (source.inventory / "inventory.db").symlink_to(real)
     result = core.run(ADAPTER["I01"], source)
     assert not result.rows and [r.reason for r in result.refused] == ["not a regular file"]
+
+
+def test_why_an_entry_is_open_and_its_earlier_reports_are_kept():
+    values = import_rows._usage_values("bambu", "p1", "e1", {"why": "repeated", "earlier": ["a1", "a2"]})
+    assert values["why"] == "repeated" and values["earlier"] == ["a1", "a2"]
+    assert import_rows._usage_values("bambu", "p1", "e1", {})["earlier"] is None
+    assert import_rows._usage_values("bambu", "p1", "e1", {"earlier": "a1"}) is None
