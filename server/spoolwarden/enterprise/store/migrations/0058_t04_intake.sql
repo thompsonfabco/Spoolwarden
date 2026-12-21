@@ -39,7 +39,7 @@ CREATE TABLE intake.failed_read (  -- S13
 CREATE TABLE intake.failed_read_photo (  -- S13
   holder text NOT NULL DEFAULT 'hub' CHECK (holder IN ('hub', 'web')),  -- whose folder it was: the web role sees its own only
   read_id text NOT NULL REFERENCES intake.failed_read (read_id) ON DELETE CASCADE,  -- whose photo
-  n integer NOT NULL CHECK (n BETWEEN 1 AND 8),  -- photo number as the files count it
+  n integer NOT NULL CHECK (n BETWEEN 0 AND 7),  -- photo number as the files count it: failed reads from 0
   jpeg bytea NOT NULL CHECK (octet_length(jpeg) <= 3145728),  -- the photo
   PRIMARY KEY (read_id, n)
 );
