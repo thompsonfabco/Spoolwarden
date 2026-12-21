@@ -36,8 +36,10 @@ class _Connected:
             return cursor.rowcount
 
     def _take_turns(self, name: str) -> None:
-        """Hold other writers of `name` back until this transaction ends, whether or not its row exists."""
-        self._one("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (name,))
+        """Hold other writers of `name` ("field" or "rating") back until this transaction ends, whether or not the
+        row they write exists."""
+        with self.connection.cursor() as cursor:
+            named_lock.take(cursor, named_lock.INVENTORY, name)
 
 
 class PostgresMetaRepository(_Connected):
@@ -49,7 +51,7 @@ class PostgresMetaRepository(_Connected):
         return self._one(_SELECT_FIELD + " WHERE entity = %s AND key = %s", (entity, key))
 
     def field_type(self, entity, key):
-        self._take_turns(f"field.{entity}.{key}")
+        self._take_turns("field")
         row = self._one("SELECT field_type FROM inventory.field WHERE entity = %s AND key = %s", (entity, key))
         return None if row is None else row[0]
 
@@ -90,7 +92,7 @@ class PostgresObservations(_Connected):
                          (authority, *context))
 
     def rating(self, authority, entry):
-        self._take_turns(f"rating.{authority}.{entry}")
+        self._take_turns("rating")
         return self._one("SELECT product, facts FROM inventory.rating_v1 WHERE authority = %s AND entry = %s",
                          (authority, entry))
 

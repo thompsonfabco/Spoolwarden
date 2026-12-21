@@ -12,8 +12,8 @@ MIGRATIONS = Path(__file__).resolve().parents[1] / "spoolwarden" / "enterprise" 
 
 
 def _moved_tables() -> list[str]:
-    """Every table of migrations 0041 to 0061, the moved stores."""
-    files = [f for f in sorted(MIGRATIONS.glob("*.sql")) if 41 <= int(f.name[:4]) <= 61]
+    """Every table of migrations 0041 to 0066, the moved stores."""
+    files = [f for f in sorted(MIGRATIONS.glob("*.sql")) if 41 <= int(f.name[:4]) <= 66]
     return [t for f in files for t in re.findall(r"^CREATE TABLE ([a-z_]+\.[a-z0-9_]+)", f.read_text("utf-8"), re.M)]
 
 

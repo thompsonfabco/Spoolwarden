@@ -8,9 +8,13 @@ the endpoint and its keys are sealed in `ops.sealed_secret` under O16, opened he
 transaction per call, under a lock that serialises the read, the change and the write (the 10-phone cap included).
 
 Owners: a subscription a signed-in person makes records their user id (`owner_user_id`). A store made for a person
-(`person=` a user id) sees and changes only that person's rows; a row of someone else is never read into it, written
-over or removed, though it still counts toward the cap. `person=None` (a Hub without sign-in, or the web unit's own
-sender) sees every row, as today."""
+(`person=` a user id) sees and changes only that person's rows and rows without an owner (made before sign-in was on),
+which the first change makes theirs. A row of someone else is never read into it, written over or removed, though it
+still counts toward the cap. `person=None` (a Hub without sign-in, or the web unit's own sender) sees every row, as
+today.
+
+A sealed row that cannot be opened is skipped with a log line, so a single damaged row can be subscribed again; when
+two or more rows fail and none opens (the key, not the rows), the error is raised."""
 from __future__ import annotations
 
 import contextlib
@@ -29,7 +33,8 @@ log = logging.getLogger(__name__)  # this module's log
 CODE = "O16"  # guard-list code of the subscriptions (C34, the keys, rides with it)
 ROWS = forms.Records("delivery.push_subscription", ("endpoint_sha256",), json_columns=("delivery",))  # one per phone
 SEALED = forms.Sealed(CODE)  # endpoint and keys, keyed by the endpoint's digest
-LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended('delivery.push_subscription', 0))"  # one change at a time
+# One change at a time. A table lock: the service role has no advisory locks
+LOCK_SQL = "LOCK TABLE delivery.push_subscription IN SHARE ROW EXCLUSIVE MODE"
 
 
 def digest(endpoint: str) -> str:
@@ -75,19 +80,29 @@ class HubSubscriptions(push.Store):
         self._seen: dict = {}  # the subscriptions as read in this transaction
         self.person = person  # the signed-in person this store is for; None: every row
         self._others: set[str] = set()  # endpoints of other people's rows, read in this transaction
+        self._unowned: set[str] = set()  # digests of rows without an owner, read in this transaction
 
     def _guard(self) -> None:
         datastore_mode.guard_store(CODE, backend="postgresql")    # refuses in every mode but ENTERPRISE_PG
 
     def _load(self) -> dict:
         self._guard()
+        from .enterprise.secrets_store import SecretsError
         out: dict = {}
-        self._others = set()
+        self._others, self._unowned = set(), set()
+        bad: list[Exception] = []  # why each unreadable row did not open
         for row in ROWS.rows(self._tx, order=("seq",)):
-            if self.person is not None and row["owner_user_id"] != self.person:
+            if row["owner_user_id"] is None:
+                self._unowned.add(row["endpoint_sha256"])
+            elif self.person is not None and row["owner_user_id"] != self.person:
                 self._others.add(row["endpoint_sha256"])
                 continue
-            raw = SEALED.get(self._tx, row["endpoint_sha256"])
+            try:
+                raw = SEALED.get(self._tx, row["endpoint_sha256"])
+            except SecretsError as e:
+                bad.append(e)
+                log.warning("push subscription %s cannot be opened; skipped", row["endpoint_sha256"][:12])
+                continue
             if raw is None:
                 log.warning("push subscription %s has no sealed endpoint; skipped", row["endpoint_sha256"][:12])
                 continue
@@ -99,6 +114,8 @@ class HubSubscriptions(push.Store):
             if row["delivery"]:
                 sub["delivery"] = row["delivery"]
             out[info["endpoint"]] = sub
+        if len(bad) > 1 and not out:
+            raise bad[-1]    # nothing opens (the key, not one row): never an empty list
         self._seen = copy.deepcopy(out)
         return out
 
@@ -120,8 +137,8 @@ class HubSubscriptions(push.Store):
             key = digest(ep)
             row = {"endpoint_sha256": key, "lang": sub.get("lang"), "delivery": sub.get("delivery") or None,
                    "created_at": datetime.fromtimestamp(float(sub.get("created") or 0), timezone.utc)}
-            if old is None and self.person is not None:
-                row["owner_user_id"] = self.person      # made by this person; an existing row keeps its owner
+            if self.person is not None and (old is None or key in self._unowned):
+                row["owner_user_id"] = self.person      # made or first changed by this person; an owned row keeps its owner
             ROWS.put(tx, row)
             if old is None or old["info"] != sub["info"]:
                 SEALED.put(tx, key, json.dumps(sub["info"], separators=(",", ":")), actor=self.actor)

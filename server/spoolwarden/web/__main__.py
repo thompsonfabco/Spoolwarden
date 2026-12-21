@@ -11,7 +11,7 @@ import sys
 
 import uvicorn
 
-from .. import config, logging_cfg, modules
+from .. import config, logging_cfg, modules, moved_store
 from . import slots
 from .app import NotConfigured, build_app
 
@@ -41,6 +41,7 @@ def kit_api_at_start(cfg: dict):
 
 
 def main() -> int:
+    moved_store.name_process("web")     # moved stores are read under the web unit's own role
     cfg = config.load()
     logging_cfg.configure(cfg)
     try:

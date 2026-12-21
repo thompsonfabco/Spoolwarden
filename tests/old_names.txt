@@ -381,7 +381,8 @@ COUNT | N3 | server/tests/ | 0
 COUNT | N4 | server/tests/ | 1014
 COUNT | N5 | server/tests/ | 47
 COUNT | N6 | server/tests/ | 296
-COUNT | N7 | server/tests/ | 1964
+# +1: the stored configuration keys name the outside inventory (test_w01_t03_4.py)
+COUNT | N7 | server/tests/ | 1965
 COUNT | N7 | server/tests/at02/compat_cases.py | 0
 COUNT | N7 | server/tests/at02/mode_cases.py | 0
 COUNT | N7 | server/tests/test_datastore_deferred.py | 0
@@ -412,7 +413,8 @@ COUNT | N7 | tests/test_update_migration.py | 0
 COUNT | N1 | tools/ | 89
 COUNT | N4 | tools/ | 100
 COUNT | N6 | tools/ | 46
-COUNT | N7 | tools/ | 4
+# +1: Moonraker's own route of the printer capture (capture_klipper.py), a name this project does not own
+COUNT | N7 | tools/ | 5
 COUNT | N7 | tools/capture-inventory.py | 0
 COUNT | N7 | tools/e2e/ | 96
 COUNT | N1 | tools/make_release.sh | 13

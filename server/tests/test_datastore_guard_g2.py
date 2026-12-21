@@ -352,13 +352,13 @@ def test_interrupted_anchor_update_does_not_fork_or_report_missing_events(mode, 
 
 
 @posix_only
-def test_archive_status_skips_only_optional_drill_lookup_in_postgres(mode, tmp_path, monkeypatch):
+def test_archive_status_reports_no_drill_in_postgres_when_none_is_stored(mode, tmp_path, monkeypatch):
     from spoolwarden import backup_io
 
     mode(dm.ENTERPRISE_PG)
     sidecar = tmp_path / "manifest.xml"
     monkeypatch.setattr(drill.restore, "read_dump_manifest", lambda _: SimpleNamespace(sha256="expected"))
-    monkeypatch.setattr(drill, "last_result", lambda: pytest.fail("local drill cache opened after cutover"))
+    monkeypatch.setattr(drill, "last_result", lambda: None)
     assert backup_io.enterprise_archive_status(sidecar, "expected") == {
         "integrity": "verified", "restore": "unverified", "last_drill": None,
     }

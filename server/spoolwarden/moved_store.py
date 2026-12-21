@@ -29,9 +29,18 @@ def in_database(code: str) -> bool:
     return True
 
 
+_NAMED: str | None = None  # the process name a unit gave itself; None: told by the user it runs as
+
+
+def name_process(name: str | None) -> None:
+    """A unit names itself once at its start (the web unit: "web"), for every call that passes no `process`."""
+    global _NAMED
+    _NAMED = name
+
+
 def _process(process: str | None) -> str:
-    if process:
-        return process
+    if process or _NAMED:
+        return process or _NAMED
     return "helper" if hasattr(os, "geteuid") and os.geteuid() == 0 else "service"
 
 
@@ -72,8 +81,10 @@ _HELD: contextvars.ContextVar[Any] = contextvars.ContextVar("moved_store_tx", de
 
 
 def lock(tx: Any, name: str) -> None:
-    """Hold the lock `name` until the transaction ends: what a file lock did for the file."""
-    tx.cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (name,))
+    """Hold the lock `name` until the transaction ends: what a file lock did for the file. The names are fixed (the
+    store's guard-list code), seeded in ops.hub_lock."""
+    from .enterprise.store import named_lock
+    named_lock.take(tx.cur, named_lock.HUB, name)
 
 
 @contextlib.contextmanager

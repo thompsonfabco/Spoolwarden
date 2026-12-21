@@ -97,11 +97,14 @@ def dashboard(client, authority, ctx, *, acknowledge=None, now=None, store=None)
     """Expire acknowledgements when their evidence changes or the condition clears."""
     if store is None and moved_store.in_database("M15"):
         records = moved_store.forms().Records("ops.health_acknowledged", ("authority", "evidence"))
-        with moved_store.transaction("M15:" + authority) as tx:
-            current = findings(client, authority, ctx, now or datetime.now(timezone.utc))
+        # The findings are fetched outside the transaction: the server ends one that idles through two HTTP calls.
+        with moved_store.reading() as tx:
+            before = {row["evidence"] for row in records.rows(tx, {"authority": authority})}
+        current = findings(client, authority, ctx, now or datetime.now(timezone.utc))
+        with moved_store.transaction("M15") as tx:
             saved = {row["evidence"] for row in records.rows(tx, {"authority": authority})}
             added, gone, saved, answer = _reconcile(authority, current, saved, acknowledge)
-            for evidence in gone:
+            for evidence in set(gone) & before:     # one saved since the fetch was made against newer findings
                 records.delete(tx, {"authority": authority, "evidence": evidence})
             if added:
                 records.put(tx, {"authority": authority, "evidence": added})

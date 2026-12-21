@@ -171,7 +171,7 @@ class _Hub:
                                                                               "name": ""}} for e in body["events"]]))
         if self.fail == "answer_lost":
             self.fail = None
-            raise SlotError("the kit server is not reachable", code="unreachable")
+            raise SlotError("the Hub server is not reachable", code="unreachable")
         return {"ok": True, "ids": ids}
 
 
