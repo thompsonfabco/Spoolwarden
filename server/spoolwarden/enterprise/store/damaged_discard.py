@@ -1,0 +1,419 @@
+"""`sudo spoolwarden datastore discard-damaged` (ruling D519): remove the damaged records of the shopping list, recalls,
+preferences, slot maps and extra fields and settings, which stop a conversion.
+
+Damaged is what the preflight says (`damaged_records.damaged` over the import's own reader, through `core.run`), never a
+second rule; this module only finds where in the file each such record is. For each file: under the locks of the Hub's
+own writers of that store it reads the file again and must find exactly what was shown, copies the whole file into a new
+root-only folder (synced), removes only those records in one step (SQLite: one transaction; JSON: a synced temporary
+file and a rename; a slot map: its files, the XML last), and reads it again: the sound records must be as they were. A
+file that cannot be read as a whole is never touched."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import stat
+import time
+import uuid
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ... import datastore_mode as dm
+from ... import hostlayout, locks, pairing, safe_fs, work_admission
+from ...import_adapters import core
+from . import conversion_files as files
+from . import conversion_freeze, import_registry
+from .damaged_records import DAMAGED, SLOT_MAP, damaged, linked, whole_file
+
+KEEP = conversion_freeze.WORK       # the copies' folder: root's alone; purge removes it, a plain uninstall names it
+LOCK_WAIT = 10.0                    # seconds to wait for a writer's lock before refusing
+MAP_FORMS = ("slotmap.json.sha256", "slotmap.json", "slotmap.xml")  # a slot map's files, removed XML last: no twin left
+MAP_WRITERS = (hostlayout.HUB_UNIT, hostlayout.WEB_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT)  # hold no shared lock
+LINK_NOTE = "a link stands here, not a printer folder"     # the words for a link among the printer folders
+TABLES = {          # SQLite stores: code -> (table, the reader's ORDER BY, the place's words, key columns)
+    "M19": (("preferences", "scope, authority", "row", ("scope", "authority")),),
+    "I02": (("field", "entity, key", "field record", ("entity", "key")),
+            ("setting", "key", "setting record", ("key",))),
+}
+BACKENDS = {"M19": "sqlite"}        # the guard's backend where it is not "file"
+
+
+class Refused(Exception):
+    """Nothing was removed from this file, or (said in the text) not all; the text says why and where the copy is."""
+
+
+@dataclass(frozen=True)
+class Record:
+    line: str                       # store, key and reason, as shown to the owner
+    key: tuple                      # what is removed: JSON keys, (table, rowid) or (the printer's folder name,)
+
+
+@dataclass
+class Plan:
+    """The damaged records of one file (for a slot map: of one printer's folder)."""
+    code: str                                           # the store's code, a key of DAMAGED
+    path: Path                                          # the file, or the printer's folder
+    records: list[Record] = field(default_factory=list)     # what would be removed
+    blocked: list[str] = field(default_factory=list)        # damaged records this command does not remove, and why
+
+    @property
+    def store(self) -> str:
+        return DAMAGED[self.code][0]
+
+    @property
+    def shown(self) -> tuple:
+        return tuple(r.line for r in self.records), tuple(self.blocked)
+
+    @property
+    def advice(self) -> str:
+        """What to do about a file this command does not touch."""
+        if any(LINK_NOTE in b for b in self.blocked):
+            return f"remove the link itself (never what it points to) in {self.path}"
+        remap = "map that printer's slots again in the Hub, or " if self.code == SLOT_MAP else ""
+        return (f"this file is not changed: {remap}restore {self.path} from a backup "
+                "(`sudo spoolwarden restore` brings back the whole Hub)")
+
+
+
+def _shown(value) -> str:
+    """A key as the owner reads it: quoted, control characters escaped, cut at 80 characters."""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "replace")
+    text = repr(value)
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+def _file(source: core.Source, code: str) -> Path:
+    _store, root, name = DAMAGED[code]
+    return getattr(source, root) / name
+
+
+def _read(source: core.Source, code: str) -> tuple[list[core.Refused], list[core.Row]]:
+    """(damaged records, sound rows) of one store, read by the import's own reader as the preflight reads it."""
+    adapter = next(a for a in import_registry.ADAPTERS if code in a.codes)
+    result = core.run(adapter, source)
+    return [i for i in result.refused if i.code == code and damaged(i)], result.rows
+
+
+# ---------------------------------------------------------------- where each damaged record is
+
+def _json_plan(code: str, path: Path, found: list[core.Refused], data) -> Plan:
+    plan = Plan(code, path)
+    pattern = re.compile(re.escape(path.name) + r" inventory (\d+)(?: entry (\d+))?")
+    for item in found:
+        match = pattern.fullmatch(item.place)
+        if whole_file(item) or not match or not isinstance(data, dict):
+            plan.blocked.append(f"{plan.store}: {item.place}: {item.reason}")
+            continue
+        names = sorted(data)                        # the reader's order: `sorted(found.items())`, keys are unique
+        n = int(match[1])
+        authority = names[n - 1] if 0 < n <= len(names) else None
+        entries = data.get(authority) if authority is not None else None
+        if match[2] is None and authority is not None:
+            plan.records.append(Record(f"{plan.store}: inventory {_shown(authority)}: {item.reason}", (authority,)))
+            continue
+        filaments = sorted(entries) if isinstance(entries, dict) else []
+        m = int(match[2] or 0)
+        if not 0 < m <= len(filaments):
+            plan.blocked.append(f"{plan.store}: {item.place}: {item.reason}")
+            continue
+        plan.records.append(Record(f"{plan.store}: inventory {_shown(authority)} filament {_shown(filaments[m - 1])}: "
+                                   f"{item.reason}", (authority, filaments[m - 1])))
+    return plan
+
+
+def _sqlite_plan(code: str, path: Path, found: list[core.Refused], db: sqlite3.Connection | None) -> Plan:
+    """Positions are the reader's ORDER BY. Rows that sort alike are told apart by nothing: they are removed only when
+    every one of them is damaged."""
+    plan, placed = Plan(code, path), set()          # placed: ids of the refusals a table below takes
+    for table, order, words, columns in TABLES[code]:
+        pattern = re.compile(re.escape(path.name) + f" {words} " + r"(\d+)")
+        hits = {}                                   # position (from 1) -> its refusal
+        for item in found:
+            match = pattern.fullmatch(item.place)
+            if match and not whole_file(item):
+                hits[int(match[1])] = item
+                placed.add(id(item))
+        if not hits:
+            continue
+        try:
+            rows = db.execute(f"SELECT rowid, {', '.join(columns)} FROM {table} ORDER BY {order}").fetchall()
+        except (sqlite3.Error, AttributeError):     # no connection, or not the table the reader read
+            rows = []
+        groups: list[list[int]] = []                # positions that sort alike
+        for n, row in enumerate(rows, 1):
+            if groups and rows[groups[-1][0] - 1][1:] == row[1:]:
+                groups[-1].append(n)
+            else:
+                groups.append([n])
+        for group in groups:
+            mine = [n for n in group if n in hits]
+            for n in mine:
+                item = hits.pop(n)
+                if len(mine) < len(group):
+                    plan.blocked.append(f"{plan.store}: {item.place}: {item.reason} (it cannot be told apart from a "
+                                        "sound record)")
+                    continue
+                key = " ".join(f"{c} {_shown(v)}" for c, v in zip(columns, rows[n - 1][1:]))
+                plan.records.append(Record(f"{plan.store}: {table} {key}: {item.reason}", (table, rows[n - 1][0])))
+        plan.blocked.extend(f"{plan.store}: {item.place}: {item.reason}" for item in hits.values())  # not found
+    plan.blocked.extend(f"{plan.store}: {item.place}: {item.reason}" for item in found if id(item) not in placed)
+    return plan
+
+
+def _map_plans(source: core.Source, found: list[core.Refused]) -> list[Plan]:
+    folder = source.state / "printers"
+    try:
+        entries = core.entries(folder)
+    except core.Unreadable:
+        entries = []
+    plans: dict[Path, Plan] = {}
+    for item in found:
+        if linked(item):
+            plans.setdefault(folder, Plan(SLOT_MAP, folder)).blocked.append(
+                f"slot map: {item.place}: {LINK_NOTE}")
+            continue
+        number = re.fullmatch(r"printers printer number (\d+) slotmap\.xml", item.place)
+        named = re.fullmatch(r"printers printer ([A-Za-z0-9._-]{1,64}) slotmap\.xml", item.place)
+        where = (entries[int(number[1]) - 1] if number and 0 < int(number[1]) <= len(entries)
+                 else folder / named[1] if named else None)
+        plan = plans.setdefault(where or folder, Plan(SLOT_MAP, where or folder))
+        if where is None or whole_file(item):
+            plan.blocked.append(f"slot map: {item.place}: {item.reason}")
+        else:
+            plan.records.append(Record(f"slot map: printer folder {_shown(where.name)}: {item.reason}", (where.name,)))
+    return list(plans.values())
+
+
+def _sqlite(path: Path, *, write: bool) -> sqlite3.Connection:
+    db = sqlite3.connect(path.resolve().as_uri() + ("?mode=rw" if write else "?mode=ro"), uri=True,
+                         timeout=LOCK_WAIT, isolation_level=None)
+    db.text_factory = bytes         # a key that is not UTF-8 is shown, not refused
+    return db
+
+
+def _plans(source: core.Source, code: str, db: sqlite3.Connection | None = None) -> list[Plan]:
+    found, _rows = _read(source, code)
+    if not found:
+        return []
+    if code == SLOT_MAP:
+        return _map_plans(source, found)
+    path = _file(source, code)
+    if code in TABLES:
+        if db is not None:
+            return [_sqlite_plan(code, path, found, db)]
+        try:
+            with closing(_sqlite(path, write=False)) as reader:
+                return [_sqlite_plan(code, path, found, reader)]
+        except sqlite3.Error:
+            return [_sqlite_plan(code, path, found, None)]
+    try:
+        data = core.read_json(path)
+    except core.Unreadable:
+        data = None
+    return [_json_plan(code, path, found, data)]
+
+
+# ---------------------------------------------------------------- checks, locks and the copy
+
+def _guarded(plan: Plan) -> Path:
+    return plan.path / "slotmap.xml" if plan.code == SLOT_MAP else plan.path
+
+
+def allowed(code: str, path: Path) -> None:
+    """Refused during a conversion, after the move to PostgreSQL and in every mode the store's writers are refused."""
+    if os.path.lexists(conversion_freeze.run_file()):
+        raise Refused("a conversion is unfinished: end it first with `sudo spoolwarden datastore migrate --resume` "
+                      "or `--abandon`")
+    dm.guard_store(code, path, backend=BACKENDS.get(code, "file"))
+
+
+def survey(source: core.Source | None = None) -> list[Plan]:
+    """Every damaged record of the five stores, one plan per file. Changes nothing."""
+    source = source or core.Source.installed()
+    for code in DAMAGED:
+        allowed(code, _file(source, code) if code != SLOT_MAP else source.state / "printers" / "slotmap.xml")
+    return [plan for code in DAMAGED for plan in _plans(source, code)]
+
+
+@contextmanager
+def _held(plan: Plan, source: core.Source):
+    """The locks of the Hub's own writers of the store; Refused while they cannot be had."""
+    with ExitStack() as stack:
+        if plan.code in ("M20", "M14"):
+            lock = locks.ProcessLock(plan.path.with_suffix(".lock"))       # shopping_list._LOCK, recalls._LOCK
+            if not lock.acquire(timeout=LOCK_WAIT):
+                raise Refused(f"the Hub is writing {plan.path}; try again")
+            stack.callback(lock.release)
+        elif plan.code == SLOT_MAP:
+            running = [u for u in MAP_WRITERS if conversion_freeze._is_active(u)]
+            if running:
+                raise Refused("the Hub writes slot maps under a lock only it can hold. Map that printer's slots again "
+                              f"in the Hub, which is enough; or stop it (sudo systemctl stop {' '.join(running)}), run "
+                              "this command, and start it again")
+            lock_files = [source.state / "printer-work.lock", plan.path / "mapping.lock"]
+            for path in (p for p in lock_files if p.name == "printer-work.lock" or p.exists()):
+                try:
+                    stack.enter_context(closing(work_admission.acquire(path, True)))
+                except work_admission.WorkBusy:
+                    raise Refused(f"work is going on ({path} is held); try again when it has ended") from None
+        yield
+
+
+def _keep(plan: Plan, copies: dict[str, bytes]) -> Path:
+    """Each file whole, in a new folder of KEEP: root's alone, synced before anything is removed. A second run makes
+    another folder, never writing over a copy."""
+    KEEP.mkdir(mode=0o700, parents=True, exist_ok=True)
+    top = safe_fs.open_dir(KEEP)        # not through a link
+    try:
+        seen = os.fstat(top)
+        if seen.st_uid != os.geteuid() or stat.S_IMODE(seen.st_mode) & 0o077:
+            raise Refused(f"{KEEP} is not root's alone; nothing was removed")
+        name = f"discarded-{plan.code}-{time.strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:8]}"
+        if not safe_fs.mkdir_at(top, name, 0o700):
+            raise Refused(f"{KEEP / name} is there already; nothing was removed")
+        folder = safe_fs.open_dir_at(top, name, os.stat(name, dir_fd=top, follow_symlinks=False), KEEP / name)
+        try:
+            for file_name, data in copies.items():
+                fd = safe_fs.open_file(folder, file_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600,
+                                       where=KEEP / name / file_name)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            files.sync(folder)
+        finally:
+            os.close(folder)
+        files.sync(top)
+    finally:
+        os.close(top)
+    return KEEP / name
+
+
+def _same(plan: Plan, now: list[Plan]) -> Plan:
+    """The plan for the same file read again under the lock; Refused unless it is what was shown."""
+    fresh = next((p for p in now if p.path == plan.path), Plan(plan.code, plan.path))
+    if fresh.shown != plan.shown:
+        raise Refused(f"the damaged records of {plan.path} changed since they were listed; run the command again")
+    return fresh
+
+
+def _check(plan: Plan, source: core.Source, rows: list[core.Row], kept: Path, db=None) -> None:
+    """Read the file again: no damaged record of it is left and every sound record is as it was."""
+    left = [p for p in _plans(source, plan.code, db) if p.path == plan.path]
+    if left or _read(source, plan.code)[1] != rows:
+        raise Refused(f"{plan.path} does not read as expected after the removal. The whole file as it was is kept in "
+                      f"{kept}; put it back from there")
+
+
+# ---------------------------------------------------------------- the removal
+
+def discard(plan: Plan, source: core.Source | None = None) -> Path:
+    """Remove the damaged records of `plan` as shown; the folder that keeps the copy. Refused (or DatastoreRefused)
+    with nothing removed, unless the text says otherwise."""
+    if plan.blocked or not plan.records:
+        raise Refused(f"{plan.path} is not changed by this command: {plan.advice}")
+    source = source or core.Source.installed()
+    with dm.transition_lock():          # no conversion or mode change starts meanwhile
+        allowed(plan.code, _guarded(plan))
+        with _held(plan, source):
+            if plan.code in TABLES:
+                return _discard_sqlite(plan, source)
+            if plan.code == SLOT_MAP:
+                return _discard_map(plan, source)
+            return _discard_json(plan, source)
+
+
+def _read_file(source: core.Source, path: Path) -> tuple[bytes, os.stat_result]:
+    with files.folder(source, path.parent) as dfd:
+        info = files.look(dfd, path.name, path)          # a link or a second name is refused
+        if info is None or not stat.S_ISREG(info.st_mode):
+            raise Refused(f"{path} is not a plain file; nothing was removed")
+        with files.read(dfd, path.name, path) as handle:
+            return handle.read(), info
+
+
+def _discard_json(plan: Plan, source: core.Source) -> Path:
+    raw, _info = _read_file(source, plan.path)
+    _found, rows = _read(source, plan.code)
+    fresh = _same(plan, _plans(source, plan.code))
+    data = json.loads(raw.decode("utf-8"))
+    kept = _keep(plan, {plan.path.name: raw})
+    for record in fresh.records:
+        if len(record.key) == 1:
+            del data[record.key[0]]
+        else:
+            del data[record.key[0]][record.key[1]]
+    _remove_json(plan, data)
+    _check(plan, source, rows, kept)
+    return kept
+
+
+def _remove_json(plan: Plan, data: dict) -> None:
+    """One step: the Hub's own writer's way, a synced temporary file renamed over the file."""
+    dm.guard_store(plan.code, plan.path, backend="file")
+    pairing._write_atomic(plan.path, json.dumps(data).encode("utf-8"), 0o600, state_owned=True)
+    safe_fs.fsync_dir(plan.path.parent)
+
+
+def _discard_sqlite(plan: Plan, source: core.Source) -> Path:
+    _read_file(source, plan.path)                       # a plain file, before SQLite opens it
+    with closing(_sqlite(plan.path, write=True)) as db:
+        try:
+            db.execute("BEGIN IMMEDIATE")               # the Hub's writers take this same lock
+        except sqlite3.OperationalError:
+            raise Refused(f"the Hub is writing {plan.path}; try again") from None
+        try:
+            _found, rows = _read(source, plan.code)
+            fresh = _same(plan, _plans(source, plan.code, db))
+            raw, _info = _read_file(source, plan.path)  # no other writer can commit while this lock is held
+            kept = _keep(plan, {plan.path.name: raw})
+            _remove_rows(plan, db, fresh)
+            db.execute("COMMIT")
+        except BaseException:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            raise
+        db.execute("BEGIN IMMEDIATE")                   # read again with no writer in between
+        try:
+            _check(plan, source, rows, kept, db)
+        finally:
+            db.execute("ROLLBACK")
+    return kept
+
+
+def _remove_rows(plan: Plan, db: sqlite3.Connection, fresh: Plan) -> None:
+    """In the open transaction, which commits them in one step."""
+    for record in fresh.records:
+        table, rowid = record.key
+        if db.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,)).rowcount != 1:
+            raise Refused(f"{plan.path}: a record to remove was not there; nothing was removed")
+
+
+def _discard_map(plan: Plan, source: core.Source) -> Path:
+    found, rows = _read(source, SLOT_MAP)
+    _same(plan, _map_plans(source, found))
+    copies = {}
+    with files.folder(source, plan.path) as dfd:
+        for name in MAP_FORMS:
+            info = files.look(dfd, name, plan.path / name)     # a link or a second name is refused
+            if info is None:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                raise Refused(f"{plan.path / name} is not a plain file; nothing was removed")
+            with files.read(dfd, name, plan.path / name) as handle:
+                copies[name] = handle.read()
+        kept = _keep(plan, copies)
+        _remove_map(plan, dfd, list(copies))
+    _check(plan, source, rows, kept)
+    return kept
+
+
+def _remove_map(plan: Plan, dfd: int, names: list[str]) -> None:
+    """The slot map's files, each in one step, the XML last; then the folder is synced."""
+    dm.guard_store(SLOT_MAP, plan.path / "slotmap.xml")
+    for name in names:
+        safe_fs.unlink_at(dfd, name)
+    files.sync(dfd)

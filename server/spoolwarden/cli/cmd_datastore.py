@@ -150,6 +150,56 @@ def _handle_discard_rename(args, **_kw) -> int:
     return 0
 
 
+def _handle_discard_damaged(args, **_kw) -> int:
+    """D519: list every damaged record of the five compared stores, ask, then remove them file by file, each after a
+    copy of the whole file. A file this command does not change is named with what to do instead."""
+    from ..enterprise.store import damaged_discard as dd
+    from . import context
+
+    if not _require_root():
+        return output.NEEDS_SUDO
+    try:
+        plans = dd.survey()
+    except datastore_mode.DatastoreRefused as e:
+        _refusal_error(e)
+        return 1
+    except dd.Refused as e:
+        _err_line(f"nothing was removed: {e}")
+        return 1
+    if not plans:
+        print("No damaged record was found.")
+        return 0
+    for plan in plans:
+        print(f"{plan.path}:")
+        for line in (*(r.line for r in plan.records), *plan.blocked):
+            print(f"  {line}")
+        if plan.blocked:
+            print(f"  Not changed: {plan.advice}.")
+    todo = [p for p in plans if p.records and not p.blocked]
+    if not todo:
+        return 1
+    count = sum(len(p.records) for p in todo)
+    stop = context._confirm(f"Remove these {count} damaged records from {len(todo)} files? A copy of each whole file "
+                            "is kept first; the sound records stay as they are.", "Removing the damaged records",
+                            yes=args.yes)
+    if stop is not None:
+        return stop
+    status = 0 if len(todo) == len(plans) else 1
+    for plan in todo:
+        try:
+            kept = dd.discard(plan)
+        except datastore_mode.DatastoreRefused as e:
+            _refusal_error(e)
+            return 1
+        except Exception as e:  # noqa: BLE001 - this file is as the text says; go on with the next
+            _err_line(f"{plan.path}: {e}")
+            status = 1
+            continue
+        print(f"Removed {len(plan.records)} damaged records from {plan.path}. The whole file as it was is kept in "
+              f"{kept}; when you no longer need it: sudo rm -rf -- {kept}")
+    return status
+
+
 def _handle_prepare_backup(args, **_kw) -> int:
     from ..enterprise.store import conversion_preflight
 
@@ -280,6 +330,10 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module re
     CommandSpec(path=("datastore", "discard-rename"), help="give up an unfinished location or printer rename (asks)",
                 args=(ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"}),),
                 requires_root=True, handler=_handle_discard_rename),
+    CommandSpec(path=("datastore", "discard-damaged"),
+                help="remove the damaged records that stop a conversion, after a copy of each file (asks)",
+                args=(ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"}),),
+                requires_root=True, handler=_handle_discard_damaged),
     CommandSpec(path=("datastore", "prepare-backup"), help="an encrypted backup with the database, for a conversion",
                 requires_root=True, handler=_handle_prepare_backup),
     CommandSpec(path=("datastore", "migrate"), help="convert to PostgreSQL, or resume or abandon a conversion",
