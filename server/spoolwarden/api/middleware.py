@@ -124,10 +124,11 @@ def _store_error_response(e: Exception) -> JSONResponse | None:
     """Translate PostgreSQL store and helper refusal exceptions (never 401 on DB outage)."""
     try:
         from ..enterprise.store.errors import (PermissionDenied, RoleCheckError, SchemaIncompatibleError, StoreBusy,
-                                               StoreUnavailable, TransactionConflict)
+                                               StoreUnavailable, TransactionConflict, busy_reason)
     except ImportError:
         StoreUnavailable = SchemaIncompatibleError = RoleCheckError = PermissionDenied = ()  # type: ignore[assignment]
         StoreBusy = TransactionConflict = ()  # type: ignore[assignment]
+        busy_reason = lambda _exc: None  # noqa: E731 - no Enterprise store, nothing is busy
     try:
         from ..enterprise.auth.helper_client import HelperRefused
     except ImportError:
@@ -157,7 +158,8 @@ def _store_error_response(e: Exception) -> JSONResponse | None:
         if e.status == 503:
             code = e.code or "ent_db_unavailable"
             if code == "ent_db_unavailable":
-                return _db_unavailable_response()
+                reason = busy_reason(e)
+                return _db_busy_response(reason) if reason else _db_unavailable_response()
             return _err(503, code, e.error or "service unavailable", code=code)
         extra = dict(e.extra)
         code = e.code or ("rate_limited" if e.status == 429 else "forbidden")

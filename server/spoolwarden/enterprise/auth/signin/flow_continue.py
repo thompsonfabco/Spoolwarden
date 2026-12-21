@@ -487,8 +487,8 @@ def continue_step(
             _reservation=reservation,
             _reauth=reauth,
         )
-    except store_unavail:
-        return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
+    except store_unavail as exc:
+        return _fd._store_refusal(exc)
 
 
 def complete(
@@ -662,8 +662,8 @@ def complete(
             http_status=200,
             device_marker=device_marker_out,
         )
-    except store_unavail:
-        return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
+    except store_unavail as exc:
+        return _fd._store_refusal(exc)
 
 
 def exchange_pkce(
@@ -808,8 +808,8 @@ def exchange_pkce(
             restrictions=restrictions,
             http_status=200,
         )
-    except store_unavail:
-        return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
+    except store_unavail as exc:
+        return _fd._store_refusal(exc)
 
 
 def create_pkce_handoff(
@@ -844,7 +844,9 @@ def create_pkce_handoff(
                 enterprise_session=str(source_token),
             )
         except HelperRefused as exc:
-            if exc.datastore_fields() is not None:
+            from ...store.errors import busy_reason
+
+            if exc.datastore_fields() is not None or busy_reason(exc):
                 raise  # The setup gate maps the original refusal to a safe, actionable 503.
             raise FactorError(
                 str(exc),

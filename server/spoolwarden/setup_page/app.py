@@ -38,6 +38,7 @@ from .auth_gate import (
     check_admin_allowlist,
     current_setup_code_grant,
     db_unavailable_body,
+    db_unavailable_headers,
     db_unavailable_page_text,
     is_admin_allowlist_path,
     run_under_setup_code_grant,
@@ -822,7 +823,8 @@ class SetupPage:
                 return resp
             except Refused as e:
                 if e.status == 503 and e.extra.get("code") == "ent_db_unavailable":
-                    return JSONResponse(db_unavailable_body(), 503, headers={"Cache-Control": "no-store"})
+                    headers = db_unavailable_headers(e) if e.extra.get("reason") else {"Cache-Control": "no-store"}
+                    return JSONResponse(db_unavailable_body(e), 503, headers=headers)
                 resp = JSONResponse({"error": e.response_error(), **e.extra}, e.status)
                 if e.status == 503:                 # a refusal (database mode, outage) is never cached
                     resp.headers["Cache-Control"] = "no-store"
@@ -869,6 +871,8 @@ class SetupPage:
             extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field", "code") + _STEP_UP_KEYS if k in r}
             if r.get("code") == datastore_mode.REFUSAL_CODE:
                 extra.update({k: r[k] for k in ("reason", "mode", "action") if k in r})
+            elif r.get("code") == "ent_db_unavailable" and "reason" in r:    # a busy database
+                extra["reason"] = r["reason"]
             raise Refused(int(r.get("status") or 500), str(r.get("error") or "the setup helper refused"), **extra)
         return r, fh
 
@@ -898,6 +902,8 @@ class SetupPage:
             extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field", "errors", "code") + _STEP_UP_KEYS if k in r}
             if r.get("code") == datastore_mode.REFUSAL_CODE:
                 extra.update({k: r[k] for k in ("reason", "mode", "action") if k in r})
+            elif r.get("code") == "ent_db_unavailable" and "reason" in r:    # a busy database
+                extra["reason"] = r["reason"]
             raise Refused(int(r.get("status") or 500), str(r.get("error") or "the setup helper refused"), **extra)
         if r.get("job_run"):
             _JOB_RUN.set(r["job_run"])

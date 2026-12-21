@@ -602,12 +602,11 @@ class EnterpriseRouteCtx:
         """`sign_in`: a sign-in surface, which checks the store (`signin.store_check`) before it answers and answers
         503 `ent_db_unavailable` while the store is down; `page_route`: a browser opens it, so a browser gets the
         503 as a plain page."""
-        from ...setup_page.auth_gate import db_unavailable_body
+        from ...setup_page.auth_gate import db_unavailable_body, db_unavailable_headers
         from ...setup_page.proxy import auth_settings, sign_in_gate
         from ...setup_page.refusal_log import log_refusal
         from ...setup_page import (
             BAD_HOST,
-            DB_UNAVAILABLE_HEADERS,
             HOME_ONLY,
             Refused,
             _store_error_json,
@@ -689,7 +688,7 @@ class EnterpriseRouteCtx:
                 return await fn(request)
             except Refused as e:
                 if e.status == 503 and e.extra.get("code") == "ent_db_unavailable":
-                    return JSONResponse(db_unavailable_body(), 503, headers=DB_UNAVAILABLE_HEADERS)
+                    return JSONResponse(db_unavailable_body(e), 503, headers=db_unavailable_headers(e))
                 return JSONResponse({"error": e.response_error(), **e.extra}, e.status, headers={"Cache-Control": "no-store"})
             except demo.DemoError as e:
                 return JSONResponse({"error": e.message, "code": e.code}, 409)
@@ -831,8 +830,10 @@ class EnterpriseRouteCtx:
                 from ...setup_page.auth_gate import _helper_refusal_json
                 return _helper_refusal_json(outcome.datastore_refusal)
             if status == 503 or code == "ent_db_unavailable":
-                from ...setup_page.auth_gate import db_unavailable_body
-                return JSONResponse(db_unavailable_body(), 503, headers={"Cache-Control": "no-store"})
+                from ...setup_page.auth_gate import db_unavailable_body, db_unavailable_headers
+                busy = getattr(outcome, "busy_reason", "")
+                headers = db_unavailable_headers(outcome) if busy else {"Cache-Control": "no-store"}
+                return JSONResponse(db_unavailable_body(outcome), 503, headers=headers)
             if code == "admins_local_only":
                 return JSONResponse(
                     {"error": "admins_local_only", "code": "admins_local_only", "message": _admins_local_only_text()},

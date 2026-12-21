@@ -289,8 +289,8 @@ def step_up_verify(
             permissions=dict(principal.permissions),
         )
         return SignInOutcome(state="COMPLETE", principal=updated, http_status=200)
-    except store_unavail:
-        return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
+    except store_unavail as exc:
+        return _fd._store_refusal(exc)
 
 
 def _session_step_up_kind(method: str) -> tuple[bool, bool]:

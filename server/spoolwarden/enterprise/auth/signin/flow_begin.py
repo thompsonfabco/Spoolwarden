@@ -420,8 +420,8 @@ def begin(
             _provider_id=provider.id,
             _reservation=reservation,
         )
-    except store_unavail:
-        return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
+    except store_unavail as exc:
+        return _fd._store_refusal(exc)
     except pending_mod.PendingCapFull:
         return SignInOutcome(state="REFUSED", error_code="pending_limit", http_status=429, retry_after_s=60)
 
@@ -456,8 +456,8 @@ def begin_identify(proof: dict[str, Any], client: ClientContext) -> SignInOutcom
             with _fd._store().write.task("signin") as tx:
                 found = _fd._lookup_account(tx, username=username)
             account = found[0] if found is not None else None
-    except store_unavail:
-        return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
+    except store_unavail as exc:
+        return _fd._store_refusal(exc)
 
     candidates = [p for p in registry.all_providers() if p.kind == Kind.KNOWLEDGE and "first" in p.roles]
 

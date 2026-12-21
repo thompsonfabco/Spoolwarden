@@ -174,7 +174,8 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
                 return _helper_refusal_json(fields)
             code = exc.code or "ent_db_unavailable"
             if code == "ent_db_unavailable":
-                return JSONResponse(db_unavailable_body(), 503, headers={"Cache-Control": "no-store"})
+                headers = db_unavailable_headers(exc) if _busy_reason(exc) else {"Cache-Control": "no-store"}
+                return JSONResponse(db_unavailable_body(exc), 503, headers=headers)
             msg = exc.error or "service unavailable"
             return JSONResponse({"error": code, "code": code, "message": msg}, 503, headers={"Cache-Control": "no-store"})
         extra = dict(exc.extra)
