@@ -324,6 +324,11 @@ COLUMNS["inventory.named_lock"] = "name"
 # 0069: a usage entry's reason and the earlier reports it stands for
 SEEDS[69] = ("UPDATE inventory.usage_entry SET why = 'repeated', earlier = '{p0}'",)
 
+# 0071: the Hub's usage state over a restart (a plan, and an address the 7912 listener reads)
+SEEDS[71] = ("INSERT INTO ops.hub_usage_state (kind, printer, name, body) VALUES ('plan', 's1', 'p1', '{}'),"
+             " ('address', '192.168.1.20', '', '{\"printer_id\": \"k1\"}')",)
+COLUMNS["ops.hub_usage_state"] = "kind printer name body updated_at"
+
 # tables whose rows record when and how the migrations ran, not what they made
 LEDGER = {"ops.schema_migration", "ops.schema_state", "ctx.key"}
 

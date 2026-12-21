@@ -210,6 +210,8 @@ EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
 
 # 0066: O42 gains its dropped counts
 EXPECTED_TABLES_ALL = EXPECTED_TABLES_ALL | {("delivery", "pm_webhook_dropped")}
+# 0071: the Hub's usage state over a restart
+EXPECTED_TABLES_ALL = EXPECTED_TABLES_ALL | {("ops", "hub_usage_state")}
 
 NEW_SECURITY_KINDS = frozenset({
     "auth.factor_enrolled",
