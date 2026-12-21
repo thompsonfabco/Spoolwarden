@@ -118,6 +118,25 @@ def test_the_command_rebinds_only_after_confirmation(stale, pg_role_conn, capsys
     assert dm.read_mode().record.epoch == _epoch(pg_role_conn) == 10
 
 
+def test_a_stop_between_the_commit_and_the_record_leaves_rebind_repeatable(stale, pg_role_conn, monkeypatch):
+    seen = datastore_rebind.inspect()
+
+    def stop(record):
+        raise dm.RecordWriteError("stopped")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(dm, "write_record", stop)
+        with pytest.raises(dm.RecordWriteError), dm.transition_lock():
+            datastore_rebind.rebind(seen)
+    assert dm.read_mode().record == stale.record and _epoch(pg_role_conn) == 10     # committed, not recorded
+    again = datastore_rebind.inspect()
+    assert again.epoch == 10
+    with dm.transition_lock():
+        record = datastore_rebind.rebind(again)
+    assert (record.mode, record.epoch) == (dm.ENTERPRISE_PG, 11) and _epoch(pg_role_conn) == 11
+    assert dm.read_mode().record == record
+
+
 @pytest.mark.parametrize("wrong", [{"system_identifier": "42"}, {"cutover_id": "c-2"}])
 def test_rebind_refuses_another_database(stale, pg_role_conn, wrong):
     other = replace(stale.record, **wrong)
