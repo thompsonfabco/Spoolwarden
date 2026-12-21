@@ -39,8 +39,10 @@ class _Unpaired(Exception):
 
 def _still_allowed(device: str, person: str | None, token):
     """The check made again inside each write transaction (T05-3): the web unit is still paired and, for a person
-    call, the session still belongs to that person. A pairing removed or a session ended after the route's first
-    check refuses the change, and nothing is written."""
+    call, the session still belongs to that person. A pairing removed or a session ended before this read refuses
+    the change, and nothing is written. The pairing row is then held (FOR SHARE) until the write commits, so an
+    unpairing waits for it; the session row is read, not held: a sign-out that commits after this read and before
+    the write's commit does not stop that one write (the plan's level: read again inside the write)."""
     def check(tx) -> None:
         from .. import pairing
         if not pairing.web_unit_in(tx, device):
