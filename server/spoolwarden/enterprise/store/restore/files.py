@@ -341,13 +341,9 @@ def _seal_new(journal: Journal) -> None:
 def _unseal_new(journal: Journal) -> None:
     """Remove this restore's seals. What was archived stays, under a name of its own, so that a later try archives
     anew."""
-    stores = _sealed_stores()
-    if not stores:
+    if not _sealed_stores():
         return
     cutover = _cutover(journal)
-    for store in stores:
-        if dm.is_sealed(store) and dm.read_seal(store) == cutover:
-            safe_fs.unlink(dm.seal_path(store), missing_ok=True)
     conversion_seals.remove(cutover, core.Source.installed())
     moved = activation_archive.ARCHIVE / cutover
     if moved.is_dir():
