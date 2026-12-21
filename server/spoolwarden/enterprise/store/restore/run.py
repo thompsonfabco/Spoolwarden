@@ -1,0 +1,126 @@
+"""The restore of the database in ENTERPRISE_PG, step by step under the journal (T08-2, DB-01-T08 5.2): scratch
+database, load and proof, nothing left to send, swap by rename, re-bind above both high-waters.
+
+The database part only: no command calls it yet. Before one does it also needs the admission check, the never-wider
+check against the live accounts, the privilege and audit-chain check and the files of the archive; the caller also keeps
+the services stopped. `connect(database_name, autocommit)` gives root's superuser connection."""
+from __future__ import annotations
+
+import contextlib
+from pathlib import Path
+from typing import Any, Callable
+
+from .... import datastore_mode as dm
+from .. import datastore_rebind
+from ..types import DumpManifest
+from . import journal as restore_journal
+from . import load as restore_load
+from . import swap, target
+from .journal import Journal, Refused
+
+Connect = Callable[[str, bool], Any]     # (database name, autocommit) to a superuser connection
+NOTES = "restore-notes.txt"              # beside the journal: what was switched off, so a resumed restore says it too
+_ADMIN_DB = "postgres"                   # the maintenance database the renames are made from
+
+
+def _notes() -> Path:
+    return restore_journal.path().parent / NOTES
+
+
+def _unfinished() -> Journal:
+    journal = restore_journal.load()
+    if journal is None:
+        raise Refused("none", "no restore is unfinished")
+    return journal
+
+
+def _forget() -> None:
+    _notes().unlink(missing_ok=True)
+    restore_journal.path().unlink(missing_ok=True)
+
+
+def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: Path) -> list[str]:
+    """Restore `dump_file` (already opened) over this installation's database; the lines are for the owner. A failure
+    before the first rename drops the scratch database and leaves the Hub's own untouched."""
+    with dm.transition_lock():
+        if restore_journal.load() is not None:
+            raise Refused("journal", "a restore is unfinished: `restore --resume` or `restore --abandon`")
+        record = dm.read_mode().record
+        if record is None or record.mode != dm.ENTERPRISE_PG:
+            raise Refused("mode", "this restores the database of a Hub on PostgreSQL; nothing was changed")
+        if str(manifest.cutover_id).replace("-", "") != record.cutover_id.replace("-", ""):
+            raise Refused("binding", "the archive is of another installation; nothing was changed")
+        live = record.database_name
+        journal = Journal(manifest.sha256, str(manifest.cutover_id), record.mode, record.cutover_id,
+                          record.generation, live, f"{live}_restore", f"{live}_before_restore")
+        with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
+            if journal.kept_db in swap.database_names(admin):
+                raise Refused("databases", f"the database {journal.kept_db} of an earlier restore is still there: drop "
+                              "it once that restore is confirmed, then restore again")
+            journal = restore_journal.completed(journal)
+            try:
+                journal = restore_journal.intend(journal, "scratch-created")
+                swap.create_scratch(admin, journal.scratch_db)
+                with contextlib.closing(connect(journal.scratch_db, False)) as scratch:
+                    swap.lock_down_scratch(scratch)
+                    scratch.commit()
+                    journal = restore_journal.completed(journal)
+                    journal = restore_journal.intend(journal, "loaded")
+                    restore_load.load(scratch, dump_file, manifest, work_dir)      # proves what it loaded
+                    journal = restore_journal.completed(journal)
+                    journal = restore_journal.intend(journal, "target-verified")
+                    lines = target.make_inert(scratch, work_dir / "artifacts").lines()
+                _notes().write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+                journal = restore_journal.completed(journal)
+            except BaseException:
+                swap.abandon(admin, journal, bound=False)
+                _forget()
+                raise
+            return _forward(admin, journal)
+
+
+def _forward(admin, journal: Journal) -> list[str]:
+    """From a proven scratch database to the bound one. Each call takes the record as it now stands, so a stop, a
+    record marked stale meanwhile or a half-written one is taken up by the next call."""
+    if journal.phase in ("target-verified", "rename-live", "rename-scratch"):
+        journal = swap.swap(admin, journal)
+    journal = restore_journal.intend(journal, "rebound")
+    datastore_rebind.bind_above(journal.live_db, dm.read_mode().record, same_cluster=True)
+    restore_journal.completed(journal)
+    lines = _notes().read_text(encoding="utf-8").splitlines() if _notes().exists() else []
+    _forget()
+    return lines + [f"The database from before the restore is kept as {journal.kept_db}."]
+
+
+def resume(connect: Connect, archive_sha256: str | None = None) -> list[str]:
+    with dm.transition_lock():
+        journal = _unfinished()
+        restore_journal.recheck(journal, archive_sha256, dm.read_mode())
+        if journal.phase in ("verified", "scratch-created", "loaded") or (journal.phase == "target-verified"
+                                                                          and not journal.done):
+            raise Refused("load", "the restore stopped while loading, and a load is never continued: `restore "
+                          "--abandon`, then restore again")
+        with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
+            return _forward(admin, journal)
+
+
+def _bound(connect: Connect, journal: Journal) -> bool:
+    """Whether the record and the restored database already agree. An archive's row is older than the record until the
+    re-bind raises it above (D516)."""
+    record = dm.read_mode().record
+    if journal.phase not in ("swapped", "rebound") or record is None or record.mode != dm.ENTERPRISE_PG:
+        return False
+    with contextlib.closing(connect(journal.live_db, True)) as conn:
+        row = conn.execute("SELECT epoch FROM sw_meta.datastore_singleton").fetchone()
+    return row is not None and row[0] >= record.epoch
+
+
+def abandon(connect: Connect) -> None:
+    """Back to the database from before the restore. Refused once the restored one is bound."""
+    with dm.transition_lock():
+        journal = _unfinished()
+        restore_journal.recheck(journal, None, dm.read_mode())
+        bound = _bound(connect, journal)
+        with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
+            swap.abandon(admin, journal, bound=bound)
+        _forget()
