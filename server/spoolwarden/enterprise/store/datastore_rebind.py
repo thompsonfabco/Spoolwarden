@@ -104,6 +104,16 @@ def _same_cluster(system: str, record: dm.Record) -> None:
         raise _refuse("another PostgreSQL cluster")
 
 
+def _renamed_away(cursor: Any, database_name: str, record: dm.Record) -> None:
+    """A healthy ENTERPRISE_PG record moves to another name only when its own name is gone from the cluster: while a
+    database still has it, the other one is a copy (the same cluster identifier and cutover id), not a rename."""
+    if record.mode != dm.ENTERPRISE_PG or database_name == record.database_name:
+        return
+    cursor.execute("SELECT 1 FROM pg_catalog.pg_database WHERE datname = %s", (record.database_name,))
+    if cursor.fetchone() is not None:
+        raise _refuse(f"the database {record.database_name} still exists, so {database_name} is a copy of it")
+
+
 def inspect(database_name: str = "") -> Binding:
     """Check the database `datastore rebind` would bind (database.xml's, or `database_name`). The database is not
     changed; a stale ENTERPRISE_PG record is first recorded as such. Under another name than the record's, only a
@@ -117,6 +127,7 @@ def inspect(database_name: str = "") -> Binding:
     name = database_name or configured
     with _connect(name) as conn, conn.cursor() as cur:
         system, cutover, generation, epoch = _read(cur)
+        _renamed_away(cur, name, record)
     _same_cluster(system, record)
     _same_dataset(cutover, record)
     server = cfg.host or cfg.hostaddr if cfg.mode == "remote" else cfg.socket_dir
@@ -166,6 +177,7 @@ def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = 
         cur.execute("SET LOCAL lock_timeout = '2s'")
         system, cutover, generation, found = _read(cur)
         _same_dataset(cutover, expected)
+        _renamed_away(cur, database_name, expected)
         if confirmed is not None and (found, generation) != confirmed:
             raise _refuse("the database changed since it was confirmed",
                           action="nothing was re-bound; run `sudo spoolwarden datastore rebind` again")

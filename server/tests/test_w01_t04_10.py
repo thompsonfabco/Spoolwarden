@@ -175,6 +175,22 @@ def test_rebind_follows_a_database_that_only_changed_its_name(bound, pg_role_con
     assert written == ([] if configured_is_new else [new]) and _epoch(pg_role_conn) == 8
 
 
+def test_rebind_refuses_a_copy_while_the_recorded_database_exists(bound, pg_role_conn, monkeypatch):
+    real = datastore_rebind.conninfo.load_config()
+    record = replace(bound, database_name="postgres")               # every cluster has it: the recorded name exists
+    _write(record)
+    written: list[str] = []                                         # names put into database.xml
+    monkeypatch.setattr(datastore_rebind, "_write_database_name", written.append)
+    monkeypatch.setattr(datastore_rebind, "_connect", lambda name: pg_role_conn("sw_owner", dbname=name))
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)
+    before = _epoch(pg_role_conn)
+    with pytest.raises(dm.DatastoreRefused, match="still exists"):
+        datastore_rebind.inspect(real.dbname)
+    with dm.transition_lock(), pytest.raises(dm.DatastoreRefused, match="still exists"):
+        datastore_rebind.bind_above(real.dbname, record)            # and again in the binding transaction
+    assert dm.read_mode().record == record and written == [] and _epoch(pg_role_conn) == before
+
+
 def test_rebind_leaves_a_healthy_installation_alone(bound, monkeypatch):
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     with pytest.raises(dm.DatastoreRefused, match="ENTERPRISE_PG"):
