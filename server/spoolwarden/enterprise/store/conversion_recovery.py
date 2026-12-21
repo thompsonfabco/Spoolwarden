@@ -29,6 +29,7 @@ _START_DATABASE = "start the database, then run this again"  # what to do when t
 REPORT = "report.json"                          # the last validation's findings, in the run's folder
 
 
+_SQLITE_ERROR = 1            # sqlite3.SQLITE_ERROR, the generic result code
 RESTORED = "restored.txt"    # in the snapshot folder: what an abandon has put back
 
 
@@ -288,9 +289,13 @@ def _readable(path: Path, database: bool) -> bool:
         else:
             return not data or data.count(0) != len(data)
         return True
-    except sqlite3.OperationalError:
-        raise                   # SQLite could not work on it: this says nothing about the content
-    except (ValueError, ET.ParseError, sqlite3.DatabaseError):
+    except sqlite3.DatabaseError as exc:
+        # SQLITE_ERROR is about the content; a full disk, an I/O error or no memory says nothing about it
+        code = getattr(exc, "sqlite_errorcode", None)
+        if isinstance(exc, sqlite3.OperationalError) and (code is None or code & 0xff != _SQLITE_ERROR):
+            raise
+        return False
+    except (ValueError, ET.ParseError, LookupError, RecursionError):    # an unknown encoding, nesting too deep
         return False
 
 
@@ -486,7 +491,8 @@ def abandon(live: core.Source | None = None, *, probe=None,
                 raise freezer.FreezeRefused("not_checked", " ".join(filter(None, (
                     _restored_line(folder), f"Not checked, so left as it is: {'; '.join(unchecked)}. The snapshot in "
                     f"{folder} is kept and the run is not abandoned: correct the cause, then `sudo spoolwarden "
-                    "datastore migrate --abandon` again."))))
+                    "datastore migrate --abandon` again. If the cause cannot be corrected, move the named file away: "
+                    "--abandon then puts the snapshot's copy in its place."))))
             if restored := _restored_line(folder):
                 told.append(restored)
             if hasattr(os, "sync"):
