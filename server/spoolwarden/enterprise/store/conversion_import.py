@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -30,6 +31,7 @@ SECRETS = "_secrets"                        # journal entry: [store, key] of eve
 SECRET_TABLE = "ops.sealed_secret"          # written by the helper's role only
 IDENTITY_TABLE = "ops.inventory_selection"  # holds the identity an imported inventory keeps (I05)
 ACTOR = "conversion"                        # updated_by of an imported secret
+SNAPSHOT_MANIFEST = "snapshot.xml"          # conversion_freeze's list of the copies, beside the source folders
 
 
 class ImportStopped(Exception):
@@ -316,17 +318,35 @@ def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, a
     return done
 
 
+def _record_hashes(connection, run_id: str, source: core.Source) -> None:
+    """Keep the digests of the snapshot's manifest in the run."""
+    from psycopg.types.json import Jsonb
+
+    try:
+        root = ET.parse(source.state.parent / SNAPSHOT_MANIFEST).getroot()
+    except (OSError, ET.ParseError) as e:
+        raise ImportStopped(f"the snapshot's manifest cannot be read ({type(e).__name__})") from None
+    hashes = {e.get("name"): e.get("sha256") for tag in ("entry", "database") for e in root.findall(tag)
+              if e.get("sha256")}
+    with connection.transaction():
+        connection.execute("UPDATE sw_meta.migration_run SET source_hashes = %s, hashes_complete = true,"
+                           " updated_at = clock_timestamp() WHERE run_id = %s", (Jsonb(hashes), run_id))
+
+
 def import_frozen(connection: Any, helper: Any, run: Any, adapters=import_registry.ADAPTERS) -> Imported:
     """The import inside `conversion_freeze.conversion(...)`: `run` is what it yields, the lock is held. Only a split
     installation is converted; the run file is written before the database says the phase."""
     if run.earlier != dm.LEGACY_SPLIT:
         raise ImportStopped(f"only a split installation is converted, not {run.earlier}")
+    if not run.hashes_complete:
+        raise ImportStopped("the snapshot is not complete")
     run.set_phase("import")
     found = current_run(connection)
     if found is None:
         open_run(connection, run.run_id, run.cutover_id, adapters)
     elif found.run_id != run.run_id:
         raise ImportStopped("an earlier run is not finished")
+    _record_hashes(connection, run.run_id, run.source)
     return import_all(connection, helper, run.run_id, run.source, adapters)
 
 

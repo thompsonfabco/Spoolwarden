@@ -141,7 +141,10 @@ def test_an_identity_is_bound_to_the_generation_and_drop_takes_it_back(connectio
 
 def test_a_frozen_run_is_imported_only_from_a_split_installation(connection, source):
     phases = []
-    run = SimpleNamespace(run_id=RUN, cutover_id="cut-1", source=source, earlier=dm.HOME, set_phase=phases.append)
+    run = SimpleNamespace(run_id=RUN, cutover_id="cut-1", source=source, earlier=dm.HOME, set_phase=phases.append,
+                          hashes_complete=True)
+    (source.state.parent / "snapshot.xml").write_text(
+        '<snapshot><entry name="state/kept" sha256="ab"/></snapshot>', encoding="utf-8")
     with pytest.raises(ci.ImportStopped, match="split"):
         ci.import_frozen(connection, None, run, (FIRST,))
     assert phases == [] and ci.current_run(connection) is None
@@ -149,3 +152,5 @@ def test_a_frozen_run_is_imported_only_from_a_split_installation(connection, sou
     assert ci.import_frozen(connection, None, run, (FIRST,)).rows == {"A": 1}
     assert ci.import_frozen(connection, None, run, (FIRST,)).rows == {"A": 1}
     assert phases == ["import", "import"]
+    assert connection.execute("SELECT source_hashes, hashes_complete FROM sw_meta.migration_run").fetchone() == (
+        {"state/kept": "ab"}, True)
