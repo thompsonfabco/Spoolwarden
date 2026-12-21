@@ -12,6 +12,12 @@ _log = logging.getLogger(__name__)  # Server-side probe diagnostics.
 _probe_lock = Lock()  # Share one PostgreSQL probe across concurrent callers.
 _NATIVE_WAIT = 2.0  # Seconds the native inventory service has to answer.
 _cache: tuple[dm.Record, float, dict[str, str | bool]] | None = None  # Binding, expiry and last public result.
+STORE_ACTIONS = {       # what to do about a database that answers and cannot be used
+    "schema_mismatch": "update this Hub, or finish the database update: sudo spoolwarden update",
+    "privilege_missing": "rights of the database were changed: run `sudo spoolwarden modules apply`",
+    "restore_pending": "finish the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)",
+    "write_unavailable": "the database takes no writes: make it writable (a standby or a read-only setting)",
+}
 LISTENER_ACTION = ("wait a few seconds for the printer listener to restart with the new settings; if it stays pending, "
                    "run `sudo spoolwarden modules apply`")  # What to do while the listener serves an older policy.
 
@@ -53,7 +59,7 @@ def _probe_database() -> dict[str, str | bool]:
     try:
         from .enterprise.store import datastore_probe
 
-        datastore_probe.check_service_binding()
+        problem = datastore_probe.check_service_binding()
     except dm.DatastoreRefused as exc:
         if exc.reason in ("cutover_unreadable", "stale_dataset"):
             return {"ready": False, "mode": mode, "reason": exc.reason, "action": dm.ACTIONS[exc.reason]}
@@ -63,6 +69,8 @@ def _probe_database() -> dict[str, str | bool]:
         _log.warning("Database readiness probe failed (%s)", type(exc).__name__)
         return {"ready": False, "mode": mode, "reason": "database_unreachable",
                 "action": "check the database connection and run `sudo spoolwarden datastore verify`"}
+    if problem:
+        return {"ready": False, "mode": mode, "reason": problem, "action": STORE_ACTIONS[problem]}
     return {"ready": True, "mode": mode}
 
 
