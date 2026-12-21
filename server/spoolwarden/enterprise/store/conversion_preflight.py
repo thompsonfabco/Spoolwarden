@@ -24,8 +24,8 @@ COLLATIONS = ("C", "C.UTF-8", "C.utf8")     # what the Hub's own cluster is made
 JOURNAL_TABLES = ("sw_meta.migration_run", "sw_meta.import_pending")    # the conversion's own tables (T06-4)
 KEPT_SCHEMAS = ("audit", "production")      # hold the running Enterprise's records; the conversion stages beside them
 
-BACKUP_ACTION = "sudo spoolwarden backup"
-START_ACTION = "start the database with: sudo spoolwarden enterprise db start"
+BACKUP_ACTION = "sudo spoolwarden backup"     # the action a backup refusal names
+START_ACTION = "start the database with: sudo spoolwarden enterprise db start"    # when it does not answer
 
 
 @dataclass(frozen=True)
