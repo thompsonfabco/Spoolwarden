@@ -251,7 +251,7 @@ def _handle_migrate(args, **_kw) -> int:
         return _migrate_stopped(f"the conversion failed: {type(e).__name__}: {e}")
     for r in done.refused:
         print(f"Left out: {r.code} {r.place}: {r.reason}")
-    print(f"Imported and checked in staging; {len(done.refused)} entries were refused. The Hub stays frozen: "
+    print(f"Imported, checked and sealed; {len(done.refused)} entries were refused. The Hub stays frozen: "
           "activation is not part of this release. `sudo spoolwarden datastore migrate --abandon` returns it.")
     return 0
 

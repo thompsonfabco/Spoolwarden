@@ -207,7 +207,8 @@ def freeze(lock: dm.TransitionLock, source: core.Source, *, record: Path | None 
 def _walk(source: core.Source) -> Iterator[tuple[str, Path, os.stat_result]]:
     """(name in the snapshot, path, lstat) of everything that is copied, in a fixed order, folders before content."""
     def one(name: str, path: Path):
-        if not path.name.endswith(files.PENDING_SUFFIX):    # a write of root's that did not end
+        # seals are the run's own, written after the snapshot; a pending name is a write of root's that did not end
+        if not path.name.endswith((dm.SEAL_SUFFIX, files.PENDING_SUFFIX)):
             yield name, path, os.lstat(path)
 
     for root_name in _ROOTS:
@@ -443,6 +444,7 @@ class Conversion:
     phase: str = "freeze"               # what the run file says
     active: tuple[str, ...] = ()        # the units that ran before: what resume and abandon start again
     record: Path | None = None          # the mode record; None: the installed one
+    lock: dm.TransitionLock | None = None       # the held transition lock, for the hand-over to activation
     accepted: tuple[str, ...] = ()      # digests of the left-out records the owner was shown and accepted
 
     @property
@@ -529,7 +531,7 @@ def conversion(live: core.Source, *, work: Path = WORK, siem_targets: tuple[str,
                 frozen = freeze(lock, live, record=record, note=run.note_units, **freezing)
                 work.mkdir(mode=0o700, parents=True, exist_ok=True)
                 snapshot(frozen, live, folder, dump=dump)
-                run.hashes_complete = True
+                run.hashes_complete, run.lock = True, lock
                 run.set_phase("snapshot")
             except BaseException as exc:
                 with _handled(signal.SIG_IGN):

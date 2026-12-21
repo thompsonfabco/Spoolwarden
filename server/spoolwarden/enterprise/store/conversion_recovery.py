@@ -13,7 +13,9 @@ import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from ... import config
 from ... import datastore_mode as dm, safe_fs
@@ -21,7 +23,7 @@ from ...import_adapters import core
 from ...inventory import import_rows
 from . import conversion_files as files
 from . import conversion_freeze as freezer
-from . import conversion_import, conversion_preflight, conversion_validate
+from . import conversion_import, conversion_preflight, conversion_seals, conversion_validate
 
 _START_DATABASE = "start the database, then run this again"  # what to do when the database is down
 REPORT = "report.json"                          # the last validation's findings, in the run's folder
@@ -59,17 +61,6 @@ def _connections():
             connection.close()
 
 
-def _seals_of(cutover_id: str) -> list[Path]:
-    return [seal for seal in dm.find_seals()
-            if dm.read_seal(seal.with_name(seal.name.removesuffix(dm.SEAL_SUFFIX))) == cutover_id]
-
-
-def _remove_seals(cutover_id: str) -> None:
-    """This run's seals and no other's."""
-    for seal in _seals_of(cutover_id):
-        seal.unlink()
-
-
 def stays_frozen(probe: Callable[[Path], tuple[str, str]] | None = None) -> bool:
     """For the boot check, under a dead conversion's MIGRATING record: False when the earlier mode can simply be given
     back (this run's seals are then removed). It never writes the database."""
@@ -84,7 +75,7 @@ def stays_frozen(probe: Callable[[Path], tuple[str, str]] | None = None) -> bool
                 return True
         except (OSError, ET.ParseError):        # without the manifest nothing can be shown to be unchanged
             return True
-    _remove_seals(run.cutover_id)
+    conversion_seals.remove(run.cutover_id, core.Source.installed())
     return False
 
 
@@ -125,6 +116,35 @@ def _verify(owner, run: freezer.Conversion, done, confirm: Callable[[list[str]],
     run.set_phase(run.phase)
 
 
+@dataclass(frozen=True)
+class Handover:
+    """What activation (T07) takes over, in this process, with the Hub still frozen."""
+    run: freezer.Conversion             # run and cutover id, the snapshot's copies, the units that ran
+    lock: dm.TransitionLock             # the held transition lock
+    owner: Any                          # the owner's connection, autocommit
+    helper: Any                         # the helper's connection, autocommit
+    seals: tuple[dict[str, str], ...]   # the journal: path, run id, cutover id, source digest
+
+
+def _record_seals(owner, run_id: str, journal: list[dict[str, str]]) -> None:
+    from psycopg.types.json import Jsonb
+
+    owner.execute("UPDATE sw_meta.migration_run SET seals = %s, phase = 7, updated_at = clock_timestamp()"
+                  " WHERE run_id = %s", (Jsonb(journal), run_id))
+
+
+def _finish(owner, helper, live: core.Source, run: freezer.Conversion, done,
+            confirm: Callable[[list[str]], bool] | None, activate: Callable[[Handover], None] | None) -> None:
+    """After the import: check it, seal, and hand over. Without `activate` the run stays sealed and frozen, and abandon
+    still gives the earlier installation back."""
+    _verify(owner, run, done, confirm)
+    run.set_phase("seal")
+    journal = conversion_seals.seal(live, run)
+    _record_seals(owner, run.run_id, journal)
+    if activate is not None:
+        activate(Handover(run, run.lock, owner, helper, tuple(journal)))
+
+
 def resolve(report: Path, keep: str, rows: list[int] | None = None) -> list[tuple[str, str]]:
     """Record what to keep for the collisions of a saved report: those numbered in `rows`, or all of them. Answers the
     (table, key) recorded. The source is not touched; `resume` checks again."""
@@ -151,9 +171,10 @@ def resolve(report: Path, keep: str, rows: list[int] | None = None) -> list[tupl
 
 
 def start(live: core.Source | None = None, *, accept: Callable[[conversion_preflight.Report], bool],
+          activate: Callable[[Handover], None] | None = None,
           confirm: Callable[[list[str]], bool] | None = None, **conversion) -> conversion_import.Imported:
-    """A new conversion: preflight, then freeze, snapshot, import and validation. It ends with the record MIGRATING:
-    seals and activation follow in later tasks, and abandon returns the installation. `accept` is shown the preflight's
+    """A new conversion: preflight, then freeze, snapshot, import, validation and seals, then `activate`. Without it
+    the record stays MIGRATING and abandon returns the installation. `accept` is shown the preflight's
     report before anything stops, and may decline."""
     live = live or core.Source.installed()
     report = conversion_preflight.check(live)
@@ -165,7 +186,7 @@ def start(live: core.Source | None = None, *, accept: Callable[[conversion_prefl
         run.accepted = tuple(_line_digest(line) for line in report.listed)
         run.set_phase(run.phase)
         done = conversion_import.import_frozen(owner, helper, run)
-        _verify(owner, run, done, confirm)
+        _finish(owner, helper, live, run, done, confirm, activate)
         return done
 
 
@@ -177,6 +198,7 @@ def _unfinished_run() -> freezer.Conversion:
 
 
 def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None = None,
+           activate: Callable[[Handover], None] | None = None,
            confirm: Callable[[list[str]], bool] | None = None, **freezing) -> conversion_import.Imported:
     """Go on with the unfinished run. Without a complete snapshot it is taken again; with one, the sources must be as
     they were. `freezing` goes to `conversion_freeze.freeze`."""
@@ -212,7 +234,8 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
                         raise freezer.FreezeRefused("changed", "these changed after the snapshot, abandon this run, "
                                                     "then start again: " + ", ".join(moved))
                 done = conversion_import.import_frozen(owner, helper, run)
-                _verify(owner, run, done, confirm)
+                run.lock = lock
+                _finish(owner, helper, live, run, done, confirm, activate)
                 return done
             finally:
                 frozen.release()
@@ -395,7 +418,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
                                 "was restored, they are as they are now.")
             if hasattr(os, "sync"):
                 os.sync()       # what was restored or moved is on the disk before the record and the copies go
-        _remove_seals(conversion.cutover_id)
+        conversion_seals.remove(conversion.cutover_id, live)
         if frozen:
             dm.leave_migrating(lock, abandoned=conversion.earlier)
         if identical:

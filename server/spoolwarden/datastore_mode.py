@@ -641,7 +641,7 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
     if files and absolute is not None:
         from . import safe_fs
         # A seal beside either the configured name or its symlink target closes the store.
-        for source in dict.fromkeys((absolute, safe_fs.seal_target(path))):
+        for source in dict.fromkeys(p for named in (absolute, safe_fs.seal_target(path)) for p in _with_parents(named)):
             if is_sealed(source):
                 raise DatastoreRefused("sealed_source", f"{where} (sealed: {read_seal(source) or 'no cutover id'})",
                                        mode=state.mode)
@@ -818,8 +818,28 @@ def seal_path(store: Path | str) -> Path:
 
 
 def is_sealed(store: Path | str) -> bool:
-    """A seal exists beside `store` (anything at that name counts: a seal is never ignored because it is odd)."""
-    return os.path.lexists(seal_path(store))
+    """A seal exists beside `store` (anything at that name counts: a seal is never ignored because it is odd). One that
+    cannot be looked at counts as there, except for a caller without access: that one cannot reach the store either, and
+    is told so by the store's own error."""
+    try:
+        os.lstat(seal_path(store))
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False
+    except OSError as e:
+        return e.errno not in (errno.EACCES, errno.EPERM, errno.ENAMETOOLONG)    # the last: never written
+    return True
+
+
+def _with_parents(store: Path) -> list[Path]:
+    """`store` and each folder above it that lies below the state folder it is in: a folder store is sealed as one, and
+    its seal closes what is inside. Nothing at or above the state folder is looked at."""
+    from . import config
+
+    for root in (*seal_roots(), config.paths().backups):
+        root = Path(os.path.abspath(root))
+        if root in store.parents:
+            return [store, *(p for p in store.parents if root in p.parents)]
+    return [store]
 
 
 def read_seal(store: Path | str) -> str:

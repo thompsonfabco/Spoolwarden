@@ -55,6 +55,7 @@ def database(hub, monkeypatch) -> Database:
     monkeypatch.setattr(dm, "probe_database", db.probe)
     monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: hub))
     monkeypatch.setattr(dm, "find_seals", lambda *a, **k: [])
+    monkeypatch.setattr(recovery, "_record_seals", lambda owner, run_id, journal: None)
     monkeypatch.setattr(freezer, "WORK", hub.etc.parent / "work")
     return db
 
