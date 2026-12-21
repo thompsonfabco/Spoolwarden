@@ -43,11 +43,26 @@ def delete_config_secret(tx: Tx, name: str) -> bool:
     return tx.cur.rowcount > 0
 
 
+def _has_sealed(tx: Tx) -> bool:
+    tx.cur.execute("SELECT to_regclass('ops.sealed_secret') IS NOT NULL")
+    return bool(tx.cur.fetchone()[0])
+
+
+def sealed_names(tx: Tx) -> dict[str, str]:
+    """Each value of `ops.sealed_secret` with the name it is bound to (repos.forms.Sealed). Handle: HR / HW."""
+    if not _has_sealed(tx):
+        return {}
+    tx.cur.execute("SELECT value_enc, store, key FROM ops.sealed_secret")
+    return {str(value): f"sealed:{store}:{key}" for value, store, key in tx.cur.fetchall()}
+
+
 def lock_encrypted(tx: Tx) -> None:
     """Hold `policy.config_secret` against other writers until `tx` ends (a save, a rotation's finish). The ACME
     account key (`ops.acme_account`) is the service's to write (api.acme_account_put), so it is not locked here.
     Handle: HW."""
     tx.cur.execute("LOCK TABLE policy.config_secret IN SHARE ROW EXCLUSIVE MODE")
+    if _has_sealed(tx):
+        tx.cur.execute("LOCK TABLE ops.sealed_secret IN SHARE ROW EXCLUSIVE MODE")
 
 
 def list_encrypted(tx: Tx) -> list[str]:
@@ -56,6 +71,7 @@ def list_encrypted(tx: Tx) -> list[str]:
     out = [str(r[0]) for r in tx.cur.fetchall()]
     tx.cur.execute("SELECT key_enc FROM ops.acme_account")
     out.extend(str(r[0]) for r in tx.cur.fetchall())
+    out.extend(sealed_names(tx))
     return out
 
 
@@ -90,5 +106,15 @@ def rotate_all_encrypted(
             (new_key, directory_url),
         )
         rotated += 1
+
+    if _has_sealed(tx):
+        tx.cur.execute("SELECT store, key, value_enc FROM ops.sealed_secret ORDER BY store, key FOR UPDATE")
+        for store, key, old_value in tx.cur.fetchall():
+            tx.cur.execute(
+                "UPDATE ops.sealed_secret SET value_enc = %s, updated_at = now(), updated_by = %s "
+                "WHERE store = %s AND key = %s",
+                (reencrypt_fn(str(old_value)), updated_by, store, key),
+            )
+            rotated += 1
 
     return rotated
