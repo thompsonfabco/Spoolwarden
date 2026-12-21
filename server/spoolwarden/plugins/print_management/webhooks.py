@@ -1071,18 +1071,20 @@ def _pg_enqueue(owner_id: str, project_key: str, pool_id: str, event_kind: str, 
 
 
 def _pg_keys(tx: Any, sealed: Any, subscription_ids: Any) -> dict[str, str | None]:
-    """Each subscription's signing secret. One that cannot be opened is None and logged; when none opens, that error."""
+    """Each subscription's signing secret. One that cannot be opened is None and logged (its delivery then fails and backs off);
+    when two or more fail and none opens, the error."""
     from ...enterprise.secrets_store import SecretsError
     keys: dict[str, str | None] = {}
-    bad: Exception | None = None  # why the last unreadable secret did not open
+    bad: list[Exception] = []  # why each unreadable secret did not open
     for sid in subscription_ids:
         try:
             keys[sid] = sealed.get(tx, sid)
         except SecretsError as e:
-            keys[sid], bad = None, e
+            keys[sid] = None
+            bad.append(e)
             log.warning("webhook subscription %s: its secret cannot be opened", sid)
-    if bad is not None and not any(keys.values()):
-        raise bad
+    if len(bad) > 1 and not any(keys.values()):
+        raise bad[-1]
     return keys
 
 

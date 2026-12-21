@@ -13,7 +13,8 @@ which the first change makes theirs. A row of someone else is never read into it
 still counts toward the cap. `person=None` (a Hub without sign-in, or the web unit's own sender) sees every row, as
 today.
 
-A sealed row that cannot be opened is skipped with a log line; when none of the rows opens, the error is raised."""
+A sealed row that cannot be opened is skipped with a log line, so a single damaged row can be subscribed again; when
+two or more rows fail and none opens (the key, not the rows), the error is raised."""
 from __future__ import annotations
 
 import contextlib
@@ -89,7 +90,7 @@ class HubSubscriptions(push.Store):
         from .enterprise.secrets_store import SecretsError
         out: dict = {}
         self._others, self._unowned = set(), set()
-        bad: Exception | None = None  # why the last unreadable row did not open
+        bad: list[Exception] = []  # why each unreadable row did not open
         for row in ROWS.rows(self._tx, order=("seq",)):
             if row["owner_user_id"] is None:
                 self._unowned.add(row["endpoint_sha256"])
@@ -99,7 +100,7 @@ class HubSubscriptions(push.Store):
             try:
                 raw = SEALED.get(self._tx, row["endpoint_sha256"])
             except SecretsError as e:
-                bad = e
+                bad.append(e)
                 log.warning("push subscription %s cannot be opened; skipped", row["endpoint_sha256"][:12])
                 continue
             if raw is None:
@@ -113,8 +114,8 @@ class HubSubscriptions(push.Store):
             if row["delivery"]:
                 sub["delivery"] = row["delivery"]
             out[info["endpoint"]] = sub
-        if bad is not None and not out:
-            raise bad    # nothing opens (the key, not one row): never an empty list
+        if len(bad) > 1 and not out:
+            raise bad[-1]    # nothing opens (the key, not one row): never an empty list
         self._seen = copy.deepcopy(out)
         return out
 

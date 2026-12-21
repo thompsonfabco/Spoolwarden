@@ -439,6 +439,7 @@ def start():
         while not stop.is_set():
             try:
                 delivered = pump_one()
+                failed = None                           # a good pass: the next fault is logged again
                 if refused is not None:                 # any pass that is not refused: delivery works again
                     log.warning("webhook delivery resumed: the database mode allows the delivery queue again")
                     refused = None
