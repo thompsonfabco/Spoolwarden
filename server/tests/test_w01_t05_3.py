@@ -265,7 +265,7 @@ def test_f2_push_change_refused_when_the_web_unit_is_unpaired_before_the_write(w
     monkeypatch.setattr(middleware, "_auth_on", lambda: False)
     assert add_phone(web_unit).status_code == 200
     before = phones()
-    body = ({"subscription": PHONE, "updates": {"schedule": {}}} if op == "preferences"
+    body = ({"subscription": PHONE, "updates": {"schedule": {}}, "session": None} if op == "preferences"    # a person call
             else {"endpoints": [PHONE["endpoint"]]})
     at_next_write(monkeypatch, unpair(web_unit))
     refused = web_unit.client.post(push.HUB_PATHS[op], json=body)
