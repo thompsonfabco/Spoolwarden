@@ -58,6 +58,18 @@ def _use_pg() -> bool:
     return False if demo.is_on() else enterprise_log()
 
 
+def _no_database_yet() -> bool:
+    """True when the record says HOME and no Enterprise database is configured. A file that cannot be looked at counts
+    as configured, so the refusal stands."""
+    from .. import datastore_mode
+    if datastore_mode.read_mode().mode != datastore_mode.HOME:
+        return False
+    try:
+        return safe_fs.lstat(config.paths().etc / "enterprise" / "database.xml") is None
+    except OSError:
+        return False
+
+
 def enterprise_log() -> bool:
     """`_use_pg` without the demo: True when this installation's events belong in the Enterprise log.
 
@@ -283,8 +295,16 @@ class PgEventStore:
         joined = moved_store.event_tx()    # the open moved-store write whose change this event records, if any
         if joined is not None:
             return self._pg_join(joined, ev, at_dt, cond_tuple)
+        from .. import datastore_mode
         try:
-            st = self._store()
+            try:
+                st = self._store()
+            except datastore_mode.DatastoreRefused as exc:
+                if not _no_database_yet():
+                    raise
+                # A first install before `enterprise_db`: the record still says HOME and there is no database to
+                # refuse for. The event waits in the spool, as in an outage, and the caller goes on.
+                raise StoreUnavailable("the Enterprise database is not set up yet") from exc
             with contextlib.ExitStack() as stack:
                 who = _SPOOL_CALLER.get()
                 tx = None
@@ -325,7 +345,6 @@ class PgEventStore:
 
                     tx._read_committed_chain = read_chain
         except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError) as exc:
-            from .. import datastore_mode
             if getattr(exc, "reason", None) in datastore_mode.REASONS:
                 raise                           # a mode or identity refusal: no spool fallback
             if not spool:

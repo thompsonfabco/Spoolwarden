@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from spoolwarden import config
 from spoolwarden import datastore_mode as dm
 from spoolwarden.inventory import AddFailed, AddResult
 
@@ -452,6 +453,32 @@ def test_home_with_enterprise_still_selects_postgresql(rec, monkeypatch):
     monkeypatch.setattr(modules, "enabled", lambda cfg: {"enterprise"})
     rec(dm.HOME)
     assert sink._use_pg() is True
+
+
+@posix_only
+@pytest.mark.parametrize("configured", [False, True])
+def test_a_home_event_waits_in_the_spool_only_while_there_is_no_database(rec, monkeypatch, configured):
+    """A first install writes events before `enterprise_db`; with a database configured the refusal stands."""
+    from spoolwarden.enterprise.store import audit_spool
+    from spoolwarden.enterprise.store.errors import StoreUnavailable
+    from spoolwarden.events import sink
+
+    def refused():
+        raise dm.DatastoreRefused("recovery_required", "a PostgreSQL store under HOME", mode=dm.HOME)
+
+    rec(dm.HOME)
+    spooled: list[str] = []     # the event kinds handed to the spool
+    monkeypatch.setattr(sink.PgEventStore, "_store", staticmethod(refused))
+    monkeypatch.setattr(audit_spool, "spool_event", lambda **kw: spooled.append(kw["kind"]))
+    database = config.paths().etc / "enterprise" / "database.xml"
+    if configured:
+        database.parent.mkdir(parents=True, exist_ok=True)
+        database.write_text("<database/>", encoding="utf-8")
+    event = {"at": "2026-12-21T12:00:00Z", "kind": "device.paired", "severity": "info", "data": {},
+             "subject": {"type": "device", "id": "d1", "name": "web"}, "actor": {"type": "hub", "id": "", "name": ""}}
+    with pytest.raises(dm.DatastoreRefused if configured else StoreUnavailable):
+        sink.PgEventStore()._pg_commit(event)
+    assert spooled == ([] if configured else ["device.paired"])
 
 
 def _bare_add(monkeypatch, write_items):
