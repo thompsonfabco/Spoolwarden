@@ -122,20 +122,35 @@ def send(operation_id: str, method: str, path: str, body: dict, *, dataset_id: s
     return _deliver(PRODUCER, operation_id, method, path, body)
 
 
-def resend_kept(operation_id: str):
-    """The request kept under this key sent once more as it was kept (not as the caller would build it now): its answer,
-    or None when nothing is kept under the key. A kept request that was refused stays refused (409)."""
+def _kept(operation_id: str) -> tuple | None:
     from ..enterprise.store.inventory_repo import outbox
 
-    _refuse_demo()
     with moved_store.write() as tx:
-        found = outbox.kept(tx.cur, PRODUCER, operation_id)
+        return outbox.kept(tx.cur, PRODUCER, operation_id)
+
+
+def resend_kept(operation_id: str, *, dataset_id: str):
+    """The request kept under this key sent once more as it was kept (not as the caller would build it now): its answer,
+    or None when nothing is kept under the key. A kept request that was refused stays refused (409 `kept_refused`); one
+    kept for another inventory, or set aside after a restore, is never sent (409 `outbox_other_dataset`), as in `send`
+    and at the start."""
+    _refuse_demo()
+    found = _kept(operation_id)
     if found is None:
         return None
-    method, path, text, state = found
+    method, path, text, state, kept_for, set_aside = found
     if state == "refused":
         raise InventoryError("the request kept under this key was refused", status=409, body={"code": "kept_refused"})
+    if kept_for != dataset_id or set_aside:
+        raise InventoryError("this request was kept for another inventory and is not sent", status=409,
+                             body={"code": "outbox_other_dataset"})
     return _deliver(PRODUCER, operation_id, method, path, json.loads(text))
+
+
+def is_pending(operation_id: str, *, dataset_id: str) -> bool:
+    """A request kept under this key still waits to be sent to this inventory."""
+    found = _kept(operation_id)
+    return found is not None and found[3] == "pending" and found[4] == dataset_id and not found[5]
 
 
 def not_sent_count() -> int:

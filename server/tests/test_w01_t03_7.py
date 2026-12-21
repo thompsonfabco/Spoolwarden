@@ -60,6 +60,6 @@ def test_a_stopped_inventory_service_is_unavailable(hub, monkeypatch):
 
 
 def test_an_external_backend_is_not_asked(hub, monkeypatch):
-    hub["inventory_backend"] = "spoolman"
+    hub["inventory_backend"] = "external"
     monkeypatch.setattr(inventory_backends, "NATIVE_URL", "http://127.0.0.1:1")
     assert readiness.probe() == {"ready": True, "mode": dm.ENTERPRISE_PG}

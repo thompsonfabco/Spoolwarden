@@ -6,7 +6,7 @@ from threading import Lock
 from time import monotonic
 import urllib.request
 
-from . import datastore_mode as dm
+from . import datastore_mode as dm, hostlayout
 
 _log = logging.getLogger(__name__)  # Server-side probe diagnostics.
 _probe_lock = Lock()  # Share one PostgreSQL probe across concurrent callers.
@@ -81,4 +81,4 @@ def _probe_inventory() -> dict[str, str | bool] | None:
     except Exception as exc:  # A refused connection, a 503 or settings that cannot be read.
         _log.warning("Native inventory readiness probe failed (%s)", type(exc).__name__)
     return {"ready": False, "mode": dm.ENTERPRISE_PG, "reason": "inventory_unavailable",
-            "action": "check `systemctl status filament-kit-inventory.service` and run `sudo spoolwarden datastore verify`"}
+            "action": f"check `systemctl status {hostlayout.INVENTORY_UNIT}` and run `sudo spoolwarden datastore verify`"}

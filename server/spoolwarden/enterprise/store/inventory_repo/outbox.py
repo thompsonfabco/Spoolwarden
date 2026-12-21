@@ -55,7 +55,9 @@ def mark_seen(cursor) -> None:
 
 
 def kept(cursor, producer: str, operation_id: str) -> tuple | None:
-    """(method, path, body, state) of the request kept under this key, None when none is."""
-    cursor.execute("SELECT method, path, request_body, state FROM ops.inventory_outbox"
+    """(method, path, body, state, dataset id, whether it was set aside as not to be sent) of the request kept under
+    this key, None when none is."""
+    cursor.execute("SELECT method, path, request_body, state, dataset_id, not_sent_at IS NOT NULL"
+                   " FROM ops.inventory_outbox"
                    " WHERE producer = %s AND operation_id = %s", (producer, operation_id))
     return cursor.fetchone()

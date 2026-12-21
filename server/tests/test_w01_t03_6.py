@@ -231,7 +231,7 @@ def test_a_refused_klipper_job_is_taken_up_from_the_marker_once_and_never_billed
     assert kusage.catch_up("ender", History(first, second)) is True     # again: nothing new
     assert _count(pg_role_conn, "SELECT count(*) FROM inventory.usage_entry WHERE printer_id = 'ender'") == 2
     assert usage_ledger.marker("ender")["id"] == "k-8"
-    assert (_left(service), _left(service, 2)) == (100, 100)     # Moonraker deducted; the kit never bills
+    assert (_left(service), _left(service, 2)) == (100, 100)     # Moonraker deducted; the Hub never bills
 
 
 def test_a_history_that_does_not_reach_the_marker_leaves_the_printer_waiting(service, pg_role_conn):
@@ -273,10 +273,10 @@ def test_the_checks_texts_are_on_every_interface():
         assert all(key in text for key in keys)
 
 
-# --------------------------------------------------------------------------------- the 7912 report, and controls
+# --------------------------------------------------------------------------------- the printer report, and controls
 
 def test_a_printers_keyed_use_keeps_its_receipt_and_an_uncounted_audit_fact(service, pg, pg_role_conn):  # noqa: F811
-    """D470.2: a 7912 report is no counted entry (no ledger row, no usage.recorded); its receipt and `usage.reported`
+    """D470.2: a printer report is no counted entry (no ledger row, no usage.recorded); its receipt and `usage.reported`
     stay, under the address while the Hub has not named the printer at it."""
     from spoolwarden.enterprise.store.inventory_repo.receipts import Claim
 

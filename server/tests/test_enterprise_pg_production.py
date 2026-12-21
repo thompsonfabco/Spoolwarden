@@ -94,10 +94,14 @@ def test_production_scope_requires_verified_identity_and_grant(pg_role_conn):
         roles.update_role(SimpleNamespace(cur=cur), "section-only", functions={storage_key: 2})
     with owner.transaction(), owner.cursor() as cur:
         token = _seed_session(cur, uid)
+    assert [event.event_id for event in page(reader, epoch, token)] == [own]
+    with pytest.raises(production.EventCursorResetRequired):
+        page(reader, uuid4(), token)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):    # the web unit does not read production data
+        page(web, epoch, token)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        web.execute("SELECT * FROM v_self.production_event")
     for conn in (reader, web):
-        assert [event.event_id for event in page(conn, epoch, token)] == [own]
-        with pytest.raises(production.EventCursorResetRequired):
-            page(conn, uuid4(), token)
         with conn.transaction(), conn.cursor() as cur:
             cur.execute("SELECT ctx.begin_user(%s)", (token,))
             cur.execute("SELECT ctx.has(%s,1::smallint),ctx.has(%s,1::smallint)", (action, storage_key))
