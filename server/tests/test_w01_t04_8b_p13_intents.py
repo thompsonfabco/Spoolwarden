@@ -161,4 +161,4 @@ def test_checks_does_not_ask_for_a_link_that_is_there(client, monkeypatch):
     monkeypatch.setattr(save_intent, "_inventory", lambda: client)
     [left] = save_intent.left_over(client)
     [row] = status.station_save_rows()
-    assert left["linked"] and "still to be linked" not in row.message and not row.action
+    assert left["linked"] and "still to be linked" not in row.text and not row.action
