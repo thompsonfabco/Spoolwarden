@@ -53,7 +53,7 @@ def test_a_revoked_write_right_is_found_without_writing(bound_database, pg_clust
 
 @pytest.mark.parametrize("statement, reason", [
     ("INSERT INTO restore_state.restore_pending (singleton, restore_id, step, dump_sha256, started_at)"
-     " VALUES (true, 'r', 'load', decode(repeat('00', 32), 'hex'), clock_timestamp())", "restore_pending"),
+     " VALUES (true, 'r', 'loaded', decode(repeat('00', 32), 'hex'), clock_timestamp())", "restore_pending"),
     (f"ALTER ROLE {WRITER} SET default_transaction_read_only = on", "write_unavailable"),
     (f"REVOKE USAGE ON SCHEMA delivery FROM {WRITER}", "privilege_missing"),
     (f"REVOKE EXECUTE ON FUNCTION ctx.begin_task(text) FROM {WRITER}, PUBLIC", "privilege_missing"),
