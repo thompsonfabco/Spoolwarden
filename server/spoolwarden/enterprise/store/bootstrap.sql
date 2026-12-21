@@ -40,8 +40,8 @@ ALTER ROLE sw_helper_r  CONNECTION LIMIT 4;
 ALTER ROLE sw_helper_w  CONNECTION LIMIT 8;
 ALTER ROLE sw_owner     CONNECTION LIMIT 2;
 ALTER ROLE sw_backup    CONNECTION LIMIT 2;
-ALTER ROLE sw_inventory_r CONNECTION LIMIT 4;
-ALTER ROLE sw_inventory_w CONNECTION LIMIT 4;
+ALTER ROLE sw_inventory_r CONNECTION LIMIT 9;
+ALTER ROLE sw_inventory_w CONNECTION LIMIT 7;
 
 ALTER ROLE sw_service_r SET statement_timeout = '3s';
 ALTER ROLE sw_service_r SET lock_timeout = '1s';

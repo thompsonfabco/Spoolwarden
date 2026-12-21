@@ -101,6 +101,8 @@ class SqliteRepository:
         row = self.db.execute(f"SELECT doc FROM ({_QUERIES[kind]}) WHERE id=?", (key,)).fetchone()
         return None if row is None else row[0]
 
+    reference = document    # one writer at a time: nothing to share
+
     def documents(self, kind, *, active_only=False):
         condition = f"WHERE {_ACTIVE}" if active_only else ""
         for row in self.db.execute(f"SELECT doc FROM ({_QUERIES[kind]}) {condition} ORDER BY id"):

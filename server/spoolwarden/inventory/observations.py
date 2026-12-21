@@ -6,8 +6,10 @@ from datetime import datetime, timezone
 import json
 import sqlite3
 import statistics
+import urllib.error
+import urllib.request
 
-from .. import config, datastore_mode, demo, pairing
+from .. import config, datastore_mode, demo, moved_store, pairing
 from .advice import _product_key, amount
 from .recalls import _text
 from .sqlite_repository import SqliteObservations
@@ -35,9 +37,42 @@ def _context(spool, body):
     return [json.dumps([vendor.get("id"), vendor["name"]]), *(_text(body.get(k), 80) for k in ("line", "construction", "revision"))]
 
 
+def _through_the_service(kind: str, authority, record, body, add):
+    """Ask the native service, which alone writes the inventory's tables. ValueError is its refusal of the input."""
+    from ..inventory_backends import NATIVE_URL
+
+    request = urllib.request.Request(
+        f"{NATIVE_URL}/api/v1/observations/{kind}", method="POST", headers={"Content-Type": "application/json"},
+        data=json.dumps({"authority": authority, "record": record, "body": body, "add": add}).encode())
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10) as answer:
+            try:
+                return json.load(answer)
+            except ValueError as exc:     # cut off: not a refusal of what the user entered
+                raise moved_store.Unreachable("the inventory service's answer is incomplete", reason="answer") from exc
+    except urllib.error.HTTPError as exc:
+        if exc.code == 422:
+            try:
+                message = str(json.load(exc)["message"])
+            except (ValueError, KeyError, TypeError):
+                message = "the inventory service refused the observation"
+            raise ValueError(message) from None
+        raise moved_store.Unreachable("the inventory service cannot keep observations now", reason=str(exc.code)) from None
+    except OSError as exc:
+        raise moved_store.Unreachable("the inventory service does not answer", reason="unreachable") from exc
+
+
 def tare(authority, spool, body, *, add=False):
+    if moved_store.in_database("I03"):
+        return _through_the_service("tare", authority, spool, body, add)
+    with closing(_db()) as db:
+        return tare_in(SqliteObservations(db), authority, spool, body, add=add)
+
+
+def tare_in(repo, authority, spool, body, *, add=False):
+    """`tare` against an `ObservationRepository`."""
     context = _context(spool, body)
-    with closing(_db()) as db, (repo := SqliteObservations(db)).transaction():
+    with repo.transaction():
         if add:
             grams, uncertainty = body.get("measured_g"), body.get("uncertainty_g")
             if body.get("confirmed_empty") is not True or not amount(grams, 1, 5000) or not amount(uncertainty, 0, 100):
@@ -58,8 +93,16 @@ def tare(authority, spool, body, *, add=False):
 
 
 def ratings(authority, filament, body, *, add=False):
+    if moved_store.in_database("I03"):
+        return _through_the_service("ratings", authority, filament, body, add)
+    with closing(_db()) as db:
+        return ratings_in(SqliteObservations(db), authority, filament, body, add=add)
+
+
+def ratings_in(repo, authority, filament, body, *, add=False):
+    """`ratings` against an `ObservationRepository`."""
     product = json.dumps(_product_key(filament)[:4], separators=(",", ":"))
-    with closing(_db()) as db, (repo := SqliteObservations(db)).transaction():
+    with repo.transaction():
         if add:
             repo.lock()
             scores = {k: body.get(k) for k in ("adhesion", "stringing", "dimensions", "quality")}

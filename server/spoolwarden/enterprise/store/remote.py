@@ -90,8 +90,8 @@ ROLE_LIMITS: dict[str, int] = {    # CONNECTION LIMIT per login role key
     "helper_r": 4,
     "helper_w": 8,
     "backup": 2,
-    "inventory_r": 4,
-    "inventory_w": 4,
+    "inventory_r": 9,
+    "inventory_w": 7,
 }
 
 # Per-role timeouts, read-only defaults, and search_path from storage spec §6.5 & §7.4.
