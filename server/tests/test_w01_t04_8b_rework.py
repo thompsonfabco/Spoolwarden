@@ -23,3 +23,9 @@ def test_apply_stops_when_the_name_cannot_be_read(moved_unreachable):
     from spoolwarden.apply import executor
     with pytest.raises(moved_store.Unreachable):
         executor._raw_config()
+
+
+def test_a_service_starts_on_the_bootstrap_keys_while_the_database_is_away(moved_unreachable):
+    cfg = config.load_for_start()
+    assert cfg["port"] == config.DEFAULTS["port"] and cfg["web"]["port"] == config.DEFAULTS["web"]["port"]
+    assert "server_name" not in cfg            # missing, never a default

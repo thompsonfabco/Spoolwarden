@@ -305,6 +305,19 @@ def load_bootstrap() -> dict:
     return _merge(split_bootstrap(DEFAULTS)[0], split_bootstrap(_load_files())[0])
 
 
+def load_for_start() -> dict:
+    """`load()` for a service's start. With the database away it starts on the bootstrap keys, so the process comes up
+    and answers with its recovery action (design 10.1) instead of restarting over and over."""
+    from . import datastore_mode, moved_store
+    try:
+        return load()
+    except (moved_store.Unreachable, datastore_mode.DatastoreRefused) as e:
+        import logging
+        logging.getLogger("spoolwarden.config").warning(
+            "starting without the settings in the database: %s", type(e).__name__)
+        return load_bootstrap()
+
+
 def _load_files() -> dict:
     """What the settings files hold ({} when there is none): config.xml when it reads, else config.json; an error
     (ValueError) only when no form reads."""

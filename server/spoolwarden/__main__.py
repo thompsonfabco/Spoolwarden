@@ -266,7 +266,7 @@ def _make_push_key() -> None:
 
 
 def main() -> None:
-    cfg = config.load()
+    cfg = config.load_for_start()
     logging_cfg.configure(cfg)
     etc = config.paths().etc
     on = modules.enabled(cfg)
