@@ -443,6 +443,12 @@ def compare(question: Question, source: dict, target: dict) -> list[Difference]:
     return out
 
 
+def leftover(folder: Path) -> Path:
+    """Where the look copies the snapshot in `folder` (the run's folder): a killed look leaves it, with the snapshot's
+    secrets; the next look and `--abandon` remove it."""
+    return folder.with_name(folder.name + "-look")
+
+
 def look(connection: Any, source: Any, *, run_id: str | None = None,
          questions: tuple[Question, ...] = QUESTIONS, work: Path | None = None, left_out_by: Iterable = ()) -> Report:
     """Ask every question of the file stores in `source` (the snapshot) and of the database on `connection` (the
@@ -451,8 +457,7 @@ def look(connection: Any, source: Any, *, run_id: str | None = None,
     accepted (code, place); a record missing in the database that one of them names exactly is shown as left out."""
     from .. import datastore_mode as dm
 
-    folder = source.state.parent
-    tree = work or folder.with_name(folder.name + "-look")
+    tree = work or leftover(source.state.parent)
     shutil.rmtree(tree, ignore_errors=True)         # a copy an interrupted look left
     answers: dict[str, tuple[dict, dict]] = {}
     try:

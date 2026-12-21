@@ -426,6 +426,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
             if hasattr(os, "sync"):
                 os.sync()       # what was restored or moved is on the disk before the record and the copies go
         conversion_seals.remove(conversion.cutover_id, live)
+        shutil.rmtree(import_look.leftover(folder), ignore_errors=True)    # a killed look's copy: never the only one
         if frozen:
             dm.leave_migrating(lock, abandoned=conversion.earlier)
         if identical:

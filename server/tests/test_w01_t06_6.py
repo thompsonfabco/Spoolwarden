@@ -106,6 +106,21 @@ def test_abandon_keeps_newer_files_and_restores_missing_and_damaged_ones(hub, da
 
 
 @posix_only
+def test_abandon_removes_the_copy_a_killed_look_left(hub, database, tmp_path):
+    """DB-READ-3 T07-2 point 16: the look's copy holds the snapshot's secrets; abandon removes it, even when the
+    snapshot itself is kept."""
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    copy = import_look.leftover(run.source.state.parent)
+    (copy / "state").mkdir(parents=True)
+    (copy / "state" / "token").write_text("secret")
+    (hub.state / "a.xml").write_text("<later/>")                          # the snapshot is kept
+    told = " ".join(recovery.abandon(run=units.run, is_active=units.active))
+    assert not copy.exists() and run.source.state.parent.exists() and str(copy) not in told
+
+
+@posix_only
 def test_an_emptied_file_is_restored_and_a_changed_mode_keeps_the_snapshot(hub, database, tmp_path):
     (hub.state / "token").write_text("secret")
     (hub.state / "a.xml").write_text("<a/>")
