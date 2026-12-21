@@ -165,6 +165,7 @@ class Tx:
         self._spool_source: Literal["root", "service"] = spool_source
         self._queued: list[_QueuedEvent] = []
         self._flushed: bool = False
+        self.spooled = False  # an event of this transaction went to the spool file, which a rollback does not undo
         self._high_note: int | None = None
         self._read_committed_chain: Callable[[int], tuple[int, str] | None] | None = None
 
@@ -270,6 +271,11 @@ class Tx:
             )
         )
 
+    def _spool(self, ev: _QueuedEvent) -> None:
+        """Spool a queued event and note it, so that the transaction is not run a second time."""
+        self.spooled = True
+        _spool_queued(ev, source=self._spool_source)
+
     def _append_event_sql(self, ev: _QueuedEvent) -> Any:
         self.cur.execute(
             "SELECT api.event_append(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
@@ -307,7 +313,7 @@ class Tx:
         except Exception as exc:
             if not any_state_change and is_lock_or_operational_error(exc):
                 for ev in self._queued:
-                    _spool_queued(ev, source=self._spool_source)
+                    self._spool(ev)
                 return [None for _ in self._queued]
             translated = translate_db_error(exc)
             if translated is not None and translated is not exc:
@@ -354,7 +360,7 @@ class Tx:
                     except Exception:
                         pass
                     log.warning("standalone event %s append failed (%s); spooling", ev.kind, exc)
-                    _spool_queued(ev, source=self._spool_source)
+                    self._spool(ev)
                     appended_ids.append(None)
                 continue
 
@@ -374,7 +380,7 @@ class Tx:
                         raise translated from exc
                     raise
                 log.warning("non-security event %s append failed (%s); spooling", ev.kind, exc)
-                _spool_queued(ev, source=self._spool_source)
+                self._spool(ev)
                 appended_ids.append(None)
 
         # Only successful, non-duplicate appends survived their savepoints.
