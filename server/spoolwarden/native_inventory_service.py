@@ -42,6 +42,7 @@ DEFAULT_DATABASE = Path("/var/lib/spoolwarden-inventory/inventory.db")    # wher
 LIST_KINDS = ("spool", "filament", "vendor")    # the record kinds that have list routes
 PRINTER_PATCH_CAP = 16384    # largest body a printer address may PATCH (usage reports stay at 1024)
 SWITCH_TTL = 5.0    # seconds the printer-edits switch read from the policy file is reused
+FAILED_READ_TTL = 1.0    # seconds a failed read of the client list is answered from memory
 POLICY_READ_CAP = 65536    # largest policy file the switch reader accepts
 CLIENT_WRITE_CAP = 65536    # largest body a read-write client may send
 COMPAT_INFO = {"version": "0.27.0", "name": "Spoolwarden inventory", "debug_mode": False, "db_type": "sqlite"}    # /info: the API version the Hub implements (clients branch on it), what is true of the store
@@ -177,13 +178,23 @@ def _listener_clients(path):
 
 def clients_from_file(path):
     """A reader of the client list file, reused for SWITCH_TTL seconds; EMPTY (nobody admitted) when there is no file.
-    In ENTERPRISE_PG a failed read raises (OSError, ClientsError) and is tried again on the next call."""
+    In ENTERPRISE_PG a failed read raises (OSError, ClientsError); for FAILED_READ_TTL the same failure is raised again,
+    so a database that is away is not waited for by every request."""
     seen = [-SWITCH_TTL, inventory_api_clients.EMPTY]     # [when it was read, what it said]
+
+    failed = [0.0, None]     # [when a read failed, its error]
 
     def read():
         now = time.monotonic()
+        if failed[1] is not None and now - failed[0] < min(FAILED_READ_TTL, SWITCH_TTL):
+            raise failed[1].with_traceback(None)
         if now - seen[0] >= SWITCH_TTL:
-            seen[:] = [now, _listener_clients(path)]
+            try:
+                seen[:] = [now, _listener_clients(path)]
+            except (OSError, inventory_api_clients.ClientsError) as e:
+                failed[:] = [time.monotonic(), e]
+                raise
+            failed[1] = None
         elif path is not None and not moved_store.in_database("I06"):
             # Cache the parsed list but never the decision to serve it.
             datastore_mode.guard_store("I06", path, backend="file")
@@ -355,7 +366,9 @@ def _printer_claim(request, operation: list[str], body):
 
     peer = request.client.host if request.client is not None else "unknown"
     key = request.headers.get("idempotency-key") or ""
-    if not 0 < len(key) <= 200:
+    if len(key) > 200:    # replaced, a resend would be billed again
+        raise InventoryError("invalid idempotency key", 422)
+    if not key:
         key = "report-" + secrets.token_hex(16)
     return Claim(_installation(), "moonraker:" + peer, key, "use", "/".join(operation), body)
 
@@ -619,7 +632,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         guard()
         # a key that cannot be honoured is refused, not ignored; the file stores have no keys at all
         if (request.headers.get("idempotency-key") and method != "GET" and getattr(store, "keyed", False)
-                and (method == "DELETE" or operation[0] not in ("vendor", "filament", "spool"))):
+                and (method == "DELETE" or operation[0] not in ("vendor", "filament", "spool", "usage"))):
             raise InventoryError("this request cannot carry an idempotency key", 422)
         # only a store that keeps observations has the route; the file stores leave them in the Hub's own file
         if (operation[0] == "observations" and len(operation) == 2 and method == "POST" and not legacy
@@ -631,10 +644,11 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         with _opened(store, method)() as repo:
             key = request.headers.get("idempotency-key")
             # record writes only: fields and settings are written through their own connection, outside this transaction
-            if (key and method in ("POST", "PATCH", "PUT") and operation[0] in ("vendor", "filament", "spool")
+            if (key and method in ("POST", "PATCH", "PUT") and operation[0] in ("vendor", "filament", "spool", "usage")
                     and not (legacy or moonraker_only) and hasattr(repo, "receipted")):
                 claim = _claim(request, key, operation, body)
                 request.state.giving_back = claim.reverses is not None     # `once` checks it against the use
+                request.state.claim = claim     # the usage ledger names its row on this receipt
                 return repo.receipted(claim,
                                       lambda: route(repo, request, body, operation, method))
             # Stock Moonraker's usage report on the 7912 listener: one debit, one receipt, in one transaction (a
@@ -670,7 +684,14 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                                                  digest=body.get("digest"), intent=intent)
         if (operation == ["spool", "intent"] and not legacy and not moonraker_only   # the Hub's pending tags
                 and hasattr(repo, "add_intent")):
+            if method == "GET" and request.query_params.get("pending") == "true":
+                return {"intents": inventory.pending_save_intents(_installation())}
             if method == "GET":
+                older = request.query_params.get("older_than_s")
+                if older is not None:       # the list for Checks: the saves that did not finish
+                    if not older.isdecimal():
+                        raise InventoryError("invalid age", status=422)
+                    return {"intents": inventory.left_over_intents(_installation(), int(older))}
                 asked = {k: request.query_params.get(k) for k in ("producer", "save_id", "uid")}
                 return {"intent": inventory.save_intent(_installation(), **asked)}
             if method == "POST":
@@ -685,6 +706,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if request.query_params.get("writer_authority") == "true" and not legacy:
                 return _writer_proof(database, in_database)
             return {**COMPAT_INFO, "db_type": "postgresql"} if in_database else dict(COMPAT_INFO)
+        if operation[0] == "usage" and in_database and not legacy and not moonraker_only:
+            return usage_route(repo, request, body, operation, method)
         kind = operation[0]
         if kind not in ("vendor", "filament", "spool"):
             raise InventoryError("unknown inventory operation", 404)
@@ -716,6 +739,11 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     return JSONResponse({"message": str(exc), "used_by": exc.used_by}, status_code=409)
                 return Response(status_code=204)
             if kind == "spool" and operation[2:] == ["use"] and method == "PUT":
+                claim = getattr(request.state, "claim", None)
+                if in_database and claim is not None and not (legacy or moonraker_only):
+                    ledger = ledger_use(repo, inventory, claim, key, body)
+                    if ledger is not None:
+                        return ledger
                 if set(body) == {"use_length"}:
                     length = body["use_length"]
                     if legacy_policy is not None and (type(length) not in (int, float) or
@@ -726,6 +754,64 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 if not moonraker_only and set(body) == {"use_weight"}:
                     return inventory.record_usage(key, body["use_weight"])
                 raise InventoryError("expected one usage measurement", 422)
+        raise InventoryError("unsupported inventory operation", 405)
+
+    def ledger_use(repo, inventory, claim, key, body):
+        """A keyed use that goes through the usage ledger, in the receipt's transaction: a debit with its row
+        (`usage` in the body), or the reversal of such a use, which gives back the grams its row recorded. None: a use
+        without a ledger row, served as before."""
+        from .enterprise.store.inventory_repo import usage
+
+        with repo.connection.cursor() as cursor:
+            if claim.reverses is not None:
+                row = usage.reversed_row(cursor, claim)
+                if row is None:
+                    return None
+                grams = usage.check_reversal(row, key, body)
+                answer = inventory.record_usage(key, -grams)
+                usage.given_back(cursor, claim, row)
+                return answer
+            if "usage" not in body:
+                return None
+            measurement = {name: value for name, value in body.items() if name != "usage"}
+            if set(measurement) not in ({"use_weight"}, {"use_length"}):
+                raise InventoryError("expected one usage measurement", 422)
+            before = inventory.get_spool(key)
+            row = usage.check_use(body["usage"], key, before, measurement)
+            if "use_weight" in measurement:
+                answer = inventory.record_usage(key, measurement["use_weight"])
+            else:
+                answer = inventory.record_usage(key, length_mm=measurement["use_length"])
+                row["filament_mm"] = measurement["use_length"]
+            grams = (answer.get("used_weight") or 0) - (before.get("used_weight") or 0)
+            usage.debited(cursor, claim, row, grams)
+            return answer
+
+    def usage_route(repo, request, body, operation, method):
+        """The usage ledger (ENTERPRISE_PG, 7913 only): the Hub records rows without a debit (keyed POST) and reads them
+        back; the Klipper job log reads its marker here, so it needs no database grant of its own."""
+        from .enterprise.store.inventory_repo import usage
+
+        params = request.query_params
+        with repo.connection.cursor() as cursor:
+            if method == "GET" and operation == ["usage"] and params.get("entry"):
+                return usage.one(cursor, params["entry"])
+            if method == "GET" and operation == ["usage"] and params.get("printer"):
+                return usage.rows(cursor, params["printer"], params.get("since"))
+            if method == "GET" and operation == ["usage", "marker"] and params.get("printer"):
+                return usage.marker(cursor, params["printer"])
+            if method == "GET" and operation == ["usage", "printers"]:
+                return usage.printers(cursor)
+            if method == "GET" and operation == ["usage", "receipt"] and params.get("key"):
+                producer = "local:" + request.headers.get("x-spoolwarden-producer", "hub")
+                return {"receipt": usage.has_receipt(cursor, _installation(), producer, params["key"])}
+            if method == "POST" and operation == ["usage"]:
+                claim = getattr(request.state, "claim", None)
+                if claim is None:       # a row without a key could be recorded twice
+                    raise InventoryError("a usage row needs an idempotency key", 422)
+                if not isinstance(body, dict) or set(body) - {"usage", "state"}:
+                    raise InventoryError("expected usage and state", 422)
+                return usage.record(cursor, claim, body.get("usage"), state=body.get("state", "noted"))
         raise InventoryError("unsupported inventory operation", 405)
 
     def dispatch_admitted(request, body):
@@ -769,7 +855,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             raise InventoryError(str(exc), 400) from None
         return meta_call(lambda db: inventory_meta.set_currency(db, value), write=True)
 
-    def client_dispatch(method, operation, query, body):
+    def client_dispatch(method, operation, query, body, usage_claim=None):
         """Serve a request of the full scope. Returns (answer, events); an event is (kind, type, record)."""
         first = operation[0]
         if first in ("field", "setting"):
@@ -839,21 +925,27 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 name = "use_weight" if "use_weight" in body else "use_length"
                 if not _kind_ok(body[name], _NUMBER):
                     raise InventoryError(f"{name} must be a number", 422)
-                return event("updated", inventory.record_usage(
-                    key, body[name]) if name == "use_weight" else inventory.record_usage(key, length_mm=body[name])), events
+                def debit():
+                    return (inventory.record_usage(key, body[name]) if name == "use_weight"
+                            else inventory.record_usage(key, length_mm=body[name]))
+
+                # a store that keeps receipts: one debit, one receipt, in one transaction, as on the printer's path
+                if usage_claim is not None and method == "PUT" and hasattr(repo, "receipted"):
+                    return event("updated", repo.receipted(usage_claim(), debit)), events
+                return event("updated", debit()), events
             except InventoryError as exc:
                 if exc.status == 404 and str(exc).startswith("missing inventory"):
                     raise InventoryError(f"No {kind} with ID {key} found.", 404) from None
                 raise
 
-    def client_dispatch_admitted(method, operation, query, body):
+    def client_dispatch_admitted(method, operation, query, body, usage_claim=None):
         if method == "GET":
             return client_dispatch(method, operation, query, body)
         guard()     # before the admission lease, whose lock file is made in the store's folder
         from . import work_admission
         try:
             with nullcontext() if in_database else work_admission.lease(work_admission.inventory_lock(database)):
-                return client_dispatch(method, operation, query, body)
+                return client_dispatch(method, operation, query, body, usage_claim)
         except work_admission.WorkBusy:
             raise InventoryError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
 
@@ -898,8 +990,13 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                         raise InventoryError("the body must be JSON", 422) from None
                 else:
                     body = await http_body.read_json_object(request, cap=CLIENT_WRITE_CAP)
+            usage_claim = None
+            if method == "PUT" and operation[2:] == ["use"]:
+                def usage_claim():    # made only for a store that keeps receipts
+                    request.state.giving_back = False
+                    return _printer_claim(request, operation, body)
             answer, events = await run_in_threadpool(client_dispatch_admitted, method, operation,
-                                                     dict(request.query_params), body)
+                                                     dict(request.query_params), body, usage_claim)
             if write:
                 log.info("Inventory write accepted: peer=%s %s %s", request.client.host, method, "/".join(operation))
             await publish(events)
@@ -912,7 +1009,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
 
     async def endpoint(request):
         try:
-            status, printer, role = standing(request)
+            status, printer, role = await run_in_threadpool(standing, request)    # it may read the database
         except datastore_mode.DatastoreRefused as exc:
             return JSONResponse(datastore_mode.refusal_fields(exc), status_code=503)
         if status != 200:
@@ -926,7 +1023,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             # A registered printer writes as a client only through an entry for its exact address (R6-S1): a network
             # entry that covers it gives reads.
             try:
-                writes = (clients_now().exact_role(host) if printer else role) == inventory_api_clients.READ_WRITE
+                writes = (await run_in_threadpool(lambda: clients_now().exact_role(host)) if printer
+                          else role) == inventory_api_clients.READ_WRITE
             except datastore_mode.DatastoreRefused as exc:
                 return JSONResponse(datastore_mode.refusal_fields(exc), status_code=503)
             except (OSError, inventory_api_clients.ClientsError):
@@ -979,7 +1077,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             # Moonraker gates extrusion reporting on the spool connection; clients follow every kind through it.
             # Events come from writes made through this listener.
             try:
-                status, printer, _ = standing(socket)
+                status, printer, _ = await run_in_threadpool(standing, socket)
             except datastore_mode.DatastoreRefused:
                 await socket.close(code=1013)
                 return
@@ -991,7 +1089,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if ("origin" in socket.headers or status != 200 or len(held) >= EVENT_LISTENERS
                     or sum(1 for s in held if s.client is not None and s.client.host == host) >= EVENT_PER_PEER
                     or (not reserved and len(held) - len(printer_sockets) >= EVENT_LISTENERS - EVENT_PRINTER_SLOTS)):
-                await socket.close(code=1008)
+                await socket.close(code=1013 if status == 503 else 1008)    # 1013: try again later
                 return
             await socket.accept()
             listeners[kind].add(socket)

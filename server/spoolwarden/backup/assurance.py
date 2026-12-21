@@ -122,7 +122,7 @@ def inspect_retained(name, drill=False):
             raise BackupError("the archived data could not be verified") from exc
         result = {"integrity": "verified", "drill": "isolated" if drill else "unchecked",
                   "inventory": coverage, "enterprise": enterprise_status, "files": len(manifest.files), "restored_files": copied,
-                  "created": manifest.created, "generation": generation, "source": manifest.source}
+                  "created": manifest.created, "host": manifest.host, "generation": generation, "source": manifest.source}
         if production_blobs is not None:
             result["production_blobs"] = production_blobs
         return result

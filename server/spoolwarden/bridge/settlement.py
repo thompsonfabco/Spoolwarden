@@ -34,7 +34,7 @@ from .. import config, datastore_mode, demo, event_sink, inventory_database, ope
 from ..inventory_client import MAINTENANCE_CODE, InventoryError
 from ..inventory_identity import observation
 from ..inventory_port import inventory_provider
-from . import last_print, registry, usage
+from . import last_print, registry, usage, usage_ledger, usage_state
 
 log = logging.getLogger(__name__)  # this module's logger
 
@@ -87,6 +87,9 @@ def _save(serial: str, plan: dict) -> None:
     """Write the plan so that it survives a power loss: the file, then its folder entry. Without the folder's fsync the
     rename could be lost and `sending` would read as `planned` again. Windows has no folder to flush; flushing the
     renamed file is what it offers, and on both systems the spool's own weight is checked before any resume."""
+    if usage_ledger.active():  # no plan file: the plan is a row of the Hub's own table (0071), from `begin` on
+        usage_state.put_plan(serial, plan)
+        return
     path = _path(serial, plan['print_id'])
     datastore_mode.guard_store("I27", path)
     operational_state.write(path, plan)
@@ -97,6 +100,9 @@ def _save(serial: str, plan: dict) -> None:
 
 
 def _remove(serial: str, plan: dict) -> None:
+    if usage_ledger.active():
+        usage_state.drop_plan(serial, plan['print_id'])
+        return
     path = _path(serial, plan['print_id'])
     datastore_mode.guard_store("I27", path)
     if path.parent.is_dir():
@@ -107,6 +113,8 @@ def _remove(serial: str, plan: dict) -> None:
 def _load(path: Path) -> dict | None:
     """A plan file's content; None for one that is gone, damaged or of a newer format. Such a file is noted and nothing
     is sent for it. `_tidy` sets a damaged one aside; one that a newer release wrote, or that cannot be read now, stays."""
+    if usage_ledger.active():
+        return _load_row(path)
     datastore_mode.guard_store("I27", path)
     try:
         plan = operational_state.read(path, None)
@@ -123,6 +131,27 @@ def _load(path: Path) -> dict | None:
         return None
     if not _is_sound(plan) or path.name != f"settle-{plan['print_id']}.json":
         usage._report(path, "this print's settlement is damaged; nothing is sent for it")
+        return None
+    return plan
+
+
+def _load_row(path: Path) -> dict | None:
+    """`_load` in ENTERPRISE_PG: the plan's row of the Hub's table, checked as a file is."""
+    name = PLAN_FILE.fullmatch(path.name)
+    if not name:
+        return None
+    try:
+        plan = usage_state.plan(name[1])
+    except OSError as e:
+        log.warning("usage: cannot read the settlement of print %s: %s", name[1], e)
+        return None
+    if plan is None:
+        return None
+    if _is_newer(plan):
+        log.warning("usage: the settlement of print %s is from a newer release; nothing is sent for it", name[1])
+        return None
+    if not _is_sound(plan) or plan['print_id'] != name[1]:
+        log.warning("usage: the settlement of print %s is damaged; nothing is sent for it", name[1])
         return None
     return plan
 
@@ -153,6 +182,14 @@ def _is_sound_row(row, print_id: str) -> bool:
 
 
 def _names(serial: str, pattern: re.Pattern) -> list[str]:
+    if usage_ledger.active():  # only plans, each a row of the Hub's table
+        if pattern is not PLAN_FILE:
+            return []
+        try:
+            return sorted(f"settle-{pid}.json" for pid in usage_state.plan_ids(serial))
+        except OSError as e:    # as an unreadable folder: nothing is listed now, the next look tries again
+            log.warning("usage: printer %s: the stored settlements cannot be read: %s", serial, e)
+            return []
     try:
         return sorted(n for n in os.listdir(usage._dir(serial) / usage.DIR) if pattern.fullmatch(n))
     except OSError:
@@ -169,6 +206,12 @@ def _plans(serial: str) -> list[dict]:
 
 def _serials() -> list[str]:
     """Every printer with a log, set up or not."""
+    if usage_ledger.active():
+        try:
+            return usage_state.plan_printers()
+        except OSError as e:
+            log.warning("usage: the stored settlements cannot be read: %s", e)
+            return []
     root = demo.where(config.paths().state / "printers", "printers")
     if not root.is_dir():
         return []
@@ -183,6 +226,8 @@ def _all_plans() -> list[tuple[str, dict]]:
 def _tidy() -> None:
     """Remove what a stop left of unfinished writes, and set the damaged plans aside under their own names. The caller
     holds `inventory._LOCK`; a print that is being settled without it is active, and its files are left alone."""
+    if usage_ledger.active():
+        return  # no files
     for serial in _serials():
         folder = usage._dir(serial) / usage.DIR
         for pattern in (LEFT_FILE, PLAN_FILE):
@@ -202,6 +247,8 @@ def _tidy() -> None:
 
 
 def _is_damaged(path: Path) -> bool:
+    if usage_ledger.active():
+        return False  # a row that is not sound is reported and skipped when it is loaded (`_load_row`)
     datastore_mode.guard_store("I27", path)
     try:
         plan = operational_state.read(path, None)
@@ -284,7 +331,7 @@ def begin(serial: str, job: dict, pct: float) -> dict:
             plan['printer_name'] = registry.display_name(printer)
         _save(serial, plan)
         folder = _path(serial, plan['print_id']).parent
-        for parent in (folder.parent, folder.parent.parent):  # the first print of a printer made these folders
+        for parent in (folder.parent, folder.parent.parent) if not usage_ledger.active() else ():  # the first print of a printer made these folders
             safe_fs.fsync_dir(parent)
     except CANNOT_STORE as e:
         log.warning("usage: printer %s: the end of %r is not saved yet: %s", serial, name, e)
@@ -342,11 +389,30 @@ def run_plan(serial: str, plan: dict, sm) -> tuple[list[dict], bool]:
 
 def _store(serial: str, plan: dict) -> None:
     last_print.save(serial)  # first: without it on disk, the same print reported again after a stop would be new
+    if plan['rows'] and usage_ledger.active():
+        _keep_rows(serial, plan)
     if plan['rows']:
         _save(serial, plan)
     else:
         _remove(serial, plan)  # nothing was used
     _release(plan)
+
+
+def _keep_rows(serial: str, plan: dict) -> None:
+    """ENTERPRISE_PG: every row's request is kept before the first is sent, so a stop between two allocations leaves
+    the rest to the next start, which sends each once under its key (D222-C). A row that waits for the owner is not
+    kept: only the owner's answer sends it. A Hub database that does not answer is a plan that cannot be stored."""
+    try:
+        for row in plan['rows']:
+            if row['state'] == PLANNED:
+                usage_ledger.keep_debit(serial, row['entry'], material=row.get('material'))
+                row['kept'] = True  # its `use:` key holds the debit
+            elif row['state'] == NOTED:
+                usage_ledger.keep_record(serial, row['entry'])
+    except datastore_mode.DatastoreRefused:
+        raise
+    except Exception as exc:  # the outbox's database, or a key kept for another request: kept in memory, tried again
+        raise OSError(f"the print's requests cannot be kept: {exc}") from exc
 
 
 def _is_open(plan: dict) -> bool:
@@ -462,8 +528,12 @@ def _send(serial: str, plan: dict, row: dict, sm) -> None:
     _save(serial, plan)
     error = None
     try:
-        answer = inventory_provider(sm).record_usage(entry['spool_id'], entry['grams'])
+        if usage_ledger.active():  # the debit, its row, its audit row and its receipt: one native transaction
+            answer = usage_ledger.debit(serial, entry, material=row.get('material'))
+        else:
+            answer = inventory_provider(sm).record_usage(entry['spool_id'], entry['grams'])
         state = CONFIRMED if isinstance(answer, dict) and answer.get('id') == entry['spool_id'] else UNCERTAIN
+        row['ledger'] = state == CONFIRMED and usage_ledger.active()  # its row is in the ledger already
     except InventoryError as e:
         # A typed refusal of the native inventory is raised before it opens its store, so nothing was written.
         refused = datastore_mode.refusal_from(e)
@@ -520,6 +590,9 @@ def _refuse(row: dict, error: str) -> None:
 
 
 def _publish(serial: str, plan: dict, row: dict, *, first: bool) -> None:
+    if usage_ledger.active():  # the native service wrote the audit row with the ledger row
+        row['published'] = True
+        return
     entry = row['entry']
     try:
         row['published'] = event_sink.emit_once(
@@ -546,6 +619,8 @@ def advance(serial: str, plan: dict, sm, *, fresh: bool = False) -> bool:
     for row in plan['rows']:
         if row['state'] == PLANNED and not _held(plan, row, others):
             due = True if fresh else _untouched(plan, row, sm)
+            if due is False and row.get('kept') and not usage_ledger.withdraw_debit(serial, row['id']):
+                due = True  # ENTERPRISE_PG: its kept debit went out meanwhile; the same key gets its answer
             if due:
                 _send(serial, plan, row, sm)
                 deducted = deducted or row['state'] == CONFIRMED
@@ -556,7 +631,10 @@ def advance(serial: str, plan: dict, sm, *, fresh: bool = False) -> bool:
             continue
         first = not row['logged']  # the event follows this mark, so without it no event was written yet
         if first:
-            usage._write_line(serial, row['entry'], once=True)
+            if not usage_ledger.active():
+                usage._write_line(serial, row['entry'], once=True)
+            elif not row.get('ledger'):  # a debit through the ledger wrote its row; one whose `use:` key is spent gets its own
+                usage_ledger.record(serial, row['entry'], state=row['state'], spent=bool(row.get('kept') or row['attempt']))
             row['logged'] = True
             _save(serial, plan)
         if row['state'] == CONFIRMED and not row['published']:
@@ -674,7 +752,29 @@ def resolve(entry_id: str, taken_off: bool, attempt: int, sm) -> dict:
         if row['state'] != UNCERTAIN or row['attempt'] != attempt:
             raise usage.AlreadySettled(f"usage entry {entry_id} changed meanwhile; look at it again")
         deducted = False
-        if taken_off:
+        if usage_ledger.active() and row['attempt'] > 0 and taken_off:
+            # its debit went out with no clear answer, and the owner says the grams are off (maybe by hand): the kept
+            # request is withdrawn first, so no start sends it later, then the receipt tells whether it arrived. Done:
+            # the debit's own row stands. Not done: nothing is sent; the row is recorded without a debit, as file
+            # mode's "taken off" is.
+            withdrawn = usage_ledger.withdraw_debit(serial, row['id'])
+            arrived = usage_ledger.has_receipt(serial, row['id'])
+            row['state'] = CONFIRMED
+            row['ledger'] = arrived            # a debit that arrived wrote its row; else `advance` records one
+            if not arrived and not withdrawn:
+                log.warning("usage: printer %s: entry %s: its debit has no receipt and was not pending; recorded "
+                            "without a debit", serial, entry_id)
+            if _asked_for(row) == REPEATED and not arrived:
+                row['state'] = NOTED
+                row['entry'] = {**{k: v for k, v in row['entry'].items() if k not in PRICE_FIELDS}, 'grams': None,
+                                'error': REPEATED}
+            _save(serial, plan)
+        elif usage_ledger.active() and row['attempt'] > 0:
+            # "not taken off": only the same key goes again, which the receipt answers when it arrived, so the grams
+            # come off once (an unclear answer never licenses a debit under another key)
+            _send(serial, plan, row, sm)
+            deducted = row['state'] == CONFIRMED
+        elif taken_off:
             if _asked_for(row) == REPEATED:
                 row['state'] = NOTED        # its grams came off with the print's first entry and count only there
                 row['entry'] = {**{k: v for k, v in row['entry'].items() if k not in PRICE_FIELDS}, 'grams': None, 'error': REPEATED}

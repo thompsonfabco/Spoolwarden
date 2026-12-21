@@ -163,6 +163,11 @@ class Moonraker:
         jobs = self._call("GET", "/server/history/list", query={"limit": 1, "order": "desc"}).get("jobs") or []
         return jobs[0] if jobs else None
 
+    def history_since(self, since: float, limit: int = 100) -> list[dict]:
+        """The jobs that started at `since` (unix seconds) or later, oldest first, at most `limit`."""
+        query = {"since": since, "limit": limit, "order": "asc"}
+        return list(self._call("GET", "/server/history/list", query=query).get("jobs") or [])
+
     def spool_id(self) -> int | None:
         v = self._call("GET", "/server/spoolman/spool_id").get("spool_id")
         return v if isinstance(v, int) and not isinstance(v, bool) else None

@@ -2335,6 +2335,7 @@
     <string name="settings_reader_group_recent">Recently added</string>
     <string name="settings_reader_keep">Records kept</string>
     <string name="settings_reader_keep_error">Enter a whole number from 0 to 500.</string>
+    <string name="settings_reader_keep_unread">The kept records were not read.</string>
     <!-- 1=count 2=size -->
     <plurals name="settings_reader_keep_hint">
         <item quantity="one">How many of the newest additions Recently added keeps with their photos (0 keeps none). Now %1$d record, %2$s of photos; a record with photos takes about 0.5 to 2 MB.</item>
@@ -6031,6 +6032,10 @@
     <string name="event_title_usage_undone">Usage undone on %1$s</string>
     <!-- 1=grams 2=job -->
     <string name="event_text_usage_undone">Undid %1$s g on %2$s.</string>
+    <!-- 1=printer -->
+    <string name="event_title_usage_reported">Filament use reported by %1$s</string>
+    <!-- 1=grams 2=spool -->
+    <string name="event_text_usage_reported">%1$s g from spool %2$s; a report without a usage entry of its own.</string>
     <string name="event_title_record_changed">Intake record changed</string>
     <!-- 1=what -->
     <string name="event_text_record_changed">Record %1$s.</string>
@@ -8282,6 +8287,22 @@
     <string name="check_not_sent_seen">Mark as seen</string>
     <string name="check_not_sent_marked">Marked as seen. They stay in the Hub\'s records.</string>
     <string name="check_not_sent_none">No inventory change from before the restore is waiting to be seen.</string>
+    <!-- 1=count -->
+    <string name="check_klipper_unidentified">%1$d Klipper jobs had no job id and are not in the usage history</string>
+    <string name="check_klipper_unidentified_fix">Moonraker took the filament off; check those spools\' weights, and that Moonraker\'s [history] is on</string>
+    <!-- 1=count -->
+    <string name="check_klipper_waiting">%1$d Klipper printers have jobs waiting to be recorded in the usage history</string>
+    <string name="check_klipper_waiting_fix">they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice</string>
+    <!-- 1=count -->
+    <string name="check_klipper_refused">%1$d Klipper jobs were refused by the inventory and are not in the usage history</string>
+    <string name="check_klipper_refused_fix">Moonraker took the filament off; check those spools\' weights; the Hub\'s log names each job</string>
+    <!-- 1=tag 2=id 3=at -->
+    <string name="check_station_save">The tag %1$s is still to be linked to spool %2$s, added on %3$s. The save did not finish</string>
+    <!-- 1=number -->
+    <string name="check_station_save_fix">save it again on the Weigh Station, or end it, which keeps the spool and frees the tag: Give up, in Checks on the Hub page, or: sudo spoolwarden inventory end-save %1$s</string>
+    <string name="check_station_save_ended">The save is ended. The spool stays and its tag is free.</string>
+    <!-- 1=reason -->
+    <string name="check_station_saves_unknown">The Hub could not look for unfinished Weigh Station saves (%1$s)</string>
     <string name="save_unsupported">This inventory cannot recognise a repeated save. Nothing was saved.</string>
     <!-- 1=reason -->
     <string name="save_unavailable">The Hub cannot save right now: %1$s. Your entry is kept.</string>

@@ -254,18 +254,23 @@ def _hardware_rows() -> Iterator[Row]:
 
 
 def rename_rows() -> Iterator[Row]:
-    """A location or printer rename that stopped half-way, with the button that gives it up. Nothing when there is none."""
+    """A location or printer rename that stopped half-way, with the button that gives it up. Nothing when there is none,
+    and no button while the inventory is being changed."""
     from . import rename_discard
     try:
         found = rename_discard.unfinished()
+        busy = bool(found) and rename_discard.running()
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "hub.renames", "Hub")
+        return
     except Exception as e:  # noqa: BLE001 - the check says it could not look
         yield Row(FAIL, f"unfinished renames could not be read ({type(e).__name__}: {e})", group="Hub", key="hub.renames")
         return
-    for item in found:
+    for item in [] if busy else found:
         yield Row(FAIL, catalogue_text("check_rename_unfinished", "Unfinished {what}", what=item.text),
                   catalogue_text("check_rename_unfinished_fix", "run the rename again to finish it, or discard it: the spools stay where they are"),
-                  action=f"rename_discard:{item.kind}", group="Hub", key=f"hub.rename.{item.kind}")
-        for number, line in enumerate(item.left[:20]):
+                  action=f"rename_discard:{item.kind}:{item.token}", group="Hub", key=f"hub.rename.{item.kind}")
+        for number, line in enumerate((*item.left, *item.moved)[:20]):
             yield Row(DETAIL, line, group="Hub", key=f"hub.rename.{item.kind}.{number}")
 
 
@@ -291,6 +296,32 @@ def settlement_rows() -> Iterator[Row]:
         yield Row(FAIL, catalogue_text("check_settlement_unsaved", "{count} ended prints cannot be saved; nothing is taken off a spool for them yet", count=str(kept)),
                   catalogue_text("check_settlement_unsaved_fix", "free disk space or make the Hub's state folder writable; until then do not stop the Hub, which has them only in memory"),
                   group="Printers", key="printers.settlement-unsaved")
+
+
+KLIPPER_USAGE_KEY = "printers.klipper-usage"     # the row of Klipper jobs the ledger does not have (TF-15)
+
+
+def klipper_usage_rows() -> Iterator[Row]:
+    """ENTERPRISE_PG: Klipper jobs without a job id, which are not recorded, and printers whose jobs wait to be taken up
+    from the ledger's marker, and jobs the inventory refused. Read from the Hub's table (0071), so the CLI's `status`
+    shows them too; nothing when all is well."""
+    from .bridge.klipper import usage as kusage
+    try:
+        unidentified, refused, waiting = kusage.counts()
+    except Exception:  # noqa: BLE001 - the Checks list goes on; the counts are shown when they can be read
+        return
+    if unidentified:
+        yield Row(FAIL, catalogue_text("check_klipper_unidentified", "{count} Klipper jobs had no job id and are not in the usage history", count=str(unidentified)),
+                  catalogue_text("check_klipper_unidentified_fix", "Moonraker took the filament off; check those spools' weights, and that Moonraker's [history] is on"),
+                  group="Printers", key=KLIPPER_USAGE_KEY)
+    if waiting:
+        yield Row(FAIL, catalogue_text("check_klipper_waiting", "{count} Klipper printers have jobs waiting to be recorded in the usage history", count=str(waiting)),
+                  catalogue_text("check_klipper_waiting_fix", "they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice"),
+                  group="Printers", key=KLIPPER_USAGE_KEY + "-waiting")
+    if refused:
+        yield Row(FAIL, catalogue_text("check_klipper_refused", "{count} Klipper jobs were refused by the inventory and are not in the usage history", count=str(refused)),
+                  catalogue_text("check_klipper_refused_fix", "Moonraker took the filament off; check those spools' weights; the Hub's log names each job"),
+                  group="Printers", key=KLIPPER_USAGE_KEY + "-refused")
 
 
 def save_rows() -> Iterator[Row]:
@@ -639,10 +670,11 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             yield Row(INFO, f"reads used today: {reads} of {cfg['reads_per_day']}", group="Label Reader",
                       key="label-reader.reads-today")
         yield from save_rows()
+    yield from rename_rows()
     if "printers" in on:
         yield from hardware_rows()
         yield from settlement_rows()
-        yield from rename_rows()
+        yield from klipper_usage_rows()
     if "presets" in on:
         yield from profile_rows()
     elif "library" in on:
@@ -719,6 +751,7 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
             grams = "" if f["grams"] is None else f" {f['grams']:g} g"
             yield Row(DETAIL, f"{f['printer']}{grams} at {f['at']}", group="Hub", key=f"hub.failed-usage.{i}")
     yield from not_sent_rows()
+    yield from station_save_rows()
 
 
 NOT_SENT_KEY = "hub.inventory-not-sent"         # the row of the changes kept before a restore and never sent (D457)
@@ -745,6 +778,30 @@ def not_sent_rows() -> Iterator[Row]:
         yield Row(FAIL, catalogue_text("check_not_sent", "{count} inventory changes made before the restore were not confirmed and are not sent again", count=str(count)),
                   catalogue_text("check_not_sent_fix", "the Hub keeps them as a record. Some may be in the restored inventory: look there before you enter one again by hand, then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo {command} inventory not-sent seen"),
                   action=NOT_SENT_ACTION, group="Hub", key=NOT_SENT_KEY)
+
+
+def station_save_rows() -> Iterator[Row]:
+    """The Weigh Station saves that did not finish, their tag still reserved (ENTERPRISE_PG). An inventory that does not
+    answer is a row that says so."""
+    from .inventory import save_intent
+    try:
+        waiting = save_intent.left_over()
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "hub.station-saves", "Hub")
+        return
+    except Exception as exc:    # unknown, not none
+        reason = str(getattr(exc, "reason", "") or type(exc).__name__)
+        yield Row(FAIL, catalogue_text("check_station_saves_unknown", "The Hub could not look for unfinished Weigh Station saves ({reason})", reason=reason),
+                  catalogue_text("check_not_sent_unknown_fix", "the Hub's database did not answer; look again when it answers"),
+                  group="Hub", key="hub.station-saves")
+        return
+    for rec in waiting:
+        number = rec["number"]
+        yield Row(FAIL, catalogue_text("check_station_save", "The tag {tag} is still to be linked to spool {id}, added on {at}. The save did not finish",
+                                       tag=rec["pending_uid"], id=str(rec["spool_id"]), at=rec["at"]),
+                  catalogue_text("check_station_save_fix", "save it again on the Weigh Station, or end it, which keeps the spool and frees the tag: Give up, in Checks on the Hub page, or: sudo {command} inventory end-save {number}",
+                                 command=address_texts.COMMAND, number=number),
+                  action=f"save_give_up:{number}", group="Hub", key=f"hub.station-saves.{number}")
 
 
 def _forwarded_loopback_rows() -> Iterator[Row]:

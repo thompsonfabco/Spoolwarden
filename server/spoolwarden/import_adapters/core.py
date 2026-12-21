@@ -47,34 +47,9 @@ class Row:
     table: str                      # "schema.table"
     key: tuple                      # what makes the row unique within the table
     values: dict                    # column -> None, bool, int, float, Decimal, str, bytes, datetime, dict or list
-    # Where the row holds the inventory's identity, which changes at the cutover: (path, form). A path is a column,
-    # "column.name" inside a JSON value, or "key.N" for a part of the key; the form is "id" or "sha256" of the id.
-    identity: tuple[tuple[str, str], ...] = ()
 
     def __repr__(self) -> str:      # values may hold secrets
         return f"Row({self.table}, {self.key!r})"
-
-
-def remap(row: Row, old: str, new: str) -> Row:
-    """The row with the old inventory identity replaced by the new one, in every place `row.identity` names. A place
-    that holds something else, or nothing, stays. The loader maps the source's rows with this before it compares
-    their digest with the target's."""
-    if not row.identity:
-        return row
-    key, values = list(row.key), dict(row.values)
-    for path, form in row.identity:
-        was, now = (old, new) if form == "id" else (hashlib.sha256(old.encode()).hexdigest(),
-                                                    hashlib.sha256(new.encode()).hexdigest())
-        first, _, rest = path.partition(".")
-        if first == "key":
-            if key[int(rest)] == was:
-                key[int(rest)] = now
-        elif not rest:
-            if values.get(first) == was:
-                values[first] = now
-        elif isinstance(values.get(first), dict) and values[first].get(rest) == was:
-            values[first] = {**values[first], rest: now}
-    return Row(row.table, tuple(key), values, row.identity)
 
 
 @dataclass(frozen=True)

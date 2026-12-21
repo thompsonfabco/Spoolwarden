@@ -76,7 +76,7 @@ def build_context(
     setup: dict[str, Any] | None = None,
 ) -> AppContext:
     """Construct an ``AppContext`` from explicit overrides, config, and ``core.hooks``."""
-    cfg = config.load()
+    cfg = config.load_for_start()
     storage.migrate_at_start()
     on = enabled_modules if enabled_modules is not None else modules.enabled(cfg)
     sm = sm if sm is not None else configured_client(cfg, default=Spoolman)
@@ -84,7 +84,7 @@ def build_context(
         printers = printers if printers is not None else Manager(spoolman=sm)
         camera_hub = camera_hub if camera_hub is not None else camera.Hub(printer_state=printers.state)
         mapper = mapper if mapper is not None else mapping.Mapper(printers)
-    cap = ReadCap(config.paths().state / "reads.json", cfg["reads_per_day"])
+    cap = ReadCap(config.paths().state / "reads.json", cfg.get("reads_per_day", config.DEFAULTS["reads_per_day"]))
     providers = get_providers()
     metrics = telemetry_registry({**cfg, "modules": {name: True for name in on}})
     history = TelemetryHistory(metrics) if metrics.keys() else None

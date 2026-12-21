@@ -4,9 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from typing import NamedTuple
 
 from spoolwarden.inventory_client import InventoryError
+
+from . import usage
+
+
+REPORT_KEEP_DAYS = 30      # a keyless printer report keeps its answer this long; its key stays
+REPORT_KEY = "^report-[0-9a-f]{32}$"   # the key the listener makes for a report that sends none
+COMPACT_EVERY = 3600.0     # seconds between two compactions by one process
+COMPACT_BATCH = 500        # rows one compaction changes, so a report's transaction stays short
+_compacted_at = [None]     # when this process last compacted (time.monotonic), None before the first
 
 
 class Claim(NamedTuple):
@@ -36,7 +46,12 @@ def digest(target: str, body, reverses: str | None = None) -> str:
 
 
 def _check_reversal(cursor, claim: Claim) -> None:
-    """A credit gives back exactly one committed debit of the same spool by the same producer."""
+    """A credit gives back exactly one committed debit of the same spool by the same producer. A use with a ledger row is
+    checked against that row by the route (`usage.check_reversal`): its digest also covers the row's fields."""
+    from .usage import reversed_row
+
+    if reversed_row(cursor, claim) is not None:
+        return
     cursor.execute("SELECT request_digest FROM inventory.receipt WHERE installation = %s AND producer = %s"
                    " AND operation_id = %s AND operation_kind = 'use'",
                    (claim.installation, claim.producer, claim.reverses))
@@ -45,6 +60,24 @@ def _check_reversal(cursor, claim: Claim) -> None:
     debit = {name: -value for name, value in body.items() if type(value) in (int, float)}
     if row is None or len(debit) != len(body) or row[0] != digest(claim.target, debit):
         raise InventoryError("this reversal does not match a recorded use", status=409)
+
+
+def compact_reports(cursor, installation: str) -> int:
+    """Drop the stored answer of keyless printer reports older than REPORT_KEEP_DAYS (D470.4). The receipt and its key
+    stay, so the report is never applied twice. The number of rows changed, at most COMPACT_BATCH."""
+    cursor.execute(
+        "UPDATE inventory.receipt SET response = '', compacted_at = clock_timestamp() WHERE ctid = ANY(ARRAY("
+        "SELECT ctid FROM inventory.receipt WHERE installation = %s AND compacted_at IS NULL AND operation_id ~ %s"
+        " AND created_at < clock_timestamp() - make_interval(days => %s) LIMIT %s FOR UPDATE SKIP LOCKED))",
+        (installation, REPORT_KEY, REPORT_KEEP_DAYS, COMPACT_BATCH))
+    return cursor.rowcount
+
+
+def _compact_now_and_then(cursor, installation: str) -> None:
+    now = time.monotonic()
+    if _compacted_at[0] is None or now - _compacted_at[0] >= COMPACT_EVERY:
+        if compact_reports(cursor, installation) < COMPACT_BATCH:    # a full batch: the next report goes on
+            _compacted_at[0] = now
 
 
 def once(cursor, claim: Claim, apply):
@@ -70,7 +103,13 @@ def once(cursor, claim: Claim, apply):
         return json.loads(row[1])
     if claim.reverses is not None:
         _check_reversal(cursor, claim)     # a refusal rolls the key back with the transaction
+    if claim.producer.startswith("moonraker:"):     # reports are what makes the table grow
+        _compact_now_and_then(cursor, claim.installation)
+    use = claim.kind == "use"   # a debit: its ledger and audit rows follow in this transaction (`usage.after_use`)
+    before = usage.used_before(cursor, claim) if use else None
     answer = apply()
+    if use:
+        usage.after_use(cursor, claim, before, answer)
     cursor.execute(
         "UPDATE inventory.receipt SET result_kind = %s, result_id = %s, response_status = 200, response = %s,"
         " completed_at = clock_timestamp() WHERE installation = %s AND producer = %s AND operation_id = %s",

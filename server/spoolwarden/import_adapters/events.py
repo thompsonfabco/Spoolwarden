@@ -502,8 +502,7 @@ def _documents(source: core.Source, code: str, name: str, table: str, part: str,
         except _Bad as e:
             yield core.Refused(code, f"{name} inventory {n}", str(e))
             continue
-        yield core.Row(table, (authority,), {"authority": authority, "revision": revision, "document": document},
-                       (("authority", "id"), ("key.0", "id"), ("document.authority", "id")))
+        yield core.Row(table, (authority,), {"authority": authority, "revision": revision, "document": document})
 
 
 def _read_equivalence(source: core.Source) -> Iterator[core.Row | core.Refused]:
@@ -537,8 +536,7 @@ def _read_shopping(source: core.Source) -> Iterator[core.Row | core.Refused]:
                 yield core.Refused("M20", f"{name} inventory {n} entry {m}", "not a shopping policy")
                 continue
             yield core.Row("ops.shopping_policy", (authority, filament), {
-                "authority": authority, "filament_id": filament, "data": data, "revision": revision},
-                (("authority", "id"), ("key.0", "id"), ("data.authority", "id")))
+                "authority": authority, "filament_id": filament, "data": data, "revision": revision})
 
 
 def _read_currency(source: core.Source) -> Iterator[core.Row | core.Refused]:
@@ -562,8 +560,7 @@ def _read_currency(source: core.Source) -> Iterator[core.Row | core.Refused]:
         except (core.Unreadable, _Bad) as e:
             yield core.Refused("M21", path.name, str(e))
             continue
-        yield core.Row("ops.price_currency", (match[1],), {"authority_sha256": match[1], "currency": value},
-                       (("authority_sha256", "sha256"), ("key.0", "sha256")))
+        yield core.Row("ops.price_currency", (match[1],), {"authority_sha256": match[1], "currency": value})
 
 
 def _sqlite_rows(path: Path, table: str, query: str) -> list[tuple]:
@@ -601,7 +598,7 @@ def _read_acknowledged(source: core.Source) -> Iterator[core.Row | core.Refused]
             yield core.Refused("M15", f"{name} row {n}", str(e))
             continue
         yield core.Row("ops.health_acknowledged", (authority, evidence),
-                       {"authority": authority, "evidence": evidence}, (("authority", "id"), ("key.0", "id")))
+                       {"authority": authority, "evidence": evidence})
 
 
 def _read_preferences(source: core.Source) -> Iterator[core.Row | core.Refused]:
@@ -625,8 +622,7 @@ def _read_preferences(source: core.Source) -> Iterator[core.Row | core.Refused]:
             yield core.Refused("M19", f"{name} row {n}", "not a preference record")
             continue
         yield core.Row("ops.inventory_preference", (scope, authority),
-                       {"scope": scope, "authority": authority, "data": data},
-                       (("authority", "id"), ("key.1", "id"), ("data.authority", "id")))
+                       {"scope": scope, "authority": authority, "data": data})
 
 
 # ---------------------------------------------------------------- the last drill result

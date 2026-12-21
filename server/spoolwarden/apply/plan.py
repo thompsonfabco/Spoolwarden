@@ -69,7 +69,6 @@ def bound_actions(actions: list[Action]) -> list[Action]:
                                              "the next apply plans them from PostgreSQL")
         elif action.kind in ("native_init", "native_meta_init", "ensure_fields"):
             log_retired_store(action.kind)
-            log_retired_store(action.kind)
         else:
             kept.append(action)
     return kept
