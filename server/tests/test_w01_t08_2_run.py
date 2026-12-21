@@ -37,3 +37,15 @@ def test_a_restore_that_stopped_while_loading_is_not_resumed():
     with pytest.raises(restore_journal.Refused) as refused:
         restore_run.resume(_unreached)
     assert refused.value.code == "load" and restore_journal.load() is not None
+
+
+def test_a_bound_restore_is_not_abandoned_and_keeps_its_files(monkeypatch):
+    restore_journal.save(restore_journal.Journal("s", "c1", dm.ENTERPRISE_PG, "c1", 2, "spool", "spool_restore",
+                                                 "spool_before_restore", "rebound", True))
+    undone = []
+    monkeypatch.setattr(restore_run.files, "undo", undone.append)
+    monkeypatch.setattr(restore_run, "_bound", lambda connect, journal: True)
+    monkeypatch.setattr(restore_run.swap, "database_names", lambda admin: {"spool", "spool_before_restore"})
+    with pytest.raises(restore_journal.Refused) as refused:
+        restore_run.abandon(lambda *_a: SimpleNamespace(close=lambda: None))
+    assert refused.value.code == "bound" and undone == []

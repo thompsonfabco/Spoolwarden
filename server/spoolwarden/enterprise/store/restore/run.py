@@ -1,9 +1,10 @@
 """The restore of the database in ENTERPRISE_PG, step by step under the journal (T08-2, DB-01-T08 5.2): scratch
-database, load and proof, nothing left to send, swap by rename, re-bind above both high-waters.
+database, load and proof, nothing left to send, swap by rename, the archive's files (files.py), re-bind above both
+high-waters.
 
-The database part only: no command calls it yet. Before one does it also needs the admission check, the never-wider
-check against the live accounts, the privilege and audit-chain check and the files of the archive; the caller also keeps
-the services stopped. `connect(database_name, autocommit)` gives root's superuser connection."""
+No command calls it yet. Before one does it also needs the admission check, the never-wider check against the live
+accounts and the privilege and audit-chain check; the caller keeps the services stopped and puts the decrypted archive
+at `work_dir`/files.ARCHIVE. `connect(database_name, autocommit)` gives root's superuser connection."""
 from __future__ import annotations
 
 import contextlib
@@ -13,6 +14,7 @@ from typing import Any, Callable
 from .... import datastore_mode as dm
 from .. import datastore_rebind
 from ..types import DumpManifest
+from . import files
 from . import journal as restore_journal
 from . import load as restore_load
 from . import swap, target
@@ -59,6 +61,7 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
                               "it once that restore is confirmed, then restore again")
             journal = restore_journal.completed(journal)
             try:
+                files.prepare(journal, manifest, work_dir)      # nothing live changes; staged beside the journal
                 journal = restore_journal.intend(journal, "scratch-created")
                 swap.create_scratch(admin, journal.scratch_db)
                 with contextlib.closing(connect(journal.scratch_db, False)) as scratch:
@@ -73,6 +76,7 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
                 _notes().write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
                 journal = restore_journal.completed(journal)
             except BaseException:
+                files.undo(journal)                 # staged files hold secrets
                 swap.abandon(admin, journal, bound=False)
                 _forget()
                 raise
@@ -87,14 +91,18 @@ def _forward(admin, journal: Journal) -> list[str]:
     if journal.phase == "swapped" and not journal.done:    # stopped between its two journal writes
         journal = restore_journal.completed(journal)
     journal = restore_journal.intend(journal, "rebound")
+    files.apply(journal)
     datastore_rebind.bind_above(journal.live_db, dm.read_mode().record, same_cluster=True)
-    restore_journal.completed(journal)
+    journal = restore_journal.completed(journal)
+    files.finish(journal)
     lines = _notes().read_text(encoding="utf-8").splitlines() if _notes().exists() else []
     _forget()
     return lines + [f"The database from before the restore is kept as {journal.kept_db}."]
 
 
 def resume(connect: Connect, archive_sha256: str | None = None) -> list[str]:
+    if files.is_new_machine(_unfinished()):       # it takes the lock itself; there is no record to re-bind
+        return files.resume_new(connect, archive_sha256)
     with dm.transition_lock():
         journal = _unfinished()
         restore_journal.recheck(journal, archive_sha256, dm.read_mode())
@@ -124,5 +132,7 @@ def abandon(connect: Connect) -> None:
         restore_journal.recheck(journal, None, dm.read_mode())
         bound = _bound(connect, journal)
         with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
+            restore_journal.abandon_steps(journal, swap.database_names(admin), bound=bound)    # refuses first
+            files.undo(journal)
             swap.abandon(admin, journal, bound=bound)
         _forget()
