@@ -1,8 +1,9 @@
 """The shapes every import adapter uses (T03-9, T06-1).
 
 An adapter only reads its source and yields `Row` and `Refused`. It never writes, creates a folder, takes a lock or
-reads the clock, and two runs over the same source yield the same rows in the same order. A source that is not there
-yields nothing. A record that cannot be imported is a `Refused` with its place and a fixed reason: never dropped
+reads the clock, and two runs over the same source yield the same rows in the same order. It does not notice a source
+that changes under it: the conversion gives it the copies taken with every writer stopped (T06 5.1, phases 2 to 4),
+never a live folder. A source that is not there yields nothing. A record that cannot be imported is a `Refused` with its place and a fixed reason: never dropped
 silently, never repaired, and neither holds a stored value or a secret."""
 from __future__ import annotations
 
@@ -131,9 +132,10 @@ def _canonical(value):
 
 
 def _line(row: Row) -> str:
-    """One row as its digest sees it; bytes enter as their digest, so a line stays small."""
-    return json.dumps([row.table, _canonical(list(row.key)), _canonical(row.values)], sort_keys=True,
+    """The hash of one row as its digest sees it: no stored value, clear secrets among them, is kept."""
+    text = json.dumps([row.table, _canonical(list(row.key)), _canonical(row.values)], sort_keys=True,
                       separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
 def _sum(lines: Iterable[str]) -> str:
@@ -152,7 +154,7 @@ def digest(rows: Iterable[Row]) -> str:
 class Result:
     rows: list[Row] = field(default_factory=list)             # what to import; empty when a sink took them
     refused: list[Refused] = field(default_factory=list)      # for the report
-    lines: list[str] = field(default_factory=list)            # what the digest is made of, one per row
+    lines: list[str] = field(default_factory=list, repr=False)  # one hash per row, what the digest is made of
 
     @property
     def digest(self) -> str:
@@ -166,11 +168,13 @@ def run(adapter: Adapter, source: Source, sink: Callable[[Row], None] | None = N
     at a time."""
     result, seen = Result(), set()
     keep = result.rows.append if sink is None else sink
+    number = 0                      # place of the row among those read: keys can name a person or a host
     for item in adapter.read(source):
         if isinstance(item, Refused):
             result.refused.append(item)
             continue
-        place = f"{item.table} {_canonical(list(item.key))}"
+        number += 1
+        place = f"{item.table} row {number}"
         if item.table not in adapter.tables:
             result.refused.append(Refused(adapter.codes[0], place, "a table the adapter does not name"))
         elif (item.table, repr(item.key)) in seen:

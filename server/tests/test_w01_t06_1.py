@@ -50,3 +50,11 @@ def test_a_sink_takes_the_rows_one_at_a_time_and_the_digest_is_the_same():
     assert taken == rows and streamed.rows == [] and kept.rows == rows
     assert streamed.digest == kept.digest == core.digest(rows)
     assert core.digest(rows[:2]) != streamed.digest
+
+
+def test_neither_the_result_nor_a_refusal_shows_a_stored_value():
+    rows = [core.Row("t.a", ("host.example",), {"secret": "s3cr3t-value"})] * 2
+    result = core.run(core.Adapter(("Z99",), 1, ("t.a",), lambda _source: iter(rows)), None)
+    assert [r.place for r in result.refused] == ["t.a row 2"]
+    shown = repr(result) + "".join(result.lines)
+    assert "s3cr3t-value" not in shown and "host.example" not in repr(result.refused)
