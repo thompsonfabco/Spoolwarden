@@ -38,10 +38,12 @@ from .steps import (
 )
 from .verifier import (
     record_drill_event,
+    verify_drill_archive,
     verify_drill_audit_chain,
     verify_drill_counts,
     verify_drill_rls_samples,
     verify_drill_self_check,
+    verify_drill_target,
 )
 
 # Public restore API and compatibility hooks.
@@ -77,9 +79,11 @@ __all__ = [
     "seal_dump_at_rest",
     "serialize_dump_manifest",
     "table_digest",
+    "verify_drill_archive",
     "verify_drill_audit_chain",
     "verify_drill_counts",
     "verify_drill_rls_samples",
     "verify_drill_self_check",
+    "verify_drill_target",
     "write_dump_manifest",
 ]
