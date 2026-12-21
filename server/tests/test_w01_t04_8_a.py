@@ -102,3 +102,12 @@ def test_pg_a_record_in_the_database_is_kept_for_the_waiting_list(moved_pg):
     rid = intake_history.record_save(SAVED, source="cli")
     assert reader_corrections._kept(intake_history._dir(rid))
     assert not reader_corrections._kept(intake_history._dir("0123456789ab"))
+
+
+def test_pg_a_save_keeps_its_id_when_the_database_goes_away_after_it(moved_pg, monkeypatch):
+    def away(*_args, **_kwargs):
+        raise moved_store.Unreachable("no database", reason="test")
+
+    monkeypatch.setattr(intake_history, "prune", away)
+    rid = intake_history.record_save(SAVED, source="cli")
+    assert rid and intake_history.get(rid)["saved"][0]["spool_ids"] == [7]
