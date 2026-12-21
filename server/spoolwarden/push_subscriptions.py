@@ -10,7 +10,8 @@ transaction per call, under a lock that serialises the read, the change and the 
 Owners: a subscription a signed-in person makes records their user id (`owner_user_id`). A store made for a person
 (`person=` a user id) sees and changes only that person's rows and rows without an owner (made before sign-in was on),
 which the first change makes theirs. A row of someone else is never read into it, written over or removed, though it
-still counts toward the cap. `person=None` (a Hub without sign-in, or the web unit's own sender) sees every row, as
+still counts toward the cap. The one exception: subscribing with that row's endpoint and both its keys moves it to the
+person doing so, with fresh preferences (the phone changed hands; only its browser holds the keys). `person=None` (a Hub without sign-in, or the web unit's own sender) sees every row, as
 today.
 
 A sealed row that cannot be opened is skipped with a log line, so a single damaged row can be subscribed again; when
@@ -119,13 +120,26 @@ class HubSubscriptions(push.Store):
         self._seen = copy.deepcopy(out)
         return out
 
+    def _holds_keys(self, endpoint: str, keys: dict) -> bool:
+        """True when `keys` are those stored for `endpoint`. A stored row that cannot be opened matches nothing."""
+        from .enterprise.secrets_store import SecretsError
+        try:
+            raw = SEALED.get(self._tx, digest(endpoint))
+        except SecretsError:
+            return False
+        if raw is None:
+            return False
+        stored = json.loads(raw)["keys"]
+        return (stored["p256dh"], stored["auth"]) == (keys.get("p256dh"), keys.get("auth"))
+
     def _save(self, subs: dict) -> None:
         self._guard()
         tx = self._tx
         fresh = subs.keys() - self._seen.keys()
-        if any(digest(ep) in self._others for ep in fresh):
-            raise ValueError("Subscription is unavailable.")    # another person's phone: not reached, not taken over
-        if fresh and len(subs) + len(self._others) > push.MAX_SUBS:
+        moved = [ep for ep in fresh if digest(ep) in self._others]    # other people's rows being subscribed again
+        if not all(self._holds_keys(ep, subs[ep]["info"]["keys"]) for ep in moved):
+            raise ValueError("Subscription is unavailable.")    # not that phone's browser: not reached, not taken over
+        if fresh and len(subs) + len(self._others) - len(moved) > push.MAX_SUBS:
             raise ValueError(f"too many subscribed phones ({push.MAX_SUBS}); unsubscribe one first")
         for ep in self._seen.keys() - subs.keys():
             ROWS.delete(tx, {"endpoint_sha256": digest(ep)})
