@@ -567,8 +567,23 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 return inventory.saved_spools(request.query_params.get("save"))
             if method == "POST" and isinstance(body.get("spool"), dict):
                 clean_client_body("spool", body["spool"], creating=True)
+                intent = body.get("intent")
+                if intent is not None:      # only a store with the table takes one
+                    if not (hasattr(repo, "add_intent") and isinstance(intent, dict)
+                            and all(isinstance(intent.get(k), str) and 0 < len(intent[k]) <= 100
+                                    for k in ("producer", "save_id", "uid"))):
+                        raise InventoryError("invalid save intent", 422)
+                    intent = {**intent, "installation": _installation()}
                 return inventory.save_spool_once(body["spool"], save=body.get("save"), number=body.get("number"),
-                                                 digest=body.get("digest"))
+                                                 digest=body.get("digest"), intent=intent)
+        if (operation == ["spool", "intent"] and not legacy and not moonraker_only   # the Hub's pending tags
+                and hasattr(repo, "add_intent")):
+            if method == "GET":
+                asked = {k: request.query_params.get(k) for k in ("producer", "save_id", "uid")}
+                return {"intent": inventory.save_intent(_installation(), **asked)}
+            if method == "POST":
+                inventory.end_save_intent(_installation(), body.get("producer"), body.get("save_id"), body.get("state"))
+                return {}
         if operation == ["health"] and method == "GET":
             return {"status": "healthy"}
         if operation == ["info"] and method == "GET":

@@ -528,9 +528,11 @@ class NativeInventory:
         with self.repo.write():
             return self._save("spool", body)
 
-    def save_spool_once(self, body, *, save, number, digest):
+    def save_spool_once(self, body, *, save, number, digest, intent=None):
         """Create spool `number` of the save `save` unless it is there already, in one transaction: the mark is in the new
-        row itself. A spool that was there comes back as it is now, with `replayed`. 409 when that save was another request."""
+        row itself. A spool that was there comes back as it is now, with `replayed`. 409 when that save was another request.
+        `intent`: the tag that is still to be linked to it, stored with it (`inventory.save_intent`); 409 with code
+        tag_save_pending when another save waits for that tag."""
         if (not all(isinstance(x, str) and _SAVE_KEY.fullmatch(x) for x in (save, digest))
                 or type(number) is not int or number < 0):
             raise InventoryError("invalid save mark", status=422)
@@ -540,11 +542,24 @@ class NativeInventory:
                 made = self.repo.unless_saved(lambda: self._save(
                     "spool", body, mark={"save": save, "number": number, "digest": digest}))
                 if made is not None:
+                    if intent is not None:      # the same transaction: a refusal takes the spool back
+                        self.repo.add_intent({**intent, "digest": digest}, made["id"], made["registered"])
                     return made
                 row = self.repo.spool_by_save(save, number)     # the other writer's, committed by now
             if row[1] != digest:
                 raise InventoryError("this save was another request", status=409)
             return {**self.get_spool(row[0]), "replayed": True}
+
+    def save_intent(self, installation, **asked):
+        """The recorded save that `asked` names (producer and save_id, or the pending uid), or None."""
+        return self.repo.intent(installation, **asked)
+
+    def end_save_intent(self, installation, producer, save_id, state):
+        """The pending tag of a save is settled: "linked", or "conflict" when it cannot be linked."""
+        if state not in ("linked", "conflict") or not (isinstance(producer, str) and isinstance(save_id, str)):
+            raise InventoryError("invalid save intent", status=422)
+        with self.repo.write():
+            self.repo.end_intent(installation, producer, save_id, state)
 
     def saved_spools(self, save):
         """The spools the save `save` made, archived ones too: [{number, id, registered, digest}] in its own order."""

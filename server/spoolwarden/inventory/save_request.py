@@ -15,7 +15,7 @@ import json
 
 from .. import datastore_mode, intake_history, inventory, save_identity
 from ..inventory_client import InventoryError
-from . import save_replay
+from . import save_intent, save_replay
 from .spoolman_client import AddFailed, AddResult, ItemsInvalid, TagConflict
 
 NONE = "none"  # nothing was saved under this id, so the client may change its request and use a new id
@@ -42,7 +42,7 @@ def supported(sm) -> bool:
 
 def offer(sm, scope: str | None) -> dict:
     """What a preview tells the client: whether to send an id, and the mark of its sender to send with it."""
-    if scope is None or not supported(sm):
+    if scope is None or not (supported(sm) or save_intent.offered(sm, scope)):
         return {"save_replay_v1": False}
     return {"save_replay_v1": True, "save_sender": save_identity.sender_mark(scope)}
 
@@ -62,7 +62,9 @@ def save(sm, items, rules, uid, *, save: tuple[str, str] | None, history: dict, 
     own, which protects this one request against a stop, and the answer is what such a client always got."""
     if save is not None:
         if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
-            raise save_replay.SaveUnsupported()
+            scope, save_id = save       # only the station's one-spool save has a place there
+            return save_intent.save(sm, items, rules, uid, save_id=save_id, scope=scope, keep_sealed=keep_sealed,
+                                    history=history, tag_check=tag_check)
         return _once(sm, items, rules, uid, save, history, keep_sealed, tag_check)
     if not supported(sm):
         return _plain(sm, items, rules, uid, history, keep_sealed, tag_check)
