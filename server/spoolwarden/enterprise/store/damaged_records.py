@@ -67,3 +67,10 @@ def refusal(item: core.Refused, source: core.Source) -> tuple[str, str]:
     remap = REMAP if item.code == SLOT_MAP else ""
     return message, (f"{remap}remove the damaged records with `{COMMAND}`, which keeps a copy of the whole file first; "
                      f"or restore {path} from a backup; then check again")
+
+
+def line_id_refusal(item: core.Refused, source: core.Source) -> tuple[str, str]:
+    """(what was found, what to do) for a lines row without a text id (D537). No command removes it."""
+    path = source.state / "profiles" / item.place.split(" ", 1)[0]
+    return (f"{item.place} cannot be imported: {item.reason}.",
+            f"correct or remove that entry in {path}, or restore the file from a backup, then check again")

@@ -75,6 +75,7 @@ def note_lines(notes: dict, rows: list) -> None:
     from ..profiles import lines
 
     ids = [row.get("line_id") if isinstance(row, dict) else None for row in rows]
+    ids = [rid if isinstance(rid, str) else None for rid in ids]    # as the importer: only text names a row
     single, loaded, invalid = once(ids), set(), []
     for number, (row, rid) in enumerate(zip(rows, ids), 1):
         line = lines._row(row)
