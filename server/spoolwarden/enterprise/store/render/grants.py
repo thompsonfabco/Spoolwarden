@@ -87,6 +87,8 @@ def _view_where_clause(sql: Any, tbl: _TableEntry, cols: list[str], level: str) 
     if level == "self":
         if key == ("audit", "event"):
             # one index-friendly predicate (event_open_id_ix); the verified context is the table policy's check
+            if "unchained_security" not in cols:  # a schema before 0063
+                return sql.SQL("NOT security")
             return sql.SQL("NOT security AND NOT unchained_security")
         if key == ("audit", "condition"):
             return sql.SQL(

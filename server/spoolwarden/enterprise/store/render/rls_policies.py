@@ -168,6 +168,8 @@ def _views_expr_for_table(sql: Any, tbl: _TableEntry, cols: list[str]) -> Any:
     key = (tbl.schema, tbl.name)
     fixed = _VIEWS_RLS_EXPRS.get(key)
     if fixed is not None:
+        if key == ("audit", "event") and "unchained_security" not in cols:  # a schema before 0063
+            fixed = fixed.replace(" AND NOT unchained_security", "")
         return sql.SQL(fixed)
     if tbl.template == "owned":
         return _owned_read_expr(sql, tbl, cols)
