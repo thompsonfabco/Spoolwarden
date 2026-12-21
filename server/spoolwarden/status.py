@@ -968,7 +968,7 @@ def _local_reader_rows(cfg: dict | None = None) -> Iterator[Row]:
         yield Row(INFO, demo.NOT_IN_DEMO, key="label-reader.local")      # no reader is asked in the demo
         return
     try:
-        datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+        local_reader._token_in_database()
         h = local_reader.health(cfg)
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "label-reader.local")

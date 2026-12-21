@@ -121,9 +121,15 @@ def _step(sid: str, cfg: dict, fr: firstrun.FirstRun, backup_done: bool | None =
     if sid == "key":
         if "ai_intake" not in on:
             return None
-        from . import cli
+        from . import cli, moved_store
         try:
-            has = (config.paths().etc / cli.KEY_FILE).stat().st_size > 0
+            if moved_store.in_database("S08"):
+                from .cli import context
+                has = bool(context.read_key())
+            else:
+                has = (config.paths().etc / cli.KEY_FILE).stat().st_size > 0
+        except moved_store.Unreachable:
+            return None                                 # not known, so the step is not shown
         except OSError:
             has = False
         return has, say("start_line_key_done" if has else "start_line_key_open")

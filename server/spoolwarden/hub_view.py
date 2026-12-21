@@ -176,8 +176,10 @@ def reader(cfg: dict, *, failures=None) -> dict:
     order = intake.reader_order(cfg)
 
     def key_present():
+        from .cli import context
+        if context._key_in_database():
+            return bool(context.read_key())
         path = config.paths().etc / cli.KEY_FILE
-        datastore_mode.guard_store("S08", path)
         try:
             return path.stat().st_size > 0
         except OSError:

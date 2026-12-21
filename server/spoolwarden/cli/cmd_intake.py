@@ -328,7 +328,7 @@ def cmd_local_intake_test(photos: list[str], engine: str | None = None, yes: boo
         return output.FAILED
     readers = [engine] if engine else order
     if "cloud" in readers:
-        datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
+        context._key_in_database()      # refuses a sealed key file; nothing to refuse in the database
     if "local" in readers:
         _guard_corrections(cfg)
     try:

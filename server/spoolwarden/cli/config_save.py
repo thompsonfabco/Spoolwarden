@@ -136,11 +136,11 @@ class _ConfigSaveMixin:
         # Refuse before persisting even unrelated settings, then check again after the save.
         try:
             if "apikey" in self.staged:
-                datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
+                context._key_in_database()
             if "share_corrections" in self.staged:
                 # Switching sharing off can still contact an installed reader after its feature was disabled.
                 from .. import local_reader
-                datastore_mode.guard_store("S09", config.paths().etc / local_reader.TOKEN_FILE)
+                local_reader._token_in_database()
         except datastore_mode.DatastoreRefused as exc:
             self._secret_refused(exc, [])
             return
@@ -223,7 +223,7 @@ class _ConfigSaveMixin:
             context.write_passphrase(s["passphrase"])
             done.append("passphrase")
         if "apikey" in s:
-            datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
+            context._key_in_database()
             if s["apikey"] is _Remove:
                 context.remove_key()
             else:
