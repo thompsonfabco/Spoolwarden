@@ -113,7 +113,7 @@ def test_the_database_read_finds_a_leftover_row_and_writes_nothing(pg_db, pg_clu
             connection.rollback()
         assert admin.execute("SELECT pg_current_xact_id_if_assigned()").fetchone() == before
     assert found.schema == SCHEMA and not found.cutover_row and not found.missing_roles
-    assert "sw_meta.import_pending" in found.missing_tables      # its migration is T06-4's
+    assert not found.missing_tables      # migrations 0049 and 0050 made them
     assert found.records == 0
 
 
