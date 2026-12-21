@@ -363,7 +363,7 @@ def _modules_here() -> list[str]:
     except (OSError, ValueError):
         on = set()
     if datastore_mode.database_authoritative():
-        on.add("enterprise")
+        on |= {"enterprise"}      # not `.add`: backup code keeps that name for archive writers
     return sorted(on)
 
 

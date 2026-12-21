@@ -57,7 +57,7 @@ def _make_request(method: str, path: str, *, body: dict | None = None, user_id: 
 
 @pytest.fixture
 def isolated_webhook_state(tmp_path, monkeypatch):
-    paths = SimpleNamespace(state=tmp_path)
+    paths = SimpleNamespace(state=tmp_path, etc=tmp_path / "etc", web=tmp_path / "web", backups=tmp_path / "backups")
     monkeypatch.setattr(config, "paths", lambda: paths)
     return tmp_path
 
@@ -173,6 +173,7 @@ def test_scoped_api_crud_signing_dedup_dlq_replay_and_revocation(isolated_webhoo
         lambda _tx, _pid, _status, _offset, _limit: ({"printers": [{"id": "p1", "pool_id": "pool-1"}], "more": False}, 200),
     )
     monkeypatch.setattr(production_gateway_clients, "scope_match", lambda *_a, **_k: True)  # no transaction in this stand-in
+    monkeypatch.setattr(production_fleet, "pool_visible", lambda _tx, pool_id: pool_id == "pool-1")    # likewise
     monkeypatch.setattr(
         companion_auth,
         "scoped_tx",

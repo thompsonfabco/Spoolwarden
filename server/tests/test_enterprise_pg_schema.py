@@ -349,11 +349,11 @@ def test_0001_base_sql_ddl_lint_and_structure():
     assert created_schemas == set(EXPECTED_SCHEMAS) - {"production", "sw_meta", "inventory", "monitoring", "delivery", "printer",
                                                     "devices", "intake", "profiles"}
 
-    # Exact 53 tables created in 0001_base.sql (ctx.key is created in 0002_ctx_rls.sql)
+    # Exact 55 tables created in 0001_base.sql (ctx.key is created in 0002_ctx_rls.sql)
     created_tables = set(
         re.findall(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_]+)\.([a-z_]+)\s*\(", code)
     )
-    assert len(EXPECTED_TABLES_0001) == 54
+    assert len(EXPECTED_TABLES_0001) == 55
     assert created_tables == EXPECTED_TABLES_0001
     assert ("ctx", "key") not in created_tables
     assert ("ops", "restore_pending") not in created_tables

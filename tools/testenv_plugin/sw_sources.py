@@ -96,7 +96,7 @@ def _side_stores(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
     inventory_migration.queue_follow("printer-a", "add")
     pairing.redeem_code(pairing.issue("source-phone").code)     # one paired device
     monkeypatch.setattr(socket, "getaddrinfo",
-                        lambda host, port, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (_LOOKUP, port))])
+                        lambda host, port, *args, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (_LOOKUP, port))])
     webhooks.configure({"url": "https://hooks.example.test/delivery", "kinds": ["backup.finished"]})
     event_sink.set_sink(event_sink.StoreSink())
     try:

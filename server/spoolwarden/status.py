@@ -22,17 +22,17 @@ from typing import Iterable, Iterator
 from . import address_texts, config, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote
 from .station.page import catalogue_text
 
-OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"
+OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"     # the states a Row can have
 BACKUP_STALE = timedelta(days=2)     # a converted Hub shows a nightly that has finished nothing for this long
 BACKUP_EVENTS = 50                   # how many backup results the Checks row looks through
-_MARKS = {"OK": OK, "--": INFO}
+_MARKS = {"OK": OK, "--": INFO}         # a printed mark -> its state, for marks other than the state words
 
 
 @dataclass(frozen=True)
 class Row:
     state: str              # ok, fail, info (a note, not a check), detail (a line under the row before)
-    text: str
-    fix: str = ""
+    text: str               # what was found
+    fix: str = ""           # what the owner does about it ("" = nothing to do)
     action: str = ""        # what the console can do about it, by its own name ("" = nothing)
     group: str = ""         # the heading the Overview files it under; `print_rows` does not print it
     key: str = ""           # who the row is, the same whether it is OK or needs a look: `<group>.<name>`, unique in a run
@@ -275,6 +275,41 @@ def rename_rows() -> Iterator[Row]:
                   action=f"rename_discard:{item.kind}:{item.token}", group="Hub", key=f"hub.rename.{item.kind}")
         for number, line in enumerate((*item.left, *item.moved)[:20]):
             yield Row(DETAIL, line, group="Hub", key=f"hub.rename.{item.kind}.{number}")
+
+
+def damaged_rows() -> Iterator[Row]:
+    """D519: records a conversion would stop on (the preflight's own rule), with the command that removes them. Nothing
+    when there are none, on PostgreSQL or while a conversion is unfinished; a store that cannot be read says so."""
+    from .enterprise.store import damaged_discard
+    try:
+        plans = damaged_discard.check_plans()
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "hub.damaged-records", "Hub")
+        return
+    except Exception as e:  # noqa: BLE001 - the check says it could not look
+        yield Row(FAIL, catalogue_text("check_damaged_unread", "Damaged records could not be looked for ({reason})",
+                                       reason=f"{type(e).__name__}: {e}"), group="Hub", key="hub.damaged-records")
+        return
+    if not plans:
+        return
+    count = sum(len(p.records) + len(p.blocked) for p in plans)
+    fix = catalogue_text("check_damaged_records_fix", "run: sudo {command} datastore discard-damaged. It lists them, "
+                         "keeps a copy of each file and removes only them; a file it cannot read as a whole it leaves "
+                         "for a restore from a backup")
+    if any(p.code == damaged_discard.SLOT_MAP for p in plans):
+        fix = catalogue_text("check_damaged_records_slot_map", "for a slot map, mapping that printer's slots again in "
+                             "the Hub is enough. Otherwise {fix}", fix=fix)
+    waiting = [str(p.path) for p in plans if p.unfinished]     # a journal a power cut left: SQLite settles it
+    if waiting:
+        fix = catalogue_text("check_damaged_records_unfinished", "a write to {path} was left unfinished, for example "
+                             "by a power cut, and the Hub finishes or undoes it by itself at its next save: open the "
+                             "Hub's page or try again in a moment, and restore that file from a backup only if this "
+                             "stays. Otherwise {fix}", path=", ".join(waiting), fix=fix)
+    yield Row(FAIL, catalogue_text("check_damaged_records", "{count} damaged records would stop a conversion to "
+                                   "PostgreSQL", count=str(count)), fix, group="Hub", key="hub.damaged-records")
+    lines = [f"{p.path}: {line}" for p in plans for line in (*(r.line for r in p.records), *p.blocked)]
+    for number, line in enumerate(lines[:20]):
+        yield Row(DETAIL, line, group="Hub", key=f"hub.damaged-records.{number}")
 
 
 def settlement_rows() -> Iterator[Row]:
@@ -676,6 +711,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                       key="label-reader.reads-today")
         yield from save_rows()
     yield from rename_rows()
+    yield from damaged_rows()
     if "printers" in on:
         yield from hardware_rows()
         yield from settlement_rows()

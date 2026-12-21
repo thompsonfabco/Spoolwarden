@@ -19,7 +19,7 @@ from typing import Callable
 from .. import config, demo, envnames, firstrun, hostlayout, hubport, modules, pairing, remote, secret_input
 from ..core.constants import FileMode, Timeouts
 from .egress import _enterprise_deps, _enterprise_egress_dropin
-from .plan import Action, bound_actions, log_retired_store
+from .plan import LISTENER_SOURCE, Action, bound_actions, log_retired_store
 from .station_sync import (
     _dropin_says,
     _remote_install,
@@ -132,7 +132,7 @@ def https_local_refusal(url: str) -> str:
         with error:
             try:
                 why = json.load(error).get("reason", "")
-            except (ValueError, AttributeError, OSError):
+            except (ValueError, AttributeError, OSError, http.client.HTTPException):    # the Hub stopped mid-body
                 why = ""
         return f"{url} answered {error.code} {why}".rstrip()
     except (OSError, ValueError, http.client.HTTPException) as error:
@@ -853,6 +853,156 @@ def _datastore_record(ex: _Exec, recompute: bool) -> None:
         print(f"Database mode: {out.message}" + (f" ({out.state.reason}: {out.state.detail})" if out.state.reason else ""))
 
 
+NO_FRESH_ACTIVATION = "SPOOLWARDEN_NO_FRESH_ACTIVATION"  # set by `install.sh --restore`: this apply never activates
+CONVERT_ACTION = "sudo spoolwarden datastore migrate"  # the conversion every interface offers a split Hub with data
+
+
+def _fresh_census() -> frozenset[str] | None:
+    """Plan 5.2: whether no store that T03/T04 move holds user data (the T06-1 census, conversion_preflight
+    .read_sources): the lines of the records an install writes itself that the conversion leaves out
+    (import_registry.SEEDED), or None when there is data. A store that cannot be read, a census that fails, or a
+    record that would stop the conversion or be left out unseeded counts as data: "empty" is never decided from what
+    could not be read."""
+    from ..enterprise.store import conversion_preflight, import_registry
+    from ..import_adapters import core
+    try:
+        source = core.Source.installed()
+        seeded = import_registry.Seeded(source)
+        user_data, stopping, listed = conversion_preflight.read_sources(source, seeded=seeded)
+    except Exception as e:  # noqa: BLE001 - an unreadable Hub is not an empty one
+        print(f"The stores could not be read ({type(e).__name__}): they count as holding data.")
+        return None
+    if user_data or stopping or not set(listed) <= seeded.lines:
+        return None
+    return frozenset(seeded.lines)
+
+
+def _convert_empty(lock, seeded: frozenset[str] = frozenset()) -> None:
+    """The T06 phases with empty inputs and activation steps 5.1.1-5.1.4 (`conversion_recovery.start`), then the
+    archive of step 5.1.5 alone (`archive_sources`: no unit started, snapshot and run file kept), both under the held
+    `lock`, which stays this apply's. The only place the apply calls them; `_finish_activation` ends the run.
+    `seeded`: the census lines of the install's own records the conversion leaves out, the only ones accepted."""
+    from ..enterprise.store import activation_archive, conversion_recovery
+    from ..import_adapters import core
+    live = core.Source.installed()
+    conversion_recovery.start(live, accept=lambda report: set(report.listed) <= seeded, confirm=lambda lines: not lines,
+                              activate=activation_archive.activate, lock=lock)
+    for line in activation_archive.archive_sources(lock, live):
+        print(line)
+
+
+def _after_activation(rest: list[Action]) -> list[Action]:
+    """The rest of the plan once the record says ENTERPRISE_PG: filtered as an ENTERPRISE_PG plan is, with the
+    listener planned again from the database's client list (I06), as plan() does there. The listener actions planned
+    from the local file are dropped (bound_actions); the new drop-in is written and reloaded before Phase 2 starts it,
+    after the native inventory. The backup timer is on in ENTERPRISE_PG whatever the settings say (plan
+    BOUND_MODULES): when Backup is off this plan did not install or start it, so it is installed and started here."""
+    from .. import inventory_api_clients
+    from .. import moonraker_takeover as takeover
+    from .systemd_units import _unit_files
+    try:
+        install, start = takeover.listener_actions(config.load(), inventory_api_clients.load())
+    except Exception as e:  # noqa: BLE001 - an unread list must not switch the listener off
+        raise ApplyError(f"the printer listener's client list could not be read from the database "
+                         f"({type(e).__name__}: {e}); start the database, then {_AGAIN}") from e
+    kept = bound_actions(rest)
+    backup = [u for u in modules.MODULES["backup"].units if Action("enable", u) not in kept]  # Backup off: not planned
+    units = [*install, *(Action("install_unit", f) for u in backup for f in _unit_files(u))]
+    head = [LISTENER_SOURCE, *([] if install else [Action("disable", takeover.UNIT),
+                                                   Action("remove_file", takeover.DROPIN)]),
+            *units, *([Action("daemon_reload")] if units else [])]
+    at = next((n + 1 for n, a in enumerate(kept) if a.kind == "retire_spoolman"), 0)
+    return [*head, *kept[:at], *start, *kept[at:], *(Action("enable", u) for u in backup)]
+
+
+def _archive_left_run(ex: _Exec, lock) -> None:
+    """Step 5.1.5 of a run an earlier apply (or `datastore migrate`) left unfinished, under the held lock and before
+    Phase 2 starts a unit: a fresh activation's run names no unit for the archive to stop, so a unit started first
+    would be running while its folders are moved. Repeatable: the archive's journal says what is moved already.
+    `_finish_activation` still ends the run after Phase 2."""
+    from .. import datastore_mode
+    from ..enterprise.store import activation_archive, conversion_freeze
+    if ex.dry or lock is None or datastore_mode.windows():
+        return
+    if not os.path.lexists(conversion_freeze.run_file(_under(ex.root, str(datastore_mode.record_path())))):
+        return
+    try:
+        for line in activation_archive.archive_sources(lock):
+            print(line)
+    except Exception as e:  # noqa: BLE001 - FreezeRefused and the rest: nothing is started on unmoved folders
+        _fail(Action("datastore_activate_fresh"),
+              ApplyError(f"the old files of the unfinished move to the database were not archived: {e}; see "
+                         "`sudo spoolwarden datastore show`, then `sudo spoolwarden datastore migrate --resume`"))
+
+
+def _finish_activation(ex: _Exec) -> None:
+    """Steps 5.1.6-5.1.7 and the end of the run, after Phase 2 and with the transition lock released
+    (`activation_archive.finish` takes it itself): only when the record says ENTERPRISE_PG and an activated run is
+    unfinished. That is this apply's fresh activation, or one an earlier apply or `datastore migrate` left after a
+    failure; `sudo spoolwarden datastore migrate --resume` finishes it as well."""
+    from .. import datastore_mode
+    from ..enterprise.store import conversion_freeze
+    if ex.dry or datastore_mode.windows():
+        return
+    record = _under(ex.root, str(datastore_mode.record_path()))
+    if not os.path.lexists(conversion_freeze.run_file(record)):
+        return
+    datastore_mode.forget_cache()
+    if datastore_mode.read_mode(record).mode != datastore_mode.ENTERPRISE_PG:
+        return      # MIGRATING or earlier: the conversion tool's run, not one to finish here
+    from ..enterprise.store import activation_archive
+    print("\n==> Starting the Hub on its database")
+    try:
+        for line in activation_archive.finish():
+            print(line)
+    except datastore_mode.TransitionBusy:
+        # the updater (or another root parent) handed this apply the lock and still holds it until it ends; a
+        # standalone apply or the installer's exec had the only copy, so there finish() got it and ran
+        print("The transition lock is still held by the process that started this apply, so the move to the database "
+              "is not finished here. The Hub runs on PostgreSQL; the next `sudo spoolwarden modules apply` or "
+              "`sudo spoolwarden datastore migrate --resume` finishes it.")
+    except Exception as e:  # noqa: BLE001 - FreezeRefused("ready") and the rest: the run file stays for --resume
+        _fail(Action("datastore_activate_fresh"),
+              ApplyError(f"{e}. The Hub stays on PostgreSQL; `sudo spoolwarden datastore show`, then "
+                         "`sudo spoolwarden datastore migrate --resume` or this apply again, finishes it"))
+
+
+def _datastore_activate_fresh(ex: _Exec, lock, eligible: bool) -> bool:
+    """Plan 5.2 `datastore_activate_fresh`: the apply that turned Enterprise on, where no store holds user data, runs
+    the T06 phases with empty inputs and activation steps 5.1.1-5.1.5 under the transition lock it already holds.
+    Steps 5.1.6-5.1.7 are left to Phase 2 of this apply. A Hub with user data stays LEGACY_SPLIT with the conversion
+    offered. `eligible`: the record was HOME or absent when the apply began and the Enterprise database was off
+    before this apply's `enterprise_db`. True when the record is ENTERPRISE_PG afterwards."""
+    from .. import datastore_mode
+    if ex.dry:
+        print("would activate an empty Enterprise database when this apply turns it on and no store holds data")
+        return False
+    if datastore_mode.windows() or lock is None:
+        return False
+    record = _under(ex.root, str(datastore_mode.record_path()))
+    if envnames.env_first(NO_FRESH_ACTIVATION, NO_FRESH_ACTIVATION, ""):
+        print("The backup being restored decides the database: no fresh activation in this apply.")
+        return False
+    if not eligible or datastore_mode.read_mode(record).mode != datastore_mode.LEGACY_SPLIT:
+        return False        # a later apply, an existing split Hub, or a mode only the conversion tool changes
+    print("\n==> Enterprise database: first enable")
+    seeded = _fresh_census()
+    if seeded is None:
+        print("This Hub holds data in its own files, so it stays LEGACY_SPLIT until it is converted: "
+              f"{CONVERT_ACTION}")
+        return False
+    try:
+        _convert_empty(lock, seeded)
+    except Exception as e:  # noqa: BLE001 - FreezeRefused, an import or source that stopped: the mode decides
+        datastore_mode.forget_cache()
+        if datastore_mode.read_mode(record).mode != datastore_mode.LEGACY_SPLIT:
+            raise ApplyError(f"the first activation stopped: {e}; see `sudo spoolwarden datastore show`") from e
+        print(f"The empty database was not activated ({e}); the Hub stays LEGACY_SPLIT: {CONVERT_ACTION}")
+        return False
+    datastore_mode.forget_cache()
+    return datastore_mode.read_mode(record).mode == datastore_mode.ENTERPRISE_PG
+
+
 def _step(ex: _Exec, a: Action) -> None:
     k, arg = a.kind, a.arg
     if k in ("datastore_record", "datastore_recompute"):
@@ -1024,10 +1174,12 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
     ex = _Exec(run, Path(resources), Path(root))
     lock = _apply_lock(ex, actions)
     try:
-        _execute(ex, actions, step)
+        _execute(ex, actions, step, lock)
     finally:
         if lock is not None:
             lock.release()
+    if lock is not None:
+        _finish_activation(ex)
 
 
 def datastore_mode_windows() -> bool:
@@ -1053,14 +1205,19 @@ def _apply_lock(ex: _Exec, actions: list[Action]):
     return None
 
 
-def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | None) -> None:
+def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | None, lock=None) -> None:
     from .. import datastore_mode
 
+    # Plan 5.2: only an apply that began on HOME (or with no record, a first install) and turns the Enterprise
+    # database on may activate a fresh one.
+    fresh_eligible = False
     # Filter a stale full plan under the transition lock. Standalone operations keep their own guards.
     if any(a.kind == "datastore_record" for a in actions):
         current = datastore_mode.read_mode(_under(ex.root, str(datastore_mode.record_path())))
         if current.mode == datastore_mode.ENTERPRISE_PG:
             actions = bound_actions(actions)
+            _archive_left_run(ex, lock)
+        fresh_eligible = current.mode == datastore_mode.HOME or current.reason == "record_missing"
     after_recompute: list[Callable[[], None]] = []
     i = 0
     while i < len(actions):
@@ -1081,9 +1238,18 @@ def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | Non
                 _fail(Action(a.kind, " ".join(pkgs)), e)
             continue
         try:
+            if a.kind == "enterprise_db" and a.arg in ("on", True) and not ex.dry:
+                fresh_eligible = fresh_eligible and _enterprise_db_was_off(ex)   # before this action writes them
+            elif a.kind == "enterprise_db":
+                fresh_eligible = False
             if (a.kind == "enterprise_db" and a.arg in ("on", True)
                     and any(next_action.kind == "datastore_recompute" for next_action in actions[i + 1:])):
                 _enterprise_db(ex, a.arg, after_recompute=after_recompute)
+            elif a.kind == "datastore_activate_fresh":
+                if _datastore_activate_fresh(ex, lock, fresh_eligible):
+                    # The executor filtered for ENTERPRISE_PG once, at the start: the rest of the plan is filtered
+                    # again now, so no later action opens a store this activation sealed and archived.
+                    actions = [*actions[:i + 1], *_after_activation(actions[i + 1:])]
             else:
                 _step(ex, a)
             if a.kind == "datastore_recompute":

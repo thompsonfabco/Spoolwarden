@@ -29,6 +29,7 @@ _START_DATABASE = "start the database, then run this again"  # what to do when t
 REPORT = "report.json"                          # the last validation's findings, in the run's folder
 
 
+_SQLITE_ERROR = 1            # sqlite3.SQLITE_ERROR, the generic result code
 RESTORED = "restored.txt"    # in the snapshot folder: what an abandon has put back
 
 
@@ -274,7 +275,8 @@ def _private_copy(live: core.Source, path: Path, target: Path) -> None:
 
 def _readable(path: Path, database: bool) -> bool:
     """Whether the program could read this file: a database that passes its check, an XML or JSON file that parses, and
-    for any other file not the run of zero bytes a lost write leaves."""
+    for any other file not the run of zero bytes a lost write leaves. A file that could not be looked at (no right, a
+    full disk, an I/O error) is neither: that raises."""
     try:
         if database:
             with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as db:
@@ -287,8 +289,21 @@ def _readable(path: Path, database: bool) -> bool:
         else:
             return not data or data.count(0) != len(data)
         return True
-    except (OSError, ValueError, ET.ParseError, sqlite3.Error):
+    except sqlite3.DatabaseError as exc:
+        # SQLITE_ERROR is about the content; a full disk, an I/O error or no memory says nothing about it
+        code = getattr(exc, "sqlite_errorcode", None)
+        if isinstance(exc, sqlite3.OperationalError) and (code is None or code & 0xff != _SQLITE_ERROR):
+            raise
         return False
+    except (ValueError, ET.ParseError, LookupError, RecursionError):    # an unknown encoding, nesting too deep
+        return False
+
+
+def _why(exc: Exception) -> str:
+    """The reason a file was not checked, without anything of its content."""
+    if isinstance(exc, OSError):
+        return " ".join(filter(None, (exc.strerror or type(exc).__name__, exc.filename and f"({exc.filename})")))
+    return type(exc).__name__
 
 
 def _source_readable(folder: Path, live: core.Source, path: Path, database: bool) -> bool:
@@ -299,9 +314,9 @@ def _source_readable(folder: Path, live: core.Source, path: Path, database: bool
         return _readable(Path(own) / path.name, database)
 
 
-def _lost(folder: Path, names: list[str], live: core.Source) -> list[str]:
+def _lost(folder: Path, names: list[str], live: core.Source, unchecked: list[str]) -> list[str]:
     """Of the changed sources, those abandon puts back: gone, or damaged while the copy is not. Any other is newer than
-    its copy, and the newer file wins."""
+    its copy, and the newer file wins. One that could not be checked is left as it is and added to `unchecked`."""
     entries = {e.get("name"): e for e in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")}
     lost = []
     for name in names:
@@ -309,13 +324,18 @@ def _lost(folder: Path, names: list[str], live: core.Source) -> list[str]:
         if entry is None or entry.get("kind") == "other":
             continue
         path, database = Path(entry.get("source")), entry.get("kind") == "database"
-        info = files.stat_of(live, path)
-        if info is None or (entry.get("kind") != "link" and stat.S_ISLNK(info.st_mode)):
-            lost.append(name)
-        elif entry.get("kind") in ("file", "database") and stat.S_ISREG(info.st_mode) \
-                and (not info.st_size and (folder / name).stat().st_size      # emptied in a frozen Hub
-                     or not _source_readable(folder, live, path, database) and _readable(folder / name, database)):
-            lost.append(name)
+        try:
+            info = files.stat_of(live, path)
+            if info is None or (entry.get("kind") != "link" and stat.S_ISLNK(info.st_mode)):
+                lost.append(name)
+            elif entry.get("kind") in ("file", "database") and stat.S_ISREG(info.st_mode) \
+                    and (not info.st_size and (folder / name).stat().st_size      # emptied in a frozen Hub
+                         or not _source_readable(folder, live, path, database) and _readable(folder / name, database)):
+                lost.append(name)
+        except safe_fs.Refused:
+            raise               # a link: refused by name, nothing is restored through it
+        except Exception as exc:  # noqa: BLE001 - whatever kept the check from ending, the source stays
+            unchecked.append(f"{path}: {_why(exc)}")
     return lost
 
 
@@ -442,11 +462,12 @@ def abandon(live: core.Source | None = None, *, probe=None,
                     raise freezer.FreezeRefused("unit", "still running after the stop: " + ", ".join(still))
             conversion_import.drop(owner, helper, conversion.run_id)
             identical = True            # else the snapshot stays: it may hold the only good copy
+            unchecked: list[str] = []   # sources that could not be checked: the run is then not abandoned
             if conversion.hashes_complete:
                 try:
                     if frozen:          # else the Hub has run: it may have used up what is missing
                         _drop_pending(folder, live)
-                        lost = _lost(folder, freezer.changed(folder, live), live)
+                        lost = _lost(folder, freezer.changed(folder, live), live, unchecked)
                         if lost:
                             _restore(folder, live, lost)
                     unlike = _unlike(folder, live)
@@ -456,10 +477,22 @@ def abandon(live: core.Source | None = None, *, probe=None,
                                     + f"; these differ from the snapshot, which is kept: {', '.join(unlike)}.")
                 except safe_fs.Refused as exc:
                     raise freezer.FreezeRefused("link", " ".join(filter(None, (str(exc), _restored_line(folder))))) from exc
-                except (OSError, ET.ParseError) as exc:
+                except freezer.FreezeRefused:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - whatever it was, no source is replaced for it
                     identical = False
-                    told.append(f"The sources could not be compared with the snapshot ({type(exc).__name__}): nothing "
-                                "further was restored, they are as they are now.")
+                    if isinstance(exc, ET.ParseError) or not os.path.lexists(folder / freezer.MANIFEST):
+                        # there is no snapshot to check against, now or on a later try
+                        told.append(f"The sources could not be compared with the snapshot ({type(exc).__name__}): "
+                                    "nothing further was restored, they are as they are now.")
+                    else:
+                        unchecked.append(f"the sources: {_why(exc)}")
+            if unchecked:
+                raise freezer.FreezeRefused("not_checked", " ".join(filter(None, (
+                    _restored_line(folder), f"Not checked, so left as it is: {'; '.join(unchecked)}. The snapshot in "
+                    f"{folder} is kept and the run is not abandoned: correct the cause, then `sudo spoolwarden "
+                    "datastore migrate --abandon` again. If the cause cannot be corrected, move the named file away: "
+                    "--abandon then puts the snapshot's copy in its place."))))
             if restored := _restored_line(folder):
                 told.append(restored)
             if hasattr(os, "sync"):

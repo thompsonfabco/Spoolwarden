@@ -131,7 +131,8 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     native_inventory = cfg.get("inventory_backend") == "native"
     native_store = native_db()  # the store; the meta file sits beside it
     # The printer listener is on when either list has entries: Klipper printers (the policy) or D12 API clients (3.3).
-    bound = datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
+    recorded = datastore_mode.read_mode()   # the record as this plan finds it
+    bound = recorded.mode == datastore_mode.ENTERPRISE_PG
     if bound:   # D184 Q4 A: the database's units and the backup timer stay; only the user features follow the flag
         on = on | BOUND_MODULES
     listener_install, listener_start = [], []
@@ -230,6 +231,10 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
     acts.append(A("daemon_reload"))
     acts.append(A("datastore_check_enable"))     # enabled before any writer unit is (re)started
+    if "enterprise" in on and (recorded.mode == datastore_mode.HOME or recorded.reason == "record_missing"):
+        # T07-8, plan 5.2: an Enterprise enable on a HOME Hub or a first install activates in this apply when no store
+        # holds user data; the executor checks the rest under the lock. Never with Enterprise off, never for a split Hub.
+        acts.append(A("datastore_activate_fresh"))
     acts.append(A("enable", hostlayout.ARCHIVE_EXPIRE_TIMER))     # the 90 days of a conversion's archive (T07-2)
 
     # Phase 2: start things, the inventory first.

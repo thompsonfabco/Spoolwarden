@@ -128,19 +128,26 @@ def link_target(live: core.Source, path: Path) -> str:
 @contextmanager
 def source(live: core.Source, path: Path):
     """(open file, its status) of the regular source file `path`: no link on the way or at the end, one name only and a
-    permitted owner, all checked on the descriptor that is read."""
-    if not safe_fs.supported():
-        with open(path, "rb") as handle:
-            yield handle, os.fstat(handle.fileno())
-        return
-    with folder(live, path.parent) as dfd:
-        handle = read(dfd, path.name, path)
-    with handle:
-        info = os.fstat(handle.fileno())
-        if info.st_uid not in owners(live):
-            raise safe_fs.Refused(1, f"{path}: a file of another user (uid {info.st_uid}); root does not act through it",
-                                  str(path))
-        yield handle, info
+    permitted owner, all checked on the descriptor that is read. An error while it is used names the file."""
+    try:
+        if not safe_fs.supported():
+            with open(path, "rb") as handle:
+                yield handle, os.fstat(handle.fileno())
+            return
+        with folder(live, path.parent) as dfd:
+            handle = read(dfd, path.name, path)
+        with handle:
+            info = os.fstat(handle.fileno())
+            if info.st_uid not in owners(live):
+                raise safe_fs.Refused(1, f"{path}: a file of another user (uid {info.st_uid}); root does not act through it",
+                                      str(path))
+            yield handle, info
+    except safe_fs.Refused:
+        raise
+    except OSError as exc:      # a read names no file, an open only its last part
+        if exc.filename in (None, path.name):
+            exc.filename = str(path)
+        raise
 
 
 def walk(live: core.Source, top: Path) -> Iterator[tuple[Path, os.stat_result]]:

@@ -383,7 +383,8 @@ def test_a_busy_helper_refusal_reaches_every_final_answer(error, reason):
 def test_a_busy_helper_reply_reaches_the_setup_page_answer(env, error, reason):
     reply = _helper_reply(error)
     page = make(env, lambda req: dict(reply))
-    _assert_busy_answer(post(client(page), "code/check"), reason)
+    answer = post(client(page), "code/check")      # a test client's answer: its bytes are `content`, not `body`
+    _assert_busy_answer(SimpleNamespace(status_code=answer.status_code, headers=answer.headers, body=answer.content), reason)
 
 
 def test_only_the_busy_reasons_are_taken_from_the_helper():

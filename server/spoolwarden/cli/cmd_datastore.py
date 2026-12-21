@@ -3,7 +3,8 @@
 No command here moves an installation to MIGRATING or ENTERPRISE_PG: `check-start` only writes what the root rules
 give (HOME, LEGACY_SPLIT, RECOVERY_REQUIRED) or restores the mode a dead migration left, and `clear` only removes a
 leftover record from an earlier installation. `revalidate` leaves RECOVERY_REQUIRED only for HOME or LEGACY_SPLIT,
-when the root rules give that again.
+when the root rules give that again. `rebind` alone takes a RECOVERY_REQUIRED record back to ENTERPRISE_PG, after a
+confirmation.
 """
 from __future__ import annotations
 
@@ -94,6 +95,40 @@ def _handle_revalidate(args, **_kw) -> int:
     return 0
 
 
+def _handle_rebind(args, **_kw) -> int:
+    """Bind the record to its PostgreSQL database again, once the owner confirms what was found."""
+    demo.stop()  # the record is the host's, never the demo's
+    if not _require_root():
+        return output.NEEDS_SUDO
+    from ..enterprise.store import datastore_rebind
+    from . import context
+
+    try:
+        seen = datastore_rebind.inspect(args.database or "")
+        print(f"Server: {seen.server}, port {seen.port}")
+        print(f"Database: {seen.database_name}" + (f" (the record names {seen.record.database_name})"
+                                                   if seen.database_name != seen.record.database_name else ""))
+        print(f"Epoch: {seen.epoch} in the database, {seen.record.epoch} in the record; the new one is above both.")
+        if seen.epoch < seen.record.epoch:
+            print("This copy is older than the one last used: what was written after it is not in it.")
+        stop = context._confirm("Bind this installation to this database?", "Re-binding the database", yes=args.yes)
+        if stop is not None:
+            return stop
+        with datastore_mode.transition_lock():
+            record = datastore_rebind.rebind(seen)
+    except datastore_mode.DatastoreRefused as e:
+        _refusal_error(e)
+        return 1
+    except datastore_mode.RecordWriteError as e:
+        _err_line(f"the record was not written: {e}")
+        return 1
+    except Exception as e:  # noqa: BLE001 - a database that does not answer, or settings that cannot be written
+        _err_line(f"the database was not re-bound: {type(e).__name__}: {e}")
+        return 1
+    print(f"Database mode: {record.mode} written (epoch {record.epoch}). Run `sudo spoolwarden modules apply`.")
+    return 0
+
+
 def _handle_clear(args, **_kw) -> int:
     demo.stop()  # the record is the host's, never the demo's
     if not _require_root():
@@ -148,6 +183,56 @@ def _handle_discard_rename(args, **_kw) -> int:
             return 1
         print(f"Discarded the {item.text}." + ("" if copy is None else f" The unreadable file is kept as {copy}."))
     return 0
+
+
+def _handle_discard_damaged(args, **_kw) -> int:
+    """D519: list every damaged record of the five compared stores, ask, then remove them file by file, each after a
+    copy of the whole file. A file this command does not change is named with what to do instead."""
+    from ..enterprise.store import damaged_discard as dd
+    from . import context
+
+    if not _require_root():
+        return output.NEEDS_SUDO
+    try:
+        plans = dd.survey()
+    except datastore_mode.DatastoreRefused as e:
+        _refusal_error(e)
+        return 1
+    except dd.Refused as e:
+        _err_line(f"nothing was removed: {e}")
+        return 1
+    if not plans:
+        print("No damaged record was found.")
+        return 0
+    for plan in plans:
+        print(f"{plan.path}:")
+        for line in (*(r.line for r in plan.records), *plan.blocked):
+            print(f"  {line}")
+        if plan.blocked:
+            print(f"  Not changed: {plan.advice}.")
+    todo = [p for p in plans if p.records and not p.blocked]
+    if not todo:
+        return 1
+    count = sum(len(p.records) for p in todo)
+    stop = context._confirm(f"Remove these {count} damaged records from {len(todo)} files? A copy of each whole file "
+                            "is kept first; the sound records stay as they are.", "Removing the damaged records",
+                            yes=args.yes)
+    if stop is not None:
+        return stop
+    status = 0 if len(todo) == len(plans) else 1
+    for plan in todo:
+        try:
+            kept = dd.discard(plan)
+        except datastore_mode.DatastoreRefused as e:
+            _refusal_error(e)
+            return 1
+        except Exception as e:  # noqa: BLE001 - this file is as the text says; go on with the next
+            _err_line(f"{plan.path}: {e}")
+            status = 1
+            continue
+        print(f"Removed {len(plan.records)} damaged records from {plan.path}. The whole file as it was is kept in "
+              f"{kept}; when you no longer need it: sudo rm -rf -- {kept}")
+    return status
 
 
 def _handle_prepare_backup(args, **_kw) -> int:
@@ -255,7 +340,7 @@ def _handle_migrate(args, **_kw) -> int:
         _refusal_error(e)
         return _migrate_stopped("The database mode did not allow it.")
     except FreezeRefused as e:
-        return _migrate_stopped(e.message, resume=e.code != "dropping")
+        return _migrate_stopped(e.message, resume=e.code not in ("dropping", "not_checked"))   # rows are gone
     except SourceChanged:
         return _migrate_stopped("a source changed during the import")
     except ImportStopped as e:
@@ -280,12 +365,20 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module re
     CommandSpec(path=("datastore", "revalidate"),
                 help="read the facts again and leave RECOVERY_REQUIRED when they give HOME or LEGACY_SPLIT",
                 requires_root=True, handler=_handle_revalidate),
+    CommandSpec(path=("datastore", "rebind"), help="bind the record to its PostgreSQL database again (asks)",
+                args=(ArgSpec(("--database",), {"metavar": "NAME", "help": "the database, when its name changed"}),
+                      ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"})),
+                requires_root=True, handler=_handle_rebind),
     CommandSpec(path=("datastore", "clear"), help="remove a record left by an earlier installation (asks)",
                 args=(ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"}),),
                 requires_root=True, handler=_handle_clear),
     CommandSpec(path=("datastore", "discard-rename"), help="give up an unfinished location or printer rename (asks)",
                 args=(ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"}),),
                 requires_root=True, handler=_handle_discard_rename),
+    CommandSpec(path=("datastore", "discard-damaged"),
+                help="remove the damaged records that stop a conversion, after a copy of each file (asks)",
+                args=(ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"}),),
+                requires_root=True, handler=_handle_discard_damaged),
     CommandSpec(path=("datastore", "prepare-backup"), help="an encrypted backup with the database, for a conversion",
                 requires_root=True, handler=_handle_prepare_backup),
     CommandSpec(path=("datastore", "migrate"), help="convert to PostgreSQL, or resume or abandon a conversion",

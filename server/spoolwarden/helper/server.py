@@ -231,8 +231,9 @@ def _handle(req) -> dict:
             if op not in NO_CODE_OPS:
                 _access(req, spec.access if spec is not None else None)
             elif op not in BASE_NO_CODE_OPS and not _is_enterprise_request():
-                # The Hub records the epoch even when the Enterprise module is disabled.
-                state = datastore_mode.read_mode() if op == "datastore_copy_epoch" else None
+                # The Hub records the epoch, and a stale database, even when the Enterprise module is disabled.
+                state = (datastore_mode.read_mode()
+                         if op in ("datastore_copy_epoch", "datastore_mark_stale") else None)
                 if state is not None and not state.ok:
                     raise state.refusal()
                 if state is None or state.mode != datastore_mode.ENTERPRISE_PG:
