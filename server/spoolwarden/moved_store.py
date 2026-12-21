@@ -106,14 +106,16 @@ def _run_after(after: list) -> None:
 
 
 @contextlib.contextmanager
-def write(process: str | None = None) -> Iterator[Any]:
+def write(process: str | None = None, *, own: bool = False) -> Iterator[Any]:
     """One write transaction (root: the helper's; else the service's), committed when the block ends without error.
     The web unit has no write role: there it raises `Unreachable` (an OSError). Who acted goes into the rows (`actor`)
     and into the event the caller records with `tx.event` or `event_sink.emit` inside the block: one transaction, so
-    a failed event insert fails the change. A write opened inside another one of the same process joins it."""
+    a failed event insert fails the change. A write opened inside another one of the same process joins it, unless
+    `own`: then it commits on its own when its block ends, for a record that must be kept before an outside effect
+    (a printer rename's plan, before the first spool moves)."""
     name = _process(process)
     held = _OPEN.get()
-    if held is not None and held.process == name:
+    if held is not None and held.process == name and not own:
         yield held.tx
         return
     with _reachable():

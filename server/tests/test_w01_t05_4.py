@@ -260,3 +260,52 @@ def test_sensor_transfer_rolls_back_with_its_event(station, monkeypatch):
     observations.transfer(STATION, row["epoch"], row["revision"], "usr_t054", "usr_admin")
     assert _count("SELECT count(*) FROM monitoring.sensor_binding WHERE device = %s", STATION) == 2
     assert len(_events("settings.changed")) == before + 1
+
+
+# ---- review round 2: the rename plan is kept on its own; the rule journal commits inside its lock
+
+def test_rename_plan_is_kept_when_a_move_fails_and_the_same_rename_finishes(pg_events, monkeypatch):
+    from unittest.mock import Mock
+    from spoolwarden import inventory_identity, inventory_port
+    from spoolwarden.bridge import registry
+    from spoolwarden.inventory_client import InventoryError
+    monkeypatch.setattr(inventory_port, "inventory_provider", lambda sm: sm)
+    monkeypatch.setattr(inventory_identity, "client_authority", lambda sm: None)
+    registry.upsert(registry.Printer("B1", name="Before", configured=True))
+    old, new = registry._slot_prefix("Before"), registry._slot_prefix("After")
+    spools = {1: old + "A1", 2: old + "A2"}     # spool id -> its location as the inventory holds it
+    refused = {2}                               # spool ids whose move the inventory refuses
+
+    def update(sid, body):
+        if sid in refused:
+            raise InventoryError("refused")
+        spools[sid] = body["location"]
+        return {"id": sid, **body}
+
+    client = Mock()
+    client.list_spools.side_effect = lambda: [{"id": sid, "location": at} for sid, at in spools.items()]
+    client.update_spool.side_effect = update
+    with pytest.raises(registry.RenameBlocked, match="Retry the same name"):
+        registry.rename("B1", "After", actor=PERSON, inventory_client=client)
+    assert spools == {1: new + "A1", 2: old + "A2"}
+    plan = registry.slot_rename_plan()
+    assert plan is not None and (plan["old"], plan["new"]) == ("Before", "After")
+    assert registry.load()["B1"].name == "Before"
+    assert _events("printer.changed") == []
+
+    refused.clear()
+    assert registry.rename("B1", "After", actor=PERSON, inventory_client=client) is True
+    assert spools == {1: new + "A1", 2: new + "A2"}
+    assert registry.slot_rename_plan() is None
+    assert registry.load()["B1"].name == "After"
+    assert len(_events("printer.changed")) == 1
+
+
+def test_own_write_commits_inside_an_open_write(pg_events):
+    with moved_store.write() as outer:
+        with moved_store.write(own=True) as inner:
+            assert inner is not outer and moved_store.event_tx() is inner
+            library._local_table().put(inner, {"entry_id": "acme--own", "body": {"vendor": "Acme"}})
+        assert moved_store.event_tx() is outer
+        with moved_store.read() as tx:
+            assert library._local_table().get(tx, "acme--own") is not None
