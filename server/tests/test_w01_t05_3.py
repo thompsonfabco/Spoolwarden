@@ -513,11 +513,11 @@ def test_f6_a_single_secret_names_the_request_actor(moved_pg):
     from spoolwarden import event_sink
     from spoolwarden.enterprise.store.repos import intake_state_c
     with event_sink.acting(PERSON), moved_store.write() as tx:
-        intake_state_c.set_secret(tx, "S09", "reader-token")
-    assert sealed_by("S09") == ["user:usr_t05"]
+        intake_state_c.set_secret(tx, "O17", "reader-token")
+    assert sealed_by("O17") == ["user:usr_t05"]
     with moved_store.write() as tx:    # no request: the Hub itself
-        intake_state_c.set_secret(tx, "S09", "reader-token-2")
-    assert sealed_by("S09") == ["hub"]
+        intake_state_c.set_secret(tx, "O17", "reader-token-2")
+    assert sealed_by("O17") == ["hub"]
 
 
 def test_f6_a_webhook_rule_key_names_the_request_actor(moved_pg, monkeypatch):
@@ -598,3 +598,24 @@ def test_f7_an_accepted_request_is_sent_after_a_restart_and_keeps_who_asked(move
     assert outbox.resend_pending(DATASET) == 1
     assert service.keys == ["op-t05-3", "op-t05-3"]
     assert requested_by("op-t05-3") == ("user:usr_t05", "confirmed")
+
+
+def test_f7_a_hub_retry_of_a_refused_request_keeps_who_asked(moved_pg):
+    from spoolwarden import event_sink
+    from spoolwarden.inventory import outbox
+    with event_sink.acting(PERSON):
+        outbox.keep("op-t05-9", "POST", "spool/9/use", {"g": 1}, dataset_id=DATASET)
+    with moved_store.write() as tx:
+        tx.cur.execute("UPDATE ops.inventory_outbox SET state = 'refused' WHERE operation_id = 'op-t05-9'")
+    outbox.keep("op-t05-9", "POST", "spool/9/use", {"g": 1}, dataset_id=DATASET)    # the Hub tries again
+    assert requested_by("op-t05-9") == ("user:usr_t05", "pending")
+
+
+@pytest.mark.parametrize("enterprise", [True, False])
+def test_f6_a_helper_operation_runs_as_who_asked(monkeypatch, enterprise):
+    from spoolwarden import event_sink
+    from spoolwarden.helper import server
+    monkeypatch.setattr(server, "_is_enterprise_request", lambda: enterprise)
+    monkeypatch.setattr(server, "_request_actor", lambda _req: PERSON)
+    with server._as_requester({}):
+        assert event_sink.actor_ref() == ("user:usr_t05" if enterprise else "hub")

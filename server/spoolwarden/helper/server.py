@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import contextlib
 import logging
 import os
 import socket
@@ -118,6 +119,12 @@ def _make_pg_helper_sink(event_sink_mod, req):
     return _PgHelperSink()
 
 
+def _as_requester(req):
+    """With Enterprise on, run the operation as whoever asked, so the rows it writes (a sealed key or token) name them."""
+    from spoolwarden import event_sink
+    return event_sink.acting(_request_actor(req)) if _is_enterprise_request() else contextlib.nullcontext()
+
+
 def handle(req) -> dict:
     """One request -> one reply {ok, status[, error][, ...]}. Never raises."""
     from spoolwarden import event_sink
@@ -224,11 +231,12 @@ def _handle(req) -> dict:
                     raise state.refusal()
                 if state is None or state.mode != datastore_mode.ENTERPRISE_PG:
                     raise Refused(409, "the Enterprise Feature is off")
-            if op in LOCKED_OPS:
-                with _jobs._job_lock():
+            with _as_requester(req):
+                if op in LOCKED_OPS:
+                    with _jobs._job_lock():
+                        reply = {"ok": True, "status": 200, **OPS[op](req)}
+                else:
                     reply = {"ok": True, "status": 200, **OPS[op](req)}
-            else:
-                reply = {"ok": True, "status": 200, **OPS[op](req)}
         if _jobs._STARTED:
             reply["job_run"] = _jobs._STARTED[-1]
         log.debug("setup helper: op=%s status=200 elapsed_ms=%.1f", op_label, (time.monotonic() - t0) * 1000)
