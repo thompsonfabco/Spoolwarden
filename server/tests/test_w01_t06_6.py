@@ -6,6 +6,8 @@ import argparse
 import contextlib
 import json
 import shutil
+import sqlite3
+from contextlib import closing
 
 import pytest
 from test_w01_t06_3 import Units, hub, posix_only  # noqa: F401 - hub is a fixture
@@ -328,3 +330,27 @@ def test_after_the_mode_was_given_back_a_missing_source_is_listed_and_the_snapsh
     assert "state/a.xml" in told and "sudo rm -rf -- " in told and not (hub.state / "a.xml").exists()
     assert (run.source.state / "a.xml").read_text() == "<a/>" and not freezer.run_file().exists()
 
+
+
+@posix_only
+def test_a_snapshot_of_a_real_tree_is_taken(tmp_path):
+    """Nothing of the snapshot is replaced; only the database dump, which needs PostgreSQL, is a file written here."""
+    from spoolwarden.enterprise.store import conversion_files, conversion_freeze
+    from spoolwarden.import_adapters import core
+
+    roots = [tmp_path / name for name in ("etc", "state", "web", "inventory")]
+    for root in roots:
+        root.mkdir()
+    (roots[1] / "events").mkdir()
+    (roots[1] / "events" / "log.xml").write_text("<events/>")
+    (roots[1] / ("half" + conversion_files.PENDING_SUFFIX)).write_text("x")
+    with closing(sqlite3.connect(roots[3] / "items.db")) as db:
+        db.execute("CREATE TABLE item (id INTEGER)")
+        db.commit()
+    source = core.Source(*roots, tmp_path / "backups")
+    folder = tmp_path / "snapshot"
+    conversion_freeze.snapshot(conversion_freeze.Frozen(None, ()), source, folder,
+                               dump=lambda target, holder: target.write_bytes(b"dump"))
+    assert (folder / "state" / "events" / "log.xml").read_text() == "<events/>"
+    assert (folder / "inventory" / "items.db").exists() and not list(folder.rglob("*" + conversion_files.PENDING_SUFFIX))
+    assert conversion_freeze.changed(folder, source) == []
