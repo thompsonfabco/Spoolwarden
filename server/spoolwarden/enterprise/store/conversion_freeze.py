@@ -214,9 +214,9 @@ def _walk(source: core.Source) -> Iterator[tuple[str, Path, os.stat_result]]:
         root = getattr(source, root_name)
         if not root.is_dir():
             continue
-        for folder, folders, files in os.walk(root):
+        for folder, folders, names in os.walk(root):    # not `files`: `one` reads the module of that name
             folders.sort()
-            for name in sorted(folders + files):
+            for name in sorted(folders + names):
                 path = Path(folder) / name
                 yield from one(f"{root_name}/{path.relative_to(root).as_posix()}", path)
     for name in FOLLOW_QUEUES:
