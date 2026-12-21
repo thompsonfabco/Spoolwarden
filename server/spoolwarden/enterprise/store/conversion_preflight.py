@@ -19,6 +19,7 @@ from ... import config, storage
 from ... import datastore_mode as dm
 from ...import_adapters import core, events
 from ...inventory import save_records
+from . import conversion_files
 from . import import_registry
 
 MAX_BACKUP_AGE = 24 * 3600.0        # seconds; the newest verified backup may be this old
@@ -319,21 +320,38 @@ def refused_storage(source: core.Source):
 
 
 def second_names(source: core.Source) -> tuple[Refusal, ...]:
-    """Source files with another name: root neither reads nor replaces one (D520), so they are settled before anything
-    stops."""
-    found = []
+    """Source files root will not act on (D520), found before anything stops: a file with another name, one refusal for
+    all its names, and a file of a user who is none of the Hub's."""
+    names: dict[tuple[int, int], list[str]] = {}    # (device, file number) -> the names with more than one
+    foreign, allowed = [], None
     for root in (source.etc, source.state, source.web, source.inventory, source.backups and source.backups /
                  "klipper-follow-queue", source.backups and source.backups / "klipper-follow-queue.work"):
         if root is None:
             continue
-        paths = [root] if root.is_file() else (Path(where) / name for where, _folders, names
-                                               in os.walk(root, onerror=_raise_unless_absent) for name in names)
+        paths = [root] if root.is_file() else (Path(where) / name for where, _folders, found
+                                               in os.walk(root, onerror=_raise_unless_absent) for name in found)
         for path in paths:
             info = os.lstat(path)
-            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
-                found.append(str(path))
-    return tuple(Refusal("second_name", f"{path} has a second name (a hard link).",
-                         "remove the extra name, then check again") for path in sorted(found))
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if info.st_nlink > 1:
+                names.setdefault((info.st_dev, info.st_ino), []).append(str(path))
+            if os.name != "nt":
+                allowed = allowed if allowed is not None else conversion_files.owners(source)
+                if info.st_uid not in allowed:
+                    foreign.append(Refusal("owner", f"{path} belongs to another user (uid {info.st_uid}).",
+                                           "give it to the service that uses it, then check again"))
+    return (*(_two_names(sorted(found)) for found in sorted(names.values(), key=min)), *foreign)
+
+
+def _two_names(names: list[str]) -> Refusal:
+    if len(names) == 1:
+        return Refusal("second_name", f"{names[0]} has a second name (a hard link) outside the source folders.",
+                       f"find it (sudo find / -xdev -samefile {names[0]}) and remove that one, not this file")
+    upload = [name for name in names if "quarantine" in Path(name).parts]
+    which = f"remove {upload[0]}, the finished upload's leftover" if upload else "remove one of them, never all"
+    return Refusal("second_name", f"{' and '.join(names)} are one file under two names (a hard link).",
+                   f"{which}, then check again")
 
 
 def unfinished_work(source: core.Source) -> tuple[Refusal, ...]:

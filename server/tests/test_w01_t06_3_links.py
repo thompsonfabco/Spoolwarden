@@ -2,6 +2,7 @@
 in a folder of the path or after the listing, and refuses a file with a second name."""
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import sqlite3
@@ -11,8 +12,9 @@ from types import SimpleNamespace
 import pytest
 
 from spoolwarden import safe_fs
+from spoolwarden.enterprise.store import conversion_files as files
 from spoolwarden.enterprise.store import conversion_freeze as freezer
-from spoolwarden.enterprise.store import conversion_preflight
+from spoolwarden.enterprise.store import conversion_preflight, conversion_recovery
 from spoolwarden.import_adapters import core
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="folder descriptors are POSIX")   # every test here
@@ -113,3 +115,30 @@ def test_a_second_name_is_refused_before_anything_stops_and_by_the_copy(source, 
     with pytest.raises(freezer.FreezeRefused) as refused:
         _snapshot(source, tmp_path)
     assert refused.value.code == "link"
+
+
+def test_two_names_are_one_refusal_that_keeps_one_of_them(source):
+    (source.state / "production" / "quarantine").mkdir(parents=True)
+    (source.state / "production" / "artifacts").mkdir()
+    (source.state / "production" / "quarantine" / "up").write_text("x")
+    os.link(source.state / "production" / "quarantine" / "up", source.state / "production" / "artifacts" / "d")
+    (found,) = conversion_preflight.second_names(source)
+    assert "are one file" in found.message and f"remove {source.state / 'production' / 'quarantine' / 'up'}" in found.action
+
+
+def test_a_file_of_a_user_who_is_not_listed_is_refused_before_anything_stops(source, monkeypatch):
+    monkeypatch.setattr(files, "owners", lambda live: frozenset())
+    assert {r.code for r in conversion_preflight.second_names(source)} == {"owner"}
+
+
+def test_a_copy_that_fails_does_not_call_the_newer_source_damaged(source, tmp_path, monkeypatch):
+    _snapshot(source, tmp_path)
+    (source.state / "sub" / "a.xml").write_text("<newer/>")
+
+    def full(*_args):
+        raise OSError(errno.ENOSPC, "no space left")
+
+    monkeypatch.setattr(conversion_recovery, "_private_copy", full)
+    with pytest.raises(OSError):
+        conversion_recovery._lost(tmp_path / "snapshot", ["state/sub/a.xml"], source)
+    assert (source.state / "sub" / "a.xml").read_text() == "<newer/>"

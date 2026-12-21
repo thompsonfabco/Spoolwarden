@@ -3,7 +3,6 @@ check may undo by itself. The point of no return is the cutover row and nothing 
 the authority and abandon gives the earlier installation back."""
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import shutil
@@ -242,6 +241,8 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
                 else:
                     try:
                         moved = freezer.changed(folder, live)
+                    except safe_fs.Refused as exc:
+                        raise freezer.FreezeRefused("link", str(exc)) from exc
                     except (OSError, ET.ParseError) as exc:
                         raise freezer.FreezeRefused("snapshot_gone", f"the snapshot in {folder} cannot be read "
                                                     f"({type(exc).__name__}): abandon this run") from exc
@@ -266,21 +267,19 @@ def _live_path(live: core.Source, name: str) -> Path:
     return getattr(live, top) / rest
 
 
-def _readable(path: Path, database: bool, live: core.Source | None = None) -> bool:
+def _private_copy(live: core.Source, path: Path, target: Path) -> None:
+    with files.source(live, path) as (handle, _info), open(target, "xb") as copy:
+        shutil.copyfileobj(handle, copy)
+
+
+def _readable(path: Path, database: bool) -> bool:
     """Whether the program could read this file: a database that passes its check, an XML or JSON file that parses, and
-    for any other file not the run of zero bytes a lost write leaves. With `live` it is a source: it is read through
-    checked folders, and SQLite sees a private copy."""
+    for any other file not the run of zero bytes a lost write leaves."""
     try:
-        with contextlib.ExitStack() as held:
-            if live is not None:
-                with files.source(live, path) as (handle, _info):
-                    own = Path(held.enter_context(tempfile.TemporaryDirectory()))
-                    (own / path.name).write_bytes(handle.read())
-                    path = own / path.name
-            if database:
-                with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as db:
-                    return db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
-            data = path.read_bytes()
+        if database:
+            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as db:
+                return db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        data = path.read_bytes()
         if path.suffix == ".xml":
             ET.fromstring(data)
         elif path.suffix == ".json":
@@ -290,6 +289,14 @@ def _readable(path: Path, database: bool, live: core.Source | None = None) -> bo
         return True
     except (OSError, ValueError, ET.ParseError, sqlite3.Error):
         return False
+
+
+def _source_readable(folder: Path, live: core.Source, path: Path, database: bool) -> bool:
+    """_readable of a source, on a private copy in the run's folder. A copy that cannot be made (a full disk) says
+    nothing about the source and raises: a sound, newer file must not be taken for damaged."""
+    with tempfile.TemporaryDirectory(dir=folder) as own:
+        _private_copy(live, path, Path(own) / path.name)
+        return _readable(Path(own) / path.name, database)
 
 
 def _lost(folder: Path, names: list[str], live: core.Source) -> list[str]:
@@ -307,7 +314,7 @@ def _lost(folder: Path, names: list[str], live: core.Source) -> list[str]:
             lost.append(name)
         elif entry.get("kind") in ("file", "database") and stat.S_ISREG(info.st_mode) \
                 and (not info.st_size and (folder / name).stat().st_size      # emptied in a frozen Hub
-                     or not _readable(path, database, live) and _readable(folder / name, database)):
+                     or not _source_readable(folder, live, path, database) and _readable(folder / name, database)):
             lost.append(name)
     return lost
 
