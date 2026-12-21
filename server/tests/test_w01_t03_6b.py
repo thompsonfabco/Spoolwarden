@@ -1,7 +1,9 @@
-"""T03-6 rework (D468.4, D470, D472): the Hub's usage state over a restart in ENTERPRISE_PG (migration 0071), a usage
-entry's `why` and `earlier` (0069), a 7912 report counted once, the Klipper catch-up after a real outage, the owner's
-word on an unclear debit, removed printers in the analytics, the activity-audit switch on the inventory service's
-audit rows, and the built-in inventory's production enrolment and its renewal after a restore from PostgreSQL alone."""
+"""T03-6 rework (D468.4, D470, D472, review round 2): the Hub's usage state over a restart in ENTERPRISE_PG (migration
+0071), a usage entry's `why` and `earlier` (0069), a 7912 report counted once, the Klipper catch-up after a real outage,
+a kept request after an inventory restore, the owner's word on an unclear debit, a debit cut off by a stop, a start
+while the Hub's table cannot be read, removed printers in the analytics, the activity-audit switch on the inventory
+service's audit rows, and the built-in inventory's production enrolment and its renewal after a restore from PostgreSQL
+alone."""
 from __future__ import annotations
 
 import argparse
@@ -13,10 +15,10 @@ import uuid
 import pytest
 
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
-from spoolwarden import analytics, datastore_mode, native_inventory_service as nis
+from spoolwarden import analytics, datastore_mode, moved_store, native_inventory_service as nis
 from spoolwarden.bridge import last_print, settlement, usage, usage_ledger, usage_state
 from spoolwarden.bridge.klipper import usage as kusage
-from spoolwarden.enterprise.store.inventory_repo import hub_state
+from spoolwarden.enterprise.store.inventory_repo import hub_state, outbox as repo_outbox
 from spoolwarden.inventory import outbox
 from spoolwarden.inventory_client import InventoryError
 from spoolwarden.inventory_database import NativeInventory
@@ -185,23 +187,51 @@ def test_a_first_catch_up_starts_at_the_first_missed_job(service, pg_role_conn, 
     assert ids == {"k-8", "k-9"}
 
 
-def test_a_refused_job_is_counted_and_the_catch_up_goes_on(service, pg_role_conn, monkeypatch):
-    """L1: a refusal is counted in Checks, at the job's end and in a catch-up, and never stops the printer for good."""
+def test_a_refused_job_is_counted_once_and_the_catch_up_goes_on(service, pg_role_conn, monkeypatch):
+    """L1, R5: the service refuses the job at its end, which counts it in Checks; a catch-up that passes over it later
+    does not count it again, and the printer is never stopped for good."""
     first, bad, later = (_job("7", 1_800_000_000), _job("8", 1_800_000_100), _job("9", 1_800_000_200))
     kusage.record(KLIPPER, first, None)
-    real = kusage._send
+    real = service.keyed
 
-    def refuse_eight(pid, entry):
-        if entry["id"] == "k-8":
-            raise InventoryError("no", status=422)
-        return real(pid, entry)
+    def refuse_eight(method, path, body, headers):
+        if headers["Idempotency-Key"].endswith(":k-8"):
+            raise InventoryError("no", status=422, body={"code": "invalid_usage"})
+        return real(method, path, body, headers)
 
-    monkeypatch.setattr(kusage, "_send", refuse_eight)
+    monkeypatch.setattr(service, "keyed", refuse_eight)
     assert kusage.record(KLIPPER, bad, None) is None
+    assert kusage.counts()[1] == 1
     kusage._set_waiting(KLIPPER, True, {"job": "8", "started": 1_800_000_100})
     assert kusage.catch_up(KLIPPER, History(first, bad, later)) is True
-    assert kusage.counts()[1] == 2
+    assert kusage.counts()[1] == 1
     assert _count(pg_role_conn, "SELECT count(*) FROM inventory.usage_entry WHERE id = 'k-9'") == 1
+    assert _count(pg_role_conn, "SELECT count(*) FROM inventory.usage_entry WHERE id = 'k-8'") == 0
+
+
+def test_a_klipper_request_kept_for_an_inventory_since_restored_is_never_sent(service, pg_role_conn, monkeypatch):
+    """R4: a job's request was kept for the inventory before a restore; neither a catch-up nor the start sends it to the
+    restored one, where its spool id may name another spool."""
+    first, second = _job("7", 1_800_000_000), _job("8", 1_800_000_100)
+    kusage.record(KLIPPER, first, None)
+    lost = _LostOnTheWay(outbox._deliver)
+    monkeypatch.setattr(outbox, "_deliver", lost)
+    assert kusage.record(KLIPPER, second, 2) is None        # kept for the old inventory; it never arrived
+    lost.on = False
+    restored = "b" * 64     # the inventory the Hub works with after the restore
+    monkeypatch.setattr(usage_ledger, "_dataset", lambda: restored)
+    _forget_process()
+    entry = kusage._entry(KLIPPER, second, 2, spool=None, origin=None)
+    with pytest.raises(InventoryError) as other:
+        usage_ledger.record_kept_first(KLIPPER, entry)
+    assert other.value.status == 409 and other.value.body["code"] == "outbox_other_dataset"
+    with moved_store.write() as tx:     # what the Hub's start does after the restore
+        repo_outbox.set_aside(tx.cur, restored)
+    with pytest.raises(InventoryError) as aside:    # set aside: not sent even for the inventory it was kept for
+        outbox.resend_kept(usage_ledger.use_key(KLIPPER, "k-8"), dataset_id=DATASET)
+    assert aside.value.body["code"] == "outbox_other_dataset"
+    assert _count(pg_role_conn, "SELECT count(*) FROM inventory.usage_entry WHERE id = 'k-8'") == 0
+    assert (_left(service), _left(service, 2)) == (100, 100)
 
 
 # --------------------------------------------------------------------------------- the owner's word on an unclear debit
@@ -259,6 +289,62 @@ def test_a_withdrawn_debit_kept_again_is_due_again(service):
     assert usage_ledger.withdraw_debit(SERIAL, entry["id"])
     usage_ledger.keep_debit(SERIAL, entry)
     assert outbox.resend_pending(DATASET) == 1 and _left(service) == 97
+
+
+def test_taken_off_while_the_debit_is_still_on_its_way_keeps_the_debits_row(service, pg_role_conn, monkeypatch):
+    """R3: the debit commits after the receipt was asked; the row recorded for "taken off" is then refused as recorded
+    already, which ends the plan instead of failing it at every retry."""
+    row = _unclear(service, monkeypatch, arrives=False)
+    key, method, path, body = usage_ledger._debit(SERIAL, row["entry"], row.get("material"))
+    asked = usage_ledger.has_receipt
+
+    def late(printer, entry_id):
+        found = asked(printer, entry_id)
+        service.keyed(method, path, body, {"Idempotency-Key": key, "X-Spoolwarden-Producer": "hub"})   # it lands now
+        return found
+
+    monkeypatch.setattr(usage_ledger, "has_receipt", late)
+    shown = settlement.resolve(row["id"], True, row["attempt"], None)
+    assert shown["id"] == row["id"] and _left(service) == 97
+    assert _count(pg_role_conn, "SELECT count(*) FROM inventory.usage_entry WHERE id = %s", row["id"]) == 1
+    assert _count(pg_role_conn, "SELECT count(*) FROM ops.hub_usage_state WHERE kind = 'plan'") == 0
+
+
+def test_a_debit_cut_off_by_a_stop_is_settled_by_its_receipt(service, pg_role_conn):
+    """R1: a stop after the request left and before its answer was saved leaves the row `sending`. While the kept debit
+    is still to be sent the plan is looked at again; once the outbox has sent it, its receipt settles the row and
+    nothing waits for the owner."""
+    plan = _plan((3.0, True))
+    settlement._store(SERIAL, plan)
+    row = plan["rows"][0]
+    row.update(state=settlement.SENDING, attempt=1)
+    settlement._save(SERIAL, plan)
+    settlement.finished(plan)
+    _forget_process()
+    assert settlement.recover(None) is True         # not sent yet: no receipt, and the start sends it
+    assert outbox.resend_pending(DATASET) == 1
+    assert settlement.recover(None) is False
+    assert settlement.waiting(SERIAL) == [] and _left(service) == 97
+    assert _count(pg_role_conn, "SELECT count(*) FROM inventory.usage_entry WHERE id = %s AND state = 'confirmed'",
+                  row["id"]) == 1
+    assert _count(pg_role_conn, "SELECT count(*) FROM ops.hub_usage_state WHERE kind = 'plan'") == 0
+
+
+def test_a_start_while_the_hubs_table_cannot_be_read_tries_again(service, pg_role_conn, monkeypatch):
+    """R2: the database is away when the Hub starts: finding no plan is "try again later", not "nothing left"."""
+    monkeypatch.setattr(settlement.registry, "load", lambda: {})
+    plan = settlement.begin(SERIAL, {"subtask": "cube", "outcome": "finished"}, 100.0)
+    _forget_process()
+
+    def down(*a, **kw):
+        raise OSError("the database does not answer")
+
+    with monkeypatch.context() as away:
+        away.setattr(usage_state, "plan_printers", down)
+        away.setattr(usage_state, "plan_ids", down)
+        assert settlement.recover(None) is True
+    assert settlement.recover(None) is False
+    assert _count(pg_role_conn, "SELECT count(*) FROM inventory.usage_entry WHERE id = %s", plan["print_id"]) == 1
 
 
 # --------------------------------------------------------------------------------- analytics, audit switch
