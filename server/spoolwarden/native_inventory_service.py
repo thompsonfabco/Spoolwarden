@@ -632,7 +632,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         guard()
         # a key that cannot be honoured is refused, not ignored; the file stores have no keys at all
         if (request.headers.get("idempotency-key") and method != "GET" and getattr(store, "keyed", False)
-                and (method == "DELETE" or operation[0] not in ("vendor", "filament", "spool"))):
+                and (method == "DELETE" or operation[0] not in ("vendor", "filament", "spool", "usage"))):
             raise InventoryError("this request cannot carry an idempotency key", 422)
         # only a store that keeps observations has the route; the file stores leave them in the Hub's own file
         if (operation[0] == "observations" and len(operation) == 2 and method == "POST" and not legacy
@@ -644,10 +644,11 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         with _opened(store, method)() as repo:
             key = request.headers.get("idempotency-key")
             # record writes only: fields and settings are written through their own connection, outside this transaction
-            if (key and method in ("POST", "PATCH", "PUT") and operation[0] in ("vendor", "filament", "spool")
+            if (key and method in ("POST", "PATCH", "PUT") and operation[0] in ("vendor", "filament", "spool", "usage")
                     and not (legacy or moonraker_only) and hasattr(repo, "receipted")):
                 claim = _claim(request, key, operation, body)
                 request.state.giving_back = claim.reverses is not None     # `once` checks it against the use
+                request.state.claim = claim     # the usage ledger names its row on this receipt
                 return repo.receipted(claim,
                                       lambda: route(repo, request, body, operation, method))
             # Stock Moonraker's usage report on the 7912 listener: one debit, one receipt, in one transaction (a
@@ -698,6 +699,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if request.query_params.get("writer_authority") == "true" and not legacy:
                 return _writer_proof(database, in_database)
             return {**COMPAT_INFO, "db_type": "postgresql"} if in_database else dict(COMPAT_INFO)
+        if operation[0] == "usage" and in_database and not legacy and not moonraker_only:
+            return usage_route(repo, request, body, operation, method)
         kind = operation[0]
         if kind not in ("vendor", "filament", "spool"):
             raise InventoryError("unknown inventory operation", 404)
@@ -729,6 +732,11 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     return JSONResponse({"message": str(exc), "used_by": exc.used_by}, status_code=409)
                 return Response(status_code=204)
             if kind == "spool" and operation[2:] == ["use"] and method == "PUT":
+                claim = getattr(request.state, "claim", None)
+                if in_database and claim is not None and not (legacy or moonraker_only):
+                    ledger = ledger_use(repo, inventory, claim, key, body)
+                    if ledger is not None:
+                        return ledger
                 if set(body) == {"use_length"}:
                     length = body["use_length"]
                     if legacy_policy is not None and (type(length) not in (int, float) or
@@ -739,6 +747,64 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 if not moonraker_only and set(body) == {"use_weight"}:
                     return inventory.record_usage(key, body["use_weight"])
                 raise InventoryError("expected one usage measurement", 422)
+        raise InventoryError("unsupported inventory operation", 405)
+
+    def ledger_use(repo, inventory, claim, key, body):
+        """A keyed use that goes through the usage ledger, in the receipt's transaction: a debit with its row
+        (`usage` in the body), or the reversal of such a use, which gives back the grams its row recorded. None: a use
+        without a ledger row, served as before."""
+        from .enterprise.store.inventory_repo import usage
+
+        with repo.connection.cursor() as cursor:
+            if claim.reverses is not None:
+                row = usage.reversed_row(cursor, claim)
+                if row is None:
+                    return None
+                grams = usage.check_reversal(row, key, body)
+                answer = inventory.record_usage(key, -grams)
+                usage.given_back(cursor, claim, row)
+                return answer
+            if "usage" not in body:
+                return None
+            measurement = {name: value for name, value in body.items() if name != "usage"}
+            if set(measurement) not in ({"use_weight"}, {"use_length"}):
+                raise InventoryError("expected one usage measurement", 422)
+            before = inventory.get_spool(key)
+            row = usage.check_use(body["usage"], key, before, measurement)
+            if "use_weight" in measurement:
+                answer = inventory.record_usage(key, measurement["use_weight"])
+            else:
+                answer = inventory.record_usage(key, length_mm=measurement["use_length"])
+                row["filament_mm"] = measurement["use_length"]
+            grams = (answer.get("used_weight") or 0) - (before.get("used_weight") or 0)
+            usage.debited(cursor, claim, row, grams)
+            return answer
+
+    def usage_route(repo, request, body, operation, method):
+        """The usage ledger (ENTERPRISE_PG, 7913 only): the Hub records rows without a debit (keyed POST) and reads them
+        back; the Klipper job log reads its marker here, so it needs no database grant of its own."""
+        from .enterprise.store.inventory_repo import usage
+
+        params = request.query_params
+        with repo.connection.cursor() as cursor:
+            if method == "GET" and operation == ["usage"] and params.get("entry"):
+                return usage.one(cursor, params["entry"])
+            if method == "GET" and operation == ["usage"] and params.get("printer"):
+                return usage.rows(cursor, params["printer"], params.get("since"))
+            if method == "GET" and operation == ["usage", "marker"] and params.get("printer"):
+                return usage.marker(cursor, params["printer"])
+            if method == "GET" and operation == ["usage", "printers"]:
+                return usage.printers(cursor)
+            if method == "GET" and operation == ["usage", "receipt"] and params.get("key"):
+                producer = "local:" + request.headers.get("x-spoolwarden-producer", "hub")
+                return {"receipt": usage.has_receipt(cursor, _installation(), producer, params["key"])}
+            if method == "POST" and operation == ["usage"]:
+                claim = getattr(request.state, "claim", None)
+                if claim is None:       # a row without a key could be recorded twice
+                    raise InventoryError("a usage row needs an idempotency key", 422)
+                if not isinstance(body, dict) or set(body) - {"usage", "state"}:
+                    raise InventoryError("expected usage and state", 422)
+                return usage.record(cursor, claim, body.get("usage"), state=body.get("state", "noted"))
         raise InventoryError("unsupported inventory operation", 405)
 
     def dispatch_admitted(request, body):

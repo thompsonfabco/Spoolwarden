@@ -6031,6 +6031,10 @@
     <string name="event_title_usage_undone">Usage undone on %1$s</string>
     <!-- 1=grams 2=job -->
     <string name="event_text_usage_undone">Undid %1$s g on %2$s.</string>
+    <!-- 1=printer -->
+    <string name="event_title_usage_reported">Filament use reported by %1$s</string>
+    <!-- 1=grams 2=spool -->
+    <string name="event_text_usage_reported">%1$s g from spool %2$s; a report without a usage entry of its own.</string>
     <string name="event_title_record_changed">Intake record changed</string>
     <!-- 1=what -->
     <string name="event_text_record_changed">Record %1$s.</string>
@@ -8275,6 +8279,15 @@
     <string name="check_not_sent_seen">Mark as seen</string>
     <string name="check_not_sent_marked">Marked as seen. They stay in the Hub\'s records.</string>
     <string name="check_not_sent_none">No inventory change from before the restore is waiting to be seen.</string>
+    <!-- 1=count -->
+    <string name="check_klipper_unidentified">%1$d Klipper jobs had no job id and are not in the usage history</string>
+    <string name="check_klipper_unidentified_fix">Moonraker took the filament off; check those spools\' weights, and that Moonraker\'s [history] is on</string>
+    <!-- 1=count -->
+    <string name="check_klipper_waiting">%1$d Klipper printers have jobs waiting to be recorded in the usage history</string>
+    <string name="check_klipper_waiting_fix">they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice</string>
+    <!-- 1=count -->
+    <string name="check_klipper_refused">%1$d Klipper jobs were refused by the inventory and are not in the usage history</string>
+    <string name="check_klipper_refused_fix">Moonraker took the filament off; check those spools\' weights; the Hub\'s log names each job</string>
     <string name="save_unsupported">This inventory cannot recognise a repeated save. Nothing was saved.</string>
     <!-- 1=reason -->
     <string name="save_unavailable">The Hub cannot save right now: %1$s. Your entry is kept.</string>

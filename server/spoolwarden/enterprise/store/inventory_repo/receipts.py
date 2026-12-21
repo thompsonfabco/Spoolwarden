@@ -9,6 +9,8 @@ from typing import NamedTuple
 
 from spoolwarden.inventory_client import InventoryError
 
+from . import usage
+
 
 REPORT_KEEP_DAYS = 30      # a keyless printer report keeps its answer this long; its key stays
 REPORT_KEY = "^report-[0-9a-f]{32}$"   # the key the listener makes for a report that sends none
@@ -44,7 +46,12 @@ def digest(target: str, body, reverses: str | None = None) -> str:
 
 
 def _check_reversal(cursor, claim: Claim) -> None:
-    """A credit gives back exactly one committed debit of the same spool by the same producer."""
+    """A credit gives back exactly one committed debit of the same spool by the same producer. A use with a ledger row is
+    checked against that row by the route (`usage.check_reversal`): its digest also covers the row's fields."""
+    from .usage import reversed_row
+
+    if reversed_row(cursor, claim) is not None:
+        return
     cursor.execute("SELECT request_digest FROM inventory.receipt WHERE installation = %s AND producer = %s"
                    " AND operation_id = %s AND operation_kind = 'use'",
                    (claim.installation, claim.producer, claim.reverses))
@@ -98,7 +105,11 @@ def once(cursor, claim: Claim, apply):
         _check_reversal(cursor, claim)     # a refusal rolls the key back with the transaction
     if claim.producer.startswith("moonraker:"):     # reports are what makes the table grow
         _compact_now_and_then(cursor, claim.installation)
+    use = claim.kind == "use"   # a debit: its ledger and audit rows follow in this transaction (`usage.after_use`)
+    before = usage.used_before(cursor, claim) if use else None
     answer = apply()
+    if use:
+        usage.after_use(cursor, claim, before, answer)
     cursor.execute(
         "UPDATE inventory.receipt SET result_kind = %s, result_id = %s, response_status = 200, response = %s,"
         " completed_at = clock_timestamp() WHERE installation = %s AND producer = %s AND operation_id = %s",

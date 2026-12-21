@@ -72,9 +72,9 @@ def _deliver(producer: str, operation_id: str, method: str, path: str, body):
     return answer
 
 
-def send(operation_id: str, method: str, path: str, body: dict, *, dataset_id: str, reverses: str | None = None):
-    """Keep the request, then send it after the older unanswered ones of its spool. The answer of the first time when
-    it was done before."""
+def keep(operation_id: str, method: str, path: str, body: dict, *, dataset_id: str, reverses: str | None = None) -> str:
+    """Keep the request without sending it (a later `send` of the same request sends it, and a Hub start sends what
+    is left): the path it is kept under. 409 when the key was another request or another inventory's."""
     from ..enterprise.store.inventory_repo import outbox, receipts
 
     _refuse_demo()
@@ -92,6 +92,22 @@ def send(operation_id: str, method: str, path: str, body: dict, *, dataset_id: s
     if kept[1] != dataset_id:       # the same request, kept before the inventory was restored or replaced
         raise InventoryError("this request was kept for another inventory and is not sent", status=409,
                              body={"code": "outbox_other_dataset"})
+    return path
+
+
+def withdraw(operation_id: str) -> bool:
+    """A kept request this process never sent and no longer wants sent ends as refused (nothing was written). False when
+    it is no longer pending: an earlier send of its spool delivered it, and its answer stands."""
+    from ..enterprise.store.inventory_repo import outbox
+
+    with moved_store.write() as tx:
+        return outbox.withdraw(tx.cur, PRODUCER, operation_id)
+
+
+def send(operation_id: str, method: str, path: str, body: dict, *, dataset_id: str, reverses: str | None = None):
+    """Keep the request, then send it after the older unanswered ones of its spool. The answer of the first time when
+    it was done before."""
+    path = keep(operation_id, method, path, body, dataset_id=dataset_id, reverses=reverses)
     for producer, older, verb, where, text in _queue(dataset_id):
         if (producer, older) == (PRODUCER, operation_id):
             break
@@ -104,6 +120,22 @@ def send(operation_id: str, method: str, path: str, body: dict, *, dataset_id: s
                 raise InventoryError("an earlier request for this spool has no answer yet", status=503,
                                      unsure=True) from exc
     return _deliver(PRODUCER, operation_id, method, path, body)
+
+
+def resend_kept(operation_id: str):
+    """The request kept under this key sent once more as it was kept (not as the caller would build it now): its answer,
+    or None when nothing is kept under the key. A kept request that was refused stays refused (409)."""
+    from ..enterprise.store.inventory_repo import outbox
+
+    _refuse_demo()
+    with moved_store.write() as tx:
+        found = outbox.kept(tx.cur, PRODUCER, operation_id)
+    if found is None:
+        return None
+    method, path, text, state = found
+    if state == "refused":
+        raise InventoryError("the request kept under this key was refused", status=409, body={"code": "kept_refused"})
+    return _deliver(PRODUCER, operation_id, method, path, json.loads(text))
 
 
 def not_sent_count() -> int:

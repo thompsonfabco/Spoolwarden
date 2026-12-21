@@ -17,7 +17,7 @@ from .core.registry import ContributionRegistry
 
 from . import config, datastore_mode, demo, events, usage_cost
 from .alerts_api import say
-from .bridge import registry, usage as busage
+from .bridge import registry, usage as busage, usage_ledger
 from .bridge.klipper import usage as kusage
 from .inventory_client import InventoryClient, InventoryError
 
@@ -162,7 +162,11 @@ def _collect_entries(days: float, printer_filter: str | None, *,
         seen.add(pid)
         sources.append((pid, pid, registry.display_name(p), p.family))
 
-    if printers_dir.is_dir():
+    if usage_ledger.active():      # ENTERPRISE_PG: no usage files; the ledger names the printers it has rows of
+        for pid, kind in usage_ledger.printers():
+            if pid not in seen:
+                sources.append((pid, REMOVED_PRINTER_ID, REMOVED_PRINTER_NAME, "bambu" if kind == "bambu" else "klipper"))
+    elif printers_dir.is_dir():
         for d in sorted(printers_dir.iterdir()):
             if not d.is_dir() or d.name in seen:
                 continue
