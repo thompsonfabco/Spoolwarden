@@ -801,10 +801,12 @@ def _finish_enterprise_and_services(
             if hub_stop_units:
                 run(["systemctl", "stop", *hub_stop_units])
         try:
-            bio.enterprise_restore(ent_dump)
+            restored = bio.enterprise_restore(ent_dump)
         except Exception as e:  # noqa: BLE001
             out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). " + bio.enterprise_restore_next_step(e))
             return False
+        if getattr(restored, "note", ""):
+            out(restored.note)
         _audit_restore(audit_before)
         if not _no_systemd() and hub_start_units:
             run(["systemctl", "start", *hub_start_units])

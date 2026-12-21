@@ -6615,7 +6615,7 @@
   "ent_db_locks_fix_local": "Выполните sudo {command} modules apply, затем перезапустите базу данных в удобное время (нужно {need}): sudo systemctl restart {unit}",
   "ent_db_locks_fix_remote": "Попросите администратора базы данных задать на сервере max_locks_per_transaction = {need} (или больше) и перезапустить сервер.",
   "ent_db_check_locks_low": "Восстановление базы данных Enterprise будет отклонено: max_locks_per_transaction равно {value}",
-  "ent_db_restore_id_gap": "Выданные базой данных идентификаторы прочитать не удалось, поэтому новые идентификаторы начинаются на {gap} выше, чем в резервной копии.",
+  "ent_db_restore_id_gap": "Не все выданные базой данных идентификаторы удалось прочитать, поэтому новые идентификаторы начинаются на {gap} выше самого большого из известных.",
   "ent_db_check_break_glass": "Устаревший файл аварийного доступа игнорируется. Порядок входа не изменился.",
   "ent_db_check_break_glass_fix": "Удалите игнорируемый файл: sudo {command} enterprise break-glass clear",
   "ent_db_check_restore_incomplete": "Восстановление базы данных Enterprise не завершено (шаг: {step})",
