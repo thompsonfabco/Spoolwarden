@@ -200,14 +200,11 @@ def _inventory_settings(side: Side) -> dict:
 
 def _lines(side: Side) -> dict:
     from ..profiles import lines
-
     found = lines.load()
     out = {f"line {key}": _plain(line) for key, line in found.items()}
+    out.update((label, _plain(row)) for label, row in left_out.unloaded(found.invalid))
     if side.kind == FILES:
-        for key in found:
-            left_out.note(side.notes, f"line {key}", "C01", key)
-    if found.invalid:
-        out["rows that do not load"] = _plain(found.invalid)
+        left_out.note_lines(side.notes)     # each row by its position, and by its id when that stands once
     return out
 
 
@@ -277,7 +274,9 @@ def _pairings(side: Side) -> dict:
 
     out = {}
     for name, kind, code in _LISTS:
-        for number, item in enumerate(pairing._read(name), 1):
+        items = pairing._read(name)
+        single = left_out.once(i.get("id") for i in items if isinstance(i, dict))  # review 8: only these name one
+        for number, item in enumerate(items, 1):
             rid = item.get("id") if isinstance(item, dict) else None
             if isinstance(rid, str) and rid:
                 label = f"{kind} {rid}" + (f" {item.get('state')}" if code == "C15" else "")
@@ -287,7 +286,8 @@ def _pairings(side: Side) -> dict:
                 label = f"{kind} number {number}"
             out[label] = item
             if side.kind == FILES:
-                left_out.note(side.notes, label, code, rid, left_out.position(number))
+                left_out.note(side.notes, label, code, rid if code != "C13" or rid in single else None,
+                              left_out.position(number))
     return out
 
 
