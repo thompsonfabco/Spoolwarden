@@ -104,7 +104,7 @@ def _growth_checks(cfg):
     from .. import modules, operations_assurance
     if "server" in modules.enabled(cfg) and operations_assurance.enabled():
         forecast = operations_assurance.report()
-        if "enterprise" in modules.enabled(cfg):
+        if datastore_mode.postgres_bound() or "enterprise" in modules.enabled(cfg):
             forecast["postgres_forecast"] = operations_assurance.enterprise_capacity().get("forecast")
         for kind in ("inventory", "telemetry", "postgres"):
             bounds = forecast.get(kind + "_forecast")

@@ -50,7 +50,7 @@ try:
 except ImportError:  # Windows dev PCs: tests only
     fcntl = None
 
-from . import __version__, config, demo, envnames, event_sink, hostlayout, modules, output, release, steps
+from . import __version__, config, datastore_mode, demo, envnames, event_sink, hostlayout, modules, output, release, steps
 from .profiles import statexml
 from . import update_preflight
 from .release import ReleaseError
@@ -64,6 +64,8 @@ BUSY_TEXT = "a printer is mapping or loading; try again when it is done"   # sai
 SCHEMA_WHEEL_PREFIXES = ("filament_kit-", "spoolwarden-")        # release wheels that may carry the Enterprise schema.xml (the stub dist's, the program's)
 SCHEMA_WHEEL_MEMBERS = ("filament_kit/enterprise/store/schema.xml",
                         "spoolwarden/enterprise/store/schema.xml")  # where that file sits inside such a wheel, old package name first
+EXPORT_ACTION = ("To run an older release, first export with `sudo spoolwarden datastore export-legacy <dir>`, "
+                 "then uninstall and reinstall.")    # the way back named by a mode refusal
 # (release asset, module with BUNDLED/override_path/validate/file_version/MAX_BYTES, state.json key). The Bambu key
 # stays "hardware" so existing installs keep recognising the file their feed installed.
 HW_ASSETS = (("bambu_hardware.xml", "spoolwarden.bridge.hardware", "hardware"),
@@ -198,8 +200,12 @@ UNIT_DIR = "/etc/systemd/system"       # where the unit files live (the host lay
 
 
 def _units(cfg: dict) -> tuple[list[str], list[str]]:
-    """(services, timers and path units) of the modules that are on."""
-    on = modules.enabled(cfg)
+    """(services, timers and path units) of the modules that are on, and of those `apply` keeps for the database."""
+    on = set(modules.enabled(cfg))
+    if datastore_mode.postgres_bound():
+        from .apply.plan import BOUND_MODULES
+
+        on |= BOUND_MODULES
     units = [u for n, m in modules.MODULES.items() if n in on for u in m.units]
     return [u for u in units if u.endswith(".service")], [u for u in units if not u.endswith(".service")]
 
@@ -285,7 +291,7 @@ def _start_again(run, services: list[str], timers: list[str]) -> None:
             print(f"error: could not start {', '.join(group)}: {e}", file=sys.stderr)
 
 
-def _install(cfg: dict, version: str, run: Callable[[list[str]], int]) -> bool:
+def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False) -> bool:
     """Re-verify the kept release, unpack it, stop the module timers and services, run its install.sh (whose
     `modules apply` starts them again). Unless install.sh succeeded, whatever happened (a failure, an exception,
     SIGTERM), the stopped units are started again before this returns or raises."""
@@ -304,6 +310,11 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int]) -> bool:
         shutil.rmtree(work, ignore_errors=True)
         return False
     try:
+        # again under the lock: a conversion may have ended meanwhile. Not when the old version is put back after a
+        # failed install: the database may be stopped or half migrated, and the Hub would stay half installed
+        problem = None if put_back else _mode_unfit_text(version)
+        if problem:
+            raise ReleaseError(problem)
         with _sigterm_exits():
             root = release.extract(tarball, version, work)
             print(f"stopping {', '.join(timers + services) or 'nothing'}; installing Spoolwarden {version}")
@@ -368,10 +379,10 @@ def _remove_units_left_behind(before: set[str], version: str, run: Callable[[lis
         print(f"Removed {', '.join(removed)}: Spoolwarden {version} does not have them.")
 
 
-def _install_older(cfg: dict, version: str, run: Callable[[list[str]], int]) -> bool:
+def _install_older(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False) -> bool:
     """`_install` going back to `version`, then the unit files only the version it replaced had are removed."""
     before = _shipped_units()
-    ok = _install(cfg, version, run)
+    ok = _install(cfg, version, run, put_back=put_back)
     if ok:
         _remove_units_left_behind(before, version, run)
     return ok
@@ -560,6 +571,9 @@ def _job_refusal(name: str, verified: str | None) -> str | None:
     target = verified or _read_state().get("previous")
     if not isinstance(target, str):
         return "no verified earlier version is kept; nothing to roll back to"
+    problem = _mode_unfit_text(target)
+    if problem:
+        return problem
     try:
         on = _modules_unfit(target)
     except (OSError, ValueError, ReleaseError) as e:
@@ -606,8 +620,6 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
         # a nightly from before they were dropped: the latest signed release always replaces it, even an older one
         # (keeping the unsigned build would leave the owner believing they are back on releases)
         downgrade = nightly_now and _newer(cur, latest)
-        if downgrade and not _modules_fit(latest):
-            return 1
         if not _newer(latest, cur) and not nightly_now:
             _write_state(last_ok_at=now)
             output.out(f"No updates available: {cur} is the latest.")
@@ -632,6 +644,8 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
         job.next(f"Downloading {latest}")
         _download(fetcher, s["repo"], latest)
         if not _schema_fits(latest):
+            return 1
+        if downgrade and not _modules_fit(latest):     # after the database check: this one rewrites the settings
             return 1
         with printers_idle(), update_preflight.admission(cfg, latest, older=downgrade) as still_held:
             kept = _kept(cur) and not nightly_now       # a nightly in place is never a rollback target
@@ -861,7 +875,7 @@ def _restore(cfg: dict, cur: str, kept: bool, old_previous, run) -> int:
         return 1
     print(f"reinstalling Spoolwarden {cur}", file=sys.stderr)
     try:
-        restored = _install_older(cfg, cur, run)
+        restored = _install_older(cfg, cur, run, put_back=True)
     except ReleaseError as e:
         print(f"error: {e}", file=sys.stderr)
         restored = False
@@ -916,19 +930,16 @@ def _modules_fit(target: str) -> bool:
     return True
 
 
-def _enterprise_on() -> bool:
-    """True when the Enterprise module is enabled in the hub's settings."""
-    try:
-        raw = config.load_bootstrap()
-    except (OSError, ValueError):
-        return False
-    return "enterprise" in modules.enabled(raw)
-
-
 def _target_schema_requirement(target: str) -> tuple[int, int] | None:
     """Read `(version, compatible_from)` from the kept release `target`'s `schema.xml`, or None if absent."""
     from .enterprise.store import migrate
 
+    data = _target_schema_xml(target)
+    return None if data is None else migrate.parse_schema_xml(data)
+
+
+def _target_schema_xml(target: str) -> bytes | None:
+    """The `schema.xml` of the kept release `target`, from its verified tarball, or None if absent."""
     tarball = release.verify_dir(store() / target, target)
     max_xml = 64 * 1024
     max_whl = 64 * 1024 * 1024
@@ -952,7 +963,7 @@ def _target_schema_requirement(target: str) -> tuple[int, int] | None:
                         continue
                     if info.file_size > max_xml:
                         raise ReleaseError(f"schema.xml in {target} is too large")
-                    return migrate.parse_schema_xml(zf.read(info))
+                    return zf.read(info)
         for m in members:
             if not release._member_ok(m, top) or not m.isfile():
                 continue
@@ -961,19 +972,47 @@ def _target_schema_requirement(target: str) -> tuple[int, int] | None:
                     raise ReleaseError(f"schema.xml in {target} is too large")
                 fh = tf.extractfile(m)
                 if fh is not None:
-                    return migrate.parse_schema_xml(fh.read())
+                    return fh.read()
+    return None
+
+
+def _mode_unfit_text(target: str) -> str | None:
+    """Why the kept release `target` cannot take over a Hub whose record keeps database protection (ENTERPRISE_PG,
+    MIGRATING, RECOVERY_REQUIRED), or None. Anything that cannot be verified refuses."""
+    mode = datastore_mode.read_mode().mode
+    if mode not in datastore_mode.AUTH_MODES:
+        return None
+    from .enterprise.store import migrate
+
+    try:
+        data = _target_schema_xml(target)
+        if data is None or datastore_mode.ENTERPRISE_PG not in migrate.parse_datastore_modes(data):
+            return f"Spoolwarden {target} does not declare that it understands ENTERPRISE_PG. {EXPORT_ACTION}"
+        try:
+            minimum = migrate.read_minimum_release() if mode == datastore_mode.ENTERPRISE_PG else None
+        except Exception as e:  # noqa: BLE001 - not shown to fit: refuse
+            return (f"cannot verify that Spoolwarden {target} fits this Hub's database: {e}. "
+                    "Start the database, then try again.")
+        if minimum and release.parse_version(target) < release.parse_version(minimum):
+            return (f"Spoolwarden {target} is older than {minimum}, the oldest release this database allows. "
+                    f"{EXPORT_ACTION}")
+    except Exception as e:  # noqa: BLE001 - not shown to fit: refuse
+        return f"cannot verify that the kept Spoolwarden {target} can be read: {e}"
     return None
 
 
 def _schema_unfit_text(target: str) -> str | None:
     """Why `target` cannot run on the current Enterprise database schema, or None when it fits (or Enterprise is off)."""
-    if not _enterprise_on():
+    problem = _mode_unfit_text(target)
+    if problem:
+        return problem
+    if not datastore_mode.database_authoritative():
         return None
     from .enterprise.store import errors as store_errors, migrate
 
     try:
         db_state = migrate.read_schema_state()
-    except (store_errors.StoreError, OSError, ValueError) as e:
+    except (store_errors.StoreError, datastore_mode.DatastoreRefused, OSError, ValueError) as e:
         return f"cannot check the Enterprise database schema for Spoolwarden {target}: {e}"
     if db_state is None:
         return None
@@ -1018,9 +1057,9 @@ def rollback(cfg: dict, *, run: Callable[[list[str]], int] = default_run) -> int
     if not isinstance(target, str) or not _kept(target):
         output.error("no earlier version is kept, so there is nothing to roll back to.")
         return output.FAILED
-    if not _modules_fit(target):
+    if not _schema_fits(target):     # first: a refused rollback changes nothing, and _modules_fit rewrites the settings
         return 1
-    if not _schema_fits(target):
+    if not _modules_fit(target):
         return 1
     job.next(f"Installing {target}")
     try:

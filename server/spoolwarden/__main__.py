@@ -295,7 +295,7 @@ def main() -> None:
     providers = extra_printer_providers(sm, cfg)
     ent_kw: dict = {"extra_providers": tuple(providers.values())} if providers else {}
     ent_kw["saves"] = save_replay.Keeper(sm)
-    if "enterprise" in on:
+    if "enterprise" in on or datastore_mode.postgres_bound():
         from . import enterprise
         ent_sched = getattr(enterprise, "scheduler", None)
         if ent_sched is not None:
@@ -354,13 +354,13 @@ def serve_options(cfg: dict, etc) -> dict:
         "forwarded_allow_ips": "",
         "access_log": False,
     }
-    if "enterprise" in modules.enabled(cfg):
+    if datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(cfg):
         from . import enterprise
         from .enterprise.store.errors import StoreUnavailable
         ca_path = etc / "enterprise" / "mtls_ca.pem"
         try:
             mtls = enterprise.policy.get_toggles().get("mtls_enabled")
-        except StoreUnavailable as exc:
+        except (StoreUnavailable, datastore_mode.DatastoreRefused) as exc:
             # the base functions run with the database down (design 10.1): the server starts with the last known
             # network policy's client-certificate setting (network-lkg.xml); with none, it asks for client
             # certificates wherever they could be on (mTLS cannot be turned on without the Enterprise CA)

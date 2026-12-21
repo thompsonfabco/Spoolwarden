@@ -15,13 +15,16 @@ import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, config, datastore_mode, demo, hostlayout, modules, moved_store, output, pairing, remote
+from . import address_texts, config, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote
 from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"
+BACKUP_STALE = timedelta(days=2)     # a converted Hub shows a nightly that has finished nothing for this long
+BACKUP_EVENTS = 50                   # how many backup results the Checks row looks through
 _MARKS = {"OK": OK, "--": INFO}
 
 
@@ -612,6 +615,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                       f"sudo journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')} -n 50", group="Hub", key="hub.api")
 
     yield from datastore_rows()
+    yield from backup_rows()
     yield from _ignored_emergency_files()
     if "server" in on:
         yield from inventory_rows(cfg, on)
@@ -634,8 +638,9 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         yield from storage_rows(api_up)
         yield from alerts_rows(cfg)
         yield from siem_rows(cfg)
-    if "enterprise" in on:
+    if "enterprise" in on or _converted():
         yield from enterprise_db_rows(cfg)
+    if "enterprise" in on or datastore_mode.enterprise_auth_forced():
         yield from admin_sign_in_rows(cfg)
 
     station_url = (cfg.get("station") or {}).get("url")
@@ -890,7 +895,7 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
     failures: the Hub alert, through the Checks row's check.failed), how many events never reached the SIEM, and a
     warning when syslog goes without TLS."""
     cfg = cfg if cfg is not None else config.load()
-    if "enterprise" not in modules.enabled(cfg):
+    if not datastore_mode.enterprise_auth_forced() and "enterprise" not in modules.enabled(cfg):
         return
     from . import alerts_api
     try:
@@ -980,11 +985,42 @@ def datastore_rows() -> Iterator[Row]:
     yield Row(FAIL if warning or f["state"] != "ok" else OK, text, fix, group="Hub", key="hub.datastore-mode")
 
 
+def _converted() -> bool:
+    """The record says the database holds the data (or a conversion is under way): the settings cannot say no."""
+    return not datastore_mode.windows() and datastore_mode.read_mode().mode not in datastore_mode.FILE_MODES
+
+
+def backup_rows() -> Iterator[Row]:
+    """On a converted Hub a backup that was not written, the database dump included, shows here (D497): the newest
+    result when it is a failure, and a nightly that has stopped writing."""
+    if not _converted():
+        return
+    from . import events
+    from .backup.restore_flow import UPLOAD_REFUSED
+    journal = f"sudo journalctl -u {hostlayout.BACKUP_UNIT}"
+    try:
+        found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished"])["events"]
+        ours = [e for e in found      # a refused upload is not a backup of this Hub that failed
+                if not str((e.get("data") or {}).get("reason") or "").startswith(UPLOAD_REFUSED)]
+        done = [e for e in ours if e["kind"] == "backup.finished"]
+        old = bool(done) and datetime.now(timezone.utc) - iso_time.parse_utc(done[-1]["at"]) > BACKUP_STALE
+    except Exception:  # noqa: BLE001 - a status view never fails because one row could not be built
+        yield Row(FAIL, "the result of the last backup cannot be read", journal, group="Hub", key="hub.backup")
+        return
+    if not ours:
+        yield Row(FAIL, "no backup result has been recorded yet", journal, group="Hub", key="hub.backup")
+    elif ours[-1]["kind"] == "backup.failed":
+        reason = (ours[-1].get("data") or {}).get("reason") or "no reason recorded"
+        yield Row(FAIL, f"the last backup failed: {reason}", journal, group="Hub", key="hub.backup")
+    elif old:
+        yield Row(FAIL, f"no backup was finished since {done[-1]['at']}", journal, group="Hub", key="hub.backup")
+
+
 def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
-    """With the Enterprise module on: the PostgreSQL store's Checks row (`hub.enterprise-db`), filed under Hub.
-    Nothing is imported or yielded while the Enterprise module is off."""
+    """With the Enterprise module on, or on a converted Hub: the PostgreSQL store's Checks row (`hub.enterprise-db`), filed under Hub.
+    Nothing is imported or yielded otherwise."""
     cfg = cfg if cfg is not None else config.load()
-    if "enterprise" not in modules.enabled(cfg):
+    if "enterprise" not in modules.enabled(cfg) and not _converted():
         return
     try:
         from .enterprise.store import health
@@ -1013,7 +1049,7 @@ def admin_sign_in_rows(cfg: dict | None = None) -> Iterator[Row]:
     as the state check (database maintenance, an LDAP pass that could not disable the last administrator) left it.
     Nothing when the condition cannot be read."""
     cfg = cfg if cfg is not None else config.load()
-    if "enterprise" not in modules.enabled(cfg):
+    if not datastore_mode.enterprise_auth_forced() and "enterprise" not in modules.enabled(cfg):
         return
     from . import alerts_api
     try:

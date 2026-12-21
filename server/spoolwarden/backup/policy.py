@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Iterable, NamedTuple
 
 from .. import backup_io as bio
-from .. import config, demo, event_sink, modules, release, safe_fs
+from .. import config, datastore_mode, demo, event_sink, modules, release, safe_fs
 
 log = logging.getLogger(__name__)
 
@@ -191,9 +191,9 @@ def _emit_event(kind: str, actor: str | None, data: dict[str, str]) -> None:
 
 
 def _audit_state() -> dict | None:
-    if "enterprise" not in modules.enabled(config.load()):
-        return None
     try:
+        if not datastore_mode.enterprise_auth_forced() and "enterprise" not in modules.enabled(config.load()):
+            return None
         from ..enterprise import siem
         return siem.audit_state()
     except Exception:  # noqa: BLE001 - the restore goes on; the notice is a courtesy to the SIEM
@@ -302,10 +302,15 @@ def _host_bound(root: str, rel: str, base_too: bool) -> bool:
 
 
 def _modules_here() -> list[str]:
+    """The modules that are on, plus "enterprise" wherever the database is authoritative: a settings file that says
+    off, or cannot be read, never drops the database from a backup or a restore."""
     try:
-        return sorted(modules.enabled(config.load_bootstrap()))
+        on = set(modules.enabled(config.load_bootstrap()))
     except (OSError, ValueError):
-        return []
+        on = set()
+    if datastore_mode.database_authoritative():
+        on.add("enterprise")
+    return sorted(on)
 
 
 def _units(mods: Iterable[str]) -> dict[str, str]:

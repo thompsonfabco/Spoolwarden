@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from .. import config, modules
+from .. import config, datastore_mode, modules
 from ..core.constants import FileMode
 from ..core.hooks import get_providers
 from .station_sync import default_resolve
@@ -264,7 +264,7 @@ def refresh_enterprise_egress(*, run: Callable[[list[str]], None] = run_checked,
     """After a policy change or an endpoint's new address: rewrite the egress drop-in and, when it changed, reload
     systemd and restart the kit service (`restart` False: the caller restarts it). True when it changed."""
     ex = _Exec(run, Path("."), Path(root))
-    on = "enterprise" in modules.enabled(config.load())
+    on = datastore_mode.postgres_bound() or "enterprise" in modules.enabled(config.load())
     changed = _write_enterprise_egress(ex, on, resolve=resolve, discover=discover)
     if _write_ldap_sync_egress(ex, on, resolve=resolve) and not changed:
         try:

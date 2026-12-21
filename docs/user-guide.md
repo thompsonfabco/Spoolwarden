@@ -1954,7 +1954,8 @@ Spoolwarden, installs it (no questions) and starts it again. It keeps your spool
 version it replaced: `sudo spoolwarden update --rollback` goes back to that one. `sudo spoolwarden update --check`
 only says whether there is a newer release. It does nothing while a printer is mapping slots or loading a spool.
 If an update fails, the previous version is put back and the daily timer does not try the failed version again until
-a newer release appears; `sudo spoolwarden update` by hand tries it again.
+a newer release appears; `sudo spoolwarden update` by hand tries it again. While a Hub that keeps its data in
+PostgreSQL is in recovery or its database conversion is running, updates are refused.
 
 A Hub that still runs Spoolman is moved to the built-in inventory by an update you start yourself:
 [Update a Hub that still runs Spoolman (0.8.0)](update-from-spoolman.md). The way back to Spoolman afterwards is manual:
