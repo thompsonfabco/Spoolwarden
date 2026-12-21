@@ -215,6 +215,20 @@ def _missing_optional_roles(store: Any, db_cfg: dict[str, Any]) -> list[str]:
     return [name for name in names if name not in present]
 
 
+def _lock_limit_safe(store: Any) -> tuple[int, int] | None:
+    """(max_locks_per_transaction, server major), or None when it cannot be read."""
+    from ..restore import locks
+
+    try:
+        ctx_cm = store.read.helper() if _default_process() == "helper" else store.read.task("status")
+        with ctx_cm as tx:
+            return locks.lock_limit(tx.cur)
+    except datastore_mode.DatastoreRefused:
+        raise  # The mode may have changed since the successful health check.
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _measure_disk_percent(mode: str, data_dir: Path | None = None) -> float | None:
     if mode != "local":
         return None
@@ -272,6 +286,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
     disk_percent: float | None = None
     bloat_percent: float | None = None
     roles_missing: list[str] = []
+    lock_limit: tuple[int, int] | None = None
 
     raw_major = db_cfg["server"].get("major")
     if isinstance(raw_major, str) and raw_major.isdigit():
@@ -312,6 +327,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
             if bloat_percent is None:
                 bloat_percent = _read_ops_note_float(store, "db_bloat_percent")
             roles_missing = _missing_optional_roles(store, db_cfg)
+            lock_limit = _lock_limit_safe(store)
             if schema_version is not None:
                 if schema_version < req_ver:
                     schema_old = (schema_version, req_ver)
@@ -380,4 +396,5 @@ def _collect_health_snapshot() -> dict[str, Any]:
         "disk_percent": disk_percent,
         "bloat_percent": bloat_percent,
         "roles_missing": roles_missing,
+        "lock_limit": lock_limit,
     }

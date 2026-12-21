@@ -57,6 +57,15 @@ DEFAULT_ROLES: dict[str, str] = {    # role key -> role name of the local cluste
     "api": "sw_api",
 }
 
+LOCKS_SETTING = "max_locks_per_transaction"  # read at a server start only
+MIN_LOCKS_PER_TRANSACTION = 256  # what a restore needs: it rebuilds every table in one transaction
+
+
+def _without_locks_line(data: bytes) -> bytes:
+    """`data` without its lock-limit line: what is left decides whether a changed cluster file needs a restart now."""
+    return b"".join(line for line in data.splitlines(keepends=True) if not line.startswith(LOCKS_SETTING.encode() + b" "))
+
+
 # Single configuration table for conf.d/50-spoolwarden.conf (design §7.1).
 # unix_socket_group is deliberately omitted: the group comes from the setgid socket folder (/run/spoolwarden-db 2750).
 CLUSTER_CONFIG_TABLE: tuple[tuple[str, str], ...] = (
@@ -64,7 +73,7 @@ CLUSTER_CONFIG_TABLE: tuple[tuple[str, str], ...] = (
     ("unix_socket_directories", "'/run/spoolwarden-db'"),
     ("unix_socket_permissions", "0770"),
     ("max_connections", "60"),
-    ("max_locks_per_transaction", "256"),  # a restore rebuilds every table in one transaction
+    (LOCKS_SETTING, str(MIN_LOCKS_PER_TRANSACTION)),  # a restore rebuilds every table in one transaction
     ("superuser_reserved_connections", "3"),
     ("reserved_connections", "4"),
     ("password_encryption", "'scram-sha-256'"),
@@ -930,10 +939,12 @@ def _apply_managed_config(
     socket_dir: Path | str = SOCKET_DIR,
     initial: bool = False,
     emit_drift: bool = True,
-) -> tuple[bool, list[str]]:
-    """Write byte-compared config files (root:postgres 0640). Returns (changed, drifted_files)."""
+) -> tuple[bool, list[str], bool]:
+    """Write byte-compared config files (root:postgres 0640). Returns (changed, drifted_files, restart_now). A change
+    of the lock limit alone waits for the next restart anyone makes: it is never a reason to restart."""
     pg_gid = _postgres_gid() if os.name != "nt" and getattr(os, "geteuid", lambda: -1)() == 0 else None
     changed = False
+    restart = False  # something that was written is not only the lock limit
     drifted: list[str] = []
     for rel, path, expected in _managed_files(major, root=root, socket_dir=socket_dir):
         got = _read_managed_pg_file(path)
@@ -948,11 +959,14 @@ def _apply_managed_config(
         if needs_write or meta_drift:
             _write_managed_pg_file(path, expected)
             changed = True
+            locks_only = existed and needs_write and _without_locks_line(got[0]) == _without_locks_line(expected)
+            restart = restart or not locks_only
+            upgrade = upgrade or (locks_only and got[0] == _without_locks_line(expected))  # the line is not there yet
             if not initial and (meta_drift or not upgrade):
                 drifted.append(rel)
     if drifted and emit_drift:
         _emit_drift_event(drifted)
-    return changed, drifted
+    return changed, drifted, restart
 
 
 def reapply_config(
@@ -964,21 +978,21 @@ def reapply_config(
     emit_drift: bool = True,
     restart_if_changed: bool = True,
 ) -> None:
-    """Rewrite drifted cluster configuration files, emit check.failed on drift, and restart if changed."""
+    """Rewrite drifted cluster configuration files, emit check.failed on drift, and restart if that needs one."""
     if major is None:
         info = cluster_info(root=root, run=run)
         if info is None:
             raise ClusterError("local spoolwarden PostgreSQL cluster does not exist")
         major = info.major
         socket_dir = info.socket_dir
-    changed, _drifted = _apply_managed_config(
+    _changed, _drifted, restart = _apply_managed_config(
         major,
         root=root,
         socket_dir=socket_dir,
         initial=False,
         emit_drift=emit_drift,
     )
-    if changed and restart_if_changed:
+    if restart and restart_if_changed:
         _call_run(run, ["systemctl", "restart", cluster_unit(major)], check=True)
 
 
@@ -1034,7 +1048,7 @@ def provision_local_cluster(
     else:
         major = info.major
 
-    cfg_changed, _drifted = _apply_managed_config(
+    cfg_changed, _drifted, restart = _apply_managed_config(
         major,
         root=root,
         socket_dir=socket_dir,
@@ -1053,7 +1067,7 @@ def provision_local_cluster(
               f"`sudo spoolwarden modules apply` again")
     unit = cluster_unit(major)
     _call_run(run, ["systemctl", "enable", unit], check=True)
-    if initial or cfg_changed:
+    if initial or restart:
         _call_run(run, ["systemctl", "restart", unit], check=True)
     elif not info.running:
         _call_run(run, ["systemctl", "start", unit], check=True)

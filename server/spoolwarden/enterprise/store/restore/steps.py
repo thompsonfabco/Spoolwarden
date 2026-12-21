@@ -13,15 +13,18 @@ from pathlib import Path
 from typing import Any
 
 from .... import config, safe_fs
+from ....station.page import catalogue_text
 from .. import migrate, render
 from ..errors import RestorePendingError, StoreError, StoreUnavailable
 from ..types import DumpManifest, RestoreResult
 from .live_state import (
     _capture_live_state,
     _file_store_last_id,
+    _identity_values,
     _read_live_state,
     _write_disaster_live_state,
 )
+from . import locks
 from .models import (
     DATASTORE_SINGLETON,
     _ISO_YM_RE,
@@ -197,31 +200,45 @@ def _delete_migration_seeded_rows(cur: Any, toc_tables: set[tuple[str, str]]) ->
         )
 
 
-def _sync_identity_sequences(cur: Any) -> None:
-    """Advance identity sequences past max(col) after data-only pg_restore."""
+ID_GAP = 1000  # how far new ids jump when the live database's own could not be read
+
+
+def _sync_identity_sequences(cur: Any, live_ids: dict[tuple[str, str, str], int] | None) -> None:
+    """After a data-only pg_restore: every identity sequence goes past the rows, its restored value and the value the
+    live database had before the restore (`live_ids`). When that could not be read (None), a gap is left instead."""
     _psycopg_mod, sql, _ts = _psycopg()
-    for sch, tbl, col in (
-        ("policy", "document", "version"),
-        ("audit", "prune_log", "id"),
-        ("identity", "helper_attempt", "id"),
-    ):
-        cur.execute("SELECT to_regclass(%s)", (f"{sch}.{tbl}",))
-        if cur.fetchone()[0] is None:
-            continue
-        cur.execute(
-            sql.SQL(
-                "SELECT pg_catalog.setval("
-                "pg_catalog.pg_get_serial_sequence({fq}, {col}), "
-                "coalesce((SELECT max({cid}) FROM {sch}.{tbl}), 1), "
-                "(SELECT count(*) > 0 FROM {sch}.{tbl}))"
-            ).format(
-                fq=sql.Literal(f"{sch}.{tbl}"),
-                col=sql.Literal(col),
-                cid=sql.Identifier(col),
-                sch=sql.Identifier(sch),
-                tbl=sql.Identifier(tbl),
-            )
-        )
+    gap = ID_GAP if live_ids is None else 0
+    for sch, tbl, col, restored in _identity_values(cur):
+        cur.execute(sql.SQL("SELECT max({}) FROM {}.{}").format(*map(sql.Identifier, (col, sch, tbl))))
+        top = max(restored, int(cur.fetchone()[0] or 0), (live_ids or {}).get((sch, tbl, col), 0)) + gap
+        if top > 0:
+            cur.execute("SELECT pg_catalog.setval(pg_catalog.pg_get_serial_sequence(format('%%I.%%I', %s::text, "
+                        "%s::text), %s), %s, true)", (sch, tbl, col, top))
+
+
+def _raise_selection_generations(cur: Any, live: dict[str, int] | None) -> None:
+    """Every inventory selection's generation goes one past the higher of the restored and the live one; with no live
+    value (None) a gap is left too."""
+    cur.execute("SELECT to_regclass('ops.inventory_selection') IS NOT NULL")
+    if not cur.fetchone()[0]:
+        return
+    cur.execute("SELECT selection_key, generation FROM ops.inventory_selection")
+    restored = {str(key): int(generation) for key, generation in cur.fetchall()}
+    gap = ID_GAP if live is None else 0
+    for key in sorted(restored.keys() | (live or {}).keys()):
+        generation = max(restored.get(key, 0), (live or {}).get(key, 0)) + 1 + gap
+        cur.execute("INSERT INTO ops.inventory_selection (selection_key, generation) VALUES (%s, %s) "
+                    "ON CONFLICT (selection_key) DO UPDATE SET generation = excluded.generation", (key, generation))
+
+
+def _ids_gap_text(live_ids: object) -> str:
+    """What a restore's result adds when the live database's ids could not be read."""
+    if live_ids is not None:
+        return ""
+    return ". " + catalogue_text(
+        "ent_db_restore_id_gap",
+        "The ids the database had given out could not be read, so new ids start {gap} higher than the backup's.",
+        gap=str(ID_GAP))
 
 
 def _read_builtin_roles(cur: Any) -> tuple[list[str], list[tuple[Any, ...]], list[str], list[tuple[Any, ...]]]:
@@ -569,8 +586,25 @@ def destination_refusal(archive_database_xml: bytes | None = None, *, target_con
                 "connectivity and the live owner's read permissions before retrying.")
 
 
+def lock_refusal(*, target_conninfo: str | None = None) -> str:
+    """Why the destination server's lock limit stops a restore, or "". A limit that cannot be read is not judged here:
+    `destination_refusal` already refuses a destination that cannot be read."""
+    try:
+        if target_conninfo is None:
+            from .. import conninfo
+            target_conninfo = conninfo.build_conninfo(conninfo.load_config(), "owner")
+        conn = _connect(target_conninfo, autocommit=True)
+        try:
+            with conn.cursor() as cur:
+                return locks.refusal(locks.lock_limit(cur))
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - configuration and driver errors may contain secrets
+        return ""
+
+
 def _require_destination(target_conninfo: str) -> None:
-    refusal = destination_refusal(target_conninfo=target_conninfo)
+    refusal = destination_refusal(target_conninfo=target_conninfo) or lock_refusal(target_conninfo=target_conninfo)
     if refusal:
         raise DestinationRefused(refusal)
 
@@ -924,7 +958,8 @@ def _execute_steps_2_to_5(
                     "FROM cleared c WHERE b.endpoint_id=c.endpoint_id"
                 )
                 cur.execute("UPDATE production.endpoint_binding SET enabled=false, revision=revision+1 WHERE enabled")
-            _sync_identity_sequences(cur)
+            _sync_identity_sequences(cur, live.get("identity_values"))
+            _raise_selection_generations(cur, live.get("selection_generations"))
 
             if live_mode == "same_host":
                 removed_accounts, nw_role_changes, kept_live_keys, policy_carried = _apply_never_wider(
@@ -1018,7 +1053,7 @@ def _execute_steps_2_to_5(
         kept_live_keys=tuple(kept_live_keys),
         policy_carried=policy_carried,
         held_artifact_blobs=held_artifact_blobs,
-        details=f"restored ({final_mode})",
+        details=f"restored ({final_mode})" + _ids_gap_text(live.get("identity_values")),
     )
 
 
@@ -1166,15 +1201,18 @@ def run(
             else:
                 _unlink_path(marker)
                 mode_val = "same_host"
+                gap_text = ""  # the result still says so when the live ids were not read
                 if live_xml.is_file():
-                    mode_val = "disaster" if _read_live_state(live_xml)["mode"] != "same_host" else "same_host"
+                    saved = _read_live_state(live_xml)
+                    mode_val = "disaster" if saved["mode"] != "same_host" else "same_host"
+                    gap_text = _ids_gap_text(saved.get("identity_values"))
                 _remove_work_dir(wdir)
                 _prune_old_work_dirs(wdir.parent, keep=wdir)
                 return RestoreResult(
                     ok=True,
                     mode=mode_val,  # type: ignore[arg-type]
                     restore_id=restore_id,
-                    details="resumed after step 4: verified RLS gate and removed marker",
+                    details="resumed after step 4: verified RLS gate and removed marker" + gap_text,
                 )
             finally:
                 conn.close()
@@ -1187,7 +1225,7 @@ def run(
 
         if step in ("started", "schema") and not row:
             if was_disaster:
-                _write_disaster_live_state(live_xml)
+                _write_disaster_live_state(live_xml, l_conninfo)
             else:
                 _call_capture_live_state(l_conninfo, live_xml)
                 if l_conninfo == t_conninfo and (pre_dump is None or not pre_dump.is_file()):
@@ -1303,7 +1341,7 @@ def run(
     pre_dump: Path | None = None
     try:
         if disaster:
-            _write_disaster_live_state(live_xml)
+            _write_disaster_live_state(live_xml, l_conninfo)
         elif live_state_xml is not None:
             if l_conninfo == t_conninfo:
                 raise StoreError("a saved live state is only for a drill onto another database")

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from ....station.page import catalogue_text
+from ..restore import locks
 from ..types import DrillResult
 from .probes import (
     BLOAT_WARN_PERCENT,
@@ -46,6 +47,7 @@ class HealthCheckRule:
 
 
 ROLES_MISSING_KEY = "hub.enterprise-db-roles"     # the Checks key of the "roles missing" note
+LOCKS_LOW_KEY = "hub.enterprise-db-locks"        # the Checks key of the "too few locks" note
 
 
 def _row(state: str, text: str, fix: str, key: str = CHECK_KEY) -> dict[str, Any]:
@@ -304,9 +306,28 @@ HEALTH_CHECKS: tuple[HealthCheckRule, ...] = (
 )
 
 
+def _locks_low(snap: dict[str, Any]) -> bool:
+    limit = snap.get("lock_limit")
+    return limit is not None and locks.too_few_locks(limit[0])
+
+
+def _build_locks_low(snap: dict[str, Any]) -> dict[str, Any]:
+    return _row(  # its own row beside the database row
+        "warn",
+        catalogue_text(
+            "ent_db_check_locks_low",
+            "A restore of the Enterprise database would be refused: max_locks_per_transaction is {value}",
+            value=str(snap["lock_limit"][0]),
+        ),
+        locks.advice(snap["lock_limit"][1]),
+        LOCKS_LOW_KEY,
+    )
+
+
 # Notes: rows shown beside the database row. A note never takes the place of that row, so it never lowers its state.
 NOTE_CHECKS: tuple[HealthCheckRule, ...] = (
     HealthCheckRule("roles_missing", lambda s: bool(s.get("roles_missing")), _build_roles_missing),
+    HealthCheckRule("locks_low", _locks_low, _build_locks_low),
 )
 
 

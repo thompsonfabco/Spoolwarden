@@ -31,6 +31,7 @@ from .steps import (
     _has_restore_pending_row,
     _restore_pending_row_state,
     destination_refusal,
+    lock_refusal,
     restore_pending_row,
     run,
 )
@@ -57,6 +58,7 @@ __all__ = [
     "default_live_conninfo",
     "default_marker_path",
     "destination_refusal",
+    "lock_refusal",
     "dump_sha256",
     "dump_to_file",
     "find_pg_binary",
