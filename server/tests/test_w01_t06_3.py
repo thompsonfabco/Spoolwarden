@@ -1,0 +1,124 @@
+"""T06-3: the freeze and the verified snapshot. AT06-3: a held file names its holder, and a writer is refused under
+MIGRATING. Made-up folders, units and process list; no real service is touched."""
+from __future__ import annotations
+
+import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from spoolwarden import config, datastore_mode as dm
+from spoolwarden.enterprise.store import conversion_freeze as freezer
+from spoolwarden.import_adapters import core
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="transition locks and /proc are POSIX")  # marker for those
+
+
+class Units:
+    """systemctl over a set of running units."""
+
+    def __init__(self, *running: str):
+        self.running = set(running)     # units that are active
+        self.calls: list[tuple] = []    # (verb, unit) in order
+
+    def run(self, command: list[str]) -> None:
+        verb, unit = command[1], command[2]
+        self.calls.append((verb, unit))
+        (self.running.add if verb == "start" else self.running.discard)(unit)
+
+    def active(self, unit: str) -> bool:
+        return unit in self.running
+
+
+@pytest.fixture
+def hub(tmp_path, monkeypatch) -> core.Source:
+    """Source folders and a LEGACY_SPLIT record of their own."""
+    record = tmp_path / "authority" / dm.RECORD_NAME
+    monkeypatch.setattr(dm, "record_path", lambda: record)
+    for name, folder in (("ETC", "etc"), ("STATE", "state"), ("WEB_STATE", "web"), ("BACKUPS", "backups")):
+        (tmp_path / folder).mkdir()
+        monkeypatch.setenv(f"SPOOLWARDEN_{name}", str(tmp_path / folder))
+    (tmp_path / "inventory").mkdir()
+    monkeypatch.setattr(dm, "seal_roots", lambda: (tmp_path / "etc", config.paths().state))
+    dm.forget_cache()
+    dm.ensure_folder()
+    with dm.record_lock():
+        dm.write_record(dm.transition(None, dm.LEGACY_SPLIT))
+    return core.Source(tmp_path / "etc", tmp_path / "state", tmp_path / "web", tmp_path / "inventory",
+                       tmp_path / "backups")
+
+
+def _proc(tmp_path: Path, pid: int, holds: Path) -> Path:
+    root = tmp_path / "proc"
+    (root / str(pid) / "fd").mkdir(parents=True)
+    (root / str(pid) / "comm").write_text("stray-writer\n")
+    (root / str(pid) / "fd" / "3").symlink_to(holds)
+    return root
+
+
+@posix_only
+def test_a_holder_is_named_and_a_writer_is_refused_while_frozen(hub, tmp_path):
+    held = hub.state / "reads.xml"
+    held.write_text("<reads/>")
+    units = Units("filament-kit.service", "filament-kit-backup.timer")
+    proc, seen = _proc(tmp_path, 4242, held.resolve()), []
+
+    def stop(command):
+        units.run(command)
+        if command[1] == "stop" and not seen:       # the writer a timer fired during the freeze
+            with pytest.raises(dm.DatastoreRefused) as refused:
+                dm.guard_store("S10", held)
+            seen.append(refused.value.mode)
+
+    with dm.transition_lock() as lock, pytest.raises(freezer.FreezeRefused) as stopped:
+        freezer.freeze(lock, hub, run=stop, is_active=units.active, proc_root=proc)
+    assert stopped.value.code == "holder" and "4242 (stray-writer)" in stopped.value.message
+    assert seen == [dm.MIGRATING] and dm.read_mode().mode == dm.LEGACY_SPLIT
+    assert units.running == {"filament-kit.service", "filament-kit-backup.timer"} and held.read_text() == "<reads/>"
+
+
+@posix_only
+def test_the_snapshot_holds_every_source_and_tells_what_changed(hub, tmp_path):
+    (hub.state / "a.xml").write_text("<a/>")
+    with closing(sqlite3.connect(hub.state / "s.sqlite3")) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE t(x)")
+        db.execute("INSERT INTO t VALUES (1)")
+        db.commit()
+    (hub.backups / "klipper-follow-queue").write_text("add p1\n")
+    (hub.backups / "old-archive").write_text("not imported")
+    units, folder = Units(), tmp_path / "run"
+
+    def dump(path, *, holder):
+        assert holder.fd >= 0
+        path.write_bytes(b"dump")
+
+    with dm.transition_lock() as lock:
+        frozen = freezer.freeze(lock, hub, run=units.run, is_active=units.active, proc_root=tmp_path / "none")
+        freezer.snapshot(frozen, hub, folder, dump=dump)
+        frozen.release()
+    copy = freezer.snapshot_source(folder)
+    assert (copy.state / "a.xml").read_text() == "<a/>"
+    with closing(sqlite3.connect(copy.state / "s.sqlite3")) as db:
+        assert db.execute("SELECT x FROM t").fetchall() == [(1,)]
+    assert (copy.backups / "klipper-follow-queue").exists() and not (copy.backups / "old-archive").exists()
+    assert freezer.changed(folder, hub) == []
+    (hub.state / "a.xml").write_text("<b/>")
+    assert freezer.changed(folder, hub) == ["state/a.xml"]
+
+
+@posix_only
+def test_a_failed_dump_leaves_no_snapshot_folder(hub, tmp_path):
+    units, folder = Units(), tmp_path / "run"
+
+    def dump(path, *, holder):
+        raise OSError("disk full")
+
+    with dm.transition_lock() as lock:
+        frozen = freezer.freeze(lock, hub, run=units.run, is_active=units.active, proc_root=tmp_path / "none")
+        with pytest.raises(OSError):
+            freezer.snapshot(frozen, hub, folder, dump=dump)
+        frozen.undo()
+    assert not folder.exists() and dm.read_mode().mode == dm.LEGACY_SPLIT
