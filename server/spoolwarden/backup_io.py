@@ -1413,14 +1413,24 @@ def production_artifact_snapshot(state_dir=None):
         yield
 
 
-def verify_isolated_production_blobs(manifest_xml_bytes: bytes, artifacts_dir: Path) -> dict:
-    """Verify extracted production artifact blobs against the Enterprise dump manifest."""
+def verify_isolated_production_blobs(manifest_xml_bytes: bytes, artifacts_dir: Path, dump_path: Path) -> dict:
+    """Verify production artifact blobs against the Enterprise dump manifest: a converted Hub's in the rows of the
+    dump at `dump_path`, another's in the extracted files under `artifacts_dir`."""
+    from . import datastore_mode
+    from .enterprise.store.errors import StoreError
     from .enterprise.store.restore.models import parse_dump_manifest
+    from .enterprise.store.restore.pg_dump_restore import inspect_dumped_blobs
     from .plugins.print_management.artifact_snapshot import inspect_blob_dir
 
     el = parse_xml(manifest_xml_bytes)
     manifest = parse_dump_manifest(el)
-    statuses = inspect_blob_dir(Path(artifacts_dir), manifest.artifact_blobs)
+    if manifest.mode != datastore_mode.ENTERPRISE_PG:
+        statuses = inspect_blob_dir(Path(artifacts_dir), manifest.artifact_blobs)
+    else:
+        try:
+            statuses = inspect_dumped_blobs(dump_path, manifest.artifact_blobs, pg_major=manifest.pg_major)
+        except StoreError as exc:
+            raise ValueError(str(exc)) from exc
     held = [
         {"digest": digest, "reason": reason}
         for digest, reason in sorted(statuses.items())

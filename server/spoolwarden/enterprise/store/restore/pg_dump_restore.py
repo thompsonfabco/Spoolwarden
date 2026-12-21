@@ -4,12 +4,13 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from .... import __version__, config, datastore_mode, safe_fs
 from .. import datastore_epoch, migrate, render
@@ -583,6 +584,67 @@ def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path)
     tables = _select_restore_toc(toc_lines, list_path)
     _check_restore_script(pg_restore_bin, dump_path, list_path, tables)
     return list_path, tables
+
+
+def inspect_dumped_blobs(dump_path: Path, expected: Iterable[tuple[str, int | None]], *,
+                         pg_major: int) -> dict[str, str]:
+    """The state of each expected ``(digest, byte_length)`` in a dump's ``production.artifact_chunk`` rows, named as
+    ``artifact_snapshot.inspect_blob_dir`` names the state of a file. Reads the dump only; no database is touched."""
+    expected = list(expected)
+    if not expected:
+        return {}
+    wanted = {digest for digest, _length in expected if re.fullmatch(r"[0-9a-f]{64}", digest)}
+    damaged: set[str] = set()     # blobs with a chunk that does not match its own digest
+    results: dict[str, str] = {}
+    with tempfile.TemporaryDirectory(dir=Path(dump_path).parent) as work:
+        script = Path(work) / "chunks.sql"
+        res = subprocess.run(
+            [str(find_pg_binary("pg_restore", preferred_major=pg_major)), "--data-only", "--schema=production",
+             "--table=artifact_chunk", "--file", str(script), str(dump_path)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=_SUBPROCESS_TIMEOUT_S,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise StoreError(f"pg_restore could not read the dump's artifacts: {(res.stderr or '').strip()}")
+        columns: list[str] = []
+        with script.open("r", encoding="utf-8") as rows:
+            for line in rows:
+                if not columns:
+                    head = re.match(r"COPY production\.artifact_chunk \((.*)\) FROM stdin;", line)
+                    columns = [name.strip() for name in head.group(1).split(",")] if head else []
+                    continue
+                if line == "\\.\n":
+                    break
+                row = dict(zip(columns, line.rstrip("\n").split("\t")))
+                if row["digest"] not in wanted:
+                    continue
+                data = bytes.fromhex(row["data"].removeprefix(r"\\x"))     # COPY text of a bytea
+                if hashlib.sha256(data).hexdigest() != row["chunk_sha256"]:
+                    damaged.add(row["digest"])
+                (Path(work) / f"{row['digest']}.{int(row['seq'])}").write_bytes(data)
+        for digest, byte_length in expected:
+            if digest not in wanted:
+                status = "unreadable_blob"
+            elif digest in damaged:
+                status = "digest_mismatch"
+            else:
+                hasher, length, seq = hashlib.sha256(), 0, 0      # rows are in no set order: join them by seq
+                while (chunk := Path(work) / f"{digest}.{seq}").is_file():
+                    data = chunk.read_bytes()
+                    hasher.update(data)
+                    length, seq = length + len(data), seq + 1
+                if not seq:
+                    status = "missing_blob"
+                elif byte_length is not None and length != byte_length:
+                    status = "size_mismatch"
+                else:
+                    status = "ok" if hasher.hexdigest() == digest else "digest_mismatch"
+            if results.get(digest, "ok") == "ok":
+                results[digest] = status
+    return results
 
 
 def _raise_before_snapshot(conn: Any, holder: datastore_mode.TransitionLock | None) -> None:

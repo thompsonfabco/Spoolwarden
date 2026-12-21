@@ -11,12 +11,13 @@ import re
 import time
 import zipfile
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 import spoolwarden
-from spoolwarden import backup_crypt, config, datastore_mode as dm, update_preflight
+from spoolwarden import backup_crypt, backup_io, config, datastore_mode as dm, update_preflight
 from spoolwarden.backup import archive, policy
 from spoolwarden.enterprise.store import datastore_epoch, import_registry, render, restore
 from spoolwarden.enterprise.store.errors import StoreError
@@ -400,3 +401,27 @@ def test_a_first_raise_that_fails_stops_the_dump_with_the_reason(hub, monkeypatc
     with pytest.raises(StoreError, match="offline.*no dump was made"):
         datastore_epoch.record_epoch(required=True)
     datastore_epoch.record_epoch()      # the raise after a dump keeps the finished dump
+
+
+@pytest.mark.parametrize("converted", [True, False], ids=["converted", "split"])
+def test_the_drill_looks_for_a_converted_hubs_artifacts_in_the_dump(tmp_path, monkeypatch, converted):
+    whole, gone = b"first-second", b"not in the dump"
+    digest, lost = hashlib.sha256(whole).hexdigest(), hashlib.sha256(gone).hexdigest()
+    dumper = restore.pg_dump_restore
+
+    def pg_restore(cmd, **kwargs):
+        rows = "".join(f"{digest}\t{seq}\t\\\\x{part.hex()}\t{hashlib.sha256(part).hexdigest()}\n"
+                       for seq, part in ((1, whole[6:]), (0, whole[:6])))      # out of order
+        head = "COPY production.artifact_chunk (digest, seq, data, chunk_sha256) FROM stdin;\n"
+        Path(cmd[cmd.index("--file") + 1]).write_text(head + rows + "\\.\n", encoding="utf-8")
+        return dumper.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(dumper, "find_pg_binary", lambda name, preferred_major=None: Path(name))
+    monkeypatch.setattr(dumper.subprocess, "run", pg_restore)
+    blobs = ((digest, len(whole)), (lost, len(gone)))
+    xml = restore.serialize_dump_manifest(replace(manifest(CUTOVER if converted else ""), artifact_blobs=blobs),
+                                          tag="enterprise-db")
+    got = backup_io.verify_isolated_production_blobs(ET.tostring(xml), tmp_path / "artifacts", tmp_path / "x.dump")
+    held = {lost: "missing_blob"} if converted else {digest: "missing_blob", lost: "missing_blob"}
+    assert got["verified"] == (1 if converted else 0)
+    assert {row["digest"]: row["reason"] for row in got["held"]} == held
