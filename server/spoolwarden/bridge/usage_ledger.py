@@ -141,6 +141,11 @@ def marker(printer: str) -> dict:
     return dict(_client().get("usage/marker?" + urlencode({"printer": printer})) or {})
 
 
+def printers() -> list[tuple[str, str]]:
+    """(printer id, source kind) of every printer the ledger has rows of."""
+    return [(row["printer_id"], row["source_kind"]) for row in (_client().get("usage/printers") or [])]
+
+
 def has_receipt(printer: str, entry_id: str) -> bool:
     """Whether the row's debit (`use:<printer>:<entry id>`) reached the service and was done (the Hub's own receipts:
     the route names the producer `hub` when no other is given)."""

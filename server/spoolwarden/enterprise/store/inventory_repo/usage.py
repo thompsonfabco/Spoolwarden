@@ -287,6 +287,13 @@ def marker(cursor, printer: str) -> dict:
                                                  for name, value in (("started", found[2]), ("ended", found[3]))}}
 
 
+def printers(cursor) -> list[dict]:
+    """Every printer the ledger has rows of, with the family that reported them: the analytics find removed printers
+    here, as the other modes find them by their usage files."""
+    cursor.execute("SELECT DISTINCT printer_id, source_kind FROM inventory.usage_entry ORDER BY printer_id, source_kind")
+    return [{"printer_id": printer, "source_kind": kind} for printer, kind in cursor.fetchall()]
+
+
 def has_receipt(cursor, installation: str, producer: str, operation_id: str) -> bool:
     """Whether a keyed request of this producer was done (its receipt is committed): what the owner's word on an
     unclear debit needs to know before anything is sent or withdrawn."""
