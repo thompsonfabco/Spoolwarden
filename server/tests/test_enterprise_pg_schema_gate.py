@@ -13,7 +13,15 @@ BASE = 39  # the schema version the down steps lead back to
 DOWN_DIR = migrate.MIGRATIONS_DIR.parent / "migrations_down"  # one undo file per migration above the base
 
 # rows of tables that exist at the base; they must come through the round trip unchanged
-SEED_BASE = "INSERT INTO ops.note (name, at, value) VALUES ('schema_gate', '2026-01-01T00:00:00Z', 'kept')"
+SEED_BASE = (
+    "INSERT INTO ops.note (name, at, value) VALUES ('schema_gate', '2026-01-01T00:00:00Z', 'kept');"
+    "INSERT INTO audit.siem_target (target) VALUES ('syslog');"
+    "INSERT INTO production.upload_session (upload_id, owner_id, project_key, filename, digest, byte_length) VALUES ('00000000-0000-0000-0000-000000000001', 'o', 'p', 'f', repeat('a', 64), 1);"
+    # an old event of a security kind without a hash, in its own past month: 0063 has to mark it
+    "CREATE TABLE audit.event_2020_01 PARTITION OF audit.event FOR VALUES FROM ('2020-01-01') TO ('2020-02-01');"
+    "INSERT INTO audit.event (id, stored_at, at, kind, severity, subject_type, actor_type, security, chain_version)"
+    " VALUES (1, '2020-01-02', '2020-01-02', 'auth.login', 'info', 'hub', 'hub', false, 1)"
+)
 
 # rows added once a version is reached, so every later down step runs against data in the tables below it
 SEEDS = {
@@ -40,6 +48,122 @@ SEEDS = {
     50: ("INSERT INTO sw_meta.import_pending (run_id, target_table, source_key, seq, payload, digest)"
          " VALUES (repeat('1', 32), 'audit.event', '1', 1, '{}', repeat('d', 64))",),
     51: ("UPDATE sw_meta.datastore_singleton SET minimum_release = '0.8.2'",),
+    52: (
+        "INSERT INTO ops.api_client_list (clients) VALUES ('[]')",
+        "INSERT INTO ops.storage_layout (document) VALUES ('{}')",
+        "INSERT INTO ops.follow_queue (change, printer_id) VALUES ('add', 'p1')",
+        "INSERT INTO ops.equivalence_policy (authority, document) VALUES ('k', '{}')",
+        "INSERT INTO ops.recall_list (authority, document) VALUES ('k', '{}')",
+        "INSERT INTO ops.health_acknowledged (authority, evidence) VALUES ('a', repeat('a', 64))",
+        "INSERT INTO ops.inventory_preference (scope, authority, data) VALUES ('s', 'a', '{}')",
+        "INSERT INTO ops.shopping_policy (authority, filament_id, data) VALUES ('a', 'f', '{}')",
+        "INSERT INTO ops.price_currency (authority_sha256, currency) VALUES (repeat('a', 64), 'USD')",
+    ),
+    53: (
+        'INSERT INTO ops.drill_result (ok, at) VALUES (true, now())',
+        'INSERT INTO ops.rule_cursor (event_id) VALUES (0)',
+        "INSERT INTO ops.rule_intent (rule, event_id, action, status) VALUES ('r', 1, 'a', 'pending')",
+        "INSERT INTO ops.digest_schedule (user_ref, cadence) VALUES ('u', 'daily')",
+        "INSERT INTO ops.maintenance_attempt (task_key, revision, attempted_at) VALUES ('t', 1, now())",
+        'INSERT INTO ops.assurance_setting (enabled) VALUES (true)',
+        "INSERT INTO ops.assurance_sample (bucket, at, authority, document) VALUES (1, now(), 'a', '{}')",
+        "INSERT INTO ops.command_barrier (printer_ref, wall) VALUES ('p', 1)",
+        'INSERT INTO ops.printer_maintenance_request (requested_at) VALUES (1)',
+        "INSERT INTO ops.printer_maintenance_publication (sampled) VALUES (1)",
+        "INSERT INTO ops.printer_maintenance_status (printer_id, family, state, online) VALUES ('p', 'bambu', 'idle', true)",
+        "INSERT INTO ops.hub_document (name, doc) VALUES ('voice', '{}')",
+    ),
+    54: (
+        "INSERT INTO monitoring.sample (metric, source, value, at) VALUES ('m', 's', 1, now())",
+        "INSERT INTO monitoring.observation_day (utc_day, source, metric, samples, valid) VALUES (1, 's', 'm', 1, 1)",
+        "INSERT INTO monitoring.observation_cursor (source, epoch, sequence) VALUES ('s', 'e', 1)",
+        "INSERT INTO monitoring.projection_evidence (utc_day, source, receiver, epoch, sequence, binding_revision, observed_at, received_at, quality) VALUES (1, 's', 'r', 'e', 1, 1, now(), now(), 'good')",
+        "INSERT INTO monitoring.sensor_binding (device, revision, scope, epoch, effective_at) VALUES ('d', 1, 's', 'e', now())",
+        "INSERT INTO monitoring.battery_state (device, epoch, sequence, low, reported_at) VALUES ('d', 'e', 1, false, now())",
+        "INSERT INTO monitoring.drying_session (scope, authority, id, spool_ids, state, started_at) VALUES ('s', 'a', '1', '{1}', 'running', now())",
+        "INSERT INTO monitoring.environment_policy (scope, authority, revision, document) VALUES ('s', 'a', 1, '{}')",
+        "INSERT INTO monitoring.alert_settings (document) VALUES ('{}')",
+        "INSERT INTO monitoring.alert_schedule (user_ref, schedule) VALUES (repeat('a', 64), '{}')",
+    ),
+    55: (
+        "INSERT INTO delivery.push_subscription (endpoint_sha256) VALUES (repeat('a', 64))",
+        "INSERT INTO delivery.web_event_outbox (kind, at, subject, data) VALUES ('k', now(), '{}', '{}')",
+        "INSERT INTO delivery.web_event_rejected (n, queued_at, kind, at, subject, data) VALUES (1, now(), 'k', now(), '{}', '{}')",
+        "INSERT INTO delivery.webhook_rule (id, version, url, kinds, enabled, enterprise) VALUES ('r', 1, 'https://hook.invalid', '{}', true, false)",
+        "INSERT INTO delivery.webhook_delivery (id, rule, version, event_id, kind, stamp, fingerprint, state, due) VALUES ('d', 'r', 1, 1, 'k', 's', 'f', 'ready', now())",
+        "INSERT INTO delivery.share_state (record_id, entries) VALUES ('r', '[]')",
+        "INSERT INTO delivery.pm_webhook_subscription (id, owner_id, url, event_kinds, secret_fingerprint, secret_sha256) VALUES ('s', 'o', 'https://hook.invalid', '{}', 'f', 'h')",
+        "INSERT INTO delivery.pm_webhook_delivery (delivery_id, subscription_id, owner_id, event_kind, idempotency_key, body, status) VALUES ('d', 's', 'o', 'k', 'i', '{}', 'queued')",
+        "INSERT INTO delivery.pm_webhook_seen (owner_id, idempotency_key) VALUES ('o', 'i')",
+        "INSERT INTO delivery.pm_webhook_egress (address) VALUES ('192.0.2.1')",
+    ),
+    56: (
+        "INSERT INTO printer.registry (printer_id, family, body) VALUES ('p', 'bambu', '{}')",
+        "INSERT INTO printer.slot_map (serial, doc, updated) VALUES ('s', '{}', 1)",
+        "INSERT INTO printer.manual_map_offer (serial, share) VALUES ('s', true)",
+        "INSERT INTO printer.mapping_status (serial, doc) VALUES ('s', '{}')",
+        "INSERT INTO printer.slot_rename_intent (doc) VALUES ('{}')",
+        "INSERT INTO printer.slot_snapshot (serial, kind, doc) VALUES ('s', 'test', '{}')",
+        "INSERT INTO printer.klipper_detection (serial) VALUES ('s')",
+        "INSERT INTO printer.klipper_slot_map (serial, entries) VALUES ('s', '{}')",
+        "INSERT INTO printer.care_record (printer_id, version, document) VALUES ('p', 1, '{}')",
+        "INSERT INTO printer.care_entry (printer_id, kind, entry_id, at, body) VALUES ('p', 'failure', 'e', 1, '{}')",
+        "INSERT INTO printer.care_meter_reading (printer_id, unit, at, total, source) VALUES ('p', 'hours', 1, 1, 's')",
+        "INSERT INTO printer.observed_interval (printer_ref, started_at, ended_at, state) VALUES ('p', 1, 2, 'busy')",
+        "INSERT INTO printer.observed_total (printer_ref, busy_seconds) VALUES ('p', 1)",
+    ),
+    57: (
+        "INSERT INTO devices.hub (hub_id) VALUES (repeat('a', 32))",
+        "INSERT INTO devices.paired_device (device_id, name, token_hash) VALUES ('d', 'n', 'h')",
+        "INSERT INTO devices.pairing_invite (code_hmac, device_id, expires_at) VALUES (repeat('a', 64), 'd', now())",
+        "INSERT INTO devices.pairing_spent_code (code_hmac, spent_at) VALUES (repeat('a', 64), now())",
+        "INSERT INTO devices.station_request (id, request_id, state, expires_at, body) VALUES ('i', 'r', 'pending', now(), '{}')",
+        "INSERT INTO devices.pc_sync_binding (session_hash, verified_at) VALUES ('s', now())",
+        "INSERT INTO devices.reader_token (token_id, name, token_sha256, created_at) VALUES ('r1', 'n', 'h', 't')",
+        'INSERT INTO devices.reader_token_counter (next_id) VALUES (2)',
+        "INSERT INTO devices.reader_seen (token_id, last_seen) VALUES ('r1', 't')",
+        "INSERT INTO devices.reader_config (token_id, config_version, settings) VALUES ('r1', 1, '{}')",
+        "INSERT INTO devices.endpoint_pin (kind, key, fingerprint) VALUES ('tag', 'k', 'f')",
+        "INSERT INTO devices.overview_layout (account_hash, widgets) VALUES ('a', '[]')",
+        "INSERT INTO devices.connector_client (client_id, metadata) VALUES ('c', '{}')",
+        "INSERT INTO devices.connector_token (token_hash, kind, client_id, expires_at, body) VALUES ('h', 'access', 'c', now(), '{}')",
+    ),
+    58: (
+        'INSERT INTO intake.read_stamp (taken_at) VALUES (now())',
+        "INSERT INTO intake.order_line (id, qty) VALUES ('o', 1)",
+        "INSERT INTO intake.failed_read (read_id, hint) VALUES ('r', '')",
+        "INSERT INTO intake.failed_read_photo (read_id, n, jpeg) VALUES ('r', 0, '\\x00')",
+        "INSERT INTO intake.pending_read (read_id, body) VALUES ('r', '{}')",
+        "INSERT INTO intake.pending_read_photo (read_id, n, jpeg) VALUES ('r', 1, '\\x00')",
+        "INSERT INTO intake.history_record (record_id, published_at, version, body) VALUES ('r', now(), 1, '{}')",
+        "INSERT INTO intake.history_photo (record_id, n, jpeg) VALUES ('r', 1, '\\x00')",
+    ),
+    59: (
+        "INSERT INTO profiles.line (line_id, body) VALUES ('l', '{}')",
+        "INSERT INTO profiles.line_invalid (seq, raw) VALUES (1, 'x')",
+        "INSERT INTO profiles.document (name, body) VALUES ('current', '{}')",
+        "INSERT INTO profiles.live_file (tree, rel_path, content, sha256) VALUES ('user', 'p', '\\x00', 'h')",
+        "INSERT INTO profiles.live_system_file (rel_path, content, sha256) VALUES ('p', '\\x00', 'h')",
+        "INSERT INTO profiles.live_meta (body) VALUES ('{}')",
+        "INSERT INTO profiles.build (stamp, manifest) VALUES ('s', '{}')",
+        "INSERT INTO profiles.build_file (stamp, tree, name, content, sha256) VALUES ('s', 'base', 'n', '\\x00', 'h')",
+        "INSERT INTO profiles.build_held (stamp, tree, name, content, sha256) VALUES ('s', 'base', 'n', '\\x00', 'h')",
+        "INSERT INTO profiles.library_version (dir, library_version, index_doc) VALUES ('v', 1, '\\x00')",
+        "INSERT INTO profiles.library_entry (dir, path, content, sha256) VALUES ('v', 'p', '\\x00', 'h')",
+        "INSERT INTO profiles.library_control (name, body) VALUES ('current', '{}')",
+        "INSERT INTO profiles.library_local_entry (entry_id, body) VALUES ('a--b', '{}')",
+    ),
+    60: (
+        "INSERT INTO production.artifact_blob (digest, byte_length, chunk_count) VALUES (repeat('a', 64), 1, 1)",
+        "INSERT INTO production.artifact_chunk (digest, seq, data, chunk_sha256) VALUES (repeat('a', 64), 0, '\\x00', 'h')",
+        "INSERT INTO production.upload_chunk (upload_id, chunk_offset, data, chunk_sha256) VALUES ('00000000-0000-0000-0000-000000000001', 0, '\\x00', 'h')",
+    ),
+    61: (
+        "INSERT INTO ops.sealed_secret (store, value_enc, updated_by) VALUES ('O17', 'enc:v1:AAAA', 'gate')",
+    ),
+    62: (
+        "UPDATE audit.siem_target SET anchored_id = 1",
+    ),
 }
 
 # the rows the migrations themselves must leave, as (query, rows)
@@ -80,6 +204,104 @@ COLUMNS = {
     "sw_meta.migration_run": "run_id cutover_id earlier_mode state phase hashes_complete source_hashes domains "
                              "report_revision choices seals started_at updated_at",
     "sw_meta.import_pending": "run_id target_table source_key seq payload digest",
+    "ops.api_client_list": "singleton bind clients revision",
+    "ops.storage_layout": "singleton document revision",
+    "ops.follow_queue": "id change printer_id queued_at batch_id",
+    "ops.equivalence_policy": "authority revision document",
+    "ops.recall_list": "authority revision document",
+    "ops.health_acknowledged": "authority evidence",
+    "ops.inventory_preference": "scope authority data updated_at",
+    "ops.shopping_policy": "authority filament_id data revision",
+    "ops.price_currency": "authority_sha256 currency",
+    "ops.drill_result": "singleton ok at duration_s failures_in_a_row reason removed_by_never_wider",
+    "ops.rule_cursor": "singleton event_id",
+    "ops.rule_intent": "rule event_id action arguments status definition seq event_digest",
+    "ops.digest_schedule": "user_ref cadence quiet since period start_date inbox_ref",
+    "ops.maintenance_attempt": "task_key revision attempted_at",
+    "ops.assurance_setting": "singleton enabled",
+    "ops.assurance_sample": "bucket at authority document",
+    "ops.command_barrier": "printer_ref wall mark",
+    "ops.printer_maintenance_request": "singleton requested_at",
+    "ops.printer_maintenance_publication": "singleton sampled sampled_mark",
+    "ops.printer_maintenance_status": "printer_id family state online observed mark",
+    "ops.hub_document": "name doc unreadable version",
+    "monitoring.sample": "id metric source value at observation",
+    "monitoring.observation_day": "utc_day source metric samples valid minimum maximum first_received last_received projection ",
+    "monitoring.observation_cursor": "source epoch sequence",
+    "monitoring.projection_evidence": "utc_day source receiver epoch sequence binding_revision location observed_at received_at quality "
+        "humidity_pct temperature_c transition reference policy_revision policy_authority ",
+    "monitoring.sensor_binding": "device revision scope epoch model firmware location reference contact battery calibration "
+        "effective_at ",
+    "monitoring.battery_state": "device epoch sequence low reported_at last_low_at policy pending_incident",
+    "monitoring.drying_session": "scope authority id spool_ids temperature_kind temperature_c dryer_location source state started_at "
+        "ended_at duration_seconds outcome ",
+    "monitoring.environment_policy": "scope authority revision document",
+    "monitoring.alert_settings": "singleton document",
+    "monitoring.alert_schedule": "user_ref schedule",
+    "delivery.push_subscription": "endpoint_sha256 seq created_at lang delivery",
+    "delivery.web_event_outbox": "n queued_at kind at subject actor data",
+    "delivery.web_event_rejected": "id n queued_at kind at subject actor data reason",
+    "delivery.webhook_rule": "id seq version url private_ip kinds enabled enterprise issuer",
+    "delivery.webhook_delivery": "id seq rule version event_id kind stamp fingerprint state attempts due",
+    "delivery.share_state": "record_id entries failed_reason failed_at",
+    "delivery.pm_webhook_subscription": "id owner_id project_key pool_id url event_kinds description secret_fingerprint secret_sha256 "
+        "created_at revoked_at ",
+    "delivery.pm_webhook_delivery": "delivery_id seq subscription_id owner_id event_kind idempotency_key body attempt status last_error "
+        "last_status_code created_at next_attempt_at lease_until ",
+    "delivery.pm_webhook_seen": "owner_id idempotency_key seen_at",
+    "delivery.pm_webhook_egress": "address",
+    "printer.registry": "printer_id seq family body revision",
+    "printer.slot_map": "serial doc updated",
+    "printer.manual_map_offer": "serial share",
+    "printer.mapping_status": "serial doc",
+    "printer.slot_rename_intent": "singleton doc unreadable",
+    "printer.slot_snapshot": "serial corrupt kind doc saved_at",
+    "printer.klipper_detection": "serial model_key system_key verified hostname reasons",
+    "printer.klipper_slot_map": "serial entries revision",
+    "printer.care_record": "printer_id version document",
+    "printer.care_entry": "printer_id kind entry_id seq at body",
+    "printer.care_meter_reading": "printer_id unit at total source",
+    "printer.observed_interval": "printer_ref started_at ended_at state",
+    "printer.observed_total": "printer_ref busy_seconds",
+    "devices.hub": "singleton hub_id",
+    "devices.paired_device": "device_id name token_hash scope role paired_at last_seen_at expires_at claimed_at body ",
+    "devices.pairing_invite": "code_hmac device_id expires_at attempts",
+    "devices.pairing_spent_code": "code_hmac spent_at",
+    "devices.station_request": "row_id id request_id state expires_at body",
+    "devices.pc_sync_binding": "session_hash device_id verified_at",
+    "devices.reader_token": "token_id name token_sha256 created_at",
+    "devices.reader_token_counter": "singleton next_id",
+    "devices.reader_seen": "token_id build last_seen",
+    "devices.reader_config": "token_id config_version ota_now reboot_now settings",
+    "devices.endpoint_pin": "kind key fingerprint updated_at",
+    "devices.overview_layout": "account_hash widgets updated_at",
+    "devices.connector_client": "client_id metadata",
+    "devices.connector_token": "token_hash kind client_id expires_at body",
+    "intake.read_stamp": "id taken_at ticket_hash device",
+    "intake.order_line": "id seq ordered_on seller material color weight_g price currency qty spool_id notes imported_at ",
+    "intake.failed_read": "holder read_id hint tag_uid created_at",
+    "intake.failed_read_photo": "holder read_id n jpeg",
+    "intake.pending_read": "read_id body created_at",
+    "intake.pending_read_photo": "read_id n jpeg",
+    "intake.history_record": "record_id published_at save_key version body",
+    "intake.history_photo": "record_id n jpeg",
+    "profiles.line": "line_id seq filament_id body revision",
+    "profiles.line_invalid": "seq raw",
+    "profiles.document": "name body revision updated_at",
+    "profiles.live_file": "tree rel_path content sha256",
+    "profiles.live_system_file": "rel_path content sha256",
+    "profiles.live_meta": "singleton body revision updated_at",
+    "profiles.build": "stamp manifest slicer has_orca created_at",
+    "profiles.build_file": "stamp tree name content sha256",
+    "profiles.build_held": "stamp tree name content sha256",
+    "profiles.library_version": "dir library_version index_doc installed_at",
+    "profiles.library_entry": "dir path content sha256",
+    "profiles.library_control": "name body updated_at",
+    "profiles.library_local_entry": "entry_id body updated_at",
+    "production.artifact_blob": "digest byte_length chunk_count created_at",
+    "production.artifact_chunk": "digest seq data chunk_sha256",
+    "production.upload_chunk": "upload_id chunk_offset data chunk_sha256",
+    "ops.sealed_secret": "store key value_enc updated_at updated_by",
 }
 
 # tables whose rows record when and how the migrations ran, not what they made
@@ -220,6 +442,7 @@ def test_pg_migrations_with_their_grants_go_up_down_and_up_again(pg_cluster, pg_
         if seeded:
             with _superuser(pg_cluster, dbname) as db:
                 assert db.execute("SELECT value FROM ops.note WHERE name = 'schema_gate'").fetchone() == ("kept",)
+                assert db.execute("SELECT security, unchained_security FROM audit.event WHERE id = 1").fetchone() == (False, True)
 
 
 def test_pg_every_seeded_table_a_dump_carries_is_cleared_before_a_restore_loads_it(pg_cluster, pg_template_db):
