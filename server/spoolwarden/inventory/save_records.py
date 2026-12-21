@@ -101,9 +101,9 @@ def store(rec: dict) -> None:
                 pairing._write_atomic(_tag_path(rec["key"]), b"", 0o600, state_owned=True)
         else:
             _tag_path(rec["key"]).unlink(missing_ok=True)
-    if os.name == "nt":
-        inventory_database.fsync_file(path)
-    else:
+        if os.name == "nt":      # opens the record again: a remove that meets the open handle fails on Windows
+            inventory_database.fsync_file(path)
+    if os.name != "nt":
         safe_fs.fsync_dir(path.parent)
         if new_folder:
             safe_fs.fsync_dir(path.parent.parent)
