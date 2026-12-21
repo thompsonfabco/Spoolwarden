@@ -1142,12 +1142,27 @@ def _token_path() -> Path:
     return path
 
 
+def _token_in_database() -> bool:
+    from . import moved_store   # not at the top, see _in_database
+    return moved_store.in_database("S26")
+
+
+def _token_db():
+    from .enterprise.store.repos import intake_state_c   # lazily, see _in_database
+    return intake_state_c
+
+
 def write_token(token: str) -> Path:
     """Store the GitHub token (root; the setup page's helper), root:filament-kit 640 like the Anthropic key, so the
     library update (the service user) can send it. ValueError for one with spaces or control characters."""
     token = (token or "").strip()
     if not token or not token.isprintable() or " " in token or len(token) > 400:
         raise ValueError("a GitHub token is one word of printable characters")
+    if _token_in_database():
+        from . import moved_store
+        with moved_store.write() as tx:
+            _token_db().set_secret(tx, "S26", token)
+        return config.paths().etc / TOKEN_FILE
     dest = _token_path()
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".tmp")
@@ -1176,6 +1191,10 @@ def write_token(token: str) -> Path:
 
 
 def remove_token() -> bool:
+    if _token_in_database():
+        from . import moved_store
+        with moved_store.write() as tx:
+            return _token_db().delete_secret(tx, "S26")
     try:
         _token_path().unlink()
         return True
@@ -1185,6 +1204,11 @@ def remove_token() -> bool:
 
 def _token() -> str | None:
     """The optional GitHub token (/etc/filament-kit/github_token), only ever sent as a request header."""
+    if _token_in_database():
+        from . import moved_store
+        with moved_store.reading() as tx:
+            t = (_token_db().secret(tx, "S26") or "").strip()
+        return t if t and t.isprintable() and " " not in t else None
     try:
         t = _token_path().read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
