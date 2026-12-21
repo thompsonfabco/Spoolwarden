@@ -222,7 +222,7 @@ def _handle_migrate(args, **_kw) -> int:
     except ImportStopped as e:
         _err_line(f"the import stopped: {e}. `sudo spoolwarden datastore migrate --resume` or `--abandon`")
         return 1
-    print(f"Imported and checked in staging; {len(done.refused)} entries were refused. The Hub stays frozen: "
+    print(f"Imported, checked and sealed; {len(done.refused)} entries were refused. The Hub stays frozen: "
           "activation is not part of this release. `sudo spoolwarden datastore migrate --abandon` returns it.")
     return 0
 
