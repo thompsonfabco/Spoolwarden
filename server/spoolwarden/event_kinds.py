@@ -192,7 +192,7 @@ SECURITY_PREFIXES: tuple[str, ...] = ("auth.", "enterprise.", "cert.", "siem.", 
 SECURITY_KINDS: frozenset[str] = frozenset(
     {n for n in KINDS if n.startswith(SECURITY_PREFIXES)}
     | {"device.paired", "device.removed", "hub.restored", "settings.changed"})
-NON_SECURITY_KINDS: frozenset[str] = frozenset({
+NON_SECURITY_KINDS: frozenset[str] = frozenset({  # the kinds the activity-audit switch governs
     "print.started", "print.paused", "print.runout", "print.resumed", "print.finished", "print.failed",
     "printer.error", "printer.offline", "printer.online", "printer.added", "printer.changed", "printer.removed",
     "usage.recorded", "usage.undone", "usage.reported", "spool.low", "spool.ok",
