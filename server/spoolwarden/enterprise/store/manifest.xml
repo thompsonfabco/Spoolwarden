@@ -26,6 +26,8 @@
 
   <schema name="monitoring" backup="data" usage="sw_owner sw_helper_r sw_helper_w sw_backup sw_service_r sw_service_w"/>
 
+  <schema name="delivery" backup="data" usage="sw_owner sw_helper_r sw_helper_w sw_backup sw_service_r sw_service_w sw_web_r"/>
+
   <schema name="production" backup="data" usage="sw_owner sw_views sw_ctx sw_backup"/>
   <table schema="production" name="artifact_blob_hold" template="ops" backup="data">
     <definer role="sw_ctx" ops="select"/>
@@ -1602,6 +1604,57 @@
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="monitoring" name="alert_schedule" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <!-- ======== 0055 t04_delivery -->
+  <table schema="delivery" name="push_subscription" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="delivery" name="web_event_outbox" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="delivery" name="web_event_rejected" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="delivery" name="webhook_rule" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="delivery" name="webhook_delivery" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="delivery" name="share_state" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="delivery" name="pm_webhook_subscription" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="delivery" name="pm_webhook_delivery" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="delivery" name="pm_webhook_seen" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="delivery" name="pm_webhook_egress" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
