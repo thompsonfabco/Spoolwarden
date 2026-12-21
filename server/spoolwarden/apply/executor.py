@@ -277,11 +277,9 @@ def _wait_http(ex: _Exec, url: str) -> None:
 
 
 def _raw_config() -> dict:
-    f = config.paths().etc / "config.json"
-    try:
-        return json.loads(f.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
+    """The saved settings, without defaults. In the database `moved_store.Unreachable` stops the apply: an outage is
+    never "no name yet"."""
+    return config.load_raw()
 
 
 def _ask(prompt: str) -> str:

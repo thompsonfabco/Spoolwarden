@@ -42,22 +42,29 @@ def test_a_failed_read_of_the_client_list_is_not_repeated_at_once(monkeypatch):
     assert len(reads) == 1
 
 
-def test_an_apply_migrates_before_it_plans_when_the_database_refuses(monkeypatch):
-    ran = []  # the actions executed before the second plan
-    plans = [moved_store.Unreachable("older schema", reason="test"), ["planned"]]
+def test_an_apply_on_an_older_schema_migrates_before_it_reads_the_settings(monkeypatch):
+    ran = []  # the actions executed, in order
+    loads = [moved_store.Unreachable("older schema", reason="test")]  # what the first read of the settings does
 
-    def plan(_cfg):
-        answer = plans.pop(0)
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
+    def load():
+        if loads:
+            raise loads.pop()
+        return {}
 
-    monkeypatch.setattr(apply, "plan", plan)
-    monkeypatch.setattr(apply, "execute", lambda actions, **_kw: ran.extend(a.kind for a in actions))
+    def execute(actions, **_kw):
+        ran.append([a.kind for a in actions])
+
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(context.config, "load", load)
+    monkeypatch.setattr(context.config, "load_bootstrap", lambda: {})
+    monkeypatch.setattr(apply, "plan", lambda _cfg: [])
+    monkeypatch.setattr(apply, "execute", execute)
+    monkeypatch.setattr(apply, "finish", lambda *_args, **_kw: None)
+    monkeypatch.setattr(context, "_remember_network_lkg", lambda: None)
     monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.ENTERPRISE_PG))
     monkeypatch.setattr(context.modules, "enabled", lambda _cfg: frozenset({"enterprise"}))
-    assert context._plan_after_migration({}) == ["planned"]
-    assert ran == ["datastore_record", "enterprise_db_prep", "enterprise_db"]
+    assert context._run_apply(pairing=False) == 0
+    assert ran[0] == ["datastore_record", "enterprise_db_prep", "enterprise_db"] and ran[1] == []
 
 
 def test_an_old_keyless_report_loses_its_answer_and_keeps_its_key(printer_listener, pg_role_conn):

@@ -117,6 +117,36 @@ def _handle_clear(args, **_kw) -> int:
     return 0
 
 
+def _handle_discard_rename(args, **_kw) -> int:
+    from .. import rename_discard
+    from . import context
+
+    if not _require_root():
+        return output.NEEDS_SUDO
+    found = rename_discard.unfinished()
+    if not found:
+        print("No rename is unfinished.")
+        return 0
+    for item in found:
+        print(f"Unfinished: {item.text}.")
+        for line in item.left:
+            print(f"  did not move: {line}")
+    stop = context._confirm("Discard it? The spools stay where they are and the rename cannot be resumed.",
+                            "Discarding the rename", yes=args.yes)
+    if stop is not None:
+        return stop
+    try:
+        _, copy = rename_discard.discard()
+    except datastore_mode.DatastoreRefused as e:
+        _refusal_error(e)
+        return 1
+    except Exception as e:  # noqa: BLE001 - the plan stays; say why
+        _err_line(f"the rename was not discarded: {e}")
+        return 1
+    print("Discarded." if copy is None else f"Discarded. The unreadable file is kept as {copy}.")
+    return 0
+
+
 COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module registers
     CommandSpec(path=("datastore",), help="the database mode: which store is the authority (root)"),
     CommandSpec(path=("datastore", "show"), help="the database mode the record states", handler=_handle_show),
@@ -133,4 +163,7 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module re
     CommandSpec(path=("datastore", "clear"), help="remove a record left by an earlier installation (asks)",
                 args=(ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"}),),
                 requires_root=True, handler=_handle_clear),
+    CommandSpec(path=("datastore", "discard-rename"), help="give up an unfinished location or printer rename (asks)",
+                args=(ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"}),),
+                requires_root=True, handler=_handle_discard_rename),
 )

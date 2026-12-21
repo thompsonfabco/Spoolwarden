@@ -12,7 +12,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .. import config, datastore_mode, envnames, helper, hostlayout, lan, pairing
+from .. import config, datastore_mode, envnames, helper, hostlayout, lan, moved_store, pairing
 from ..enterprise import policy
 
 log = logging.getLogger(__name__)
@@ -119,15 +119,15 @@ def auth_settings() -> dict:
 def sign_in_gate() -> tuple[bool, Exception | None]:
     """Whether a sign-in gate applies Enterprise rules, and the refusal for damaged settings (enterprise.sign_in_gate)."""
     from .. import enterprise
-    return enterprise.sign_in_gate(config.load)
+    return enterprise.sign_in_gate(config.load_bootstrap)     # `modules` only, a file key
 
 
 def home_nets() -> tuple[list, Exception | None]:
-    """The home network ranges, and the refusal when the settings that hold them are damaged. The ranges are then the
-    usual ones, only to let a home caller reach the sign-in check; nobody passes that gate."""
+    """The home network ranges, and the refusal when the settings that hold them are damaged or their database does not
+    answer. The ranges are then the usual ones, only to let a home caller reach the sign-in check or break-glass."""
     try:
         cfg, damaged = auth_settings(), None
-    except datastore_mode.DatastoreRefused as exc:
+    except (datastore_mode.DatastoreRefused, moved_store.Unreachable) as exc:
         cfg, damaged = config.DEFAULTS, exc
     return lan.parse_lan((cfg.get("web") or {}).get("lan") or ()), damaged
 

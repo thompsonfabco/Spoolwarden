@@ -44,7 +44,7 @@ from .models import (
     write_dump_manifest,
 )
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)  # this module's logger
 
 
 def _secret_table_cols(cur: Any, sch: str, tbl: str) -> list[str]:
@@ -489,7 +489,8 @@ def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path)
     return list_path, tables
 
 
-def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
+def dump_to_file(out_path: Path, *, conn: Any | None = None,
+                 holder: datastore_mode.TransitionLock | None = None) -> DumpManifest:
     """Write a manifest-driven, snapshot-consistent data-only PostgreSQL custom dump.
 
     Opens a ``REPEATABLE READ, READ ONLY`` transaction, calls ``pg_export_snapshot()``,
@@ -498,7 +499,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
     --compress=6 --enable-row-security``, verifies the TOC with ``pg_restore --list``,
     and writes a sibling ``.manifest.xml`` sidecar beside ``out_path``.
     """
-    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, backend="postgresql")
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, backend="postgresql", holder=holder)
     psycopg, _sql, TransactionStatus = _psycopg()
     out_path = Path(out_path)
     if safe_fs.supported():
@@ -533,7 +534,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
             cur.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             cur.execute("SELECT pg_export_snapshot()")
             snapshot_id = str(cur.fetchone()[0])
-            source = None if datastore_mode.windows() else verify_target(cur)
+            source = None if datastore_mode.windows() else verify_target(cur, holder=holder)
 
             pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges = (
                 _query_dump_metadata(cur, spec)

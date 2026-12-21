@@ -251,6 +251,12 @@ BOOTSTRAP_KEYS = ("port", "log_level", "modules", "inventory_backend", "inventor
                   "native_moonraker", "station")                      # whole top-level keys
 BOOTSTRAP_PARTS = {"web": ("port",)}                                  # sections split: only these names stay
 SETTINGS_DOCUMENT = "settings"                                        # its row in ops.hub_document
+SPLIT_MARKER = ".settings-in-database"                                # in etc: the files hold the bootstrap keys only
+# The last known copy of the database settings a service needs to start: in etc (written by a save) and in each
+# service's own state folder (written by its start). Never a secret, never saved from.
+START_COPY = "settings-last-known.json"   # its file name in those folders
+START_KEYS = ("server_name",)             # top-level database keys a start needs
+START_WEB_KEYS = ("public_url", "lan")    # and the names in `web`
 
 
 def split_bootstrap(cfg: dict) -> tuple[dict, dict]:
@@ -279,17 +285,43 @@ def _in_database() -> bool:
     return True
 
 
+def _database_half_closed():
+    """The mode state when the database half of split settings must not be opened (MIGRATING, RECOVERY_REQUIRED), else
+    None. An installation whose files were never split has no such half."""
+    from . import datastore_mode
+    state = datastore_mode.read_mode()
+    if state.mode not in (datastore_mode.MIGRATING, datastore_mode.RECOVERY_REQUIRED):
+        return None
+    return state if os.path.lexists(paths().etc / SPLIT_MARKER) else None
+
+
+def _refuse_missing_settings() -> None:
+    from . import datastore_mode
+    raise datastore_mode.DatastoreRefused(
+        "recovery_required", "the Hub's settings are not in its database", mode=datastore_mode.ENTERPRISE_PG,
+        action="The Hub's settings are not in its database. Restore the database from a backup.")
+
+
 def load_raw() -> dict:
     """The saved settings, with no defaults merged in ({} when there are none). HOME and LEGACY_SPLIT: the files.
     ENTERPRISE_PG: the bootstrap keys from the files and every other key from the database; a file's value of such a key
-    is not read, and a database that does not answer raises `moved_store.Unreachable` (an OSError)."""
+    is not read, and a database that does not answer raises `moved_store.Unreachable` (an OSError). MIGRATING and
+    RECOVERY_REQUIRED on split files: the mode's refusal, never defaults for what the database holds."""
+    closed = _database_half_closed()
+    if closed is not None:
+        raise closed.refusal()      # `save` reads through here too, so nothing is written where it would not be read
     files = _load_files()
     if not _in_database():
         return files
     from . import moved_store
     from .enterprise.store.repos import intake_state_c
     with moved_store.reading() as tx:
-        stored = intake_state_c.read(tx, SETTINGS_DOCUMENT) or {}
+        stored = intake_state_c.read(tx, SETTINGS_DOCUMENT)
+    if stored is None:
+        # nothing saved yet is fine only while there is nothing to lose: never split, no database key in the files
+        if split_bootstrap(files)[1] or os.path.lexists(paths().etc / SPLIT_MARKER):
+            _refuse_missing_settings()
+        stored = {}
     boot, moved = split_bootstrap(files)[0], split_bootstrap(stored)[1]
     for key, value in boot.items():
         both = isinstance(value, dict) and isinstance(moved.get(key), dict)
@@ -297,12 +329,96 @@ def load_raw() -> dict:
     return moved
 
 
+def load_files_raw() -> dict:
+    """What the settings files hold, no defaults and no database ({} when there is none)."""
+    return _load_files()
+
+
 def load_bootstrap() -> dict:
     """The settings for a caller that needs the bootstrap keys only and must not wait for the database. ENTERPRISE_PG:
     those keys alone, with their defaults, so another key is missing rather than a default. Other modes: `load()`."""
-    if not _in_database():
+    if not _in_database() and _database_half_closed() is None:
         return load()
     return _merge(split_bootstrap(DEFAULTS)[0], split_bootstrap(_load_files())[0])
+
+
+def _start_part(cfg: dict) -> dict:
+    """The settings of `cfg` that the last known copy holds (START_KEYS, START_WEB_KEYS), and nothing else."""
+    part = {k: cfg[k] for k in START_KEYS if k in cfg}
+    web = cfg.get("web")
+    if isinstance(web, dict):
+        kept = {k: web[k] for k in START_WEB_KEYS if k in web}
+        if kept:
+            part["web"] = kept
+    return part
+
+
+def _keep_start_copy(folder: Path, cfg: dict) -> None:
+    """Write the last known copy in `folder`. A failure is logged: neither a save nor a start fails over the copy."""
+    data = json.dumps(_start_part(cfg), indent=2).encode("utf-8")
+    try:
+        _write(folder / START_COPY, lambda fh: fh.write(data))
+    except OSError as e:
+        import logging
+        logging.getLogger("spoolwarden.config").warning(
+            "the last known copy of the start settings was not written: %s", type(e).__name__)
+
+
+def _last_known(own: Path) -> dict:
+    """The newer of the two copies that reads (the save's in etc, this service's in `own`); {} when neither does."""
+    found = []
+    for f in (paths().etc / START_COPY, own / START_COPY):
+        try:
+            stored = json.loads(f.read_text(encoding="utf-8"))
+            if isinstance(stored, dict):
+                found.append((f.stat().st_mtime_ns, _start_part(stored)))
+        except (OSError, ValueError):
+            continue
+    return max(found, key=lambda x: x[0])[1] if found else {}
+
+
+START_SHORT = threading.Event()   # set once a start had to do without the settings in the database
+SETTINGS_RETRY_S = 15.0           # how often such a service tries to read them again
+
+
+def when_settings_return(stop) -> threading.Event:
+    """For a service that started short (START_SHORT): wait on a thread until the settings read again, then set the
+    returned event and call `stop`, which ends the service for systemd to start it with all of its settings."""
+    from . import datastore_mode
+    back = threading.Event()
+
+    def wait() -> None:
+        while True:
+            time.sleep(SETTINGS_RETRY_S)
+            try:
+                load()
+            except (OSError, ValueError, datastore_mode.DatastoreRefused):
+                continue
+            back.set()
+            stop()
+            return
+    threading.Thread(target=wait, name="settings-return", daemon=True).start()
+    return back
+
+
+def load_for_start(own: Path | None = None) -> dict:
+    """`load()` for a service's start; `own` is the folder the service may write (the state folder when not given).
+    With the database away it starts on the bootstrap keys and the last known copy of what a start needs, so the
+    process comes up and answers with its recovery action (design 10.1) instead of restarting over and over. The
+    result is for the start only: `save` never reads the copy."""
+    from . import datastore_mode, moved_store
+    own = paths().state if own is None else own
+    try:
+        cfg = load()
+    except (moved_store.Unreachable, datastore_mode.DatastoreRefused) as e:
+        import logging
+        logging.getLogger("spoolwarden.config").warning(
+            "starting without the settings in the database: %s", type(e).__name__)
+        START_SHORT.set()
+        return _merge(load_bootstrap(), _last_known(own))
+    if _in_database():
+        _keep_start_copy(own, cfg)
+    return cfg
 
 
 def _load_files() -> dict:
@@ -575,6 +691,7 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool =
                 if tx is not None:
                     cfg, moved = split_bootstrap(cfg)
                     intake_state_c.save(tx, SETTINGS_DOCUMENT, moved)
+                    _write(xf.parent / SPLIT_MARKER, lambda fh: fh.write(b"split\n"))     # before the files lose a key
                 js = json.dumps(cfg, indent=2).encode("utf-8")
                 if next_record is None and activation is not None and activation != b"release-approved\n":
                     _write(managed_marker, lambda fh: fh.write(b"release-approved\n"))
@@ -585,5 +702,7 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool =
                     _write(managed_marker, lambda fh: fh.write(next_record))
                 elif next_record is None and activation is not None:
                     managed_marker.unlink(missing_ok=True)
+            if in_database:         # after the database committed
+                _keep_start_copy(xf.parent, _merge(split_bootstrap(DEFAULTS)[1], moved))     # a default is what the start needs too
         finally:
             _invalidate_load_cache()

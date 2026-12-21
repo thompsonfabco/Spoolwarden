@@ -24,7 +24,6 @@ CENSUS: dict[str, str] = {      # batch that moves the store -> its store codes
 }
 
 NO_ROWS: dict[str, str] = {     # store -> why it has no adapter of its own
-    "I05": "retired: the dataset identity comes from the cutover row and the selection",
     "I14": "staging pair of the old importer: nothing is kept from it",
     "O43": "the key that only opens secrets, which the O42 adapter seals anew",
     "S16": "the same save receipt and spool effect as I01",

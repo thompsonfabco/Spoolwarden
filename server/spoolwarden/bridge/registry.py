@@ -22,6 +22,7 @@ import logging
 import os
 import re
 import threading
+import time
 from copy import deepcopy
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
@@ -630,6 +631,33 @@ def _pending_slot_rename():
         return None
     except (OSError, ValueError) as e:
         raise RenameBlocked("The unfinished printer rename could not be read.") from e
+
+
+def slot_rename_plan() -> dict | None:
+    """The recorded plan of an unfinished printer rename; RenameBlocked when it cannot be read."""
+    return _pending_slot_rename()
+
+
+def discard_slot_rename() -> str | None:
+    """Forget the unfinished printer rename; nothing is moved. A plan that cannot be read is first kept beside the
+    state files, and that copy's path is returned."""
+    with _locked():
+        path = _guard_rename()
+        try:
+            _pending_slot_rename()
+            unreadable = False
+        except RenameBlocked:
+            unreadable = True
+        copy = None
+        if path is None:
+            with moved_store.write() as tx:
+                _rename_tables().RENAME_INTENT.delete(tx, {"singleton": True})
+        elif unreadable:
+            copy = path.with_name(f"{path.name}.discarded-{int(time.time())}")
+            path.replace(copy)
+        else:
+            safe_fs.unlink(path, missing_ok=True)
+        return None if copy is None else str(copy)
 
 
 def slot_rename_pending(serial: str) -> bool:

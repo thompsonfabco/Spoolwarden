@@ -907,11 +907,12 @@ def test_enter_migrating_needs_the_held_lock_and_keeps_the_earlier_mode(rec_dir)
 
 
 def test_no_command_moves_an_installation_to_migrating_or_enterprise_pg():
-    """enter_migrating has no caller in the program, and nothing but it writes MIGRATING or ENTERPRISE_PG."""
+    """enter_migrating has one caller, the conversion's freeze (D474.1), and nothing but it writes MIGRATING or
+    ENTERPRISE_PG."""
     root = SERVER / "spoolwarden"
     callers = [p for p in root.rglob("*.py") if "enter_migrating(" in p.read_text(encoding="utf-8", errors="replace")
                and p.name != "datastore_mode.py"]
-    assert callers == []
+    assert callers == [root / "enterprise" / "store" / "conversion_freeze.py"]
     text = (root / "datastore_mode.py").read_text(encoding="utf-8")
     assert "transition(rec, MIGRATING" in text and text.count("transition(rec, MIGRATING") == 1
     assert "transition(rec, ENTERPRISE_PG" not in text and "transition(cur, ENTERPRISE_PG" not in text

@@ -1239,6 +1239,8 @@ def _orca_config() -> dict | None:
     presets_orca_nozzles}, or None when neither printer key is set (then the build is Bambu Studio only, ). An unreadable config is taken as no Orca printers: it never stops the Bambu Studio build."""
     try:
         cfg = config.load()
+    except moved_store.Unreachable:
+        raise                           # an outage is not "no Orca printers"
     except (OSError, ValueError):
         return None
     slicer = cfg.get("slicer_printers")

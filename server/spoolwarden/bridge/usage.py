@@ -123,7 +123,7 @@ from .. import config, datastore_mode, demo, event_sink, newnames
 from ..pairing import _write_atomic, give_to_state_owner, make_state_dir, open_lock
 from ..profiles import statexml
 from ..inventory_client import InventoryError
-from . import ams, ftps, hardware, last_print, layout, mapping, registry, settlement, status, tlspin
+from . import ams, ftps, hardware, last_print, layout, mapping, registry, settlement, status, tlspin, usage_ledger
 
 try:
     import fcntl
@@ -263,6 +263,9 @@ def _dir(serial: str) -> Path:
 
 def _guard_record(serial: str, rec: dict) -> None:
     """Preflight the usage entry and its rollback copies before taking a lock or changing inventory."""
+    if usage_ledger.active():  # ENTERPRISE_PG: the ledger is the native service's; no usage file is opened
+        _dir(serial)
+        return
     root = _dir(serial)
     folder = root / DIR
     month = _entry_month(rec) or _iso(_now())[:7]
@@ -680,6 +683,10 @@ def _write_line(serial: str, rec: dict, *, once: bool = False) -> None:
     """Store an entry, or an {"undo": id, "at"} / {"undo_failed": id, "at"} record, in its month's file, and (for one
     release) as a line of the old usage.jsonl, so a rollback finds the history current. `once`: an entry that a stop may
     have left in either of them already; it is not added there again."""
+    if usage_ledger.active():  # ENTERPRISE_PG: the row goes to the native service once, under its key
+        if 'undo' not in rec and 'undo_failed' not in rec:     # an undo is the reversal's own transaction
+            usage_ledger.record(serial, rec)
+        return
     _guard_record(serial, rec)
     try:
         with _flocked(serial):
@@ -1062,6 +1069,8 @@ def _store(serial: str, rec: dict, dedupe: bool = False) -> None:
 def _read(serial: str, since: str | None = None) -> tuple[list[dict], dict[str, str]]:
     """(entry records oldest first, {undone entry id: undo time}) of the printer's month files from `since` ("2026-11")
     on (all of them when None)."""
+    if usage_ledger.active():
+        return _ledger_read(serial, since)
     _sync_note(serial)
     unsettled = settlement.waiting(serial)  # before the files: a row that becomes final meanwhile is in one of them at least
     try:
@@ -1103,6 +1112,27 @@ def _read(serial: str, since: str | None = None) -> tuple[list[dict], dict[str, 
     for rec in unsettled:                   # deductions without a final outcome yet
         if rec['id'] != rec.get('print_id') or rec['id'] not in settled:    # a print's one entry until its amounts are known
             include(rec)
+    return out, undone
+
+
+def _ledger_read(serial: str, since: str | None) -> tuple[list[dict], dict[str, str]]:
+    """`_read` in ENTERPRISE_PG: the printer's Bambu rows from the native service's ledger, with the rows of the prints
+    this process is settling."""
+    _dir(serial)
+    unsettled = settlement.waiting(serial)
+    out, undone, seen = [], {}, set()
+    for row in usage_ledger.rows(serial, since):
+        if row.get("source_kind") != usage_ledger.BAMBU or row["id"] in seen:
+            continue
+        seen.add(row["id"])
+        out.append(usage_ledger.file_record(row))
+        if row.get("undone_at"):
+            undone[row["id"]] = row["undone_at"]
+    settled = {rec.get('print_id') for rec in out}
+    for rec in unsettled:
+        if rec['id'] not in seen and (rec['id'] != rec.get('print_id') or rec['id'] not in settled):
+            seen.add(rec['id'])
+            out.append(rec)
     return out, undone
 
 
@@ -1263,6 +1293,8 @@ def _written(rec: dict) -> bool:
 
 def known_entry(entry_id: str) -> bool:
     """Some printer's log has this entry."""
+    if usage_ledger.active():
+        return bool(usage_ledger.find(entry_id))
     root = demo.where(config.paths().state / "printers", "printers")
     return any(r['id'] == entry_id for d in (sorted(root.iterdir()) if root.is_dir() else [])
                if d.is_dir() and registry.SERIAL.fullmatch(d.name) for r in _read(d.name)[0])
@@ -1273,7 +1305,7 @@ def settle_entry(entry_id: str, taken_off: bool, attempt: int, sm) -> dict:
     taken off now, once. Returns the entry, which is uncertain again when that send got no answer either."""
     if not isinstance(entry_id, str) or not ENTRY_ID.fullmatch(entry_id):
         raise UsageNotFound(f"no usage entry {entry_id!r}")
-    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC)  # Taking the lock can create inventory.lock.
+    _guard_generic()  # Taking the lock can create inventory.lock.
     try:
         return _view(settlement.resolve(entry_id, taken_off, attempt, sm), {})
     finally:                            # also after a failure: the answer may be stored, and other entries waited for it
@@ -1284,10 +1316,51 @@ def settle_entry(entry_id: str, taken_off: bool, attempt: int, sm) -> dict:
 def undo(entry_id: str, sm, *, require_origin=False) -> dict:
     from .. import inventory
 
-    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC)  # Taking the lock can create inventory.lock.
+    _guard_generic()  # Taking the lock can create inventory.lock.
     # Share the selection/rotation lock through the final credit and local confirmation.
     with inventory._LOCK:
+        if usage_ledger.active():
+            return _ledger_undo(entry_id)
         return _undo(entry_id, sm, require_origin)
+
+
+def _guard_generic() -> None:
+    """The mode allows the shared writers: in ENTERPRISE_PG as a database writer (the ledger has no file)."""
+    if usage_ledger.active():
+        datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, backend="postgresql")
+    else:
+        datastore_mode.guard_store(datastore_mode.GUARD_GENERIC)
+
+
+def _ledger_undo(entry_id: str) -> dict:
+    """`_undo` in ENTERPRISE_PG: the native service gives back the grams the row recorded, marks the row and writes the
+    audit row in one transaction, under `undo:<printer>:<entry id>`; a repeat gets the first answer. The same checks
+    first, on the ledger's row."""
+    if not isinstance(entry_id, str) or not ENTRY_ID.fullmatch(entry_id):
+        raise UsageNotFound(f"no usage entry {entry_id!r}")
+    found = [row for row in usage_ledger.find(entry_id) if row.get("source_kind") == usage_ledger.BAMBU]
+    if len(found) != 1:
+        raise UsageNotFound(f"no usage entry {entry_id}")
+    row = found[0]
+    rec = usage_ledger.file_record(row)
+    if row.get("undone_at"):
+        raise AlreadyUndone(f"usage entry {entry_id} was undone already")
+    at = _epoch(rec.get('at'))
+    if at is None or _now() - at > UNDO_DAYS * 86400:
+        raise TooOld(f"usage entry {entry_id} is older than {UNDO_DAYS} days")
+    if row.get("state") != "confirmed" or not _written(rec):
+        raise NothingToUndo(f"usage entry {entry_id} wrote nothing to the inventory")
+    try:
+        usage_ledger.give_back(row["printer_id"], rec)
+    except InventoryError as exc:
+        code = (exc.body or {}).get("code")
+        if code == AlreadyUndone.code:
+            raise AlreadyUndone(f"usage entry {entry_id} was undone already") from exc
+        if code == SpoolChanged.code:
+            raise SpoolChanged(str(exc)) from exc
+        raise
+    log.info("usage: printer %s: undid %s g on spool %s (%s)", row["printer_id"], rec['grams'], rec['spool_id'], rec.get('job'))
+    return _view(rec, {entry_id: _iso(_now())})
 
 
 def _pinned_credit(serial, rec, at, sm):
@@ -1343,7 +1416,7 @@ def _undo(entry_id: str, sm, require_origin: bool) -> dict:
             if at is None or _now() - at > UNDO_DAYS * 86400:
                 raise TooOld(f"usage entry {entry_id} is older than {UNDO_DAYS} days")
             if not _written(rec):
-                raise NothingToUndo(f"usage entry {entry_id} wrote nothing to Spoolman")
+                raise NothingToUndo(f"usage entry {entry_id} wrote nothing to the inventory")
             found = d.name, rec, at, undone
             _undoing.add(entry_id)
             break

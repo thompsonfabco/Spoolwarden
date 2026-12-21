@@ -9,8 +9,7 @@ from starlette.testclient import TestClient
 
 from fakes.local_inventory import Local
 from spoolwarden import datastore_mode, intake, intake_history, inventory_identity, native_inventory_service as nis
-from spoolwarden.inventory import save_intent, save_records, save_replay, save_request
-from spoolwarden.inventory.spoolman_client import TagReserved
+from spoolwarden.inventory import TagReserved, save_intent, save_records, save_replay, save_request
 from spoolwarden.inventory_client import InventoryError
 from test_w01_t03_4 import pg  # noqa: F401  (fixture)
 

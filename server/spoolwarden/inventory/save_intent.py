@@ -1,20 +1,26 @@
 """The Weigh Station's save in the Enterprise database: one new spool and its tag, once, however often it is asked.
 
 Responsibility: the order of that save and what a repeated one is answered. The inventory stores the spool and the pending
-tag (`inventory.save_intent`) in one transaction; this module links the tag and settles the intent. Only the same station
-sending the same save finishes a missing link: nothing does it without a request. Other modes use `save_replay`."""
+tag (`inventory.save_intent`) in one transaction; this module links the tag and settles the intent. A missing link is
+finished by the same station sending the same save, or by the Hub's keeper from the stored row (`recover`). Other modes
+use `save_replay`."""
 from __future__ import annotations
 
+import datetime
 import logging
+import threading
 
-from .. import datastore_mode, demo, event_sink, intake_history, save_identity, tags
+from .. import config, datastore_mode, demo, event_sink, intake_history, save_identity, tags
 from ..inventory_client import InventoryError
 from ..inventory_identity import client_authority
 from . import mutations, save_records as records, save_replay
+from .mutations import _LOCK, AddFailed, AddResult, TagConflict, TagReserved, _record_lines
 from .provider import inventory_provider
-from .spoolman_client import _LOCK, AddFailed, AddResult, TagConflict, TagReserved, _record_lines
 
 log = logging.getLogger(__name__)  # this module's logger
+LEFT_OVER_S = 300  # a tag still pending this long after its spool was made: the save did not finish
+
+_SETTLE = threading.Lock()  # one settling of an intent at a time: a request's or the keeper's; taken before _LOCK
 
 
 def offered(sm, scope: str) -> bool:
@@ -25,6 +31,40 @@ def offered(sm, scope: str) -> bool:
         save_replay._require_marks(sm)
     except (save_replay.SaveError, InventoryError, datastore_mode.DatastoreRefused):
         return False
+    return True
+
+
+def _inventory():
+    """The built-in inventory where intents can be (the Enterprise database, not the demo), else None."""
+    if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG or demo.is_on():
+        return None
+    from ..inventory_backends import configured_client
+    sm = configured_client(config.load())
+    return sm if getattr(sm, "inventory_backend_key", None) == "native" else None
+
+
+def left_over(sm=None) -> list[dict]:
+    """The station saves that did not finish, their tag still reserved: {number, producer, save_id, spool_id,
+    pending_uid, at}. [] where there can be none; an inventory that does not answer raises."""
+    sm = sm if sm is not None else _inventory()
+    if sm is None:
+        return []
+    return [{**found, "number": records.key_of(found["producer"], found["save_id"])[:records.SHOWN]}
+            for found in inventory_provider(sm).left_over_intents(LEFT_OVER_S)]
+
+
+def give_up(number: str, sm=None) -> bool:
+    """End the left-over save `number`, as a person asks: the spool stays, the tag is free, and a later resend of the
+    save is answered that its tag is not linked. False: there is no such save."""
+    sm = sm if sm is not None else _inventory()
+    if sm is None:
+        return False
+    with _SETTLE:
+        found = next((x for x in left_over(sm) if x["number"] == number), None)
+        if found is None:
+            return False
+        inventory_provider(sm).end_save_intent(found["producer"], found["save_id"], "conflict")
+    log.warning("the pending tag of spool %s is given up", found["spool_id"])
     return True
 
 
@@ -43,20 +83,24 @@ def save(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: str, s
         mutations._check_parents(items)     # before _LOCK: it may wait on the build's live.lock
     result, made = AddResult(), []
     try:
-        with event_sink.held(), _LOCK:
-            intent = _find(sm, scope, save_id)
-            if intent is None:
-                intent = _make(sm, items, rules, result, scope=scope, save_id=save_id, uid=uid,
-                               keep_sealed=keep_sealed, digest=digest, tag_check=tag_check)
-                made = result.added
-            elif intent["request_digest"] != digest:
-                raise save_replay.SaveConflict()
-            _finish(sm, intent, scope, save_id, result)
+        with _SETTLE:
+            with event_sink.held(), _LOCK:
+                intent = _find(sm, scope, save_id)
+                if intent is None:
+                    intent = _make(sm, items, rules, result, scope=scope, save_id=save_id, uid=uid,
+                                   keep_sealed=keep_sealed, digest=digest, tag_check=tag_check)
+                    made = result.added
+                elif intent["request_digest"] != digest:
+                    raise save_replay.SaveConflict()
+                state = _finish(sm, intent, scope, save_id, result)
+            if state is not None:           # outside _LOCK: history and events are written here
+                _settle(sm, intent, scope, save_id, state, result, history, items[0])
+    except BaseException:
+        save_replay.look_again()            # an intent may be left: the keeper finishes it
+        raise
     finally:
         if made:                            # after _LOCK is released
             _record_lines(made)
-    if made:
-        result.history_id = intake_history.record_save(result.saved, **history)
     return result
 
 
@@ -68,6 +112,43 @@ def _find(sm, scope: str, save_id: str) -> dict | None:
                 or inventory.save_intent(producer=records.IMPORTED, save_id=records.key_of(scope, save_id)))
     except InventoryError as e:
         raise save_replay.SaveUnavailable(reason=save_replay._reason(e)) from e
+
+
+def recover(sm) -> bool:
+    """Settle the pending intents from their rows, without their stations. True: something is left, try again later."""
+    try:
+        save_replay._require_marks(sm)
+        rows = inventory_provider(sm).pending_save_intents()
+    except save_replay.SaveUnsupported:
+        return False
+    except (save_replay.SaveError, InventoryError, datastore_mode.DatastoreRefused) as e:
+        log.warning("the pending tags cannot be read now: %s", e)
+        return True
+    again = False
+    for row in rows:
+        try:
+            again |= _take_up(sm, row["producer"], row["save_id"])
+        except save_replay.SaveLost:        # settled as a conflict
+            log.warning("the spool %s of a save is gone: its tag is free", row["spool_id"])
+        except Exception as e:  # noqa: BLE001 - one save's trouble must not keep the others waiting
+            log.warning("the tag of spool %s cannot be linked now: %s", row["spool_id"], e)
+            again = True
+    return again
+
+
+def _take_up(sm, scope: str, save_id: str) -> bool:
+    """Finish one intent, unless a request settled it meanwhile. True: something is left of it."""
+    result = AddResult()
+    with _SETTLE:
+        with event_sink.held(), _LOCK:
+            intent = _find(sm, scope, save_id)
+            if intent is None or intent["link_state"] != "pending":
+                return False
+            state = _finish(sm, intent, scope, save_id, result)
+        # what the row does not keep (the label read and its weight) is left out of this history
+        history = {"source": "station", "device": "intake station", "tag": intent["pending_uid"]}
+        _settle(sm, intent, scope, save_id, state, result, history, None)
+    return result.finishing
 
 
 class _Once:
@@ -107,39 +188,38 @@ def _make(sm, items, rules, result, *, scope, save_id, uid, keep_sealed, digest,
             raise save_replay.SaveUnknown([], 1) from e
         raise save_replay.SaveUnavailable(reason=save_replay._reason(e)) from e
     spool = once.spool
-    if not spool.get("replayed"):
-        added = mutations._read_back(sm, spool["id"])
-        event_sink.emit_spool("spool.added", added, spool["id"], after_location=spool.get("location"),
-                              after_grams=spool.get("remaining_weight"))
     return {"spool_id": spool["id"], "spool_registered": str(spool["registered"]), "pending_uid": uid,
-            "keep_sealed": keep_sealed, "link_state": "pending", "request_digest": digest}
+            "keep_sealed": keep_sealed, "link_state": "pending", "request_digest": digest,
+            "fresh": not spool.get("replayed")}     # made by this call: nothing was reported for it before
 
 
-def _finish(sm, intent: dict, scope: str, save_id: str, result: AddResult) -> None:
-    """Link the tag of a pending intent, never by force, and settle it; answer the recorded spool."""
+def _finish(sm, intent: dict, scope: str, save_id: str, result: AddResult) -> str | None:
+    """Link the tag of a pending intent, never by force; answer the recorded spool. What to settle the intent as, or None
+    when it is settled already."""
     sid, uid = intent["spool_id"], intent["pending_uid"]
     try:
         spool = inventory_provider(sm).get_spool(sid)
     except InventoryError as e:
         if e.status == 404:
-            raise save_replay.SaveLost() from e
+            _lost(sm, intent, scope, save_id, e)
         raise save_replay.SavePending([sid], 1) from e
     if str(spool.get("registered")) != intent["spool_registered"]:      # the number names another spool now
-        raise save_replay.SaveLost()
+        _lost(sm, intent, scope, save_id)
     result.spool_ids = [sid]
     if intent["link_state"] == "linked":
-        return
+        return None
     if intent["link_state"] == "conflict":
         from ..station.page import say
         result.tag_refused = say("save_tag_not_linked", id=sid)
-        return
+        return None
     state = "linked"
     try:
-        if spool.get("archived"):
-            raise TagConflict(None, f"spool {sid} is marked empty (archived)")
-        mutations._pkg_fn("link_tag", mutations.link_tag)(sm, sid, uid, force=False, dry=False,
-                                                          keep_sealed=intent["keep_sealed"],
-                                                          _save=records.key_of(scope, save_id))
+        if tags.stored(spool) != uid:       # else the link arrived and only the settling is left
+            if spool.get("archived"):
+                raise TagConflict(None, f"spool {sid} is marked empty (archived)")
+            mutations._pkg_fn("link_tag", mutations.link_tag)(sm, sid, uid, force=False, dry=False,
+                                                              keep_sealed=intent["keep_sealed"],
+                                                              _save=records.key_of(scope, save_id))
     except TagConflict as e:
         state, result.tag_refused = "conflict", str(e)
     except InventoryError as e:
@@ -150,9 +230,56 @@ def _finish(sm, intent: dict, scope: str, save_id: str, result: AddResult) -> No
         state, result.tag_refused = "conflict", str(e)
     if demo.is_on():                    # the demo answers instead of the inventory: nothing is settled
         raise save_replay.SavePending([sid], 1)
+    result.lines.append(f"linked tag {uid} to spool {sid}" if state == "linked" else f"tag not linked: {result.tag_refused}")
+    return state
+
+
+def _settle(sm, intent: dict, scope: str, save_id: str, state: str, result: AddResult, history: dict,
+            item: dict | None) -> None:
+    """Write the history and `spool.added` of this save, once per save key, then settle its intent. What cannot be
+    written now leaves the intent pending: the keeper comes back to it. `item`: the values as added, or None to take them
+    from the spool."""
+    sid, key = intent["spool_id"], records.key_of(scope, save_id)
+    try:
+        spool = inventory_provider(sm).get_spool(sid)
+        at = datetime.datetime.fromisoformat(intent["spool_registered"])
+        saved = [{"values": item or _values(spool), "spool_ids": [sid],
+                  "filament_id": (spool.get("filament") or {}).get("id")}]
+        result.history_id = intake_history.record_save(saved, save_key=key, at=at.astimezone().isoformat(timespec="seconds"),
+                                                       **history)
+        subject, data = event_sink.spool_event("spool.added", spool, sid, after_location=spool.get("location"),
+                                               after_grams=spool.get("remaining_weight"), save=key)
+        since = (at - save_replay.EARLIER).astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        told = event_sink.emit_once("spool.added", subject, data, field="save", since_at=since,
+                                    first=intent.get("fresh", False))
+    except Exception as e:  # noqa: BLE001 - the spool is there; what follows it is tried again
+        log.warning("the history or activity of spool %s cannot be written now: %s", sid, e)
+        told = False
+    if not told:
+        result.finishing = True
+        save_replay.look_again()
+        return
+    _end(sm, scope, save_id, sid, state)
+
+
+def _values(spool: dict) -> dict:
+    """The item fields of a history record, as the spool has them."""
+    f = spool.get("filament") or {}
+    return {"vendor": (f.get("vendor") or {}).get("name"), "name": f.get("name"), "material": f.get("material"),
+            "color_hex": f.get("color_hex"), "net": f.get("weight"), "tare": f.get("spool_weight"),
+            "density": f.get("density")}
+
+
+def _end(sm, scope: str, save_id: str, sid: int, state: str) -> None:
     try:
         inventory_provider(sm).end_save_intent(scope, save_id, state)
-    except InventoryError as e:         # the station keeps its save, and the next send settles the intent
+    except InventoryError as e:         # the station keeps its save: the next send, or the keeper, settles the intent
         log.warning("the pending tag of spool %s is not settled: %s", sid, e)
         raise save_replay.SavePending([sid], 1) from e
-    result.lines.append(f"linked tag {uid} to spool {sid}" if state == "linked" else f"tag not linked: {result.tag_refused}")
+
+
+def _lost(sm, intent: dict, scope: str, save_id: str, cause: Exception | None = None) -> None:
+    """The spool of this save is gone: free its tag, then say so."""
+    if intent["link_state"] == "pending":
+        _end(sm, scope, save_id, intent["spool_id"], "conflict")
+    raise save_replay.SaveLost() from cause

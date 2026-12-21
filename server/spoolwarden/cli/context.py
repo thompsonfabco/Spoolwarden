@@ -479,18 +479,22 @@ def _remember_network_lkg() -> None:
     policy.remember_network_policy(pol)
 
 
-def _plan_after_migration(cfg: dict) -> list:
-    """`apply.plan`. In ENTERPRISE_PG it reads the database, and a program newer than the schema is refused until the
-    update's migration ran: that migration is run first, then the plan is made. A database that stays away raises."""
+def _plan_after_migration() -> tuple[dict, list]:
+    """The saved settings and `apply.plan` of them. In ENTERPRISE_PG both read the database, and a program newer than the
+    schema is refused until the update's migration ran: the migration is then decided from the settings in the files
+    (`load_bootstrap`) and run first. A database that stays away raises."""
     try:
-        return apply.plan(cfg)
+        cfg = config.load()
+        return cfg, apply.plan(cfg)
     except moved_store.Unreachable:
-        if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG or "enterprise" not in modules.enabled(cfg):
+        if (datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG
+                or "enterprise" not in modules.enabled(config.load_bootstrap())):
             raise
-    print("The database does not answer this version yet: it is brought up to date first.")
+    print("The database could not be read: it is started and brought up to this version first.")
     apply.execute([apply.Action("datastore_record"), apply.Action("enterprise_db_prep"),
                    apply.Action("enterprise_db", "on")])
-    return apply.plan(cfg)
+    cfg = config.load()
+    return cfg, apply.plan(cfg)
 
 
 def _run_apply(*, pairing: bool = True) -> int:
@@ -498,9 +502,8 @@ def _run_apply(*, pairing: bool = True) -> int:
     if not _require_root():
         return output.NEEDS_SUDO
     from .. import datastore_mode
-    cfg = config.load()
     try:
-        actions = _plan_after_migration(cfg)
+        cfg, actions = _plan_after_migration()
     except (modules.ModuleError, apply.ApplyError) as e:
         _err_line(str(e))
         return 1

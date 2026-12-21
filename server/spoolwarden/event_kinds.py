@@ -100,6 +100,8 @@ def _kinds() -> dict[str, Kind]:
     add("catalog.changed", "info", ("what", "entry", "version"),
         choices=(("what", ("entry_added", "entry_removed", "updated", "rolled_back")),))
     add("usage.undone", "info", ("printer", "job", "spool", "grams", "entry", "ended", "inventory_authority", "spool_registered"))
+    # a printer's usage report on the printer listener: an audit fact of the debit, never counted (its job's entry is)
+    add("usage.reported", "info", ("printer", "spool", "grams", "entry"))
     add("record.changed", "info", ("record", "what"), choices=(("what", ("revised", "undone")),))
     add("auth.login", "info", ("method", "ip", "surface"))
     add("auth.login_failed", "warn", ("username", "method", "ip", "reason", "suppressed"))  # suppressed: RTA-X0176
@@ -190,10 +192,10 @@ SECURITY_PREFIXES: tuple[str, ...] = ("auth.", "enterprise.", "cert.", "siem.", 
 SECURITY_KINDS: frozenset[str] = frozenset(
     {n for n in KINDS if n.startswith(SECURITY_PREFIXES)}
     | {"device.paired", "device.removed", "hub.restored", "settings.changed"})
-NON_SECURITY_KINDS: frozenset[str] = frozenset({
+NON_SECURITY_KINDS: frozenset[str] = frozenset({  # the kinds the activity-audit switch governs
     "print.started", "print.paused", "print.runout", "print.resumed", "print.finished", "print.failed",
     "printer.error", "printer.offline", "printer.online", "printer.added", "printer.changed", "printer.removed",
-    "usage.recorded", "usage.undone", "spool.low", "spool.ok",
+    "usage.recorded", "usage.undone", "usage.reported", "spool.low", "spool.ok",
     "spool.added", "spool.opened", "spool.weighed", "spool.moved", "spool.emptied", "spool.loaded", "spool.unloaded",
     "spool.returned", "slot.cleared", "storage.low", "storage.ok", "condition.cleared", "location.renamed",
     "device.down", "device.up", "humidity.high", "humidity.ok", "check.failed", "check.ok",
