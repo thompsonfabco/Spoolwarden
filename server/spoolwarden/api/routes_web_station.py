@@ -1,0 +1,79 @@
+"""The Weigh Station's fingerprint and the tag sources' pins for the web unit in ENTERPRISE_PG (D466.1): the web unit's
+database role reads neither, so it asks the Hub. Only the web unit's own pairing may call these routes
+(`middleware.WEB_ONLY_PATHS`; `_device_kind` again here). In HOME and LEGACY_SPLIT they answer 404 `not_here`: the web
+unit reads the files itself there. The web unit only keeps a pin on first use; it never replaces or drops one."""
+from __future__ import annotations
+
+import re
+
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+
+from .. import moved_store, station_client
+from .middleware import _device_kind, _err, _json
+from .router import route
+
+PREFIX = station_client.HUB_PATH  # every route of this file
+NOT_HERE = "The web unit reads the station pairing itself in this mode."  # the 404 outside ENTERPRISE_PG
+PIN_KIND = "tag"  # the one kind of pin the web unit reads and keeps
+MAX_KEY = 300  # characters of a pin's address
+FINGERPRINT = re.compile(r"[0-9A-Fa-f:]{32,128}")  # a certificate fingerprint as a pin holds it
+
+
+def _info(body: dict) -> dict:
+    from .. import pairing
+    try:
+        return {"station": pairing.station_info()}
+    except pairing.AmbiguousStation as e:
+        return {"ambiguous": str(e)}
+
+
+def _key(body: dict) -> str:
+    key = body.get("key")
+    if body.get("kind") != PIN_KIND or not isinstance(key, str) or not 0 < len(key) <= MAX_KEY:
+        raise ValueError("kind must be tag and key the source's address")
+    return key
+
+
+def _pin(body: dict) -> dict:
+    return {"fingerprint": station_client.pin_get(PIN_KIND, _key(body))}
+
+
+def _pin_first(body: dict) -> dict:
+    key, fingerprint = _key(body), body.get("fingerprint")
+    if not isinstance(fingerprint, str) or not FINGERPRINT.fullmatch(fingerprint):
+        raise ValueError("fingerprint is not a certificate fingerprint")
+    if station_client.pin_get(PIN_KIND, key) is None:    # first use only: a kept pin is never replaced from here
+        station_client.pin_set(PIN_KIND, key, fingerprint)
+    return {"fingerprint": station_client.pin_get(PIN_KIND, key)}
+
+
+def _handler(work):
+    async def handle(request: Request) -> JSONResponse:
+        device = getattr(request.state, "device", None)
+        if not device or await run_in_threadpool(_device_kind, device, "web") != "web":
+            return _err(403, "forbidden", "this route is for the web unit only")
+        body = await _json(request)
+
+        def run():
+            if not moved_store.in_database("C21"):    # MIGRATING and RECOVERY_REQUIRED raise their refusal
+                return None
+            return work(body)
+
+        try:
+            out = await run_in_threadpool(run)
+        except ValueError as e:
+            return _err(400, "invalid", str(e))
+        if out is None:
+            return _err(404, "not_here", NOT_HERE)
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
+    handle.__name__ = f"web_station_{work.__name__.strip('_')}"
+    return handle
+
+
+ROUTES = (  # also in middleware.WEB_ROUTES and WEB_ONLY_PATHS, and in rbac.route_permission
+    route("POST", PREFIX + "info", _handler(_info)),
+    route("POST", PREFIX + "pin", _handler(_pin)),
+    route("POST", PREFIX + "pin_first", _handler(_pin_first)),
+)

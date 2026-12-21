@@ -7,7 +7,7 @@ import json
 import pytest
 
 from moved_store_fixtures import moved_pg  # noqa: F401 - fixture
-from test_web_tools import _ensure_saved, _lib, add, env, item, readers, sm, store, tools  # noqa: F401
+from test_web_tools import Problem, _ensure_saved, _lib, add, env, item, readers, sm, store, tools  # noqa: F401
 from spoolwarden import moved_store, pairing, station_client
 from spoolwarden.profiles import lines as lines_mod
 
@@ -26,19 +26,56 @@ def test_the_web_unit_never_reads_a_station_or_a_pin_as_absent(moved_pg, monkeyp
         station_client.pin_get("tag", "https://reader.test")
 
 
-def test_a_line_that_cannot_be_saved_puts_the_labels_back(tools, sm, spoolman_fake_store, monkeypatch):
+def test_a_line_that_cannot_be_saved_says_what_changed_and_a_repeat_changes_nothing_twice(
+        tools, sm, spoolman_fake_store, monkeypatch):
     (spool,) = add(sm, item())
     fid = sm.get(f"spool/{spool}")["filament"]["id"]
     _ensure_saved("SUNLU", "PLA+", "PLA", bambu_parent=None, library=_lib(), store=None)
+    save = lines_mod.save
 
     def fail(*_args, **_kwargs):
-        raise OSError("the save failed")
+        raise OSError("the disk is full")
 
     monkeypatch.setattr(lines_mod, "save", fail)
-    with pytest.raises(Exception):
+    with pytest.raises(Problem, match=f"not saved.*filament {fid} now has extra.line"):
         tools.add_filaments_to_line("SUNLU PLA+", [fid])
-    extra = spoolman_fake_store["filaments"][fid].get("extra") or {}
-    assert extra.get("line") in (None, json.dumps(""))
+    assert spoolman_fake_store["filaments"][fid]["extra"]["line"] == json.dumps("PLA+")
+    monkeypatch.setattr(lines_mod, "save", save)
+    patches = []  # the inventory changes of the repeat
+    real = sm.patch
+    monkeypatch.setattr(sm, "patch", lambda *args: (patches.append(args), real(*args))[1])
+    tools.add_filaments_to_line("SUNLU PLA+", [fid])
+    assert patches == []
+
+
+@pytest.mark.parametrize("answer", [OSError("away"), "not a dict"])
+def test_the_web_unit_never_reads_a_silent_hub_as_no_pairing(monkeypatch, answer):
+    class Kit:
+        def post(self, path, body):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    monkeypatch.setattr(moved_store, "in_database", lambda code: True)
+    monkeypatch.setattr(station_client, "_hub_channel", Kit())
+    for ask in (station_client._station_info, lambda: station_client.pin_get("tag", "https://reader.test")):
+        with pytest.raises(moved_store.Unreachable):
+            ask()
+
+
+def test_the_web_unit_takes_the_station_and_the_pins_from_the_hub(monkeypatch):
+    asked = []  # the paths asked
+
+    class Kit:
+        def post(self, path, body):
+            asked.append(path)
+            return {"station": {"fp": "ab", "port": 443}, "fingerprint": "cd"}
+
+    monkeypatch.setattr(moved_store, "in_database", lambda code: True)
+    monkeypatch.setattr(station_client, "_hub_channel", Kit())
+    assert station_client._station_info() == {"fp": "ab", "port": 443}
+    assert station_client.pin_get("tag", "https://reader.test") == "cd"
+    assert asked == ["/api/web/station/info", "/api/web/station/pin"]
 
 
 def test_a_stored_digest_needs_no_master_key(monkeypatch):

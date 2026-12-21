@@ -134,11 +134,9 @@ def _join(ls: dict, line, fils: list[dict], notes: list[str]) -> None:
         line.filaments = sorted(set(line.filaments) | {fid})
 
 
-@contextlib.contextmanager
-def _labelled(sm, product: str, fils: list[dict]):
-    """Pin the filaments to the line `product` with `extra.line`, then run the block that saves the line; put the
-    labels back when a label, the block, its save or its commit fails. The calls are made before the block, so no
-    database transaction idles while the inventory answers."""
+def _label(sm, product: str, fils: list[dict]) -> list[int]:
+    """Pin the filaments to the line `product` with `extra.line`; the ids changed. Made before the lines transaction
+    opens, so no database transaction idles while the inventory answers. A failed call puts the earlier ones back."""
     patched: list[tuple[int, dict, bool]] = []  # (filament id, its extra before, it had a line)
     try:
         for f in fils:
@@ -149,7 +147,6 @@ def _labelled(sm, product: str, fils: list[dict]):
                 had_line = "line" in extra
                 sm.patch(f"filament/{fid}", {"extra": {**extra, "line": json.dumps(product)}})
                 patched.append((fid, prior_extra, had_line))
-        yield
     except Exception:
         for fid, prior_extra, had_line in reversed(patched):
             try:
@@ -160,6 +157,22 @@ def _labelled(sm, product: str, fils: list[dict]):
             except Exception as rb_exc:
                 logging.getLogger(__name__).warning("rollback failed for filament %s: %s", fid, rb_exc)
         raise
+    return [fid for fid, _extra, _had in patched]
+
+
+@contextlib.contextmanager
+def _labelled(sm, product: str, fils: list[dict]):
+    """`_label`, then the block that saves the line. A block, save or commit that fails after filaments were changed
+    says which: they stay, and the same request again finds them labelled and does not change them twice."""
+    changed = _label(sm, product, fils)
+    try:
+        yield
+    except Exception as e:
+        if not changed:
+            raise
+        raise PresetProblem(f"the line was not saved ({e}). Changed in the inventory and kept: filament "
+                            f"{', '.join(map(str, changed))} now has extra.line '{product}'. Repeat the same request to "
+                            "save the line; those filaments are not changed again.") from e
 
 
 def add_ids(sm, line: str, filament_ids: list[int]) -> dict:

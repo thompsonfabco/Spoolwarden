@@ -383,6 +383,12 @@ PUSH_WEB_ROUTES = (
     ("POST", "/api/push/web/confirmed"),
     ("POST", "/api/push/web/digest"),
 )
+# the station's fingerprint and the tag pins for the web unit (api/routes_web_station.py); web-unit only
+STATION_WEB_ROUTES = (
+    ("POST", "/api/web/station/info"),
+    ("POST", "/api/web/station/pin"),
+    ("POST", "/api/web/station/pin_first"),
+)
 WEB_ROUTES = (  # the kit routes the web unit's token may call
     ("POST", "/api/auth/approver"),
     ("GET", "/api/printers"),
@@ -448,6 +454,7 @@ WEB_ROUTES = (  # the kit routes the web unit's token may call
     ("GET", "/api/inventory/currency"),
     ("PATCH", "/api/vendors/{id:int}"),
     *PUSH_WEB_ROUTES,
+    *STATION_WEB_ROUTES,
 )
 def _compile_route_index(routes) -> dict[str, tuple[re.Pattern[str], ...]]:
     by_method: dict[str, list[re.Pattern[str]]] = {}
@@ -468,7 +475,7 @@ HOME_WEB_ROUTES = (("PATCH", "/api/voice"), ("POST", "/api/voice/test"), ("PATCH
 _HOME_WEB_ROUTE_SET = frozenset(HOME_WEB_ROUTES)
 WEB_ONLY_PREFIX = "/api/profiles/web/"
 WEB_ONLY_PATHS = ("/api/events/web", "/api/auth/approver", *(path for _, path in WEB_SAVE_ROUTES),
-                  *(path for _, path in PUSH_WEB_ROUTES))  # kit routes callable only by the web unit
+                  *(path for _, path in PUSH_WEB_ROUTES), *(path for _, path in STATION_WEB_ROUTES))  # kit routes callable only by the web unit
 _WEB_ONLY_PATH_SET = frozenset(WEB_ONLY_PATHS)
 
 VIEWER_ROUTES = (

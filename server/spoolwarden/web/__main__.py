@@ -11,7 +11,7 @@ import sys
 
 import uvicorn
 
-from .. import config, logging_cfg, modules, moved_store
+from .. import config, logging_cfg, modules, moved_store, station_client
 from . import slots
 from .app import NotConfigured, build_app
 
@@ -45,7 +45,9 @@ def main() -> int:
     cfg = config.load()
     logging_cfg.configure(cfg)
     try:
-        app = build_app(cfg, kit_api=kit_api_at_start(cfg))
+        kit = kit_api_at_start(cfg)
+        station_client.use_hub(kit or slots.KitApi())    # the pairing and pins, when the Hub keeps them
+        app = build_app(cfg, kit_api=kit)
     except NotConfigured as e:
         print(f"spoolwarden web: {e}", file=sys.stderr)
         return 2
