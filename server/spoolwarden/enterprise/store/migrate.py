@@ -31,6 +31,7 @@ from .errors import RoleCheckError, SchemaIncompatibleError, StoreError
 STORE_DIR = Path(__file__).resolve().parent
 MIGRATIONS_DIR = STORE_DIR / "migrations"
 SCHEMA_XML = STORE_DIR / "schema.xml"
+DATASTORE_CAPABILITY = "1"    # the version of schema.xml's datastore declaration this release reads
 
 DEFAULT_ROLES: dict[str, str] = {    # role key -> role name where database.xml names none
     "owner": "sw_owner",
@@ -151,6 +152,36 @@ def parse_schema_xml(data: bytes | str) -> tuple[int, int]:
     if compatible_from > version:
         raise ValueError(f"schema.xml compatible_from ({compatible_from}) exceeds version ({version})")
     return version, compatible_from
+
+
+def parse_datastore_modes(data: bytes | str) -> frozenset[str]:
+    """The record modes a release's `schema.xml` declares it understands; empty when it declares none, declares them in
+    another version of the field, or cannot be parsed."""
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    try:
+        root = DET.fromstring(raw)
+    except Exception:  # noqa: BLE001 - a malformed declaration declares nothing
+        return frozenset()
+    if root.tag != "schema" or root.attrib.get("datastore_capability") != DATASTORE_CAPABILITY:
+        return frozenset()
+    return frozenset(root.attrib.get("datastore_modes", "").split())
+
+
+def read_minimum_release() -> str | None:
+    """The oldest release the cutover row (`sw_meta.datastore_singleton`) allows on this dataset, or None when it names
+    none. Raises when there is no database configured or it cannot be read."""
+    if not (config.paths().etc / "enterprise" / "database.xml").is_file():
+        raise FileNotFoundError("database.xml is missing")
+
+    from . import get as get_store
+
+    is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    st_handle = get_store("helper" if is_root else "service")
+    ctx_cm = st_handle.read.helper() if is_root else st_handle.read.task("status")
+    with ctx_cm as tx:
+        tx.cur.execute("SELECT minimum_release FROM sw_meta.datastore_singleton")
+        row = tx.cur.fetchone()
+        return str(row[0]) if row is not None and row[0] is not None else None
 
 
 def schema_requirement() -> tuple[int, int]:
