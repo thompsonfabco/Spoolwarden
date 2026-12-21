@@ -37,7 +37,7 @@ SNAPSHOT_MANIFEST = "snapshot.xml"          # conversion_freeze's list of the co
 class ImportStopped(Exception):
     """The import cannot go on; what is committed stays for `drop`. The text names no stored value. `done` is what the
     call had done and refused when it stopped."""
-    done: "Imported | None" = None
+    done: "Imported | None" = None       # set by import_all
 
 
 @dataclass
