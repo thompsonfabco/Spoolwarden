@@ -354,6 +354,45 @@ def test_f5_the_timer_keeps_a_save_made_meanwhile(moved_pg, monkeypatch):
     assert bob["cadence"] == "weekly"
 
 
+def test_f5_a_look_with_nothing_due_opens_no_write(moved_pg, monkeypatch):
+    from spoolwarden import workshop_digest
+    workshop_digest.settings("ann", {"cadence": "daily"}, now=NOW)
+
+    def no_write():
+        raise AssertionError("a write was opened with nothing due")
+
+    monkeypatch.setattr(moved_store, "write", no_write)
+    workshop_digest.tick(now=NOW)
+    assert workshop_digest.settings("ann")["cadence"] == "daily"
+
+
+def test_f5_saves_of_many_users_at_once_all_stay(moved_pg):
+    import threading
+    from spoolwarden import workshop_digest
+    names = [f"user{i}" for i in range(3)]  # one saving thread each, and one timer thread (within the pool's size)
+    start = threading.Barrier(len(names) + 1)
+    failed = []  # what any thread raised
+
+    def run(action):
+        try:
+            start.wait(timeout=30)
+            action()
+        except Exception as e:    # reported below; a thread's exception is lost otherwise
+            failed.append(e)
+
+    threads = [threading.Thread(target=run, args=(lambda n=n: workshop_digest.settings(
+        n, {"cadence": "weekly" if n.endswith("1") else "daily"}, now=NOW),)) for n in names]
+    threads.append(threading.Thread(target=run, args=(lambda: workshop_digest._tick_database(NOW + 3 * 86400),)))
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert failed == [] and not any(t.is_alive() for t in threads)
+    assert [workshop_digest.settings(n)["cadence"] for n in names] == [
+        "daily", "weekly", "daily"]
+    assert count("SELECT count(*) FROM ops.digest_schedule") == len(names)
+
+
 # ---- F4: sensor enrollment
 
 STATION = "station-t05"  # the paired Weigh Station of the F4 cases

@@ -127,7 +127,11 @@ def _due(spec, now):
 def _tick_database(now):
     """ENTERPRISE_PG: each due row gets its new period, row by row, in one transaction that holds the rows it read
     (FOR UPDATE). A Settings save made meanwhile waits for it, and only the period columns are written: no user's
-    save is undone or put back (T05-3)."""
+    save is undone or put back (T05-3). The rows are read first without a lock, and the lock is taken only when one
+    is due, so a look at a digest with nothing due waits for no one and holds no one up."""
+    with moved_store.read() as tx:
+        if not any(_due(_spec(row), now) is not None for row in _SCHEDULES.rows(tx)):
+            return
     with moved_store.write() as tx:
         tx.cur.execute(_SAVE_LOCK)    # every writer of the table takes it first: no lock order to deadlock on
         tx.cur.execute("SELECT * FROM ops.digest_schedule ORDER BY user_ref FOR UPDATE")
