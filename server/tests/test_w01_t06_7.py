@@ -41,12 +41,17 @@ def _stores(hub) -> tuple:
 
 @posix_only
 def test_every_store_is_sealed_and_activation_gets_the_frozen_run(hub, sources, database, tmp_path):
-    handed = []
-    _units, run = _sealed(hub, tmp_path, activate=handed.append)
+    handed, locked = [], []
+
+    def activate(handover):
+        handed.append(handover)
+        locked.append(handover.lock.fd >= 0)        # the lock is the caller's only while it runs
+
+    _units, run = _sealed(hub, tmp_path, activate=activate)
     for store in _stores(hub):
         assert dm.read_seal(store) == run.cutover_id, store
     (got,) = handed
-    assert got.run.cutover_id == run.cutover_id and got.lock.fd >= 0 and got.run.source.state.is_dir()
+    assert got.run.cutover_id == run.cutover_id and locked == [True] and got.run.source.state.is_dir()
     digests = {item["path"]: item["sha256"] for item in got.seals}
     assert len(digests[str(hub.state / "events")]) == 64 and digests[str(hub.state / "orders.json")] == ""
     assert (run.source.state.parent / seals.JOURNAL).exists() and freezer.changed(run.source.state.parent, hub) == []
