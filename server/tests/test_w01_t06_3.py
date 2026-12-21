@@ -138,6 +138,7 @@ def test_a_run_gives_the_import_the_copies_and_stays_migrating_when_the_import_f
             proc_root=tmp_path / "none") as run:
         assert (run.hashes_complete, run.phase, run.siem_targets) == (True, "snapshot", ("syslog",))
         assert run.source.state == work / run.run_id / "state" and (run.source.state / "a.xml").exists()
+        assert len(run.run_id) == 32 and run.run_id.isalnum()
         run.set_phase("import")
         raise RuntimeError("the import failed")
     assert dm.read_mode().mode == dm.MIGRATING and units.running == set()

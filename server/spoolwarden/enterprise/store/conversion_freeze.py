@@ -419,7 +419,7 @@ def run_file(record: Path | None = None) -> Path:
 @dataclass
 class Conversion:
     """A frozen Hub and its snapshot, for the import (T06-4). The record is MIGRATING and the lock is held."""
-    run_id: str                         # this run, a uuid
+    run_id: str                         # this run: 32 hex, the key of sw_meta.migration_run
     cutover_id: str                     # reserved for the seals and the activation
     earlier: str                        # the mode the record had
     source: core.Source                 # the snapshot's copies; `siem_targets` is set on it
@@ -476,9 +476,12 @@ def conversion(live: core.Source, *, work: Path = WORK, siem_targets: tuple[str,
     with dm.transition_lock() as lock:
         if os.path.lexists(run_file(record)):
             raise FreezeRefused("run", f"an earlier conversion is not finished: {run_file(record)}")
-        run_id = str(uuid.uuid4())
+        mode = dm.read_mode().mode
+        if mode != dm.LEGACY_SPLIT:     # read under the lock; only a split installation is converted
+            raise FreezeRefused("mode", f"only a {dm.LEGACY_SPLIT} installation is converted, this one is {mode}")
+        run_id = uuid.uuid4().hex
         folder = work / run_id
-        run = Conversion(run_id, uuid.uuid4().hex, dm.read_mode().mode,
+        run = Conversion(run_id, uuid.uuid4().hex, mode,
                          replace(snapshot_source(folder), siem_targets=targets), record=record)
         frozen = None
         with _handled(_interrupt):
