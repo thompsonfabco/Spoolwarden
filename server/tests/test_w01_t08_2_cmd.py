@@ -1,0 +1,131 @@
+"""T08-2: the key check of a database restore (D540) and the restore command. Synthetic fingerprints only; no
+PostgreSQL, no key file."""
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from spoolwarden.enterprise import secrets_store
+from spoolwarden.enterprise.store.restore import command, key_check
+from spoolwarden.enterprise.store.restore.journal import Refused
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="a database restore runs on a Linux Hub only")  # the command
+HERE = "a" * 64        # the fingerprint of the key this stand-in Hub holds
+
+
+def _manifest(fingerprint: str = HERE, **rows: int) -> SimpleNamespace:
+    return SimpleNamespace(key_fingerprint=fingerprint,
+                           row_counts={name.replace("__", "."): count for name, count in rows.items()})
+
+
+@pytest.fixture
+def key(monkeypatch):
+    monkeypatch.setattr(secrets_store, "key_fingerprint", lambda: HERE)
+
+
+@pytest.fixture
+def no_key(monkeypatch):
+    def missing() -> str:
+        raise secrets_store.SecretsError("no key")
+
+    monkeypatch.setattr(secrets_store, "key_fingerprint", missing)
+
+
+def test_the_right_key_passes(key):
+    key_check.check_key(_manifest())
+
+
+def test_another_key_is_refused_with_the_way_on(key):
+    with pytest.raises(Refused) as caught:
+        key_check.check_key(_manifest("b" * 64))
+    assert caught.value.code == "key" and "enterprise key-import" in caught.value.message
+
+
+def test_no_key_is_refused(no_key):
+    with pytest.raises(Refused) as caught:
+        key_check.check_key(_manifest())
+    assert "enterprise key-import" in caught.value.message
+
+
+def test_an_archive_without_fingerprint_or_sealed_rows_needs_no_key(no_key):
+    key_check.check_key(_manifest(""))
+
+
+def test_without_sealed_secrets_is_never_the_default(no_key):
+    manifest = _manifest(ops__sealed_secret=2)
+    with pytest.raises(Refused):
+        key_check.check_key(manifest)
+    with key_check.without_sealed_secrets():
+        key_check.check_key(manifest)
+    with pytest.raises(Refused):
+        key_check.check_key(manifest)
+
+
+def test_the_lost_kinds_follow_the_archive():
+    kinds = key_check.lost_kinds(_manifest(ops__acme_account=1, policy__config_secret=0))
+    assert len(kinds) == 1 and "ACME" in kinds[0]
+
+
+# ---------------------------------------------------------------- the command
+
+@pytest.fixture
+def closed(monkeypatch):
+    """The command as shipped, with the engine replaced by a trap."""
+    def reached(*_a, **_kw):
+        raise AssertionError("the restore engine was called")
+
+    assert command.RESTORE_COMMAND_OPEN is False
+    monkeypatch.setattr(command.bound_run, "start", reached)
+    monkeypatch.setattr(command.bound_run, "resume", reached)
+    monkeypatch.setattr(command.bound_run, "abandon", reached)
+    monkeypatch.setattr(command.files, "restore_new", reached)
+    monkeypatch.setattr(command.dm, "stop_units", reached)
+    return []
+
+
+@posix_only
+@pytest.mark.parametrize("action", [command.resume, command.abandon])
+def test_resume_and_abandon_refuse_while_closed(closed, action):
+    assert action(out=closed.append) == 1
+    assert "not finished" in closed[0]
+
+
+@posix_only
+def test_a_database_backup_is_refused_while_closed(closed, monkeypatch, tmp_path):
+    archive = tmp_path / "backup.zip"
+    archive.write_bytes(b"stand-in")
+    monkeypatch.setattr(command.demo, "is_on", lambda: False)
+    monkeypatch.setattr(command, "database_hub", lambda: True)
+    monkeypatch.setattr(command.policy, "_scratch_parent", lambda: tmp_path)
+    monkeypatch.setattr(command.restore_flow, "_take_job_password", lambda _path: None)
+    monkeypatch.setattr(command.verifier, "verify", lambda _path: SimpleNamespace())
+    monkeypatch.setattr(command, "_manifest", lambda _found: _manifest())
+    rc = command.restore(archive, yes=True, ask=lambda _p: "", out=closed.append)
+    assert rc == (1, None) and "not finished" in closed[0]
+
+
+@posix_only
+def test_another_hub_leaves_the_backup_to_the_file_restore(closed, monkeypatch, tmp_path):
+    monkeypatch.setattr(command.demo, "is_on", lambda: False)
+    monkeypatch.setattr(command, "database_hub", lambda: False)
+    assert command.restore(tmp_path / "b.zip", yes=True, ask=lambda _p: "", out=closed.append) == (None, None)
+    rc = command.restore(tmp_path / "b.zip", yes=True, ask=lambda _p: "", out=closed.append,
+                         without_sealed_secrets=True)
+    assert rc == (1, None)
+
+
+def test_the_lost_key_is_confirmed_by_hand_even_with_yes():
+    manifest = _manifest(ops__sealed_secret=1)
+    found = SimpleNamespace(host="", created="now", kit="0.0.0", summary=lambda: {"files": 1})
+    asked: list[str] = []
+
+    def answer(prompt: str) -> str:
+        asked.append(prompt)
+        return "restore"
+
+    assert command._confirmed(manifest, found, yes=True, lost=True, ask=answer, out=lambda _t: None) is False
+    assert "without secrets" in asked[0]
+    assert command._confirmed(manifest, found, yes=True, lost=False, ask=answer, out=lambda _t: None) is True
+    assert len(asked) == 1

@@ -503,7 +503,8 @@ def serialize_dump_manifest(manifest: DumpManifest, *, tag: str = "enterprise-db
     if manifest.cutover_id:     # the binding the update preflight compares with the live record
         root.set("cutover_id", manifest.cutover_id)
         root.set("epoch", str(manifest.epoch))
-    for name in ("source_package", "database_name", "system_identifier_sha256"):
+    for name in ("source_package", "database_name", "system_identifier_sha256",
+                 "key_fingerprint"):
         if getattr(manifest, name):
             root.set(name, getattr(manifest, name))
     ch = manifest.chain_head
@@ -589,6 +590,7 @@ def parse_dump_manifest(el: ET.Element) -> DumpManifest:
         source_package=el.get("source_package") or "",
         database_name=el.get("database_name") or "",
         system_identifier_sha256=el.get("system_identifier_sha256") or "",
+        key_fingerprint=el.get("key_fingerprint") or "",
         table_digests={t.get("name") or "": t.get("sha256") or "" for t in el.iterfind("table-digests/table")},
     )
 

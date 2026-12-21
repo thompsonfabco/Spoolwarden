@@ -1017,15 +1017,19 @@ def supervise(fd):
             if named(fd, ["update-migrate", "run", *migration_flags(fields[1:])]):
                 return fd, ["failed"]
             phase = "switched"
-        elif phase == "switched" and fields == ["apply"]:
-            if named(fd, ["modules", "apply"]):
+        elif (phase, fields) in (("switched", ["apply"]), ("install", ["enterprise"])):
+            # "enterprise": a restore onto a new machine sets Enterprise up first, and activates nothing fresh in it.
+            setup = phase == "install"
+            if setup:
+                os.environ["SPOOLWARDEN_NO_FRESH_ACTIVATION"] = "1"
+            if named(fd, ["modules", "apply", *(["--no-pair"] if setup else [])]):
                 return fd, ["failed"]
-            phase = "applied"
+            phase = "set-up" if setup else "applied"
         elif phase == "applied" and fields == ["finished"]:
             return fd, fields
-        elif phase == "install" and (fields in (["modules"], ["guided"]) or
-                                    (fields[0] == "restore" and len(fields) in (2, 3)
-                                     and all(os.path.isabs(x) for x in fields[1:]))):
+        elif ((phase == "install" and fields in (["modules"], ["guided"])) or
+              (phase in ("install", "set-up") and fields[0] == "restore" and len(fields) in (2, 3)
+               and all(os.path.isabs(x) for x in fields[1:]))):
             return fd, fields
         else:
             raise SystemExit("error: unexpected installer phase")
@@ -1292,7 +1296,13 @@ chmod -R go-w "$OPT"
 { basename "$WHEEL"; echo "$PYVER"; } > "$FK_MARKER"
 
 # ---------- restore: the backup's modules and data instead of the questions below ----------
-if [ -n "${RESTORE:-}" ]; then
+# A backup of a Hub on PostgreSQL goes onto a Hub with Enterprise set up: with `enterprise` in --modules the modules are
+# installed first (section 5) and the restore follows.
+RESTORE_SETUP=0
+case ",${CUSTOM:-}," in
+    *,enterprise,*) [ -z "${RESTORE:-}" ] || RESTORE_SETUP=1 ;;
+esac
+if [ -n "${RESTORE:-}" ] && [ "$RESTORE_SETUP" -eq 0 ]; then
     if [ "$OLD_NAME" -eq 1 ]; then renamed_note; fi
     if [ -n "${PASSWORD_FILE:-}" ]; then
         request_phase restore "$RESTORE" "$PASSWORD_FILE"
@@ -1546,4 +1556,13 @@ esac
 # (with the station on, `modules apply` also installs Piper, the [station-tts] extra, and its voice;
 # with enterprise on, `modules apply` provisions PostgreSQL, migrates, imports events, and installs drop-ins)
 [ "$MIGRATE" -ne 3 ] || migrate_finish
+if (( RESTORE_SETUP )); then
+    request_phase enterprise
+    if [ -n "${PASSWORD_FILE:-}" ]; then
+        request_phase restore "$RESTORE" "$PASSWORD_FILE"
+    else
+        request_phase restore "$RESTORE"
+    fi
+    exit 0
+fi
 if (( GUIDED )); then request_phase guided; else request_phase modules; fi

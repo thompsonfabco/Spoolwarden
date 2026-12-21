@@ -1,0 +1,237 @@
+"""`spoolwarden restore` of the backup of a Hub on PostgreSQL (T08-2, plan DB-01-T08 5.2), and its --resume and
+--abandon: what stands between the command line and bound_run / files. Root only."""
+from __future__ import annotations
+
+import contextlib
+import os
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+from .... import backup_crypt, backup_io as bio, config, datastore_mode as dm, demo, output
+from ....apply import executor
+from ....backup import policy, restore_flow, verifier
+from .. import conninfo, conversion_freeze
+from ..errors import StoreError
+from ..types import DumpManifest
+from . import bound_run, files, key_check
+from . import journal as restore_journal
+from .journal import Refused
+from .models import _psycopg, parse_dump_manifest
+
+# True once the restore's admission and account checks have been read. No setting, variable or option opens it.
+RESTORE_COMMAND_OPEN = False
+_NOT_FINISHED = "restoring a Hub on PostgreSQL is not finished in this release. Nothing was changed."     # while closed
+_DUMP_MEMBER = "enterprise/spoolwarden.dump"     # the database dump inside a backup
+_WORD = "restore"                                # typed before a database is restored
+_LOST_WORD = "without secrets"                   # typed before one is restored without its sealed secrets
+_SUPERUSER = "postgres"     # the local cluster's superuser, reached only by peer authentication of its own account
+
+
+@contextlib.contextmanager
+def _as_superuser_account() -> Iterator[None]:
+    """Peer authentication reads the effective ids when the socket is connected: root takes them for that moment."""
+    import pwd
+
+    account, uid, gid = pwd.getpwnam(_SUPERUSER), os.geteuid(), os.getegid()
+    try:
+        os.setegid(account.pw_gid)
+        os.seteuid(account.pw_uid)
+        yield
+    finally:
+        os.seteuid(uid)
+        os.setegid(gid)
+
+
+def connect(database_name: str, autocommit: bool) -> Any:
+    """bound_run.Connect: root's superuser connection to one database of the local cluster."""
+    cfg = conninfo.load_config()
+    if cfg.mode != "local":
+        raise Refused("remote", "this restores into the PostgreSQL server on this Hub; a remote server is restored by "
+                      "its operator. Nothing was changed.")
+    psycopg = _psycopg()[0]
+    with _as_superuser_account():
+        return psycopg.connect(host=conninfo._local_host(cfg), port=cfg.port, dbname=database_name, user=_SUPERUSER,
+                               autocommit=autocommit)
+
+
+# ---------------------------------------------------------------- the command
+
+def _require_open() -> None:
+    if not RESTORE_COMMAND_OPEN:
+        raise Refused("unfinished", _NOT_FINISHED)
+
+
+def database_hub() -> bool:
+    """Whether a backup restored here may be a database restore: a Hub on PostgreSQL, or a new one set up for it."""
+    if os.name == "nt":
+        return False
+    state = dm.read_mode()
+    if state.mode == dm.ENTERPRISE_PG:
+        return True
+    record = state.record
+    return (record is not None and state.mode == dm.LEGACY_SPLIT and not record.cutover_id
+            and conninfo.database_xml_path().is_file())
+
+
+def _manifest(found: verifier.Manifest) -> DumpManifest | None:
+    """The dump manifest of the backup of a Hub on PostgreSQL; None for any other backup."""
+    if found.enterprise_db is None or not found.enterprise_db_xml:
+        return None
+    manifest = parse_dump_manifest(bio.parse_xml(found.enterprise_db_xml))
+    return manifest if manifest.mode == dm.ENTERPRISE_PG else None
+
+
+def _start_services(run: Callable[[list[str]], int], out) -> bool:
+    """Start the Hub's services again, unless a restore is left unfinished. False when they did not start."""
+    if restore_journal.load() is not None:
+        out("The Hub's services stay stopped until the restore is finished or taken back: sudo spoolwarden restore "
+            "--resume (or --abandon).")
+        return True
+    was = os.environ.get(executor.NO_FRESH_ACTIVATION)
+    os.environ[executor.NO_FRESH_ACTIVATION] = "1"      # a new Hub whose restore failed stays ready for the next one
+    try:
+        if run([policy.WRAPPER, "modules", "apply", "--no-pair"]) == 0:
+            return True
+    finally:
+        if was is None:
+            os.environ.pop(executor.NO_FRESH_ACTIVATION, None)
+        else:
+            os.environ[executor.NO_FRESH_ACTIVATION] = was
+    out("warning: the Hub's services could not be started again: sudo spoolwarden features apply")
+    return False
+
+
+def _with_services_stopped(step: Callable[[], list[str] | None], run: Callable[[list[str]], int] | None, out) -> int:
+    """`step` with the Hub's services stopped, and its lines printed. 0 when both it and the start afterwards worked."""
+    run = run or policy.default_run
+    started = False
+    try:
+        still = dm.stop_units(dm.freeze_units(), conversion_freeze._systemctl, conversion_freeze._is_active)
+        if still:
+            raise Refused("services", f"the Hub's services could not be stopped ({', '.join(still)}); nothing was "
+                          "changed.")
+        for line in step() or ():
+            out(line)
+    finally:
+        started = _start_services(run, out)
+    return 0 if started else 1
+
+
+def _reported(action: Callable[[], int], out) -> int:
+    """`action`, its refusals and a stop signal told to the owner."""
+    try:
+        with conversion_freeze._handled(conversion_freeze._interrupt):      # decrypted copies are removed on a stop
+            return action()
+    except Refused as e:
+        out(f"error: {e.message}")
+    except StoreError as e:
+        out(f"error: {e}")
+    except conversion_freeze.Interrupted as e:
+        out(f"error: the restore was stopped ({e}).")
+    return 1
+
+
+def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, lost: bool,
+               ask: Callable[[str], str], out) -> bool:
+    out(f"Backup of {found.host or 'a Hub'} made {found.created} by Spoolwarden {found.kit}:\n"
+        f"{found.summary()['files']} files and the Enterprise database.")
+    out("This replaces the database and the files of this Hub. The database from before is kept beside it.")
+    if lost:
+        kinds = key_check.lost_kinds(manifest)
+        out("Restored without its sealed secrets, set these up again afterwards:" if kinds
+            else "The backup holds no sealed secrets.")
+        for kind in kinds:
+            out(f"  {kind}")
+    elif yes:
+        return True
+    word = _LOST_WORD if lost else _WORD       # the lost key is confirmed by hand, whatever --yes says
+    try:
+        return ask(f"Type {word} to go on: ").strip().lower() == word
+    except EOFError:
+        return False
+
+
+def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, password_file: Path | None = None,
+            with_host_files: bool = False, without_sealed_secrets: bool = False,
+            run: Callable[[list[str]], int] | None = None) -> tuple[int | None, str | None]:
+    """(exit code, None) for the backup of a Hub on PostgreSQL. (None, the password that opened it, or None) for any
+    other backup, which `backup.restore` takes."""
+    other: list[str | None] = []
+
+    def not_ours(opened_with: str | None) -> int:
+        if without_sealed_secrets:
+            raise Refused("option", "--without-sealed-secrets is for the backup of a Hub on PostgreSQL only; nothing "
+                          "was changed.")
+        other.append(opened_with)
+        return 0
+
+    def action() -> int:
+        if demo.is_on() or not database_hub():
+            return not_ours(None)
+        with bio.scratch_dir(policy._scratch_parent(), ".restore-db-") as work:
+            opened_with = None
+            job_password = restore_flow._take_job_password(Path(zip_path))
+            try:
+                archive = restore_flow._copy_in(Path(zip_path), work / "in.zip")
+                if bio.is_encrypted(archive):
+                    archive, opened_with = restore_flow._open_encrypted_for_restore(
+                        archive, work, password_file=password_file, yes=yes, ask=ask, job_password=job_password)
+                found = verifier.verify(archive)
+            except OSError as e:
+                raise Refused("archive", f"the backup cannot be read ({e.strerror or type(e).__name__}). Nothing was "
+                              "changed.") from None
+            except (backup_crypt.WrongPasswordOrDamaged, policy.BackupError) as e:
+                raise Refused("archive", f"{e}. Nothing was changed.") from None
+            manifest = _manifest(found)
+            if manifest is None:
+                return not_ours(opened_with)
+            _require_open()
+            why = verifier.refusal(found)
+            if why:
+                raise Refused("release", f"{why}. Nothing was changed.")
+            if with_host_files:
+                raise Refused("option", "--with-host-files is not offered for a database restore. Nothing was changed.")
+            os.replace(archive, work / files.ARCHIVE)
+            dump_file = work / "database.dump"
+            with bio.open_zip(work / files.ARCHIVE) as zf:
+                bio.extract_member(zf, _DUMP_MEMBER, dump_file)
+            with key_check.without_sealed_secrets() if without_sealed_secrets else contextlib.nullcontext():
+                key_check.check_key(manifest)       # before anything is stopped or written
+                if not _confirmed(manifest, found, yes=yes, lost=without_sealed_secrets, ask=ask, out=out):
+                    out("Nothing changed.")
+                    return output.CANCELLED
+                call = bound_run.start if dm.read_mode().mode == dm.ENTERPRISE_PG else files.restore_new
+                return _with_services_stopped(lambda: call(connect, dump_file, manifest, work), run, out)
+
+    rc = _reported(action, out)
+    return (None, other[0]) if other and rc == 0 else (rc, None)
+
+
+def _unfinished_restore() -> None:
+    _require_open()
+    if restore_journal.load() is None:
+        raise Refused("journal", "no restore is unfinished. Nothing was changed.")
+
+
+def resume(*, out, run: Callable[[list[str]], int] | None = None) -> int:
+    """`restore --resume`: finish a restore that stopped after its load."""
+    def action() -> int:
+        _unfinished_restore()
+        return _with_services_stopped(lambda: bound_run.resume(connect), run, out)
+
+    return _reported(action, out)
+
+
+def abandon(*, out, run: Callable[[list[str]], int] | None = None) -> int:
+    """`restore --abandon`: back to what was here before the restore."""
+    def action() -> int:
+        _unfinished_restore()
+
+        def back() -> list[str]:
+            bound_run.abandon(connect)
+            return ["The restore was abandoned: the Hub is as it was before."]
+
+        return _with_services_stopped(back, run, out)
+
+    return _reported(action, out)

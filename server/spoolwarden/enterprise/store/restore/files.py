@@ -30,6 +30,7 @@ from ....import_adapters import core
 from .. import activation_archive, conninfo, conversion_files, conversion_freeze, conversion_seals, datastore_rebind
 from ..types import DumpManifest
 from . import journal as restore_journal
+from . import key_check
 from . import load as restore_load
 from . import bound_run
 from . import swap, target
@@ -495,6 +496,7 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
                     journal = restore_journal.completed(journal)
                     journal = restore_journal.intend(journal, "loaded")
                     restore_load.load(scratch, dump_file, manifest, work_dir)      # proves what it loaded
+                    key_check.check_key_opens(scratch, manifest)
                     journal = restore_journal.completed(journal)
                     journal = restore_journal.intend(journal, "target-verified")
                     lines = target.make_inert(scratch, work_dir / "artifacts").lines()

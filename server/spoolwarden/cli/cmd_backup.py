@@ -131,6 +131,9 @@ def cmd_restore(
     with_host_files: bool = False,
     import_old: bool = False,
     check: bool = False,
+    resume: bool = False,
+    abandon: bool = False,
+    without_sealed_secrets: bool = False,
 ) -> int:
     """Restore the Hub from a backup zip. A backup of a Hub with the old external inventory is imported (D18): with
     --yes it needs --import, so a script never imports by accident."""
@@ -138,6 +141,9 @@ def cmd_restore(
 
     if not context._is_root():
         return output.need_sudo(context._sudo_command("sudo spoolwarden restore <backup.zip>"))
+    if resume or abandon:       # an unfinished restore of a Hub on PostgreSQL
+        from ..enterprise.store.restore import command
+        return (command.resume if resume else command.abandon)(out=_restore_out)
     if check:
         from .. import inventory_migration
         if zip_path is None or not Path(zip_path).is_file():
@@ -161,14 +167,15 @@ def cmd_restore(
             return 1
     try:
         return _run_restore(path, backup, yes=yes, password_file=password_file, with_host_files=with_host_files,
-                            import_ok=import_old or uploaded or not yes)
+                            import_ok=import_old or uploaded or not yes,
+                            without_sealed_secrets=without_sealed_secrets)
     finally:
         if uploaded:
             path.unlink(missing_ok=True)
 
 
 def _run_restore(path: Path, backup_mod, *, yes: bool, password_file: str | None, with_host_files: bool,
-                 import_ok: bool = True) -> int:
+                 import_ok: bool = True, without_sealed_secrets: bool = False) -> int:
     waiting = output.wait("Restoring…", programs=True)
     held: list[str] = []
 
@@ -198,7 +205,17 @@ def _run_restore(path: Path, backup_mod, *, yes: bool, password_file: str | None
             kw["with_host_files"] = True
         if not import_ok:
             kw["import_ok"] = False
-        rc = backup_mod.restore(path, **kw)
+        rc = None
+        # database.xml: only a Hub set up for PostgreSQL has one, and only there is the database restore looked at
+        if without_sealed_secrets or (os.name != "nt" and (config.paths().etc / "enterprise" / "database.xml").is_file()):
+            from ..enterprise.store.restore import command
+            rc, opened_with = command.restore(
+                path, yes=yes, ask=ask, out=say, password_file=kw["password_file"], with_host_files=with_host_files,
+                without_sealed_secrets=without_sealed_secrets)
+            if opened_with is not None:
+                kw["password"] = opened_with        # asked once
+        if rc is None:
+            rc = backup_mod.restore(path, **kw)
     if rc == 0:
         firstrun.hide_after_restore()
     return rc
@@ -231,7 +248,8 @@ def _is_root() -> bool:
 
 
 def _handle_restore(args, **_kw) -> int:
-    if not bool(getattr(args, "check", False)) and _is_root():
+    unfinished = {name: True for name in ("resume", "abandon") if getattr(args, name, False)}
+    if not (unfinished or getattr(args, "check", False)) and _is_root():
         from .cmd_datastore import establish_first
         if establish_first("the restore") != 0:     # the record first, before anything is swapped
             return 1
@@ -243,6 +261,8 @@ def _handle_restore(args, **_kw) -> int:
         with_host_files=bool(getattr(args, "with_host_files", False)),
         import_old=bool(getattr(args, "import_old", False)),
         check=bool(getattr(args, "check", False)),
+        without_sealed_secrets=bool(getattr(args, "without_sealed_secrets", False)),
+        **unfinished,
     )
 
 
@@ -296,6 +316,8 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `backup` commands this module regis
         args=(
             ArgSpec(("zip",), {"nargs": "?", "help": "the backup zip"}, group="what", group_required=True),
             ArgSpec(("--uploaded",), {"action": "store_true", "help": "the zip the setup page received"}, group="what", group_required=True),
+            ArgSpec(("--resume",), {"action": "store_true", "help": "finish an interrupted Enterprise database restore"}, group="what", group_required=True),
+            ArgSpec(("--abandon",), {"action": "store_true", "help": "take an interrupted Enterprise database restore back"}, group="what", group_required=True),
             ArgSpec(("--password-file",), {"default": None, "help": "read the backup password from this file"}),
             ArgSpec(
                 ("--with-host-files",),
@@ -309,6 +331,8 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `backup` commands this module regis
             ArgSpec(("--check",), {"action": "store_true",
                                    "help": "with --import: print what importing the backup would bring, change nothing"}),
             ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "ask nothing, the typed word included"}),
+            ArgSpec(("--without-sealed-secrets",), {"action": "store_true",
+                    "help": "the enterprise master key is lost: restore without the secrets it sealed"}),
         ),
         requires_root=True,
         handler=_handle_restore,
