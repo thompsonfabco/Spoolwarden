@@ -64,3 +64,8 @@ def test_a_catalogue_the_load_does_not_fill_is_not_compared_and_an_unnamed_table
     with pytest.raises(restore_journal.Refused) as refused:
         restore_target.prove(Database({"ops.a": 2}), _manifest(), {"ops.a", "ops.unnamed"})
     assert refused.value.code == "manifest"
+
+
+def test_the_owner_is_told_each_rule_and_subscription_with_its_address():
+    told = restore_target.Inert([], ["https://192.0.2.1/a"], [("u1", "", "https://192.0.2.2/b")]).lines()
+    assert "192.0.2.1/a" in told[0] and "u1" in told[1] and "192.0.2.2/b" in told[1]

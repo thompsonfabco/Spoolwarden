@@ -4,11 +4,13 @@
 dumped, or it is not swapped in. `make_inert` runs after the forward migration and before the swap."""
 from __future__ import annotations
 
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 from ....plugins.print_management import artifact_snapshot
-from ..repos import webhook_outbox
+from ..repos import forms, pm_webhooks, webhook_outbox
 from ..types import DumpManifest
 from .journal import Refused
 from .pg_dump_restore import _query_dump_origin, table_digest
@@ -40,12 +42,38 @@ def prove(conn, manifest: DumpManifest, loaded: set[str]) -> None:
         raise Refused("contents", "the loaded tables differ from the archive: " + ", ".join(differing))
 
 
-def make_inert(conn, artifacts_dir: Path) -> list[tuple[str, str]]:
-    """Restored webhook rules are off and no restored delivery is sent; payload blobs the database cannot give whole are
-    held. Returns those as (digest, reason)."""
+@dataclass(frozen=True)
+class Inert:
+    """What a restore switched off or held, for the owner."""
+    held: list[tuple[str, str]]                 # payload blobs the database cannot give whole: (digest, reason)
+    rules: list[str]                            # addresses of the webhook rules that were on
+    subscriptions: list[tuple[str, str, str]]   # revoked project subscriptions: (owner, name, address)
+
+    def lines(self) -> list[str]:
+        out = [f"Webhook rule switched off: {url}. Turn it on again where webhooks are set up." for url in self.rules]
+        out += [f"Project webhook subscription of {owner} revoked: {name or 'unnamed'}, {url}. Nothing is sent until "
+                "it is added again with this address." for owner, name, url in self.subscriptions]
+        return out
+
+
+def make_inert(conn, artifacts_dir: Path) -> Inert:
+    """Nothing leaves a restored database before the owner says so (D528). Webhook rules are off, unsent deliveries are
+    not sent, and payload blobs the database cannot give whole are held. A project subscription has no off state that
+    can be turned on again, so it is revoked and its secret removed."""
     with conn.transaction(), conn.cursor() as cur:
-        webhook_outbox.disarm(SimpleNamespace(cur=cur))
+        tx = SimpleNamespace(cur=cur)
+        cur.execute("SELECT url FROM delivery.webhook_rule WHERE enabled ORDER BY seq")
+        rules = [row[0] for row in cur.fetchall()]
+        webhook_outbox.disarm(tx)
+        cur.execute("SELECT id, owner_id, description, url FROM delivery.pm_webhook_subscription "
+                    "WHERE revoked_at IS NULL ORDER BY owner_id, created_at, id")
+        subscriptions = cur.fetchall()
+        secrets = forms.Sealed("O42")
+        for subscription_id, _owner, _name, _url in subscriptions:
+            pm_webhooks.revoke(tx, subscription_id, time.time())
+            secrets.delete(tx, subscription_id)
         cur.execute("UPDATE delivery.pm_webhook_delivery SET status = 'dead_letter', next_attempt_at = NULL, "
                     "lease_until = NULL, last_error = 'not sent: restored from a backup' WHERE status = ANY(%s)",
                     (list(_PM_UNSENT),))
-        return artifact_snapshot.reconcile_restored_blobs(cur, artifacts_dir)
+        held = artifact_snapshot.reconcile_restored_blobs(cur, artifacts_dir)
+    return Inert(held, rules, [(owner, name, url) for _id, owner, name, url in subscriptions])
