@@ -44,7 +44,8 @@ def has_secret(tx: Any, code: str) -> bool:
 
 
 def set_secret(tx: Any, code: str, value: str) -> None:
-    forms.Sealed(code).put(tx, SINGLE, value, actor="hub")
+    from ....event_sink import actor_ref    # not at the top: the repositories load before the event sink
+    forms.Sealed(code).put(tx, SINGLE, value, actor=actor_ref(default="hub"))    # the person or device acting
 
 
 def delete_secret(tx: Any, code: str) -> bool:

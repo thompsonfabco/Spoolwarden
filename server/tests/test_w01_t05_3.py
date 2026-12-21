@@ -333,3 +333,45 @@ def test_f4_enrollment_refused_when_the_station_is_unpaired_before_the_write(sta
     with pytest.raises(ValueError, match="paired station"):
         observations.enroll(STATION, "workshop", enroll_form(), {STATION})
     assert count("SELECT count(*) FROM monitoring.sensor_binding WHERE device = %s", STATION) == 0
+
+
+# ---- F6: a sealed row names the person or device the change was made for
+
+PERSON = {"type": "user", "id": "usr_t05", "name": "a person"}  # the actor of the F6 cases
+
+
+def sealed_by(store: str) -> list[str]:
+    with moved_store.read() as tx:
+        tx.cur.execute("SELECT updated_by FROM ops.sealed_secret WHERE store = %s ORDER BY key", (store,))
+        return [row[0] for row in tx.cur.fetchall()]
+
+
+def test_f6_a_printer_code_names_the_caller_and_else_the_request_actor(moved_pg):
+    from spoolwarden import event_sink
+    from spoolwarden.bridge import registry
+    registry.set_code("01P00A000000001", "12345678", actor=PERSON)
+    assert sealed_by("S04") == ["user:usr_t05"]
+    with event_sink.acting({"type": "device", "id": "dev-t05"}):
+        registry.set_code("01P00A000000001", "87654321", replace=True)
+    assert sealed_by("S04") == ["device:dev-t05"]
+
+
+def test_f6_a_single_secret_names_the_request_actor(moved_pg):
+    from spoolwarden import event_sink
+    from spoolwarden.enterprise.store.repos import intake_state_c
+    with event_sink.acting(PERSON), moved_store.write() as tx:
+        intake_state_c.set_secret(tx, "S09", "reader-token")
+    assert sealed_by("S09") == ["user:usr_t05"]
+    with moved_store.write() as tx:    # no request: the Hub itself
+        intake_state_c.set_secret(tx, "S09", "reader-token-2")
+    assert sealed_by("S09") == ["hub"]
+
+
+def test_f6_a_webhook_rule_key_names_the_request_actor(moved_pg, monkeypatch):
+    import socket
+    from spoolwarden import event_sink, webhooks
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, **kw: [
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", port))])
+    with event_sink.acting(PERSON):
+        webhooks.configure({"url": "https://hooks.example.test/delivery", "kinds": ["backup.finished"]})
+    assert sealed_by("O20") == ["user:usr_t05"]

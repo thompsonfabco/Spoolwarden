@@ -537,7 +537,7 @@ _DEVICE_COLUMNS = {"id": "device_id", "name": "name", "hash": "token_hash", "sco
 _DEVICE_TIMES = {"paired": "paired_at", "last_seen": "last_seen_at", "expires": "expires_at",
                  "claimed": "claimed_at"}  # record time (epoch seconds): timestamptz column
 _REQUEST_SECRETS = ("secret", "token")  # station request fields sealed in ops.sealed_secret (store C15)
-_SEALED_BY = "hub"  # `updated_by` of the sealed station request secrets
+_SEALED_BY = "hub"  # `updated_by` of the sealed station request secrets when no person or device acts
 
 
 def _at(t) -> dt.datetime | None:
@@ -661,7 +661,8 @@ def _db_write(name: str, obj: list) -> None:
                                         "expires_at": _at(r.get("expires", 0)), "body": body}, returning="row_id")
                 for field in _REQUEST_SECRETS:
                     if r.get(field) is not None:
-                        sealed.put(tx, f"{row_id}:{field}", str(r[field]), actor=_SEALED_BY)
+                        sealed.put(tx, f"{row_id}:{field}", str(r[field]),
+                                   actor=event_sink.actor_ref(default=_SEALED_BY))
 
 
 def _db_hub_id() -> str:
