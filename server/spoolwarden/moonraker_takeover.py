@@ -207,15 +207,32 @@ def _lan_hosts() -> list[str]:
     return pairing.local_ips()[:8]
 
 
-def _redirects_port(listing: str) -> bool:
-    """Whether a listing of NAT rules (nft or iptables) holds a rule that sends traffic for PORT elsewhere: a redirecting
-    verb and the port, or a range of ports that holds it, on one line."""
-    for line in listing.lower().splitlines():
-        if not any(verb in line for verb in NAT_VERBS) or "dport" not in line:
+def _holds(spec: str) -> bool:
+    """Whether a rule's port list (a number, a range or a list of them, as nft or iptables write it) holds PORT."""
+    for word in re.split(r",| \. ", spec.strip("{} ")):
+        found = re.fullmatch(r"\s*([0-9]*)\s*([-:]?)\s*([0-9]*)\s*", word)
+        if found is None or not (found[1] or found[3]):
             continue
-        if re.search(rf"(?<![0-9]){PORT}(?![0-9])", line):
+        low = int(found[1] or 0)
+        high = int(found[3] or 65535) if found[2] else low     # an open range (`7000:`) goes to the last port
+        if low <= PORT <= high:
             return True
-        if any(int(low) <= PORT <= int(high) for low, high in re.findall(r"([0-9]+)[-:]([0-9]+)", line)):
+    return False
+
+
+def _matches_port(head: str) -> bool:
+    """Whether the matching part of a rule (all before its action) names PORT as the destination port. The action's own
+    address and port are not part of it."""
+    found = re.findall(r"(!\s*)?--(?:dport|dports|destination-port|destination-ports)\s+([0-9:,]+)", head)
+    found += re.findall(r"(?<![\w-])dport\s+(!=\s*)?(\{[^}]*\}|[0-9][0-9-]*)", head)
+    return any(_holds(spec) != bool(negated) for negated, spec in found)
+
+
+def _redirects_port(listing: str) -> bool:
+    """Whether a listing of NAT rules (nft or iptables) holds a rule that sends traffic for PORT elsewhere."""
+    for line in listing.lower().splitlines():
+        action = re.search(r"(?<![\w.-])(?:dnat|redirect|tproxy)(?![\w.-])", line)
+        if action is not None and _matches_port(line[:action.start()]):
             return True
     return False
 

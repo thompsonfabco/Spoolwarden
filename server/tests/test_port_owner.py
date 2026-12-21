@@ -514,6 +514,17 @@ def test_a_nat_rule_for_the_port_is_seen_in_a_listing(listing, redirected):
     assert takeover._redirects_port(listing) is redirected
 
 
+@pytest.mark.parametrize("listing", [
+    "-A DOCKER ! -i docker0 -p tcp -m tcp --dport 8080 -j DNAT --to-destination 172.17.0.2:8080",
+    "-A DOCKER -p tcp -m tcp --dport 8123 -j DNAT --to-destination 172.18.0.5:8123",
+    "\t\ttcp dport 9000 dnat to 192.168.1.20:9000",
+    "\t\ttcp dport 8000 dnat ip to 10.0.0.250:8000",
+    f"\t\ttcp dport 80 redirect to :{takeover.PORT}",
+], ids=["docker", "home-assistant", "nft", "nft-ip", "onto-the-port"])
+def test_the_target_of_a_port_forward_is_not_taken_for_a_port_range(listing):
+    assert takeover._redirects_port(listing) is False
+
+
 def test_the_nat_rules_of_the_computer_are_read_with_every_tool_there_is(monkeypatch):
     ran = []        # the commands asked
 
