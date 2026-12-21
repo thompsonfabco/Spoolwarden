@@ -115,7 +115,7 @@ def test_a_read_only_target_publishes_nothing(connection, source):
 def test_secrets_go_through_the_helper_and_drop_removes_them(connection, source, monkeypatch):
     from spoolwarden.enterprise import secrets_store
 
-    monkeypatch.setattr(secrets_store, "encrypt_secret", lambda name, value: "sealed")
+    monkeypatch.setattr(secrets_store, "encrypt_secret", lambda name, value: "enc:v1:AAAA")     # the column takes sealed text only
     secret = core.Row("ops.sealed_secret", ("S08", ""), {"store": "S08", "key": "", core.SECRET_COLUMN: "v"})
     adapters = (adapter("S08", secret, table="ops.sealed_secret"),)
     ci.open_run(connection, RUN, "cut-1", adapters)
@@ -125,6 +125,20 @@ def test_secrets_go_through_the_helper_and_drop_removes_them(connection, source,
     assert count(connection, "ops.sealed_secret") == 1
     ci.drop(connection, connection, RUN)
     assert count(connection, "ops.sealed_secret") == 0
+
+
+@pytest.mark.parametrize("codes, written", [(("S08",), 0), (("S08", "S09"), 1)])
+def test_two_secrets_under_one_key_stop_the_import(connection, source, monkeypatch, codes, written):
+    from spoolwarden.enterprise import secrets_store
+
+    monkeypatch.setattr(secrets_store, "encrypt_secret", lambda name, value: "enc:v1:AAAA")
+    secret = core.Row("ops.sealed_secret", ("S08", ""), {"store": "S08", "key": "", core.SECRET_COLUMN: "v"})
+    items = (secret,) if len(codes) > 1 else (secret, secret)     # from two adapters, or twice from one
+    adapters = tuple(adapter(code, *items, table="ops.sealed_secret") for code in codes)
+    ci.open_run(connection, RUN, "cut-1", adapters)
+    with pytest.raises(ci.ImportStopped, match="two secrets under one key"):
+        ci.import_all(connection, connection, RUN, source, adapters)
+    assert count(connection, "ops.sealed_secret") == written
 
 
 def test_an_identity_is_bound_to_the_generation_and_drop_takes_it_back(connection, source):

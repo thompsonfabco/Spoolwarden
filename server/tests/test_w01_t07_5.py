@@ -1,0 +1,138 @@
+"""T07-5 (AT07-7, AT07-9): data paths and required services follow the database mode, not the Enterprise module flag.
+
+A settings file that says Enterprise off, or cannot be read, neither drops the database from a backup, a restore or an
+update check nor lets them run unencrypted. HOME and LEGACY_SPLIT keep the module-flag rule."""
+from __future__ import annotations
+
+import pytest
+
+from spoolwarden import config, datastore_mode as dm, update_preflight, updates
+from spoolwarden.backup import archive, policy
+
+BOUND_MODES = (dm.ENTERPRISE_PG, dm.MIGRATING, dm.RECOVERY_REQUIRED)    # every mode that keeps database protection
+
+
+@pytest.fixture
+def hub(tmp_path, monkeypatch):
+    """Empty Hub folders; the returned call sets the mode every reader sees and the saved modules (None: unreadable)."""
+    for name in ("etc", "state", "backups"):
+        (tmp_path / name).mkdir()
+        monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
+    monkeypatch.setattr(dm, "windows", lambda: False)
+
+    def set_hub(mode, enterprise=False):
+        monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(mode))
+        if enterprise is None:
+            def unreadable():
+                raise OSError("unreadable")
+            monkeypatch.setattr(config, "load_bootstrap", unreadable)
+        else:
+            monkeypatch.setattr(config, "load_bootstrap",
+                                lambda: {"modules": {"server": True, "enterprise": enterprise}})
+    return set_hub
+
+
+@pytest.mark.parametrize("saved", [False, None], ids=["saved-off", "unreadable"])
+@pytest.mark.parametrize("mode", BOUND_MODES)
+def test_at07_9_bound_modes_keep_the_database_in_the_backup(hub, mode, saved):
+    hub(mode, saved)
+    assert dm.database_authoritative()
+    assert "enterprise" in policy._modules_here()
+
+
+@pytest.mark.parametrize("saved", [False, None], ids=["saved-off", "unreadable"])
+@pytest.mark.parametrize("mode", dm.FILE_MODES)
+def test_file_modes_keep_the_module_flag_rule(hub, mode, saved):
+    hub(mode, saved)
+    assert not dm.database_authoritative()
+    assert "enterprise" not in policy._modules_here()
+
+
+@pytest.mark.parametrize("saved", [False, None], ids=["saved-off", "unreadable"])
+def test_at07_9_no_unencrypted_backup_is_written(hub, tmp_path, saved):
+    hub(dm.ENTERPRISE_PG, saved)
+    with pytest.raises(archive.BackupError, match="backup password is required"):
+        archive.create(tmp_path / "backups")
+    assert not list((tmp_path / "backups").glob("*.zip*"))
+    plain = tmp_path / "plain.zip"
+    plain.write_bytes(b"zip")
+    assert archive.nightly_encrypt(plain, tmp_path / "nightly.enc") == 1
+    assert not (tmp_path / "nightly.enc").exists()
+    assert policy.backups_stalled()
+
+
+def test_at07_9_the_writer_dumps_the_database_or_refuses(hub, tmp_path, monkeypatch):
+    hub(dm.ENTERPRISE_PG, False)
+
+    def fail(_path):
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(archive.bio, "enterprise_dump", fail)
+
+    class Writer:
+        with_database = False    # no explicit database request: the mode alone asks for the dump
+
+    with pytest.raises(archive.BackupError, match="database dump failed"):
+        archive._enterprise_dump(Writer(), tmp_path)
+
+
+@pytest.mark.parametrize("saved", [False, None], ids=["saved-off", "unreadable"])
+def test_at07_9_the_update_checks_read_the_database_schema(hub, monkeypatch, saved):
+    from spoolwarden.enterprise.store import migrate
+
+    hub(dm.ENTERPRISE_PG, saved)
+    read = []    # one entry per schema-state read
+    monkeypatch.setattr(migrate, "read_schema_state", lambda: read.append(1) or (9, 4))
+    monkeypatch.setattr(updates, "_target_schema_requirement", lambda target: (3, 3))
+    assert "requires schema 3" in updates._schema_unfit_text("1.0.0")
+    monkeypatch.setattr(update_preflight.moved_store, "in_database", lambda code: False)
+    monkeypatch.setattr(update_preflight.datastore_mode, "guard_store", lambda *a, **k: None)
+    monkeypatch.setattr(update_preflight, "listing", lambda: [])
+    monkeypatch.setattr(updates, "_target_schema_requirement", lambda target: (10, 4))
+    with pytest.raises(update_preflight.release.ReleaseError, match="would prevent rollback|verified backup"):
+        update_preflight.require_backup({"inventory_backend": "none"}, "1.0.0")
+    assert len(read) == 2
+
+
+@pytest.mark.parametrize("optional", [False, True], ids=["all-off", "backup-on"])
+def test_at07_7_bound_plan_keeps_the_database_units(hub, tmp_path, monkeypatch, optional):
+    from spoolwarden import apply, inventory_api_clients, modules
+
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(tmp_path / "state" / "inventory.db"))
+    hub(dm.ENTERPRISE_PG, False)
+    monkeypatch.setattr(inventory_api_clients, "load", lambda: [])
+    cfg = {"modules": {"server": True, "enterprise": False, "backup": optional}}
+    acts = [(a.kind, a.arg) for a in apply.plan(cfg, resolve=lambda h: [h])]
+    for name in ("enterprise", "backup"):
+        for unit in modules.MODULES[name].units:
+            assert ("enable", unit) in acts and ("disable", unit) not in acts
+    assert ("enterprise_db", "on") in acts and ("enterprise_db", "off") not in acts
+    assert ("enterprise_egress_dropin", "on") in acts
+
+
+def test_at07_7_split_plan_still_turns_enterprise_off(hub, tmp_path, monkeypatch):
+    from spoolwarden import apply, modules
+
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(tmp_path / "state" / "inventory.db"))
+    hub(dm.LEGACY_SPLIT, False)
+    acts = [(a.kind, a.arg) for a in apply.plan({"modules": {"server": True, "enterprise": False}},
+                                                resolve=lambda h: [h])]
+    assert ("enterprise_db", "off") in acts
+    assert all(("disable", unit) in acts for unit in modules.MODULES["enterprise"].units)
+
+
+def test_at07_7_the_scheduler_runs_when_bound_and_saved_off(hub, monkeypatch):
+    from spoolwarden.enterprise import scheduler
+
+    monkeypatch.setattr(config, "load", lambda: {"modules": {"server": True, "enterprise": False}})
+    monkeypatch.setattr(scheduler.demo, "is_on", lambda: False)
+
+    def reached():
+        raise LookupError("policy read")
+
+    monkeypatch.setattr(scheduler.policy, "load_policy", reached)
+    hub(dm.LEGACY_SPLIT, False)
+    assert scheduler.run_once() == {"skipped": "module_off"}
+    hub(dm.ENTERPRISE_PG, False)
+    with pytest.raises(LookupError):
+        scheduler.run_once()

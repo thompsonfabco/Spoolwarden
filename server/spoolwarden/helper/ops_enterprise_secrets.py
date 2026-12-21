@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime, timedelta
 import ipaddress
 import secrets
@@ -88,18 +89,27 @@ def _multiuser_on() -> bool:
     return bool(_pg_load_policy().get("toggles", {}).get("multiuser_login"))
 
 
+def _key_change():
+    """In the database (S08): one write that the key's change and its settings.changed event join (T05-4)."""
+    from spoolwarden import moved_store
+    return moved_store.write() if moved_store.in_database("S08") else contextlib.nullcontext()
+
+
 def _key_set(req: dict) -> dict:
     from spoolwarden import cli
-    cli.write_key(_text(req, "key", 400, word=True))
-    _emit_settings_changed(group="ai", names="anthropic_key")
+    key = _text(req, "key", 400, word=True)    # checked before the write opens
+    with _key_change():
+        cli.write_key(key)
+        _emit_settings_changed(group="ai", names="anthropic_key")
     return {}
 
 
 def _key_remove(req: dict) -> dict:
     from spoolwarden import cli
-    removed = cli.remove_key()
-    if removed:
-        _emit_settings_changed(group="ai", names="anthropic_key")
+    with _key_change():
+        removed = cli.remove_key()
+        if removed:
+            _emit_settings_changed(group="ai", names="anthropic_key")
     return {"removed": removed}
 
 

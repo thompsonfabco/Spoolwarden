@@ -18,6 +18,13 @@ class Unreachable(StoreUnavailable, OSError):
     """A moved store's database does not answer. Also an OSError, so a caller treats it as a file it cannot read."""
 
 
+class StoreBusy(StoreUnavailable):
+    """Every connection of a pool is taken and none came free in time, or its wait queue is full (HTTP 503)."""
+
+    def __init__(self, message: str = "Enterprise database busy: no connection is free") -> None:
+        super().__init__(message, reason="pool_exhausted")
+
+
 class RestorePendingError(StoreUnavailable):
     """Raised whenever a restore-pending marker file or table row exists."""
 
@@ -173,6 +180,7 @@ def translate_db_error(exc: BaseException) -> StoreError | None:
 __all__ = [
     "StoreError",
     "StoreUnavailable",
+    "StoreBusy",
     "RestorePendingError",
     "SchemaIncompatibleError",
     "RoleCheckError",

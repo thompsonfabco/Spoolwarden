@@ -19,9 +19,8 @@ SAVED = {"server_name": "Bench", "web": {"port": 8101, "public_url": "https://hu
 
 
 @pytest.fixture(autouse=True)
-def folders(monkeypatch, tmp_path):
-    for name in ("SPOOLWARDEN_STATE", "SPOOLWARDEN_ETC"):
-        monkeypatch.setenv(name, str(tmp_path / name.lower()))
+def folders(monkeypatch, tmp_path):      # the settings folder stays the one the database is configured in
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "spoolwarden_state"))
     monkeypatch.setattr(config, "START_SHORT", threading.Event())
 
 

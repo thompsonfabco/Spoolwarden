@@ -147,6 +147,7 @@ def test_lines_cannot_migrate_or_save_after_seal(record):
 
 @posix
 def test_seal_while_receiving_preserves_old_tree(record, monkeypatch):
+    tb.pair("a")
     _upload()
     root = tb.profiles_dir()
     before = tb.tree_files(root / "live")
@@ -222,6 +223,7 @@ def test_held_copy_rechecks_after_read(record, monkeypatch):
 @posix
 @pytest.mark.parametrize("point", ["owner", "meta"])
 def test_refusal_after_live_swap_restores_previous_upload(record, monkeypatch, point):
+    tb.pair("a")
     _upload()
     root = tb.profiles_dir()
     builds._write_json(root / "installed.json", {"stamp": "20250101-000000", "device_id": "a"})
@@ -288,6 +290,7 @@ def test_retention_refusal_preserves_history_and_publication_state(record, monke
 @pytest.mark.parametrize("file, code", [("updates.xml", "C07"), ("owner-edits.xml", "C03")])
 @pytest.mark.parametrize("waiting", [False, True])
 def test_install_refuses_before_replacing_any_state(record, monkeypatch, file, code, waiting):
+    tb.pair("a")
     from contextlib import contextmanager
 
     root = tb.profiles_dir()

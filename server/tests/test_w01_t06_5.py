@@ -2,6 +2,8 @@
 is bound to the report it was made from. Stand-in adapters on an empty table."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from spoolwarden.enterprise.store import conversion_import as ci
@@ -122,8 +124,17 @@ def test_a_row_enterprise_already_holds_differently_is_a_collision(connection, s
     assert check(connection, source, BLOBS).ok
 
 
-def test_the_trail_is_checked_while_the_record_says_migrating(connection, monkeypatch):
+def test_the_trail_is_checked_while_the_record_says_migrating(connection, monkeypatch, pg_role_conn):
     from spoolwarden import datastore_mode as dm
 
     monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.MIGRATING))
     assert cv._database_trail(connection)
+    month = datetime.now(timezone.utc).replace(day=1)
+    following = (month + timedelta(days=32)).replace(day=1)
+    connection.execute(f"CREATE TABLE IF NOT EXISTS audit.event_y{month:%Y}m{month:%m} PARTITION OF audit.event"
+                       f" FOR VALUES FROM ('{month:%Y-%m}-01 00:00:00+00') TO ('{following:%Y-%m}-01 00:00:00+00')")
+    with pg_role_conn("postgres", autocommit=True) as planted:
+        planted.execute("SET session_replication_role = replica")     # only the row, no projection triggers
+        planted.execute("INSERT INTO audit.event (id, at, kind, severity, subject_type, actor_type, security,"
+                        " chain_version) VALUES (1, now(), 'auth.login', 'info', 'hub', 'user', false, 2)")
+    assert not cv._database_trail(connection)     # a security kind without a hash

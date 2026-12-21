@@ -123,7 +123,7 @@ def require_backup(cfg, target):
         datastore_mode.guard_store("I01", database)
     need_inventory = not in_database and local and (database.exists() or backend == "native")
     need_enterprise = in_database
-    if updates._enterprise_on():
+    if datastore_mode.database_authoritative():
         from .enterprise.store import migrate
         current = migrate.read_schema_state()
         required = updates._target_schema_requirement(target)

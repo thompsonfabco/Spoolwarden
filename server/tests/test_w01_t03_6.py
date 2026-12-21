@@ -316,16 +316,27 @@ def test_the_file_modes_keep_the_files(monkeypatch):
 
 # --------------------------------------------------------------------------------- usage cutover (AT03-11)
 
+def _capture(inventory):
+    """(the lists the inventory gives, the quiesced capture of it). A capture holds the stored records, as
+    `import_inventory` took them in; a list adds the lengths it works out from the weights (inventory_database
+    `_document`), which a native write never stores."""
+    lists = {"vendors": inventory.list_vendors(), "filaments": inventory.list_filaments(),
+             "spools": inventory.list_spools(archived=True)}
+    capture = json.loads(json.dumps(lists))
+    for spool in capture["spools"]:
+        spool.pop("used_length", None)
+        spool.pop("remaining_length", None)
+    return lists, capture
+
+
 def test_the_usage_cutover_reads_postgresql_and_guards_no_file(service, pg, monkeypatch):  # noqa: F811
     with pg.open() as repo:
-        inventory = NativeInventory(repo)
-        capture = {"vendors": inventory.list_vendors(), "filaments": inventory.list_filaments(),
-                   "spools": inventory.list_spools(archived=True)}
+        lists, capture = _capture(NativeInventory(repo))
     guarded = []        # the guard calls made
     monkeypatch.setattr(datastore_mode, "guard_store", lambda code, *a, **kw: (
         guarded.append(code), datastore_mode.ModeState(datastore_mode.LEGACY_SPLIT))[1])
     monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: pytest.fail("a SQLite file was opened"))
-    assert usage_cutover._database_lists(capture) == capture
+    assert usage_cutover._database_lists(capture) == lists
     planted = json.loads(json.dumps(capture))
     planted["spools"][0]["remaining_weight"] = 1
     with pytest.raises(ValueError):

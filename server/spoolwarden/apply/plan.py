@@ -57,6 +57,9 @@ def _listener_action(a: Action) -> bool:
     return a.kind == "wait_http" and a.arg == takeover.URL + takeover.READY
 
 
+BOUND_MODULES = frozenset({"backup", "enterprise"})    # planned as on in ENTERPRISE_PG, whatever the settings say
+
+
 def bound_actions(actions: list[Action]) -> list[Action]:
     """Keep unit management but leave retired stores untouched. Listener actions are kept only when the plan made them
     from PostgreSQL (LISTENER_SOURCE): a plan made from the local client file before the cutover would install a
@@ -129,6 +132,8 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     native_store = native_db()  # the store; the meta file sits beside it
     # The printer listener is on when either list has entries: Klipper printers (the policy) or D12 API clients (3.3).
     bound = datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
+    if bound:   # D184 Q4 A: the database's units and the backup timer stay; only the user features follow the flag
+        on = on | BOUND_MODULES
     listener_install, listener_start = [], []
     if "server" in on:
         clients = _api_clients_database() if bound else _api_clients()

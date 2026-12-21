@@ -187,14 +187,19 @@ def _version(rec: dict) -> int:
     return v if isinstance(v, int) else 0
 
 
-def _save(rec: dict) -> None:
+def _save(rec: dict, what: str | None = None) -> bool:
+    """Store the record. In the database a `what` record.changed event goes in the same transaction (T05-4) and
+    True is returned; False: the files, where the caller sends the event after the change, as before."""
     d = _guard_record(_dir(rec["id"]))
     if _records_in_database():
         with moved_store.transaction("S15") as tx:
             _repo().save_record(tx, {**rec, "version": _version(rec)}, time.time())
-        return
+            if what is not None:
+                event_sink.emit("record.changed", {"type": "hub"}, {"record": str(rec["id"]), "what": what})
+        return True
     make_state_dir(d)
     _write_record(_guard_record(d), rec)
+    return False
 
 
 def _write_record(d: Path, rec: dict) -> None:
@@ -904,14 +909,16 @@ def apply(sm, rid: str, *, proposal: str | None = None, item=None, values: dict 
         rec["state"] = "revised_ai" if by == "ai" else "edited"
         rec["proposals"] = {}
         rec["version"] = _version(rec) + 1
-        _save(rec)
+        sent = _save(rec, "revised")    # True: the event went in with the record
         log.info("intake history: record %s revision %d by %s (%s; filament %s -> %s%s)", rid, rev["n"], by,
                  ",".join(changed), fid, rev["filaments"]["to"],
                  f"; {len(targets)} of {len(targets) + len(it['spool_ids'])} spools" if rev["split_from"] is not None
                  else "")
     _after_save("preset build", _rebuild, changed)
     _after_save("sharing", _share, rid)
-    _after_save("event", event_sink.emit, "record.changed", {"type": "hub"}, {"record": str(rid), "what": "revised"})
+    if not sent:
+        _after_save("event", event_sink.emit, "record.changed", {"type": "hub"},
+                    {"record": str(rid), "what": "revised"})
     return get(rid)
 
 
@@ -977,9 +984,11 @@ def undo(sm, rid: str, revision) -> dict:
         rec["state"] = rev.get("state_before") or "detected"
         rec["proposals"] = {}
         rec["version"] = _version(rec) + 1
-        _save(rec)
+        sent = _save(rec, "undone")     # True: the event went in with the record
         log.info("intake history: record %s revision %d undone", rid, rev["n"])
     _after_save("preset build", _rebuild, [])
     _after_save("sharing", _share, rid)
-    _after_save("event", event_sink.emit, "record.changed", {"type": "hub"}, {"record": str(rid), "what": "undone"})
+    if not sent:
+        _after_save("event", event_sink.emit, "record.changed", {"type": "hub"},
+                    {"record": str(rid), "what": "undone"})
     return get(rid)

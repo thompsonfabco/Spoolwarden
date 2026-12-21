@@ -45,6 +45,7 @@ from .models import (
 )
 
 log = logging.getLogger(__name__)  # this module's logger
+_DUMP_LOCK_WAIT_MS = 10000  # longest pg_dump waits for a table lock (the backup role has no lock_timeout of its own)
 
 
 def _secret_table_cols(cur: Any, sch: str, tbl: str) -> list[str]:
@@ -557,6 +558,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
                 "--format=custom",
                 "--compress=6",
                 "--enable-row-security",
+                f"--lock-wait-timeout={_DUMP_LOCK_WAIT_MS}",
             ]
             for sch in spec.schemas:
                 cmd.append(f"--schema={sch}")

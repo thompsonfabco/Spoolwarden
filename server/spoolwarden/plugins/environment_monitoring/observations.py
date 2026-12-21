@@ -40,19 +40,24 @@ def _bindings():
     return operational_state.read(path, {})
 
 
-def _write_bindings(data, device, check=None):
+def _write_bindings(data, device, check=None, event=None):
     """Save `data`, in which one version was just added to `device`. `check(tx)` (PostgreSQL) runs first inside the
-    write transaction and raises when the change may no longer be made."""
+    write transaction and raises when the change may no longer be made. `event()` reports the change: in PostgreSQL
+    inside the same transaction (T05-4), in the files after the write."""
     if moved_store.in_database("O10"):
         operations_b.bounded(data)
         with moved_store.write() as tx:
             if check is not None:
                 check(tx)
             operations_b.add_binding(tx, data[device][-1])
+            if event is not None:
+                event()
         return
     path = _state()
     datastore_mode.guard_store("O10", path)
     operational_state.write(path, data)
+    if event is not None:
+        event()
 
 
 def station_enrollment(device):
@@ -96,12 +101,11 @@ def _station_hello_enrollment(device, version):
         if prior["firmware"] != version:
             revision = len(versions) + 1
             versions.append({**prior, "firmware": version, "revision": revision, "effective_at": utc_now().isoformat()})
-            _write_bindings(data, device)
             actor = {"type": "device", "id": device}
-            event_sink.emit("settings.changed", actor, {
+            _write_bindings(data, device, event=lambda: event_sink.emit("settings.changed", actor, {
                 "group": "environment_monitoring",
                 "changes": f"Station firmware {prior['firmware']} -> {version}, revision {revision}",
-            }, actor=actor)
+            }, actor=actor))
         return prior["epoch"]
 
 
@@ -223,11 +227,11 @@ def transfer(device, epoch, revision, target, actor):
         row = {**prior, "scope": "user:" + target, "epoch": str(uuid.uuid4()),
                "revision": revision + 1, "effective_at": utc_now().isoformat()}
         versions.append(row)
-        _write_bindings(data, device, _still_a_station(device))
-        event_sink.emit("settings.changed", {"type": "device", "id": device}, {
-            "group": "environment_monitoring",
-            "changes": f"Sensor transfer workshop -> {row['scope']}, revision {revision} -> {row['revision']}",
-        }, actor={"type": "user", "id": actor})
+        _write_bindings(data, device, _still_a_station(device), event=lambda: event_sink.emit(
+            "settings.changed", {"type": "device", "id": device}, {
+                "group": "environment_monitoring",
+                "changes": f"Sensor transfer workshop -> {row['scope']}, revision {revision} -> {row['revision']}",
+            }, actor={"type": "user", "id": actor}))
         return row
 
 

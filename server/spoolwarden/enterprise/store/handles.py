@@ -271,6 +271,7 @@ class WriteHandle:
 
     @contextmanager
     def _open_write_tx(self, *, context_kind: str) -> Iterator[tuple[Any, Tx]]:
+        tx: Tx | None = None
         try:
             with self._connector.connection() as conn:
                 with conn.cursor() as cur:
@@ -297,8 +298,11 @@ class WriteHandle:
                         raise
         except Exception as exc:
             translated = translate_db_error(exc)
-            if translated is not None and translated is not exc:
-                raise translated from exc
+            error = exc if translated is None else translated
+            if tx is not None and tx.spooled:
+                error.external_effect = True    # read by retry.is_retryable
+            if error is not exc:
+                raise error from exc
             raise
         self._publish_high_note(tx)
         if self._process == "service":

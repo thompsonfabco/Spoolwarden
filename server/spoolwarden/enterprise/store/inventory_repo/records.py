@@ -6,6 +6,7 @@ import json
 
 from spoolwarden.inventory.repository import SAVE_MARK, Selection
 
+from .. import retry
 from . import intents, match, receipts
 from .gate import write_transaction
 
@@ -102,10 +103,16 @@ class PostgresRepository:
                 self._writing = False
 
     def receipted(self, claim: receipts.Claim, apply):
-        """`apply()` once for the claim's key (`receipts.once`), in one write transaction with its receipt."""
-        with self.write():
-            with self.connection.cursor() as cursor:
-                return receipts.once(cursor, claim, apply)
+        """`apply()` once for the claim's key (`receipts.once`), in one write transaction with its receipt. A deadlock
+        or serialization failure runs the transaction again (`retry.run`): `apply` changes the database only."""
+        def unit():
+            with self.write():
+                with self.connection.cursor() as cursor:
+                    return receipts.once(cursor, claim, apply)
+
+        if self._writing:       # part of an outer transaction, which only its owner could run again
+            return unit()
+        return retry.run(unit)
 
     @contextmanager
     def snapshot(self):

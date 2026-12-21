@@ -8,7 +8,7 @@ import os
 import shutil
 import subprocess
 
-from .. import config, demo, modules, output
+from .. import config, datastore_mode, demo, modules, output
 from . import context, enterprise_ops
 from .common import _err_line
 from .enterprise_ops import (
@@ -190,7 +190,7 @@ def _ldap_sync(args, policy) -> int:
     from ..enterprise import scheduler
 
     if getattr(args, "scheduled", False):
-        if "enterprise" not in modules.enabled(config.load()):
+        if not datastore_mode.postgres_bound() and "enterprise" not in modules.enabled(config.load()):
             return 0
         checked = scheduler._sync_ldap_users(policy.load_policy())
         output.emit({"checked": checked})
