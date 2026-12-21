@@ -56,9 +56,6 @@ def hub_app(tmp_path, monkeypatch, spoolman_url):
     registry.add_klipper("Garage Voron", "voron.example.com", 7125)
     # devices and Tag Readers
     TB.pair("a")
-    pairing._write("devices.json", [
-        {"id": "d1", "name": "Kitchen phone", "hash": "0" * 64, "paired": 1.0, "last_seen": 1.0, "expires": 0, "claimed": 1.0},
-        {"id": "d2", "name": "Garage tablet", "hash": "1" * 64, "paired": 1.0, "last_seen": 1.0, "expires": 0, "claimed": 1.0}])
     store = reader_tokens.TokenStore()
     store.issue("Tag Reader for Workshop X1")
     store.issue("Tag Reader for Garage Voron")
@@ -70,6 +67,10 @@ def hub_app(tmp_path, monkeypatch, spoolman_url):
     from test_presets_updates import _first_install, _rebuild
     _first_install(fake)
     _rebuild(fake, 1.31, TG.NOW + 1)
+    # written last: the Hub refuses an upload from a PC that is not paired, so "a" stays paired until it has uploaded
+    pairing._write("devices.json", [
+        {"id": "d1", "name": "Kitchen phone", "hash": "0" * 64, "paired": 1.0, "last_seen": 1.0, "expires": 0, "claimed": 1.0},
+        {"id": "d2", "name": "Garage tablet", "hash": "1" * 64, "paired": 1.0, "last_seen": 1.0, "expires": 0, "claimed": 1.0}])
 
     port = [0]
     yield (api.create_app(InventoryClient(spoolman_url), printers=FakeManager(), camera_hub=object(), mapper=object(),
