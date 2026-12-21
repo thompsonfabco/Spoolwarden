@@ -2,6 +2,7 @@
 component that never answers). Made-up folders and units; the database is a stand-in and activation writes the record."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -68,7 +69,7 @@ def test_every_source_ends_in_one_place_and_the_seals_stay(hub, sources, activat
     assert dm.read_seal(hub.state / "events") == cutover and (folder / archive.JOURNAL).exists()
     with pytest.raises(dm.DatastoreRefused):
         dm.guard_store("S10", hub.state / "reads.xml")
-    started = [unit for _verb, unit in activated.calls]
+    started = [unit for verb, unit in activated.calls if verb != "stop"]
     assert started == [hostlayout.DATASTORE_CHECK_UNIT, hostlayout.HUB_UNIT, hostlayout.WEB_UNIT,
                        hostlayout.BACKUP_TIMER]
     assert not freezer.run_file().exists()
@@ -156,6 +157,39 @@ def test_readiness_gives_the_reason_of_api_ready(monkeypatch, code, body, said):
     assert "/api/ready" in row.text and said in row.text
 
 
+@posix_only
+def test_a_database_copy_counts_when_its_original_is_archived(tmp_path):
+    snapshot, kept = _snapshot(tmp_path, "the original")
+    source = tmp_path / "live" / "reads.xml"
+    digest = hashlib.sha256(b"the original").hexdigest()
+    (snapshot / freezer.MANIFEST).write_text(
+        f'<snapshot><entry name="state/reads.xml" source="{source}" kind="database" sha256="{digest}"/></snapshot>')
+    assert archive.drop_snapshot(snapshot, kept)[0] and _copied(kept) == ALWAYS
+
+
+@posix_only
+def test_an_archived_file_is_never_replaced(tmp_path):
+    target = tmp_path / "reads.xml"
+    target.write_text("first")
+    assert archive._free(target, hashlib.sha256(b"first").hexdigest()) == target
+    assert archive._free(target, hashlib.sha256(b"second").hexdigest()).name == "reads.xml.later-1"
+
+
+@posix_only
+def test_too_little_room_is_refused_before_the_commit(hub, sources, tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(1, 1, 0))
+    seals = tuple({"path": str(path)} for path in sources)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        archive.check_archivable(hub, seals, tmp_path / "no-snapshot", tmp_path / "archive")
+    assert refused.value.code == "archive" and "nothing is activated" in refused.value.message
+
+
+def test_a_removal_of_an_archive_that_was_stopped_is_finished(tmp_path):
+    (tmp_path / "cut.removing").mkdir()
+    (tmp_path / "cut.removing" / "database.dump").write_text("x")
+    assert archive.expire(tmp_path, date(2026, 1, 1)) and not list(tmp_path.iterdir())
+
+
 def test_the_archive_lies_outside_every_seal_root_and_backup_root():
     from spoolwarden import config
 
@@ -198,7 +232,7 @@ ALWAYS = {freezer.DUMP, freezer.MANIFEST, "seals.xml"}      # snapshot files tha
 ])
 def test_only_what_is_nowhere_else_is_copied_before_the_snapshot_goes(tmp_path, archived, live, extra):
     snapshot, kept = _snapshot(tmp_path, archived, live)
-    assert "removed" in archive.drop_snapshot(snapshot, kept) and not snapshot.exists()
+    assert archive.drop_snapshot(snapshot, kept)[0] and not snapshot.exists()
     assert _copied(kept) == ALWAYS | extra
     records = kept / archive.RECORDS
     assert (records / freezer.DUMP).read_bytes() == b"dump"
@@ -216,10 +250,11 @@ def test_a_file_that_cannot_be_copied_keeps_the_snapshot_and_is_named(tmp_path, 
         return real(fd, path, target)
 
     monkeypatch.setattr(archive, "_copy", fails)
-    told = archive.drop_snapshot(snapshot, kept)
+    gone, told = archive.drop_snapshot(snapshot, kept)
+    assert not gone
     assert "state/reads.xml" in told and "sudo rm -rf" in told and (snapshot / freezer.DUMP).exists()
     monkeypatch.setattr(archive, "_copy", real)
-    assert "removed" in archive.drop_snapshot(snapshot, kept)       # the next --resume finishes
+    assert archive.drop_snapshot(snapshot, kept)[0]       # the next --resume finishes
 
 
 @posix_only
@@ -235,7 +270,7 @@ def test_a_removal_that_was_stopped_is_finished(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         archive.drop_snapshot(snapshot, kept)
     monkeypatch.setattr(shutil, "rmtree", real)
-    assert "removed" in archive.drop_snapshot(snapshot, kept) and not snapshot.exists()
+    assert archive.drop_snapshot(snapshot, kept)[0] and not snapshot.exists()
     assert (kept / archive.RECORDS / freezer.MANIFEST).exists()
 
 

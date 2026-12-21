@@ -189,7 +189,7 @@ def _migrate_stopped(why: str, *, resume: bool = True) -> int:
 
 
 def _handle_migrate(args, **_kw) -> int:
-    from ..enterprise.store import activation, activation_archive, conversion_recovery
+    from ..enterprise.store import activation_archive, conversion_recovery
     from ..enterprise.store.conversion_freeze import FreezeRefused, Interrupted
     from ..enterprise.store.conversion_import import ImportStopped
     from ..import_adapters.core import SourceChanged
@@ -240,8 +240,8 @@ def _handle_migrate(args, **_kw) -> int:
             return stop is None
 
         try:
-            done = (conversion_recovery.resume(confirm=confirm, activate=activation.activate) if args.resume
-                    else conversion_recovery.start(accept=accept, confirm=confirm, activate=activation.activate))
+            done = (conversion_recovery.resume(confirm=confirm, activate=activation_archive.activate) if args.resume
+                    else conversion_recovery.start(accept=accept, confirm=confirm, activate=activation_archive.activate))
         except FreezeRefused:
             if declined:
                 return declined[0]

@@ -37,6 +37,8 @@ POLL_SECONDS = 3.0          # between two looks
 JOURNAL = "archive.xml"     # in the run's archive folder: its retention date and how far it is
 FILES = "files.jsonl"       # beside it: one line for each file archived, with its digest
 _BLOCK = 1 << 20            # bytes read at a time
+_SPARE = 64 << 20           # bytes that stay free beside what the archive will take
+_GOING = ".removing"        # an archive folder whose removal began: it has no date left to ask
 RECORDS = "snapshot"        # in the run's archive folder: the snapshot files that are nowhere else
 REMOVING = "removing"       # in RECORDS: the snapshot was proven redundant, its removal may be half done
 _ORDER = (hostlayout.HUB_UNIT, hostlayout.INVENTORY_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT, hostlayout.WEB_UNIT,
@@ -59,6 +61,17 @@ def _digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _make(folder: Path) -> None:
+    """The folder, root only, and every folder above it that was missing, each on the disk in its parent."""
+    missing = []
+    while not folder.exists():
+        missing.append(folder)
+        folder = folder.parent
+    for made in reversed(missing):
+        made.mkdir(mode=0o700, exist_ok=True)
+        _sync_folder(made.parent)
+
+
 class _Journal:
     """The run's archive folder and what its journal says."""
 
@@ -66,6 +79,7 @@ class _Journal:
         self.folder = folder                    # <archive>/<cutover id>
         self.path = folder / JOURNAL
         self.lines: list[str] = []              # files archived and not yet written to the list
+        self.copied: set[str] = set()           # sources this process copied: only those are removed
         if self.path.exists():
             self.root = ET.parse(self.path).getroot()
         else:
@@ -107,7 +121,7 @@ class _Journal:
 
 def _copy(dir_fd: int, source: Path, target: Path) -> str:
     """A read-only copy of one file, proven to be what was read; the digest."""
-    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _make(target.parent)
     pending = target.with_name(target.name + files.PENDING_SUFFIX)
     pending.unlink(missing_ok=True)
     digest = hashlib.sha256()
@@ -126,6 +140,15 @@ def _copy(dir_fd: int, source: Path, target: Path) -> str:
     os.replace(pending, target)
     _sync_folder(target.parent)
     return digest.hexdigest()
+
+
+def _free(target: Path, digest: str) -> Path:
+    """Where a file goes that is to lie at `target`: an archived file is never replaced by another."""
+    place, number = target, 0
+    while os.path.lexists(place) and (place.is_symlink() or _digest(place) != digest):
+        number += 1
+        place = target.with_name(f"{target.name}.later-{number}")
+    return place
 
 
 def _move(live: core.Source, path: Path, journal: _Journal, remove: bool) -> None:
@@ -156,17 +179,25 @@ def _move(live: core.Source, path: Path, journal: _Journal, remove: bool) -> Non
                 pass        # it holds a seal, or something that is no file
         elif remove:
             if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
-                if not os.path.lexists(journal.target(path)):
+                if str(path) not in journal.copied:
                     raise freezer.FreezeRefused("changed", f"{path} appeared while its store was archived: it stays")
                 safe_fs.unlink_at(dfd, path.name)
         elif stat.S_ISREG(info.st_mode):
-            journal.note(source=str(path), sha256=_copy(dfd, path, journal.target(path)))
+            with os.fdopen(os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd), "rb") as handle:
+                digest = hashlib.file_digest(handle, "sha256").hexdigest()
+            target = _free(journal.target(path), digest)
+            journal.note(source=str(path), sha256=_copy(dfd, path, target), archived=str(target))
+            journal.copied.add(str(path))
         elif stat.S_ISLNK(info.st_mode):                    # the link itself, never what it names
             target = journal.target(path)
-            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            target.unlink(missing_ok=True)
-            os.symlink(os.readlink(path.name, dir_fd=dfd), target)
-            journal.note(source=str(path), sha256="")
+            _make(target.parent)
+            link = os.readlink(path.name, dir_fd=dfd)
+            if not (target.is_symlink() and os.readlink(target) == link):
+                target = _free(target, "")
+                os.symlink(link, target)
+                _sync_folder(target.parent)
+            journal.note(source=str(path), sha256="", archived=str(target))
+            journal.copied.add(str(path))
         files.sync(dfd)
 
 
@@ -175,8 +206,8 @@ def move_sources(live: core.Source, run: freezer.Conversion, archive: Path | Non
     """Every sealed store of the run into the archive; the run's archive folder is answered."""
     archive = archive or ARCHIVE
     folder = archive / run.cutover_id
+    _make(folder)
     for part in (archive, folder):
-        part.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(part, 0o700)
     journal = _Journal(folder, run.cutover_id, today or date.today())
     if journal.root.get("moved") == "yes":
@@ -187,7 +218,10 @@ def move_sources(live: core.Source, run: freezer.Conversion, archive: Path | Non
         for item in sealed.findall("seal"):
             store = Path(item.get("path"))
             if not dm.is_sealed(store) or dm.read_seal(store) != run.cutover_id:
-                raise freezer.FreezeRefused("seal", f"{store} has no seal of this run: it is not moved")
+                if not os.path.lexists(store):
+                    continue        # nothing is left to move
+                raise freezer.FreezeRefused("seal", f"{store} has no seal of this run, so it is not moved: move it out "
+                                            "of the way, then `sudo spoolwarden datastore migrate --resume`")
             parts = [store, *(store.with_name(store.name + suffix) for suffix in freezer._SIDECARS)]   # a database's
             for remove in (False, True):
                 for part in parts:
@@ -195,6 +229,8 @@ def move_sources(live: core.Source, run: freezer.Conversion, archive: Path | Non
                 journal.commit()        # one write for the store, before anything of it is removed
     except safe_fs.Refused as exc:
         raise freezer.FreezeRefused("link", str(exc)) from exc
+    for item in sealed.findall("seal"):
+        ET.SubElement(journal.root, "store", path=item.get("path"))
     journal.mark("moved")
     return folder
 
@@ -213,10 +249,17 @@ def _held(path: Path, places: list[Path]) -> bool:
     return False
 
 
+def _is(path: Path, digest: str | None) -> bool:
+    try:
+        return bool(digest) and not path.is_symlink() and _digest(path) == digest
+    except OSError:
+        return False
+
+
 def _keep(path: Path, name: str, journal: _Journal) -> None:
     """One snapshot file into the archive's own folder for them, proven, on the disk and named in the journal."""
     target = journal.folder / RECORDS / name
-    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _make(target.parent)
     if path.is_symlink():
         target.unlink(missing_ok=True)
         os.symlink(os.readlink(path), target)
@@ -245,6 +288,9 @@ def _account(snapshot: Path, journal: _Journal) -> str:
             name = path.relative_to(snapshot).as_posix()
             entry = entries.get(name)
             source = Path(entry.get("source")) if entry is not None else None
+            if source is not None and entry.get("kind") == "database" \
+                    and _is(journal.target(source), entry.get("sha256")):
+                continue        # the archived original is the database this copy was taken from (D494)
             if source is None or not _held(path, [journal.target(source), source]):
                 _keep(path, name, journal)
     except (OSError, ET.ParseError, freezer.FreezeRefused, safe_fs.Refused) as exc:
@@ -252,39 +298,85 @@ def _account(snapshot: Path, journal: _Journal) -> str:
     return ""
 
 
-def drop_snapshot(snapshot: Path, kept: Path) -> str:
-    """Remove the conversion's snapshot once everything in it is held elsewhere; the line for the owner."""
+def drop_snapshot(snapshot: Path, kept: Path) -> tuple[bool, str]:
+    """Remove the conversion's snapshot once everything in it is held elsewhere: whether it is gone, and the line for
+    the owner."""
     marker = kept / RECORDS / REMOVING
-    if not marker.exists():
-        journal = _Journal(kept, kept.name, date.today())
-        marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        failed = _account(snapshot, journal)
+    if snapshot.exists() and not marker.exists():
+        _make(marker.parent)
+        failed = _account(snapshot, _Journal(kept, kept.name, date.today()))
         if failed:
-            return (f"The conversion's snapshot is kept in {snapshot}: this file could not be copied to the archive: "
-                    f"{failed}. It holds secrets and the database as it was. When you no longer need it: sudo rm -rf "
-                    f"-- {snapshot}")
+            return False, (f"The conversion's snapshot is kept in {snapshot}: this file could not be copied to the "
+                           f"archive: {failed}. It holds secrets and the database as it was. `sudo spoolwarden "
+                           f"datastore migrate --resume` tries again; if you no longer need it, `sudo rm -rf -- "
+                           f"{snapshot}` and then --resume.")
         _sync_folder(kept)
         marker.touch(mode=0o600)
         _sync_folder(marker.parent)
     if snapshot.exists():
         shutil.rmtree(snapshot)
-    return f"The conversion's snapshot is removed. What was only in it, the database dump among it, is in {kept}."
+    return True, f"The conversion's snapshot is removed. What was only in it, the database dump among it, is in {kept}."
 
 
 def expire(archive: Path | None = None, today: date | None = None) -> list[Path]:
     """Delete the finished archives whose retention date has passed. One whose journal or date cannot be read stays."""
     gone = []
     for folder in sorted((archive or ARCHIVE).glob("*")):
+        if folder.name.endswith(_GOING):        # a removal that was stopped
+            shutil.rmtree(folder)
+            gone.append(folder)
+            continue
         try:
             listed = ET.parse(folder / JOURNAL).getroot()
             until = date.fromisoformat(listed.get("retain_until", ""))
         except (OSError, ET.ParseError, ValueError):
             continue
         if listed.get("finished") == "yes" and until < (today or date.today()):
-            shutil.rmtree(folder)
+            going = folder.rename(folder.with_name(folder.name + _GOING))
+            _sync_folder(folder.parent)
+            shutil.rmtree(going)
             log.info("removed the archive %s, kept until %s", folder, until)
             gone.append(folder)
     return gone
+
+
+def check_archivable(live: core.Source, seals: tuple[dict[str, str], ...], snapshot: Path,
+                     archive: Path | None = None) -> None:
+    """D496, before the commit: the archive's place can be made, every file the move will read can be read, and there
+    is room. FreezeRefused("archive") otherwise, while abandon is still possible."""
+    archive = archive or ARCHIVE
+    try:
+        _make(archive)
+        need = sum(p.lstat().st_size for p in snapshot.rglob("*") if not p.is_dir())
+        todo = [Path(item["path"]) for item in seals]
+        while todo:
+            path = todo.pop()
+            with files.folder(live, path.parent) as dfd:
+                try:
+                    info = os.stat(path.name, dir_fd=dfd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    todo += [path / name for name in os.listdir(path) if not name.endswith(dm.SEAL_SUFFIX)]
+                elif stat.S_ISREG(info.st_mode):
+                    os.close(os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd))
+                    need += info.st_size
+        free = shutil.disk_usage(archive).free
+    except (OSError, safe_fs.Refused) as exc:
+        raise freezer.FreezeRefused("archive", f"the old files could not be archived after the activation, so nothing "
+                                    f"is activated: {exc}") from exc
+    if free < need + _SPARE:
+        raise freezer.FreezeRefused("archive", f"the archive in {archive} needs {(need + _SPARE) >> 20} MiB and "
+                                    f"{free >> 20} MiB are free, so nothing is activated: free the space, then `sudo "
+                                    "spoolwarden datastore migrate --resume`")
+
+
+def activate(handover) -> None:
+    """The activation, after the check that what follows it can be done."""
+    from . import activation
+
+    check_archivable(core.Source.installed(), handover.seals, handover.run.source.state.parent)
+    activation.activate(handover)
 
 
 def start_units(active: tuple[str, ...], run_units: Callable[[list[str]], None],
@@ -349,11 +441,11 @@ def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], 
                                         "is moved or started")
         snapshot = run.source.state.parent
         kept = (archive or ARCHIVE) / run.cutover_id
-        removing = (kept / RECORDS / REMOVING).exists()     # all moved, the removal was stopped
-        listed = (kept / RECORDS if removing else snapshot) / conversion_seals.JOURNAL
-        stores = [Path(item.get("path")) for item in ET.parse(listed).getroot().findall("seal")]
-        if not removing:
+        if _Journal(kept, run.cutover_id, date.today()).root.get("moved") != "yes":
+            for unit in run.active:     # one started by a reboot would write into the folders being moved
+                run_units(["systemctl", "stop", unit])
             move_sources(live, run, archive)
+        stores = [Path(item.get("path")) for item in _Journal(kept, run.cutover_id, date.today()).root.findall("store")]
     told = [f"The old files are in {kept}, read-only, for {RETENTION_DAYS} days."]
     failed = start_units(run.active, run_units, is_active)
     look = failing or (lambda: hub_ready.failing() or not_ready())
@@ -373,8 +465,10 @@ def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], 
     with dm.transition_lock():
         journal = _Journal(kept, run.cutover_id, date.today())
         journal.mark("finished")        # every source is in; only now may retention remove it
-        told.append(drop_snapshot(snapshot, kept))
-    freezer.run_file().unlink(missing_ok=True)
+        gone, line = drop_snapshot(snapshot, kept)
+        told.append(line)
+    if gone:
+        freezer.run_file().unlink(missing_ok=True)      # else --resume comes back to the snapshot
     return told
 
 
