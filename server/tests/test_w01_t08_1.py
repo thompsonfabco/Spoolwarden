@@ -1,8 +1,7 @@
 """W01 T08-1: the backup of a converted Hub belongs to this installation's cutover, and every class of the data
 registry is in that encrypted backup or named here as left out (AT08-1, AT08-10).
 
-Not covered here: AT08-1's populated guest (planted secrets searched in the decrypted SQL text and every member in
-plain, hex and base64 form; row counts against the superuser's) needs a PostgreSQL guest with a converted Hub."""
+AT08-1's row counts and planted secrets on a filled database are in test_w01_t08_1_pg.py."""
 from __future__ import annotations
 
 import contextlib
