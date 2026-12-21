@@ -7,7 +7,7 @@ import pytest
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
 from spoolwarden import inventory_api_clients, inventory_migration, moved_store, shopping_list, storage, usage_cost
-from spoolwarden.enterprise.store import drill
+from spoolwarden.enterprise.store import drill, named_lock
 from spoolwarden.enterprise.store.types import DrillResult
 from spoolwarden.inventory import advice, recalls
 
@@ -98,3 +98,29 @@ def test_an_unreachable_database_puts_no_other_location_list_in_force(moved_unre
     with pytest.raises(storage.Unanswered):
         storage.current()
     assert "PostgreSQL" in storage.checks_row()["fix"]
+
+
+HUB_NAMES = "I06 I08 I18 M13 M14 M15 M19 M20 selection"  # the seeded names of ops.hub_lock
+
+
+@pytest.mark.parametrize(("role", "table", "names"), [
+    ("service_w", "ops.hub_lock", HUB_NAMES),
+    ("helper_w", "ops.hub_lock", HUB_NAMES),
+    ("inventory_w", "inventory.named_lock", "field rating"),
+    ("helper_w", "inventory.named_lock", "field rating"),
+])
+def test_pg_each_role_takes_its_named_locks(pg_role_conn, role, table, names):
+    with pg_role_conn(role) as connection, connection.cursor() as cursor:
+        for name in names.split():
+            named_lock.take(cursor, table, name)
+
+
+@pytest.mark.parametrize(("role", "table", "name"), [
+    ("service_w", "inventory.named_lock", "field"),
+    ("inventory_w", "ops.hub_lock", "I06"),
+])
+def test_pg_a_role_cannot_take_the_other_sides_lock(pg_role_conn, role, table, name):
+    from psycopg import errors
+
+    with pg_role_conn(role) as connection, connection.cursor() as cursor, pytest.raises(errors.InsufficientPrivilege):
+        named_lock.take(cursor, table, name)

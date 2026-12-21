@@ -81,8 +81,10 @@ _HELD: contextvars.ContextVar[Any] = contextvars.ContextVar("moved_store_tx", de
 
 
 def lock(tx: Any, name: str) -> None:
-    """Hold the lock `name` until the transaction ends: what a file lock did for the file."""
-    tx.cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (name,))
+    """Hold the lock `name` until the transaction ends: what a file lock did for the file. The names are fixed (the
+    store's guard-list code), seeded in ops.hub_lock."""
+    from .enterprise.store import named_lock
+    named_lock.take(tx.cur, named_lock.HUB, name)
 
 
 @contextlib.contextmanager

@@ -101,7 +101,7 @@ def dashboard(client, authority, ctx, *, acknowledge=None, now=None, store=None)
         with moved_store.reading() as tx:
             before = {row["evidence"] for row in records.rows(tx, {"authority": authority})}
         current = findings(client, authority, ctx, now or datetime.now(timezone.utc))
-        with moved_store.transaction("M15:" + authority) as tx:
+        with moved_store.transaction("M15") as tx:
             saved = {row["evidence"] for row in records.rows(tx, {"authority": authority})}
             added, gone, saved, answer = _reconcile(authority, current, saved, acknowledge)
             for evidence in set(gone) & before:     # one saved since the fetch was made against newer findings

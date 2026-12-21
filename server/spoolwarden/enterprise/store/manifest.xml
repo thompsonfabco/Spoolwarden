@@ -507,6 +507,14 @@
     <policy name="write_gate_lock_only" command="update" roles="inventory_w" using="true" with-check="false" mode="restrictive"/>
   </table>
 
+  <!-- Named locks: the roles lock the seeded rows and never change them; a restore keeps the seeded ones. -->
+  <table schema="inventory" name="named_lock" template="ops" backup="schema-only">
+    <read role="owner helper_r backup inventory_w helper_w" access="direct"/>
+    <write role="inventory_w" access="direct" ops="update(name)"/>
+    <write role="helper_w" access="direct" ops="update(name)"/>
+    <policy name="named_lock_lock_only" command="update" roles="sw_inventory_w sw_helper_w" using="true" with-check="false" mode="restrictive"/>
+  </table>
+
   <table schema="inventory" name="usage_entry" template="ops" backup="data">
     <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
     <write role="inventory_w" access="direct" ops="insert update delete"/>
@@ -533,6 +541,12 @@
   <table schema="ops" name="inventory_outbox" template="ops" backup="data">
     <read role="owner helper_r backup service_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
+  </table>
+  <table schema="ops" name="hub_lock" template="ops" backup="schema-only">
+    <read role="owner helper_r backup service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="update(name)"/>
+    <write role="helper_w" access="direct" ops="update(name)"/>
+    <policy name="hub_lock_lock_only" command="update" roles="sw_service_w sw_helper_w" using="true" with-check="false" mode="restrictive"/>
   </table>
   <table schema="ops" name="inventory_selection" template="ops" backup="data">
     <read role="owner backup service_r service_w web_r helper_r helper_w" access="direct"/>
