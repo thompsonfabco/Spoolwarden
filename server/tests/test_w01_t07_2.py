@@ -2,9 +2,13 @@
 component that never answers). Made-up folders and units; the database is a stand-in and activation writes the record."""
 from __future__ import annotations
 
+import io
+import json
+import os
 import shutil
 import stat
-import xml.etree.ElementTree as ET
+import urllib.error
+import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -119,6 +123,39 @@ def test_a_stale_record_does_not_reopen_a_sealed_store(hub, sources, activated, 
         dm.guard_store("S10", hub.state / "reads.xml")
 
 
+@posix_only
+def test_a_file_with_two_names_is_archived(hub, sources, activated, tmp_path):
+    path, text = next(iter(sources.items()))
+    other = tmp_path / "second-name"
+    os.link(path, other)
+    cutover = freezer.load_run().cutover_id
+    _finish(hub, activated, tmp_path)
+    assert not path.exists() and other.read_text() == text
+    assert _archived(tmp_path, tmp_path / "archive" / cutover, path).read_text() == text
+
+
+@posix_only
+def test_a_later_resume_leaves_what_the_hub_wrote_since(hub, sources, activated, tmp_path):
+    with pytest.raises(freezer.FreezeRefused):
+        _finish(hub, activated, tmp_path, failing=lambda: [_Row()], ready_seconds=0)
+    scratch = hub.state / "events" / "new-since"
+    scratch.parent.mkdir(exist_ok=True)
+    scratch.write_text("the Hub's own")
+    _finish(hub, activated, tmp_path)
+    assert scratch.read_text() == "the Hub's own"
+
+
+@pytest.mark.parametrize("code,body,said", [(503, b'{"reason": "listener_pending"}', "listener_pending"),
+                                           (502, b"<html>", "502")])
+def test_readiness_gives_the_reason_of_api_ready(monkeypatch, code, body, said):
+    def answers(url, **kwargs):
+        raise urllib.error.HTTPError(url, code, "no", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(urllib.request, "urlopen", answers)
+    [row] = archive.not_ready(1)
+    assert "/api/ready" in row.text and said in row.text
+
+
 def test_the_archive_lies_outside_every_seal_root_and_backup_root():
     from spoolwarden import config
 
@@ -145,7 +182,8 @@ def _snapshot(tmp_path, archived: str | None = None, live: str | None = None):
 
 
 def _copied(kept: Path) -> set[str]:
-    return {e.get("name") for e in ET.parse(kept / archive.JOURNAL).getroot().findall("copy")}
+    lines = (kept / archive.FILES).read_text(encoding="ascii").splitlines()
+    return {entry["copy"] for entry in map(json.loads, lines) if "copy" in entry}
 
 
 ALWAYS = {freezer.DUMP, freezer.MANIFEST, "seals.xml"}      # snapshot files that are nowhere else

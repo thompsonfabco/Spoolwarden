@@ -5,17 +5,23 @@ seal stays where the store was."""
 from __future__ import annotations
 
 import hashlib
+import http.client
+import json
 import logging
 import os
 import shutil
+import ssl
 import stat
 import time
+import urllib.error
+import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
-from ... import datastore_mode as dm, hostlayout, hub_ready, safe_fs
+from ... import config, datastore_mode as dm, hostlayout, hub_ready, safe_fs
 from ...import_adapters import core
 from . import conversion_files as files
 from . import conversion_freeze as freezer
@@ -28,7 +34,8 @@ ARCHIVE = Path("/var/lib/spoolwarden-authority-archive")
 RETENTION_DAYS = 90         # how long an archive is kept
 READY_SECONDS = 300.0       # how long the started Hub has to answer
 POLL_SECONDS = 3.0          # between two looks
-JOURNAL = "archive.xml"     # in the run's archive folder: what has moved, with the digest of every file
+JOURNAL = "archive.xml"     # in the run's archive folder: its retention date and how far it is
+FILES = "files.jsonl"       # beside it: one line for each file archived, with its digest
 _BLOCK = 1 << 20            # bytes read at a time
 RECORDS = "snapshot"        # in the run's archive folder: the snapshot files that are nowhere else
 REMOVING = "removing"       # in RECORDS: the snapshot was proven redundant, its removal may be half done
@@ -58,33 +65,34 @@ class _Journal:
     def __init__(self, folder: Path, cutover_id: str, today: date) -> None:
         self.folder = folder                    # <archive>/<cutover id>
         self.path = folder / JOURNAL
+        self.lines: list[str] = []              # files archived and not yet written to the list
         if self.path.exists():
             self.root = ET.parse(self.path).getroot()
         else:
             self.root = ET.Element("archive", cutover_id=cutover_id,
                                    retain_until=(today + timedelta(days=RETENTION_DAYS)).isoformat())
 
-    def note(self, source: Path, digest: str) -> None:
-        for entry in self.root.findall("file"):
-            if entry.get("source") == str(source):
-                entry.set("sha256", digest)
-                break
-        else:
-            ET.SubElement(self.root, "file", source=str(source), sha256=digest)
-        self.save()
+    def note(self, **entry: str) -> None:
+        """One archived file, for the list; `commit` writes it."""
+        self.lines.append(json.dumps(entry) + "\n")
 
-    def copied(self, name: str, digest: str) -> None:
-        """A snapshot file that was copied into the records folder."""
-        for entry in self.root.findall("copy"):
-            if entry.get("name") == name:
-                entry.set("sha256", digest)
-                break
-        else:
-            ET.SubElement(self.root, "copy", name=name, sha256=digest)
+    def commit(self) -> None:
+        """The noted files are in the list and on the disk. Appended, so a large store costs one write."""
+        with os.fdopen(os.open(self.folder / FILES, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "w",
+                       encoding="ascii") as handle:
+            handle.writelines(self.lines)
+            handle.flush()
+            os.fsync(handle.fileno())
+        self.lines = []
+        _sync_folder(self.folder)
+
+    def mark(self, name: str) -> None:
+        """A step is complete; the journal is on the disk on return."""
+        self.root.set(name, "yes")
         self.save()
 
     def save(self) -> None:
-        """Write the journal; it is on the disk on return."""
+        """Write the journal whole."""
         pending = self.path.with_name(self.path.name + ".tmp")
         with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
             ET.ElementTree(self.root).write(handle, encoding="utf-8", xml_declaration=True)
@@ -103,7 +111,9 @@ def _copy(dir_fd: int, source: Path, target: Path) -> str:
     pending = target.with_name(target.name + files.PENDING_SUFFIX)
     pending.unlink(missing_ok=True)
     digest = hashlib.sha256()
-    with files.read(dir_fd, source.name, source) as handle, open(pending, "xb") as copy:
+    # not files.read: the Hub links some of its own files under two names, and reading one of them changes nothing
+    fd = os.open(source.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    with os.fdopen(fd, "rb") as handle, open(pending, "xb") as copy:
         while block := handle.read(_BLOCK):
             digest.update(block)
             copy.write(block)
@@ -118,8 +128,9 @@ def _copy(dir_fd: int, source: Path, target: Path) -> str:
     return digest.hexdigest()
 
 
-def _move(live: core.Source, path: Path, journal: _Journal) -> None:
-    """One file, link or folder into the archive; nothing when it is gone already."""
+def _move(live: core.Source, path: Path, journal: _Journal, remove: bool) -> None:
+    """One file, link or folder. First pass: copy it into the archive. Second (`remove`): take the source away, after
+    the list names it. Nothing when it is gone already."""
     if not os.path.isdir(path.parent):
         return
     with files.folder(live, path.parent) as dfd:
@@ -136,21 +147,26 @@ def _move(live: core.Source, path: Path, journal: _Journal) -> None:
                     os.close(listing)
             for name in names:
                 if not name.endswith(dm.SEAL_SUFFIX):       # a seal stays
-                    _move(live, path / name, journal)
+                    _move(live, path / name, journal, remove)
+            if not remove:
+                return
             try:
                 os.rmdir(path.name, dir_fd=dfd)
             except OSError:
                 pass        # it holds a seal, or something that is no file
+        elif remove:
+            if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+                if not os.path.lexists(journal.target(path)):
+                    raise freezer.FreezeRefused("changed", f"{path} appeared while its store was archived: it stays")
+                safe_fs.unlink_at(dfd, path.name)
         elif stat.S_ISREG(info.st_mode):
-            journal.note(path, _copy(dfd, path, journal.target(path)))
-            safe_fs.unlink_at(dfd, path.name)
+            journal.note(source=str(path), sha256=_copy(dfd, path, journal.target(path)))
         elif stat.S_ISLNK(info.st_mode):                    # the link itself, never what it names
             target = journal.target(path)
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             target.unlink(missing_ok=True)
             os.symlink(os.readlink(path.name, dir_fd=dfd), target)
-            journal.note(path, "")
-            safe_fs.unlink_at(dfd, path.name)
+            journal.note(source=str(path), sha256="")
         files.sync(dfd)
 
 
@@ -163,17 +179,23 @@ def move_sources(live: core.Source, run: freezer.Conversion, archive: Path | Non
         part.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(part, 0o700)
     journal = _Journal(folder, run.cutover_id, today or date.today())
+    if journal.root.get("moved") == "yes":
+        return folder       # the Hub has run since: what lies in a store's folder now is its own
+    journal.save()          # the retention date is set once
     sealed = ET.parse(run.source.state.parent / conversion_seals.JOURNAL).getroot()
     try:
         for item in sealed.findall("seal"):
             store = Path(item.get("path"))
             if not dm.is_sealed(store) or dm.read_seal(store) != run.cutover_id:
                 raise freezer.FreezeRefused("seal", f"{store} has no seal of this run: it is not moved")
-            _move(live, store, journal)
-            for suffix in freezer._SIDECARS:            # beside a database
-                _move(live, store.with_name(store.name + suffix), journal)
+            parts = [store, *(store.with_name(store.name + suffix) for suffix in freezer._SIDECARS)]   # a database's
+            for remove in (False, True):
+                for part in parts:
+                    _move(live, part, journal, remove)
+                journal.commit()        # one write for the store, before anything of it is removed
     except safe_fs.Refused as exc:
         raise freezer.FreezeRefused("link", str(exc)) from exc
+    journal.mark("moved")
     return folder
 
 
@@ -206,7 +228,8 @@ def _keep(path: Path, name: str, journal: _Journal) -> None:
             digest = _copy(fd, path, target)
         finally:
             os.close(fd)
-    journal.copied(name, digest)
+    journal.note(copy=name, sha256=digest)
+    journal.commit()
 
 
 def _account(snapshot: Path, journal: _Journal) -> str:
@@ -280,6 +303,33 @@ def start_units(active: tuple[str, ...], run_units: Callable[[list[str]], None],
     return failed
 
 
+class _NotReady(NamedTuple):
+    text: str       # why the Hub does not count as ready
+
+
+def not_ready(port: int | None = None) -> list[_NotReady]:
+    """Plan 5.1.6: /api/ready has to answer 200. Its reason when it does not."""
+    url = f"https://127.0.0.1:{port or config.load()['port']}/api/ready"
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE      # this Hub's own certificate, on this host
+    client = config.paths().etc / "enterprise" / "mtls_client.pem"
+    try:
+        if client.is_file():
+            context.load_cert_chain(client, client.with_suffix(".key"))
+        with urllib.request.urlopen(url, timeout=3, context=context) as answer:
+            return [] if answer.status == 200 else [_NotReady(f"{url} answered {answer.status}")]
+    except urllib.error.HTTPError as error:
+        with error:
+            try:
+                why = json.load(error).get("reason", "")
+            except (ValueError, AttributeError):
+                why = ""
+        return [_NotReady(f"{url} answered {error.code} {why}".rstrip())]
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        return [_NotReady(f"{url} does not answer ({type(error).__name__})")]
+
+
 def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], None] = freezer._systemctl,
            is_active: Callable[[str], bool] = freezer._is_active, failing: Callable[[], list] | None = None,
            archive: Path | None = None, ready_seconds: float = READY_SECONDS, clock=time.monotonic,
@@ -306,7 +356,7 @@ def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], 
             move_sources(live, run, archive)
     told = [f"The old files are in {kept}, read-only, for {RETENTION_DAYS} days."]
     failed = start_units(run.active, run_units, is_active)
-    look = failing or hub_ready.failing
+    look = failing or (lambda: hub_ready.failing() or not_ready())
     deadline = clock() + ready_seconds
     bad = look()
     while bad and clock() < deadline:
@@ -322,8 +372,7 @@ def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], 
         told.append("A process has an old, sealed path open: " + ", ".join(f"{pid} {path}" for pid, path in opened))
     with dm.transition_lock():
         journal = _Journal(kept, run.cutover_id, date.today())
-        journal.root.set("finished", "yes")     # every source is in; only now may retention remove it
-        journal.save()
+        journal.mark("finished")        # every source is in; only now may retention remove it
         told.append(drop_snapshot(snapshot, kept))
     freezer.run_file().unlink(missing_ok=True)
     return told

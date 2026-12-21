@@ -167,13 +167,19 @@ def _handle_prepare_backup(args, **_kw) -> int:
 
 def _migrate_stopped(why: str, *, resume: bool = True) -> int:
     """Say why a conversion command ended, and what brings the Hub back: the run's two commands while there is one."""
-    from ..enterprise.store.conversion_freeze import run_file
+    from ..enterprise.store import conversion_recovery
+    from ..enterprise.store.conversion_freeze import load_run, run_file
 
     _err_line(why)
     record = datastore_mode.read_mode()
-    if os.path.lexists(run_file()) and record.mode == datastore_mode.ENTERPRISE_PG:
-        _err_line("The conversion is activated and nothing goes back: `sudo spoolwarden datastore migrate --resume` "
-                  "finishes it.")
+    committed = record.mode == datastore_mode.ENTERPRISE_PG
+    if not committed and os.path.lexists(run_file()):
+        try:        # the commit may have succeeded and the record not: the database has the last word
+            committed = load_run().phase == "activate" and conversion_recovery._cutover(None) != datastore_mode.DB_NO_ROW
+        except Exception:  # noqa: BLE001 - this only chooses the advice
+            pass
+    if os.path.lexists(run_file()) and committed:
+        _err_line("The conversion is activated, or may be: `sudo spoolwarden datastore migrate --resume` finishes it.")
     elif os.path.lexists(run_file()) and resume:
         _err_line("The conversion is unfinished: `sudo spoolwarden datastore migrate --resume` goes on, "
                   "`sudo spoolwarden datastore migrate --abandon` returns the Hub to how it was.")
