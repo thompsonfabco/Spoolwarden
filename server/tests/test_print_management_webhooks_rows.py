@@ -15,7 +15,7 @@ from spoolwarden.plugins.print_management import webhooks
 @pytest.fixture
 def isolated_webhook_state(tmp_path, monkeypatch):
     """Point the webhook store at a private state folder."""
-    monkeypatch.setattr(config, "paths", lambda: SimpleNamespace(state=tmp_path))
+    monkeypatch.setattr(config, "paths", lambda: SimpleNamespace(state=tmp_path, etc=tmp_path / "etc", web=tmp_path / "web"))
     webhooks.set_egress_allowlist(["hooks.example.com"])
     return tmp_path
 
