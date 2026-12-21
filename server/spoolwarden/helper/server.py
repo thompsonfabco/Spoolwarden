@@ -122,7 +122,9 @@ def _make_pg_helper_sink(event_sink_mod, req):
 def _as_requester(req):
     """With Enterprise on, run the operation as whoever asked, so the rows it writes (a sealed key or token) name them."""
     from spoolwarden import event_sink
-    return event_sink.acting(_request_actor(req)) if _is_enterprise_request() else contextlib.nullcontext()
+    actor = _request_actor(req) if _is_enterprise_request() else {}
+    # nobody behind it (a timer's operation): the Hub acts, not an unnamed page
+    return event_sink.acting(actor) if actor.get("id") else contextlib.nullcontext()
 
 
 def handle(req) -> dict:
