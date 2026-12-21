@@ -232,6 +232,8 @@ def _image(path: Path) -> bytes | None:
         name = getattr(error, "sqlite_errorname", "") or ""
         if name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
             raise Refused(f"the Hub is writing {path}; try again") from None
+        if name.startswith(("SQLITE_IOERR", "SQLITE_NOMEM", "SQLITE_CANTOPEN")):    # not the file's content: no restore
+            raise Refused(f"{path} could not be read ({name}); nothing was removed") from None
         return None if name == "SQLITE_READONLY_ROLLBACK" else NOT_A_DATABASE
 
 
@@ -511,7 +513,8 @@ def _answer(proc: subprocess.Popen, kept: Path | None) -> tuple[dict, bytes]:
         raise Refused("the removal's own process ended before it answered: run the command again to see what is "
                       f"left. The whole file as it was is kept in {kept}") from None
     if "refused" in message:
-        raise Refused(message["refused"])
+        copy = "" if kept is None else f". A copy of the file as it was is kept in {kept}"
+        raise Refused(message["refused"] + copy)
     return message, data
 
 
