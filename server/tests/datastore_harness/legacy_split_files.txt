@@ -284,6 +284,7 @@ test_w00_drain_restore.py
 test_w00_enrolment.py
 test_w01_t03_3.py
 test_w01_t03_4.py
+test_w01_t03_5.py
 test_w01_work_order_audit.py
 test_w4l_srv_a_x0009_egress_lock.py
 test_w4l_srv_a_x0009_policy_version.py
