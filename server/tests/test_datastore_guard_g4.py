@@ -329,8 +329,9 @@ def test_migration_removes_incomplete_copy_on_late_seal(hub):
 @pytest.mark.parametrize("mode", [dm.MIGRATING, dm.RECOVERY_REQUIRED, dm.ENTERPRISE_PG])
 def test_blocked_web_stores_never_create_the_directory(hub, mode):
     hub.mode(mode)
-    with pytest.raises(dm.DatastoreRefused):
-        _add(event_outbox.Outbox())
+    if mode != dm.ENTERPRISE_PG:    # the outbox stays a file in ENTERPRISE_PG (test_w01_t04_5_outbox.py)
+        with pytest.raises(dm.DatastoreRefused):
+            _add(event_outbox.Outbox())
     with pytest.raises(dm.DatastoreRefused):
         push.Store(hub.web / "push.xml").add(_phone())
     with pytest.raises(dm.DatastoreRefused):
