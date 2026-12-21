@@ -1349,7 +1349,7 @@ def _ledger_undo(entry_id: str) -> dict:
     if at is None or _now() - at > UNDO_DAYS * 86400:
         raise TooOld(f"usage entry {entry_id} is older than {UNDO_DAYS} days")
     if row.get("state") != "confirmed" or not _written(rec):
-        raise NothingToUndo(f"usage entry {entry_id} wrote nothing to Spoolman")
+        raise NothingToUndo(f"usage entry {entry_id} wrote nothing to the inventory")
     try:
         usage_ledger.give_back(row["printer_id"], rec)
     except InventoryError as exc:
@@ -1416,7 +1416,7 @@ def _undo(entry_id: str, sm, require_origin: bool) -> dict:
             if at is None or _now() - at > UNDO_DAYS * 86400:
                 raise TooOld(f"usage entry {entry_id} is older than {UNDO_DAYS} days")
             if not _written(rec):
-                raise NothingToUndo(f"usage entry {entry_id} wrote nothing to Spoolman")
+                raise NothingToUndo(f"usage entry {entry_id} wrote nothing to the inventory")
             found = d.name, rec, at, undone
             _undoing.add(entry_id)
             break

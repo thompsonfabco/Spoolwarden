@@ -408,6 +408,18 @@ def current_actor() -> dict:
     return a or HUB
 
 
+def actor_ref(actor: dict | str | None = None, default: str = "hub") -> str:
+    """Who acts, as a stored row's `updated_by` names it: "<type>:<id>" of `actor` (the type alone when it has no
+    id), else of the current `acting` block, else `default`. No name is looked up."""
+    a = actor if actor is not None else _actor.get()
+    if isinstance(a, str):
+        a = {"type": a}
+    if not isinstance(a, dict) or not a.get("type"):
+        return default
+    ident = a.get("id")
+    return f"{a['type']}:{ident}" if ident not in (None, "") else str(a["type"])
+
+
 def current_actor_or(default: dict | str) -> dict:
     """`current_actor`, but `default` (a dict, or a bare type) when no `acting` block set one."""
     if _actor.get():

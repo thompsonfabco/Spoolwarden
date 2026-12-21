@@ -100,7 +100,7 @@ def _kinds() -> dict[str, Kind]:
     add("catalog.changed", "info", ("what", "entry", "version"),
         choices=(("what", ("entry_added", "entry_removed", "updated", "rolled_back")),))
     add("usage.undone", "info", ("printer", "job", "spool", "grams", "entry", "ended", "inventory_authority", "spool_registered"))
-    # a printer's usage report on the 7912 listener: an audit fact of the debit, never counted (its job's entry is)
+    # a printer's usage report on the printer listener: an audit fact of the debit, never counted (its job's entry is)
     add("usage.reported", "info", ("printer", "spool", "grams", "entry"))
     add("record.changed", "info", ("record", "what"), choices=(("what", ("revised", "undone")),))
     add("auth.login", "info", ("method", "ip", "surface"))

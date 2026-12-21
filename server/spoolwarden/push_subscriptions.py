@@ -26,6 +26,7 @@ import hashlib
 import json
 import logging
 from datetime import datetime, timezone
+from typing import Any, Callable
 
 from . import datastore_mode, moved_store
 from .enterprise.store.repos import forms
@@ -57,6 +58,8 @@ class _Transaction:
         try:
             tx = stack.enter_context(moved_store.write())
             tx.cur.execute(LOCK_SQL)
+            if self.owner.check is not None:
+                self.owner.check(tx)    # the caller's pairing and session, read in this transaction (T05-3)
         except BaseException:
             stack.close()
             raise
@@ -71,9 +74,11 @@ class _Transaction:
 
 
 class HubSubscriptions(push.Store):
-    """`push.Store` over the database. Make one for each request; `actor` is who changed a sealed row."""
+    """`push.Store` over the database. Make one for each request; `actor` is who changed a sealed row. `check(tx)`,
+    when given, runs first in every transaction and raises when the caller may no longer change these rows."""
 
-    def __init__(self, actor: str, person: str | None = None) -> None:    # no file: push.Store.__init__ not called
+    def __init__(self, actor: str, person: str | None = None,
+                 check: Callable[[Any], None] | None = None) -> None:    # no file: push.Store.__init__ not called
         self.path = None  # no file in this mode
         self.legacy = None  # no push.json to convert
         self._mem, self._bad = None, False  # push.Store's file states, never set here
@@ -84,6 +89,7 @@ class HubSubscriptions(push.Store):
         self.person = person  # the signed-in person this store is for; None: every row
         self._others: dict[str, str] = {}  # other people's rows read in this transaction: endpoint digest -> owner id
         self._unowned: set[str] = set()  # digests of rows without an owner, read in this transaction
+        self.check = check  # the caller's right, checked again inside each transaction; None: none to check
 
     def _guard(self) -> None:
         datastore_mode.guard_store(CODE, backend="postgresql")    # refuses in every mode but ENTERPRISE_PG
