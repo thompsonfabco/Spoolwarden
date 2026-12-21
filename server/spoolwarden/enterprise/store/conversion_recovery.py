@@ -3,7 +3,6 @@ check may undo by itself. The point of no return is the cutover row and nothing 
 the authority and abandon gives the earlier installation back."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -97,15 +96,14 @@ def _validate(owner, run: freezer.Conversion) -> None:
 
 
 def _line_digest(line: str) -> str:
-    return hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()
+    return conversion_validate.line_digest(line)
 
 
 def _verify(owner, run: freezer.Conversion, done, confirm: Callable[[list[str]], bool] | None) -> None:
-    """What must hold before anything is final: the import matches, and every record left out was shown to the owner
-    with its reason; then the same answers through the program's own readers (T06-5b), where a record is missing only
-    when an accepted refusal names it."""
-    _validate(owner, run)
-    refused = [(r, f"{r.code} {r.place}: {r.reason}") for r in getattr(done, "refused", ())]
+    """What must hold before anything is final: every record left out was shown to the owner with its reason and
+    accepted; the import matches, where a record an adapter refuses passes only when accepted; then the same answers
+    through the program's own readers (T06-5b), where a record is missing only when an accepted refusal names it."""
+    refused = [(r, conversion_validate.refusal_line(r)) for r in getattr(done, "refused", ())]
     new = [line for _r, line in refused if _line_digest(line) not in run.accepted]
     if new:
         if confirm is None or not confirm(new):
@@ -113,6 +111,7 @@ def _verify(owner, run: freezer.Conversion, done, confirm: Callable[[list[str]],
                                         + "\n  ".join(new))
         run.accepted += tuple(_line_digest(line) for line in new)
         run.set_phase(run.phase)
+    _validate(owner, run)
     agreed = [r for r, line in refused if _line_digest(line) in run.accepted]
     import_look.check_frozen(owner, run, agreed)
 
