@@ -162,6 +162,43 @@ def _handle_prepare_backup(args, **_kw) -> int:
     return 0
 
 
+def _handle_migrate(args, **_kw) -> int:
+    from ..enterprise.store import conversion_recovery
+    from ..enterprise.store.conversion_freeze import FreezeRefused
+    from ..enterprise.store.conversion_import import ImportStopped
+    from ..import_adapters.core import SourceChanged
+    from . import context
+
+    if not _require_root():
+        return output.NEEDS_SUDO
+    if args.abandon:
+        stop = context._confirm("Abandon the unfinished conversion? Imported rows are removed and the Hub goes back to "
+                                "how it was.", "Abandoning the conversion", yes=args.yes)
+        if stop is not None:
+            return stop
+    try:
+        if args.abandon:
+            for line in conversion_recovery.abandon():
+                print(line)
+            return 0
+        done = conversion_recovery.resume() if args.resume else conversion_recovery.start()
+    except datastore_mode.DatastoreRefused as e:
+        _refusal_error(e)
+        return 1
+    except FreezeRefused as e:
+        _err_line(e.message)
+        return 1
+    except SourceChanged:
+        _err_line("a source changed during the import: `sudo spoolwarden datastore migrate --abandon`")
+        return 1
+    except ImportStopped as e:
+        _err_line(f"the import stopped: {e}. `sudo spoolwarden datastore migrate --resume` or `--abandon`")
+        return 1
+    print(f"Imported into staging; {len(done.refused)} entries were refused. The Hub stays frozen: validation and "
+          "activation are not part of this release. `sudo spoolwarden datastore migrate --abandon` returns it.")
+    return 0
+
+
 COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module registers
     CommandSpec(path=("datastore",), help="the database mode: which store is the authority (root)"),
     CommandSpec(path=("datastore", "show"), help="the database mode the record states", handler=_handle_show),
@@ -183,4 +220,9 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module re
                 requires_root=True, handler=_handle_discard_rename),
     CommandSpec(path=("datastore", "prepare-backup"), help="an encrypted backup with the database, for a conversion",
                 requires_root=True, handler=_handle_prepare_backup),
+    CommandSpec(path=("datastore", "migrate"), help="convert to PostgreSQL, or resume or abandon a conversion",
+                args=(ArgSpec(("--resume",), {"action": "store_true", "help": "go on with the unfinished run"}),
+                      ArgSpec(("--abandon",), {"action": "store_true", "help": "give it up and go back (asks)"}),
+                      ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"})),
+                requires_root=True, handler=_handle_migrate),
 )
