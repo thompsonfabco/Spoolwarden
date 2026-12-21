@@ -22,10 +22,9 @@ _LOCKED: contextvars.ContextVar[frozenset] = contextvars.ContextVar("profiles_tx
 
 
 def _lock(tx: Any, tables: tuple[str, ...]) -> None:
-    from psycopg import sql
+    from ..enterprise.store import named_lock   # not at the top: lines.py is imported early
     have = _LOCKED.get()
-    for table in sorted(set(tables) - have, key=ORDER.index):
-        tx.cur.execute(sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE").format(sql.Identifier(*table.split("."))))
+    named_lock.lock_tables(tx.cur, sorted(set(tables) - have, key=ORDER.index))
     _LOCKED.set(have | set(tables))
 
 

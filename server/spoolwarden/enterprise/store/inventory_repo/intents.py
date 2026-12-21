@@ -8,6 +8,14 @@ _COLUMNS = ("producer", "save_id", "request_digest", "spool_id", "spool_register
             "link_state")  # what a lookup answers
 
 
+def _select(tail: str):
+    """A read of `_COLUMNS` from the intents; `tail` is this module's own text."""
+    from psycopg import sql
+
+    return sql.SQL("SELECT {} FROM inventory.save_intent {}").format(
+        sql.SQL(", ").join(map(sql.Identifier, _COLUMNS)), sql.SQL(tail))
+
+
 def add(cursor, intent: dict, spool_id: int, registered) -> None:
     """Record `intent` (installation, producer, save_id, uid, keep_sealed, digest) for the spool just made. The caller
     holds the write transaction, which a refusal rolls back together with the spool."""
@@ -34,8 +42,7 @@ def find(cursor, installation: str, *, producer=None, save_id=None, uid=None) ->
         where, values = "producer = %s AND save_id = %s", (producer, save_id)
     else:
         raise InventoryError("name a save or a tag", status=422)
-    cursor.execute(f"SELECT {', '.join(_COLUMNS)} FROM inventory.save_intent WHERE installation = %s AND {where}",
-                   (installation, *values))
+    cursor.execute(_select("WHERE installation = %s AND " + where), (installation, *values))
     row = cursor.fetchone()
     return None if row is None else dict(zip(_COLUMNS, row))
 
@@ -51,8 +58,7 @@ def left_over(cursor, installation: str, older_s: int) -> list[dict]:
 
 def pending(cursor, installation: str) -> list[dict]:
     """Every intent whose tag is still to be linked, oldest first."""
-    cursor.execute(f"SELECT {', '.join(_COLUMNS)} FROM inventory.save_intent WHERE installation = %s"
-                   " AND link_state = 'pending' ORDER BY created_at", (installation,))
+    cursor.execute(_select("WHERE installation = %s AND link_state = 'pending' ORDER BY created_at"), (installation,))
     return [dict(zip(_COLUMNS, row)) for row in cursor.fetchall()]
 
 

@@ -1819,7 +1819,8 @@ def drop_follow_batch() -> None:
     """The batch `take_follow_queue` returned was applied: remove it. A job that fails or is killed first leaves it for the next run."""
     if moved_store.in_database("I19"):
         with moved_store.transaction("I18", "helper") as tx:
-            tx.cur.execute("DELETE FROM ops.follow_queue WHERE batch_id IS NOT NULL")
+            from .enterprise.store.repos import ops
+            ops.drop_follow_batch(tx)
         return
     datastore_mode.guard_store("I19", follow_work_path())
     bio.unlink(follow_work_path())
