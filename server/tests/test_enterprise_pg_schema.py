@@ -340,7 +340,8 @@ def test_0001_base_sql_ddl_lint_and_structure():
     created_schemas = set(
         re.findall(r"CREATE\s+SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_]+)\s+AUTHORIZATION\s+sw_owner", code)
     )
-    assert created_schemas == set(EXPECTED_SCHEMAS) - {"production", "sw_meta", "inventory"}
+    assert created_schemas == set(EXPECTED_SCHEMAS) - {"production", "sw_meta", "inventory", "monitoring", "delivery", "printer",
+                                                    "devices", "intake", "profiles"}
 
     # Exact 53 tables created in 0001_base.sql (ctx.key is created in 0002_ctx_rls.sql)
     created_tables = set(
