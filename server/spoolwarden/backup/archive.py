@@ -360,6 +360,34 @@ def _sealed_off(w: _Writer, name: str, base: Path, rel: str) -> bool:
     return True
 
 
+def _list_sealed(w: _Writer, name: str, dfd: int, entry: str, seen: bio.StatResult, rel: str) -> None:
+    """Name in <left-out> what the sealed folder `entry` of `dfd` holds, seals apart: a file put there after the cutover
+    is not in the database. Names only, nothing is read or kept."""
+    try:
+        sub = safe_fs.open_dir_at(dfd, entry, seen, f"{name}/{rel}")
+        try:
+            rfd = safe_fs.reopen_dir(sub, rel)
+            try:
+                entries = sorted(bio.listdir_fd(rfd))
+            finally:
+                bio.close(rfd)
+            for child in entries:
+                st = nofollow.lstat_at(child, sub)
+                if st is None or child.endswith(datastore_mode.SEAL_SUFFIX):
+                    continue
+                path = f"{rel}/{child}"
+                if _bad_rel(path) or not path.isprintable():      # the manifest cannot hold such a name
+                    nofollow.skipped(f"{name}/{path!r}", "in a sealed folder, under a name the manifest cannot hold")
+                elif stat.S_ISDIR(st.st_mode):
+                    _list_sealed(w, name, sub, child, st, path)
+                else:
+                    _leave_out(w, name, path, "in-sealed-folder")
+        finally:
+            bio.close(sub)
+    except OSError as e:
+        nofollow.skipped(f"{name}/{rel}", f"sealed, its files are not named ({e.strerror or e})")
+
+
 def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, bio.StatResult, str]]:
     try:
         rfd = safe_fs.reopen_dir(dfd, rel_dir or name)
@@ -392,6 +420,7 @@ def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, 
             nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
             continue
         if _sealed_off(w, name, base, f"{rel}/"):
+            _list_sealed(w, name, dfd, d, dst, rel)
             continue
         w.folder(name, rel, dst.st_mode, *_names(dst))
         keep.append((d, dst, rel))

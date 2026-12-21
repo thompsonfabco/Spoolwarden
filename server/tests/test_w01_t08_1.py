@@ -19,7 +19,7 @@ import pytest
 import spoolwarden
 from spoolwarden import backup_crypt, backup_io, config, datastore_mode as dm, update_preflight
 from spoolwarden.backup import archive, policy
-from spoolwarden.enterprise.store import datastore_epoch, import_registry, render, restore
+from spoolwarden.enterprise.store import conversion_seals, datastore_epoch, import_registry, render, restore
 from spoolwarden.enterprise.store.errors import StoreError
 from spoolwarden.enterprise.store.types import ChainHeadRecord, DumpManifest
 
@@ -54,7 +54,6 @@ IN_FILES = {                   # class -> (root, path) not excluded; a converted
     "M23": (WEB, ".migrated"),
     "M06": (STATE, "printers/x/printer-report-1.xml"),
     "S02": (ETC, "config.xml.unreadable"),
-    "O04a": (STATE, "events/db-high.xml"),
     "O18": (WEB, "events-outbox.xml"),
     "O19": (WEB, "events-outbox-rejected.xml"),
     "C22": (STATION, "station_server.xml"),
@@ -80,6 +79,7 @@ EXCLUDED = {                   # class -> (root, path, why) the backup policy le
     "S24": (STATE, "restore-upload/backup.zip", "an uploaded backup waiting to be restored"),
 }
 LEFT_OUT = {                   # class -> why no backup of a converted Hub holds it
+    "O04a": "a rebuildable cache in the sealed events folder",
     "I07": "labels are generated again",
     "I09": "the external spool server's own file, replaced by the database",
     "I10": "a remote server holds it",
@@ -285,7 +285,7 @@ def test_at08_10_the_backup_holds_the_bound_dump_and_is_encrypted(hub, tmp_path,
         assert zf.read("enterprise/spoolwarden.dump") == b"dump"
         assert f'cutover_id="{CUTOVER}"'.encode() in zf.read("manifest.xml")
 
-NOT_BOOTSTRAP = {"C22", "C23", "C31", "C32", "C33", "M06", "O04a", "O18", "O19", "S02"}  # of IN_FILES
+NOT_BOOTSTRAP = {"C22", "C23", "C31", "C32", "C33", "M06", "O18", "O19", "S02"}  # of IN_FILES
 
 
 def test_the_bootstrap_set_is_the_classes_held_as_files():
@@ -338,6 +338,7 @@ def test_a_converted_hub_backs_up_every_file_that_is_not_in_the_database(hub, tm
                 assert (entry.get("class"), entry.get("registered")) == ((code, None) if code else (None, "no"))
     left = {(f.get("root"), f.get("path")): f.get("reason") for f in root.findall("left-out/file")}
     assert left[(STATE, "moved.json")] == left[(STATE, "moved-folder/")] == "in-database"
+    assert left[(STATE, "moved-folder/rows.xml")] == "in-sealed-folder"
     assert not {f"files/{name}/{rel}" for name, rel in SEALED} & names
     assert left[(ETC, "reader-setup.xml")] == "excluded"
     assert left[(STATE, policy.WEBHOOK_DB)] == "in-database"
@@ -351,14 +352,35 @@ def test_a_hub_before_the_cutover_backs_up_every_file_as_before(hub, tmp_path, m
     assert all(root.find(tag) is None for tag in ("bootstrap-files", "kept-files", "left-out"))
 
 
+CACHE = (STATE, "events/db-high.xml")     # O04a
+LATE = [(STATE, "library/late/added.bin"), (STATE, "production/added.bin")]  # files put in sealed folders
+
+
+def test_the_real_seal_places_leave_out_no_file_class_and_name_what_they_hold(hub, tmp_path, monkeypatch):
+    roots = {"etc": ETC, "state": STATE, "web": WEB}    # conversion_seals.PLACES folder -> backup root
+    seals = [(roots[top], place.replace("*", "x") + dm.SEAL_SUFFIX)
+             for top, places in conversion_seals.PLACES.items() if top in roots for place in places]
+    held = [pair for pair in IN_FILES.values() if pair != (ETC, "config.xml")]    # the settings stay readable
+    manifest_root, names = made_backup(tmp_path, monkeypatch, [*held, CACHE, *LATE, *seals])
+    assert {f"files/{name}/{rel}" for name, rel in held} <= names
+    left = {(f.get("root"), f.get("path")): f.get("reason") for f in manifest_root.findall("left-out/file")}
+    for name, rel in (CACHE, *LATE):
+        assert f"files/{name}/{rel}" not in names and left[(name, rel)] == "in-sealed-folder"
+    assert not any(path.endswith(dm.SEAL_SUFFIX) for _name, path in left)
+
+
 class StagingCursor:
-    """Answers the two staging queries with the given open runs and waiting rows."""
+    """Answers the staging queries with the given hidden tables, open runs and waiting rows."""
 
-    def __init__(self, runs, rows):
-        self.answers = [(True,), (runs, rows)]  # one per query, in order
+    def __init__(self, runs, rows, hidden=()):
+        self.answers = [(True,), (runs, rows)]  # one per single-row query, in order
+        self.hidden = list(hidden)              # (schema, table) rows of the row level security query
 
-    def execute(self, query):
+    def execute(self, query, params=None):
         pass
+
+    def fetchall(self):
+        return self.hidden
 
     def fetchone(self):
         return self.answers.pop(0)
@@ -374,6 +396,12 @@ def test_a_dump_needs_the_conversion_staging_inactive(runs, rows):
             check(StagingCursor(runs, rows), spec)
     else:
         check(StagingCursor(runs, rows), spec)
+
+
+def test_staging_rows_hidden_from_the_backup_role_stop_the_dump():
+    cursor = StagingCursor(0, 0, hidden=[("sw_meta", "import_pending")])
+    with pytest.raises(StoreError, match="not verified inactive"):
+        restore.pg_dump_restore._refuse_active_staging(cursor, render.backup_spec())
 
 
 @pytest.mark.parametrize("mode,raised", [(dm.ENTERPRISE_PG, True), (dm.LEGACY_SPLIT, False)], ids=["converted", "split"])

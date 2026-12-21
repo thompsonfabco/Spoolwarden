@@ -232,9 +232,8 @@ def _query_dump_metadata(
     return pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges
 
 
-def _refuse_filtered_tables(cur: Any, spec: BackupSpec) -> None:
-    """Refuse a dump that row level security would shorten: ``--enable-row-security`` leaves the hidden rows out
-    without an error. Every table whose data is dumped, and each partition, must show this role all its rows."""
+def _row_security_filtered(cur: Any, schemas: Iterable[str]) -> list[str]:
+    """The tables of `schemas`, partitions too, in which row level security can hide rows from this role."""
     cur.execute(
         "SELECT n.nspname, c.relname "
         "FROM pg_catalog.pg_class c "
@@ -247,10 +246,16 @@ def _refuse_filtered_tables(cur: Any, spec: BackupSpec) -> None:
         "       AND p.polcmd IN ('r', '*') "
         "       AND (0::oid = ANY (p.polroles) OR current_user::regrole::oid = ANY (p.polroles)))) "
         "ORDER BY n.nspname, c.relname",
-        (list(spec.schemas),),
+        (list(schemas),),
     )
+    return [f"{sch}.{tbl}" for sch, tbl in cur.fetchall()]
+
+
+def _refuse_filtered_tables(cur: Any, spec: BackupSpec) -> None:
+    """Refuse a dump that row level security would shorten: ``--enable-row-security`` leaves the hidden rows out
+    without an error. Every table whose data is dumped, and each partition, must show this role all its rows."""
     excluded = set(spec.exclude_table_data)
-    hidden = [f"{sch}.{tbl}" for sch, tbl in cur.fetchall() if f"{sch}.{tbl}" not in excluded]
+    hidden = [name for name in _row_security_filtered(cur, spec.schemas) if name not in excluded]
     if hidden:
         raise StoreError(f"row level security would leave rows out of the dump: {', '.join(hidden)}")
 
@@ -263,6 +268,9 @@ def _refuse_active_staging(cur: Any, spec: BackupSpec) -> None:
         return      # a schema from before the staging table
     if "sw_meta.import_pending" not in spec.exclude_table_data:
         raise StoreError("the conversion's staging rows are not excluded from the dump")
+    if "sw_meta.import_pending" in _row_security_filtered(cur, ("sw_meta",)):    # the count below could read zero
+        raise StoreError("the conversion's staging is not verified inactive: row level security can hide rows of "
+                         "sw_meta.import_pending; no dump was made")
     cur.execute(
         "SELECT (SELECT count(*) FROM sw_meta.migration_run WHERE state IN ('running', 'stopped')), "
         "(SELECT count(*) FROM sw_meta.import_pending)"
