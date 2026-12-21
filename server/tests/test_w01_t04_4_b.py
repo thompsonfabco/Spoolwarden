@@ -108,9 +108,11 @@ def test_rows_outside_the_window_do_not_use_up_the_read_limit(moved_pg, monkeypa
     history = _history()
     observation = _observation()
     at = observation["observed_at_estimate"]
-    for number, observed in ((1, at - 2 * 86400 + 60), (2, at)):
+    for number, observed in ((1, at - 2 * 86400 + 60), (2, at - 2 * 86400 + 120), (3, at)):
         history.record_observation(METRIC, SOURCE, 40, {**observation, "observed_at_estimate": observed},
                                    epoch="e" * 36, sequence=number, aggregate_value=40.0, retain_projection=True)
+    with moved_store.write() as tx:
+        tx.cur.execute("DELETE FROM monitoring.sample")       # the raw samples would give the wanted row back
     monkeypatch.setattr(telemetry_projection_pages, "READ_LIMIT", 1)
     rows = history.projection_evidence(METRIC, {SOURCE}, at - 60, at + 60)
-    assert [row["sequence"] for row in rows] == [2]
+    assert [row["sequence"] for row in rows] == [3]
