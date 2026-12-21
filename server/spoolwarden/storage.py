@@ -832,7 +832,7 @@ def _write(st: Storage, keep_unreadable: bool = False) -> None:
         if not stat.S_ISREG(seen.st_mode) or (seen.st_dev, seen.st_ino) != (mine.st_dev, mine.st_ino):
             raise OSError(errno.EPERM, "the temporary file was replaced while it was written")
         if keep_unreadable and os.path.lexists(f):
-            os.replace(f, kept)
+            _replace(f, kept)
             moved = True
         _replace(tmp, f)
     except BaseException:
