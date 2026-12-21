@@ -84,5 +84,7 @@ def test_the_owner_is_told_to_fetch_the_library_again():
 
 
 def test_the_owner_is_told_to_send_the_system_profiles_again():
-    assert "system profiles" in restore_target.Inert([], [], [], system=True).lines()[0]
-    assert {"system_hash", "orca_system_presets"} <= set(restore_target._SYSTEM_META)
+    assert "Bambu Studio's system profiles" in restore_target.Inert([], [], [], system=True).lines()[0]
+    assert "system_hash" in restore_target._SYSTEM_META
+    assert not any(name.startswith("orca_") for name in restore_target._SYSTEM_META)    # Orca's are in the backup
+    assert "rolled the library back" in restore_target.Inert([], [], [], rolled_back=True).lines()[0]
