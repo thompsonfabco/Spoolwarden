@@ -14,7 +14,7 @@ def too_few_locks(value: int) -> bool:
 def advice(server_major: int) -> str:
     """What to do about a low limit: the Hub's own database, or the administrator of an external server."""
     try:
-        remote = conninfo.load_config().get("mode") == "remote"
+        remote = conninfo.load_config().mode == "remote"
     except Exception:  # noqa: BLE001 - no configured database: the Hub's own
         remote = False
     need = str(cluster.MIN_LOCKS_PER_TRANSACTION)
