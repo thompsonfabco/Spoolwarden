@@ -1,4 +1,4 @@
-"""`sudo spoolwarden datastore discard-damaged` (ruling D519): remove the damaged records of the shopping list, recalls,
+"""`sudo spoolwarden datastore discard-damaged`: remove the damaged records of the shopping list, recalls,
 preferences, slot maps and extra fields and settings, which stop a conversion.
 
 Damaged is what the preflight says (`damaged_records.damaged` over the import's own reader, through `core.run`), never a

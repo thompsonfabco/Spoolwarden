@@ -1,4 +1,4 @@
-"""T06-5e: `datastore discard-damaged` (ruling D519). It removes exactly the records the preflight calls damaged, in the
+"""T06-5e: `datastore discard-damaged`. It removes exactly the records the preflight calls damaged, in the
 shopping list, recalls, preferences, slot maps and extra fields and settings, after a root-only copy of the whole file,
 and leaves the sound records as they were; and a link among the printer folders is named as a link (review point 11)."""
 from __future__ import annotations

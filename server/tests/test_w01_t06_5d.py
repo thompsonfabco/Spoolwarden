@@ -1,5 +1,5 @@
 """T06-5d: a damaged record of the shopping list, recalls, preferences, slot maps or extra fields and settings stops the
-conversion in the preflight, all of them at once (ruling D514); the look names a line by its position and a device id
+conversion in the preflight, all of them at once; the look names a line by its position and a device id
 that stands twice names neither device (review points 7 and 8)."""
 from __future__ import annotations
 

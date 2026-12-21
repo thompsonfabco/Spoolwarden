@@ -1,4 +1,4 @@
-"""Which refused records are damaged records of the five stores a conversion compares (ruling D514), and what the
+"""Which refused records are damaged records of the five stores a conversion compares, and what the
 owner does about one (D519). The preflight and `datastore discard-damaged` both decide "damaged" here, nowhere else."""
 from __future__ import annotations
 
