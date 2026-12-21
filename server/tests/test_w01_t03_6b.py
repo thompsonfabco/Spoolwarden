@@ -387,6 +387,9 @@ def test_usage_audit_rows_follow_the_activity_audit_switch(service, pg_role_conn
 
 # --------------------------------------------------------------------------------- D472: production enrolment
 
+ORIGIN = "0" * 64     # an authority id of the length the epoch review takes
+
+
 @pytest.fixture
 def enrolment(service, pg, pg_role_conn, monkeypatch, tmp_path):  # noqa: F811
     """`inventory-authority` as root on the built-in inventory in ENTERPRISE_PG, with every file path forbidden."""
@@ -413,8 +416,8 @@ def enrolment(service, pg, pg_role_conn, monkeypatch, tmp_path):  # noqa: F811
             return service.get(path)
 
     monkeypatch.setattr(usage_cutover, "configured_client", lambda cfg: Client())
-    monkeypatch.setattr(usage_cutover.inventory_identity, "authority_id", lambda cfg: "origin-1")
-    monkeypatch.setattr(usage_cutover.inventory_identity, "observation", lambda s: {"inventory_authority": "origin-1"})
+    monkeypatch.setattr(usage_cutover.inventory_identity, "authority_id", lambda cfg: ORIGIN)
+    monkeypatch.setattr(usage_cutover.inventory_identity, "observation", lambda s: {"inventory_authority": ORIGIN})
 
     @contextlib.contextmanager
     def owner():

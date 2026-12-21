@@ -14,10 +14,10 @@ from test_w01_t03_4 import _fill, both, pg  # noqa: F401
 
 # lists with sort and filter edges, an archived spool and sparse ids
 QUERIES = (
-    "spool", "spool?allow_archived=true&sort=location:asc", "spool?allow_archived=true&sort=location:desc",
-    "spool?allow_archived=true&sort=filament.name:asc,remaining_weight:desc",
-    "spool?allow_archived=true&sort=filament.vendor.name:desc", "spool?location=SHELF&allow_archived=true&sort=id:desc",
-    "spool?filament.id=1,3&allow_archived=true&sort=comment:asc", "spool?filament.name=a_1",
+    "spool", "spool?allow_archived=true&sort=name:asc", "spool?allow_archived=true&sort=name:desc",
+    "spool?allow_archived=true&sort=name:asc,remaining_weight:desc",
+    "spool?allow_archived=true&sort=last_used:desc", "spool?location=SHELF&allow_archived=true&sort=id:desc",
+    "spool?filament.id=1,3&allow_archived=true&sort=registered:asc", "spool?filament.name=a_1",
     "spool?filament.vendor.name=alp&allow_archived=true", "spool?lot_nr=7&allow_archived=true", "spool/3",
     "filament?sort=name:desc", "filament?vendor.id=2", "vendor?sort=name&limit=2&offset=1", "field/spool",
 )

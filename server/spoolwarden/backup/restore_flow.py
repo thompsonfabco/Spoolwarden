@@ -810,7 +810,7 @@ def _finish_enterprise_and_services(
         except Exception as e:  # noqa: BLE001
             out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). " + bio.enterprise_restore_next_step(e))
             return False
-        if getattr(restored, "note", ""):
+        if restored and restored.note:
             out(restored.note)
         _audit_restore(audit_before)
         if not _no_systemd() and hub_start_units:

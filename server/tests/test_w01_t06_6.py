@@ -8,6 +8,7 @@ import json
 import shutil
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 
 import pytest
 from test_w01_t06_3 import Units, hub, posix_only  # noqa: F401 - hub is a fixture
@@ -151,7 +152,7 @@ def test_abandon_after_a_kill_during_the_copy_leaves_the_sources_alone(hub, data
     (folder / "state").mkdir(parents=True)
     (folder / "state" / "a.xml").write_text("<half")
     with dm.transition_lock() as lock:
-        source = freezer.snapshot_source(folder)
+        source = replace(freezer.snapshot_source(folder), siem_targets=())      # a real run always sets them
         run = freezer.Conversion("a" * 32, "c" * 32, dm.LEGACY_SPLIT, source, active=(hostlayout.WEB_UNIT,))
         run.set_phase("freeze")
         dm.enter_migrating(lock)
@@ -184,8 +185,10 @@ def test_the_boot_check_gives_the_earlier_mode_back_and_abandon_then_touches_no_
     with pytest.raises(freezer.FreezeRefused) as refused:
         recovery.resume(run=units.run, is_active=units.active)
     assert refused.value.code == "restored"
-    recovery.abandon(run=units.run, is_active=units.active)
-    assert (hub.state / "a.xml").read_text() == "<written since/>" and database.dropped == [run.run_id] and _gone(run)
+    told = " ".join(recovery.abandon(run=units.run, is_active=units.active))
+    assert (hub.state / "a.xml").read_text() == "<written since/>" and database.dropped == [run.run_id]
+    # the Hub has run: no source is touched, and the snapshot of one that differs stays (D485, D486)
+    assert not freezer.run_file().exists() and run.source.state.parent.exists() and "no source was touched" in told
 
 
 @posix_only
@@ -203,7 +206,10 @@ def test_the_boot_check_stays_frozen_when_it_cannot_be_sure(hub, database, tmp_p
     assert (state.mode, state.reason) == (dm.RECOVERY_REQUIRED, "migration_interrupted")
     database.answer = dm.DB_NO_ROW
     recovery.abandon(run=units.run, is_active=units.active)
-    assert (hub.state / "a.xml").read_text() == "<a/>" and dm.read_mode().mode == dm.LEGACY_SPLIT and _gone(run)
+    changed = why == "a source changed"         # the newer file wins, and then the snapshot stays (D481, D486)
+    assert (hub.state / "a.xml").read_text() == ("<outside/>" if changed else "<a/>")
+    assert dm.read_mode().mode == dm.LEGACY_SPLIT and not freezer.run_file().exists()
+    assert run.source.state.parent.exists() == changed
 
 
 @posix_only
@@ -275,7 +281,7 @@ def test_a_new_conversion_shows_the_report_and_stops_nothing_when_declined(hub, 
 def test_any_failure_of_the_command_names_the_way_out(hub, database, tmp_path, monkeypatch, capsys, error):
     _interrupted(hub, tmp_path, Units(hostlayout.HUB_UNIT))
 
-    def fail():
+    def fail(**_kw):        # the command passes its question and its activation
         raise error
 
     monkeypatch.setattr(recovery, "resume", fail)
