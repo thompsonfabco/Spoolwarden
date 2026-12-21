@@ -213,10 +213,11 @@ SECURITY_MATCH: tuple[str, ...] = SECURITY_PREFIXES + tuple(sorted(n for n in SE
 WEB_HANDOVER_SECURITY_KINDS: frozenset[str] = frozenset({"auth.denied"})
 
 # The kinds the command line hands to the running Hub when it runs as the service user (cli/event_handover.py, POST
-# api/events/cli): the changes the commands make to printers, devices, records and the catalog. No security kind: the
-# Hub records them under its own paired device, never as the command line's actor (which only the root helper may write).
+# api/events/cli): the changes the commands make to printers, records and the catalog. No security kind (D432): the
+# Hub records them under its own paired device, never as the command line's actor (which only the root helper may write),
+# so a security event of a command run as the service user (device.removed) is named in the command's Warning instead.
 CLI_HANDOVER_KINDS: frozenset[str] = frozenset({
-    "printer.added", "printer.changed", "printer.removed", "device.removed", "record.changed", "catalog.changed",
+    "printer.added", "printer.changed", "printer.removed", "record.changed", "catalog.changed",
     "extension.presets.export_failed",
 })
 

@@ -21,6 +21,11 @@ def command_line() -> dict:
     return _redeem_quietly(CLI_DEVICE)
 
 
+def flat(text: str) -> str:
+    """Standard error with its wrapped lines joined: `output.err` wraps running text at the width."""
+    return " ".join(text.split())
+
+
 # ---------- the Hub's side ----------
 
 def test_the_command_line_hands_over_and_the_hub_names_it_as_the_origin(hub, store):  # noqa: F811
@@ -134,6 +139,14 @@ def test_an_event_the_command_line_may_not_hand_over_is_named_not_dropped(capsys
     event_handover.finish(sink, lambda: api)
     assert [i["kind"] for i in api.posts[0][1]["events"]] == ["printer.changed"]       # the listed one still goes
     assert "the command line may not record spool.moved events" in capsys.readouterr().err
+
+
+def test_a_security_event_is_named_in_the_warning_and_never_handed_over(capsys):
+    sink = sink_with(("device.removed", {"type": "device", "id": "d1", "name": "Phone"}, {"type": "cli"}, {"kind": "phone"}), RENAME)
+    api = Api()
+    event_handover.finish(sink, lambda: api)
+    assert [i["kind"] for i in api.posts[0][1]["events"]] == ["printer.changed"]
+    assert "the command line may not record device.removed events" in flat(capsys.readouterr().err)
 
 
 def test_a_failure_of_the_hand_over_itself_is_a_notice_not_a_crash(capsys):
