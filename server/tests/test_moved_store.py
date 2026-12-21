@@ -83,8 +83,6 @@ def test_pg_a_master_key_rotation_moves_the_sealed_secrets_too(moved_pg):
         assert list(before.values()) == ["sealed:O17:private"] and set(before) <= set(secrets_repo.list_encrypted(tx))
         secrets_repo.rotate_all_encrypted(tx, lambda stored: "enc:v1:BBBB", "root")
         assert list(secrets_repo.sealed_names(tx)) == ["enc:v1:BBBB"]
-<<<<<<< HEAD
-=======
 
 
 def test_pg_an_unreadable_document_is_not_read_as_nothing(moved_pg):
@@ -114,4 +112,3 @@ def test_pg_two_workers_claiming_at_once_take_different_rows(moved_pg):
         with moved_store.write() as second:
             two = queue.claim(second, **take)
     assert [r["delivery_id"] for r in one + two] == ["d1", "d2"]
->>>>>>> db/line

@@ -495,17 +495,11 @@ def rotate_all_secrets(*, updated_by: str = "cli", tx: Any = None) -> int:
 
     try:
         if tx is not None:
-<<<<<<< HEAD
-            sealed.update(secrets_repo.sealed_names(tx))
-            return secrets_repo.rotate_all_encrypted(tx, _reencrypt, updated_by)
-        with store.get("helper").write.helper() as wtx:
-=======
             secrets_repo.lock_encrypted(tx)             # first: no secret is saved between the two reads
             sealed.update(secrets_repo.sealed_names(tx))
             return secrets_repo.rotate_all_encrypted(tx, _reencrypt, updated_by)
         with store.get("helper").write.helper() as wtx:
             secrets_repo.lock_encrypted(wtx)
->>>>>>> db/line
             sealed.update(secrets_repo.sealed_names(wtx))
             count = secrets_repo.rotate_all_encrypted(wtx, _reencrypt, updated_by)
         commit_new_kek(new_path)
