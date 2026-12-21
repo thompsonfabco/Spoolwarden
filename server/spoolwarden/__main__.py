@@ -185,12 +185,20 @@ def serve(app, hub, **kw) -> None:
     """Run uvicorn. A server that never started (port in use, bad certificate ...) exits with uvicorn's
     STARTUP_FAILURE code 3 so systemd's `Restart=on-failure` retries; Ctrl-C ends quietly, as `uvicorn.run`."""
     server = _Server(uvicorn.Config(app, **kw), hub.begin_stop)
+    again = None
+    if config.START_SHORT.is_set():     # started without the database: restart once the settings read
+        def end() -> None:
+            hub.begin_stop()
+            server.should_exit = True
+        again = config.when_settings_return(end)
     try:
         server.run()
     except KeyboardInterrupt:
         pass
     if not server.started:
         sys.exit(STARTUP_FAILURE)
+    if again is not None and again.is_set():
+        sys.exit(1)     # not a clean end: systemd's `Restart=on-failure` starts it with all of its settings
 
 
 def _browser(on_found):

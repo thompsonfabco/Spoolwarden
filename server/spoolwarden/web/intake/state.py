@@ -72,6 +72,8 @@ def _auth_on(load_config) -> bool:
     """Whether the intake's gate reads the database policy. Damaged settings do not stop it; `_need_settings` refuses
     whoever passes the gate."""
     from ... import enterprise
+    if load_config is config.load:
+        load_config = config.load_bootstrap     # the gate needs `modules` only, a file key
     return enterprise.sign_in_gate(load_config)[0]
 
 
