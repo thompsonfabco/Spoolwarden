@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from spoolwarden.enterprise.store import migrate
-from spoolwarden.enterprise.store.restore import models, pg_dump_restore
+from spoolwarden.enterprise.store.restore import models, pg_dump_restore, steps
 from test_enterprise_pg_migrations import _fresh_owner_db
 
 BASE = 39  # the schema version the down steps lead back to
@@ -235,3 +235,17 @@ def test_pg_every_seeded_table_a_dump_carries_is_cleared_before_a_restore_loads_
                 if db.execute(query).fetchone()[0]:
                     filled.add(name)
     assert filled - {f"{schema}.{table}" for schema, table in models._SEEDED_TABLES} == set()
+
+
+def test_pg_every_identity_column_a_dump_carries_has_its_sequence_set_after_a_restore(pg_cluster, pg_template_db):
+    """A restore loads ids without moving their sequence, so a table left out refuses the next insert."""
+    with _fresh_owner_db(pg_cluster) as (dbname, owner):
+        _up(owner, _above_base()[-1].version)
+        with _superuser(pg_cluster, dbname) as db:
+            made = {(f"{schema}.{table}", column) for schema, table, column in db.execute(
+                "SELECT n.nspname::text, c.relname::text, a.attname::text FROM pg_attribute a JOIN pg_class c"
+                " ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE a.attidentity <> ''"
+                " AND c.relkind IN ('r', 'p') AND NOT c.relispartition").fetchall()}
+    carried = pg_dump_restore.restore_data_tables()
+    listed = {(f"{schema}.{table}", column) for schema, table, column in steps._IDENTITY_COLUMNS}
+    assert {x for x in made if x[0] in carried} - listed == set()

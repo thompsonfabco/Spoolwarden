@@ -722,3 +722,36 @@ def test_f098_f101_f104_hardlink_and_symlink_defenses(kit_env, tmp_path):
     sp.symlink_to(secret)
     with pytest.raises(backup.BackupError):
         backup.create()
+
+
+def test_pg_a_record_can_be_added_after_inventory_rows_are_restored(pg_cluster, pg_db, pg_role_conn, tmp_path):
+    """The loaded rows keep their ids; the next insert must get a free one."""
+    import psycopg
+
+    inserts = {  # one insert for each inventory table that numbers its own rows
+        "inventory.vendor": "INSERT INTO inventory.vendor (payload) VALUES ('{}')",
+        "inventory.filament": "INSERT INTO inventory.filament (payload) VALUES ('{}')",
+        "inventory.spool": "INSERT INTO inventory.spool (filament_id, payload) VALUES (1, '{}')",
+        "inventory.import_report": "INSERT INTO inventory.import_report (kind, finished, source_kind, source_version,"
+                                   " vendors, filaments, spools, fields, settings, anomalies)"
+                                   " VALUES ('file', now(), 'native', '1', 1, 1, 1, '{}', '{}', '{}')",
+    }
+    owner = pg_role_conn("sw_owner")
+    _seed_policy(owner, toggles_on=["multiuser_login", "local_accounts"])
+    _seed_local_user(owner, user_id="usr_idrows000001", username="admin1", role_id="administrator")
+    _release(owner)
+    with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres")) as db:
+        for statement in inserts.values():
+            for _ in range(3):
+                db.execute(statement)
+
+    dump = tmp_path / "inventory.dump"
+    _dump_as_backup(pg_role_conn, dump)
+    target = _conninfo(pg_cluster, pg_db, "sw_owner")
+    assert restore.run(dump, target_conninfo=target, live_conninfo=target, marker_path=tmp_path / "marker.xml",
+                       work_dir=tmp_path / "work").ok
+
+    with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres")) as db:
+        db.execute("SET ROLE sw_inventory_w")
+        for table, statement in inserts.items():
+            assert db.execute(statement + " RETURNING id").fetchone()[0] == 4, table
