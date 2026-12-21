@@ -3,6 +3,8 @@ the run started that cluster with, never a name. No database server: the connect
 stand-ins."""
 from __future__ import annotations
 
+import os
+import stat
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -94,6 +96,24 @@ def test_the_bootstrap_checks_the_identity_before_its_first_write(tmp_path, monk
     argv, script = seen["bootstrap"]
     assert "ON_ERROR_STOP=1" in argv
     assert script.startswith(restore.drill_identity_guard(OURS))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no postgres account on Windows")
+def test_the_server_log_is_made_for_postgres_before_the_start(tmp_path, monkeypatch):
+    owners: dict = {}
+    at_start: list = []
+
+    def fake_cmd(argv, *, label, **_k):
+        if label == "pg_ctl start":
+            log_file = Path(argv[argv.index("-l") + 1])
+            at_start.append((log_file.is_file(), owners.get(log_file), stat.S_IMODE(log_file.parent.stat().st_mode)))
+
+    monkeypatch.setattr(drill, "_run_pg_cmd", fake_cmd)
+    monkeypatch.setattr(drill, "_postgres_uid_gid", lambda: (123, 456))
+    monkeypatch.setattr(os, "chown", lambda path, uid, gid: owners.__setitem__(Path(path), (uid, gid)))
+    monkeypatch.setattr(restore, "find_pg_binary", lambda tool, **_k: Path(tool))
+    drill._bootstrap_throwaway_cluster(tmp_path / "d", run_id=OURS)
+    assert at_start == [(True, (123, 456), 0o711)]
 
 
 @pytest.mark.parametrize("mode", [dm.ENTERPRISE_PG, ""])  # a converted Hub's archive, and an older one

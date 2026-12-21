@@ -275,6 +275,9 @@ def _bootstrap_throwaway_cluster(
             uid, gid = pg_ids
             os.chown(sock_dir, uid, gid)
             os.chown(pgdata, uid, gid)
+            # postgres cannot create a file in this folder (root's, 0711), so its log is made for it
+            pg_log.touch(mode=0o600)
+            os.chown(pg_log, uid, gid)
 
     initdb_bin = restore.find_pg_binary("initdb")
     pg_ctl_bin = restore.find_pg_binary("pg_ctl")
