@@ -612,6 +612,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                       f"sudo journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')} -n 50", group="Hub", key="hub.api")
 
     yield from datastore_rows()
+    yield from backup_rows()
     yield from _ignored_emergency_files()
     if "server" in on:
         yield from inventory_rows(cfg, on)
@@ -980,11 +981,33 @@ def datastore_rows() -> Iterator[Row]:
     yield Row(FAIL if warning or f["state"] != "ok" else OK, text, fix, group="Hub", key="hub.datastore-mode")
 
 
+def _converted() -> bool:
+    """The record says the database holds the data (or a conversion is under way): the settings cannot say no."""
+    return not datastore_mode.windows() and datastore_mode.read_mode().mode not in datastore_mode.FILE_MODES
+
+
+def backup_rows() -> Iterator[Row]:
+    """On a converted Hub a backup that was not written, the database dump included, shows here (D497)."""
+    if not _converted():
+        return
+    from . import events
+    try:
+        found = events.read(newest=1, kinds=["backup.failed", "backup.finished"])["events"]
+    except Exception:  # noqa: BLE001 - a status view never fails because one row could not be built
+        yield Row(FAIL, "the result of the last backup cannot be read", "sudo spoolwarden backup create",
+                  group="Hub", key="hub.backup")
+        return
+    if found and found[0]["kind"] == "backup.failed":
+        reason = (found[0].get("data") or {}).get("reason") or "no reason recorded"
+        yield Row(FAIL, f"the last backup failed: {reason}", "sudo spoolwarden backup create",
+                  group="Hub", key="hub.backup")
+
+
 def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
-    """With the Enterprise module on: the PostgreSQL store's Checks row (`hub.enterprise-db`), filed under Hub.
-    Nothing is imported or yielded while the Enterprise module is off."""
+    """With the Enterprise module on, or on a converted Hub: the PostgreSQL store's Checks row (`hub.enterprise-db`), filed under Hub.
+    Nothing is imported or yielded otherwise."""
     cfg = cfg if cfg is not None else config.load()
-    if "enterprise" not in modules.enabled(cfg):
+    if "enterprise" not in modules.enabled(cfg) and not _converted():
         return
     try:
         from .enterprise.store import health
