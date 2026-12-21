@@ -75,6 +75,7 @@ _active: set[str] = set()  # print ids this process is settling now: recovery le
 _kept: dict[str, Kept] = {}  # the prints that are only in memory by print id, in the order they ended
 _storing: dict[str, Kept] = {}  # kept prints that this process has stored and carries out now, so the list still has them
 _active_lock = threading.Lock()  # guards _active, _kept and _storing
+_unread = [0]  # ENTERPRISE_PG: how often the Hub's table could not be read; a change during `recover` means "try again"
 
 
 # ---------------------------------------------------------------- the plan file
@@ -143,6 +144,7 @@ def _load_row(path: Path) -> dict | None:
     try:
         plan = usage_state.plan(name[1])
     except OSError as e:
+        _unread[0] += 1
         log.warning("usage: cannot read the settlement of print %s: %s", name[1], e)
         return None
     if plan is None:
@@ -188,6 +190,7 @@ def _names(serial: str, pattern: re.Pattern) -> list[str]:
         try:
             return sorted(f"settle-{pid}.json" for pid in usage_state.plan_ids(serial))
         except OSError as e:    # as an unreadable folder: nothing is listed now, the next look tries again
+            _unread[0] += 1
             log.warning("usage: printer %s: the stored settlements cannot be read: %s", serial, e)
             return []
     try:
@@ -210,6 +213,7 @@ def _serials() -> list[str]:
         try:
             return usage_state.plan_printers()
         except OSError as e:
+            _unread[0] += 1
             log.warning("usage: the stored settlements cannot be read: %s", e)
             return []
     root = demo.where(config.paths().state / "printers", "printers")
@@ -617,6 +621,13 @@ def advance(serial: str, plan: dict, sm, *, fresh: bool = False) -> bool:
             row['state'] = UNCERTAIN
         _save(serial, plan)
     for row in plan['rows']:
+        if usage_ledger.active() and row['state'] == UNCERTAIN and row['attempt'] > 0 and _arrived(serial, row):
+            # ENTERPRISE_PG: its kept debit went out (before the stop, or from the outbox since) and the service did it:
+            # the debit's own ledger row stands, so the owner has nothing to answer
+            row['state'], row['ledger'] = CONFIRMED, True
+            _save(serial, plan)
+            deducted = True
+    for row in plan['rows']:
         if row['state'] == PLANNED and not _held(plan, row, others):
             due = True if fresh else _untouched(plan, row, sm)
             if due is False and row.get('kept') and not usage_ledger.withdraw_debit(serial, row['id']):
@@ -634,7 +645,13 @@ def advance(serial: str, plan: dict, sm, *, fresh: bool = False) -> bool:
             if not usage_ledger.active():
                 usage._write_line(serial, row['entry'], once=True)
             elif not row.get('ledger'):  # a debit through the ledger wrote its row; one whose `use:` key is spent gets its own
-                usage_ledger.record(serial, row['entry'], state=row['state'], spent=bool(row.get('kept') or row['attempt']))
+                try:
+                    usage_ledger.record(serial, row['entry'], state=row['state'],
+                                        spent=bool(row.get('kept') or row['attempt']))
+                except InventoryError as e:
+                    if not usage_ledger.recorded_already(e):
+                        raise
+                    row['ledger'] = True  # a debit still on its way when the owner answered wrote the row after all
             row['logged'] = True
             _save(serial, plan)
         if row['state'] == CONFIRMED and not row['published']:
@@ -645,6 +662,26 @@ def advance(serial: str, plan: dict, sm, *, fresh: bool = False) -> bool:
         plan['open'] = True  # nobody works on it now: its rows show as uncertain
         _save(serial, plan)
     return deducted
+
+
+def _arrived(serial: str, row: dict) -> bool:
+    """ENTERPRISE_PG: the service has the receipt of the row's debit. A service that cannot say leaves the row as is."""
+    try:
+        return usage_ledger.has_receipt(serial, row['id'])
+    except Exception as e:  # noqa: BLE001 - asked again at the next look
+        log.warning("usage: printer %s: whether entry %s arrived cannot be told now: %s", serial, row['id'], e)
+        return False
+
+
+def _due_from_outbox(serial: str, row: dict) -> bool:
+    """ENTERPRISE_PG: an unclear debit that the outbox still has to send; once it is sent, its receipt settles the row.
+    A database that cannot say counts as due: the next look asks again."""
+    if not (usage_ledger.active() and row['state'] == UNCERTAIN and row['attempt'] > 0):
+        return False
+    try:
+        return usage_ledger.debit_pending(serial, row['id'])
+    except Exception:  # noqa: BLE001 - see above
+        return True
 
 
 def _done(row: dict) -> bool:
@@ -658,6 +695,7 @@ def recover(sm) -> bool:
 
     if demo.is_on():  # the real plans are out of reach while the demo's folder is in use
         return True
+    unread = _unread[0]  # a read of the Hub's table that fails from here on is work not found yet, not none
     deducted = False
     if _has_work():
         with inventory._LOCK:
@@ -676,7 +714,7 @@ def recover(sm) -> bool:
             deducted = _take_up(kept, sm) or deducted
     if deducted:
         event_sink.weight_changed(sm)
-    return unfinished()
+    return unfinished() or _unread[0] != unread
 
 
 def _has_work() -> bool:
@@ -718,14 +756,15 @@ def unfinished() -> bool:
     """Something is left that this Hub can still finish by itself (a row that waits for the owner is not)."""
     if _all_kept():
         return True
-    plans = [p for _, p in _all_plans() if not _is_active(p)]
-    for plan in plans:
+    found = [(serial, p) for serial, p in _all_plans() if not _is_active(p)]
+    plans = [p for _, p in found]
+    for serial, plan in found:
         if not plan.get('open'):
             return True
         others = [p for p in plans if p is not plan]
         for row in plan['rows']:
             waits = row['state'] == UNCERTAIN or (row['state'] == PLANNED and _held(plan, row, others))
-            if not waits and not _done(row):
+            if (not waits and not _done(row)) or _due_from_outbox(serial, row):
                 return True
     return False
 
@@ -764,10 +803,6 @@ def resolve(entry_id: str, taken_off: bool, attempt: int, sm) -> dict:
             if not arrived and not withdrawn:
                 log.warning("usage: printer %s: entry %s: its debit has no receipt and was not pending; recorded "
                             "without a debit", serial, entry_id)
-            if _asked_for(row) == REPEATED and not arrived:
-                row['state'] = NOTED
-                row['entry'] = {**{k: v for k, v in row['entry'].items() if k not in PRICE_FIELDS}, 'grams': None,
-                                'error': REPEATED}
             _save(serial, plan)
         elif usage_ledger.active() and row['attempt'] > 0:
             # "not taken off": only the same key goes again, which the receipt answers when it arrived, so the grams

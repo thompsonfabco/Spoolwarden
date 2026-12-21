@@ -1,8 +1,8 @@
 -- kind: expand
 -- ENTERPRISE_PG: what the Hub's usage keeps over a restart, as the files of the other modes do (the settlement plans with
 -- the rows that wait for the owner's answer, each printer's last-print note, the Klipper counters, and the Klipper
--- printers' addresses that the 7912 listener names its reports by), the activity-audit switch as the inventory
--- service reads it, and `usage.reported`: the audit fact of a printer's report on 7912, which is never counted. Grants and policies come from manifest.xml.
+-- printers' addresses that the printer listener names its reports by), the activity-audit switch as the inventory
+-- service reads it, and `usage.reported`: the audit fact of a printer's report on that listener, which is never counted. Grants and policies come from manifest.xml.
 
 CREATE TABLE ops.hub_usage_state (
   kind text NOT NULL CHECK (kind IN ('plan', 'last_print', 'klipper', 'address')),  -- what the row keeps

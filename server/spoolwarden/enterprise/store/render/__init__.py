@@ -31,6 +31,7 @@ from .manifests import (
     backup_spec,
 )
 from .rls_policies import TableRlsSpec, _render_table_grants_and_rls, check_rls_gate
+from .privilege_matrix import privilege_mismatches
 from .roles import (
     _PROCESS_KEYS,
     _existing_base_tables,
@@ -211,4 +212,5 @@ __all__ = [
     "check_rls_gate",
     "ensure_installer_policy",
     "ensure_partitions",
+    "privilege_mismatches",
 ]

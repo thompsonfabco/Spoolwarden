@@ -279,7 +279,7 @@ def marker(cursor, printer: str) -> dict:
     or an outage. `{}` when none is recorded."""
     cursor.execute("SELECT id, job, started, ended FROM inventory.usage_entry WHERE printer_id = %s"
                    " AND source_kind = 'moonraker' AND id LIKE 'k-%%' ORDER BY ended DESC NULLS LAST, id DESC LIMIT 1",
-                   (printer,))    # job rows only: a 7912 report's `r-` row is in no Moonraker history
+                   (printer,))    # job rows only: a printer report's `r-` row is in no Moonraker history
     found = cursor.fetchone()
     if found is None:
         return {}
@@ -326,7 +326,7 @@ def used_before(cursor, claim) -> float | None:
 
 def after_use(cursor, claim, before: float | None, answer) -> None:
     """Every keyed use leaves its record in the receipt's transaction. The Hub's settlement names its ledger row in the
-    request (`debited` has linked it already). A printer's report on the 7912 listener (producer `moonraker:<address>`,
+    request (`debited` has linked it already). A printer's report on the printer listener (producer `moonraker:<address>`,
     stock Moonraker or a read-write client) is one debit of a job whose entry the Hub's job log records: it keeps its
     receipt and gets the audit fact `usage.reported`, named by the Hub's printer id where the Hub knows the address,
     and no ledger row and no `usage.recorded` (one job, one counted entry). A use of any other producer without a
@@ -335,7 +335,7 @@ def after_use(cursor, claim, before: float | None, answer) -> None:
         return
     from .hub_state import printer_at
 
-    printed = claim.producer.startswith("moonraker:")      # a printer's report on the 7912 listener
+    printed = claim.producer.startswith("moonraker:")      # a report on the printer listener
     if not printed:
         cursor.execute("SELECT ledger_entry_id FROM inventory.receipt WHERE installation = %s AND producer = %s"
                        " AND operation_id = %s", (claim.installation, claim.producer, claim.operation_id))

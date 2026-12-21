@@ -56,7 +56,7 @@ _KEY_LOCK = threading.RLock()
 
 # D456.2: the web unit never gets the master key. The sealed stores it reads are sealed with a key derived from the
 # master key, and only that key is delivered to it, as a systemd credential in both key modes.
-WEB_SEALED_STORES = ("O16", "O17", "S08", "S09", "C29")  # stores of ops.sealed_secret the web role reads
+WEB_SEALED_STORES = ("O17", "S08", "S09")  # stores of ops.sealed_secret the web role reads
 WEB_CREDENTIAL_NAME = "enterprise_web_key"               # the credential the web unit loads
 _WEB_KEY_INFO = b"spoolwarden web secrets v1"            # what the derived key is for
 
