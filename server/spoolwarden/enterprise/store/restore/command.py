@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import subprocess
 from collections.abc import Callable, Iterator
@@ -219,9 +220,17 @@ def _certificate_lines() -> list[str]:
             "before you trust the certificate:", *shown]
 
 
+_DISASTER_LINES = (                                 # said before a --disaster restore is confirmed
+    "DISASTER MODE. It skips:",
+    "  the never-wider rules: accounts, credentials, service accounts, roles and policy come back as the backup has "
+    "them",
+    "  every service-account key and the SCIM token: they are invalidated and must be issued again",
+    "All active sessions will end.")
+
+
 def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, lost: bool,
                ask: Callable[[str], str], out, sign_in: list[str] | None = None,
-               certificate: list[str] | tuple[str, ...] = ()) -> bool:
+               certificate: list[str] | tuple[str, ...] = (), disaster: bool = False) -> bool:
     out(f"Backup of {found.host or 'a Hub'} made {found.created} by Spoolwarden {found.kit}:\n"
         f"{found.summary()['files']} files and the Enterprise database.")
     out("This replaces the database and the files of this Hub. The database from before is kept beside it.")
@@ -235,7 +244,9 @@ def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, l
             out(line)
     for line in certificate:
         out(line)
-    if not lost and yes:
+    for line in _DISASTER_LINES if disaster else ():
+        out(line)
+    if not lost and not disaster and yes:       # --yes never answers for a disaster restore
         return True
     word = _LOST_WORD if lost else _WORD       # the lost key is confirmed by hand, whatever --yes says
     try:
@@ -246,7 +257,7 @@ def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, l
 
 def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, password_file: Path | None = None,
             with_host_files: bool = False, without_sealed_secrets: bool = False,
-            run: Callable[[list[str]], int] | None = None) -> tuple[int | None, str | None]:
+            disaster: bool = False, run: Callable[[list[str]], int] | None = None) -> tuple[int | None, str | None]:
     """(exit code, None) for the backup of a Hub on PostgreSQL. (None, the password that opened it, or None) for any
     other backup, which `backup.restore` takes."""
     other: list[str | None] = []
@@ -255,6 +266,8 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
         if without_sealed_secrets:
             raise Refused("option", "--without-sealed-secrets is for the backup of a Hub on PostgreSQL only; nothing "
                           "was changed.")
+        if disaster:
+            raise Refused("option", "--disaster is for the backup of a Hub on PostgreSQL only; nothing was changed.")
         other.append(opened_with)
         return 0
 
@@ -295,12 +308,17 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 sign_in = (lost_key.report(lost_key.dump_rows(dump_file, manifest)) if without_sealed_secrets
                            else [])
                 new_machine = dm.read_mode().mode != dm.ENTERPRISE_PG
+                if disaster and new_machine:
+                    raise Refused("option", "--disaster is for a Hub on PostgreSQL restoring its own backup; a new "
+                                  "machine has no live accounts to keep to. Nothing was changed.")
                 certificate = _certificate_lines() if new_machine else []
                 if not _confirmed(manifest, found, yes=yes, lost=without_sealed_secrets, ask=ask, out=out,
-                                  sign_in=sign_in, certificate=certificate):
+                                  sign_in=sign_in, certificate=certificate, disaster=disaster):
                     out("Nothing changed.")
                     return output.CANCELLED
                 call = files.restore_new if new_machine else bound_run.start
+                if disaster:
+                    call = functools.partial(bound_run.start, disaster=True)
                 return _with_services_stopped(
                     lambda: [*call(connect, dump_file, manifest, work), *sign_in, *certificate], run, out)
 
