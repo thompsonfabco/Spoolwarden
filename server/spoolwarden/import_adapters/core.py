@@ -32,6 +32,8 @@ class Source:
     web: Path                       # the web unit's state folder
     inventory: Path                 # the native inventory's folder
     backups: Path | None = None     # where the follow queues lie; None: the installed place
+    # the SIEM targets the policy configures (enterprise.siem.config._active_targets); None: rows for every target
+    siem_targets: tuple[str, ...] | None = None
 
     @classmethod
     def installed(cls) -> "Source":
@@ -81,6 +83,7 @@ class Refused:
     code: str                       # store code
     place: str                      # file name and record id, never contents
     reason: str                     # fixed wording
+    stops: bool = False             # the conversion must not go on: the Hub could replace what was not imported
 
 
 @dataclass(frozen=True)

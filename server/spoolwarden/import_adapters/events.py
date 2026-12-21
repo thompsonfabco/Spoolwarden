@@ -5,7 +5,8 @@ result (E13a).
 
 M10 (the conditions-stale marker) and M11 (the high-water mark) get no table of their own: the first is read by the
 conditions adapter, the second raises the chain head's last id. A row is what the PostgreSQL branch of the program
-writes; a record the database could not take as it is stored is refused, never cut or repaired."""
+writes; a record the database could not take as it is stored is refused, never cut or repaired. The one exception is a
+long party id or name, which is shortened as the program's own import shortens it."""
 from __future__ import annotations
 
 import json
@@ -114,8 +115,6 @@ def _fields(el: ET.Element) -> dict:
     for party in (ev["subject"], ev["actor"]):
         if not party["type"]:
             raise _Bad("a party has no type")
-        if len(party["id"]) > PARTY_MAX or len(party["name"]) > PARTY_MAX:
-            raise _Bad("a party id or name is longer than the database takes")
     data = ev["data"]
     if len(data) != len(el.findall("v")):
         raise _Bad("a value name appears twice")
@@ -220,11 +219,18 @@ def _refused(code: str, found: list[tuple[str, str]]) -> Iterator[core.Refused]:
         yield core.Refused(code, place, reason)
 
 
+def _party_text(text: str) -> str:
+    """A party id or name as audit.event takes it: shortened as `enterprise.store.repos.events` does for the program's
+    own import of the file events. The chain hash stays the one of the full text, as there."""
+    return text if len(text) <= PARTY_MAX else text[:PARTY_MAX - 3] + "..."
+
+
 def _event_values(ev: dict) -> dict:
     """The party and value columns audit.event and audit.condition share."""
-    return {"subject_type": ev["subject"]["type"], "subject_id": ev["subject"]["id"],
-            "subject_name": ev["subject"]["name"], "actor_type": ev["actor"]["type"], "actor_id": ev["actor"]["id"],
-            "actor_name": ev["actor"]["name"], "value_names": list(ev["data"]),
+    return {"subject_type": ev["subject"]["type"], "subject_id": _party_text(ev["subject"]["id"]),
+            "subject_name": _party_text(ev["subject"]["name"]), "actor_type": ev["actor"]["type"],
+            "actor_id": _party_text(ev["actor"]["id"]), "actor_name": _party_text(ev["actor"]["name"]),
+            "value_names": list(ev["data"]),
             "value_values": list(ev["data"].values())}
 
 
@@ -275,6 +281,8 @@ def _read_notes(source: core.Source) -> Iterator[core.Row | core.Refused]:
         yield core.Refused("O04b", "siem-cursor.xml", str(e))
         return
     for target in SIEM_TARGETS:
+        if source.siem_targets is not None and target not in source.siem_targets:
+            continue    # a row for a target that is not configured would later send old events again
         yield core.Row("audit.siem_target", (target,), {
             "target": target, "last_id": last, "failures": number["failures"], "gaps": number["gaps"],
             "anchored_at": None, "anchored_id": number["anchored"] or None,
@@ -349,6 +357,9 @@ def _read_head(source: core.Source) -> Iterator[core.Row | core.Refused]:
         below, anchor = chained[0]["id"] - 1, bytes.fromhex(chained[0]["prev_hash"])
         if not below:
             anchor = None
+    elif chained and chained[0]["prev_hash"] != schema.ZERO_HASH:     # the program's import only logs a warning
+        yield core.Refused("O02", f"events id {chained[0]['id']}",
+                           "the chain starts after a hash no high-water mark accounts for: not recorded as a prune")
     yield core.Row("audit.chain_head", (True,), {
         "singleton": True, "last_id": last, "chain_id": newest["id"] if newest else 0,
         "chain_hash": bytes.fromhex(newest["entry_hash"] if newest else schema.ZERO_HASH),
@@ -411,9 +422,9 @@ def _read_storage(source: core.Source) -> Iterator[core.Row | core.Refused]:
             storage.from_xml(text)
             document["xml"] = _storable(text)
     except core.Unreadable as e:
-        yield core.Refused("I08", path.name, str(e))
+        yield core.Refused("I08", path.name, str(e), stops=True)
     except (UnicodeDecodeError, storage.StorageError, _Bad):
-        yield core.Refused("I08", path.name, "not a readable storage list")
+        yield core.Refused("I08", path.name, "not a readable storage list", stops=True)
     try:
         data = core.read_bytes(kept)
         if data is not None:
@@ -491,7 +502,8 @@ def _documents(source: core.Source, code: str, name: str, table: str, part: str,
         except _Bad as e:
             yield core.Refused(code, f"{name} inventory {n}", str(e))
             continue
-        yield core.Row(table, (authority,), {"authority": authority, "revision": revision, "document": document})
+        yield core.Row(table, (authority,), {"authority": authority, "revision": revision, "document": document},
+                       (("authority", "id"), ("key.0", "id"), ("document.authority", "id")))
 
 
 def _read_equivalence(source: core.Source) -> Iterator[core.Row | core.Refused]:
@@ -525,7 +537,8 @@ def _read_shopping(source: core.Source) -> Iterator[core.Row | core.Refused]:
                 yield core.Refused("M20", f"{name} inventory {n} entry {m}", "not a shopping policy")
                 continue
             yield core.Row("ops.shopping_policy", (authority, filament), {
-                "authority": authority, "filament_id": filament, "data": data, "revision": revision})
+                "authority": authority, "filament_id": filament, "data": data, "revision": revision},
+                (("authority", "id"), ("key.0", "id"), ("data.authority", "id")))
 
 
 def _read_currency(source: core.Source) -> Iterator[core.Row | core.Refused]:
@@ -549,7 +562,8 @@ def _read_currency(source: core.Source) -> Iterator[core.Row | core.Refused]:
         except (core.Unreadable, _Bad) as e:
             yield core.Refused("M21", path.name, str(e))
             continue
-        yield core.Row("ops.price_currency", (match[1],), {"authority_sha256": match[1], "currency": value})
+        yield core.Row("ops.price_currency", (match[1],), {"authority_sha256": match[1], "currency": value},
+                       (("authority_sha256", "sha256"), ("key.0", "sha256")))
 
 
 def _sqlite_rows(path: Path, table: str, query: str) -> list[tuple]:
@@ -587,7 +601,7 @@ def _read_acknowledged(source: core.Source) -> Iterator[core.Row | core.Refused]
             yield core.Refused("M15", f"{name} row {n}", str(e))
             continue
         yield core.Row("ops.health_acknowledged", (authority, evidence),
-                       {"authority": authority, "evidence": evidence})
+                       {"authority": authority, "evidence": evidence}, (("authority", "id"), ("key.0", "id")))
 
 
 def _read_preferences(source: core.Source) -> Iterator[core.Row | core.Refused]:
@@ -611,7 +625,8 @@ def _read_preferences(source: core.Source) -> Iterator[core.Row | core.Refused]:
             yield core.Refused("M19", f"{name} row {n}", "not a preference record")
             continue
         yield core.Row("ops.inventory_preference", (scope, authority),
-                       {"scope": scope, "authority": authority, "data": data})
+                       {"scope": scope, "authority": authority, "data": data},
+                       (("authority", "id"), ("key.1", "id"), ("data.authority", "id")))
 
 
 # ---------------------------------------------------------------- the last drill result

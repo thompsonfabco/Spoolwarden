@@ -212,7 +212,8 @@ def _table_rows(db, code: str, name: str, table: str, columns: dict, keys: tuple
             yield core.Refused(code, f"{name} {source_table} record {number}",
                                f"the column {bad} holds a value the database cannot take")
             continue
-        yield core.Row(table, tuple(values[k] for k in keys), values)
+        identity = (("authority", "id"), (f"key.{keys.index('authority')}", "id")) if "authority" in keys else ()
+        yield core.Row(table, tuple(values[k] for k in keys), values, identity)
 
 
 def _read_meta(source: core.Source):
@@ -337,6 +338,9 @@ def _printers(source: core.Source):
         return
     for folder in folders:
         if not registry.SERIAL.fullmatch(folder.name):
+            if folder.is_dir():
+                yield None, core.Refused("I22", f"printers/{folder.name}",
+                                         "a printer folder whose name the program does not read")
             continue
         if folder.is_symlink():
             yield None, core.Refused("I22", f"printers/{folder.name}", "a link instead of a folder")
@@ -353,9 +357,12 @@ class _Log:
     """What one printer's usage files hold, merged in the order the program reads them."""
 
     def __init__(self, serial: str, folder: Path):
+        from .. import datastore_mode
         from ..bridge import usage
 
         self.usage = usage          # the module that owns the formats
+        # errors of an entry whose deduction was refused: what bridge/settlement.py gives `_refuse`
+        self.refusals = {"spoolman_failed", usage.SpoolChanged.code, *datastore_mode.REASONS}
         self.serial = serial        # the printer
         self.folder = folder        # its state folder
         self.entries = {}           # entry id -> (record, listed month or None, store code, place, file)
@@ -492,6 +499,8 @@ class _Log:
         for path in names:
             found = _PLAN.fullmatch(path.name)
             place = f"usage/{path.name}"
+            if settlement.LEFT_FILE.fullmatch(path.name):
+                self.refuse("I27", place, "what a stopped write of a settlement left: not imported")
             if not found:
                 continue
             try:
@@ -505,7 +514,8 @@ class _Log:
                 self.refuse("I27", place, "a damaged settlement")
             elif "rows" not in plan:
                 if any(item[0].get("print_id") == plan["print_id"] for item in self.entries.values()):
-                    continue    # its entry is in the log: the plan holds nothing more
+                    self.refuse("I27", place, "a settlement without rows for a print already in the log: not imported")
+                    continue
                 self.refuse("I27", place, "a print that stopped before its amounts were known: finish it in the Hub")
             else:
                 for row in plan["rows"]:
@@ -567,7 +577,7 @@ class _Log:
             if reason:
                 self.refuse(code, place, reason)
                 continue
-            yield core.Row("inventory.usage_entry", (self.serial, key), values)
+            yield core.Row("inventory.usage_entry", (self.serial, key), values, (("inventory_authority", "id"),))
         for key, (_, code, place, _path) in self.undone.items():
             if key not in self.entries:
                 self.refuse(code, place, "an undo of an entry that is not there")
@@ -609,7 +619,7 @@ class _Log:
                           event_material=row.get("material"))
         else:
             # A final entry without a plan: its plan went only after every event was out.
-            if record.get("error") == "spoolman_failed" and charged:
+            if record.get("error") in self.refusals and charged:
                 state = "refused"
             elif record.get("error") == usage.UNCERTAIN and charged:
                 state = "uncertain"
@@ -676,26 +686,25 @@ def _read_bambu(source: core.Source):
 
 # ---------------------------------------------------------------- the Klipper usage log
 
-def _klipper_record(element) -> dict | None:
-    """An <entry> of usage.xml as the program's record; None when a number in it is not one."""
+def _klipper_record(element) -> dict:
+    """An <entry> of usage.xml as the program reads it (`bridge.klipper.usage._read`): a number it cannot use is none,
+    and an outcome it does not know is taken from the status."""
+    from ..bridge.klipper import usage
+
     record = {name: element.get(name) for name in ("job", "file", "status")}
     for name, attribute in (("material", "material"), ("vendor", "vendor"), ("name", "name"),
-                            ("color_hex", "color-hex"), ("printer_name", "printer-name"), ("outcome", "outcome"),
+                            ("color_hex", "color-hex"), ("printer_name", "printer-name"),
                             ("inventory_authority", "inventory_authority"), ("spool_registered", "spool_registered"),
                             ("price_currency", "price_currency"), ("price_source", "price_source")):
         record[name] = element.get(attribute) or None
     for name, attribute in (("started", "started"), ("ended", "ended"), ("filament_mm", "filament-mm"),
                             ("grams", "grams"), ("price_amount", "price_amount"),
                             ("price_weight_g", "price_weight_g")):
-        text = element.get(attribute)
-        try:
-            record[name] = None if text is None else float(text)
-        except ValueError:
-            return None
-    spool = element.get("spool-id")
-    if spool and not (spool.isascii() and spool.isdigit()):
-        return None
-    record["spool_id"] = int(spool) if spool else None
+        record[name] = usage._num(element.get(attribute))
+    spool = element.get("spool-id") or ""
+    record["spool_id"] = int(spool) if spool.isascii() and spool.isdigit() else None
+    outcome = element.get("outcome")
+    record["outcome"] = outcome if outcome in usage._OUTCOMES else usage._outcome(element.get("status", ""))
     return record
 
 
@@ -724,7 +733,7 @@ def _read_klipper(source: core.Source):
         for number, element in enumerate(root, 1):
             where = f"{place} entry {number}"
             key, record = element.get("id"), _klipper_record(element)
-            values = None if record is None or not key else _usage_values("moonraker", serial, key, record)
+            values = _usage_values("moonraker", serial, key, record) if key else None
             if element.tag != "entry" or values is None:
                 yield core.Refused("I28", where, "not an entry the database can take")
             elif values["ended"] is None:
@@ -735,7 +744,7 @@ def _read_klipper(source: core.Source):
             else:
                 seen[key] = element.attrib
                 values["month"] = values["ended"].strftime("%Y-%m")
-                yield core.Row("inventory.usage_entry", (serial, key), values)
+                yield core.Row("inventory.usage_entry", (serial, key), values, (("inventory_authority", "id"),))
 
 
 def _read_usage(source: core.Source):
