@@ -54,6 +54,36 @@ def copy_epoch_root() -> None:
         dm.write_record(replace(current, epoch=max(current.epoch, target.epoch)))
 
 
+def mark_stale_root() -> None:
+    """Move an ENTERPRISE_PG record to RECOVERY_REQUIRED when root's own read finds the database older than the record.
+    Nothing a caller observed is taken: a database that is current changes nothing, any other mismatch refuses."""
+    helper_client.require_root("recording a stale database")
+    before = dm.read_mode()
+    if before.mode != dm.ENTERPRISE_PG or before.record is None:
+        raise before.refusal()
+    try:
+        _read_target()      # verify_target compares the database with the record
+    except dm.DatastoreRefused as exc:
+        if exc.reason != "stale_dataset":
+            raise
+    else:
+        return
+
+    with dm.record_lock():
+        state = dm.read_mode()
+        if state.record != before.record:   # changed while the database was read: the next check decides
+            return
+        dm.write_record(dm.transition(state.record, dm.RECOVERY_REQUIRED, reason="stale_dataset"))
+
+
+def mark_stale() -> None:
+    """Ask root to check the database for itself and record it as stale."""
+    if helper_client.root_process():
+        mark_stale_root()
+        return
+    helper_client.call("datastore_mark_stale")
+
+
 def copy_epoch() -> None:
     """Request a fresh observation, never a caller-selected epoch."""
     if helper_client.root_process():

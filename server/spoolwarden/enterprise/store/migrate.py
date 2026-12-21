@@ -167,9 +167,17 @@ def parse_datastore_modes(data: bytes | str) -> frozenset[str]:
     return frozenset(root.attrib.get("datastore_modes", "").split())
 
 
-def read_minimum_release() -> str | None:
+def read_minimum_release(cursor: Any = None) -> str | None:
     """The oldest release the cutover row (`sw_meta.datastore_singleton`) allows on this dataset, or None when it names
-    none. Raises when there is no database configured or it cannot be read."""
+    none. Raises when there is no database configured or it cannot be read. `cursor` reads on a connection the caller
+    holds: the store refuses while the record says RECOVERY_REQUIRED."""
+    def read(cur: Any) -> str | None:
+        cur.execute("SELECT minimum_release FROM sw_meta.datastore_singleton")
+        row = cur.fetchone()
+        return str(row[0]) if row is not None and row[0] is not None else None
+
+    if cursor is not None:
+        return read(cursor)
     if not (config.paths().etc / "enterprise" / "database.xml").is_file():
         raise FileNotFoundError("database.xml is missing")
 
@@ -179,9 +187,7 @@ def read_minimum_release() -> str | None:
     st_handle = get_store("helper" if is_root else "service")
     ctx_cm = st_handle.read.helper() if is_root else st_handle.read.task("status")
     with ctx_cm as tx:
-        tx.cur.execute("SELECT minimum_release FROM sw_meta.datastore_singleton")
-        row = tx.cur.fetchone()
-        return str(row[0]) if row is not None and row[0] is not None else None
+        return read(tx.cur)
 
 
 def schema_requirement() -> tuple[int, int]:
