@@ -8,7 +8,7 @@ start-up self-check, and five sample RLS reads, and tears down the throwaway
 cluster. This module contains no SQL of its own.
 
 A converted Hub (ENTERPRISE_PG) and an archive of that mode take no restore run:
-a copy of the archive in the drill's folder (opened if sealed) is loaded and proved
+the archive, copied into the drill's folder (opened if sealed), is loaded and proved
 against its manifest (counts, digests, artifacts in the dump), the live epoch is
 raised, and the throwaway target is never bound.
 """

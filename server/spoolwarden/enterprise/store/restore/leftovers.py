@@ -106,6 +106,8 @@ def work_folder() -> Iterator[Path]:
     """This run's own work folder, held and marked for as long as it runs and removed afterwards."""
     with bio.scratch_dir(policy._scratch_parent(), PREFIX) as work:
         fd = None if os.name == "nt" else _lock(work)
+        if fd is None and os.name != "nt":      # without the lock another run could remove it while it is in use
+            raise Refused("work", f"the work folder {work} could not be held; nothing was changed")
         try:
             (work / MARK).write_bytes(_MARK_TEXT)
             yield work
