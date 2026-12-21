@@ -563,7 +563,7 @@ def _drill(
             drill_work.mkdir(mode=_PRIVATE_DIR_MODE)
             opened = drill_work / "opened.dump"  # the load and the artifact check read this, not the operator's file
             restore.pg_dump_restore._copy_dump_in(actual_dump, opened)
-            restore.verify_drill_archive(admin_conninfo, opened, manifest, drill_work)
+            restore.verify_drill_archive(admin_conninfo, opened, manifest, drill_work, run_id=run_id)
         else:
             res = restore.run(
                 actual_dump,

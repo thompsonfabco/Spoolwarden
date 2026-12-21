@@ -16,15 +16,17 @@ from spoolwarden.enterprise.store.restore import verifier
 LIVE = "live-system"        # made-up system identifier of the live cluster
 SCRATCH = "scratch-system"  # made-up system identifier of the drill's cluster
 BLOB = "a" * 64             # made-up artifact digest
+RUN = "1" * 32              # made-up identity of this drill run
 
 
 class Target:
-    """The throwaway cluster as the two SQL reads of the drill see it."""
+    """The throwaway cluster as the SQL reads of the drill see it."""
 
     def __init__(self, system=SCRATCH, row=False, loaded=("cut-1", 4)):
         self.system = system    # what pg_control_system answers
         self.row = row          # a cutover row before the load
         self.loaded = loaded    # the copied cutover row after it
+        self.held = RUN         # the run identity the server was started with
         self.asked = ""         # the last statement
         self.statements = []    # every statement, to show none writes
 
@@ -34,6 +36,9 @@ class Target:
     def close(self):
         pass
 
+    def rollback(self):
+        pass
+
     def execute(self, statement, params=None):
         self.asked = statement
         self.statements.append(statement)
@@ -41,6 +46,8 @@ class Target:
     def fetchone(self):
         if "pg_control_system" in self.asked:
             return (self.system,)
+        if "current_setting" in self.asked:
+            return (self.held,)
         return self.loaded
 
 
@@ -70,7 +77,7 @@ def archive(monkeypatch):
 
 
 def test_an_archive_is_loaded_into_a_separate_cluster_and_only_read_back(archive, tmp_path):
-    verifier.verify_drill_archive("target", tmp_path / "d.dump", _manifest(), tmp_path / "work")
+    verifier.verify_drill_archive("target", tmp_path / "d.dump", _manifest(), tmp_path / "work", run_id=RUN)
     assert archive.loads == [tmp_path / "d.dump"]
     assert all(statement.startswith("SELECT ") for statement in archive.target.statements)
 
@@ -84,7 +91,14 @@ def test_a_live_or_unproven_target_is_refused_before_loading(archive, monkeypatc
     archive.target = Target(system=system, row=row)
     _live(monkeypatch, live)
     with pytest.raises(StoreError, match="drill target refused"):
-        verifier.verify_drill_archive("target", tmp_path / "d.dump", _manifest(), tmp_path / "work")
+        verifier.verify_drill_archive("target", tmp_path / "d.dump", _manifest(), tmp_path / "work", run_id=RUN)
+    assert archive.loads == []
+
+
+def test_a_loading_connection_that_reaches_another_server_loads_nothing(archive, tmp_path):
+    archive.target.held = None
+    with pytest.raises(StoreError, match="drill target refused"):
+        verifier.verify_drill_archive("target", tmp_path / "d.dump", _manifest(), tmp_path / "work", run_id=RUN)
     assert archive.loads == []
 
 
@@ -94,7 +108,7 @@ def test_a_target_substituted_during_the_load_is_refused(archive, monkeypatch, t
 
     monkeypatch.setattr(restore.load, "load", swap)
     with pytest.raises(StoreError, match="not the cluster this drill loaded"):
-        verifier.verify_drill_archive("target", tmp_path / "d.dump", _manifest(), tmp_path / "work")
+        verifier.verify_drill_archive("target", tmp_path / "d.dump", _manifest(), tmp_path / "work", run_id=RUN)
 
 
 @pytest.mark.parametrize("loaded,state,message", [
@@ -105,7 +119,7 @@ def test_a_target_substituted_during_the_load_is_refused(archive, monkeypatch, t
 def test_a_changed_cutover_row_or_artifact_fails(archive, tmp_path, loaded, state, message):
     archive.target, archive.blobs = Target(loaded=loaded), {BLOB: state}
     with pytest.raises(StoreError, match=message):
-        verifier.verify_drill_archive("target", tmp_path / "d.dump", _manifest(), tmp_path / "work")
+        verifier.verify_drill_archive("target", tmp_path / "d.dump", _manifest(), tmp_path / "work", run_id=RUN)
 
 
 @pytest.fixture
@@ -131,7 +145,7 @@ def run(monkeypatch, tmp_path):
         "read_dump_manifest": lambda sidecar: manifest,
         "make_conninfo": lambda **params: params["user"],
         "verify_drill_identity": lambda target, run_id: None,
-        "verify_drill_archive": lambda target, path, found, work: calls.extend(
+        "verify_drill_archive": lambda target, path, found, work, run_id: calls.extend(
             [("load", target), ("dump", path.parent == work and path.read_bytes())]),
         "verify_drill_audit_chain": lambda target: None,
         "verify_drill_self_check": lambda target: None,

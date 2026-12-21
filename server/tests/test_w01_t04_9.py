@@ -140,7 +140,7 @@ def test_a_drill_pointed_elsewhere_neither_loads_restores_nor_raises(monkeypatch
         "_restore_pending_row_state": lambda conninfo: False,
         "read_dump_manifest": lambda sidecar: SimpleNamespace(mode=mode),
         "make_conninfo": lambda **params: params["user"],
-        "verify_drill_archive": lambda *args: calls.append("load"),
+        "verify_drill_archive": lambda *args, **kwargs: calls.append("load"),
         "run": lambda *args, **kwargs: calls.append("restore"),
         "record_drill_event": lambda **event: None,
     }.items():
