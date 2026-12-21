@@ -22,7 +22,7 @@ from pathlib import Path
 import tempfile
 import xml.etree.ElementTree as ET
 
-from . import datastore_mode
+from . import moved_store, datastore_mode
 
 FILE_NAME = "inventory-api-clients.xml"    # the file's name in the Hub's settings folder
 ROLES = ("read", "read-write")             # what a client may do; the first is the default for a new entry (N3)
@@ -212,9 +212,24 @@ def _load_raw(file: Path | None = None) -> ClientList:
     return parse(raw)
 
 
-def load(file: Path | None = None) -> ClientList:
+def _records():
+    return moved_store.forms().Records("ops.api_client_list", ("singleton",), json_columns=("clients",),
+                                       version="revision")
+
+
+def _load_database(process: str | None = None) -> ClientList:
+    with moved_store.reading(process) as tx:
+        row = _records().get(tx, True)
+    if row is None:
+        return EMPTY
+    return ClientList(row["bind"], _check([Client(c["address"], c["name"], c["role"]) for c in row["clients"]]))
+
+
+def load(file: Path | None = None, *, process: str | None = None) -> ClientList:
     """The list in the file; EMPTY when there is no file. Raises ClientsError for a broken file, OSError when it
     cannot be read."""
+    if moved_store.in_database("I06"):
+        return _load_database(process)
     file = path() if file is None else file
     datastore_mode.guard_store("I06", file, backend="file")
     return _load_raw(file)
@@ -242,16 +257,21 @@ def read_for_install() -> ClientList:
     return read(file)
 
 
-def read(file: Path | None = None) -> ClientList:
+def read(file: Path | None = None, *, process: str | None = None) -> ClientList:
     """Unreadable client lists admit nobody. Mode and seal refusals propagate to the listener."""
     try:
-        return load(file)
+        return load(file, process=process)
     except (OSError, ClientsError):
         return EMPTY
 
 
 def save(clients: ClientList, file: Path | None = None) -> None:
     """Write the file atomically, mode 0644 (run as root, so it is root-owned); an empty list removes it."""
+    if moved_store.in_database("I06"):
+        with moved_store.transaction("I06") as tx:
+            _records().put(tx, {"singleton": True, "bind": clients.bind, "clients": [
+                {"address": c.address, "name": c.name, "role": c.role} for c in clients.clients]})
+        return
     file = path() if file is None else file
     datastore_mode.guard_store("I06", file, backend="file")
     if not clients.clients:
@@ -313,8 +333,11 @@ def change(op: str, address: str, *, name: str = "", role: str | None = None, fi
     from . import config, moonraker_takeover as takeover
 
     file = path() if file is None else file
-    datastore_mode.guard_store("I06", file, backend="file")
-    before = _load_raw(file)
+    if moved_store.in_database("I06"):
+        before = _load_database()
+    else:
+        datastore_mode.guard_store("I06", file, backend="file")
+        before = _load_raw(file)
     cfg = config.load()
     if op == "add":
         if role is not None:

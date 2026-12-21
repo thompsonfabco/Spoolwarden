@@ -113,8 +113,10 @@ def change(state, values, now):
 
 def hub_schedule(user_id, values=None):
     """Store a signed-in user's Hub schedule independently of device/push preferences."""
-    from . import config, datastore_mode, demo, events
+    from . import config, datastore_mode, demo, events, moved_store
     ref = hashlib.sha256(user_id.encode()).hexdigest()
+    if moved_store.in_database("O15"):
+        return _database_schedule(ref, values)
     name = f"alert-schedule-{ref}.json"
     path = demo.where(config.paths().state / name, name)
     datastore_mode.guard_store("O15", path)
@@ -129,4 +131,19 @@ def hub_schedule(user_id, values=None):
     checked = schedule(values)
     path.parent.mkdir(parents=True, exist_ok=True)
     events.EventStore()._atomic(path, json.dumps({"version": 1, "schedule": checked}).encode())
+    return checked
+
+
+def _database_schedule(ref, values):
+    """`hub_schedule` on `monitoring.alert_schedule`."""
+    from . import moved_store
+    from .enterprise.store.repos import forms
+    table = forms.Records("monitoring.alert_schedule", ("user_ref",), json_columns=("schedule",))
+    if values is None:
+        with moved_store.read() as tx:
+            row = table.get(tx, ref)
+        return schedule({} if row is None else row["schedule"])
+    checked = schedule(values)
+    with moved_store.write() as tx:
+        table.put(tx, {"user_ref": ref, "schedule": checked})
     return checked

@@ -103,9 +103,10 @@ def test_artifact_direct_sites_refuse(rec, mode, reason, monkeypatch):
     monkeypatch.setattr(config, "load", lambda: {})
     monkeypatch.setattr(service, "capability_enabled", lambda *_a, **_kw: True)
     monkeypatch.setattr(service, "require_capability", lambda *_a, **_kw: None)
-    with pytest.raises(dm.DatastoreRefused) as exc_sweep:
-        artifact_store.sweep_expired()
-    assert exc_sweep.value.reason == reason and exc_sweep.value.action
+    if mode != dm.ENTERPRISE_PG:     # there the sweep and finalize work on the database; the file sites still refuse
+        with pytest.raises(dm.DatastoreRefused) as exc_sweep:
+            artifact_store.sweep_expired()
+        assert exc_sweep.value.reason == reason and exc_sweep.value.action
 
     with pytest.raises(dm.DatastoreRefused) as exc_reap:
         artifact_store._reap_one(uid, quarantine, objects, locked=True)
@@ -118,6 +119,8 @@ def test_artifact_direct_sites_refuse(rec, mode, reason, monkeypatch):
             artifact_store._publish(None, uid, scratch, objects, digest, stream)
         assert exc_pub.value.reason == reason and "O40" in exc_pub.value.detail
 
+    if mode == dm.ENTERPRISE_PG:
+        return
     row = {"byte_length": 5, "digest": digest, "filename": "part.gcode", "received": 5}
     monkeypatch.setattr(artifact_store, "_write_tx", lambda *_a, **_kw: (None, row, quarantine, objects, scratch))
     with pytest.raises(dm.DatastoreRefused) as exc_fin:

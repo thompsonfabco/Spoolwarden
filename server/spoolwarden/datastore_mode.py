@@ -599,6 +599,9 @@ def health_fields() -> dict[str, str]:
 GUARD_BACKENDS = ("file", "sqlite", "postgresql")    # what a guarded store is kept in; file and sqlite are one class
 GUARD_GENERIC = "(generic)"                # the guard-list code of a shared writer that serves several stores
 REFUSAL_CODE = "datastore_refused"         # the error code every interface answers a mode refusal with (503)
+# File stores that stay files in ENTERPRISE_PG (datastore-mode.md, "File exceptions in ENTERPRISE_PG"): the web unit's
+# event hand-over queue and its rejected items. A transport queue, never an authority; seals still close them.
+PG_FILE_EXCEPTIONS = frozenset({"O18", "O19"})
 
 
 def guard_store(code: str, path: Path | str | None = None, *, backend: str = "file",
@@ -625,7 +628,8 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
         raise DatastoreRefused(state.reason or "recovery_required", f"{where} ({state.detail})" if state.detail
                                else where, mode=RECOVERY_REQUIRED, action=state.action or None)
     files = backend != "postgresql"
-    if not storage_backend_allowed(state.mode, "sqlite" if files else "postgresql"):   # "file" is the sqlite class
+    excepted = files and state.mode == ENTERPRISE_PG and code in PG_FILE_EXCEPTIONS
+    if not excepted and not storage_backend_allowed(state.mode, "sqlite" if files else "postgresql"):  # "file" = sqlite
         if files:   # ENTERPRISE_PG: every authoritative file store has moved to PostgreSQL
             raise DatastoreRefused("sealed_source", f"{where} (the record says {state.mode})", mode=state.mode)
         raise DatastoreRefused("recovery_required", f"{where} (a PostgreSQL store, but the record says {state.mode})",

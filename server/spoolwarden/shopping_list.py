@@ -6,7 +6,7 @@ import math
 
 from pathlib import Path
 
-from . import config, datastore_mode, demo, inventory, locks, pairing, safe_fs
+from . import moved_store, config, datastore_mode, demo, inventory, locks, pairing, safe_fs
 
 
 def _path() -> Path:
@@ -20,7 +20,17 @@ class RevisionConflict(ValueError):
     """A different editor saved a newer revision of this SKU."""
 
 
+def _records():
+    return moved_store.forms().Records("ops.shopping_policy", ("authority", "filament_id"), json_columns=("data",))
+
+
 def _read() -> dict:
+    if moved_store.in_database("M20"):
+        found: dict = {}
+        with moved_store.reading() as tx:
+            for row in _records().rows(tx):
+                found.setdefault(row["authority"], {})[row["filament_id"]] = row["data"]
+        return found
     path = _path()
     datastore_mode.guard_store("M20", path, backend="file")
     try:
@@ -51,18 +61,25 @@ def save(authority: str, filament: dict, body: dict) -> None:
         raise ValueError("Invalid shopping revision.")
     policy = {k: _quantity(body.get(k), unit) for k in ("target", "pending", "quantity")}
     policy.update(unit=unit, name=_name(filament), revision=body.get("revision", 0))
+    database = moved_store.in_database("M20")
     path = _path()
-    datastore_mode.guard_store("M20", path, backend="file")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _LOCK:
+    if not database:
+        datastore_mode.guard_store("M20", path, backend="file")
+        path.parent.mkdir(parents=True, exist_ok=True)
+    with moved_store.transaction("M20") if database else _LOCK:
         data = _read()
         entries = data.setdefault(authority, {})
         if entries.get(fid, {}).get("revision", 0) != policy["revision"]:
             raise RevisionConflict("Shopping settings changed. Reload before saving.")
         policy["revision"] += 1
         entries[fid] = policy
-        datastore_mode.guard_store("M20", path, backend="file")
-        pairing._write_atomic(path, json.dumps(data).encode("utf-8"), 0o600, state_owned=True)
+        if database:
+            with moved_store.reading() as tx:
+                _records().put(tx, {"authority": authority, "filament_id": fid, "data": policy,
+                                    "revision": policy["revision"]})
+        else:
+            datastore_mode.guard_store("M20", path, backend="file")
+            pairing._write_atomic(path, json.dumps(data).encode("utf-8"), 0o600, state_owned=True)
 
 
 def _name(filament: dict) -> str:

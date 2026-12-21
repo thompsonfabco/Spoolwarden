@@ -14,7 +14,7 @@ import time
 import uuid
 from sys import float_info
 
-from . import config, datastore_mode, demo, operational_state, printer_observations
+from . import config, datastore_mode, demo, moved_store, operational_state, printer_observations
 from . import printer_care_baseline as baseline
 
 _LOCK = threading.Lock()  # Serialize edits and idempotency receipts for the Hub-owned records.
@@ -35,13 +35,40 @@ def _path(pid):
     return demo.where(config.paths().state / "printer-care" / name, "printer-care/" + name)
 
 
+def recorded(pid):
+    """Whether anything is recorded for this printer."""
+    if moved_store.in_database("O25"):
+        from .enterprise.store.repos import operations_c
+        with moved_store.read() as tx:
+            return operations_c.has_care(tx, pid)
+    return _guarded_path(pid).exists()
+
+
 def _read(pid):
-    state = operational_state.read(_guarded_path(pid), {"version": 1, "printer": pid, "schedules": {}, "completions": [],
-                                               "downtime": [], "failures": {}, "capability": {}, "receipts": {},
-                                               "meters": {}})
+    empty = {"version": 1, "printer": pid, "schedules": {}, "completions": [], "downtime": [], "failures": {},
+             "capability": {}, "receipts": {}, "meters": {}}
+    if moved_store.in_database("O25"):
+        from .enterprise.store.repos import operations_c
+        with moved_store.read() as tx:
+            state = operations_c.load_care(tx, pid) or empty
+    else:
+        state = operational_state.read(_guarded_path(pid), empty)
     if state.get("version") != 1 or state.get("printer") != pid:
         raise ValueError("Invalid printer maintenance record.")
     return state
+
+
+def _write(pid, state):
+    """Save under `_LOCK`; only the Hub process writes these records."""
+    if not moved_store.in_database("O25"):
+        operational_state.write(_guarded_path(pid), state)
+        return
+    raw = json.dumps(state, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    if len(raw) > operational_state.MAX_BYTES:     # the file's ceiling
+        raise ValueError("operational state exceeds size limit")
+    from .enterprise.store.repos import operations_c
+    with moved_store.write() as tx:
+        operations_c.save_care(tx, pid, state)
 
 
 def _text(value, length, required=True):
@@ -144,14 +171,14 @@ def _observe(state, unit, sample, source, now, *, incremental=False):
 def refresh(pid, now):
     """Increment observed lifetime counters from retained transaction IDs and disjoint witnessed print intervals."""
     from . import analytics, enterprise, operating_report
-    if enterprise.is_enabled() or demo.is_on() or not _guarded_path(pid).exists():
+    if enterprise.is_enabled() or demo.is_on() or not recorded(pid):
         return
     with _LOCK:
         state = _read(pid)
         if not state["schedules"]:
             return
         changed = False
-        source = operational_state.read(printer_observations._guarded_path(pid), {})
+        source = printer_observations.totals(pid)
         hours = state["meters"].get("hours", {})
         if "busy_seconds" in source and hours.get("source", "watcher") == "watcher":
             sample = source["busy_seconds"] / 3600
@@ -183,8 +210,8 @@ def refresh(pid, now):
                 changed = True
         if changed:
             # Recheck the observation source in case it was sealed during accounting.
-            printer_observations._guarded_path(pid)
-            operational_state.write(_guarded_path(pid), state)
+            printer_observations.check(pid)
+            _write(pid, state)
 
 
 def due_check():
@@ -194,7 +221,7 @@ def due_check():
         if not printer.configured:
             continue
         try:
-            if _guarded_path(pid).exists():
+            if recorded(pid):
                 refresh(pid, time.time())
         except Exception as exc:
             refusal = datastore_mode.refusal_from(exc)
@@ -349,5 +376,5 @@ def apply(pid, model, actor, data, evidence=None, now=None):
         else:
             raise ValueError("Unknown maintenance action.")
         state["receipts"][ref] = [action, actor, fingerprint]
-        operational_state.write(_guarded_path(pid), state)
+        _write(pid, state)
         return view(pid, now)

@@ -5,6 +5,8 @@ and never through a symbolic link (the same atomic write as the event store). It
 running-low threshold, the "only when it is the last spool" switch and the two storage limits; no per-device entries
 (a device keeps its own switch). A start never fails because of it: a file that cannot be read gives the
 defaults, one that cannot be written keeps the new values in memory; `problem()` says which, for the Checks row.
+In ENTERPRISE_PG the settings are the one row of `monitoring.alert_settings`: when the database does not answer, the
+last good values stay (with none, `load` raises) and `save` raises without keeping anything.
 
 Every event is written whatever the switches say; `is_alert` tells whether an alert type that is on covers an event.
 No texts are built here (EA3): functions return kinds, keys and numbers.
@@ -23,7 +25,7 @@ from typing import Callable
 
 from .core.registry import ContributionRegistry
 
-from . import config, datastore_mode, demo, events
+from . import config, datastore_mode, demo, events, moved_store
 
 log = logging.getLogger("spoolwarden.alerts")
 
@@ -216,6 +218,8 @@ def load() -> dict:
     """The settings in force: the file's when there is a good one, else the last good ones, else the defaults.
     Windows can report the same stamp after an equal-size rewrite, so read the file again there.
     Settings that could not be written stay in force from memory."""
+    if moved_store.in_database("O14"):
+        return _load_database()
     f = _path()
     with _lock:
         datastore_mode.guard_store("O14", f)
@@ -238,6 +242,66 @@ def load() -> dict:
         return _copy(values)
 
 
+def _settings_table():
+    from .enterprise.store.repos import forms
+    return forms.Records("monitoring.alert_settings", ("singleton",), json_columns=("document",))
+
+
+def _from_document(document) -> dict:
+    """The stored settings, checked as the file's are; a type this Hub does not know is skipped."""
+    if not isinstance(document, dict) or not isinstance(document.get("types", {}), dict):
+        raise AlertsError("it is not a set of alert settings")
+    known = defaults()["types"]
+    return check({**document, "types": {k: v for k, v in document.get("types", {}).items() if k in known}})
+
+
+def _unreadable(e: BaseException) -> None:
+    if _state["problem"] != f"unreadable: {_reason(e)}":
+        log.error("the alert settings cannot be read (%s)", _reason(e))
+    _state["problem"] = f"unreadable: {_reason(e)}"
+
+
+def _load_database() -> dict:
+    with _lock:
+        try:
+            with moved_store.read() as tx:
+                row = _settings_table().get(tx, True)
+            values = defaults() if row is None else _from_document(row["document"])
+        except moved_store.Unreachable as e:
+            _unreadable(e)
+            if _state["values"] is None:     # nothing read yet: the defaults would pass for the owner's choice
+                raise
+        except AlertsError as e:
+            _unreadable(e)
+            _state["values"] = _state["values"] or defaults()
+        else:
+            _state.update(values=values, problem=None)
+        return _copy(_state["values"])
+
+
+def _save_database(changes: dict) -> dict:
+    """One transaction with the row locked, so the Hub and the command line do not lose each other's change."""
+    with _lock:
+        table = _settings_table()
+        with moved_store.write() as tx:
+            row = table.get(tx, True, lock=True)
+            try:
+                cur = defaults() if row is None else _from_document(row["document"])
+            except AlertsError as e:         # as with a broken file: the last good values are written over it
+                _unreadable(e)
+                cur = _state["values"] or defaults()
+            new = check(_merged(_copy(cur), changes))
+            table.put(tx, {"singleton": True, "document": new})
+        _state.update(values=new, problem=None)
+    return _copy(new)
+
+
+def _merged(cur: dict, changes: dict) -> dict:
+    merged = {**cur, **{k: v for k, v in (changes or {}).items() if k != "types"}}
+    merged["types"] = {**cur["types"], **((changes or {}).get("types") or {})}
+    return merged
+
+
 def _copy(v: dict) -> dict:
     return {**v, "types": {key: v["types"].get(key, on) for key, _, on in all_types()}}
 
@@ -246,12 +310,11 @@ def save(changes: dict) -> dict:
     """Change settings: `changes` holds any of the keys of `defaults()` (`types` may hold only the types to change).
     The whole set is checked first (AlertsError), then written. A write that fails is logged once and the new values
     stay in force in memory (the next change and the next start try again); `problem()` says so. Returns the settings."""
+    if moved_store.in_database("O14"):
+        return _save_database(changes)
     f = _path()
     with _lock:
-        cur = load()
-        merged = {**cur, **{k: v for k, v in (changes or {}).items() if k != "types"}}
-        merged["types"] = {**cur["types"], **((changes or {}).get("types") or {})}
-        new = check(merged)
+        new = check(_merged(load(), changes))
         try:
             datastore_mode.guard_store("O14", f)
             f.parent.mkdir(parents=True, exist_ok=True)
@@ -269,7 +332,10 @@ def save(changes: dict) -> dict:
 def problem() -> tuple[str, str] | None:
     """(`unreadable` or `unsaved`, the reason) while alerts.xml cannot be read or cannot be written, else None: the
     Checks row "Alerts settings could not be saved ({reason})." is built from it (EA3)."""
-    load()
+    try:
+        load()
+    except moved_store.Unreachable as e:
+        return "unreadable", _reason(e)
     with _lock:
         p = _state["problem"]
         if p == "unwritten":

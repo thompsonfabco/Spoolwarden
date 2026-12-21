@@ -1,0 +1,108 @@
+"""ENTERPRISE_PG: the live profile trees (C02) and the builds (C04, M18) are written to and read from PostgreSQL."""
+import io
+import json
+import zipfile
+
+import pytest
+
+from spoolwarden import moved_store
+from spoolwarden.enterprise.store.errors import StoreError
+from spoolwarden.profiles import builds, statexml
+
+from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401
+
+STAMP = "20260102-030405"  # the one build these tests publish
+
+
+def make_tree(root, files: dict):
+    for rel, data in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return root
+
+
+def make_build(root, extra: dict | None = None):
+    """A finished build folder, as the builder leaves it before publishing."""
+    manifest = {"stamp": STAMP, "lines": {}, "presets": [], "filaments": {}}
+    make_tree(root, {"base/x.json": b'{"name": "x"}', "base/x.info": b"setting_id = A\n",
+                     "held/base/x.json": b'{"name": "x", "k": "1"}', "exports/t/manifest.json": b"{}",
+                     **(extra or {})})
+    (root / "BUILD.json").write_text(json.dumps(manifest), encoding="utf-8")
+    statexml.write_plain(root / "BUILD.json", manifest)
+    return manifest
+
+
+def counts() -> tuple[int, int, int]:
+    """The stored rows: builds, build files, held copies."""
+    with moved_store.read() as tx:
+        return (len(builds._BUILD.rows(tx)), len(builds._BUILD_FILES.rows(tx)), len(builds._BUILD_HELD.rows(tx)))
+
+
+def test_live_tree_is_stored_replaced_and_read_back(moved_pg, tmp_path):
+    first = make_tree(tmp_path / "one", {"base/a.json": b"{}", "base/a.info": b"i"})
+    builds._store_live("user", first, {"owner": "a", "live_hash": builds.tree_hash(first)})
+    assert builds.tree_hash(builds._live() / "user") == builds.tree_hash(first)
+    assert builds.meta()["owner"] == "a"
+    second = make_tree(tmp_path / "two", {"base/b.json": b"{}"})
+    system = make_tree(tmp_path / "sys", {"s.json": b"{}"})
+    builds._store_live("user", second, {"owner": "a", "live_hash": builds.tree_hash(second)})
+    builds._store_live("system", system, {**builds.meta(), "system_hash": builds.tree_hash(system)})
+    assert builds.tree_hash(builds._live() / "user") == builds.tree_hash(second)
+    assert builds._system_hash(builds.meta()) == builds.tree_hash(system)
+    assert not (builds._dir() / "live").exists()  # no file copy of the authority
+
+
+def test_meta_alone_is_saved_in_the_database(moved_pg):
+    builds._write_json(builds._live() / "meta.json", {"owner": "a"})
+    builds._write_json(builds._live() / "meta.json", {"owner": "b"})
+    assert builds.meta() == {"owner": "b"}
+
+
+def test_build_is_published_read_and_removed_with_its_files(moved_pg, tmp_path):
+    manifest = make_build(tmp_path / "b")
+    assert builds.manifest(STAMP) is None
+    builds._store_build(STAMP, tmp_path / "b", manifest)
+    assert builds.manifest(STAMP) == manifest and builds._has_build(STAMP)
+    with zipfile.ZipFile(io.BytesIO(builds.build_zip(STAMP))) as zf:
+        assert zf.read("base/x.json") == b'{"name": "x"}'
+        assert zf.read("BUILD.json") == (tmp_path / "b" / "BUILD.json").read_bytes()
+    held = builds._build_folder(STAMP) / "held" / "base" / "x.json"
+    assert held.read_bytes() == b'{"name": "x", "k": "1"}'
+    assert not (builds._dir() / "builds" / STAMP).exists()
+    builds._remove_build(builds._builds() / STAMP)
+    assert counts() == (0, 0, 0)
+    assert builds.manifest(STAMP) is None and not builds._has_build(STAMP)
+
+
+def test_build_with_a_file_that_cannot_be_stored_is_not_visible(moved_pg, tmp_path):
+    manifest = make_build(tmp_path / "b", {"zz/unknown.json": b"{}"})
+    with pytest.raises(StoreError):
+        builds._store_build(STAMP, tmp_path / "b", manifest)
+    assert counts() == (0, 0, 0) and builds.manifest(STAMP) is None
+
+
+def test_damaged_live_file_is_not_served(moved_pg, tmp_path):
+    tree = make_tree(tmp_path / "t", {"base/a.json": b"{}"})
+    builds._store_live("user", tree, {"owner": "a", "live_hash": builds.tree_hash(tree)})
+    with moved_store.write() as tx:
+        builds._LIVE_FILES.change(tx, {"tree": "user", "rel_path": "base/a.json"}, {"content": b"changed"})
+    with pytest.raises(StoreError, match="damaged"):
+        builds._live()
+
+
+def test_damaged_build_file_is_not_served(moved_pg, tmp_path):
+    builds._store_build(STAMP, tmp_path / "b", make_build(tmp_path / "b"))
+    with moved_store.write() as tx:
+        builds._BUILD_FILES.change(tx, {"stamp": STAMP, "tree": "base", "name": "x.json"}, {"content": b"changed"})
+    with pytest.raises(StoreError, match="damaged"):
+        builds.build_zip(STAMP)
+
+
+@pytest.mark.parametrize("read", [
+    lambda: builds.manifest(STAMP), lambda: builds.meta(), lambda: builds.system_store(),
+    lambda: builds.orca_store(), lambda: builds.build_zip(STAMP), lambda: builds._has_build(STAMP),
+])
+def test_unreachable_database_never_reads_as_empty(moved_unreachable, read):
+    with pytest.raises(moved_store.Unreachable):
+        read()

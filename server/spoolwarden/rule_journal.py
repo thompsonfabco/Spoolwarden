@@ -12,11 +12,15 @@ import json
 import re
 import threading
 
-from . import config, datastore_mode, demo, events, operational_state, rules
+from . import config, datastore_mode, demo, events, moved_store, operational_state, rules
+from .enterprise.store.repos import forms
 
 FILE = "operational-rules.json"
 MAX_PENDING = 1000
 BATCH = 100
+_CURSOR = forms.Records("ops.rule_cursor", ("singleton",))  # one row: the last event the rules saw
+_INTENTS = forms.Records("ops.rule_intent", ("rule", "event_id"), json_columns=("arguments",))  # pending intents
+_FIELDS = ("rule", "event_id", "action", "arguments", "status", "definition", "event_digest")  # an intent's columns
 
 
 def _fingerprint(rule):
@@ -43,16 +47,57 @@ class RuleJournal:
 
     def _path(self):
         path = self.path if self.path is not None else config.paths().state / FILE
-        datastore_mode.guard_store("O06", path)
+        self._guard(path)
         return path
+
+    def _guard(self, path):
+        if not moved_store.in_database("O06"):
+            datastore_mode.guard_store("O06", path)
+
+    def _exists(self, path):
+        if not moved_store.in_database("O06"):
+            return path.exists()
+        with moved_store.read() as tx:
+            return _CURSOR.get(tx, True) is not None
+
+    def _read(self, path, default):
+        if not moved_store.in_database("O06"):
+            return operational_state.read(path, default)
+        with moved_store.read() as tx:
+            # Intents first: the cursor only advances, so a later read of it never lags behind them.
+            stored = _INTENTS.rows(tx, order=("seq",))
+            cursor = _CURSOR.get(tx, True)
+        if cursor is None:
+            return default
+        return {"version": 1, "cursor": cursor["event_id"],
+                "pending": [{key: row[key] for key in _FIELDS if row[key] is not None} for row in stored]}
+
+    def _save(self, path, state):
+        """Replace the journal with `state` in one step."""
+        if not moved_store.in_database("O06"):
+            datastore_mode.guard_store("O06", path)
+            operational_state.write(path, state)
+            return
+        with moved_store.write() as tx:
+            _CURSOR.put(tx, {"singleton": True, "event_id": state["cursor"]})
+            stored = {(row["rule"], row["event_id"]): row["status"] for row in _INTENTS.rows(tx)}
+            for row in state["pending"]:
+                identity = (row["rule"], row["event_id"])
+                status = stored.pop(identity, None)
+                if status is None:
+                    _INTENTS.add(tx, {key: row.get(key) for key in _FIELDS})
+                elif status != row["status"]:
+                    _INTENTS.change(tx, {"rule": identity[0], "event_id": identity[1]}, {"status": row["status"]})
+            for rule, event_id in stored:
+                _INTENTS.delete(tx, {"rule": rule, "event_id": event_id})
 
     def _store(self):
         return self.store if self.store is not None else events.store()
 
     def _load(self, path, head):
-        datastore_mode.guard_store("O06", path)
+        self._guard(path)
         missing = object()
-        state = operational_state.read(path, missing)
+        state = self._read(path, missing)
         # An operator may inspect the journal from a second process while the
         # Hub advances it. Compare that snapshot with the subsequent event head.
         if callable(head):
@@ -101,7 +146,7 @@ class RuleJournal:
         actions, configured = self._rules()
         # No configured rules: advance an existing journal without planning.
         # Do not create a journal or scan events when this feature was never used.
-        if not configured and not path.exists():
+        if not configured and not self._exists(path):
             return 0
         with self._lock:
             path, store = self._path(), self._store()
@@ -110,8 +155,7 @@ class RuleJournal:
             cursor = state["cursor"]
             if not configured:
                 state["cursor"] = head
-                datastore_mode.guard_store("O06", path)
-                operational_state.write(path, state)
+                self._save(path, state)
                 return 0
             oldest = store.oldest()
             if cursor and oldest and cursor < oldest - 1:
@@ -136,9 +180,7 @@ class RuleJournal:
                         seen.add(identity)
             if len(pending) + len(additions) > MAX_PENDING:
                 raise ValueError("rule journal full; operator reconciliation required")
-            datastore_mode.guard_store("O06", path)
-            operational_state.write(path, {"version": 1, "cursor": next_cursor,
-                                           "pending": pending + additions})
+            self._save(path, {"version": 1, "cursor": next_cursor, "pending": pending + additions})
             return len(additions)
 
     def overview(self):
@@ -173,8 +215,7 @@ class RuleJournal:
                 if authorize(intent) is not True or audit(intent, "discarded") is not True:
                     return False
                 state["pending"].remove(entry)
-                datastore_mode.guard_store("O06", path)
-                operational_state.write(path, state)
+                self._save(path, state)
                 return True
         finally:
             self._dispatch_lock.release()
@@ -216,8 +257,7 @@ class RuleJournal:
                                   tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
             permitted = not demo.is_on() and self._still_matches(entry, intent) and authorize(intent) is True
             entry["status"] = "claimed" if permitted else "denied"
-            datastore_mode.guard_store("O06", path)
-            operational_state.write(path, state)
+            self._save(path, state)
         if not permitted:
             audit(intent, "denied")
             return False
@@ -227,7 +267,7 @@ class RuleJournal:
         if demo.is_on() or not self._still_matches(entry, intent):
             audit(intent, "uncertain")
             return False
-        datastore_mode.guard_store("O06", path)
+        self._guard(path)
         try:
             execute(intent)
         except Exception:
@@ -238,6 +278,5 @@ class RuleJournal:
             state = self._load(path, store.last_id())
             state["pending"] = [row for row in state["pending"]
                                 if not (row["rule"] == intent.rule and row["event_id"] == intent.event_id)]
-            datastore_mode.guard_store("O06", path)
-            operational_state.write(path, state)
+            self._save(path, state)
         return True

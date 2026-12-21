@@ -5,19 +5,23 @@ import shutil
 import socket
 import ssl
 import stat
+import datetime as dt
 import threading
 import time
 from collections import deque
 from urllib.parse import urlsplit
 
-from . import config, datastore_mode, demo, modules, operational_state, pairing, safe_fs, telemetry_history, telemetry_pages, telemetry_projection_pages
+from . import config, datastore_mode, demo, modules, moved_store, operational_state, pairing, safe_fs, telemetry_history, telemetry_pages, telemetry_projection_pages
 from .backup.policy import native_db, spoolman_db
+from .enterprise.store.repos import forms
 from .inventory_identity import authority_id
 
 INTERVAL = 6 * 3600  # One observation per six-hour UTC interval.
 WINDOW = 30 * 86400  # Raw device and storage observations expire after thirty days.
 _LOCK = threading.RLock()  # Serialize manual activation and scheduled snapshots in the Hub.
 _PROBE = threading.Lock()  # A stalled resolver may occupy only one background lookup.
+_SETTING = forms.Records("ops.assurance_setting", ("singleton",))  # one row: sampling on or off
+_SAMPLES = forms.Records("ops.assurance_sample", ("bucket",), json_columns=("document",))  # one row for each interval
 
 
 def path():
@@ -34,17 +38,51 @@ def _live():
     return not demo.is_on() and "server" in modules.enabled(config.load())
 
 
+def _read():
+    """The setting and the samples, as the file holds them."""
+    if not moved_store.in_database("O27"):
+        return operational_state.read(_guarded_path(), {})
+    with moved_store.read() as tx:
+        setting = _SETTING.get(tx, True)
+        rows = _SAMPLES.rows(tx, order=("at",))
+    data = {} if setting is None else {"enabled": setting["enabled"]}
+    if rows:
+        data["samples"] = [row["document"] for row in rows]
+    return data
+
+
+def _write(data):
+    """Replace the setting and the samples in one step; the caller holds _LOCK."""
+    if not moved_store.in_database("O27"):
+        operational_state.write(_guarded_path(), data)
+        return
+    with moved_store.write() as tx:
+        _SETTING.put(tx, {"singleton": True, "enabled": data.get("enabled") is True})
+        stored = {row["bucket"] for row in _SAMPLES.rows(tx)}
+        for row in data.get("samples", []):
+            bucket = int(row["at"] // INTERVAL)
+            if bucket in stored:
+                stored.remove(bucket)  # a stored sample is not changed
+            else:
+                _SAMPLES.add(tx, {"bucket": bucket, "at": dt.datetime.fromtimestamp(row["at"], dt.timezone.utc),
+                                  "authority": row["authority"], "document": row})
+        for bucket in stored:
+            _SAMPLES.delete(tx, {"bucket": bucket})
+
+
 def enabled():
-    return _live() and _guarded_path().exists() and operational_state.read(_guarded_path(), {}).get("enabled") is True
+    if not _live() or not (moved_store.in_database("O27") or _guarded_path().exists()):
+        return False
+    return _read().get("enabled") is True
 
 
 def activate(on):
     if type(on) is not bool or not _live():
         raise ValueError("Operational tracking unavailable")
     with _LOCK:
-        data = operational_state.read(_guarded_path(), {})
+        data = _read()
         data["enabled"] = on
-        operational_state.write(_guarded_path(), data)
+        _write(data)
 
 
 def _size(path):
@@ -60,9 +98,11 @@ def storage_snapshot(cfg):
     root = config.paths().state
     index = root / telemetry_history.FILE
     try:
-        with telemetry_history.snapshot_lock(index):
-            telemetry = (_size(index) + sum(_size(telemetry_pages.guarded_page(index, slot)) for slot in range(telemetry_pages.SLOTS))
-                         + sum(_size(p) for p in telemetry_projection_pages.retained_paths(index)))
+        telemetry = None  # in the database there are no history files to size; PostgreSQL's own size covers it
+        if not moved_store.in_database("O07"):
+            with telemetry_history.snapshot_lock(index):
+                telemetry = (_size(index) + sum(_size(telemetry_pages.guarded_page(index, slot)) for slot in range(telemetry_pages.SLOTS))
+                             + sum(_size(p) for p in telemetry_projection_pages.retained_paths(index)))
         used = shutil.disk_usage(root)
         result = {"telemetry_bytes": telemetry, "state_free": used.free, "inventory_bytes": None, "inventory_free": None}
         native = cfg.get("inventory_backend", "spoolman") == "native"
@@ -82,7 +122,7 @@ def sample():
             return
         cfg = config.load()
         now = time.time()
-        data = operational_state.read(_guarded_path(), {})
+        data = _read()
         rows = [r for r in data.get("samples", []) if now-WINDOW < r["at"] <= now]
         if rows and int(rows[-1]["at"] // INTERVAL) == int(now // INTERVAL):
             return
@@ -104,7 +144,7 @@ def sample():
         rows.append({"postgres": pg, "at": now, "authority": authority_id(cfg), "disk": storage_snapshot(cfg), "devices": devices})
         data["samples"] = rows[-(WINDOW // INTERVAL):]
         if _live():
-            operational_state.write(_guarded_path(), data)
+            _write(data)
 
 
 def forecast(rows, size_key, free_key):
@@ -131,7 +171,7 @@ def report(devices=False, *, now=None):
     now = time.time() if now is None else now
     if not _live():
         return {"enabled": False, "samples": []}
-    data = operational_state.read(_guarded_path(), {})
+    data = _read()
     authority = authority_id(config.load())
     rows = [r for r in data.get("samples", []) if now-WINDOW < r["at"] <= now]
     if devices:
@@ -194,7 +234,7 @@ def enterprise_capacity():
     if not _live() or "enterprise" not in modules.enabled(config.load()):
         return {"samples": [], "forecast": None}
     now = time.time()
-    data = operational_state.read(_guarded_path(), {})
+    data = _read()
     rows = [r for r in data.get("samples", []) if now-WINDOW < r["at"] <= now]
     source = (rows[-1].get("postgres") or {}).get("source") if rows else None
     if not source:

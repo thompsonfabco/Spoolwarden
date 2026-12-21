@@ -9,13 +9,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import datetime as dt
 import logging
 import math
 import re
 import threading
 import time
 
-from .. import config, datastore_mode, demo, operational_state
+from .. import config, datastore_mode, demo, moved_store, operational_state
+from ..enterprise.store.repos import forms
 from .registry import ContributionRegistry
 
 log = logging.getLogger(__name__)
@@ -24,6 +26,7 @@ _MIN_INTERVAL = 300
 _MAX_INTERVAL = 7 * 86400
 _MAX_CONTRIBUTIONS = 128
 FILE = "maintenance-schedule.json"
+_ATTEMPTS = forms.Records("ops.maintenance_attempt", ("task_key",))  # last attempt of each scheduled task
 
 
 @dataclass(frozen=True)
@@ -64,9 +67,11 @@ def configured_tasks(cfg):
     if "server" in modules.enabled(cfg):
         registry.register("server.operations-history", MaintenanceTask("server.operations-history",
                           operations_assurance.INTERVAL, operations_assurance.sample))
-    if "server" in modules.enabled(cfg) and workshop_digest.path().exists():
+    # In the database the task is always registered and finds nothing to do: validating modules asks no database.
+    if "server" in modules.enabled(cfg) and (moved_store.in_database("O23") or workshop_digest.path().exists()):
         registry.register("server.workshop-digest", MaintenanceTask("server.workshop-digest", 300, workshop_digest.tick))
-    if "printers" in modules.enabled(cfg) and (config.paths().state / "printer-care").is_dir():
+    if "printers" in modules.enabled(cfg) and (moved_store.in_database("O25")
+                                               or (config.paths().state / "printer-care").is_dir()):
         from .. import printer_care
         registry.register("printers.service-due", MaintenanceTask("printers.service-due", 3600, printer_care.due_check))
     if len(registry.keys()) > _MAX_CONTRIBUTIONS:
@@ -170,9 +175,15 @@ class MaintenanceLoop:
         return self._path if self._path is not None else config.paths().state / FILE
 
     def _load(self):
-        path = self._file()
-        datastore_mode.guard_store("O24", path)
-        value = operational_state.read(path, {"version": 1, "tasks": {}})
+        if moved_store.in_database("O24"):
+            with moved_store.read() as tx:
+                value = {"version": 1, "tasks": {
+                    row["task_key"]: {"revision": row["revision"], "attempted_at": row["attempted_at"].timestamp()}
+                    for row in _ATTEMPTS.rows(tx)}}
+        else:
+            path = self._file()
+            datastore_mode.guard_store("O24", path)
+            value = operational_state.read(path, {"version": 1, "tasks": {}})
         if (not isinstance(value, dict) or value.get("version") != 1
                 or not isinstance(value.get("tasks"), dict) or len(value["tasks"]) > _MAX_CONTRIBUTIONS):
             raise ValueError("invalid maintenance schedule")
@@ -187,6 +198,15 @@ class MaintenanceLoop:
         return value
 
     def _save(self, value):
+        if moved_store.in_database("O24"):
+            with moved_store.write() as tx:
+                for row in _ATTEMPTS.rows(tx):
+                    if row["task_key"] not in value["tasks"]:
+                        _ATTEMPTS.delete(tx, {"task_key": row["task_key"]})
+                for key, row in value["tasks"].items():
+                    _ATTEMPTS.put(tx, {"task_key": key, "revision": row["revision"], "attempted_at":
+                                       dt.datetime.fromtimestamp(row["attempted_at"], dt.timezone.utc)})
+            return
         path = self._file()
         datastore_mode.guard_store("O24", path)
         operational_state.write(path, value)

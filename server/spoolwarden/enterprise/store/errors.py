@@ -14,6 +14,10 @@ class StoreUnavailable(StoreError):
         self.reason = reason
 
 
+class Unreachable(StoreUnavailable, OSError):
+    """A moved store's database does not answer. Also an OSError, so a caller treats it as a file it cannot read."""
+
+
 class RestorePendingError(StoreUnavailable):
     """Raised whenever a restore-pending marker file or table row exists."""
 

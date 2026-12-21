@@ -1,0 +1,128 @@
+"""The phones' push subscriptions (O16, C34) in ENTERPRISE_PG, kept by the Hub for the web unit.
+
+The web unit's database role cannot write and the web unit holds no master key, so in ENTERPRISE_PG it asks the Hub
+for each change (`api/routes_push.py`, the web unit's pairing only) and keeps nothing itself. One row of
+`delivery.push_subscription` per subscription (the endpoint's digest, the order added, language and delivery state);
+the endpoint and its keys are sealed in `ops.sealed_secret` under O16, opened here only. HOME and LEGACY_SPLIT keep
+`push.xml` (`web/push.Store`), whose rules this class keeps: it is that class with its file swapped for one
+transaction per call, under a lock that serialises the read, the change and the write (the 10-phone cap included).
+
+Owners: a subscription a signed-in person makes records their user id (`owner_user_id`). A store made for a person
+(`person=` a user id) sees and changes only that person's rows; a row of someone else is never read into it, written
+over or removed, though it still counts toward the cap. `person=None` (a Hub without sign-in, or the web unit's own
+sender) sees every row, as today."""
+from __future__ import annotations
+
+import contextlib
+import copy
+import hashlib
+import json
+import logging
+from datetime import datetime, timezone
+
+from . import datastore_mode, moved_store
+from .enterprise.store.repos import forms
+from .web import push
+
+log = logging.getLogger(__name__)  # this module's log
+
+CODE = "O16"  # guard-list code of the subscriptions (C34, the keys, rides with it)
+ROWS = forms.Records("delivery.push_subscription", ("endpoint_sha256",), json_columns=("delivery",))  # one per phone
+SEALED = forms.Sealed(CODE)  # endpoint and keys, keyed by the endpoint's digest
+LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended('delivery.push_subscription', 0))"  # one change at a time
+
+
+def digest(endpoint: str) -> str:
+    """The row key of a subscription: sha256 of its endpoint, hex."""
+    return hashlib.sha256(endpoint.encode("utf-8")).hexdigest()
+
+
+class _Transaction:
+    """`with store.lock:` as `push.Store` writes it: one write transaction holding the subscriptions' lock."""
+
+    def __init__(self, owner: "HubSubscriptions") -> None:
+        self.owner = owner  # the store whose calls run inside
+        self.stack: contextlib.ExitStack | None = None  # the open transaction
+
+    def __enter__(self) -> None:
+        stack = contextlib.ExitStack()
+        try:
+            tx = stack.enter_context(moved_store.write())
+            tx.cur.execute(LOCK_SQL)
+        except BaseException:
+            stack.close()
+            raise
+        self.stack, self.owner._tx = stack, tx
+
+    def __exit__(self, *exc) -> bool:
+        stack, self.stack = self.stack, None
+        try:
+            return bool(stack.__exit__(*exc))
+        finally:
+            self.owner._tx, self.owner._seen = None, {}
+
+
+class HubSubscriptions(push.Store):
+    """`push.Store` over the database. Make one for each request; `actor` is who changed a sealed row."""
+
+    def __init__(self, actor: str, person: str | None = None) -> None:    # no file: push.Store.__init__ not called
+        self.path = None  # no file in this mode
+        self.legacy = None  # no push.json to convert
+        self._mem, self._bad = None, False  # push.Store's file states, never set here
+        self.actor = actor  # recorded as updated_by on sealed rows
+        self.lock = _Transaction(self)  # one transaction per call
+        self._tx = None  # the open transaction, inside `lock`
+        self._seen: dict = {}  # the subscriptions as read in this transaction
+        self.person = person  # the signed-in person this store is for; None: every row
+        self._others: set[str] = set()  # endpoints of other people's rows, read in this transaction
+
+    def _guard(self) -> None:
+        datastore_mode.guard_store(CODE, backend="postgresql")    # refuses in every mode but ENTERPRISE_PG
+
+    def _load(self) -> dict:
+        self._guard()
+        out: dict = {}
+        self._others = set()
+        for row in ROWS.rows(self._tx, order=("seq",)):
+            if self.person is not None and row["owner_user_id"] != self.person:
+                self._others.add(row["endpoint_sha256"])
+                continue
+            raw = SEALED.get(self._tx, row["endpoint_sha256"])
+            if raw is None:
+                log.warning("push subscription %s has no sealed endpoint; skipped", row["endpoint_sha256"][:12])
+                continue
+            info = json.loads(raw)
+            created = row["created_at"]
+            sub = {"info": {"endpoint": info["endpoint"], "keys": {"p256dh": info["keys"]["p256dh"],
+                                                                     "auth": info["keys"]["auth"]}},
+                   "created": created.timestamp() if created is not None else 0.0, "lang": row["lang"]}
+            if row["delivery"]:
+                sub["delivery"] = row["delivery"]
+            out[info["endpoint"]] = sub
+        self._seen = copy.deepcopy(out)
+        return out
+
+    def _save(self, subs: dict) -> None:
+        self._guard()
+        tx = self._tx
+        fresh = subs.keys() - self._seen.keys()
+        if any(digest(ep) in self._others for ep in fresh):
+            raise ValueError("Subscription is unavailable.")    # another person's phone: not reached, not taken over
+        if fresh and len(subs) + len(self._others) > push.MAX_SUBS:
+            raise ValueError(f"too many subscribed phones ({push.MAX_SUBS}); unsubscribe one first")
+        for ep in self._seen.keys() - subs.keys():
+            ROWS.delete(tx, {"endpoint_sha256": digest(ep)})
+            SEALED.delete(tx, digest(ep))
+        for ep, sub in subs.items():
+            old = self._seen.get(ep)
+            if old == sub:
+                continue
+            key = digest(ep)
+            row = {"endpoint_sha256": key, "lang": sub.get("lang"), "delivery": sub.get("delivery") or None,
+                   "created_at": datetime.fromtimestamp(float(sub.get("created") or 0), timezone.utc)}
+            if old is None and self.person is not None:
+                row["owner_user_id"] = self.person      # made by this person; an existing row keeps its owner
+            ROWS.put(tx, row)
+            if old is None or old["info"] != sub["info"]:
+                SEALED.put(tx, key, json.dumps(sub["info"], separators=(",", ":")), actor=self.actor)
+        self._seen = copy.deepcopy(subs)

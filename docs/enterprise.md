@@ -615,7 +615,7 @@ the restore:
 ### Disaster recovery and moving to another host
 
 1. Verify this is the intended fresh recovery host, then install Spoolwarden and turn Enterprise on (`sudo spoolwarden features on enterprise && sudo spoolwarden features apply`).
-2. Import the master key: `sudo spoolwarden enterprise key-import FILE`.
+2. Import the master key: `sudo spoolwarden enterprise key-import FILE`. Do this before anyone saves a secret: the apply in step 1 made a new key, and what is sealed with it cannot be read after the import.
 3. Run `sudo spoolwarden enterprise db restore DUMP --disaster`.
 
 The flag is required for disaster mode. A restore with or without `--allow-wider` refuses a principal-bearing dump

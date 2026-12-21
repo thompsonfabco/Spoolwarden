@@ -45,6 +45,32 @@ def reap(tx, upload_id, scratch_exists):
 
 
 
+def put_chunk(tx, upload_id, offset, data):
+    """Store one chunk and advance the offset, or neither."""
+    tx.cur.execute("SELECT api.production_upload_put_chunk(%s,%s,%s)", (upload_id,offset,data))
+    return tx.cur.fetchone()[0]
+
+
+def read_chunk(tx, upload_id, offset):
+    tx.cur.execute("SELECT data,chunk_sha256 FROM api.production_upload_read_chunk(%s,%s)", (upload_id,offset))
+    return tx.cur.fetchone()
+
+
+def publish(tx, upload_id):
+    tx.cur.execute("SELECT api.production_upload_publish(%s)", (upload_id,))
+    return tx.cur.fetchone()[0]
+
+
+def discard(tx, upload_id):
+    tx.cur.execute("SELECT api.production_upload_discard(%s)", (upload_id,))
+    return tx.cur.fetchone()[0]
+
+
+def blob_chunk(tx, digest, seq):
+    tx.cur.execute("SELECT data,chunk_sha256,chunk_count FROM api.production_blob_chunk(%s,%s)", (digest,seq))
+    return tx.cur.fetchone()
+
+
 def expired(tx):
     tx.cur.execute("SELECT * FROM api.production_upload_expired()")
     return [row[0] for row in tx.cur.fetchall()]

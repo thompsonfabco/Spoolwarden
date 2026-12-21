@@ -194,7 +194,7 @@ EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
     "hub_document sealed_secret ").split()} | {("monitoring", table) for table in (
     "sample observation_day observation_cursor projection_evidence sensor_binding battery_state "
     "drying_session environment_policy alert_settings alert_schedule ").split()} | {("delivery", table) for table in (
-    "push_subscription web_event_outbox web_event_rejected webhook_rule webhook_delivery share_state "
+    "push_subscription webhook_rule webhook_delivery share_state "
     "pm_webhook_subscription pm_webhook_delivery pm_webhook_seen pm_webhook_egress ").split()} | {("printer", table) for table in (
     "registry slot_map manual_map_offer mapping_status slot_rename_intent slot_snapshot "
     "klipper_detection klipper_slot_map care_record care_entry care_meter_reading observed_interval "
@@ -207,6 +207,9 @@ EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
     "line line_invalid document live_file live_system_file live_meta build build_file build_held "
     "library_version library_entry library_control library_local_entry ").split()} | {("production", table) for table in (
     "artifact_blob artifact_chunk upload_chunk ").split()}
+
+# 0066: O42 gains its dropped counts
+EXPECTED_TABLES_ALL = EXPECTED_TABLES_ALL | {("delivery", "pm_webhook_dropped")}
 
 NEW_SECURITY_KINDS = frozenset({
     "auth.factor_enrolled",
@@ -457,7 +460,7 @@ def test_manifest_xml_completeness_and_security_invariants():
     assert LOGIN_ROLES <= set(schemas["restore_state"].attrib["usage"].split())
 
     tables = {(el.attrib["schema"], el.attrib["name"]): el for el in root.findall("table")}
-    assert len(tables) == 260
+    assert len(tables) == 259
     assert set(tables) == EXPECTED_TABLES_ALL
     for name in ("scope_deployment", "scope_domain", "scope_membership", "scope_project_map", "scope_pool_map"):
         table = tables[("production", name)]

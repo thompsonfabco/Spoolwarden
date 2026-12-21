@@ -5,11 +5,12 @@ import datetime as dt
 import hashlib
 from collections import defaultdict
 
-from . import config, datastore_mode, demo, operational_state, operating_report, workshop_digest
+from . import config, datastore_mode, demo, moved_store, operational_state, operating_report, workshop_digest
 
 CADENCE = 60  # Minimum seconds between persisted connection observations for a printer.
 MAX_GAP = 120  # Status samples farther apart cannot establish an observed interval.
 RETENTION = 90 * 86400  # Retained observed seconds per printer.
+LIMIT = 32000  # Retained intervals per printer.
 STATES = ("busy", "idle", "offline", "online", "fault")  # Online alone does not establish utilization.
 
 
@@ -20,12 +21,36 @@ def _guarded_path(pid):
     return path
 
 
+def _ref(pid):
+    return hashlib.sha256(pid.encode()).hexdigest()
+
+
 def _path(pid):
-    name = hashlib.sha256(pid.encode()).hexdigest() + ".json"
+    name = _ref(pid) + ".json"
     return demo.where(config.paths().state / "printer-observations" / name, "printer-observations/" + name)
 
 
+def check(pid):
+    """The guard of this printer's record, made before it is used."""
+    if not moved_store.in_database("O26"):
+        _guarded_path(pid)
+
+
+def totals(pid):
+    """The saved record that holds `busy_seconds`; empty when nothing was observed."""
+    if moved_store.in_database("O26"):
+        from .enterprise.store.repos import operations_c
+        with moved_store.read() as tx:
+            busy = operations_c.busy_seconds(tx, _ref(pid))
+        return {} if busy is None else {"busy_seconds": busy}
+    return operational_state.read(_guarded_path(pid), {})
+
+
 def intervals(pid):
+    if moved_store.in_database("O26"):
+        from .enterprise.store.repos import operations_c
+        with moved_store.read() as tx:
+            return operations_c.intervals(tx, _ref(pid))
     return operational_state.read(_guarded_path(pid), {"version": 1, "intervals": []})["intervals"]
 
 
@@ -49,12 +74,17 @@ class Recorder:
         prev = self.last.get(pid)
         if prev and prev[0] == kind and 0 <= mono - prev[1] < CADENCE:
             return
-        _guarded_path(pid)
+        check(pid)
         self.last[pid] = (kind, mono, wall)
         if not prev or not kind or prev[0] != kind:
             return
         elapsed = mono - prev[1]
         if not 0 < elapsed <= MAX_GAP or abs(wall - prev[2] - elapsed) > 2 or wall <= prev[2]:
+            return
+        if moved_store.in_database("O26"):
+            from .enterprise.store.repos import operations_c
+            with moved_store.write() as tx:
+                operations_c.observe(tx, _ref(pid), prev[2], wall, kind, cutoff=wall - RETENTION, limit=LIMIT)
             return
         saved = operational_state.read(_guarded_path(pid), {"version": 1, "intervals": []})
         rows = [r for r in saved["intervals"] if r[1] >= wall - RETENTION]
@@ -64,7 +94,7 @@ class Recorder:
             rows[-1][1] = wall
         else:
             rows.append([prev[2], wall, kind])
-        saved["intervals"] = rows[-32000:]
+        saved["intervals"] = rows[-LIMIT:]
         if kind == "busy":
             saved["busy_seconds"] = saved.get("busy_seconds", 0) + (wall - prev[2])
         operational_state.write(_guarded_path(pid), saved)

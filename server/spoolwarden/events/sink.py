@@ -34,6 +34,7 @@ from .sqlite_backend import EventStore
 # ---------------------------------------------------------------- PostgreSQL event store (Enterprise ON)
 
 _pg_cond = threading.Condition()
+_HANDOVER_LOCK = threading.Lock()  # one hand-over at a time: a resend racing its first try must find what it stored
 
 
 _USE_PG_LAST: list[bool] = []      # this process's last answer, kept for a settings read that fails
@@ -348,7 +349,14 @@ class PgEventStore:
         return self._pg_commit(ev)
 
     def write_many(self, items: list[dict]) -> list[int]:
-        """Store a hand-over. The web unit keeps it until it is confirmed, so nothing of it is spooled here."""
+        """Store a hand-over. The web unit keeps it until it is confirmed, so nothing of it is spooled here. Each event
+        is committed before its id is answered; one hand-over runs at a time in this process and reads what is held
+        from the primary ("fresh"), so a resend (also one racing its first, timed-out try) finds what that try
+        committed and is answered with the stored ids, never written twice."""
+        with _HANDOVER_LOCK:
+            return self._write_many(items)
+
+    def _write_many(self, items: list[dict]) -> list[int]:
         evs = []
         for i, it in enumerate(items):
             try:
@@ -358,7 +366,7 @@ class PgEventStore:
                 raise EventError(f"event {i + 1} of {len(items)}: {e}") from None
         held: dict[tuple, int] = {}
         if evs:
-            for old in self._events_after(0, (), min(e["at"] for e in evs), audit=_bookkeeping()):
+            for old in self._events_after(0, (), min(e["at"] for e in evs), audit=_bookkeeping(), consistency="fresh"):
                 held.setdefault(_same(old), old["id"])
         ids = []
         for ev in evs:
@@ -432,13 +440,15 @@ class PgEventStore:
 
     def _events_after(self, since: int, kinds: tuple[str, ...], since_at: datetime | str | None = None, *,
                       audit=None, first: int | None = None, last: int | None = None, match=None,
-                      rows: int | None = None, stop: list[int] | None = None) -> list[dict]:
+                      rows: int | None = None, stop: list[int] | None = None,
+                      consistency: str = "lagging") -> list[dict]:
         """The events after `since` that `kinds`, `since_at` and `match` (a predicate on the event) let through, oldest
         first. `first=N` stops at the oldest N of them, `last=N` reads back from the newest and keeps the newest N:
         the database is asked for at most N rows a batch, never for the whole tail (a feed or the SIEM forwarder
         reading from 0 costs one page); a read the database cannot filter by itself asks for LIMIT_MAX rows a batch.
         Neither: every one of them. `rows=N` reads at most N rows in all; when it stops there before the end, the id it
-        stopped at is put in `stop`, so the caller pages on from it."""
+        stopped at is put in `stop`, so the caller pages on from it. `consistency="fresh"` for a reader that must see
+        its own process's last commits (the hand-over's dedup)."""
         from .. import audit_read, iso_time
         from ..enterprise.store.repos import events as events_repo
 
@@ -455,7 +465,7 @@ class PgEventStore:
         before: int | None = None
         read_n = 0
         st = self._store()
-        with self._open_feed(st, audit, consistency="lagging") as tx:
+        with self._open_feed(st, audit, consistency=consistency) as tx:
             while True:
                 n = batch_n if rows is None else min(batch_n, rows - read_n)
                 if n <= 0:

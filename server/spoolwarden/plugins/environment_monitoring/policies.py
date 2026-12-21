@@ -6,7 +6,8 @@ import math
 import threading
 from datetime import date, timedelta
 
-from ... import config, datastore_mode, demo, operational_state
+from ... import config, datastore_mode, demo, moved_store, operational_state
+from ...enterprise.store.repos import operations_b
 from ...iso_time import parse_utc, utc_now
 
 _LOCK = threading.RLock()  # Protect revision checks and atomic snapshots in the Hub process.
@@ -18,6 +19,9 @@ def _guard(path):
 
 
 def path_for(scope, authority):
+    """The file of this scope's policies; in the database, the scope itself."""
+    if moved_store.in_database("O13"):
+        return operations_b.Scope(scope, authority)
     key = hashlib.sha256((scope + ":" + authority).encode()).hexdigest()
     name = f"environment/policies/{key}.json"
     return demo.where(config.paths().state / name, name)
@@ -44,8 +48,13 @@ def _date(text, now):
 
 
 def _load(path):
+    empty = {"revision": 0, "thresholds": [], "desiccant": []}
+    if moved_store.in_database("O13"):
+        with moved_store.read() as tx:
+            stored = operations_b.policy(tx, path)
+        return empty if stored is None else stored
     _guard(path)
-    return operational_state.read(path, {"revision": 0, "thresholds": [], "desiccant": []})
+    return operational_state.read(path, empty)
 
 
 def threshold_at(revisions, material, variant, as_of):
@@ -132,6 +141,12 @@ def change(path, body, *, now=None):
         else:
             raise ValueError("Unknown policy operation")
         data["revision"] = version
+        if moved_store.in_database("O13"):
+            operations_b.bounded(data)
+            with moved_store.write() as tx:
+                if not operations_b.save_policy(tx, path, data, expect=version - 1):
+                    raise SessionConflict("Environment policy changed. Refresh before editing.")
+            return _view(data, now.date())
         _guard(path)
         operational_state.write(path, data)
         return _view(data, now.date())

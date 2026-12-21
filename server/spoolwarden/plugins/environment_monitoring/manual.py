@@ -7,7 +7,8 @@ import threading
 import uuid
 from datetime import datetime, timezone
 
-from ... import config, datastore_mode, demo, operational_state
+from ... import config, datastore_mode, demo, moved_store, operational_state
+from ...enterprise.store.repos import operations_b
 from ...iso_time import parse_utc
 
 _LOCK = threading.RLock()  # One Hub writer serializes changes to its atomic snapshots.
@@ -24,6 +25,9 @@ def _guard(path):
 
 
 def path_for(scope, authority):
+    """The file of this scope's history; in the database, the scope itself."""
+    if moved_store.in_database("O12"):
+        return operations_b.Scope(scope, authority)
     key = hashlib.sha256((scope + ":" + authority).encode()).hexdigest()
     name = f"environment/drying/{key}.json"
     return demo.where(config.paths().state / name, name)
@@ -61,10 +65,28 @@ def properties(body):
     return record
 
 
+def _sessions(path):
+    if moved_store.in_database("O12"):
+        with moved_store.read() as tx:
+            return operations_b.sessions(tx, path)
+    _guard(path)
+    return operational_state.read(path, {})
+
+
+def _save(path, sessions, record, store):
+    """Save `sessions`, in which `record` changed; `store` writes that one row."""
+    if moved_store.in_database("O12"):
+        operations_b.bounded(sessions)
+        with moved_store.write() as tx:
+            store(tx, path, record)
+        return
+    _guard(path)
+    operational_state.write(path, sessions)
+
+
 def records(path):
     with _LOCK:
-        _guard(path)
-        return list(operational_state.read(path, {}).values())
+        return list(_sessions(path).values())
 
 
 def visible_records(path, allowed):
@@ -79,8 +101,7 @@ def history(path, offset=0, *, allowed=None):
 
 def start(path, sid, definition, *, now=None):
     with _LOCK:
-        _guard(path)
-        sessions = operational_state.read(path, {})
+        sessions = _sessions(path)
         previous = sessions.get(sid)
         if previous:
             if previous.get("dryer_location") != definition.get("dryer_location") or any(previous.get(k) != value for k, value in definition.items()):
@@ -90,8 +111,7 @@ def start(path, sid, definition, *, now=None):
                   "started_at": (now or datetime.now(timezone.utc)).isoformat(), "ended_at": None,
                   "duration_seconds": None, "outcome": None}
         sessions[sid] = record
-        _guard(path)
-        operational_state.write(path, sessions)
+        _save(path, sessions, record, operations_b.add_session)
         return record
 
 
@@ -105,8 +125,7 @@ def finish(path, sid, body, *, now=None):
         raise ValueError("Outcome must be a short plain-text note")
     outcome = outcome.strip()
     with _LOCK:
-        _guard(path)
-        sessions = operational_state.read(path, {})
+        sessions = _sessions(path)
         record = sessions.get(sid)
         if record is None:
             raise KeyError(sid)
@@ -119,6 +138,5 @@ def finish(path, sid, body, *, now=None):
         if duration < 0:
             raise SessionConflict("The Hub clock is earlier than the recorded start")
         record.update(state=state, ended_at=ended.isoformat(), duration_seconds=int(duration), outcome=outcome or None)
-        _guard(path)
-        operational_state.write(path, sessions)
+        _save(path, sessions, record, operations_b.end_session)
         return record
