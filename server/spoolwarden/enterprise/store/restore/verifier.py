@@ -283,7 +283,8 @@ def verify_drill_rls_samples(target_conninfo: str, *, restore_event: bool = True
             cur.execute("SELECT ctx.begin_task('siem')")
             if not bool(cur.fetchone()[0]):
                 raise RoleCheckError("RLS sample 4 failed: ctx.begin_task('siem') refused")
-            cur.execute("SELECT count(*) FROM v_auditor.event" + (" WHERE kind = 'audit.restored'" if restore_event else ""))
+            wanted = " WHERE kind = 'audit.restored'" if restore_event else ""
+            cur.execute("SELECT count(*) FROM v_auditor.event" + wanted)
             if int(cur.fetchone()[0]) < 1:
                 raise RoleCheckError("RLS sample 4 failed: v_auditor.event missing "
                                      + ("audit.restored" if restore_event else "events"))
