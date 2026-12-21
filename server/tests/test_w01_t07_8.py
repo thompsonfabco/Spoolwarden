@@ -18,6 +18,7 @@ from spoolwarden.enterprise.store import (activation_archive, conversion_freeze,
                                           conversion_recovery)
 from spoolwarden.import_adapters import core
 
+BACKUP_TIMER = modules.MODULES["backup"].units[0]  # on in ENTERPRISE_PG whatever the settings say
 REAL_FINISH = activation_archive.finish  # the real step 5.1.6, before any test fakes it
 INSTALL_SH = Path(__file__).resolve().parents[2] / "install" / "install.sh"  # the installer whose --restore sets the flag
 FILE_LISTENER = Action("enable", takeover.UNIT)  # a listener start planned from the local client file
@@ -118,9 +119,11 @@ def test_empty_first_enable_activates_refilters_and_finishes_after_the_lock(tmp_
     assert hub.calls == [("start", "live", hub.lock), ("archive", "live", hub.lock), "release", "finish"]
     # native_init ran before the activation (it made the empty store that was archived); ensure_fields and the
     # listener start planned from the local file do not run after it; no client list: the listener is switched off
+    # Backup off in this plan: its timer, on in ENTERPRISE_PG, is installed and started after the activation
     assert hub.kinds() == ["datastore_record", "native_init", "enterprise_db", "datastore_recompute", "daemon_reload",
-                           "datastore_check_enable", "listener_source", "disable", "remove_file", "enable",
-                           "retire_spoolman", "enable"]
+                           "datastore_check_enable", "listener_source", "disable", "remove_file", "install_unit",
+                           "install_unit", "daemon_reload", "enable", "retire_spoolman", "enable", "enable"]
+    assert hub.ran[-1] == Action("enable", BACKUP_TIMER) and Action("install_unit", BACKUP_TIMER) in hub.ran
     assert FILE_LISTENER not in hub.ran[6:]
     out = capsys.readouterr().out
     assert "archived" in out and "finished" in out
@@ -130,10 +133,18 @@ def test_the_listener_is_planned_again_from_the_database(tmp_path, monkeypatch):
     hub = _Hub(monkeypatch, tmp_path, clients=True)
     _run(tmp_path)
     after = hub.ran[hub.kinds().index("datastore_check_enable") + 1:]
-    assert after[:3] == [LISTENER_SOURCE, *DB_INSTALL, Action("daemon_reload")]
+    assert after[:5] == [LISTENER_SOURCE, *DB_INSTALL, Action("install_unit", BACKUP_TIMER),
+                         Action("install_unit", BACKUP_TIMER.replace(".timer", ".service")), Action("daemon_reload")]
     at = [a.kind for a in after].index("retire_spoolman")
     assert after[at + 1:at + 3] == DB_START         # started after the native inventory, before the Hub
     assert after.count(FILE_LISTENER) == 1          # the database's start, not the file's as well
+
+
+def test_a_backup_timer_the_plan_starts_is_not_added_again(tmp_path, monkeypatch):
+    hub = _Hub(monkeypatch, tmp_path)
+    _run(tmp_path, [*PLAN, Action("enable", BACKUP_TIMER)])     # Backup on in the settings
+    assert hub.ran.count(Action("enable", BACKUP_TIMER)) == 1
+    assert Action("install_unit", BACKUP_TIMER) not in hub.ran
 
 
 def test_an_unreadable_client_list_stops_the_apply(tmp_path, monkeypatch):

@@ -885,19 +885,24 @@ def _after_activation(rest: list[Action]) -> list[Action]:
     """The rest of the plan once the record says ENTERPRISE_PG: filtered as an ENTERPRISE_PG plan is, with the
     listener planned again from the database's client list (I06), as plan() does there. The listener actions planned
     from the local file are dropped (bound_actions); the new drop-in is written and reloaded before Phase 2 starts it,
-    after the native inventory."""
+    after the native inventory. The backup timer is on in ENTERPRISE_PG whatever the settings say (plan
+    BOUND_MODULES): when Backup is off this plan did not install or start it, so it is installed and started here."""
     from .. import inventory_api_clients
     from .. import moonraker_takeover as takeover
+    from .systemd_units import _unit_files
     try:
         install, start = takeover.listener_actions(config.load(), inventory_api_clients.load())
     except Exception as e:  # noqa: BLE001 - an unread list must not switch the listener off
         raise ApplyError(f"the printer listener's client list could not be read from the database "
                          f"({type(e).__name__}: {e}); start the database, then {_AGAIN}") from e
     kept = bound_actions(rest)
-    head = ([LISTENER_SOURCE, *install, Action("daemon_reload")] if install
-            else [LISTENER_SOURCE, Action("disable", takeover.UNIT), Action("remove_file", takeover.DROPIN)])
+    backup = [u for u in modules.MODULES["backup"].units if Action("enable", u) not in kept]  # Backup off: not planned
+    units = [*install, *(Action("install_unit", f) for u in backup for f in _unit_files(u))]
+    head = [LISTENER_SOURCE, *([] if install else [Action("disable", takeover.UNIT),
+                                                   Action("remove_file", takeover.DROPIN)]),
+            *units, *([Action("daemon_reload")] if units else [])]
     at = next((n + 1 for n, a in enumerate(kept) if a.kind == "retire_spoolman"), 0)
-    return [*head, *kept[:at], *start, *kept[at:]]
+    return [*head, *kept[:at], *start, *kept[at:], *(Action("enable", u) for u in backup)]
 
 
 def _finish_activation(ex: _Exec) -> None:
