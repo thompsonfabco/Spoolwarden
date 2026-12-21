@@ -13,6 +13,7 @@ from .inventory_identity import authority_id
 from .backup import assurance, listing
 from .backup.policy import BackupError, native_db, spoolman_db
 from .bridge import registry
+from .enterprise.store.errors import StoreError
 from .enterprise.store.repos import operations_b
 
 BACKUP_MAX_AGE = 86400  # A verified inventory recovery point must be within the last daily backup cycle.
@@ -94,7 +95,7 @@ def site(cfg, *, older=False, target=None, live=True):
         return refusal_text(exc)
     except work_admission.WorkBusy as exc:
         return str(exc)
-    except (ValueError, OSError, registry.RegistryError):
+    except (ValueError, OSError, StoreError, registry.RegistryError):
         return "The configured inventory, printer or telemetry state could not be verified."
     return None
 

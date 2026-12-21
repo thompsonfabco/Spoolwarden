@@ -327,7 +327,7 @@ class HubStore:
     sender, which serves every phone."""
 
     def __init__(self, kit):
-        self._kit = kit  # the unit's channel to the Hub (slots.KitApi), or a callable giving it
+        self._kit = kit  # the unit's channel to the Hub (see slots), or a callable giving it
 
     def _guard(self) -> None:
         datastore_mode.guard_store("O16", backend="postgresql")

@@ -9,6 +9,7 @@ import threading
 from contextlib import contextmanager
 
 from . import config, datastore_mode, demo, elapsed, moved_store, operational_state, pairing
+from .enterprise.store.errors import StoreError
 from .enterprise.store.repos import forms
 
 FRESH_SECONDS = 120  # Maximum age of an actual provider state observation for maintenance admission.
@@ -135,6 +136,8 @@ def command(pid):
                 _mark_barrier(pid, path)
             except datastore_mode.DatastoreRefused as exc:
                 logging.getLogger(__name__).warning("Printer command barrier refresh refused: %s", exc.reason)
+            except StoreError as exc:       # a database that stopped answering must not replace the command's result
+                logging.getLogger(__name__).warning("Printer command barrier was not refreshed: %s", exc)
 
 
 def observe(pid, family, raw):
@@ -213,7 +216,7 @@ def request_time():
     try:
         when = _read_request()
         return when if type(when) in (int, float) and 0 <= time.time()-when <= 20 else 0
-    except (ValueError, OSError):
+    except (ValueError, OSError, StoreError):
         return 0
 
 
