@@ -1318,10 +1318,6 @@ RESTORE_SETUP=0
 case ",${CUSTOM:-}," in
     *,enterprise,*) [ -z "${RESTORE:-}" ] || RESTORE_SETUP=1 ;;
 esac
-if [ "$RESTORE_SETUP" -eq 1 ] && [ -z "${KEY_FILE:-}" ]; then
-    echo "note: if the backup's stored secrets need the master key of its Hub, give the key-export file with --key-file FILE;"
-    echo "      without it the restore stops after the set-up: then run enterprise key-import FILE and restore."
-fi
 if [ -n "${KEY_FILE:-}" ]; then   # refused before the set-up: the import replaces the master key
     "$VENV/bin/python" -I -c 'import sys
 from spoolwarden.enterprise.store.restore.command import check_key_file
