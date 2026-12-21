@@ -250,8 +250,9 @@ def test_a_blank_document_is_missing_and_not_the_default_policy(monkeypatch, doc
     "<enterprise-policy/>", '<enterprise-policy version="1"></enterprise-policy>', "<enterprise-policy>\n  <!-- none -->\n</enterprise-policy>",
     "<enterprise-policy><x/></enterprise-policy>", '<enterprise-policy><x a="1"><y/></x></enterprise-policy>',
     "<enterprise-policy><toggles/></enterprise-policy>", "<enterprise-policy><toggles/><password/></enterprise-policy>",
+    "<enterprise-policy><toggles><unknown/></toggles></enterprise-policy>", '<enterprise-policy><sessions foo="1"/></enterprise-policy>',
 ], ids=["bare", "empty element", "comment only", "unknown element", "unknown with content", "empty section",
-        "empty sections"])
+        "empty sections", "section with an unknown child", "section with an unknown attribute"])
 def test_a_document_without_settings_is_damage_and_not_the_defaults(monkeypatch, document):
     from spoolwarden.enterprise.store.repos import policy as policy_repo
 

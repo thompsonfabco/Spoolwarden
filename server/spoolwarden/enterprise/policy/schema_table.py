@@ -526,11 +526,13 @@ def _parse_group_rules_xml(parent: ET.Element) -> list[dict[str, str]]:
     return rules
 
 
-# The child elements of the root that `_parse_xml` reads; a document holding none of them with content is damage.
-SECTION_TAGS = frozenset({
-    "toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "step_up",
-    "service_accounts", "sso", "devices", "webauthn",
-})
+def _holds_a_setting(value: Any) -> bool:
+    """Did the parser read anything into `value` (a container counts only when something in it is a value)?"""
+    if isinstance(value, dict):
+        return any(_holds_a_setting(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_holds_a_setting(item) for item in value)
+    return True
 
 
 def _parse_xml(raw: bytes | str) -> dict:
@@ -543,11 +545,6 @@ def _parse_xml(raw: bytes | str) -> dict:
         raise PolicyError(f"Malformed enterprise policy XML: {exc}") from exc
     if root.tag != "enterprise-policy":
         raise PolicyError("Invalid enterprise policy root element")
-    # a save writes every section, also with the defaults: a root with no known section holding anything (no elements,
-    # only unknown ones, only empty ones) is damage and is never read as the defaults
-    if not any(el.tag in SECTION_TAGS and (len(el) or el.attrib) for el in root):
-        raise PolicyError("The enterprise policy document holds no settings")
-
     data: dict = {
         "toggles": {},
         "sessions": {},
@@ -713,6 +710,10 @@ def _parse_xml(raw: bytes | str) -> dict:
                     e.text.strip() for e in sub_el.findall("entry") if e.text and e.text.strip()
                 ]
 
+    # a save writes every section, also with the defaults: a document the parser read nothing from (no elements, only
+    # unknown ones, sections holding only things it does not read) is damage and is never read as the defaults
+    if not _holds_a_setting(data):
+        raise PolicyError("The enterprise policy document holds no settings")
     return _normalize_policy(data)
 
 
