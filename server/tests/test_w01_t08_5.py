@@ -121,7 +121,7 @@ def run(monkeypatch, tmp_path):
     monkeypatch.setattr(drill, "last_result", lambda: None)
     monkeypatch.setattr(drill, "_save_last_result", lambda result: None)
     monkeypatch.setattr(drill, "_make_socket_dir", lambda drill_dir: drill_dir / "sock")
-    monkeypatch.setattr(drill, "_bootstrap_throwaway_cluster", lambda d, s: (d / "pgdata", "host", 5432, False))
+    monkeypatch.setattr(drill, "_bootstrap_throwaway_cluster", lambda d, s, run_id: (d / "pgdata", "host", 5432, False))
     monkeypatch.setattr(drill, "_stop_throwaway_cluster", lambda pgdata, as_postgres: None)
     for name, value in {
         "default_live_conninfo": lambda role: "live",
@@ -129,6 +129,7 @@ def run(monkeypatch, tmp_path):
         "_restore_pending_row_state": lambda conninfo: False,
         "read_dump_manifest": lambda sidecar: manifest,
         "make_conninfo": lambda **params: params["user"],
+        "verify_drill_identity": lambda target, run_id: None,
         "verify_drill_archive": lambda target, path, found, work: calls.append(("load", target)),
         "verify_drill_audit_chain": lambda target: None,
         "verify_drill_self_check": lambda target: None,

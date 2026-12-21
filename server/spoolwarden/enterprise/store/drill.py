@@ -245,14 +245,18 @@ def _loopback_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _bootstrap_throwaway_cluster(drill_dir: Path, sock_dir: Path | None = None) -> tuple[Path, str, int, bool]:
+def _bootstrap_throwaway_cluster(
+    drill_dir: Path, sock_dir: Path | None = None, *, run_id: str = ""
+) -> tuple[Path, str, int, bool]:
     """Initialize, start, and bootstrap a private throwaway PostgreSQL cluster.
 
     ``sock_dir`` is the private socket folder from ``_make_socket_dir`` (``<drill_dir>/sock`` when not given).
-    Returns ``(pgdata, host, port, as_postgres)``: ``host`` is the private socket folder, or on Windows (no Unix
+    The server is started with ``run_id`` (a fresh one when not given), and the bootstrap writes nothing to a server
+    that does not hold it. Returns ``(pgdata, host, port, as_postgres)``: ``host`` is the private socket folder, or on Windows (no Unix
     socket folder, as in ``conninfo._local_host``) 127.0.0.1 on a free port.
     """
     pgdata = drill_dir / "pgdata"
+    run_id = run_id or secrets.token_hex(16)
     if sock_dir is None:
         sock_dir = drill_dir / "sock"
     pg_log = drill_dir / "postgres.log"
@@ -304,6 +308,7 @@ def _bootstrap_throwaway_cluster(drill_dir: Path, sock_dir: Path | None = None) 
     opts = (
         listen
         + f"-c port={port} "
+        f"-c {restore.DRILL_RUN_SETTING}={run_id} "
         f"-c max_locks_per_transaction={cluster.MIN_LOCKS_PER_TRANSACTION} "  # restore.run refuses fewer
         f"-c fsync=off "
         f"-c synchronous_commit=off "
@@ -345,7 +350,7 @@ def _bootstrap_throwaway_cluster(drill_dir: Path, sock_dir: Path | None = None) 
             ],
             as_postgres=as_postgres,
             label="bootstrap",
-            input_text=bootstrap_sql.read_text(encoding="utf-8"),
+            input_text=restore.drill_identity_guard(run_id) + bootstrap_sql.read_text(encoding="utf-8"),
         )
     except BaseException:
         # a start that failed, timed out or was interrupted may still have left a server on this data dir
@@ -518,7 +523,8 @@ def _drill(
             manifest = restore.read_dump_manifest(sidecar)
 
         sock_dir = _make_socket_dir(drill_dir)
-        pgdata, host, port, as_postgres = _bootstrap_throwaway_cluster(drill_dir, sock_dir)
+        run_id = secrets.token_hex(16)  # this run's identity, which only its own cluster is started with
+        pgdata, host, port, as_postgres = _bootstrap_throwaway_cluster(drill_dir, sock_dir, run_id=run_id)
         target_conninfo = restore.make_conninfo(
             host=host,
             port=port,
@@ -528,6 +534,7 @@ def _drill(
         )
         drill_marker = drill_dir / "restore-pending.xml"
         drill_work = drill_dir / "restore-work"
+        restore.verify_drill_identity(target_conninfo, run_id)  # before the load or the restore writes anything
 
         bound = (manifest.mode == datastore_mode.ENTERPRISE_PG
                  and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG)

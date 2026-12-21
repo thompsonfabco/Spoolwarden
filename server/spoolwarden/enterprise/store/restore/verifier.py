@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from .. import migrate, render
@@ -20,6 +21,40 @@ from .pg_dump_restore import _query_dump_metadata, inspect_dumped_blobs, restore
 from .steps import _append_owner_security_event, _cutover_refusal
 
 log = logging.getLogger(__name__)
+
+DRILL_RUN_SETTING = "spoolwarden.drill_run"  # server setting a drill starts its own cluster with: that run's identity
+_DRILL_RUN_ID_RE = re.compile(r"[0-9a-f]{32}")  # the only shape of a run identity (it is written into SQL text)
+_NOT_THIS_RUNS = "drill target refused: this drill run did not create it"  # one reason, in SQL and in Python
+
+
+def drill_identity_guard(run_id: str) -> str:
+    """The statement a drill puts ahead of its bootstrap script: the same session stops, before the first write,
+    on any server that was not started with this run's identity."""
+    if not _DRILL_RUN_ID_RE.fullmatch(run_id):
+        raise StoreError(_NOT_THIS_RUNS)
+    return (f"DO $guard$ BEGIN IF current_setting('{DRILL_RUN_SETTING}', true) IS DISTINCT FROM '{run_id}' "
+            f"THEN RAISE EXCEPTION '{_NOT_THIS_RUNS}'; END IF; END $guard$;\n")
+
+
+def verify_drill_identity(target_conninfo: str, run_id: str) -> None:
+    """Refuse a target this run did not create, by reading only: the server must hold the identity the run started
+    its own cluster with, and must not be the live cluster under another address. No name is trusted."""
+    from .... import datastore_mode
+
+    record = datastore_mode.read_mode().record
+    conn = _connect(target_conninfo, autocommit=True)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT current_setting(%s, true)", (DRILL_RUN_SETTING,))
+            held = cur.fetchone()[0]
+            if not _DRILL_RUN_ID_RE.fullmatch(run_id) or held != run_id:
+                raise StoreError(_NOT_THIS_RUNS)
+            if record is not None:
+                cur.execute("SELECT system_identifier::text FROM pg_catalog.pg_control_system()")
+                if str(cur.fetchone()[0]) == record.system_identifier:
+                    raise StoreError("drill target refused: it is the live database's cluster")
+    finally:
+        conn.close()
 
 
 def verify_drill_target(target_conninfo: str, *, created: str = "") -> str:
