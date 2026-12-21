@@ -56,3 +56,33 @@ def test_other_releases_and_modes_go_on_silently(tmp_path, mode, target, options
 def test_what_cannot_be_read_is_refused_with_the_reason(tmp_path, mode, options):
     done = run_check(tmp_path, mode, "1.1.0", **options)
     assert done.returncode == 1 and "cannot" in done.stderr
+
+
+def test_an_older_release_is_refused_while_the_database_names_no_minimum(tmp_path):
+    done = run_check(tmp_path, "ENTERPRISE_PG", "1.3.0", minimum="")
+    assert done.returncode == 1 and "names no oldest release" in done.stderr
+
+
+@pytest.mark.parametrize("kept, target, code", [("1.5.0", "1.5.0", 0), ("1.5.0", "1.1.0", 1), (None, "1.5.0", 0)])
+def test_a_venv_without_the_program_can_be_repaired(tmp_path, kept, target, code):
+    record = tmp_path / "datastore-mode.xml"
+    record.write_text("<datastore-mode><mode>ENTERPRISE_PG</mode></datastore-mode>")
+    if kept:
+        (tmp_path / "installed-release").write_text(kept + "\n")
+    done = subprocess.run([sys.executable, "-I", "-c", check_source(SCRIPTS[0]), str(record), str(tmp_path / "venv"),
+                           target, "unknown-goes-on"], capture_output=True, text=True, check=False)
+    assert done.returncode == code
+
+
+@pytest.mark.parametrize("role, code", [("early", 0), ("standalone", 1)])
+def test_the_updater_run_of_install_sh_is_not_checked_again(tmp_path, role, code):
+    """A failed update leaves the database stopped; putting the old version back must not ask it."""
+    text = (ROOT / SCRIPTS[1]).read_text(encoding="utf-8")
+    function = re.search(r"^refuse_older_release\(\) \{\n.*?^\}\n", text, re.S | re.M).group(0)
+    (tmp_path / "datastore-mode.xml").write_text("<datastore-mode><mode>ENTERPRISE_PG</mode></datastore-mode>")
+    site = tmp_path / "venv" / "lib" / "python3.12" / "site-packages" / "spoolwarden-1.5.0.dist-info"
+    site.mkdir(parents=True)  # and no python in the venv: the database cannot be asked
+    script = (f'die() {{ exit 1; }}\nAUTHORITY_DIR="{tmp_path}"\nVENV="{tmp_path}/venv"\n'
+              f'WHEEL=spoolwarden-1.1.0-py3-none-any.whl\nINSTALL_ROLE={role}\n{function}refuse_older_release\n')
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+    assert done.returncode == code

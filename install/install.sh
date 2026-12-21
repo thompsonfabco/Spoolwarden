@@ -169,11 +169,12 @@ INSTALL_FIELDS=(SELF_DIR MIGRATE_PREFLIGHT SAVED_ETC STATE_DIR OPT_DIR LIB_DIR H
 # A Hub whose data is in its database refuses a release older than the oldest that database allows, when this
 # script is run directly (the updater checks before it hands over). The same check is in get.sh.
 refuse_older_release() {
+    [[ ${INSTALL_ROLE:-} != early ]] || return 0      # the updater holds the lock and has checked
     local record="$AUTHORITY_DIR/datastore-mode.xml" version="${WHEEL##*/}"
     [ -e "$record" ] || [ -L "$record" ] || return 0
     command -v python3 >/dev/null 2>&1 || die "python3 is missing, so the database mode cannot be checked; nothing was changed"
     version=${version#*-}
-    python3 -I - "$record" "$VENV" "${version%%-*}" <<'SW_MINIMUM_PY'
+    python3 -I - "$record" "$VENV" "${version%%-*}" unknown-goes-on <<'SW_MINIMUM_PY'
 import glob
 import os
 import re
@@ -182,6 +183,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 record, venv, target = sys.argv[1:4]
+unknown_goes_on = sys.argv[4:] == ["unknown-goes-on"]
 
 
 def refuse(why):
@@ -219,6 +221,14 @@ if mode in ("HOME", "LEGACY_SPLIT"):
     sys.exit(0)
 found = glob.glob(venv + "/lib/python*/site-packages/spoolwarden-*.dist-info")
 installed = [number(os.path.basename(path)[len("spoolwarden-"):]) for path in found]
+if not installed:  # a half-finished install: install.sh writes the release down before it touches the venv
+    try:
+        with open(os.path.join(os.path.dirname(venv), "installed-release"), encoding="ascii") as handle:
+            installed = [number(handle.read(64).strip())]
+    except (OSError, ValueError):
+        pass
+if unknown_goes_on and not any(installed):
+    sys.exit(0)  # nothing to compare with: the repair of a half-finished install must not be stopped
 if installed and all(installed) and wanted >= max(installed):
     sys.exit(0)  # the installed release runs on this database, so the oldest it allows is not above it
 query = "from spoolwarden.enterprise.store import migrate\nprint(migrate.read_minimum_release() or '')\n"
@@ -232,7 +242,10 @@ if problem:
     refuse(f"cannot read the oldest release this Hub's database allows ({problem}), "
            f"so Spoolwarden {target} cannot be checked")
 minimum = done.stdout.strip()
-if minimum and (number(minimum) is None or wanted < number(minimum)):
+if number(minimum) is None:
+    refuse(f"this Hub's database names no oldest release it allows, so Spoolwarden {target}, which is not "
+           "newer than the installed one, is not installed")
+if wanted < number(minimum):
     refuse(f"Spoolwarden {target} is older than {minimum}, the oldest release this Hub's database allows")
 SW_MINIMUM_PY
 }
@@ -1193,6 +1206,12 @@ if [ ! -f "$STATE/library/current.xml" ] && [ ! -f "$STATE/library/current.json"
     done
 fi
 [ "$MIGRATE" -ne 3 ] || migrate_phase 4                    # the program is replaced from here; the failure rule reads this
+# the installed release, kept outside the venv: a failed run can leave the venv without the program
+for info in "$VENV"/lib/python*/site-packages/spoolwarden-*.dist-info; do
+    [ -d "$info" ] || continue
+    info=${info##*/spoolwarden-}
+    printf '%s\n' "${info%.dist-info}" > "$OPT/installed-release"
+done
 begin_program_files
 if [ ! -f "$FK_MARKER" ] || ! grep -qxF "$PYVER" "$FK_MARKER"; then
     rm -rf "$VENV"
@@ -1201,6 +1220,8 @@ rm -f "$FK_MARKER"
 [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade pip
 install_program
+release_name=${WHEEL##*/}; release_name=${release_name#*-}
+printf '%s\n' "${release_name%%-*}" > "$OPT/installed-release"
 "$VENV/bin/python" -m compileall -q "$VENV/lib" >/dev/null || true
 end_program_files
 # The database mode record first, before the first guarded write below (library adopt, firstrun,

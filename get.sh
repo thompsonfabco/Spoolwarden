@@ -147,6 +147,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 record, venv, target = sys.argv[1:4]
+unknown_goes_on = sys.argv[4:] == ["unknown-goes-on"]
 
 
 def refuse(why):
@@ -184,6 +185,14 @@ if mode in ("HOME", "LEGACY_SPLIT"):
     sys.exit(0)
 found = glob.glob(venv + "/lib/python*/site-packages/spoolwarden-*.dist-info")
 installed = [number(os.path.basename(path)[len("spoolwarden-"):]) for path in found]
+if not installed:  # a half-finished install: install.sh writes the release down before it touches the venv
+    try:
+        with open(os.path.join(os.path.dirname(venv), "installed-release"), encoding="ascii") as handle:
+            installed = [number(handle.read(64).strip())]
+    except (OSError, ValueError):
+        pass
+if unknown_goes_on and not any(installed):
+    sys.exit(0)  # nothing to compare with: the repair of a half-finished install must not be stopped
 if installed and all(installed) and wanted >= max(installed):
     sys.exit(0)  # the installed release runs on this database, so the oldest it allows is not above it
 query = "from spoolwarden.enterprise.store import migrate\nprint(migrate.read_minimum_release() or '')\n"
@@ -197,7 +206,10 @@ if problem:
     refuse(f"cannot read the oldest release this Hub's database allows ({problem}), "
            f"so Spoolwarden {target} cannot be checked")
 minimum = done.stdout.strip()
-if minimum and (number(minimum) is None or wanted < number(minimum)):
+if number(minimum) is None:
+    refuse(f"this Hub's database names no oldest release it allows, so Spoolwarden {target}, which is not "
+           "newer than the installed one, is not installed")
+if wanted < number(minimum):
     refuse(f"Spoolwarden {target} is older than {minimum}, the oldest release this Hub's database allows")
 SW_MINIMUM_PY
 }
