@@ -503,7 +503,7 @@
   <table schema="inventory" name="write_gate" template="ops" backup="data">
     <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
     <write role="inventory_w" access="direct" ops="update(state)"/>
-    <write role="helper_w" access="direct" ops="update"/>
+    <write role="helper_w" access="direct" ops="select update"/>
     <policy name="write_gate_lock_only" command="update" roles="inventory_w" using="true" with-check="false" mode="restrictive"/>
   </table>
 

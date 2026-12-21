@@ -686,13 +686,10 @@ def _render_direct_access_policies(
         for op in op_list:
             _grant_table_cmd(cur, sql, schema, table, rname, op)
             cmds_present.add(op.cmd.upper())
-        # UPDATE/DELETE WHERE and RETURNING require SELECT privilege on the table
-        if ("UPDATE" in cmds_present or "DELETE" in cmds_present or "INSERT" in cmds_present) and "SELECT" not in cmds_present:
-            cur.execute(
-                sql.SQL("GRANT SELECT ON TABLE {}.{} TO {}").format(
-                    sql.Identifier(schema), sql.Identifier(table), sql.Identifier(rname)
-                )
-            )
+        # UPDATE/DELETE WHERE and RETURNING require SELECT privilege on the table: the manifest declares it
+        if cmds_present & {"INSERT", "UPDATE", "DELETE"} and "SELECT" not in cmds_present:
+            if rname not in direct_read_roles:
+                raise RoleCheckError(f"manifest: {rname} writes {schema}.{table} and declares no select on it")
             cmds_present.add("SELECT")
         schema_usage.setdefault(schema, set()).add(rname)
 
