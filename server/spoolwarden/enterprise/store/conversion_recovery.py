@@ -65,10 +65,10 @@ def stays_frozen(probe: Callable[[Path], tuple[str, str]] | None = None) -> bool
     """For the boot check, under a dead conversion's MIGRATING record: False when the earlier mode can simply be given
     back (this run's seals are then removed). It never writes the database."""
     run = freezer.load_run()
+    if _cutover(probe) != dm.DB_NO_ROW:     # asked first: a lost run file says nothing about the database
+        return True
     if run is None:
         return False
-    if _cutover(probe) != dm.DB_NO_ROW:
-        return True
     if run.hashes_complete:
         try:
             if freezer.changed(run.source.state.parent, core.Source.installed()):
@@ -204,13 +204,13 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
     they were. `freezing` goes to `conversion_freeze.freeze`."""
     live = live or core.Source.installed()
     with dm.transition_lock() as lock:
-        run = _unfinished_run()
         if activate is not None and _cutover(probe) == dm.DB_ROW:     # activated: only the record is left to write
             from . import activation
 
             with _connections() as (owner, _helper):
-                activation.publish(owner, run)
+                activation.publish(owner, freezer.load_run())
             return conversion_import.Imported()
+        run = _unfinished_run()
         state = dm.read_mode()
         if state.mode == run.earlier:
             raise freezer.FreezeRefused("restored", "the installation has run again since the conversion stopped: "
