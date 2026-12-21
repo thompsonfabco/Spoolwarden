@@ -750,6 +750,8 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
         fields = datastore_mode.refusal_fields(exc)
         yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.alerts-settings")
         bad = worst = None
+    except OSError as exc:      # the settings live in a database that does not answer and nothing was read before
+        bad, worst = ("unreadable", str(exc)), None
     if bad:
         kind, reason = bad
         yield Row(FAIL, say(f"status_alerts_{'unsaved' if kind == 'unsaved' else 'unreadable'}", reason=reason),
