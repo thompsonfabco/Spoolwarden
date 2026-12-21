@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 import threading
+from unittest.mock import Mock
 
 import pytest
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
 from spoolwarden import config, intake_history, moved_store, status
 from spoolwarden.setup_console import general_tab
+from spoolwarden.bridge import mapping
 from spoolwarden.inventory import save_intent, save_records, save_replay
 from test_w01_t04_8b_3 import SAVE_ID, UID, _lose, _save, client, pg  # noqa: F401 - helpers and fixtures
 
@@ -104,3 +106,18 @@ def test_an_unread_history_is_not_no_records(monkeypatch, error):
     monkeypatch.setattr(intake_history, "_ids_newest_first", fail)
     use = general_tab._history_use()
     assert use["available"] is False and use["message"] and "count" not in use
+
+
+def test_a_recovery_that_keeps_failing_is_logged_once_an_hour(monkeypatch, caplog):
+    mapper = mapping.Mapper(Mock())
+    tries = []  # one per failed try
+
+    def fail(serial, wait):
+        tries.append(serial)
+        if len(tries) < 3:
+            raise moved_store.StoreError("refused")
+
+    monkeypatch.setattr(mapping, "RECOVER_RETRY", 0)
+    monkeypatch.setattr(mapper, "_recover_once", fail)
+    mapper._recover("01S00A000000001", 1)
+    assert len(tries) == 3 and len([r for r in caplog.records if "snapshot recovery failed" in r.getMessage()]) == 1
