@@ -609,10 +609,12 @@ def _read_lines(source: core.Source) -> Iterator[core.Row | core.Refused]:
         yield core.Refused("C01", found.torn.name, core.TORN)
     from ..profiles import lines            # not at the top: it needs defusedxml
     valid, invalid = {}, []
+    used = Counter(r.get("line_id") for r in data["lines"] if isinstance(r, dict) and isinstance(r.get("line_id"), str))
     for number, record in enumerate(data["lines"], 1):
         line = lines._row(record)
         if not _storable(record):
             rid = record.get("line_id") if isinstance(record, dict) else None
+            rid = rid if isinstance(rid, str) and used[rid] == 1 else None      # a repeated id names neither row
             yield core.Refused("C01", _place(holder.name, "line", rid, number), BAD_VALUE)
         elif line is None or line.line_id in valid:
             invalid.append(record)          # the program keeps such a row as it is
