@@ -74,8 +74,12 @@ def stays_frozen(probe: Callable[[Path], tuple[str, str]] | None = None) -> bool
         return False
     if _cutover(probe) != dm.DB_NO_ROW:
         return True
-    if run.hashes_complete and freezer.changed(run.source.state.parent, core.Source.installed()):
-        return True
+    if run.hashes_complete:
+        try:
+            if freezer.changed(run.source.state.parent, core.Source.installed()):
+                return True
+        except (OSError, ET.ParseError):        # without the manifest nothing can be shown to be unchanged
+            return True
     _remove_seals(run.cutover_id)
     return False
 
@@ -169,7 +173,11 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
                     run.hashes_complete = True
                     run.set_phase("snapshot")
                 else:
-                    moved = freezer.changed(folder, live)
+                    try:
+                        moved = freezer.changed(folder, live)
+                    except (OSError, ET.ParseError) as exc:
+                        raise freezer.FreezeRefused("snapshot_gone", f"the snapshot in {folder} cannot be read "
+                                                    f"({type(exc).__name__}): abandon this run") from exc
                     if moved:
                         raise freezer.FreezeRefused("changed", "these changed after the snapshot, abandon this run: "
                                                     + ", ".join(moved))
@@ -252,17 +260,28 @@ def abandon(live: core.Source | None = None, *, probe=None,
                 if still:
                     raise freezer.FreezeRefused("unit", "still running after the stop: " + ", ".join(still))
             conversion_import.drop(owner, helper, conversion.run_id)
+            compared = True             # else the snapshot stays: it may hold the only good copy
             if frozen and conversion.hashes_complete:
-                moved = freezer.changed(folder, live)
-                if moved:
-                    evidence = _restore(folder, live, moved)
-                    told.append(f"Restored from the snapshot: {', '.join(moved)}. What was there is in {evidence}.")
+                try:
+                    moved = freezer.changed(folder, live)
+                    if moved:
+                        evidence = _restore(folder, live, moved)
+                        told.append(f"Restored from the snapshot: {', '.join(moved)}. What was there is in "
+                                    f"{evidence}.")
+                except (OSError, ET.ParseError) as exc:
+                    compared = False
+                    told.append(f"The sources could not be compared with the snapshot ({type(exc).__name__}): nothing "
+                                "was restored, they are as they are now.")
+            if hasattr(os, "sync"):
+                os.sync()       # what was restored or moved is on the disk before the record and the copies go
         _remove_seals(conversion.cutover_id)
         if frozen:
             dm.leave_migrating(lock, abandoned=conversion.earlier)
-        shutil.rmtree(folder, ignore_errors=True)
+        if compared:
+            shutil.rmtree(folder, ignore_errors=True)
         if folder.exists():
-            told.append(f"Remove {folder} by hand: it holds copies of the secrets.")
+            told.append(f"Remove {folder} by hand" + ("" if compared else ", after looking at its copies")
+                        + ": it holds copies of the secrets.")
         failed = freezer.Frozen(lock, conversion.active, run=run, is_active=is_active).start()
         freezer.run_file().unlink(missing_ok=True)      # last: a kill before it leaves the units to start again
         if failed:
