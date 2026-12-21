@@ -305,6 +305,17 @@ COLUMNS = {
     "ops.sealed_secret": "store key value_enc updated_at updated_by",
 }
 
+# 0066: O42 gains its dropped counts and failure times; the web unit's event outboxes leave the database, so 0055
+# seeds none (their rows cannot come back down) and their columns are not looked for
+SEEDS[55] = tuple(x for x in SEEDS[55] if "delivery.web_event_" not in x)
+SEEDS[66] = (
+    "INSERT INTO delivery.pm_webhook_dropped (owner_id, dropped) VALUES ('o', 1)",
+    "UPDATE delivery.pm_webhook_delivery SET failed_at = now()",
+)
+del COLUMNS["delivery.web_event_outbox"], COLUMNS["delivery.web_event_rejected"]
+COLUMNS["delivery.pm_webhook_delivery"] += "failed_at"
+COLUMNS["delivery.pm_webhook_dropped"] = "owner_id dropped"
+
 # tables whose rows record when and how the migrations ran, not what they made
 LEDGER = {"ops.schema_migration", "ops.schema_state", "ctx.key"}
 

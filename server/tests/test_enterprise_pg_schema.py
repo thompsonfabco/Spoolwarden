@@ -208,6 +208,10 @@ EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
     "library_version library_entry library_control library_local_entry ").split()} | {("production", table) for table in (
     "artifact_blob artifact_chunk upload_chunk ").split()}
 
+# 0066: the web unit's event outboxes leave the database; O42 gains its dropped counts
+EXPECTED_TABLES_ALL = (EXPECTED_TABLES_ALL - {("delivery", "web_event_outbox"), ("delivery", "web_event_rejected")}) | {
+    ("delivery", "pm_webhook_dropped")}
+
 NEW_SECURITY_KINDS = frozenset({
     "auth.factor_enrolled",
     "auth.factor_revoked",
@@ -457,7 +461,7 @@ def test_manifest_xml_completeness_and_security_invariants():
     assert LOGIN_ROLES <= set(schemas["restore_state"].attrib["usage"].split())
 
     tables = {(el.attrib["schema"], el.attrib["name"]): el for el in root.findall("table")}
-    assert len(tables) == 260
+    assert len(tables) == 259
     assert set(tables) == EXPECTED_TABLES_ALL
     for name in ("scope_deployment", "scope_domain", "scope_membership", "scope_project_map", "scope_pool_map"):
         table = tables[("production", name)]
