@@ -495,6 +495,10 @@
     <policy name="write_gate_lock_only" command="update" roles="inventory_w" using="true" with-check="false" mode="restrictive"/>
   </table>
 
+  <table schema="inventory" name="usage_entry" template="ops" backup="data">
+    <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
+    <write role="inventory_w" access="direct" ops="insert update delete"/>
+  </table>
   <!-- ================================================================ ops (9 tables) -->
   <table schema="ops" name="workshop_center" template="ops" backup="data">
     <read role="service_r service_w" access="direct"/>
