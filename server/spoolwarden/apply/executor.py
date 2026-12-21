@@ -580,7 +580,7 @@ def _web_state_database(web) -> None:
             raise refused
         if isinstance(e, OSError):
             raise           # moved_store.Unreachable: the database did not answer; never read as "paired"
-        print(f"the web unit could not be paired with the kit server now ({type(e).__name__}); "
+        print(f"the web unit could not be paired with the Hub server now ({type(e).__name__}); "
               "the next `sudo spoolwarden modules apply` tries again")
     web_access.grant(web.pw_uid, kit.st_uid)
 
