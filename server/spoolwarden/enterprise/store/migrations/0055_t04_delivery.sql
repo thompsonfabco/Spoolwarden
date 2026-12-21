@@ -59,6 +59,7 @@ CREATE TABLE delivery.webhook_delivery (  -- O21
   attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 4),  -- tries
   due timestamptz NOT NULL  -- next try
 );
+CREATE INDEX webhook_delivery_rule_idx ON delivery.webhook_delivery (rule);
 CREATE INDEX webhook_delivery_due_idx ON delivery.webhook_delivery (state, due);
 
 CREATE TABLE delivery.share_state (  -- O22
@@ -98,6 +99,7 @@ CREATE TABLE delivery.pm_webhook_delivery (  -- O42
   next_attempt_at timestamptz,  -- next try
   lease_until timestamptz  -- claimed until
 );
+CREATE INDEX pm_webhook_delivery_sub_idx ON delivery.pm_webhook_delivery (subscription_id);
 CREATE INDEX pm_webhook_delivery_due_idx ON delivery.pm_webhook_delivery (status, next_attempt_at);
 
 CREATE TABLE delivery.pm_webhook_seen (  -- O42
