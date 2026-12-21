@@ -91,6 +91,6 @@ def test_a_hub_that_is_away_is_answered_503(moved_pg, tmp_path, path):
     async def provider(scope, receive, send):
         store.d
 
-    with TestClient(web_app._oauth_guard(provider, store)) as client:
-        response = client.post(path)
+    client = TestClient(web_app._oauth_guard(provider, store))     # no lifespan: `provider` answers requests only
+    response = client.post(path)
     assert response.status_code == 503 and response.json()["error"] == "hub_unreachable"
