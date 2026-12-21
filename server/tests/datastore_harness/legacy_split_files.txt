@@ -201,6 +201,7 @@ test_hub_enterprise_lock.py
 test_hub_enterprise_passkeys.py
 test_journal_commit.py
 test_journal_order.py
+test_moved_store.py
 test_mr_w4l_gateway_client_revoke.py
 test_mr_w4l_x0176_service_token_refusal_pg.py
 test_pc_sync_scoped_pairing.py

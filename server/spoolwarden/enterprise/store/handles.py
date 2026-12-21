@@ -84,6 +84,12 @@ class ReadHandle:
                 raise translated from exc
             raise
 
+    @contextmanager
+    def plain(self) -> Iterator[Tx]:
+        """A read transaction with no context, for tables whose grant alone decides (access="direct")."""
+        with self._open_read_tx() as (_conn, cur):
+            yield Tx(cur, read_only=True, context_kind="none")
+
     def production_drain_clear(self) -> bool:
         """With no production schema there can be no production work. Otherwise require the owner verdict."""
         with self._open_read_tx(consistency="fresh") as (_conn, cur):
