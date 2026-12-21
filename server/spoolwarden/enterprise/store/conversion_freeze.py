@@ -207,8 +207,8 @@ def freeze(lock: dm.TransitionLock, source: core.Source, *, record: Path | None 
 def _walk(source: core.Source) -> Iterator[tuple[str, Path, os.stat_result]]:
     """(name in the snapshot, path, lstat) of everything that is copied, in a fixed order, folders before content."""
     def one(name: str, path: Path):
-        # seals are the run's own, written after the snapshot, whole or pending: not sources
-        if not path.name.endswith((dm.SEAL_SUFFIX, dm.SEAL_SUFFIX + files.PENDING_SUFFIX)):
+        # seals are the run's own, written after the snapshot; a pending name is a write of root's that did not end
+        if not path.name.endswith((dm.SEAL_SUFFIX, files.PENDING_SUFFIX)):
             yield name, path, os.lstat(path)
 
     for root_name in _ROOTS:

@@ -285,9 +285,36 @@ def _lost(folder: Path, names: list[str]) -> list[str]:
         elif entry.get("kind") != "link" and os.path.islink(path):
             lost.append(name)
         elif entry.get("kind") in ("file", "database") and stat.S_ISREG(os.lstat(path).st_mode) \
-                and not _readable(path, database) and _readable(folder / name, database):
+                and (not os.lstat(path).st_size and (folder / name).stat().st_size      # emptied in a frozen Hub
+                     or not _readable(path, database) and _readable(folder / name, database)):
             lost.append(name)
     return lost
+
+
+def _unlike(folder: Path, live: core.Source) -> list[str]:
+    """Every source that is not identical to the snapshot: content, what is there, owner and mode. Only when this is
+    empty may abandon delete the copies by itself."""
+    names = set(freezer.changed(folder, live))
+    for entry in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry"):
+        if entry.get("mode") is None or entry.get("kind") == "link":
+            continue
+        try:
+            info = os.lstat(entry.get("source"))
+        except FileNotFoundError:
+            continue        # already listed as gone
+        if (stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid) != (
+                stat.S_IMODE(int(entry.get("mode"))), int(entry.get("uid")), int(entry.get("gid"))):
+            names.add(entry.get("name"))
+    return sorted(names)
+
+
+def _drop_pending(folder: Path, live: core.Source) -> None:
+    """Remove what a restore that was stopped left beside a source."""
+    for entry in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry"):
+        path = Path(entry.get("source"))
+        if os.path.isdir(path.parent):
+            with files.folder(live, path.parent) as dfd:
+                safe_fs.unlink_at(dfd, path.name + files.PENDING_SUFFIX)
 
 
 def _set_aside(live: core.Source, path: Path, target: Path) -> None:
@@ -369,25 +396,24 @@ def abandon(live: core.Source | None = None, *, probe=None,
                 if still:
                     raise freezer.FreezeRefused("unit", "still running after the stop: " + ", ".join(still))
             conversion_import.drop(owner, helper, conversion.run_id)
-            compared = True             # else the snapshot stays: it may hold the only good copy
+            identical = True            # else the snapshot stays: it may hold the only good copy
             if conversion.hashes_complete:
                 try:
-                    moved = freezer.changed(folder, live)
-                    lost = _lost(folder, moved)
-                    if lost and frozen:
-                        _restore(folder, live, lost)
-                        told.append(f"Restored from the snapshot, missing or damaged: {', '.join(lost)}.")
-                    elif lost:          # the Hub has run since: it may have used up what is missing
-                        compared = False
-                        told.append(f"Missing or damaged compared with the snapshot: {', '.join(lost)}. The Hub has run "
-                                    "since, so no source was touched; the copies are in the snapshot, which is kept.")
-                    newer = [name for name in moved if name not in lost]
-                    if newer and frozen:
-                        told.append(f"Changed since the snapshot and left as they are: {', '.join(newer)}.")
+                    if frozen:          # else the Hub has run: it may have used up what is missing
+                        _drop_pending(folder, live)
+                        lost = _lost(folder, freezer.changed(folder, live))
+                        if lost:
+                            _restore(folder, live, lost)
+                            told.append(f"Restored from the snapshot, missing or damaged: {', '.join(lost)}.")
+                    unlike = _unlike(folder, live)
+                    if unlike:
+                        identical = False
+                        told.append(("Left as they are" if frozen else "The Hub has run since, so no source was touched")
+                                    + f"; these differ from the snapshot, which is kept: {', '.join(unlike)}.")
                 except safe_fs.Refused as exc:
                     raise freezer.FreezeRefused("link", str(exc)) from exc
                 except (OSError, ET.ParseError) as exc:
-                    compared = False
+                    identical = False
                     told.append(f"The sources could not be compared with the snapshot ({type(exc).__name__}): nothing "
                                 "was restored, they are as they are now.")
             if hasattr(os, "sync"):
@@ -395,7 +421,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
         conversion_seals.remove(conversion.cutover_id, live)
         if frozen:
             dm.leave_migrating(lock, abandoned=conversion.earlier)
-        if compared:
+        if identical:
             shutil.rmtree(folder, ignore_errors=True)
         # every folder a run left, those of an interrupted abandon too
         kept = [p for p in sorted(folder.parent.glob("*-changed-*")) if p.is_dir() and any(p.iterdir())]
