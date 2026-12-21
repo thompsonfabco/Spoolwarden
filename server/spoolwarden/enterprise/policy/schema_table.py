@@ -526,6 +526,13 @@ def _parse_group_rules_xml(parent: ET.Element) -> list[dict[str, str]]:
     return rules
 
 
+# The child elements of the root that `_parse_xml` reads; a document holding none of them with content is damage.
+SECTION_TAGS = frozenset({
+    "toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "step_up",
+    "service_accounts", "sso", "devices", "webauthn",
+})
+
+
 def _parse_xml(raw: bytes | str) -> dict:
     raw_bytes = raw.encode("utf-8") if isinstance(raw, str) else raw
     if not raw_bytes.strip():       # every save writes a whole document, also one with nothing but defaults
@@ -536,7 +543,9 @@ def _parse_xml(raw: bytes | str) -> dict:
         raise PolicyError(f"Malformed enterprise policy XML: {exc}") from exc
     if root.tag != "enterprise-policy":
         raise PolicyError("Invalid enterprise policy root element")
-    if len(root) == 0:      # a save writes every section, also with the defaults: a root with none of them is damage
+    # a save writes every section, also with the defaults: a root with no known section holding anything (no elements,
+    # only unknown ones, only empty ones) is damage and is never read as the defaults
+    if not any(el.tag in SECTION_TAGS and (len(el) or el.attrib) for el in root):
         raise PolicyError("The enterprise policy document holds no settings")
 
     data: dict = {

@@ -248,7 +248,10 @@ def test_a_blank_document_is_missing_and_not_the_default_policy(monkeypatch, doc
 
 @pytest.mark.parametrize("document", [
     "<enterprise-policy/>", '<enterprise-policy version="1"></enterprise-policy>', "<enterprise-policy>\n  <!-- none -->\n</enterprise-policy>",
-], ids=["bare", "empty element", "comment only"])
+    "<enterprise-policy><x/></enterprise-policy>", '<enterprise-policy><x a="1"><y/></x></enterprise-policy>',
+    "<enterprise-policy><toggles/></enterprise-policy>", "<enterprise-policy><toggles/><password/></enterprise-policy>",
+], ids=["bare", "empty element", "comment only", "unknown element", "unknown with content", "empty section",
+        "empty sections"])
 def test_a_document_without_settings_is_damage_and_not_the_defaults(monkeypatch, document):
     from spoolwarden.enterprise.store.repos import policy as policy_repo
 
