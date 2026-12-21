@@ -25,9 +25,10 @@ def _parents(tables: set[tuple[str, str]]) -> set[str]:
 
 
 def _as_owner(cur) -> None:
-    """For the rest of the transaction: what is made belongs to the owner role, and row security meets it as ever."""
+    """For the rest of the transaction: what is made belongs to the owner role, and row security meets it as ever. The
+    session user is changed, not only the role: the migrations issue RESET ROLE, which returns to the session user."""
     _psycopg_mod, sql, _ts = _psycopg()
-    cur.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(migrate._configured_roles()["owner"])))
+    cur.execute(sql.SQL("SET LOCAL SESSION AUTHORIZATION {}").format(sql.Identifier(migrate._configured_roles()["owner"])))
 
 
 def load(conn, dump_file: Path, manifest: DumpManifest, work_dir: Path, *,

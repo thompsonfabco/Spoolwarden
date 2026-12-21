@@ -36,6 +36,7 @@ class Database:
 def reads(monkeypatch):
     monkeypatch.setattr(restore_target, "_query_dump_origin", lambda cur: (MIGRATIONS, "spool", ""))
     monkeypatch.setattr(restore_target, "table_digest", lambda cur, schema, table: f"d-{schema}.{table}")
+    monkeypatch.setattr(restore_target, "restore_data_tables", lambda: frozenset({"ops.a", "ops.b"}))
 
 
 def _manifest(**over):
@@ -69,3 +70,9 @@ def test_a_catalogue_the_load_does_not_fill_is_not_compared_and_an_unnamed_table
 def test_the_owner_is_told_each_rule_and_subscription_with_its_address():
     told = restore_target.Inert([], ["https://192.0.2.1/a"], [("u1", "", "https://192.0.2.2/b")]).lines()
     assert "192.0.2.1/a" in told[0] and "u1" in told[1] and "192.0.2.2/b" in told[1]
+
+
+def test_a_table_with_rows_and_no_data_in_the_dump_is_refused():
+    with pytest.raises(restore_journal.Refused) as refused:
+        restore_target.prove(Database({"ops.a": 2}), _manifest(row_counts={"ops.a": 2, "ops.b": 3}), {"ops.a"})
+    assert refused.value.code == "contents" and "ops.b" in refused.value.message

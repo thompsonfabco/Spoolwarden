@@ -13,7 +13,7 @@ from ....plugins.print_management import artifact_snapshot
 from ..repos import forms, pm_webhooks, webhook_outbox
 from ..types import DumpManifest
 from .journal import Refused
-from .pg_dump_restore import _query_dump_origin, table_digest
+from .pg_dump_restore import _query_dump_origin, restore_data_tables, table_digest
 
 # a project webhook's delivery that has not reached its end: it is not sent from a restored database
 _PM_UNSENT = ("queued", "retrying", "sending")
@@ -27,6 +27,9 @@ def prove(conn, manifest: DumpManifest, loaded: set[str]) -> None:
             or not loaded <= set(manifest.table_digests):
         raise Refused("manifest", "the archive does not record a count and a digest for every table, so a restore of "
                       "it cannot be checked: take a new backup")
+    absent = sorted(name for name in restore_data_tables() - loaded if manifest.row_counts.get(name))
+    if absent:
+        raise Refused("contents", "the dump has no data for tables the archive records rows of: " + ", ".join(absent))
     with conn.transaction(), conn.cursor() as cur:
         migrations = _query_dump_origin(cur)[0]
         if migrations != manifest.migrations:
