@@ -1,6 +1,8 @@
 """Never wider and the admission of the bound restore (T08-2, D548)."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from spoolwarden.enterprise.store.restore import bound_live, bound_run, live_state, models
@@ -36,3 +38,8 @@ def test_a_running_drain_stops_the_bound_restore(monkeypatch):
     with pytest.raises(Refused) as refused, bound_run._drains_excluded():
         raise AssertionError("not reached")
     assert refused.value.code == "audit"
+
+
+def test_a_host_that_admits_no_prints_gets_no_epoch(monkeypatch, tmp_path):
+    monkeypatch.setattr(bound_live.config, "paths", lambda: SimpleNamespace(etc=tmp_path))
+    bound_live.fence(None, "spool")      # no database is opened

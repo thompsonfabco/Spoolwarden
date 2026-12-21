@@ -131,8 +131,8 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
                     journal = restore_journal.intend(journal, "loaded")
                     restore_load.load(scratch, dump_file, manifest, work_dir,     # proves what it loaded
                                       live_ids=live_now["identity_values"])
-                    key_check.check_key_opens(scratch, manifest)
                     narrowed = bound_live.apply(scratch, live_now, manifest, dump_file, work_dir)
+                    key_check.check_key_opens(scratch, manifest)    # after: it also removes what was carried in
                     journal = restore_journal.completed(journal)
                     journal = restore_journal.intend(journal, "target-verified")
                     lines = narrowed + target.make_inert(scratch, work_dir / "artifacts").lines()
@@ -148,10 +148,10 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
                 swap.abandon(admin, journal, bound=False)
                 _forget()
                 raise
-            return _forward(admin, journal)
+            return _forward(admin, journal, connect)
 
 
-def _forward(admin, journal: Journal) -> list[str]:
+def _forward(admin, journal: Journal, connect: Connect | None = None) -> list[str]:
     """From a proven scratch database to the bound one. Each call takes the record as it now stands, so a stop, a
     record marked stale meanwhile or a half-written one is taken up by the next call."""
     if journal.phase in ("target-verified", "rename-live", "rename-scratch"):
@@ -163,6 +163,7 @@ def _forward(admin, journal: Journal) -> list[str]:
     files.apply(journal)        # before the journal says "rebound": from then on it places nothing
     journal = restore_journal.intend(journal, "rebound")
     datastore_rebind.bind_above(journal.live_db, dm.read_mode().record, same_cluster=True)
+    bound_live.fence(connect, journal.live_db)
     journal = restore_journal.completed(journal)
     files.finish(journal)
     lines = _notes().read_text(encoding="utf-8").splitlines() if _notes().exists() else []
@@ -185,7 +186,7 @@ def resume(connect: Connect, archive_sha256: str | None = None) -> list[str]:
                     and restore_journal.swap_state(journal, swap.database_names(admin)) == "before":
                 raise Refused("stale", "the restore stopped before the Hub's database was replaced, and the Hub may "
                               "have written to it since: `restore --abandon`, then restore again")
-            return _forward(admin, journal)
+            return _forward(admin, journal, connect)
 
 
 def _bound(journal: Journal) -> bool:
