@@ -956,6 +956,7 @@ def test_f076_r4_every_named_reader_is_listed_and_still_reads():
                     ("alerts_tab.py", "run", "token", "alerts-feed"),
                     ("report.py", "_events_section", "token", "hub-report"),
                     ("alerts_cli.py", "_cli_audit", "token", "cli"),
+                    ("import_look.py", "_events", "token", "cli"),
                     ("history_cli.py", "cmd_export", "token", "cli")}, uses
     assert {u[3] for u in uses} == set(audit_read.INTERNAL_READERS), "a listed reader nobody uses, or one not listed"
     assert not audit_read.shows_security(audit_read.Decision(True, object()))

@@ -310,7 +310,7 @@ def _events(side: Side) -> dict:
         store = EventStore(side.source.state / "events")
         with store._reader() as folder:
             found = [] if folder is None else store._events_after(
-                0, (), d=folder, audit=audit_read.token("store-bookkeeping"))
+                0, (), d=folder, audit=audit_read.token("cli"))    # the root command line reads; only ids leave
         ids = sorted({e["id"] for e in found})
         side.notes["event ids"] = ids
         return {"events": {"count": len(ids), "last id": ids[-1] if ids else 0}}

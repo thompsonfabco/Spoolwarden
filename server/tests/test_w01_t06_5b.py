@@ -149,6 +149,21 @@ def test_token_hashes_and_code_digests_never_show(source, monkeypatch):
         assert left not in text and right not in text
 
 
+def test_a_security_event_leaves_the_look_only_as_counts(connection, source, tmp_path, monkeypatch):
+    """D534: the look reads security events for the root command line; no kind, actor or text reaches the owner."""
+    from spoolwarden.events.sqlite_backend import EventStore
+
+    EventStore(source.state / "events").write("auth.login_failed", "hub", {"type": "user", "name": "canary-actor"},
+                                              {"username": "canary-text", "method": "local"})
+    report = import_look.look(connection, source, run_id=RUN, questions=(QUESTION["events"],), work=tmp_path / "look")
+    assert report.differences      # the event is in the files and not in the database
+    monkeypatch.setattr(import_look, "look", lambda owner, src, run_id=None, left_out_by=(): report)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        import_look.check_frozen(None, SimpleNamespace(source=source, run_id=RUN))
+    for text in (import_look.describe(report), str(refused.value)):
+        assert not any(word in text for word in ("auth.login_failed", "canary-actor", "canary-text"))
+
+
 def test_numbers_and_flags_are_compared_as_values():
     question = QUESTION["inventory"]
     assert not import_look.compare(question, {"r": {"at": 1.0000001, "n": 1}}, {"r": {"at": 1.0000004, "n": 1.0}})
