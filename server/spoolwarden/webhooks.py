@@ -19,6 +19,8 @@ from . import config, datastore_mode, demo, locks, moved_store, pairing, safe_fs
 
 KINDS = ("hub.started", "hub.updated", "backup.finished", "backup.failed")  # Public operational event types permitted for delivery.
 MAX_TRIES = 4  # Stop automatic delivery after this many network attempts.
+CATCH_UP_BATCH = 500  # ENTERPRISE_PG: most log events one catch-up pass reads
+CATCH_UP_PASSES = 20  # ENTERPRISE_PG: most batches one catch-up call works through before it returns
 log = logging.getLogger(__name__)  # this module's logger (the worker's refusal line)
 
 
@@ -98,6 +100,79 @@ def _outbox():
     return webhook_outbox
 
 
+def _delivery_id(rule_id, event):
+    """ENTERPRISE_PG: one delivery id per (rule, event), whichever pass queues it and whatever the rule's version."""
+    return hashlib.sha256(_json([rule_id, event["id"], event["at"]])).hexdigest()
+
+
+def _log_window(since):
+    """ENTERPRISE_PG: (head, upto, events) from the event log on the primary. `head` is the newest committed event id
+    (`audit.chain_head.last_id`); `events` are the public kinds in (since, upto], oldest first; `upto` is `head`, or the
+    last id read when the batch is full. `since=None` reads the head only.
+
+    Why nothing below `upto` can still appear later: api.event_append takes the chain head row FOR UPDATE before it
+    numbers an event and keeps that lock until its transaction ends, so id n+1 is given out only after the transaction
+    holding n committed (or rolled back, and n is given out again). A committed head of H therefore means every id up
+    to H is committed and visible to the events read after it here; an event still in flight has an id above H and is
+    taken by a later pass."""
+    from .enterprise.store.errors import StoreUnavailable
+    from .enterprise.store.repos import events as events_repo
+    from .events.sink import PgEventStore, _record_to_event_dict
+    try:
+        st = PgEventStore._store()
+        with PgEventStore._open_read(st, auditor=True, consistency="fresh") as tx:
+            head = events_repo.chain_head(tx).last_id
+            if since is None or head <= since:
+                return head, head, []
+            records = events_repo.read(tx, since_id=since, before_id=head + 1, kinds=KINDS, limit=CATCH_UP_BATCH)
+    except moved_store.Unreachable:
+        raise
+    except StoreUnavailable as exc:
+        raise moved_store.Unreachable(str(exc), reason=getattr(exc, "reason", "")) from exc
+    upto = records[-1].id if len(records) >= CATCH_UP_BATCH else head
+    return head, upto, [_record_to_event_dict(r) for r in records]
+
+
+def _catch_up():
+    """ENTERPRISE_PG: queue every public event the log holds past each enabled rule's stored position, and move the
+    positions, in one transaction. Nothing is lost between an event's commit and its queueing (a stop, a database
+    drop): the next pass of the delivery worker queues it. A repeat queues nothing (`_delivery_id`). A disabled rule
+    is skipped; a rule gets a position when it is saved, so it never sees the log before that."""
+    outbox = _outbox()
+    for _ in range(CATCH_UP_PASSES):
+        with moved_store.read() as tx:
+            positions = [outbox.position(tx, r["id"]) for r in outbox.enabled_rules(tx)]
+        if not positions:
+            return
+        known = [p for p in positions if p is not None]
+        since = min(known) if known else None
+        head, upto, found = _log_window(since)
+        if None not in positions and all(p >= head for p in positions):
+            return
+        behind = False                  # a rule was left below this read: another pass reads from it
+        with moved_store.write() as tx:
+            outbox.lock_rules(tx)       # one catch-up or rule save at a time, so a position is read and moved once
+            for rule in outbox.enabled_rules(tx):
+                pos = outbox.position(tx, rule["id"])
+                if pos is None:         # saved before positions were kept: it starts at the head
+                    outbox.set_position(tx, rule["id"], head, actor="webhook delivery")
+                    continue
+                if since is None or pos < since:
+                    behind = True       # saved after the read began, below it: the next pass reads from it
+                    continue
+                if pos >= upto:         # caught up, or saved after the head was read (a restore disarms every
+                    continue            # rule, and saving one again starts it at the head of the restored log)
+                for ev in found:
+                    if pos < ev["id"] <= upto and ev["kind"] in rule["kinds"] and _public_event(ev):
+                        outbox.add_delivery(tx, {"id": _delivery_id(rule["id"], ev), "rule": rule["id"],
+                                                 "version": rule["version"], "event_id": ev["id"],
+                                                 "kind": ev["kind"], "stamp": ev["at"],
+                                                 "fingerprint": _signature_facts(ev)})
+                outbox.set_position(tx, rule["id"], upto, actor="webhook delivery")
+        if upto >= head and not behind:
+            return
+
+
 def _validated(data, ent, issuer):
     """The checked kinds, URL and private-address exception of a rule edit; a Refusal names the field to fix."""
     kinds = data.get("kinds")
@@ -136,6 +211,7 @@ def _configure_database(data, ent, issuer):
     with moved_store.read() as tx:
         current(tx, False)          # a stale edit is refused before the fields are checked, as in the file store
     kinds, url, exception = _validated(data, ent, issuer)
+    head = _log_window(None)[0]     # the saved rule starts here: no event before the save is sent to it
     with moved_store.write() as tx:
         outbox.lock_rules(tx)
         row = current(tx, True)
@@ -146,6 +222,7 @@ def _configure_database(data, ent, issuer):
         outbox.save_rule(tx, {"id": rid, "version": row["version"] + 1 if row else 1, "url": url, "private_ip": exception,
                               "kinds": kinds, "enabled": True, "enterprise": bool(ent), "issuer": issuer},
                          key, actor="setup console")
+        outbox.set_position(tx, rid, head, actor="setup console")
         if row:
             outbox.revoke_pending(tx, rid)
     return {"id": rid, "signing_key": key}
@@ -189,7 +266,7 @@ def check_delivery(kind, subject) -> bool:
     subject_type = subject.get("type") if isinstance(subject, dict) else subject
     if kind in KINDS and subject_type in (None, "hub") and not demo.is_on():
         if moved_store.in_database("O21"):
-            return True     # the outbox is in the database: queued after the event, an unreachable one is logged
+            return True     # the outbox is in the database: the delivery worker queues from the event log
         path = _path()
         try:
             datastore_mode.guard_store("O21", path, backend="sqlite")
@@ -226,14 +303,7 @@ def enqueue(event):
     if demo.is_on() or not _public_event(event):
         return
     if moved_store.in_database("O21"):
-        outbox, fp = _outbox(), _signature_facts(event)
-        with moved_store.write() as tx:
-            for rule in outbox.enabled_rules(tx):
-                if event["kind"] in rule["kinds"]:
-                    key = hashlib.sha256(_json([rule["id"], rule["version"], event["id"], event["at"]])).hexdigest()
-                    outbox.add_delivery(tx, {"id": key, "rule": rule["id"], "version": rule["version"],
-                                             "event_id": event["id"], "kind": event["kind"], "stamp": event["at"],
-                                             "fingerprint": fp})
+        _catch_up()         # the event is committed in the log: queue it (and anything missed) from the positions
         return
     if not _guarded_path("O21").is_file():
         return
@@ -281,8 +351,10 @@ def _settle(state, attempts, was):
 def _pump_database():
     """ENTERPRISE_PG: claim one due delivery with a lease and commit, send with no transaction open, then record the
     result only if the claim still holds. A crash after the receiver answered leaves the lease to lapse: the same
-    delivery id is sent again and stays one row."""
+    delivery id is sent again and stays one row. Each pass first queues what the event log holds past the rules'
+    positions, so an event whose queueing was cut off is queued here."""
     outbox = _outbox()
+    _catch_up()
     with moved_store.write() as tx:
         item = outbox.take_due(tx)
         if not item:

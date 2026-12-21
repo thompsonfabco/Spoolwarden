@@ -1,5 +1,7 @@
 """Webhook rules (O20) and their delivery outbox (O21) in PostgreSQL: `delivery.webhook_rule`,
-`delivery.webhook_delivery` and the signing keys in `ops.sealed_secret` under O20 (migration 0055).
+`delivery.webhook_delivery` and the signing keys in `ops.sealed_secret` under O20 (migration 0055). Each rule's
+position in the event log (the last event id it has been queued up to) is kept beside its key under O20, so it is
+durable and moves in the same transaction as the deliveries it queues.
 
 Used by `spoolwarden.webhooks` in ENTERPRISE_PG only. Every function takes the transaction of
 `spoolwarden.moved_store.read()` or `write()`. A delivery is claimed with a lease in one short transaction, sent with
@@ -17,6 +19,7 @@ LEASE_SECONDS = 120  # how long a claimed delivery waits before another worker m
 RULES = forms.Records("delivery.webhook_rule", ("id",))  # O20 rules, without their keys
 DELIVERIES = forms.Records("delivery.webhook_delivery", ("id",))  # O21 outbox
 KEYS = forms.Sealed("O20")  # signing key of each rule, keyed by rule id
+POSITION_KEY = "position:{}"  # O20 key of a rule's event-log position; a rule id never holds a colon
 
 
 def lock_rules(tx: Any) -> None:
@@ -45,6 +48,17 @@ def signing_key(tx: Any, rid: str) -> str | None:
     return KEYS.get(tx, rid)
 
 
+def position(tx: Any, rid: str) -> int | None:
+    """The last event id rule `rid` has been queued up to; None for a rule saved before positions were kept."""
+    value = KEYS.get(tx, POSITION_KEY.format(rid))
+    return None if value is None else int(value)
+
+
+def set_position(tx: Any, rid: str, event_id: int, *, actor: str) -> None:
+    """Move rule `rid` to event id `event_id`, in the caller's transaction (with the deliveries it queued)."""
+    KEYS.put(tx, POSITION_KEY.format(rid), str(int(event_id)), actor=actor)
+
+
 def disable_rule(tx: Any, rid: str) -> None:
     tx.cur.execute("UPDATE delivery.webhook_rule SET enabled = false, version = version + 1 WHERE id = %s", (rid,))
 
@@ -69,8 +83,8 @@ def enabled_rules(tx: Any) -> list[dict[str, Any]]:
 
 
 def add_delivery(tx: Any, row: dict[str, Any]) -> bool:
-    """Queue one delivery, due now. Its id is derived from rule, version and event, so a second enqueue of the same
-    event adds nothing. True when a row was added."""
+    """Queue one delivery, due now. Its id is derived from rule and event, so a second enqueue of the same event for
+    the same rule adds nothing. True when a row was added."""
     columns = ("id", "rule", "version", "event_id", "kind", "stamp", "fingerprint")
     tx.cur.execute(
         "INSERT INTO delivery.webhook_delivery (id, rule, version, event_id, kind, stamp, fingerprint, state, attempts,"

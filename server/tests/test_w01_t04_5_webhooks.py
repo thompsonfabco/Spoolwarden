@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 from contextlib import closing
+from datetime import datetime, timezone
 import socket
 import threading
 
 import pytest
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
-from spoolwarden import datastore_mode, moved_store, webhook_transport, webhooks
+from spoolwarden import datastore_mode, event_kinds, moved_store, webhook_transport, webhooks
+from spoolwarden.enterprise.store.repos import events as events_repo
 from spoolwarden.enterprise.store.repos import webhook_outbox
 
 
@@ -19,6 +21,32 @@ class Crash(BaseException):
 def event(eid=9, kind="backup.finished"):
     return {"id": eid, "kind": kind, "at": "2026-12-04T01:02:03Z", "actor": {"name": "operator"},
             "subject": {"name": "workshop"}, "data": {"file": "private-filename"}}
+
+
+def append(tx, kind="backup.finished"):
+    """Append one public event in `tx`, as the event sink does; its id, committed when `tx` ends."""
+    return events_repo.append_via_api(tx, at=datetime.now(timezone.utc), kind=kind,
+                                      severity=event_kinds.get(kind).severity, subject=("hub", "", "workshop"),
+                                      actor=("user", "u", "operator"), data={"file": "private-filename"})
+
+
+def logged(eid):
+    """Event `eid` as the log keeps it (what the delivery worker compares against)."""
+    _, _, found = webhooks._log_window(eid - 1)
+    [ev] = [e for e in found if e["id"] == eid]
+    return ev
+
+
+def record(kind="backup.finished"):
+    """Commit one public event to the log, with no queueing after it (a stop right after the commit)."""
+    with moved_store.write() as tx:
+        eid = append(tx, kind)
+    return logged(eid)
+
+
+def position(rid):
+    with moved_store.read() as tx:
+        return webhook_outbox.position(tx, rid)
 
 
 def public_dns(monkeypatch):
@@ -85,7 +113,7 @@ def test_pg_rules_live_in_the_database_and_the_key_is_sealed(moved_pg, monkeypat
 
 def test_pg_a_crash_after_receiver_success_resends_the_same_delivery_once(moved_pg, monkeypatch):
     configure(monkeypatch)
-    ev = event()
+    ev = record()
     webhooks.enqueue(ev)
     webhooks.enqueue(ev)                     # a second enqueue of the same event adds nothing
     monkeypatch.setattr(webhooks, "_original", lambda rule, eid: ev)
@@ -110,7 +138,7 @@ def test_pg_a_crash_after_receiver_success_resends_the_same_delivery_once(moved_
 
 def test_pg_a_due_delivery_is_claimed_by_one_worker(moved_pg, monkeypatch):
     configure(monkeypatch)
-    webhooks.enqueue(event())
+    webhooks.enqueue(record())
     with moved_store.write("helper") as first:
         taken = webhook_outbox.take_due(first)
         assert taken is not None
@@ -122,7 +150,7 @@ def test_pg_a_due_delivery_is_claimed_by_one_worker(moved_pg, monkeypatch):
 
 def test_pg_a_revoke_after_the_claim_stops_the_send(moved_pg, monkeypatch):
     rule = configure(monkeypatch)
-    ev = event()
+    ev = record()
     webhooks.enqueue(ev)
 
     def revoked_meanwhile(rule_row, eid):
@@ -137,7 +165,7 @@ def test_pg_a_revoke_after_the_claim_stops_the_send(moved_pg, monkeypatch):
 
 def test_pg_a_result_for_a_revoked_delivery_does_not_revive_it(moved_pg, monkeypatch):
     rule = configure(monkeypatch)
-    ev = event()
+    ev = record()
     webhooks.enqueue(ev)
     monkeypatch.setattr(webhooks, "_original", lambda rule_row, eid: ev)
 
@@ -154,7 +182,7 @@ def test_pg_a_result_for_a_revoked_delivery_does_not_revive_it(moved_pg, monkeyp
 
 def test_pg_failed_attempts_end_dead_with_one_identity(moved_pg, monkeypatch):
     configure(monkeypatch)
-    ev = event()
+    ev = record()
     webhooks.enqueue(ev)
     monkeypatch.setattr(webhooks, "_original", lambda rule, eid: ev)
     keys = []
@@ -204,3 +232,68 @@ def test_pg_an_unreachable_database_is_never_an_empty_store(moved_unreachable, m
     with pytest.raises(moved_store.Unreachable):
         webhooks.configure({"url": "https://hooks.example.test/delivery", "kinds": ["backup.finished"]})
     assert webhooks.check_delivery("backup.finished", {"type": "hub"}) is True
+
+
+def test_pg_a_stop_between_the_event_commit_and_the_queueing_loses_nothing(moved_pg, monkeypatch):
+    configure(monkeypatch)
+    ev = record()                            # committed; the process stops before enqueue runs
+    assert deliveries() == []
+    monkeypatch.setattr(webhooks, "_original", lambda rule, eid: ev)
+    sent = []
+    monkeypatch.setattr(webhook_transport, "deliver", lambda url, private, body, headers: sent.append(
+        headers["Idempotency-Key"]) or True)
+    assert webhooks.pump_one()               # after the restart the worker queues it from the log, then sends it
+    [(did, state, attempts)] = deliveries()
+    assert (state, attempts) == ("delivered", 1) and sent == [did]
+    webhooks.enqueue(ev)                     # the queueing that was cut off, run late: nothing new
+    lapse()
+    assert webhooks.pump_one() is False
+    assert deliveries() == [(did, "delivered", 1)] and sent == [did]
+
+
+def test_pg_a_lower_event_that_commits_late_is_not_skipped(moved_pg, monkeypatch):
+    rule = configure(monkeypatch)
+    started, release, ids = threading.Event(), threading.Event(), []
+
+    def late_writer():
+        with moved_store.write() as tx:
+            ids.append(append(tx))           # numbered now, committed only when released
+            started.set()
+            release.wait(30)
+
+    writer = threading.Thread(target=late_writer)
+    writer.start()
+    try:
+        assert started.wait(30)
+        before = position(rule["id"])
+        webhooks._catch_up()                 # the open event is above the committed head: the position stays below it
+        assert position(rule["id"]) == before < ids[0]
+        assert deliveries() == []
+    finally:
+        release.set()
+        writer.join(30)
+    later = record()                         # a higher id committed after the lower one
+    webhooks._catch_up()
+    with moved_store.read() as tx:
+        tx.cur.execute("SELECT event_id FROM delivery.webhook_delivery ORDER BY event_id")
+        assert [row[0] for row in tx.cur.fetchall()] == [ids[0], later["id"]]
+    assert position(rule["id"]) == later["id"]
+
+
+def test_pg_a_new_rule_gets_no_old_events_and_a_disabled_rule_gets_none(moved_pg, monkeypatch):
+    old = record()
+    rule = configure(monkeypatch)
+    assert position(rule["id"]) >= old["id"]
+    webhooks._catch_up()
+    assert deliveries() == []
+    webhooks.configure({"id": rule["id"], "version": 1, "disable": True})
+    record()
+    webhooks._catch_up()
+    assert deliveries() == []
+    fresh = configure(monkeypatch, "https://hooks.example.test/fresh")
+    ev = record()
+    webhooks._catch_up()
+    webhooks._catch_up()                     # a repeat queues nothing more
+    with moved_store.read() as tx:
+        tx.cur.execute("SELECT rule, event_id FROM delivery.webhook_delivery")
+        assert [tuple(row) for row in tx.cur.fetchall()] == [(fresh["id"], ev["id"])]
