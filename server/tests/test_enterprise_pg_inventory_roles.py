@@ -338,6 +338,10 @@ def test_a_remote_database_from_the_previous_script_works_and_gets_the_roles_lat
         pg_cluster, tmp_path, monkeypatch, capsys):
     from spoolwarden import cli, config, hub_view, status
 
+    from spoolwarden.enterprise.store.health import summary
+
+    # this test is about the missing roles: the note on the server's lock setting depends on the test cluster
+    monkeypatch.setattr(summary, "NOTE_CHECKS", tuple(r for r in summary.NOTE_CHECKS if r.name == "roles_missing"))
     old = _OLD_SCRIPT.read_text(encoding="utf-8")
     assert "inventory" not in old
     named = tuple(key for key in _REMOTE_ROLES if key not in conninfo.OPTIONAL_ROLE_KEYS)
