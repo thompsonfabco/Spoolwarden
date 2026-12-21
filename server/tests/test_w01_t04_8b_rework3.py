@@ -135,3 +135,10 @@ def test_a_short_start_keeps_waiting_after_any_error(monkeypatch):
     stopped = threading.Event()
     config.when_settings_return(stopped.set)
     assert stopped.wait(5) and not answers
+
+
+def test_home_ranges_are_the_last_known_ones_with_the_database_away(moved_unreachable):
+    from spoolwarden.setup_page import proxy
+    _write_copy(config.paths().state, SAVED)
+    nets, damaged = proxy.home_nets()
+    assert [str(n) for n in nets] == SAVED["web"]["lan"] and damaged is not None

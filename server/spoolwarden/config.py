@@ -377,6 +377,12 @@ def _last_known(own: Path) -> dict:
     return max(found, key=lambda x: x[0])[1] if found else {}
 
 
+def load_last_known(own: Path | None = None) -> dict:
+    """DEFAULTS with the last known copy of the start settings, for a check that must answer while the settings cannot be
+    read; `own` as in `load_for_start`."""
+    return _merge(DEFAULTS, _last_known(paths().state if own is None else own))
+
+
 START_SHORT = threading.Event()   # set once a start had to do without the settings in the database
 SETTINGS_RETRY_S = 15.0           # how often such a service tries to read them again
 
