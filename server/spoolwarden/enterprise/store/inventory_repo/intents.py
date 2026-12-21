@@ -40,6 +40,22 @@ def find(cursor, installation: str, *, producer=None, save_id=None, uid=None) ->
     return None if row is None else dict(zip(_COLUMNS, row))
 
 
+def left_over(cursor, installation: str, older_s: int) -> list[dict]:
+    """The intents still pending `older_s` seconds after their spool was made, the oldest first."""
+    cursor.execute(
+        "SELECT producer, save_id, spool_id, pending_uid, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"')"
+        " FROM inventory.save_intent WHERE installation = %s AND link_state = 'pending'"
+        " AND created_at <= clock_timestamp() - make_interval(secs => %s) ORDER BY created_at", (installation, older_s))
+    return [dict(zip(("producer", "save_id", "spool_id", "pending_uid", "at"), row)) for row in cursor.fetchall()]
+
+
+def pending(cursor, installation: str) -> list[dict]:
+    """Every intent whose tag is still to be linked, oldest first."""
+    cursor.execute(f"SELECT {', '.join(_COLUMNS)} FROM inventory.save_intent WHERE installation = %s"
+                   " AND link_state = 'pending' ORDER BY created_at", (installation,))
+    return [dict(zip(_COLUMNS, row)) for row in cursor.fetchall()]
+
+
 def end(cursor, installation: str, producer: str, save_id: str, state: str) -> None:
     """Settle a pending intent; one that is settled already stays as it is."""
     cursor.execute(

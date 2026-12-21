@@ -157,6 +157,7 @@ def test_pg_a_damaged_payload_chunk_is_not_returned(pg_cluster, pg_db):
     with _as_owner(pg_cluster, pg_db) as tx:
         digest = payload.put(tx, b"bytes")
         assert payload.put(tx, b"bytes") == digest and payload.get(tx, digest) == b"bytes"
+        tx.cur.execute("SET session_replication_role = replica")     # past the trigger that keeps stored bytes as they are
         tx.cur.execute("UPDATE production.artifact_chunk SET data = %s", (b"other",))
         with pytest.raises(StoreError):
             payload.get(tx, digest)

@@ -179,7 +179,15 @@ Rules:
 - `config.load()` and `load_raw()` give both halves together. A file's value of a database key is not read, so an old
   file cannot replace a setting or stand in for the database.
 - A database that does not answer raises `moved_store.Unreachable`. It never reads as default settings. An absent
-  `settings` row means no value is stored.
+  `settings` row means no value is stored only where nothing was saved yet. It is refused when the files hold the
+  bootstrap keys only (the marker `.settings-in-database`, written by the first save into the database) or still hold a
+  database key.
+- With that marker, `MIGRATING` and `RECOVERY_REQUIRED` refuse a read or save of the settings.
+- A service that cannot read the database starts on the file keys and the last known copy
+  (`config.load_for_start()`, `settings-last-known.json`): `server_name`, `web.public_url` and `web.lan`, no secret.
+  A save writes the copy in the settings folder, a start that reads the database writes one in the service's own state
+  folder, and the newer one is used. No save reads it. Such a service ends once the settings read again, and systemd
+  starts it with all of them.
 - `config.load_bootstrap()` is for a caller that needs file keys only and must not wait for the database: in
   `ENTERPRISE_PG` it gives those keys and nothing else.
 - `config.save()` writes the database row and the files in one call, and commits the row after the files are written.

@@ -2335,6 +2335,7 @@
     <string name="settings_reader_group_recent">Recently added</string>
     <string name="settings_reader_keep">Records kept</string>
     <string name="settings_reader_keep_error">Enter a whole number from 0 to 500.</string>
+    <string name="settings_reader_keep_unread">The kept records were not read.</string>
     <!-- 1=count 2=size -->
     <plurals name="settings_reader_keep_hint">
         <item quantity="one">How many of the newest additions Recently added keeps with their photos (0 keeps none). Now %1$d record, %2$s of photos; a record with photos takes about 0.5 to 2 MB.</item>
@@ -8275,6 +8276,13 @@
     <string name="check_not_sent_seen">Mark as seen</string>
     <string name="check_not_sent_marked">Marked as seen. They stay in the Hub\'s records.</string>
     <string name="check_not_sent_none">No inventory change from before the restore is waiting to be seen.</string>
+    <!-- 1=tag 2=id 3=at -->
+    <string name="check_station_save">The tag %1$s is still to be linked to spool %2$s, added on %3$s. The save did not finish</string>
+    <!-- 1=number -->
+    <string name="check_station_save_fix">save it again on the Weigh Station, or end it, which keeps the spool and frees the tag: Give up, in Checks on the Hub page, or: sudo spoolwarden inventory end-save %1$s</string>
+    <string name="check_station_save_ended">The save is ended. The spool stays and its tag is free.</string>
+    <!-- 1=reason -->
+    <string name="check_station_saves_unknown">The Hub could not look for unfinished Weigh Station saves (%1$s)</string>
     <string name="save_unsupported">This inventory cannot recognise a repeated save. Nothing was saved.</string>
     <!-- 1=reason -->
     <string name="save_unavailable">The Hub cannot save right now: %1$s. Your entry is kept.</string>

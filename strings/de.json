@@ -1941,6 +1941,7 @@
   "settings_reader_group_recent": "Zuletzt hinzugefügt",
   "settings_reader_keep": "Aufbewahrte Einträge",
   "settings_reader_keep_error": "Geben Sie eine ganze Zahl von 0 bis 500 ein.",
+  "settings_reader_keep_unread": "Die aufbewahrten Einträge wurden nicht gelesen.",
   "settings_reader_keep_hint": {
     "one": "Wie viele der neuesten Einträge unter „Zuletzt hinzugefügt“ samt Fotos behalten werden (0 behält keine). Derzeit {count} Eintrag, {size} an Fotos; ein Eintrag mit Fotos benötigt etwa 0,5 bis 2 MB.",
     "other": "Wie viele der neuesten Einträge unter „Zuletzt hinzugefügt“ samt Fotos behalten werden (0 behält keine). Derzeit {count} Einträge, {size} an Fotos; ein Eintrag mit Fotos benötigt etwa 0,5 bis 2 MB."
@@ -6653,6 +6654,10 @@
   "check_not_sent_seen": "Als gesehen markieren",
   "check_not_sent_marked": "Als gesehen markiert. Sie bleiben in den Aufzeichnungen des Hubs.",
   "check_not_sent_none": "Keine Bestandsänderung von vor der Wiederherstellung wartet darauf, gesehen zu werden.",
+  "check_station_save": "Der Tag {tag} muss noch mit Spule {id} verknüpft werden, hinzugefügt am {at}. Das Speichern wurde nicht abgeschlossen",
+  "check_station_save_fix": "auf der Wiegestation erneut speichern oder aufgeben, wobei die Spule bleibt und der Tag frei wird: Aufgeben unter Prüfungen auf der Hub-Seite oder: sudo {command} inventory end-save {number}",
+  "check_station_save_ended": "Das Speichern ist beendet. Die Spule bleibt und ihr Tag ist frei.",
+  "check_station_saves_unknown": "Der Hub konnte nicht nach unfertigen Speichervorgängen der Wiegestation suchen ({reason})",
   "save_unsupported": "Dieser Bestand kann einen wiederholten Speichervorgang nicht erkennen. Es wurde nichts gespeichert.",
   "save_unavailable": "Der Hub kann gerade nicht speichern: {reason}. Ihre Eingabe bleibt erhalten.",
   "save_no_space": "Der Hub hat keinen freien Speicherplatz. Es wurde nichts gespeichert; Ihre Eingabe bleibt erhalten.",
