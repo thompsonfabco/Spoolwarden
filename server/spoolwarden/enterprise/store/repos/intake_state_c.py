@@ -38,6 +38,11 @@ def secret(tx: Any, code: str) -> str | None:
     return forms.Sealed(code).get(tx, SINGLE)
 
 
+def has_secret(tx: Any, code: str) -> bool:
+    """True when a secret of store `code` is stored. It is not opened: one that does not open is stored too."""
+    return SINGLE in forms.Sealed(code).keys(tx)
+
+
 def set_secret(tx: Any, code: str, value: str) -> None:
     forms.Sealed(code).put(tx, SINGLE, value, actor="hub")
 

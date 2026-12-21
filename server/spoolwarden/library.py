@@ -1250,8 +1250,11 @@ def _token() -> str | None:
     """The optional GitHub token (/etc/filament-kit/github_token), only ever sent as a request header."""
     if _token_in_database():
         from . import moved_store
-        with moved_store.reading() as tx:
-            t = (_token_db().secret(tx, "S26") or "").strip()
+        try:
+            with moved_store.reading() as tx:
+                t = (_token_db().secret(tx, "S26") or "").strip()
+        except ValueError:      # stored, but it does not open: never sent as no token
+            raise LibraryError("the stored GitHub token cannot be opened: set it again") from None
         return t if t and t.isprintable() and " " not in t else None
     try:
         t = _token_path().read_text(encoding="utf-8").strip()

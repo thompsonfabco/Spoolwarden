@@ -471,7 +471,7 @@ def _api_key() -> str:
     from .cli import context
     try:
         key = context.read_key()
-    except OSError:                      # the database does not answer: not the same as no key
+    except (OSError, ValueError):        # no answer, or the stored key does not open: not the same as no key
         raise ReadError("bad_key", "the Anthropic API key could not be read") from None
     if not key:
         raise ReadError("bad_key", "no Anthropic API key is set on the server")
