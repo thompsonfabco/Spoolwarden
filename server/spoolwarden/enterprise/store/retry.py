@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from typing import TypeVar
 
-log = logging.getLogger("spoolwarden.enterprise.store.retry")
+log = logging.getLogger("spoolwarden.enterprise.store.retry")  # names each repeated run
 
 RETRYABLE_SQLSTATES = frozenset({"40001", "40P01"})  # serialization failure, deadlock: PostgreSQL rolled all back
 ATTEMPTS = 3                                         # runs of one unit at most, the first included
