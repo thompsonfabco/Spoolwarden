@@ -44,10 +44,16 @@ CHILD = ("import sys; sys.path.insert(0, sys.argv[1]); "
 MAP_FORMS = ("slotmap.json.sha256", "slotmap.json", "slotmap.xml")  # a slot map's files, removed XML last: no twin left
 MAP_WRITERS = (hostlayout.HUB_UNIT, hostlayout.WEB_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT)  # hold no shared lock
 LINK_NOTE = "a link stands here, not a printer folder"     # the words for a link among the printer folders
-TABLES = {          # SQLite stores: code -> (table, the reader's ORDER BY, the place's words, key columns)
-    "M19": (("preferences", "scope, authority", "row", ("scope", "authority")),),
-    "I02": (("field", "entity, key", "field record", ("entity", "key")),
-            ("setting", "key", "setting record", ("key",))),
+TABLES = {          # SQLite stores: code -> (table, its rows in the reader's order, the place's words, key columns)
+    "M19": (("preferences", "SELECT rowid, scope, authority FROM preferences ORDER BY scope, authority", "row",
+             ("scope", "authority")),),
+    "I02": (("field", "SELECT rowid, entity, key FROM field ORDER BY entity, key", "field record", ("entity", "key")),
+            ("setting", "SELECT rowid, key FROM setting ORDER BY key", "setting record", ("key",))),
+}
+DELETES = {         # table -> the fixed statement that removes one of its rows by rowid (no table name is formatted in)
+    "preferences": "DELETE FROM preferences WHERE rowid = ?",
+    "field": "DELETE FROM field WHERE rowid = ?",
+    "setting": "DELETE FROM setting WHERE rowid = ?",
 }
 BACKENDS = {"M19": "sqlite"}        # the guard's backend where it is not "file"
 
@@ -144,7 +150,7 @@ def _sqlite_plan(code: str, path: Path, found: list[core.Refused], db: sqlite3.C
     every one of them is damaged."""
     plan, placed = Plan(code, path), set()          # placed: ids of the refusals a table below takes
     plan.unfinished = any(unfinished(item) for item in found)
-    for table, order, words, columns in TABLES[code]:
+    for table, select, words, columns in TABLES[code]:
         pattern = re.compile(re.escape(path.name) + f" {words} " + r"(\d+)")
         hits = {}                                   # position (from 1) -> its refusal
         for item in found:
@@ -155,7 +161,7 @@ def _sqlite_plan(code: str, path: Path, found: list[core.Refused], db: sqlite3.C
         if not hits:
             continue
         try:
-            rows = db.execute(f"SELECT rowid, {', '.join(columns)} FROM {table} ORDER BY {order}").fetchall()
+            rows = db.execute(select).fetchall()
         except (sqlite3.Error, AttributeError):     # no connection, or not the table the reader read
             rows = []
         groups: list[list[int]] = []                # positions that sort alike
@@ -570,7 +576,7 @@ def _remove_rows(plan: Plan, db: sqlite3.Connection) -> None:
     """In the open transaction, which commits them in one step."""
     for record in plan.records:
         table, rowid = record.key
-        if db.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,)).rowcount != 1:
+        if db.execute(DELETES[table], (rowid,)).rowcount != 1:
             raise Refused(f"{plan.path}: a record to remove was not there; nothing was removed")
 
 

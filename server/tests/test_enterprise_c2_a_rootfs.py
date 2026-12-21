@@ -1933,6 +1933,11 @@ PG_MODULE_REASONS: dict[str, str] = {
                                                "snapshot, report and run file, and read-only checks of the sources",
     "enterprise/store/conversion_seals.py": "seals in source folders go through safe_fs; by path only the journal in "
                                             "the root-only snapshot",
+    "enterprise/store/damaged_discard.py": "writes source folders only through descriptors (safe_fs, the Hub's own "
+                                           "writer of the JSON file, which walks descriptors as root); by path as root "
+                                           "only the root-only copies' folder, a private temporary copy (O_EXCL, "
+                                           "O_NOFOLLOW) and read-only checks and SQLite reads of a file lstat found "
+                                           "regular; a SQLite store is changed only in a process run as its owner",
     "enterprise/store/inventory_repo/provider.py": NOFILE + " (`.open` is the database connection)",
     "import_adapters/core.py": READ + " (digests of regular files; read_bytes does not follow a link)",
     "import_adapters/delivery.py": READ + " (immutable SQLite read of a regular file)",
