@@ -12,15 +12,16 @@ from spoolwarden.enterprise.store import conversion_import as ci
 from spoolwarden.import_adapters import core
 
 RUN = "1" * 32                  # the run of these tests
-SELECTION = "ops.inventory_selection"       # a small table the import may fill
+SELECTION = "ops.inventory_selection"       # holds one seeded row; only the identity test uses it
+TABLE = "ops.hub_usage_state"               # an empty table the stand-in adapters fill
 
 
-def adapter(code: str, *items, table: str = SELECTION) -> core.Adapter:
+def adapter(code: str, *items, table: str = TABLE) -> core.Adapter:
     return core.Adapter((code,), 1, (table,), lambda source: iter(items))
 
 
 def row(key: str) -> core.Row:
-    return core.Row(SELECTION, (key,), {"selection_key": key, "generation": 1})
+    return core.Row(TABLE, ("address", key, ""), {"kind": "address", "printer": key, "name": "", "body": "{}"})
 
 
 FIRST = adapter("A", row("a" * 64))                                                     # one inserted row
@@ -40,7 +41,7 @@ def source(tmp_path) -> core.Source:
 def connection(pg_db, pg_cluster):
     import psycopg
 
-    with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"), autocommit=True) as found:
+    with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="sw_owner"), autocommit=True) as found:
         yield found
 
 
@@ -58,7 +59,7 @@ def test_import_puts_rows_in_and_stages_the_shared_records(connection, source):
     before = tree(source.state)
     done = ci.import_all(connection, None, RUN, source, adapters)
     assert done.rows == {"A": 1, "B": 1}
-    assert count(connection, SELECTION) == 1 and count(connection, "sw_meta.import_pending") == 1
+    assert count(connection, TABLE) == 1 and count(connection, "sw_meta.import_pending") == 1
     assert count(connection, "production.artifact_blob") == 0
     assert tree(source.state) == before
 
@@ -68,13 +69,13 @@ def test_an_interrupted_import_continues_without_doubling(connection, source):
         yield row("b" * 64)
         raise OSError("disk full")
 
-    second = core.Adapter(("C",), 1, (SELECTION,), broken)
+    second = core.Adapter(("C",), 1, (TABLE,), broken)
     ci.open_run(connection, RUN, "cut-1", (FIRST, second))
     with pytest.raises(OSError):
         ci.import_all(connection, None, RUN, source, (FIRST, second))
-    assert count(connection, SELECTION) == 1        # the broken domain left nothing
+    assert count(connection, TABLE) == 1        # the broken domain left nothing
     done = ci.import_all(connection, None, RUN, source, (FIRST, adapter("C", row("b" * 64))))
-    assert done.rows == {"A": 1, "C": 1} and count(connection, SELECTION) == 2
+    assert done.rows == {"A": 1, "C": 1} and count(connection, TABLE) == 2
 
 
 def test_drop_leaves_the_target_as_it_was(connection, source):
@@ -83,7 +84,7 @@ def test_drop_leaves_the_target_as_it_was(connection, source):
     ci.import_all(connection, None, RUN, source, adapters)
     ci.drop(connection, None, RUN)
     ci.drop(connection, None, RUN)        # a second drop does nothing
-    assert count(connection, SELECTION) == 0 and count(connection, "sw_meta.import_pending") == 0
+    assert count(connection, TABLE) == 0 and count(connection, "sw_meta.import_pending") == 0
     assert ci.current_run(connection) is None
 
 
@@ -92,14 +93,14 @@ def test_a_refusal_that_stops_commits_nothing_of_its_domain(connection, source):
     ci.open_run(connection, RUN, "cut-1", (bad,))
     with pytest.raises(ci.ImportStopped, match="damaged"):
         ci.import_all(connection, None, RUN, source, (bad,))
-    assert count(connection, SELECTION) == 0
+    assert count(connection, TABLE) == 0
 
 
 def test_a_table_that_holds_rows_refuses_the_run(connection, source):
-    connection.execute(f"INSERT INTO {SELECTION} (selection_key, generation) VALUES (repeat('c', 64), 1)")
+    connection.execute(f"INSERT INTO {TABLE} (kind, printer, body) VALUES ('address', 'c', 'x')")
     with pytest.raises(ci.ImportStopped, match="already holds rows"):
         ci.open_run(connection, RUN, "cut-1", (FIRST,))
-    assert ci.current_run(connection) is None and count(connection, SELECTION) == 1
+    assert ci.current_run(connection) is None and count(connection, TABLE) == 1
 
 
 def test_a_read_only_target_publishes_nothing(connection, source):
@@ -108,7 +109,7 @@ def test_a_read_only_target_publishes_nothing(connection, source):
     with pytest.raises(Exception, match="read-only"):
         ci.import_all(connection, None, RUN, source, (FIRST,))
     connection.execute("SET default_transaction_read_only = off")
-    assert count(connection, SELECTION) == 0
+    assert count(connection, TABLE) == 0
 
 
 def test_secrets_go_through_the_helper_and_drop_removes_them(connection, source, monkeypatch):
@@ -154,3 +155,31 @@ def test_a_frozen_run_is_imported_only_from_a_split_installation(connection, sou
     assert phases == ["import", "import"]
     assert connection.execute("SELECT source_hashes, hashes_complete FROM sw_meta.migration_run").fetchone() == (
         {"state/kept": "ab"}, True)
+
+
+@pytest.mark.parametrize("ident, outcome", [(4, "pruned"), (5, "pruned"), (6, "stops")])
+def test_an_event_missing_below_the_retention_anchor_is_reported(ident, outcome):
+    answers = {"chain_head": (10,), "audit.event WHERE": None, "prune_log": (5,)}
+
+    class Answers:
+        def execute(self, query, values=()):
+            found = next(answer for part, answer in answers.items() if part in query)
+            return SimpleNamespace(fetchone=lambda: found)
+
+    done = ci.Imported()
+    sink = ci._Sink(Answers(), RUN, FIRST, done)
+    event = core.Row("audit.event", (ident,), {"id": ident})
+    if outcome == "stops":
+        with pytest.raises(ci.ImportStopped):
+            sink._event_is_missing(event)
+    else:
+        assert not sink._event_is_missing(event) and done.pruned == [ident]
+
+
+def test_a_stop_hands_over_what_was_refused(connection, source):
+    first = adapter("A", row("a"), core.Refused("A", "file 0", "old"))
+    bad = adapter("C", core.Refused("C", "file 1", "damaged", stops=True))
+    ci.open_run(connection, RUN, "cut-1", (first, bad))
+    with pytest.raises(ci.ImportStopped) as stopped:
+        ci.import_all(connection, None, RUN, source, (first, bad))
+    assert [r.place for r in stopped.value.done.refused] == ["file 0", "file 1"]
