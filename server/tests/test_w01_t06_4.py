@@ -115,7 +115,7 @@ def test_a_read_only_target_publishes_nothing(connection, source):
 def test_secrets_go_through_the_helper_and_drop_removes_them(connection, source, monkeypatch):
     from spoolwarden.enterprise import secrets_store
 
-    monkeypatch.setattr(secrets_store, "encrypt_secret", lambda name, value: "sealed")
+    monkeypatch.setattr(secrets_store, "encrypt_secret", lambda name, value: "enc:v1:AAAA")     # the column takes sealed text only
     secret = core.Row("ops.sealed_secret", ("S08", ""), {"store": "S08", "key": "", core.SECRET_COLUMN: "v"})
     adapters = (adapter("S08", secret, table="ops.sealed_secret"),)
     ci.open_run(connection, RUN, "cut-1", adapters)
