@@ -8,11 +8,13 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import datastore_mode
+from .inventory.repository import MetaRepository
+from .inventory.sqlite_repository import SqliteMetaRepository
 from .inventory_database import link_new_file
 
 PATH = Path("/var/lib/spoolwarden-inventory/inventory-meta.db")   # beside inventory.db; owner spoolwarden-inventory, 0600
@@ -114,15 +116,9 @@ def open_meta(path: Path = PATH, *, write: bool = False) -> sqlite3.Connection:
     return db
 
 
-@contextmanager
-def _tx(db):
-    db.execute("BEGIN IMMEDIATE")
-    try:
-        yield
-        db.execute("COMMIT")
-    except BaseException:
-        db.execute("ROLLBACK")
-        raise
+def _repo(store) -> MetaRepository:
+    """`store` as a repository: the functions below also take a connection to a meta file."""
+    return SqliteMetaRepository(store) if isinstance(store, sqlite3.Connection) else store
 
 
 def _entity(entity):
@@ -174,13 +170,10 @@ def _row(row):
             "multi_choice": None if multi is None else bool(multi)}
 
 
-_SELECT_FIELD = 'SELECT entity, key, name, "order", unit, field_type, default_value, choices, multi_choice FROM field'   # reads a field row in the order _row expects
-
-
 def list_fields(db, entity: str) -> list[dict]:
     """The field definitions of one entity in the shape of `GET /field/{entity}`, by order, then key."""
     _entity(entity)
-    return [_row(r) for r in db.execute(_SELECT_FIELD + ' WHERE entity=? ORDER BY "order", key', (entity,))]
+    return [_row(r) for r in _repo(db).fields(entity)]
 
 
 def import_fields(db, fields: list[dict]) -> FieldMerge:
@@ -188,7 +181,8 @@ def import_fields(db, fields: list[dict]) -> FieldMerge:
     multi_choice). A field already here takes the source's name, order and other settings; its type stays, and a
     different source type is reported as a conflict. Safe to run again with the same definitions."""
     added, merged, conflicts = [], [], []
-    with _tx(db):
+    repo = _repo(db)
+    with repo.transaction():
         for item in fields:
             if not isinstance(item, dict):
                 raise ValueError("a field definition is an object")
@@ -196,20 +190,15 @@ def import_fields(db, fields: list[dict]) -> FieldMerge:
             clean = _clean(item, require_type=True)
             clean["name"] = clean["name"] or key
             label = f"{entity}.{key}"
-            old = db.execute("SELECT field_type FROM field WHERE entity=? AND key=?", (entity, key)).fetchone()
+            old = repo.field_type(entity, key)
             if old is None:
-                db.execute('INSERT INTO field(entity, key, name, "order", unit, field_type, default_value, choices, '
-                           "multi_choice) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                           (entity, key, *(clean[c] for c in _FIELD_COLUMNS)))
+                repo.add_field(entity, key, clean)
                 added.append(label)
                 continue
-            db.execute('UPDATE field SET name=?, "order"=?, unit=?, default_value=?, choices=?, multi_choice=? '
-                       "WHERE entity=? AND key=?",
-                       (clean["name"], clean["order"], clean["unit"], clean["default_value"], clean["choices"],
-                        clean["multi_choice"], entity, key))
+            repo.change_field(entity, key, clean)
             merged.append(label)
-            if old[0] != clean["field_type"]:
-                conflicts.append(FieldConflict(label, old[0], clean["field_type"]))
+            if old != clean["field_type"]:
+                conflicts.append(FieldConflict(label, old, clean["field_type"]))
     return FieldMerge(tuple(added), tuple(merged), tuple(conflicts))
 
 
@@ -224,38 +213,33 @@ def set_field(db, entity: str, key: str, body: dict, *, typed_adds: bool = False
     _entity(entity)
     _field_key(key)
     clean = _clean(body, require_type=False)
-    with _tx(db):
-        old = db.execute("SELECT field_type FROM field WHERE entity=? AND key=?", (entity, key)).fetchone()
+    repo = _repo(db)
+    with repo.transaction():
+        old = repo.field_type(entity, key)
         if old is None:
             if clean["field_type"] is None:
                 raise ValueError("field_type is required for a new field")
             clean["name"] = clean["name"] or key
-            db.execute('INSERT INTO field(entity, key, name, "order", unit, field_type, default_value, choices, '
-                       "multi_choice) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                       (entity, key, *(clean[c] for c in _FIELD_COLUMNS)))
+            repo.add_field(entity, key, clean)
         else:
-            if clean["field_type"] not in (None, old[0]):
+            if clean["field_type"] not in (None, old):
                 raise ValueError("the type of a field cannot be changed")
             if typed_adds and clean["field_type"] is not None:
                 raise FieldExists("a field with this key already exists; it was not changed")
-            kept = db.execute(_SELECT_FIELD + " WHERE entity=? AND key=?", (entity, key)).fetchone()
-            current = _row(kept)
+            current = _row(repo.field(entity, key))
             for column in ("name", "order", "unit", "default_value", "choices", "multi_choice"):
                 if column in body:      # only what the request names changes
                     current[column] = body[column] if column != "name" or body[column] else key
             clean = _clean(current, require_type=False)
-            db.execute('UPDATE field SET name=?, "order"=?, unit=?, default_value=?, choices=?, multi_choice=? '
-                       "WHERE entity=? AND key=?",
-                       (clean["name"], clean["order"], clean["unit"], clean["default_value"], clean["choices"],
-                        clean["multi_choice"], entity, key))
-        return _row(db.execute(_SELECT_FIELD + " WHERE entity=? AND key=?", (entity, key)).fetchone())
+            repo.change_field(entity, key, clean)
+        return _row(repo.field(entity, key))
 
 
 def get_setting(db, key: str) -> dict | None:
     """`GET /setting/{key}`: the value JSON-encoded, whether it was set, and its type. None for an unknown key."""
-    stored = db.execute("SELECT value FROM setting WHERE key=?", (key,)).fetchone()
+    stored = _repo(db).setting(key)
     if stored is not None:
-        return {"value": stored[0], "is_set": True, "type": SETTING_TYPES.get(key, "string")}
+        return {"value": stored, "is_set": True, "type": SETTING_TYPES.get(key, "string")}
     if key == "currency":
         return {"value": json.dumps(DEFAULT_CURRENCY), "is_set": False, "type": "string"}
     return None
@@ -265,9 +249,9 @@ def set_currency(db, value: str) -> dict:
     """Store the currency (a three-letter code). The only setting a client may write."""
     if not isinstance(value, str) or not _CURRENCY.match(value):
         raise ValueError("a currency is a three-letter capital code")
-    with _tx(db):
-        db.execute("INSERT INTO setting VALUES ('currency', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                   (json.dumps(value),))
+    repo = _repo(db)
+    with repo.transaction():
+        repo.put_setting("currency", json.dumps(value))
     return get_setting(db, "currency")
 
 
@@ -281,7 +265,8 @@ def _decoded(raw):
 def import_settings(db, settings: dict[str, str]) -> SettingsResult:
     """Import the currency and the location order when present and valid; every other key is listed as skipped."""
     imported, skipped = [], []
-    with _tx(db):
+    repo = _repo(db)
+    with repo.transaction():
         for key, raw in settings.items():
             value = _decoded(raw)
             if key == "currency" and isinstance(value, str) and _CURRENCY.match(value):
@@ -291,8 +276,7 @@ def import_settings(db, settings: dict[str, str]) -> SettingsResult:
             else:
                 skipped.append(key)
                 continue
-            db.execute("INSERT INTO setting VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                       (key, stored))
+            repo.put_setting(key, stored)
             imported.append(key)
     return SettingsResult(tuple(imported), tuple(skipped))
 
