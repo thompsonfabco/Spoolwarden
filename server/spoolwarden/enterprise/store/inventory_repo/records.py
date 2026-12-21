@@ -212,6 +212,10 @@ class PostgresRepository:
         with self.connection.cursor() as cursor:
             return intents.left_over(cursor, installation, older_s)
 
+    def pending_intents(self, installation):
+        with self.connection.cursor() as cursor:
+            return intents.pending(cursor, installation)
+
     def end_intent(self, installation, producer, save_id, state):
         with self.connection.cursor() as cursor:
             intents.end(cursor, installation, producer, save_id, state)

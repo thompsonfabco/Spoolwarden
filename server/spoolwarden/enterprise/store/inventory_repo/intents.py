@@ -49,6 +49,13 @@ def left_over(cursor, installation: str, older_s: int) -> list[dict]:
     return [dict(zip(("producer", "save_id", "spool_id", "pending_uid", "at"), row)) for row in cursor.fetchall()]
 
 
+def pending(cursor, installation: str) -> list[dict]:
+    """Every intent whose tag is still to be linked, oldest first."""
+    cursor.execute(f"SELECT {', '.join(_COLUMNS)} FROM inventory.save_intent WHERE installation = %s"
+                   " AND link_state = 'pending' ORDER BY created_at", (installation,))
+    return [dict(zip(_COLUMNS, row)) for row in cursor.fetchall()]
+
+
 def end(cursor, installation: str, producer: str, save_id: str, state: str) -> None:
     """Settle a pending intent; one that is settled already stays as it is."""
     cursor.execute(

@@ -670,6 +670,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                                                  digest=body.get("digest"), intent=intent)
         if (operation == ["spool", "intent"] and not legacy and not moonraker_only   # the Hub's pending tags
                 and hasattr(repo, "add_intent")):
+            if method == "GET" and request.query_params.get("pending") == "true":
+                return {"intents": inventory.pending_save_intents(_installation())}
             if method == "GET":
                 older = request.query_params.get("older_than_s")
                 if older is not None:       # the list for Checks: the saves that did not finish
