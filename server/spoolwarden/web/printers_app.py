@@ -127,7 +127,8 @@ class PrintersApp:
         if push_on:
             from . import push   # the only import of push.py: with web.push off none of it runs
             self.push = push
-            self.push_store = push.Store(push.state_dir() / "push.xml", legacy=push.state_dir() / "push.json")
+            self.push_store = push.Subscriptions(  # push.xml, or the Hub's in ENTERPRISE_PG
+                push.Store(push.state_dir() / "push.xml", legacy=push.state_dir() / "push.json"), lambda: self.kit)
             self.sender = push.webpush_sender(intake.origin)
             self.watcher = push.Feed(self.kit, self.push_store, self.sender, intake.base + "/")   # the Hub's alert events
             self.watcher.start()
@@ -552,6 +553,15 @@ class PrintersApp:
             return JSONResponse({"error": demo.NOT_IN_DEMO, "code": demo.NOT_IN_DEMO_CODE}, 409)
         return None
 
+    @staticmethod
+    def _person(request: Request) -> str | None:
+        """The signed-in person's own session token, which the Hub verifies to reach only their subscriptions
+        (ENTERPRISE_PG); None on a page without sign-in."""
+        if getattr(request.state, "user", None) is None:
+            return None
+        from ..enterprise.sessions import session_token
+        return session_token(request.cookies) or None
+
     def _sendable(self) -> None:
         if not self.push.available():
             raise Problem(self.push.NOT_INSTALLED)
@@ -571,7 +581,8 @@ class PrintersApp:
         except ValueError as e:
             raise Problem(str(e)) from None
         info["lang"] = b.get("lang")             # the phone's language, for the words of its alerts
-        await anyio.to_thread.run_sync(self.push_store.add, info)
+        person = self._person(request)
+        await anyio.to_thread.run_sync(lambda: self.push_store.add(info, person=person))
         return {"ok": True}
 
     async def push_preferences(self, request: Request):
@@ -581,7 +592,10 @@ class PrintersApp:
         try:
             info = self.push.check_subscription(body.get("subscription"))
             updates = {k: body[k] for k in ("schedule", "action", "fingerprint") if k in body}
-            return await anyio.to_thread.run_sync(self.push_store.preferences, info, updates)
+            person = self._person(request)
+            return await anyio.to_thread.run_sync(lambda: self.push_store.preferences(info, updates, person=person))
+        except SlotError:
+            raise                               # the Hub's answer (ENTERPRISE_PG), shown by `guard` as it is
         except ValueError as e:
             raise Problem(str(e)) from None
 
@@ -590,7 +604,8 @@ class PrintersApp:
             return stop
         ep = (await self._body(request)).get("endpoint")
         if isinstance(ep, str):
-            await anyio.to_thread.run_sync(self.push_store.remove, ep)
+            person = self._person(request)
+            await anyio.to_thread.run_sync(lambda: self.push_store.remove(ep, person=person))
         return {"ok": True}
 
     async def push_test(self, request: Request):
@@ -600,13 +615,18 @@ class PrintersApp:
         now = time.monotonic()
         if now - self.last_test < self.push.TEST_EVERY:
             raise Problem(f"wait {self.push.TEST_EVERY:.0f} s between test alerts")
-        if not await anyio.to_thread.run_sync(self.push_store.subs):
+        person = self._person(request)
+        own = await anyio.to_thread.run_sync(lambda: self.push_store.subs(person=person))
+        if not own:
             return JSONResponse({"error": "No phone is subscribed to alerts yet; turn notifications on first.",
                                  "code": "no_subscriptions"}, 409)
         self.last_test = now
+        # ENTERPRISE_PG: only the asking person's phones; push.xml has no owners, so every phone as before
+        mine = ({ep: s["info"]["keys"] for ep, s in own.items()}
+                if self.push_store.which() is self.push_store.hub else None)
         r = await anyio.to_thread.run_sync(lambda: self.push.send_all(
             self.push_store, "Printers test", "Notifications are working.", "test", sender=self.sender,
-            url=self.intake.base + "/", budget=self.push.TEST_BUDGET))
+            url=self.intake.base + "/", budget=self.push.TEST_BUDGET, recipients=mine))
         if r["removed"] and not r["sent"] and not r["failed"]:
             raise Problem(f"the test alert was not delivered: {r['removed']} subscription(s) no longer exist and were "
                           "removed; turn notifications on again in this browser.")

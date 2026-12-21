@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from ... import config
+from ... import config, moved_store
 from ...datastore_mode import DatastoreRefused, guard_store
 from ...enterprise import egress
 
@@ -104,6 +104,22 @@ class WebhookRevokedError(WebhookError):
 
 class WebhookStateError(WebhookError):
     """Raised when the stored webhook state exists but cannot be read; the file is left untouched for recovery."""
+
+
+def _in_db() -> bool:
+    """True in ENTERPRISE_PG: the state is in the `delivery.pm_webhook_*` tables, not in webhooks.json."""
+    return moved_store.in_database("O42")
+
+
+def _pg() -> Any:
+    from ...enterprise.store.repos import pm_webhooks
+    return pm_webhooks
+
+
+def _sealed() -> Any:
+    """The subscription secrets in the database, keyed by subscription id."""
+    from ...enterprise.store.repos import forms
+    return forms.Sealed("O42")
 
 
 def _state_dir() -> Path:
@@ -276,6 +292,10 @@ def set_egress_allowlist(hosts: list[str] | tuple[str, ...] | set[str]) -> list[
     if isinstance(hosts, (str, bytes)) or not isinstance(hosts, (list, tuple, set)):
         raise WebhookValidationError("egress_allowlist must be a list of hosts")
     normalized = sorted({_normalize_allowlist_entry(h) for h in hosts})
+    if _in_db():
+        with moved_store.write() as tx:
+            _pg().set_egress(tx, normalized)
+        return normalized
     with _LOCK:
         state = _load_state()
         state["egress_allowlist"] = normalized
@@ -285,6 +305,9 @@ def set_egress_allowlist(hosts: list[str] | tuple[str, ...] | set[str]) -> list[
 
 def get_egress_allowlist() -> list[str]:
     """Return the configured webhook egress allowlist (empty list by default)."""
+    if _in_db():
+        with moved_store.read() as tx:
+            return _pg().egress(tx)
     with _LOCK:
         return list(_load_state().get("egress_allowlist") or [])
 
@@ -456,6 +479,8 @@ def create_subscription(
         raise WebhookValidationError("event_kinds contains an unsupported event kind")
     if len(set(event_kinds)) != len(event_kinds):
         raise WebhookValidationError("event_kinds must not contain duplicates")
+    if _in_db():
+        return _pg_create_subscription(owner_id, url, event_kinds, project_key, pool_id, description)
 
     with _LOCK:
         state = _load_state()
@@ -497,6 +522,11 @@ def create_subscription(
 
 def list_subscriptions(owner_id: str) -> list[dict[str, Any]]:
     """List webhook subscriptions owned by owner_id without exposing secret material."""
+    if _in_db():
+        with moved_store.read() as tx:
+            subs = [_public_subscription(sub) for sub in _pg().subscriptions(tx, owner_id)]
+        subs.sort(key=lambda item: item["created_at"])
+        return subs
     with _LOCK:
         state = _load_state()
         subs = [
@@ -510,6 +540,16 @@ def list_subscriptions(owner_id: str) -> list[dict[str, Any]]:
 
 def get_subscription(subscription_id: str, owner_id: str) -> dict[str, Any] | None:
     """Return a single subscription and its dead-letter entries if owned by owner_id."""
+    if _in_db():
+        pg = _pg()
+        with moved_store.read() as tx:
+            sub = pg.subscription(tx, subscription_id)
+            if sub is None or sub["owner_id"] != owner_id:
+                return None
+            out = _public_subscription(sub)
+            out["queued_count"] = pg.queued_count(tx, subscription_id)
+            out["dead_letters"] = [_public_delivery(item) for item in pg.dead_letters(tx, owner_id, subscription_id)]
+        return out
     with _LOCK:
         state = _load_state()
         sub = state["subscriptions"].get(subscription_id)
@@ -527,6 +567,16 @@ def get_subscription(subscription_id: str, owner_id: str) -> dict[str, Any] | No
 
 def revoke_subscription(subscription_id: str, owner_id: str) -> dict[str, Any] | None:
     """Revoke a subscription, purge queued deliveries, and block future delivery or replay."""
+    if _in_db():
+        pg = _pg()
+        with moved_store.write() as tx:
+            sub = pg.subscription(tx, subscription_id, lock=True)
+            if sub is None or sub["owner_id"] != owner_id:
+                return None
+            pg.revoke(tx, subscription_id, pg.exact(time.time()))
+            _sealed().delete(tx, subscription_id)
+            pg.purge_queued(tx, subscription_id)
+            return _public_subscription(pg.subscription(tx, subscription_id))
     with _LOCK:
         state = _load_state()
         sub = state["subscriptions"].get(subscription_id)
@@ -611,6 +661,8 @@ def enqueue_scoped_event(event: dict[str, Any]) -> list[dict[str, Any]]:
     if len(body_text.encode("utf-8")) > MAX_PAYLOAD_BYTES:
         raise WebhookValidationError("webhook payload exceeds MAX_PAYLOAD_BYTES")
 
+    if _in_db():
+        return _pg_enqueue(owner_id, project_key, pool_id, event_kind, idempotency_key, body_text)
     now = time.time()
     created: list[dict[str, Any]] = []
     with _LOCK:
@@ -726,9 +778,13 @@ def _send_one(
     allowlist: list[str],
     sender: Callable[[str, dict[str, str], bytes], int | tuple[int, str]],
     now: float,
+    secret: str | None = None,
 ) -> tuple[bool, int, str]:
+    """One signed send. `secret` is the subscription's signing secret when the caller has it (the database store);
+    otherwise it is unsealed from the file record."""
     validate_destination_url(sub["url"], allowlist=allowlist)
-    secret = _unseal_secret(sub["secret_sealed"], sub["id"])
+    if secret is None:
+        secret = _unseal_secret(sub["secret_sealed"], sub["id"])
     body_bytes = rec["body"].encode("utf-8")
     headers = build_headers(secret, int(now), rec["delivery_id"], rec["idempotency_key"], body_bytes)
     try:
@@ -755,6 +811,8 @@ def deliver_pending(
     """Attempt delivery of due queued webhooks with bounded exponential backoff and DLQ capping."""
     tx_sender = sender or _default_sender
     current_time = float(time.time() if now is None else now)
+    if _in_db():
+        return _pg_deliver_pending(tx_sender, current_time, max_items)
     delivered = 0
     retried = 0
     dead_lettered = 0
@@ -837,6 +895,8 @@ def replay_delivery(
     """Replay a queued or dead-lettered delivery with a fresh timestamp and the same idempotency key."""
     tx_sender = sender or _default_sender
     current_time = float(time.time() if now is None else now)
+    if _in_db():
+        return _pg_replay_delivery(subscription_id, delivery_id, owner_id, tx_sender, current_time)
     with _LOCK:
         state = _load_state()
         sub = state["subscriptions"].get(subscription_id)
@@ -920,6 +980,11 @@ def replay_delivery(
 
 def get_dead_letter_queue(owner_id: str, subscription_id: str | None = None) -> dict[str, Any]:
     """Return dead-lettered deliveries visible to owner_id without secret material."""
+    if _in_db():
+        pg = _pg()
+        with moved_store.read() as tx:
+            items = [_public_delivery(item) for item in pg.dead_letters(tx, owner_id, subscription_id)]
+            return {"items": items, "dropped_count": pg.dropped(tx, owner_id)}
     with _LOCK:
         state = _load_state()
         items = [
@@ -929,3 +994,196 @@ def get_dead_letter_queue(owner_id: str, subscription_id: str | None = None) -> 
         ]
         dropped_count = int((state.get("dropped_by_owner") or {}).get(owner_id) or 0)
     return {"items": items, "dropped_count": dropped_count}
+
+
+# ---- ENTERPRISE_PG: the same answers from the delivery.pm_webhook_* tables. No transaction stays open over a send:
+# a delivery is leased in one transaction, sent, and its result written in another, matched on that lease. A sender
+# that dies after the receiver took the delivery leaves the lease; once it runs out the same delivery id is sent again.
+
+def _pg_create_subscription(owner_id: str, url: str, event_kinds: list[str], project_key: str, pool_id: str,
+                            description: str) -> dict[str, Any]:
+    pg = _pg()
+    with moved_store.write() as tx:
+        pg.lock_owner(tx, owner_id)
+        validated_url = validate_destination_url(url, allowlist=pg.egress(tx))
+        if pg.count_active(tx, owner_id) >= MAX_SUBSCRIPTIONS_PER_OWNER:
+            raise WebhookLimitError("maximum active webhook subscriptions reached for owner")
+        sub_id = f"whsub_{uuid.uuid4().hex}"
+        raw_secret = f"whsec_{secrets.token_urlsafe(32)}"
+        record = {
+            "id": sub_id,
+            "owner_id": owner_id,
+            "project_key": project_key.strip(),
+            "pool_id": pool_id.strip(),
+            "url": validated_url,
+            "event_kinds": list(event_kinds),
+            "description": str(description or "")[:200],
+            "secret_fingerprint": hashlib.sha256(raw_secret.encode("utf-8")).hexdigest()[:16],
+            "secret_sha256": hashlib.sha256(raw_secret.encode("utf-8")).hexdigest(),
+            "created_at": pg.exact(time.time()),
+            "revoked_at": None,
+        }
+        pg.add_subscription(tx, record)
+        _sealed().put(tx, sub_id, raw_secret, actor=owner_id)
+    out = _public_subscription(record)
+    out["signing_secret"] = raw_secret
+    return out
+
+
+def _pg_enqueue(owner_id: str, project_key: str, pool_id: str, event_kind: str, idempotency_key: str,
+                body_text: str) -> list[dict[str, Any]]:
+    pg = _pg()
+    now = pg.exact(time.time())
+    created: list[dict[str, Any]] = []
+    with moved_store.write() as tx:
+        pg.lock_owner(tx, owner_id)
+        for sub in pg.subscriptions(tx, owner_id, active=True):
+            sub_id = sub["id"]
+            if event_kind not in sub["event_kinds"] or not _scope_matches(sub, owner_id, project_key, pool_id):
+                continue
+            if pg.seen(tx, owner_id, sub_id, idempotency_key):
+                continue
+            rec = {
+                "delivery_id": f"whdel_{uuid.uuid4().hex}",
+                "subscription_id": sub_id,
+                "owner_id": owner_id,
+                "event_kind": event_kind,
+                "idempotency_key": idempotency_key,
+                "body": body_text,
+                "attempt": 0,
+                "status": "queued",
+                "last_error": None,
+                "last_status_code": None,
+                "created_at": now,
+                "next_attempt_at": now,
+                "failed_at": None,
+            }
+            pg.add_delivery(tx, rec)
+            evicted = pg.cap_queue(tx, owner_id, MAX_QUEUE_PER_OWNER)
+            if evicted:
+                pg.add_dropped(tx, owner_id, evicted)
+            pg.record_seen(tx, owner_id, sub_id, idempotency_key, MAX_SEEN_PER_OWNER)
+            created.append(_public_delivery(rec))
+    return created
+
+
+def _pg_deliver_pending(tx_sender: Callable[[str, dict[str, str], bytes], int | tuple[int, str]], current_time: float,
+                        max_items: int | None) -> dict[str, int]:
+    pg = _pg()
+    sealed = _sealed()
+    lease = pg.exact(current_time + CLAIM_LEASE_S)
+    with moved_store.write() as tx:
+        allowlist = pg.egress(tx)
+        claimed = pg.claim_due(tx, now=current_time, lease_until=lease, limit=max_items)
+        subs = {sid: pg.subscription(tx, sid) for sid in {rec["subscription_id"] for rec in claimed}}
+        keys = {sid: sealed.get(tx, sid) for sid in subs}
+
+    results: dict[str, tuple[bool, int, str]] = {}
+    for rec in claimed:
+        sid = rec["subscription_id"]
+        if keys[sid] is None:
+            results[rec["delivery_id"]] = (False, 0, "subscription secret is missing")
+            continue
+        try:
+            results[rec["delivery_id"]] = _send_one(subs[sid], rec, allowlist, tx_sender, current_time, secret=keys[sid])
+        except WebhookValidationError as exc:
+            results[rec["delivery_id"]] = (False, 0, _redact_string(str(exc))[:160])
+
+    delivered = retried = dead_lettered = 0
+    with moved_store.write() as tx:
+        for owner_id in sorted({rec["owner_id"] for rec in claimed}):
+            pg.lock_owner(tx, owner_id)
+        purged = pg.purge_revoked(tx)
+        failed_owners: set[str] = set()
+        for rec in claimed:
+            delivery_id = rec["delivery_id"]
+            row = pg.delivery(tx, delivery_id, lock=True)
+            if row is None or row["lease_until"] != lease:
+                continue  # purged, evicted, or leased again by another sender after this lease ran out
+            ok, code, err = results[delivery_id]
+            if ok:
+                pg.delete_delivery(tx, delivery_id)
+                delivered += 1
+                continue
+            attempt = int(row["attempt"] or 0) + 1
+            values: dict[str, Any] = {"lease_until": None, "attempt": attempt, "last_status_code": code or None,
+                                      "last_error": _redact_string(err or "delivery_failed")[:160]}
+            if attempt >= MAX_RETRY_ATTEMPTS:
+                values.update(status=pg.DEAD_LETTER, failed_at=current_time)
+                failed_owners.add(row["owner_id"])
+                dead_lettered += 1
+            else:
+                values.update(status="retrying",
+                              next_attempt_at=current_time + min(BASE_BACKOFF_S * (2 ** attempt), MAX_BACKOFF_S))
+                retried += 1
+            pg.change_delivery(tx, delivery_id, values)
+        for owner_id in sorted(failed_owners):
+            evicted = pg.cap_dead_letters(tx, owner_id, MAX_DLQ_PER_OWNER)
+            if evicted:
+                pg.add_dropped(tx, owner_id, evicted)
+    return {"delivered": delivered, "retried": retried, "dead_lettered": dead_lettered, "purged": purged}
+
+
+def _pg_replay_delivery(subscription_id: str, delivery_id: str, owner_id: str,
+                        tx_sender: Callable[[str, dict[str, str], bytes], int | tuple[int, str]],
+                        current_time: float) -> dict[str, Any]:
+    pg = _pg()
+    lease = pg.exact(current_time + CLAIM_LEASE_S)
+
+    def _subscription(tx: Any) -> dict[str, Any]:
+        sub = pg.subscription(tx, subscription_id)
+        if sub is None or sub["owner_id"] != owner_id:
+            raise WebhookNotFoundError("webhook subscription not found")
+        if sub["revoked_at"] is not None:
+            raise WebhookRevokedError("cannot replay delivery for a revoked subscription")
+        return sub
+
+    def _delivery(tx: Any) -> dict[str, Any]:
+        rec = pg.delivery(tx, delivery_id, lock=True)
+        if rec is None or rec["subscription_id"] != subscription_id:
+            raise WebhookNotFoundError("webhook delivery not found")
+        return rec
+
+    with moved_store.write() as tx:
+        sub = _subscription(tx)
+        allowlist = pg.egress(tx)
+        rec = _delivery(tx)
+        if rec["lease_until"] is not None and rec["lease_until"] > current_time:
+            return {
+                "status": "in_flight",
+                "subscription_id": subscription_id,
+                "delivery_id": delivery_id,
+                "idempotency_key": rec["idempotency_key"],
+                "timestamp": int(current_time),
+            }
+        secret = _sealed().get(tx, subscription_id)
+        if secret is None:
+            raise WebhookStateError("the subscription's signing secret is missing")
+        pg.change_delivery(tx, delivery_id, {"lease_until": lease})
+
+    try:
+        ok, code, err = _send_one(sub, rec, allowlist, tx_sender, current_time, secret=secret)
+    except BaseException:
+        with moved_store.write() as tx:
+            row = pg.delivery(tx, delivery_id, lock=True)
+            if row is not None and row["lease_until"] == lease:
+                pg.change_delivery(tx, delivery_id, {"lease_until": None})
+        raise
+
+    with moved_store.write() as tx:
+        _subscription(tx)
+        rec = _delivery(tx)
+        answer = {
+            "subscription_id": subscription_id,
+            "delivery_id": delivery_id,
+            "idempotency_key": rec["idempotency_key"],
+            "timestamp": int(current_time),
+        }
+        if ok:
+            pg.delete_delivery(tx, delivery_id)
+            return {"status": "delivered", **answer}
+        last_status_code = code or None
+        last_error = _redact_string(err or "replay_failed")[:160]
+        pg.change_delivery(tx, delivery_id, {"lease_until": None, "last_status_code": last_status_code,
+                                             "last_error": last_error})
+    return {"status": "failed", **answer, "last_status_code": last_status_code, "last_error": last_error}

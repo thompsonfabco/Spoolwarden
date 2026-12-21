@@ -305,6 +305,114 @@ class Store:
             self._save(d)
 
 
+HUB_PATHS = {  # the Hub's routes that keep the subscriptions in ENTERPRISE_PG (api/routes_push.py), written out
+    "add": "/api/push/web/add", "preferences": "/api/push/web/preferences", "remove": "/api/push/web/remove",
+    "subs": "/api/push/web/subs", "recipients": "/api/push/web/recipients", "confirmed": "/api/push/web/confirmed",
+    "digest": "/api/push/web/digest",
+}
+
+
+UNIT = object()  # `person=` of a call this unit makes for itself (its sender), not for a person on the page
+
+
+class HubStore:
+    """ENTERPRISE_PG: the subscriptions are the Hub's (delivery.push_subscription, endpoint and keys sealed under O16,
+    opened in the Hub only). Every call asks the Hub through this unit's pairing; nothing is kept here, not even in
+    memory. With the Hub away a call fails with the catalogue's `common_hub_no_answer` and nothing is changed.
+
+    `person`: the signed-in person's own session token (None on a page without sign-in), sent as `session` as the
+    approver check sends it; the Hub verifies it and reaches only that person's subscriptions. UNIT: this unit's
+    sender, which serves every phone."""
+
+    def __init__(self, kit):
+        self._kit = kit  # the unit's channel to the Hub (slots.KitApi), or a callable giving it
+
+    def _guard(self) -> None:
+        datastore_mode.guard_store("O16", backend="postgresql")
+
+    def _ask(self, op: str, body: dict) -> dict:
+        from .slots import SlotError
+        self._guard()
+        kit = self._kit() if callable(self._kit) else self._kit
+        try:
+            reply = kit.post(HUB_PATHS[op], body)
+        except SlotError as e:
+            if e.http is None and e.code == "unreachable":
+                from ..station.page import say
+                raise SlotError(say("common_hub_no_answer"), code="hub_unreachable", http=503) from None
+            raise
+        if not isinstance(reply, dict):
+            raise SlotError("the Hub sent an answer this unit does not understand", code="invalid_response", http=502)
+        return reply
+
+    @staticmethod
+    def _who(person, body: dict) -> dict:
+        return body if person is UNIT else {**body, "session": person if isinstance(person, str) and person else None}
+
+    def subs(self, *, person=UNIT) -> dict:
+        subs = self._ask("subs", self._who(person, {})).get("subs")
+        return subs if isinstance(subs, dict) else {}
+
+    def add(self, info: dict, *, person=None) -> None:
+        self._ask("add", self._who(person, {"subscription": {"endpoint": info["endpoint"], "keys": info["keys"]},
+                                            "lang": language_ok(info.get("lang"))}))
+
+    def preferences(self, info: dict, updates: dict, *, person=None) -> dict:
+        return self._ask("preferences", self._who(person, {
+            "subscription": {"endpoint": info["endpoint"], "keys": info["keys"]}, "updates": updates}))
+
+    def recipients(self, event: dict, *, notify=True, targets=None):
+        reply = self._ask("recipients", {"event": event, "notify": bool(notify), "targets": targets})
+        receipts = {ep: (r[0], r[1]) for ep, r in (reply.get("receipts") or {}).items()}
+        return reply.get("selected") or {}, receipts
+
+    def confirmed(self, ep, keys, receipt):
+        ref, observed = receipt
+        self._ask("confirmed", {"endpoint": ep, "keys": keys, "receipt": [ref, observed]})
+
+    def delivered_digest(self, endpoint: str, keys: dict, count: int) -> None:
+        self._ask("digest", {"endpoint": endpoint, "keys": keys, "count": count})
+
+    def language_of(self, endpoint: str) -> str | None:
+        return (self.subs().get(endpoint) or {}).get("lang") or None
+
+    def remove(self, *endpoints: str, person=UNIT) -> None:
+        self._ask("remove", self._who(person, {"endpoints": list(endpoints)}))
+
+
+class Subscriptions:
+    """What the web app uses: `push.xml` (`Store`) in HOME and LEGACY_SPLIT, the Hub (`HubStore`) in ENTERPRISE_PG,
+    chosen again on every call (the mode can change while the unit runs)."""
+
+    def __init__(self, files: Store, kit):
+        self.files = files  # today's file store, kept whole in HOME and LEGACY_SPLIT
+        self.hub = HubStore(kit)  # the Hub's store in ENTERPRISE_PG
+
+    def which(self):
+        from .. import moved_store
+        return self.hub if moved_store.in_database("O16") else self.files
+
+    def __getattr__(self, name):
+        return getattr(self.which(), name)
+
+    # The page's calls for a person: the Hub gets who it is; push.xml has no owners, so the files ignore it.
+    def subs(self, *, person=UNIT) -> dict:
+        store = self.which()
+        return store.subs(person=person) if store is self.hub else store.subs()
+
+    def add(self, info: dict, *, person=None) -> None:
+        store = self.which()
+        return store.add(info, person=person) if store is self.hub else store.add(info)
+
+    def preferences(self, info: dict, updates: dict, *, person=None) -> dict:
+        store = self.which()
+        return store.preferences(info, updates, person=person) if store is self.hub else store.preferences(info, updates)
+
+    def remove(self, *endpoints: str, person=UNIT) -> None:
+        store = self.which()
+        return store.remove(*endpoints, person=person) if store is self.hub else store.remove(*endpoints)
+
+
 LANGUAGE = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?")
 
 

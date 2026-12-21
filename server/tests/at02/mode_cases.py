@@ -75,6 +75,10 @@ def _child(role, path, expect):
         elif role == "web":
             from spoolwarden.web.event_outbox import Outbox
             operation = Outbox().pending
+            if expect == dm.ENTERPRISE_PG:  # the outbox stays a file there (PG_FILE_EXCEPTIONS); push.xml has moved
+                from spoolwarden.web import push
+                operation()
+                operation = push.Store(push.state_dir() / "push.xml").subs
         else:
             from spoolwarden import station_client
             operation = lambda: station_client.pin_get("reader", "localhost")

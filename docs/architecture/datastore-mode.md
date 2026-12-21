@@ -96,6 +96,33 @@ Guard every authoritative file writer and SQLite open before side effects. Inclu
 - In `HOME` without sign-in the web unit asks the Hub for exactly two actions, `POST /api/web/add` and `POST /api/web/open` (`middleware.WEB_SAVE_ROUTES`). The Hub takes them only with the web unit's own pairing, from a loopback address and without a forwarding header, while the `web` feature is on. An unreachable or older Hub is a refusal, never a direct write. In the other modes that unit writes as before, under the same guards.
 - The audit spool may buffer events during a genuine outage. It never authorizes a data mutation or serves reads. Drain only into the verified bound database. Never convert an identity or mode refusal into a buffered success.
 
+### File exceptions in ENTERPRISE_PG
+
+The web unit's database role (`web_r`) has no write access, in any mode. Two of its stores therefore stay files in
+`ENTERPRISE_PG` (`datastore_mode.PG_FILE_EXCEPTIONS`); every other file store is refused there.
+
+| Code | File (web unit's folder) | Why it stays a file |
+|---|---|---|
+| O18 | `events-outbox.xml` | The hand-over queue of the web unit's `spool.*` events and its own denials (`web/event_outbox.py`). It must take an event while the Hub or the database is away, which a table written only through the Hub cannot. |
+| O19 | `events-outbox-rejected.xml` | The items the Hub refused for good, kept for the owner beside the queue. |
+
+Limits and rules:
+
+- A transport queue, never an authority. The event's authority is the Hub's event log in PostgreSQL. Nothing reads the
+  queue as history, and it is never imported, restored or migrated into the database.
+- At most 500 items (`MAX_ITEMS`; the oldest non-security item is dropped first) and 7 days (`MAX_AGE`); each drop is
+  logged. The rejected file keeps the newest 100 (`MAX_REJECTED`). Both are 0600, written atomically under
+  `events-outbox.lock`, never through a symbolic link; an unreadable queue is set aside as `.unreadable`.
+- The sender posts batches of up to 100 to `POST /api/events/web` (the web unit's pairing only). The Hub stores each
+  event in its own committed transaction before it answers (`PgEventStore.write_many`, never through the audit spool),
+  and the sender removes an item only after an answer with `ok` and a positive id for every item. Anything else leaves
+  the items queued.
+- A repeated hand-over (a retry after a lost answer, a partly stored batch, or a resend racing its first try) does not
+  create a second event: the Hub answers an event it already holds (same time, kind, severity, subject, actor and
+  values) with the stored id. One hand-over runs at a time in the Hub process, and the check reads the primary.
+- The guard still applies to both codes: `MIGRATING` and `RECOVERY_REQUIRED` refuse, and a seal beside either file
+  closes it. A cutover must not seal them.
+
 ### Authentication decisions
 
 Evaluate both startup snapshots and per-request reads. In ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED consult database policy (`multiuser_login`) independently of feature settings. A missing policy yields 503 with a reason. Never serve an unauthenticated network request through a recovery override. In unified mode, emergency access is restricted to local root CLI or the console on the Hub. Test the login overlay and the network fallback independently.

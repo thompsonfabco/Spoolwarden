@@ -88,8 +88,6 @@ SEEDS = {
     ),
     55: (
         "INSERT INTO delivery.push_subscription (endpoint_sha256) VALUES (repeat('a', 64))",
-        "INSERT INTO delivery.web_event_outbox (kind, at, subject, data) VALUES ('k', now(), '{}', '{}')",
-        "INSERT INTO delivery.web_event_rejected (n, queued_at, kind, at, subject, data) VALUES (1, now(), 'k', now(), '{}', '{}')",
         "INSERT INTO delivery.webhook_rule (id, version, url, kinds, enabled, enterprise) VALUES ('r', 1, 'https://hook.invalid', '{}', true, false)",
         "INSERT INTO delivery.webhook_delivery (id, rule, version, event_id, kind, stamp, fingerprint, state, due) VALUES ('d', 'r', 1, 1, 'k', 's', 'f', 'ready', now())",
         "INSERT INTO delivery.share_state (record_id, entries) VALUES ('r', '[]')",
@@ -240,8 +238,6 @@ COLUMNS = {
     "monitoring.alert_settings": "singleton document",
     "monitoring.alert_schedule": "user_ref schedule",
     "delivery.push_subscription": "endpoint_sha256 seq created_at lang delivery",
-    "delivery.web_event_outbox": "n queued_at kind at subject actor data",
-    "delivery.web_event_rejected": "id n queued_at kind at subject actor data reason",
     "delivery.webhook_rule": "id seq version url private_ip kinds enabled enterprise issuer",
     "delivery.webhook_delivery": "id seq rule version event_id kind stamp fingerprint state attempts due",
     "delivery.share_state": "record_id entries failed_reason failed_at",
@@ -304,6 +300,19 @@ COLUMNS = {
     "production.upload_chunk": "upload_id chunk_offset data chunk_sha256",
     "ops.sealed_secret": "store key value_enc updated_at updated_by",
 }
+
+# 0066: O42 gains its dropped counts and failure times; O20 rules gain their event-log positions; O16 push
+# subscriptions gain the user they are for
+SEEDS[66] = (
+    "INSERT INTO delivery.pm_webhook_dropped (owner_id, dropped) VALUES ('o', 1)",
+    "UPDATE delivery.pm_webhook_delivery SET failed_at = now()",
+    "UPDATE delivery.webhook_rule SET position = 1",
+    "UPDATE delivery.push_subscription SET owner_user_id = 'u'",
+)
+COLUMNS["delivery.pm_webhook_delivery"] += "failed_at"
+COLUMNS["delivery.pm_webhook_dropped"] = "owner_id dropped"
+COLUMNS["delivery.webhook_rule"] += " position"
+COLUMNS["delivery.push_subscription"] += " owner_user_id"
 
 # tables whose rows record when and how the migrations ran, not what they made
 LEDGER = {"ops.schema_migration", "ops.schema_state", "ctx.key"}

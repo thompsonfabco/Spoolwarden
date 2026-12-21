@@ -373,7 +373,17 @@ def _handle(fn):
 
 
 STATION_PREFIX = "/api/station/"
-WEB_ROUTES = (
+# the web unit's push subscriptions in ENTERPRISE_PG (api/routes_push.py); web-unit only, see WEB_ONLY_PATHS
+PUSH_WEB_ROUTES = (
+    ("POST", "/api/push/web/add"),
+    ("POST", "/api/push/web/preferences"),
+    ("POST", "/api/push/web/remove"),
+    ("POST", "/api/push/web/subs"),
+    ("POST", "/api/push/web/recipients"),
+    ("POST", "/api/push/web/confirmed"),
+    ("POST", "/api/push/web/digest"),
+)
+WEB_ROUTES = (  # the kit routes the web unit's token may call
     ("POST", "/api/auth/approver"),
     ("GET", "/api/printers"),
     ("POST", "/api/printers"),
@@ -437,6 +447,7 @@ WEB_ROUTES = (
     ("GET", "/api/inventory/fields/{entity}"),
     ("GET", "/api/inventory/currency"),
     ("PATCH", "/api/vendors/{id:int}"),
+    *PUSH_WEB_ROUTES,
 )
 def _compile_route_index(routes) -> dict[str, tuple[re.Pattern[str], ...]]:
     by_method: dict[str, list[re.Pattern[str]]] = {}
@@ -456,7 +467,8 @@ WEB_SAVE_ROUTES = (("POST", "/api/web/add"), ("POST", "/api/web/open"))  # the w
 HOME_WEB_ROUTES = (("PATCH", "/api/voice"), ("POST", "/api/voice/test"), ("PATCH", "/api/alerts"))
 _HOME_WEB_ROUTE_SET = frozenset(HOME_WEB_ROUTES)
 WEB_ONLY_PREFIX = "/api/profiles/web/"
-WEB_ONLY_PATHS = ("/api/events/web", "/api/auth/approver", *(path for _, path in WEB_SAVE_ROUTES))  # kit routes callable only by the web unit
+WEB_ONLY_PATHS = ("/api/events/web", "/api/auth/approver", *(path for _, path in WEB_SAVE_ROUTES),
+                  *(path for _, path in PUSH_WEB_ROUTES))  # kit routes callable only by the web unit
 _WEB_ONLY_PATH_SET = frozenset(WEB_ONLY_PATHS)
 
 VIEWER_ROUTES = (
