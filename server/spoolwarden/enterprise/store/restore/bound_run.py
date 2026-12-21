@@ -85,6 +85,9 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
             if journal.kept_db in swap.database_names(admin):
                 raise Refused("databases", f"the database {journal.kept_db} of an earlier restore is still there: drop "
                               "it once that restore is confirmed, then restore again")
+            if journal.scratch_db in swap.database_names(admin):     # not ours: it would be dropped
+                raise Refused("databases", f"there is already a database {journal.scratch_db}: rename or drop it, then "
+                              "restore again")
             journal = restore_journal.completed(journal)
             try:
                 files.prepare(journal, manifest, work_dir)      # nothing live changes; staged beside the journal

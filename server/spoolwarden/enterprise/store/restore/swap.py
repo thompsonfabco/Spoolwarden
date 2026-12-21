@@ -26,6 +26,10 @@ def _close(admin, name: str) -> None:
                   "AND pid <> pg_backend_pid()", (name,))
 
 
+def _open(admin, name: str) -> None:
+    admin.execute(_named("ALTER DATABASE {} WITH ALLOW_CONNECTIONS true", name))
+
+
 def _drop(admin, name: str) -> None:
     if name in database_names(admin):
         _close(admin, name)
@@ -69,11 +73,11 @@ def swap(admin, journal: restore_journal.Journal, target=None) -> restore_journa
         journal = restore_journal.intend(journal, "rename-scratch", target)
         if restore_journal.swap_state(journal, database_names(admin)) == "half":
             _rename(admin, journal.scratch_db, journal.live_db)
-            admin.execute(_named("ALTER DATABASE {} WITH ALLOW_CONNECTIONS true", journal.live_db))
         journal = restore_journal.completed(journal, target)
         journal = restore_journal.completed(restore_journal.intend(journal, "swapped", target), target)
     if journal.phase != "swapped":
         raise restore_journal.Refused("order", f"there is nothing to swap at {journal.phase}")
+    _open(admin, journal.live_db)       # also when an earlier call stopped between the rename and this
     return journal
 
 
@@ -92,11 +96,11 @@ def abandon(admin, journal: restore_journal.Journal, *, bound: bool) -> None:
     while True:
         steps = restore_journal.abandon_steps(journal, database_names(admin), bound=bound)
         if not steps:
+            _open(admin, journal.live_db)       # a stop may have left it closed with nothing to rename
             break
         if steps[0] == "name-live-scratch":
             _rename(admin, journal.live_db, journal.scratch_db)
         elif steps[0] == "name-kept-live":
             _rename(admin, journal.kept_db, journal.live_db)
-            admin.execute(_named("ALTER DATABASE {} WITH ALLOW_CONNECTIONS true", journal.live_db))
         else:
             _drop(admin, journal.scratch_db)
