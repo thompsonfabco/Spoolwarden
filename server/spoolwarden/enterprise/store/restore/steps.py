@@ -248,14 +248,18 @@ def _sync_identity_sequences(cur: Any, live_ids: dict[tuple[str, str, str], int]
 
 
 def _raise_selection_generations(cur: Any, live: dict[str, int] | None, gap: int) -> None:
-    """Every inventory selection's generation goes one past the higher of the restored and the live one; with no live
-    value (None) only the restored one counts. `gap` is added."""
+    """The built-in inventory's selection, whose data a restore brings back, goes one past the higher of the restored
+    and the live generation; with no live value (None) only the restored one counts. `gap` is added. Another inventory's
+    selection keeps its row: its server was not restored (D472)."""
     cur.execute("SELECT to_regclass('ops.inventory_selection') IS NOT NULL")
     if not cur.fetchone()[0]:
         return
     cur.execute("SELECT selection_key, generation FROM ops.inventory_selection")
     restored = {str(key): int(generation) for key, generation in cur.fetchall()}
-    for key in sorted(restored.keys() | (live or {}).keys()):
+    from ....inventory_backends import NATIVE_URL
+    from ....inventory_identity import selection_key     # not at the top: it reaches back into the store package
+    built_in = selection_key("native", NATIVE_URL, False)
+    for key in sorted((restored.keys() | (live or {}).keys()) & {built_in}):
         generation = max(restored.get(key, 0), (live or {}).get(key, 0)) + 1 + gap
         cur.execute("INSERT INTO ops.inventory_selection (selection_key, generation) VALUES (%s, %s) "
                     "ON CONFLICT (selection_key) DO UPDATE SET generation = excluded.generation", (key, generation))
@@ -1138,7 +1142,7 @@ def run(
     # including drills, remain closed until activated on their own host.
     serving_host = False
     if target_conninfo is None:
-        flags = config.load().get("modules")
+        flags = config.load_bootstrap().get("modules")     # no database read: its store refuses to open here
         serving_host = (os.path.lexists(config.paths().etc / config.PRINT_ADMISSION_ANCHOR)
                         or (isinstance(flags, dict) and flags.get("print_management") is True))
 

@@ -129,3 +129,30 @@ def test_the_start_up_check_is_tried_again_until_the_database_answers(monkeypatc
     for thread in list(mapper._threads):
         thread.join(5)
     assert restored == [SERIAL] and not answers
+
+
+def test_the_start_up_restore_is_tried_again_after_any_database_error(monkeypatch):
+    errors = [moved_store.StoreError("lost to another transaction")]  # raised in turn, then the check goes through
+    restored = []
+
+    def once(serial, wait):
+        if errors:
+            raise errors.pop()
+        restored.append(serial)
+
+    def serials():
+        if not listed:
+            listed.append(True)
+            raise moved_store.StoreError("permission denied")
+        return [SERIAL]
+
+    listed = []  # set after the first listing failed
+    monkeypatch.setattr(snapshot, "pending_serials", serials)
+    monkeypatch.setattr(mapping, "RECOVER_RETRY", 0.01)
+    mapper = mapping.Mapper(None)
+    monkeypatch.setattr(mapper, "_recover_once", once)
+    mapper.recover_pending()
+    mapper._threads[0].join(5)
+    for thread in list(mapper._threads):
+        thread.join(5)
+    assert restored == [SERIAL] and not errors

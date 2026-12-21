@@ -43,7 +43,7 @@ def kit_api_at_start(cfg: dict):
 
 def main() -> int:
     moved_store.name_process("web")     # moved stores are read under the web unit's own role
-    cfg = config.load()
+    cfg = config.load_for_start()
     logging_cfg.configure(cfg)
     try:
         kit = kit_api_at_start(cfg)
