@@ -87,6 +87,9 @@ class SpoolmanInventory:
     def save_intent(self, **asked: str) -> dict | None:
         return self.client.get("spool/intent?" + urlencode(asked))["intent"]
 
+    def pending_save_intents(self) -> list[dict]:
+        return self.client.get("spool/intent?pending=true")["intents"]
+
     def end_save_intent(self, producer: str, save_id: str, state: str) -> None:
         self.client.post("spool/intent", {"producer": producer, "save_id": save_id, "state": state})
 

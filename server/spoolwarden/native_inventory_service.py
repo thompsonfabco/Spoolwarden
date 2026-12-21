@@ -670,6 +670,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                                                  digest=body.get("digest"), intent=intent)
         if (operation == ["spool", "intent"] and not legacy and not moonraker_only   # the Hub's pending tags
                 and hasattr(repo, "add_intent")):
+            if method == "GET" and request.query_params.get("pending") == "true":
+                return {"intents": inventory.pending_save_intents(_installation())}
             if method == "GET":
                 asked = {k: request.query_params.get(k) for k in ("producer", "save_id", "uid")}
                 return {"intent": inventory.save_intent(_installation(), **asked)}

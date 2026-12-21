@@ -591,8 +591,9 @@ def recover(sm) -> bool:
     """Finish the saves that are not finished, without their clients. True: something is left, try again later."""
     if demo.is_on():                        # the real records wait until the demo ends
         return bool(records.keys())
-    if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:     # no save has an id there
-        return False
+    if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:     # the inventory keeps what is left there
+        from . import save_intent
+        return save_intent.recover(sm)
     again = False
     for key in records.keys():
         why = ""

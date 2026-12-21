@@ -554,6 +554,10 @@ class NativeInventory:
         """The recorded save that `asked` names (producer and save_id, or the pending uid), or None."""
         return self.repo.intent(installation, **asked)
 
+    def pending_save_intents(self, installation):
+        """The recorded saves whose tag is still to be linked."""
+        return self.repo.pending_intents(installation)
+
     def end_save_intent(self, installation, producer, save_id, state):
         """The pending tag of a save is settled: "linked", or "conflict" when it cannot be linked."""
         if state not in ("linked", "conflict") or not (isinstance(producer, str) and isinstance(save_id, str)):
