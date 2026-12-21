@@ -88,7 +88,7 @@ def test_installer_owner_and_shell_calls_stay_visible():
     commands = sorted(words for _, words in _owner_calls(text))
     assert set(commands) <= _paths()
     assert commands == [
-        ("modules", "apply"), ("modules", "apply"), ("restore",), ("update-migrate", "run"),
+        ("enterprise", "key-import"), ("modules", "apply"), ("modules", "apply"), ("restore",), ("update-migrate", "run"),
     ]
     shell = {words for where, words in _calls() if where.startswith("install.sh:") and "owner line" not in where}
     assert {("backup", "create"), ("update-migrate", "recover"), ("update-migrate", "failing"),
