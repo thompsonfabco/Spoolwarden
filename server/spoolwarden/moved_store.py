@@ -64,20 +64,74 @@ def read(process: str | None = None) -> Iterator[Any]:
             yield tx
 
 
+class _Open:
+    """The write transaction open in this context: an event raised inside it is inserted in it (T05-4), and what
+    must act only once the change is kept (listeners, webhooks, in-memory effects) waits in `after`."""
+
+    __slots__ = ("tx", "process", "after")
+
+    def __init__(self, tx: Any, process: str) -> None:
+        self.tx = tx                        # the open write transaction
+        self.process = process              # the process name whose write role it runs under
+        self.after: list = []               # callables run, in order, after the commit; dropped on rollback
+
+
+_OPEN: contextvars.ContextVar[_Open | None] = contextvars.ContextVar("moved_store_open", default=None)  # the open write
+
+
+def event_tx() -> Any:
+    """The write transaction open in this context, or None. An event that records a change made inside it is
+    inserted in it, so both commit or roll back together."""
+    held = _OPEN.get()
+    return held.tx if held is not None else None
+
+
+def after_commit(fn: Any) -> bool:
+    """Run `fn` once the open write transaction has committed (never when it rolls back). False when no write is
+    open: the caller runs `fn` itself."""
+    held = _OPEN.get()
+    if held is None:
+        return False
+    held.after.append(fn)
+    return True
+
+
+def _run_after(after: list) -> None:
+    import logging
+    for fn in after:
+        try:
+            fn()
+        except Exception:  # noqa: BLE001 - the change is committed; an after-effect must not make it look failed
+            logging.getLogger("spoolwarden.moved_store").exception("after-commit effect failed")
+
+
 @contextlib.contextmanager
 def write(process: str | None = None) -> Iterator[Any]:
     """One write transaction (root: the helper's; else the service's), committed when the block ends without error.
     The web unit has no write role: there it raises `Unreachable` (an OSError). Who acted goes into the rows (`actor`)
-    and into the event the caller records with `tx.event`."""
+    and into the event the caller records with `tx.event` or `event_sink.emit` inside the block: one transaction, so
+    a failed event insert fails the change. A write opened inside another one of the same process joins it."""
+    name = _process(process)
+    held = _OPEN.get()
+    if held is not None and held.process == name:
+        yield held.tx
+        return
     with _reachable():
         from .enterprise import store
-        name = _process(process)
         handle = store.get(name).write
         if handle is None:
             from .enterprise.store.errors import Unreachable
             raise Unreachable("this process has no database write role", reason="no_write_role")
         with (handle.helper() if name == "helper" else handle.task("maintenance")) as tx:
-            yield tx
+            if hasattr(tx, "strict_events"):    # an event of this change that cannot be inserted fails the change
+                tx.strict_events = True
+            opened = _Open(tx, name)
+            token = _OPEN.set(opened)
+            try:
+                yield tx
+            finally:
+                _OPEN.reset(token)
+    _run_after(opened.after)
 
 
 _HELD: contextvars.ContextVar[Any] = contextvars.ContextVar("moved_store_tx", default=None)  # the open locked write
@@ -98,7 +152,7 @@ def transaction(name: str, process: str | None = None) -> Iterator[Any]:
         lock(held, name)
         yield held
         return
-    with write(process) as tx:
+    with write(process) as tx:     # joins an open write of the same process
         lock(tx, name)
         token = _HELD.set(tx)
         try:

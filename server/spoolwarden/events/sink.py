@@ -275,6 +275,10 @@ class PgEventStore:
         act = ev["actor"]
         cond = ev.get("condition")
         cond_tuple = (cond["key"], cond["state"]) if cond else None
+        from .. import moved_store
+        joined = moved_store.event_tx()    # the open moved-store write whose change this event records, if any
+        if joined is not None:
+            return self._pg_join(joined, ev, at_dt, cond_tuple)
         try:
             st = self._store()
             with contextlib.ExitStack() as stack:
@@ -341,6 +345,49 @@ class PgEventStore:
         ev["id"] = int(event_id) if event_id is not None else 0
         with _pg_cond:
             _pg_cond.notify_all()
+        return ev
+
+    def _pg_join(self, tx, ev: dict, at_dt: datetime, cond_tuple) -> dict:
+        """Insert `ev` in the open write transaction `tx` of the change it records (T05-4, ENTERPRISE_PG): both commit
+        or roll back together. Nothing is spooled: a failed insert raises and the change rolls back with it. Readers
+        waiting for new events are woken only after the commit."""
+        from .. import moved_store
+        from ..enterprise.store.repos import events as events_repo
+
+        sub = ev["subject"]
+        act = ev["actor"]
+        event_id = events_repo.append_via_api(
+            tx,
+            at=at_dt,
+            kind=ev["kind"],
+            severity=ev["severity"],
+            subject=(sub["type"], sub["id"], sub["name"]),
+            actor=(act["type"], act["id"], act["name"]),
+            condition=cond_tuple,
+            undo_of=ev.get("undo_of"),
+            data=ev["data"],
+        )
+        ev["id"] = int(event_id) if event_id is not None else 0
+        if event_id is not None and event_kinds.is_security(ev["kind"]):
+            st = self._store()
+
+            def read_chain(committed_id: int) -> tuple[int, str] | None:
+                with self._open_read(st, auditor=True, consistency="fresh") as rtx:
+                    rec = events_repo.get_by_id(rtx, committed_id)
+                if rec is None or rec.id != committed_id or rec.hash is None:
+                    return None
+                ev["prev_hash"] = rec.prev_hash.hex() if rec.prev_hash is not None else ZERO_HASH
+                ev["entry_hash"] = rec.hash.hex()
+                ev["chain_version"] = int(rec.chain_version)
+                return rec.id, ev["entry_hash"]
+
+            tx._read_committed_chain = read_chain   # read after the commit (handles._publish_high_note)
+
+        def wake() -> None:
+            with _pg_cond:
+                _pg_cond.notify_all()
+
+        moved_store.after_commit(wake)
         return ev
 
     def write(self, kind: str, subject, actor, data: dict | None = None, *, severity: str | None = None,

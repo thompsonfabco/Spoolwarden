@@ -100,7 +100,12 @@ def ingest(device, payload, *, now=None):
                 update["pending"] = hashlib.sha256(f"{device}:{binding['epoch']}:{seq}".encode()).hexdigest()[:32]
             rows[device] = update
             _save(path, rows, device)
-            if update.get("pending"):
+            if update.get("pending") and moved_store.in_database("O11"):
+                with moved_store.write():       # the event and the cleared checkpoint commit together (T05-4)
+                    _publish(update["pending"])
+                    update.pop("pending")
+                    _save(path, rows, device)
+            elif update.get("pending"):
                 _publish(update["pending"])
                 update.pop("pending")
                 _save(path, rows, device)

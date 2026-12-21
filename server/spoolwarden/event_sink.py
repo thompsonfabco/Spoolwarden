@@ -71,11 +71,16 @@ class StoreSink(NullSink):
         try:
             st = self.store
         except events.EventError as e:
+            if _joined():
+                raise           # the change it records is still open: it fails with the event (T05-4)
             # the store cannot be chosen (settings unreadable on a Hub with an Enterprise database): the event waits in
             # this process's audit spool, which the drain writes to the database; it is never dropped with a log line
             log.error("event %s goes to the audit spool: %s", kind, e)
             events.spool_unplaced(kind, subject, actor or current_actor(), data, **kw)
             return None
+        if isinstance(st, events.PgEventStore) and _joined():
+            # inserted in the open moved-store write of its change (T05-4): any failure fails that change
+            return st.write(kind, subject, actor or current_actor(), data, **kw)
         if event_kinds.is_security(kind) and not isinstance(st, events.PgEventStore):
             record_chain_start(st, kind)
         try:
@@ -306,11 +311,18 @@ def _is_root() -> bool:
     return getattr(os, "geteuid", lambda: -1)() == 0
 
 
+def _joined() -> bool:
+    """True inside an open moved-store write (ENTERPRISE_PG): an event is inserted in that transaction (T05-4)."""
+    from . import moved_store
+    return moved_store.event_tx() is not None
+
+
 def _write(kind, subject, actor, data, kw, to=None):
     if not _should_audit(kind):
         return None
+    target = to or _sink
+    joined = _joined()          # the event joins the open moved-store write of its change: its failure fails it
     try:
-        target = to or _sink
         deliver = True
         if isinstance(target, StoreSink):
             from . import webhooks
@@ -320,6 +332,8 @@ def _write(kind, subject, actor, data, kw, to=None):
         from . import datastore_mode, safe_fs
         if isinstance(e, datastore_mode.DatastoreRefused):
             raise           # a mode refusal keeps its reason: the caller's boundary answers it
+        if joined:
+            raise           # the change it records rolls back with it; nothing is spooled (T05-4)
         if isinstance(e, safe_fs.LockWaitExpired) and event_kinds.is_security(kind) and _is_root():
             # root gave up on the store's lock (another process holds it): a security event is never dropped in
             # silence, the caller fails (E13); the change it reports may already be made, so say so
@@ -328,30 +342,36 @@ def _write(kind, subject, actor, data, kw, to=None):
         log.exception("event %s not written", kind)
         return None
     if ev is not None:
-        try:
-            from . import webhooks
-            if deliver:
-                webhooks.enqueue(ev)
-        except Exception as e:  # noqa: BLE001
-            from . import datastore_mode
-            if isinstance(e, datastore_mode.DatastoreRefused):
-                if not isinstance(target, StoreSink):
-                    raise
-                # The queue changed after preflight. Retrying would duplicate the committed event.
-                log.warning("Webhook queue refused after recording %s: %s", kind, e.reason)
-            else:
-                log.warning("Webhook queue unavailable for event %s: %s", kind, e)
         buf = _captured.get()
-        if buf is not None:
-            buf.append(ev)
-        try:
-            from . import enterprise
-            from .enterprise import siem
 
-            if enterprise.is_enabled() and enterprise.policy.get_toggles().get("siem_forwarding", False):
-                siem.enqueue(ev)
-        except Exception:  # noqa: BLE001
-            pass
+        def effects() -> None:
+            try:
+                from . import webhooks
+                if deliver:
+                    webhooks.enqueue(ev)
+            except Exception as e:  # noqa: BLE001
+                from . import datastore_mode
+                if isinstance(e, datastore_mode.DatastoreRefused):
+                    if not isinstance(target, StoreSink):
+                        raise
+                    # The queue changed after preflight. Retrying would duplicate the committed event.
+                    log.warning("Webhook queue refused after recording %s: %s", kind, e.reason)
+                else:
+                    log.warning("Webhook queue unavailable for event %s: %s", kind, e)
+            if buf is not None:
+                buf.append(ev)
+            try:
+                from . import enterprise
+                from .enterprise import siem
+
+                if enterprise.is_enabled() and enterprise.policy.get_toggles().get("siem_forwarding", False):
+                    siem.enqueue(ev)
+            except Exception:  # noqa: BLE001
+                pass
+
+        from . import moved_store
+        if not (joined and moved_store.after_commit(effects)):    # joined: only once the change is committed
+            effects()
     return ev
 
 
@@ -442,9 +462,11 @@ def emit_stored(kind: str, subject, data: dict | None = None, *, actor=None, **k
 
 def emit(kind: str, subject, data: dict | None = None, *, actor=None, **kw):
     """Report an event to the sink in force; returns the event or None. `actor` defaults to the one `acting` set.
-    Never raises: whatever the sink does, the change that reported goes on."""
+    Never raises: whatever the sink does, the change that reported goes on. The exception (ENTERPRISE_PG, T05-4): inside
+    an open moved-store write the event is inserted in that transaction, and a failed insert raises so the change rolls
+    back with it."""
     actor = actor or current_actor()
-    if _held.get() is not None:                         # under a lock: written when the lock is released (`held`)
+    if _held.get() is not None and not _joined():       # under a lock: written when the lock is released (`held`)
         _held.get().append((kind, subject, actor, data, kw))
         return None
     return _write(kind, subject, actor, data, kw)

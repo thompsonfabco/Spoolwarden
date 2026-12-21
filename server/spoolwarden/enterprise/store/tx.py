@@ -167,6 +167,7 @@ class Tx:
         self._flushed: bool = False
         self._high_note: int | None = None
         self._read_committed_chain: Callable[[int], tuple[int, str] | None] | None = None
+        self.strict_events: bool = False  # True (a moved-store write, T05-4): an event of a change is never spooled
 
     @contextmanager
     def savepoint(self) -> Iterator[None]:
@@ -371,6 +372,12 @@ class Tx:
                 except Exception as rb_exc:
                     translated = translate_db_error(rb_exc) or translate_db_error(exc)
                     if translated is not None:
+                        raise translated from exc
+                    raise
+                if self.strict_events:
+                    # the event records a change made in this transaction: both roll back (T05-4), never spooled
+                    translated = translate_db_error(exc)
+                    if translated is not None and translated is not exc:
                         raise translated from exc
                     raise
                 log.warning("non-security event %s append failed (%s); spooling", ev.kind, exc)
