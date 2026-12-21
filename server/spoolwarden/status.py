@@ -277,6 +277,25 @@ def settlement_rows() -> Iterator[Row]:
                   group="Printers", key="printers.settlement-unsaved")
 
 
+KLIPPER_USAGE_KEY = "printers.klipper-usage"     # the row of Klipper jobs the ledger does not have (TF-15)
+
+
+def klipper_usage_rows() -> Iterator[Row]:
+    """ENTERPRISE_PG: Klipper jobs without a job id, which are not recorded, and printers whose jobs wait to be taken up
+    from the ledger's marker. Known only to the Hub process (as `settlement_rows`' unsaved prints); nothing when all is
+    well."""
+    from .bridge.klipper import usage as kusage
+    unidentified, waiting = kusage.counts()
+    if unidentified:
+        yield Row(FAIL, catalogue_text("check_klipper_unidentified", "{count} Klipper jobs had no job id and are not in the usage history", count=str(unidentified)),
+                  catalogue_text("check_klipper_unidentified_fix", "Moonraker took the filament off; check those spools' weights, and that Moonraker's [history] is on"),
+                  group="Printers", key=KLIPPER_USAGE_KEY)
+    if waiting:
+        yield Row(FAIL, catalogue_text("check_klipper_waiting", "{count} Klipper printers have jobs waiting to be recorded in the usage history", count=str(waiting)),
+                  catalogue_text("check_klipper_waiting_fix", "they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice"),
+                  group="Printers", key=KLIPPER_USAGE_KEY + "-waiting")
+
+
 def save_rows() -> Iterator[Row]:
     """The saves of new spools the Hub cannot judge, cannot store or cannot finish: damaged records, records of a newer
     release, saves that only the Hub process has in memory, and saves that go on failing. Nothing when all is well."""
@@ -626,6 +645,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     if "printers" in on:
         yield from hardware_rows()
         yield from settlement_rows()
+        yield from klipper_usage_rows()
     if "presets" in on:
         yield from profile_rows()
     elif "library" in on:

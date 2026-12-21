@@ -863,7 +863,7 @@ class KlipperFamily(LoadsMixin):
                 report = {}
             if report.get("match") != "same":
                 origin = {}
-        kusage.record(pid, job, spool_id, spool=spool, origin=origin)
+        kusage.record(pid, job, spool_id, spool=spool, origin=origin, client=c.client)
 
     # --- camera --------------------------------------------------------------------------------------------------
     def camera_url(self, pid: str) -> str | None:

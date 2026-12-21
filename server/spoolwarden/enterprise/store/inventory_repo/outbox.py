@@ -19,6 +19,13 @@ def settle(cursor, producer: str, operation_id: str, state: str) -> None:
                    " WHERE producer = %s AND operation_id = %s", (state, producer, operation_id))
 
 
+def withdraw(cursor, producer: str, operation_id: str) -> bool:
+    """A pending request ends as refused; False when it is not pending (it was answered meanwhile)."""
+    cursor.execute("UPDATE ops.inventory_outbox SET state = 'refused', updated_at = clock_timestamp()"
+                   " WHERE producer = %s AND operation_id = %s AND state = 'pending'", (producer, operation_id))
+    return cursor.rowcount == 1
+
+
 def pending(cursor, dataset_id: str) -> list[tuple]:
     """(producer, operation id, method, path, body) of each unanswered request for this inventory, oldest first."""
     cursor.execute("SELECT producer, operation_id, method, path, request_body FROM ops.inventory_outbox"

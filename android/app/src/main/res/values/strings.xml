@@ -8273,6 +8273,12 @@
     <string name="check_not_sent_seen">Mark as seen</string>
     <string name="check_not_sent_marked">Marked as seen. They stay in the Hub\'s records.</string>
     <string name="check_not_sent_none">No inventory change from before the restore is waiting to be seen.</string>
+    <!-- 1=count -->
+    <string name="check_klipper_unidentified">%1$d Klipper jobs had no job id and are not in the usage history</string>
+    <string name="check_klipper_unidentified_fix">Moonraker took the filament off; check those spools\' weights, and that Moonraker\'s [history] is on</string>
+    <!-- 1=count -->
+    <string name="check_klipper_waiting">%1$d Klipper printers have jobs waiting to be recorded in the usage history</string>
+    <string name="check_klipper_waiting_fix">they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice</string>
     <string name="save_unsupported">This inventory cannot recognise a repeated save. Nothing was saved.</string>
     <!-- 1=reason -->
     <string name="save_unavailable">The Hub cannot save right now: %1$s. Your entry is kept.</string>

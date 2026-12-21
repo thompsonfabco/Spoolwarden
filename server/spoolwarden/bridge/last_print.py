@@ -25,7 +25,7 @@ import re
 import threading
 from pathlib import Path
 
-from .. import datastore_mode, operational_state
+from .. import datastore_mode, moved_store, operational_state
 from . import usage
 
 log = logging.getLogger(__name__)  # this module's logger
@@ -100,12 +100,19 @@ class LastPrint:
 
     def save(self) -> None:
         with self._lock:
+            if not self._is_saved and moved_store.in_database("I27"):
+                # ENTERPRISE_PG: no file; the note lives with this process. What a restart must not repeat is
+                # held by the Hub's kept requests and the native receipts (`usage_ledger`)
+                self._is_saved, self._said = True, None
             if not self._is_saved:
                 datastore_mode.guard_store("I27", self._path)
                 operational_state.write(self._path, self._known)
                 self._is_saved, self._said = True, None
 
     def _read(self) -> None:
+        if moved_store.in_database("I27"):     # ENTERPRISE_PG: no file to read; nothing is known before this process
+            self._known, self._is_read = None, True
+            return
         datastore_mode.guard_store("I27", self._path)
         if self._path.parent.is_dir():
             for left in self._path.parent.iterdir():
